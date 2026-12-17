@@ -90,7 +90,8 @@ def test_drop_blocks_every_destination(job, tmp_path, options, selector):
     page = read(peer, member, **options, ack=True, allow_partial=True, overwrite=True)
     assert page["status"] == "partial_failure" and page["written"] == []
     assert not page.get("acknowledged") and not page["retry_safe"]
-    assert page["next_call"] == agents.read_call(row, target, 2)
+    assert page["next_call"] == dict(tool="agent_adopt", arguments=dict(name="job", expected_generation_id=row["id"]))
+    assert page["dropped_turns"] == [2]
     assert not [p for p in tmp_path.iterdir() if p.name != ".dot_bridge"]
     if selector == "batch":
         assert read(team, "right", save_to="safe")["status"] == "completed"
@@ -105,7 +106,11 @@ def test_drop_explicit_history(job, tmp_path, selector):
     team._record_dropped(row, [2], "Timeout", expired=True)
     team._save(row)
     out = read(team, **{selector: True}, save_to="page", offset=1, limit=4)
-    assert out["status"] == "historical" and out["next_call"] == agents.read_call(row, "job", 2)
+    assert out["status"] == "historical" and not out["retry_safe"]
+    assert out["next_call"] == dict(
+        tool="agent_result", arguments=dict(name="job", turn=1, ack=True, expected_generation_id=row["id"])
+    )
+    assert read(team, **out["next_call"]["arguments"])["text"] == row["turns"][0]["text"]
     if selector == "last_successful":
         assert out["selected_turn"] == 1 and out["skipped_turns"] == [{"turn": 2, "reason": "dropped"}]
     data = (tmp_path / "page").read_bytes()
@@ -172,9 +177,11 @@ def test_interrupted_publish_receipt_and_repair(job, tmp_path, monkeypatch, oper
     assert info["status"] == "partial_failure" and not info["retry_safe"]
     assert [w["path"] for w in info["written"]] == ["a.txt"]
     assert not (tmp_path / "b.txt").exists()
-    assert info["next_call"]["arguments"]["turn"] == 1
-    assert info["next_call"]["arguments"]["overwrite"] and not info["next_call"]["arguments"].get("ack")
-    fixed = read(peer, **info["next_call"]["arguments"])
+    assert not info.get("next_call") and "new destination" in info["suggested_action"]
+    # Do not overwrite an intervening edit to the first published path.
+    (tmp_path / "a.txt").write_bytes(b"later")
+    fixed = read(peer, **{operation: True}, turn=1, expected_generation_id=row["id"], dest="repair")
+    assert (tmp_path / "a.txt").read_bytes() == b"later"
     assert len(fixed["written"]) == 2
     assert all((tmp_path / w["path"]).stat().st_size == w["bytes"] for w in fixed["written"])
 
@@ -196,8 +203,13 @@ def test_recovered_question_and_legacy_batch(job):
     for page in (read(team), read(team, turn=1), team._page(row, answer, waited=True)):
         assert page["status"] == "needs_input"
         assert page["assignments"][0]["question"] == "Which?"
-        assert page["next_call"] == agents.send_template("left")
-        result = dict(ready=[page])
+        assert page["next_call"] == dict(
+            tool="agent_send",
+            arguments=dict(name="left", expected_generation_id=row["id"]),
+            template=True,
+            required=["message"],
+        )
+        result = dict(ready=[page], **team._guidance(row))
         mcp_stdio._reports_failure("agent_wait", result)
         assert result["counts"]["needs_input"] == 1 and result["status"] == "needs_input"
         assert result["next_call"] == page["next_call"]
@@ -212,14 +224,19 @@ def test_wait_counts_verified_deliveries(job, members, missing):
     if len(members) > 1:
         answer.update(parts=dict.fromkeys(members, ""), text="=== a ===\n\n=== b ===\n")
     row["turns"].append(answer)
-    page = team._page(row, answer, waited=True)
-    result = dict(ready=[page])
+    row.update(model="test", effort="low")
+    team._save(row)
+    ctx = SimpleNamespace(http_client=None, progress_token=None, cancel_event=threading.Event())
+    result = team.call("wait", dict(names=["job"], timeout=0, all=True), ctx)
+    page = result["ready"][0]
+    assert page["generation_id"] == row["id"]
     assert not mcp_stdio._reports_failure("agent_wait", result)
     assert result["counts"]["failed"] == result["counts"]["outputs_incomplete"] == len(missing)
     assert result["counts"]["completed"] == len(members) - len(missing)
     assert page["outcome"] == "worker_failure"
     assert result["status"] == "outputs_incomplete"
     assert result["next_call"]["arguments"]["name"] == missing[0]
+    assert result["next_call"]["arguments"]["export_artifacts"] and not result["retry_safe"]
     if page["text"]:
         assert "outputs_incomplete=" in mcp_stdio._answer_content("agent_wait", result)[1]["text"]
 
@@ -265,8 +282,12 @@ def test_mcp_interrupted_export(dispatcher, tmp_path, monkeypatch):
     assert page["written"][0]["path"] == "one"
     assert page["written"][0]["sha256"] == hashlib.sha256((tmp_path / "one").read_bytes()).hexdigest()
     assert "one" in reply["content"][0]["text"] and "partial_failure" in reply["content"][0]["text"]
-    assert not tool(team, "result", **page["next_call"]["arguments"])["isError"]
-    assert (tmp_path / "two").read_bytes() == b"2\n"
+    assert not page.get("next_call") and not page["retry_safe"]
+    assert "new destination" in page["suggested_action"]
+    (tmp_path / "one").write_bytes(b"later")
+    repaired = tool(team, "result", name="team", extract_files=True, last_successful=True, dest="repair")
+    assert not repaired["isError"] and (tmp_path / "one").read_bytes() == b"later"
+    assert (tmp_path / "repair/one").read_bytes() == b"1\n" and (tmp_path / "repair/two").read_bytes() == b"2\n"
 
 
 @pytest.mark.parametrize("operation", [dict(save_to="copy"), dict(extract_files=True), dict(export_artifacts=True)])
@@ -283,7 +304,10 @@ def test_new_drop_before_lock(job, tmp_path, operation):
     ctx = SimpleNamespace(http_client=None, progress_token=True, emit_progress=drop, cancel_event=threading.Event())
     refused = peer._result("job", None, operation, ctx)
     assert refused["status"] == "partial_failure"
-    assert refused["next_call"] == agents.read_call(row, "job", 2)
+    assert refused["next_call"] == dict(
+        tool="agent_adopt", arguments=dict(name="job", expected_generation_id=row["id"])
+    )
+    assert refused["dropped_turns"] == [2] and not refused["retry_safe"]
     assert not [p for p in tmp_path.iterdir() if p.name != ".dot_bridge"]
     assert read(peer, **operation)["written"] == []
     assert read(peer, **operation, expected_completion_id="g:1:job")["written"]
@@ -338,7 +362,10 @@ def test_drop_precedes_recovery(job, tmp_path, monkeypatch):
     team._save(row)
     monkeypatch.setattr(team, "_recover_turn", lambda *args: pytest.fail("Recovered stale result"))
     page = read(team, save_to="copy")
-    assert page["written"] == [] and page["next_call"] == agents.read_call(row, "job", 2)
+    assert page["written"] == [] and page["dropped_turns"] == [2] and not page["retry_safe"]
+    assert page["next_call"] == dict(
+        tool="agent_result", arguments=dict(name="job", turn=1, ack=True, expected_generation_id=row["id"])
+    )
     assert not (tmp_path / "copy").exists()
 
 

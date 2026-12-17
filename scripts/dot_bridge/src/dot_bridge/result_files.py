@@ -88,6 +88,12 @@ class ResultFileError(ValidationError):
     code = "result_file_refused"
 
 
+def _collision(name: str) -> ResultFileError:
+    return ResultFileError(
+        f"{name!r} exists. Choose another dest or pass overwrite=true to replace it.", details={"written": []}
+    )
+
+
 def _is_link(info: os.stat_result) -> bool:
     attrs = getattr(info, "st_file_attributes", 0)
     return stat.S_ISLNK(info.st_mode) or bool(attrs & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
@@ -434,7 +440,16 @@ def pinned_parent(root: Path, directories: list[str], root_info: os.stat_result,
             if path == root and not _same_object(root_info, expected):
                 raise ResultFileError("The workspace root changed.")
             if windows:
-                fd = _windows_open(path, directory=True)
+                # A short-lived handle on an ancestor can conflict with the directory pin.
+                # Retry only that open, with the same sharing rules and identity check.
+                for attempt in range(3):
+                    try:
+                        fd = _windows_open(path, directory=True)
+                        break
+                    except PermissionError as exc:
+                        if getattr(exc, "winerror", None) != 32 or attempt == 2:  # ERROR_SHARING_VIOLATION
+                            raise
+                        time.sleep(0.01 * (attempt + 1))
             else:
                 flags = os.O_DIRECTORY | os.O_NOFOLLOW | getattr(os, "O_PATH", os.O_RDONLY)
                 fd = os.open(path.name if fd is not None else path.anchor, flags, dir_fd=fd)
@@ -504,7 +519,7 @@ class ResultWriter:
                 if not stat.S_ISREG(info.st_mode):
                     raise ResultFileError(f"{'/'.join(parts)!r} exists and is not a regular file.")
                 if not overwrite:
-                    raise ResultFileError(f"{'/'.join(parts)!r} exists. Pass overwrite=true to replace it.")
+                    raise _collision("/".join(parts))
         if not self._inside(node.parent.resolve()):
             raise ResultFileError("The path leaves the result root.")
         return "/".join(parts), node
@@ -522,7 +537,7 @@ class ResultWriter:
                 ):
                     publish()
         except FileExistsError as exc:
-            raise ResultFileError(f"{name!r} exists. Pass overwrite=true to replace it.") from exc
+            raise _collision(name) from exc
         except FileNotFoundError as exc:
             raise ResultFileError("The destination changed during export.") from exc
         return _metadata(name, data)
@@ -708,7 +723,7 @@ def _literal_help(path: str | None) -> str:
     return f"For literal examples, call agent_send to request base64 under '=== FILE: {path or 'x'} (base64) ==='."
 
 
-def file_blocks(text: str) -> list[FileBlock]:
+def file_blocks(text: str, *, input_image=None) -> list[FileBlock]:
     """Parse complete blocks, slicing the original answer between delimiter lines.
 
     Path-labelled fences treat FILE markers as content. FILE blocks treat fences
@@ -788,6 +803,9 @@ def file_blocks(text: str) -> list[FileBlock]:
             raise ResultFileError(f"At most {MAX_FILES} files per call.")
         stop = line_start - 1 if no_eol and text[start:line_start].endswith("\n") else line_start
         body = text[start:stop]
+        if binary and input_image and body.startswith("@input "):
+            body = input_image(body[7:].rstrip("\r\n"))
+            binary = False
         if binary:
             try:
                 body = base64.b64decode(body.replace("\r", "").replace("\n", ""), validate=True)
@@ -839,11 +857,11 @@ with os.fdopen(fd, 'rb') as f:
     after = os.fstat(fd)
 if len(data) != st.st_size or st.st_ctime_ns != after.st_ctime_ns:
     sys.exit(1)
-print(hashlib.sha256(data).hexdigest(), base64.b64encode(data[offset:offset+chunk]).decode())
+print(hashlib.sha256(data).hexdigest()+":"+str(st.st_mtime_ns), base64.b64encode(data[offset:offset+chunk]).decode())
 """
 
 
-def capture_outputs(session, paths, *, missing=None, observed=None, commit=None, used=0):
+def capture_outputs(session, paths, *, missing=None, observed=None, commit=None, attempting=None, used=0):
     from .cloud_env import EnvService
     from .media import MAX_FILE_BYTES, MAX_TOTAL_BYTES, decode_base64
 
@@ -852,7 +870,7 @@ def capture_outputs(session, paths, *, missing=None, observed=None, commit=None,
     target = pool._managed_target(session)
     if not target:
         raise ResultFileError("No verified container for output.")
-    if observed and paths:
+    if observed and paths and not attempting:
         observed(paths[0], 0, None)
     service = EnvService(pool.asb)
     remaining = MAX_TOTAL_BYTES - used
@@ -862,6 +880,8 @@ def capture_outputs(session, paths, *, missing=None, observed=None, commit=None,
         nonlocal remaining
         name = "/".join(check_relative(path))
         with lock:
+            if attempting:
+                attempting(name)
             cap = min(MAX_FILE_BYTES, remaining)
         # Keep each ExecuteCommand below the guest's output limit. Each
         # chunk carries the digest of the entire file, so replacement or
@@ -886,13 +906,14 @@ def capture_outputs(session, paths, *, missing=None, observed=None, commit=None,
                     if observed:
                         observed(name, 0, None)
                 return None
-            sha, sep, encoded = res["stdout"].rstrip("\r\n").partition(" ")
-            if res["exit_code"] != 0 or not sep:
+            header, sep, encoded = res["stdout"].rstrip("\r\n").partition(" ")
+            sha, _, stamp = header.partition(":")
+            if res["exit_code"] != 0 or not sep or not sha:
                 raise ResultFileError("Cannot safely capture managed output.")
             part = decode_base64(encoded) if encoded else b""
             if expected is None:
-                expected = sha
-            if sha != expected or len(part) > chunk or len(data) + len(part) > cap:
+                expected = header
+            if header != expected or len(part) > chunk or len(data) + len(part) > cap:
                 raise ResultFileError("Managed output digest or length mismatch.")
             with lock:
                 if len(part) > remaining:
@@ -900,8 +921,11 @@ def capture_outputs(session, paths, *, missing=None, observed=None, commit=None,
                 remaining -= len(part)
                 data.extend(part)
                 if observed:
-                    observed(name, len(data), sha)
-            if hashlib.sha256(data).hexdigest() == expected:
+                    if stamp:
+                        observed(name, len(data), sha, int(stamp))
+                    else:
+                        observed(name, len(data), sha)
+            if hashlib.sha256(data).hexdigest() == sha:
                 break
             if len(part) < chunk or len(data) >= cap:
                 raise ResultFileError("Managed output digest or length mismatch.")
@@ -1022,14 +1046,30 @@ class TurnArtifacts:
         inspected = []
         started = time.monotonic()
         prior = state.get("transfer_ms", 0)
+        attempts = state.setdefault("attempts", {})
+        for path in pending:
+            entry = attempts.setdefault(path, dict(cause="not_tried", tries=0, last_try=None))
+            if entry.get("cause") == "missing_in_workspace":
+                entry["cause"] = "transfer_failed"
 
         def report(**fields):
             state.update(fields, reported_s=time.time(), transfer_ms=prior + int((time.monotonic() - started) * 1000))
             state["files_done"] = len(saved)
             publish(state)
 
-        def observed(path, size, digest):
+        def attempting(path):
+            # Checkpoint before the first chunk, including a read interrupted by owner loss.
+            entry = attempts[path]
+            entry.update(tries=entry["tries"] + 1, last_try=_utc_now_iso())
+            entry["cause"] = "transfer_failed"
+            report(current_file=path, current_bytes=0, workspace_reachable=True)
+
+        def observed(path, size, digest, mtime_ns=None):
             pins = state.setdefault("digests", {})
+            if mtime_ns is not None:
+                state.setdefault("mtimes_ns", {}).setdefault(path, mtime_ns)
+                state.setdefault("observed_ns", {}).setdefault(path, time.time_ns())
+            attempts[path]["cause"] = "missing_in_workspace" if digest is None else "transfer_failed"
             if digest:
                 pins.setdefault(path, digest)
             report(
@@ -1051,6 +1091,7 @@ class TurnArtifacts:
             else:
                 (item,) = self.collect(row, helper, [], [(path, data)], inspected=inspected)
             saved[path] = state.setdefault("items", {})[path] = item
+            attempts[path].pop("cause", None)
             report(
                 current_file=next(iter(pending[pending.index(path) + 1 :]), None),
                 current_bytes=0,
@@ -1063,6 +1104,7 @@ class TurnArtifacts:
                 session(),
                 pending,
                 missing=[],
+                attempting=attempting,
                 observed=observed,
                 commit=commit,
                 used=sum(item["bytes"] for item in saved.values()),
@@ -1080,7 +1122,11 @@ class TurnArtifacts:
                 "worker_lost",
             ):
                 state["workspace_reachable"] = False
-        report(active=False, current_file=None, current_bytes=0)
+        if state.get("capture_error") in ("worker_lost", "cloud_env_expired"):
+            for path in pending:
+                if path not in saved and attempts[path].get("cause") != "missing_in_workspace":
+                    attempts[path]["cause"] = "workspace_gone"
+        report(active=False, current_file=None, current_bytes=0, finished_at=_utc_now_iso())
         return [saved[p] for p in state["paths"] if p in saved], [p for p in state["paths"] if p not in saved]
 
     def scope(self, generation, turn, helper):

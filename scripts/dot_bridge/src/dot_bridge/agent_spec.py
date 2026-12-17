@@ -52,12 +52,12 @@ QUEUE_TIMEOUT_DEFAULT_S = 300
 # A managed tool loop runs much longer than a text answer (QA round 3: slow turns died at 240 s).
 MANAGED_TIMEOUT_DEFAULT_S = 900
 SPAWN_TIMEOUT_MAX_S = 1800
-TIMEOUT_DESCRIPTION = "Approx. seconds from model admission."
+TIMEOUT_DESCRIPTION = "seconds from admission"
 TURN_CLOCK = (
-    "The Dot turn timeout starts at admission (turn creation). "
+    "The timeout starts at admission or after staging, whichever comes later. "
     "It sets an approximate limit on model time. Cancellation and cleanup can take longer."
 )
-STARTUP_RULE = "Acquisition and fork use a separate startup budget. First-turn input staging uses turn time."
+STARTUP_RULE = "Acquisition and fork use a separate startup budget. First-turn input staging has its own budget."
 KEY_RULE = (
     "You cannot reuse a closed worker's key for seven days. This applies to request_key under the same spawn name."
 )
@@ -73,7 +73,7 @@ LAST_SUCCESSFUL_RULE = (
 CANCELLED_BY_REQUEST = "cancelled_by_request"
 DRAFT_RECOVERY = "For a partial draft, call agent_result with save_to and allow_partial=true."
 ADMISSION_CHECK = (
-    "For submission=unknown, check agent_list. Do not resend unconfirmed work. "
+    "For submission=unknown, follow next_call once. Do not resend unconfirmed work. "
     "For a started turn, call agent_wait. After rejection, check request_key_reusable before retrying."
 )
 
@@ -138,14 +138,17 @@ WORKER_UNSUPPORTED_EFFORTS = {
 MANAGED_COOL_DOWN_S = "5 to 600"
 MANAGED_FIRST_TURN_S = "50 to 201"
 OFFLINE_CONFIG_NAME = "dot-bridge cloud worker (offline)"
-# Server-side (the cloud harness's default tool-output limit; the bridge does not set it), measured in QA round 3.
+# Managed worker visibility, distinct from the size of a saved history entry.
 TOOL_OUTPUT_NOTE = (
-    "each tool output the worker sees is cut to about 4 KB, and many parallel calls come back as one summary"
+    "Read up to about 512 KB at a time, less to save tokens. Check the middle of larger reads. "
+    "MEASURED (2026-12-16, managed cat): 1 MiB arrived intact, one byte more silently lost the middle"
 )
 
 # --- error codes: one message each, shown in results and in the skill ---
 
-DRAFT_HINT = "A separate draft slot may be free for direct commands. Try dot_bridge env start --draft."
+DRAFT_HINT = "Check agent_capabilities(slot_only=true) before retrying."
+# For callers that can start a machine themselves: the command line and the env_* tools.
+ENV_DRAFT_HINT = "A separate draft slot may be free for direct commands. Try dot_bridge env start --draft."
 
 # Every error_code an agent_* tool returns. Results show these messages instead of server text (which can
 # name internal paths). A code not listed gets UNLISTED_MESSAGE, which still names the code.
@@ -176,7 +179,7 @@ ERROR_CODES: dict[str, str] = {
     "batch_failed": "Every assignment failed. Causes differ. Inspect failed_members. Follow next_call.",
     "batch_aborted": "A sibling could not start. Check member_actions with agent_result on the batch.",
     "newer_turn_pending": "Older servers refused exports while work was pending. Wait or pin a completed turn.",
-    "generation_mismatch": "expected_generation_id does not match. Call agent_list for generation_id.",
+    "generation_mismatch": "The expected_generation_id ended or was replaced. Check agent_list before new work.",
     "completion_mismatch": "The completion does not match this worker and turn. Check agent_wait.",
     "worker_closing": "The worker is closing. Collect outstanding results with agent_wait. Repeat agent_close.",
     "unknown_id": "No worker or resource matches that name or ID. Check agent_list or the resource list.",
@@ -206,7 +209,8 @@ ERROR_CODES: dict[str, str] = {
     "cloud_env_expired": "The lease is unavailable or has ended. Check env status in the original session. "
     "Start a new environment for fresh compute.",
     "cloud_env_connecting": "The cloud environment is connecting. Retry in 5 seconds.",
-    "cloud_env_config_error": "Run `dot_bridge cloudenv verify`. For stale content run `dot_bridge cloudenv update`.",
+    "cloud_env_config_error": "Run `dot_bridge cloudenv verify`. For stale content run `dot_bridge cloudenv update` "
+    "(usually 80 to 140 seconds).",
     "environment_unverified": "The bridge could not verify the cloud environment's identity or receipt, so it did "
     "not use it. Run `dot_bridge cloudenv verify`. Check pending items after `dot_bridge env gc`.",
     "environment_unsupported": "That environment is not available to workers. Use environment=managed or none.",
@@ -231,7 +235,7 @@ ERROR_CODES: dict[str, str] = {
     "request_key_conflict": f"This key identifies another request. {KEY_RULE} "
     "Use a new request_key for new work with agent_spawn or agent_send.",
     "stream_lost": "The bridge could not verify the final answer. " + DRAFT_RECOVERY,
-    "queue_timeout": "The queue wait expired before admission. Check agent_list before retrying.",
+    "queue_timeout": "The queue wait expired before admission. Follow next_call. Check agent_list for queue position.",
     "turn_timeout": "Startup or execution timed out. Check submission and next_call before retrying. "
     + TURN_CLOCK
     + " "
@@ -289,6 +293,7 @@ OWN_MESSAGE_CODES = frozenset(
         "file_type_mismatch",
         "not_owner",
         "input_file_refused",
+        "media_too_large",
         "result_file_refused",
         "network_isolation_unsupported",
         "input_upload_failed",
@@ -327,9 +332,9 @@ SPAWN_RULE = (
 
 def spawn_description() -> str:
     return (
-        f"Start on Dot credits. {'+'.join(SOLO_INPUTS)} or {BATCH_INPUT}. "
+        f"Start on Dot credits: {'+'.join(SOLO_INPUTS)} or {BATCH_INPUT} (<first assignment>-batch). "
         f"{MAX_ASSIGNMENTS} assignments per spawn, {MAX_RUNNING_WORKERS} running workers total. "
-        "<first assignment>-batch default. Lost reply? Reuse request_key."
+        "extract_files. Lost reply? Reuse request_key."
     )
 
 
@@ -344,16 +349,81 @@ def client_platform() -> str:
 
 
 TURN_RULE = "Turn numbers count across the batch."
-SEND_DESCRIPTION = "Send. Keep batch turn. Check request_key_reusable."
-LIST_DESCRIPTION = "List workers."
+SEND_DESCRIPTION = "Send batch turn. Use request_key."
+LIST_DESCRIPTION = "List team."
 
 
 WAIT_PREVIEW_CHARS = 160
-WAIT_TEXT_DESCRIPTION = f"false: <={WAIT_PREVIEW_CHARS} chars + UTF-8 total_bytes."
+WAIT_TEXT_DESCRIPTION = "false for UTF-8 total_bytes."
 
 
 def wait_description() -> str:
-    return "Collect by session. Poll pending. UTF-8 total_bytes."
+    return "Collect. Poll pending. UTF-8 total_bytes."
+
+
+def wait_receipt(page, generation=None):
+    """Keep identity, decision flags and a safe continuation for each completion."""
+    generation = page.get("generation_id", generation)
+    keys = (
+        "name",
+        "generation_id",
+        "completion_id",
+        "fallback",
+        "partial",
+        "batch",
+        "turn",
+        "member_turn",
+        "status",
+        "confirmed",
+        "total_bytes",
+        "delivery",
+        "legacy_delivery",
+        "staging_ms",
+        "turn_deadline",
+        "time_left_s",
+        "text_omitted",
+        "question",
+        "question_current",
+        "missing_outputs",
+        "next_call",
+        "outcome",
+        "unchanged_since_turn",
+        "stale_outputs",
+        "freshness_unknown",
+        "error_code",
+    )
+    receipt = {k: page[k] for k in keys if page.get(k) is not None}
+    if generation:
+        receipt["generation_id"] = generation
+    if mismatch := page.get("settings_mismatch"):
+        receipt["settings_mismatch"] = (
+            {name: sorted(fields) for name, fields in mismatch.items()} if page.get("assignments") else sorted(mismatch)
+        )
+    if receipt.get("confirmed"):
+        confirmation = receipt["confirmed"].partition(" window ")[0]
+        receipt["confirmed"] = confirmation.replace("/? ? effort unverified", "/effort unverified")
+    if page.get("error_code") and (page.get("submission") in ("unknown", "rejected") or page.get("retry_safe")):
+        fields = (
+            "retry_safe",
+            "retryable",
+            "request_key_reusable",
+            "suggested_action",
+            "terminal_state",
+            "retry_after_ms",
+        )
+        receipt.update({k: page[k] for k in fields if k in page})
+    if not receipt.get("next_call") and page.get("suggested_action"):
+        receipt["suggested_action"] = page["suggested_action"]
+    if receipt.get("status") == "outputs_incomplete":
+        receipt.pop("outcome", None)
+        receipt.pop("error_code", None)
+    if receipt.get("next_call") or len(json.dumps(receipt)) > 450:
+        for key in ("text_omitted", "batch"):
+            receipt.pop(key, None)
+    if parts := page.get("assignments"):
+        receipt.pop("confirmed", None)
+        receipt["assignments"] = [wait_receipt(part, generation) for part in parts]
+    return receipt
 
 
 NO_FINAL_NEWLINE = "(no final newline)"
@@ -365,29 +435,71 @@ FILE_EXAMPLE = (
     f"No final newline: === END FILE {NO_FINAL_NEWLINE} ==="
 )
 QUESTION_RULE = (
-    " For ordinary questions, answer in text. The caller decides whether to follow up. "
-    "When the caller requests files in your answer, return one complete block per relative path. "
-    "Use exactly === FILE: path === for text or === FILE: path (base64) === for binary data. "
-    "Replace path with the requested name. Put each delimiter on its own line. "
+    " Answer questions in text. Return requested files as one complete block per relative path. "
+    "Use === FILE: path === for text or === FILE: path (base64) === for binary. "
+    "To copy an attached image exactly, replace the base64 body with @input followed by a space "
+    "and its input path. Put each delimiter on its own line. "
     "Close each block with === END FILE ===. Encode literal FILE markers as base64. Follow these examples."
     + FILE_EXAMPLE
     + "\n"
     + client_platform()
 )
-_RESULT_OPTIONS = (
-    "Read member. last_completed (latest finished turn), last_successful (latest success). "
-    "all reads batch. ack logs delivery. "
-)
-RESULT_DESCRIPTION = (
-    _RESULT_OPTIONS + "extract_files adds hashes. save_to + limit or offset>0 sets save_scope=page_only. Check eof."
-)
+_RESULT_OPTIONS = "Read batch/member turn. last_completed=finished, last_successful, all. ack=delivery. "
+RESULT_DESCRIPTION = _RESULT_OPTIONS + "save_scope=page_only. Check eof, hashes."
 REMOTE_RESULT_DESCRIPTION = (
-    _RESULT_OPTIONS + "For file_output_disabled, use extract_files for content. "
-    "save_to with limit or offset>0 sets save_scope=page_only. Check eof."
+    _RESULT_OPTIONS + "file_output_disabled? extract_files returns content. save_scope=page_only. Check eof."
 )
-ADOPT_DESCRIPTION = "Take ownership after exit."
-CLOSE_DESCRIPTION = "Close after pickup. Ends queued sends."
-CAPABILITIES_DESCRIPTION = "Check models. refresh=true adds cloud."
+ADOPT_DESCRIPTION = "Take ownership."
+CLOSE_DESCRIPTION = "Close worker."
+CAPABILITIES_DESCRIPTION = "Check models. refresh=true."
+
+
+def fork_observations(ledger):
+    """Bound the read and count members, never the batch sum or a follow-up."""
+    if not hasattr(ledger, "read_records"):
+        return None
+    try:
+        records = ledger.read_records(max_records=500, max_bytes=2**20)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(records, list):
+        return None
+    values = []
+    for row in records:
+        if (
+            row.get("plane") != "dot_worker"
+            or row.get("request_kind") != "spawn"
+            or row.get("environment") == "managed"
+            or type(row.get("fork_ms")) is not int
+            or row["fork_ms"] <= 0
+        ):
+            continue
+        if row.get("estimated_tokens") or row.get("usage_partial") or row.get("status") != "completed":
+            continue
+        members = row.get("member_usage") or [row]
+        if not isinstance(members, list) or (not row.get("member_usage") and row.get("helper_diagnostics")):
+            continue
+        for member in members:
+            if not isinstance(member, dict):
+                continue
+            n = member.get("input_tokens")
+            if (
+                member.get("usage_known")
+                and member.get("model_calls") == 1
+                and not member.get("usage_partial")
+                and member.get("status") == "completed"
+                and type(n) is int
+                and n > 0
+            ):
+                values.append(n)
+    if values:
+        return dict(
+            min=min(values),
+            max=max(values),
+            samples=len(values),
+            scope="Profile first turns including prompts, all models.",
+        )
+    return None
 
 
 # --- server instructions ---
@@ -396,13 +508,15 @@ CAPABILITIES_DESCRIPTION = "Check models. refresh=true adds cloud."
 def server_instructions(
     *, allow_codex_credits: bool, max_wait: int, page_chars: int, remote_files: bool = False, tool_set: str = "agents"
 ) -> str:
+    from .worker_plane import fork_concurrency
+
     codex = "backend=codex requires --allow-codex-credits. "
     if allow_codex_credits:
         codex = "Use backend=codex only when the user requests Codex credits. "
         if tool_set == "full":
             codex = "This server was started with --allow-codex-credits. " + codex
     files = (
-        "Without --mcp-result-root, send inline files. Extract and write locally. "
+        "Without --mcp-result-root, inline files and write locally. "
         if remote_files
         else "Check roots before writing. "
     )
@@ -411,11 +525,12 @@ def server_instructions(
         + codex
         + "Check agent_capabilities (managed: refresh=true). "
         + files
-        + f"Use agent_spawn for up to {MAX_ASSIGNMENTS} assignments. "
-        f"Track up to {MAX_RUNNING_WORKERS} running workers with agent_list. "
-        f"Poll agent_wait for up to {max_wait} s. Answer needs_input with agent_send. "
-        f"Each agent_result page holds {page_chars} characters. "
-        "Verify route, fallback and settings. After owner exit use agent_adopt. Export before agent_close."
+        + f"agent_spawn: {MAX_ASSIGNMENTS} assignments max. "
+        f"agent_list: {MAX_RUNNING_WORKERS} running workers max. "
+        f"{fork_concurrency()} forks/profile across processes. Session ranks. ETA needs samples. "
+        f"agent_wait \u2264{max_wait}s. needs_input: agent_send. "
+        f"agent_result: {page_chars} characters/page. "
+        "Verify route, fallback and settings. agent_adopt after exit. Export before agent_close."
     )
     return INDEX + "\n" + guide if tool_set == "full" else guide
 
@@ -446,10 +561,9 @@ def limits(*, max_wait: int, page_chars: int, max_window: int = CONTEXT_WINDOW_F
             "input_file_bytes": MAX_INPUT_FILE_BYTES,
             "input_total_bytes": MAX_INPUT_TOTAL_BYTES,
             "delivery": (
-                "All files count toward the input limits after base64 decoding. "
-                "Direct workers share inline_total_bytes across path text, inline text and decoded text. "
-                "Media uses media_file_bytes and media_total_bytes. Managed files skip the direct text limit. "
-                "Use a unique destination for each file."
+                "Limits count decoded base64 bytes. Direct text shares inline_total_bytes across paths and inline. "
+                "Media uses media_file_bytes and media_total_bytes. Managed files skip the text limit. "
+                "Use unique destinations."
             ),
             "managed_file_bytes": MAX_INPUT_FILE_BYTES,
             "managed_total_bytes": MAX_INPUT_TOTAL_BYTES,
@@ -471,15 +585,17 @@ WINDOW_DEFAULTS = {
     "integer": "explicit",
     "dots_default_context_window": "maximum tokens",
     "usual_effective_percent": 95,
-    "window_policy": "For mixed policies check windows per assignment.",
-    "resolved_context_window": "Requested tokens before adjustment. Missing standard size means unknown.",
+    "window_policy": "Mixed? See windows.",
+    "resolved_context_window": "Requested tokens before adjustment.",
     "settings.confirmed": "effective window",
 }
 
 
 def capability_summary(report: dict) -> dict:
     """Project the fresh per-call report. Never shorten paths or omit an active refusal."""
-    report["details"] = "Call agent_capabilities with refresh=true for full models, limits, examples and cloud checks."
+    report["details"] = "refresh=true for details."
+    report["file_example"] = FILE_EXAMPLE.strip().split("\n=== FILE: b.bin")[0]
+    report["credits"] = "Dot default. Codex by opt-in only, never fallback."
     # A cold client needs prior observations only while current cloud evidence is missing.
     if "cloud_configs" not in report.get("unknown", ()):
         report["capability_cache"] = {
@@ -494,14 +610,22 @@ def capability_summary(report: dict) -> dict:
         report["skill_advisory_count"] = len(report.pop("skill_advisories"))
     report["worker_unsupported_efforts"] = list(WORKER_UNSUPPORTED_EFFORTS)
     limits = report["limits"]
+    observed = limits["overhead_input_tokens"].get("observed")
     for key in ("managed_tool_output", "managed_cool_down_s", "queue_estimate", "overhead_input_tokens"):
         del limits[key]
+    if observed:
+        limits["overhead_input_tokens"] = {"observed": observed}
     del limits["timeout_s"]["default_managed"]
     for key in ("delivery", "managed_file_bytes", "managed_total_bytes", "artifact_response_bytes"):
         del limits["files"][key]
-    if len(json.dumps(report)) >= 4000:
-        # Keep every name discoverable, with the default model's full row for a first spawn.
+    if report["models"] and (len(report["models"]) > 8 or len(json.dumps(report)) >= 4000):
+        # Store the common list once, plus named exceptions for heterogeneous catalogs.
         report["model_names"] = [row["model"] for row in report["models"]]
+        common = next((m for m in report["models"] if m["model"] == DEFAULT_MODEL), report["models"][0])
+        report["model_efforts"] = {
+            "*": common["efforts"],
+            **{m["model"]: m["efforts"] for m in report["models"] if m["efforts"] != common["efforts"]},
+        }
         report["models"] = [row for row in report["models"] if row["model"] == DEFAULT_MODEL]
         report["models_scope"] = "default only"
     return report
@@ -532,7 +656,7 @@ WINDOW_RULE = (
     "A window of exactly 90% passes. An unconfirmed window remains unknown."
 )
 EFFORT_RULE = (
-    f"The default model is `{DEFAULT_MODEL}`. Explicit effort overrides the server default. "
+    f"The default model is `{DEFAULT_MODEL}`. Explicit effort overrides the server's default guidance. "
     "The server checks `--default-effort`, then `DOT_BRIDGE_DEFAULT_EFFORT`, then a `catalog_effort_hint` "
     "the worker supports. "
     "Fresh `post-install` leaves effort unpinned but upgrades can keep pins. "
@@ -690,7 +814,10 @@ def _limits_block() -> str:
             "| --- | --- |",
             f"| Running workers | {MAX_RUNNING_WORKERS} for each session. Each assignment counts as one worker. "
             "Completed workers that are still open do not count. |",
-            f"| Assignments | 1 to {MAX_ASSIGNMENTS} for each spawn |",
+            "| Forks | Default 2 across processes per profile. Ranks per session. Estimates need samples. |",
+            f"| Assignments | 1 to {MAX_ASSIGNMENTS} for each spawn. Read an assignment with `member_turn=2` "
+            "for its second answer. To free a rejected name before respawning, use "
+            "`agent_close(name='review', release_rejected=true)`. |",
             f"| Wait | Effective cap is the smaller of {DEFAULT_WAIT_S} s and the configured limit "
             f"(`--max-wait-seconds` accepts 1 to {WAIT_CAP_LIMIT_S}). Call `agent_wait` again for more time. |",
             f"| Result page | {DEFAULT_PAGE_CHARS} characters by default |",
@@ -702,15 +829,16 @@ def _limits_block() -> str:
             "Follow-ups inherit the spawn limit unless you override it. |",
             f"| Context window | Dot accepts {DOTS_CONTEXT_WINDOW_MIN} through the model maximum. "
             "A smaller window leaves too little room for the preamble and triggers `context_window_too_small`. |",
-            f"| Managed tool output | {TOOL_OUTPUT_NOTE}. Read chunks under 4 KB. |",
+            "| Managed tool output | Read up to about 512 KB at a time. Check larger reads against the file. |",
             *input_limit_rows(),
-            "| Overhead | An estimate. Costs vary by account and model. "
+            "| Overhead | An estimate. Check `overhead_input_tokens.observed` for the range and sample count. "
+            "First turns include the prompt. "
             f"One fresh fork used {o['fork_input_tokens']} input tokens on its first turn. "
             f"`overhead_input_tokens.measured` reports `{o['measured']}`. "
             f"That includes about {o['fork_ours_tokens']} for the bridge. "
             f"Managed workers used {o['managed_input_tokens']} input tokens. "
             "Check `usage` and `context` with `agent_result(verbose=true, name='review')`. |",
-            "| Managed container | One managed fork per account and one draft per owned configuration. "
+            "| Managed container | The bridge reserves one fork per account and one draft per owned configuration. "
             "Account reservations in `managed-container.json` span profiles. Allow about "
             f"{MANAGED_FIRST_TURN_S} s for startup. Capacity refusals can delay a slot for "
             f"{MANAGED_COOL_DOWN_S} s. Managed assignments queue in order. |",
@@ -721,9 +849,23 @@ def _limits_block() -> str:
     )
 
 
+def documented_errors() -> dict[str, str]:
+    """Include structured delivery outcomes without changing runtime exception messages."""
+    errors = ERROR_CODES.copy()
+    errors["outputs_incomplete"] = (
+        "Check missing_outputs. Follow next_call to repair text blocks or recover managed files before close."
+    )
+    if "input_upload_failed" in errors:
+        errors["input_upload_failed"] = (
+            "Check the upload phase and next_call. Retry a rejected follow-up only when the receipt permits it. "
+            "Never resend an admitted turn."
+        )
+    return errors
+
+
 def _errors_block() -> str:
     rows = ["| Code | Meaning and action |", "| --- | --- |"]
-    rows += [f"| `{code}` | {text} |" for code, text in ERROR_CODES.items()]
+    rows += [f"| `{code}` | {text} |" for code, text in documented_errors().items()]
     rows.append(f"| any other | {UNLISTED_MESSAGE.format(code='code')} |")
     return "\n".join(rows)
 

@@ -127,6 +127,7 @@ class Turn:
             return [*deltas[:2], self.usage(2), None]
         if self.case == "reattach":
             self.rpc.listed_turns[t] = [dict(id=u, status="in_progress")]
+            terminal["result"]["notification"]["turnCompleted"]["params"]["turn"]["items"] = {"values": history}
             self.replayed = self.stage(0) + self.stage(1) + deltas + complete
             return [*deltas[:2], None]
         return lead + deltas + complete
@@ -399,6 +400,7 @@ def test_message_identity_changes(tmp_path, scenario):
             events = turn.stage(0) + turn.stage(1) + turn.finish()
             turn.case = "reattach"
             turn.replayed = events
+            rpc.list_items = Mock(return_value={"items": turn.items})
             return [*events[:-5], None]
         if scenario == "duplicate":
             return [

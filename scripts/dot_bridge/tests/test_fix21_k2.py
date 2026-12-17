@@ -47,7 +47,7 @@ def _contender(root, barrier, pipe, direct):
         barrier.wait(15)
         adoption = tool(d, "adopt", name="race")["structuredContent"]
         barrier.wait(15)
-        roster = call(d, "list", compact=True)["agents"][0]
+        roster = call(d, "list", name="race", compact=True)["agents"][0]
         page = call(d, "result", name="race") if direct else wait_ready(d, ["race"])[0]
         barrier.wait(15)
         claim = call(d, "result", name="race", ack=True, expected_completion_id=page["completion_id"])
@@ -99,7 +99,7 @@ def test_process_race(tmp_path, mode):
     if mode in ("wait", "lost_claim"):
         deliveries.append(original)
     assert sum(p["delivery"] == "first" for p in deliveries) == 1
-    assert all(p["delivery"] in ("first", "redelivered") for p in deliveries)
+    assert all(p["delivery"] in ("first", "reread", "redelivered") for p in deliveries)
     assert len({(p["first_delivered_at"], p["first_delivered_by"]) for p in deliveries}) == 1
     assert datetime.fromisoformat(claims[0]["first_delivered_at"]).tzinfo
     if mode == "direct":
@@ -173,14 +173,14 @@ def test_lost_ack_and_lost_claim(dispatcher):
 def test_claim_batch_and_member_share_records(dispatcher):
     d = start(dispatcher, batch=True)
     _finished(d)
-    page = wait_ready(d, ["team"], all=True, include_text=False)[0]
+    page = wait_ready(d, ["team"], all=True, include_text=False, verbose=True)[0]
     assert all(p["delivery"] == "first" for p in page["assignments"])
     args = dict(name="team", ack=True, expected_completion_id=page["completion_id"])
     assert call(d, "result", **args)["claimed"]
     for part in page["assignments"]:
         prior = call(d, "result", name=part["name"], ack=True, expected_completion_id=part["completion_id"])
         assert prior["claimed"] is False
-        assert prior["delivery"] == "redelivered"
+        assert prior["delivery"] == "reread" and prior["legacy_delivery"] == "redelivered"
     history = call(d, "result", name="team", last_successful=True)
     assert all(p["claimed_by"] == prior["claimed_by"] for p in history["assignments"])
 
@@ -237,7 +237,7 @@ def test_content_only_client_sees_prior_claim(dispatcher):
     loser = tool(d, "result", **args)
     assert "claimed=True" in winner["content"][1]["text"]
     meta = loser["content"][1]["text"]
-    assert "claimed=False" in meta and "delivery=redelivered" in meta
+    assert "claimed=False" in meta and "delivery=reread" in meta and "legacy_delivery=redelivered" in meta
     for key in ("first_delivered_by", "first_delivered_at", "claimed_by", "claimed_at"):
         assert f"{key}={winner['structuredContent'][key]}" in meta
 
@@ -251,13 +251,13 @@ def test_competing_flush_survives_rollback(dispatcher, tmp_path):
     try:
         with wait_delivery():
             first = wait_ready(d, ["team"])[0]
-            assert call(peer, "list")["agents"][0]["undelivered"]
+            assert call(peer, "list", name="team")["agents"][0]["undelivered"]
             second = Context().run(call, peer, "wait", names=["team"], timeout=1)
             assert second["ready"][0]["delivery"] == "redelivered"
             assert second["ready"][0]["delivery_pending"]
         assert not call(d, "list")["agents"][0]["unread"]
         repeated = call(d, "wait", names=["team"], timeout=0)
-        assert repeated["delivery"] == "redelivered"
+        assert repeated["delivery"] == "reread" and repeated["legacy_delivery"] == "redelivered"
         assert repeated["ready"][0]["first_delivered_by"] == first["first_delivered_by"]
         assert "delivery_pending" not in repeated["ready"][0]
     finally:

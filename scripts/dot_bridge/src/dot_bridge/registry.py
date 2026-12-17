@@ -389,10 +389,16 @@ FILES = {
         "D/dot_worker_limit.json",
         "Setup and client",
         "dot_limits",
-        "Worker refusal with an optional retry time from ListTurns",
+        "Per-account worker outcomes and optional retry time",
+    ),
+    "D/dot_worker_limit.json.lock": FileFamily(
+        "D/dot_worker_limit.json.lock", "Setup and client", "dot_limits", "Serializes worker outcome updates"
     ),
     "D/orbit_daily_limit.json": FileFamily(
-        "D/orbit_daily_limit.json", "Setup and client", "dot_limits", "Private Dot daily notice"
+        "D/orbit_daily_limit.json", "Setup and client", "dot_limits", "Per-account room outcomes and daily notices"
+    ),
+    "D/orbit_daily_limit.json.lock": FileFamily(
+        "D/orbit_daily_limit.json.lock", "Setup and client", "dot_limits", "Serializes room outcome updates"
     ),
     "D/upstream-last.json": FileFamily("D/upstream-last.json", "Setup and client", "upstream", "Failure summary"),
     "H/models_cache.json": FileFamily(
@@ -571,6 +577,9 @@ FILES = {
         "Supervisor job and lock",
     ),
     "D/analytics.jsonl": FileFamily("D/analytics.jsonl", "Sessions and reporting", "analytics", "Per-turn telemetry"),
+    "D/analytics.{serial}.jsonl": FileFamily(
+        "D/analytics.{serial}.jsonl", "Sessions and reporting", "analytics", "Rotated telemetry with a 12-digit serial"
+    ),
     "D/analytics.lock": FileFamily("D/analytics.lock", "Sessions and reporting", "analytics", "Ledger lock"),
     "D/quota-preflight.json": FileFamily(
         "D/quota-preflight.json", "Sessions and reporting", "quota_cache", "Quota cache"
@@ -768,6 +777,9 @@ FILES = {
     ),
     "D/env/env-{handle}.lock": FileFamily(
         "D/env/env-{handle}.lock", "Workers and cloud", "env_access", "Standalone startup and cleanup mutex"
+    ),
+    "D/env/attachment.json": FileFamily(
+        "D/env/attachment.json", "Workers and cloud", "env_access", "Short-lived inventory verification digests"
     ),
     "D/env/leases.json": FileFamily(
         "D/env/leases.json", "Workers and cloud", "env_access", "Private handles, lifecycle and cleanup confirmations"

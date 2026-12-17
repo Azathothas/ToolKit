@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Manage cloud workers and snapshots. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check slot lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=be30163f6ff334bd6bfb5737c1e661bf30ef06d5eb2ab58bc4ec9a7ae70dc48e -->
+<!-- bridge-sha256: PinnedSha256=1adf067d01e3699aeb2a25e95feb7a4fee17b988950d6a23e01549dc0b459dcf -->
 
 # dot-bridge-cloud
 
@@ -11,7 +11,7 @@ Use dot-bridge for agent_spawn. Choose dot-bridge-operator for gateways. Choose 
 
 Before delegation, check tools/list and agent_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. Workers use their own shell.
 
-Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.6#subdirectory=scripts/dot_bridge"`. For an upgrade, add `--force` after `install`. For a checkout, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the ToolKit root.
+Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.7#subdirectory=scripts/dot_bridge"`. For an upgrade, add `--force` after `install`. For a checkout, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the ToolKit root.
 
 Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Run `dot_bridge post-install --dry-run` for each CLI home. Review the plan. Run `dot_bridge post-install`. Restart running gateways and affected clients.
 
@@ -26,7 +26,7 @@ dot_bridge needs Codex CLI 0.177.4 or newer. Check with `codex --version`. Packa
 
 Setup downloads Codex CLI 0.177.4 from GitHub (`openai/codex`). It verifies the SHA-256 digest. Windows uses `%LOCALAPPDATA%/DotBridge/tools/codex.exe`. Unix uses `~/.local/share/dot-bridge/tools/codex` by default. If you set `XDG_DATA_HOME`, Unix uses `$XDG_DATA_HOME/dot-bridge/tools/codex`.
 
-The default provider display name is "Dot Bridge". Monthly estimates use the API list price for the same tokens. This estimate is for display only. Dot credits pay for Dot work. Dot publishes no balance.
+The default provider display name is "Dot Bridge". Monthly estimates use the API list price for the same tokens. This estimate is for display only. Dot credits pay for Dot work. The estimate gives no remaining balance.
 
 ## Managed worker on the gateway host
 
@@ -35,24 +35,36 @@ Use Dot credits. Check the route. Wait for the first turn.
 
 inputs_ready covers file staging only. It can be true before startup when you send no files. Before execution, check agent_list. Wait for exec_ready=true and inputs_ready=true.
 
-Each account can run one managed fork and one draft per owned configuration.
+The bridge reserves one managed fork slot per account and one draft slot per owned configuration.
 Profiles on the account share these slots. A capacity refusal delays only the affected slot.
 
 Each profile allows 8 live managed jobs and 64 MiB of input.
 Queued follow-ups count towards both limits. Check `queue_reason` and `queued_s` in `agent_list`.
 Set `queue_timeout_s` for queueing. The default is 300 seconds.
 
-The Dot turn timeout starts at admission (turn creation). It sets an approximate limit on model time. Cancellation and cleanup can take longer. Acquisition and fork use a separate startup budget. First-turn input staging uses turn time.
+The timeout starts at admission or after staging, whichever comes later. It sets an approximate limit on model time. Cancellation and cleanup can take longer. Acquisition and fork use a separate startup budget. First-turn input staging has its own budget.
 
-Check `managed_slot` for forks in `agent_capabilities(refresh=true)`. Run `dot_bridge doctor` for a held reservation.
+Give a managed worker one bounded job per turn. Ask it to keep state in `/workspace/NOTES.md`.
+Use follow-up turns for more work. Check `staging_ms`, the UTC `turn_deadline` and `time_left_s` while running.
+
+Check `managed_slot` for forks in `agent_capabilities(refresh=true)`.
+Poll `agent_capabilities(slot_only=true)` for the fork alone.
+Run `dot_bridge doctor` for a held reservation.
 Use `dot_bridge env gc` to check orphaned reservations. Keep the files if `blocked_check` reports missing evidence.
+
+For `cleanup_pending`, follow `next_call`. Use `dot_bridge env gc --recheck HANDLE` after you find new evidence.
+Check Docker storage with `dot_bridge env info --worker HANDLE --docker`.
 
 For direct commands, try `dot_bridge env start --draft`. A draft slot may be free.
 Use `dot_bridge cloudenv pool add 1` only if you want another configuration. It stays until you delete it.
 
 A worker can keep its container for follow-ups.
 A batch assignment can release its container once the bridge verifies its outputs.
-Follow `next_call` for `outputs_incomplete`. An idle worker can yield to queued work.
+For `outputs_incomplete`, follow `next_call`. Answer questions and read replies before file recovery.
+
+Save verified files with `allow_partial=true`. Keep `unpublished_only=true` when present.
+Verify each export before you accept the proposed `abandon` list. Close checks for late files.
+An idle worker can yield to queued work.
 
 Keep-alive traffic cannot reserve a slot. Session expiry, stream heartbeats and container cleanup are separate.
 Poll status without spending a model turn. After close, verify both the archive and the stopped container.
@@ -112,7 +124,7 @@ If leave is unverified, check the node separately before retrying. Review the re
 ## Compute without model calls
 
 Use `dot_bridge env preflight --target pc` to check readiness without executing anything.
-Run `dot_bridge env start --json`. Managed compute uses a separate quota bucket from Dot models.
+Run `dot_bridge env start --json`. This starts compute without a model turn.
 
 Substitute the returned worker for HANDLE. Verify running state before exec.
 For transfer to local full stdio, start with `dot_bridge env start --allow-adoption`.
@@ -146,7 +158,7 @@ It archives that thread and checks the exact environment for deletion.
 A settled new publication reports `status=published` and `cleanup.phase=deleted`.
 `published_cleanup_pending` means publication succeeded and cleanup still needs confirmation.
 
-Check `cleanup.phase` and `cleanup.observation`. A stale observation cannot prove deletion.
+Check `cleanup.phase`, `cleanup.observed_at` and `cleanup.observation`. A stale observation cannot prove deletion.
 Check `previous_cleanup` even after the newest deletion. Follow the top-level `suggested_action`.
 Use `dot_bridge env gc` to recheck pending cleanup. See `cleanup.recovery` for the individual lease.
 
@@ -158,8 +170,14 @@ Run `dot_bridge cloudenv update` to resume approval. The bridge reuses the key a
 Keep the journal and lease. Run `dot_bridge env status --worker HANDLE` to inspect pending work.
 Pending leases cannot execute commands. Only verified deletion retires a provisioned lease.
 
+The bridge stores short-lived verification digests in `.dot_bridge/env/attachment.json`.
+For `environment_unverified`, check `env status` and the original worker binding.
+Run `dot_bridge env info --worker HANDLE --docker` for the driver, Docker usage and free workspace bytes.
+Commands can reuse an inventory check for 20 seconds. Forks still check the live thread on each attachment.
+
 A legacy lease can lack the original thread. Never substitute a fork.
-Without that binding, ask cloud support to verify deletion. No expiry time is known.
+After new evidence, use `dot_bridge env gc --recheck HANDLE`. Verify the original binding.
+For `cleanup_pending`, follow `next_call`. Without the original binding, ask support to verify deletion.
 
 After deletion, run `dot_bridge env gc`. Updates retain prior receipts. The server controls admission.
 
@@ -420,6 +438,10 @@ dot_bridge env stop --worker HANDLE
 dot_bridge env gc
 ```
 
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `--recheck HANDLE` | `optional` | `Recheck one pending lease and look again for its original onboarding thread.` |
+
 ### env status
 
 `Connection status and phase.`
@@ -445,6 +467,7 @@ dot_bridge env info --worker NAME
 | --- | --- | --- |
 | `--worker WORKER` | `optional` | `An agent_spawn name, a worker key, or a key-hash prefix from workers list.` |
 | `--target {dot-workspace,pc}` | `optional` | `dot-workspace: the Dot's own cloud workspace (explicit opt-in; every verb). pc: this account's connected PC, status and info only: exec, read and write there would run through the cloud relay, outside the desktop app's guard and the Plane 3 recorder, so they are refused.` |
+| `--docker` | `optional` | `Probe daemon driver, disk usage and available workspace space.` |
 
 ### env exec
 
@@ -563,6 +586,7 @@ dot_bridge workers list
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
+| `--force` | `optional` | `Try one worker probe despite a recorded Dot limit.` |
 | `{list,probe,gc,close}` | `required` | `workers action` |
 | `[KEY]` | `optional` | `close: the worker key, or a key-hash prefix from workers list.` |
 | `--model MODEL` | `optional, default gpt-6.2-sol` | `probe: requested model.` |
@@ -749,6 +773,7 @@ dot_bridge cloudenv update
 | `--timeout TIMEOUT` | `optional, default 1800.0` | `Maximum seconds for configuration and publication.` |
 | `--no-wait` | `optional` | `Return before the new version is ready.` |
 | `--show-ids` | `optional` | `Print raw config and version ids.` |
+| `--if-release IF_RELEASE` | `optional` | `Require the published revision offered by cloudenv verify.` |
 
 ### cloudenv build
 

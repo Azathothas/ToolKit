@@ -146,9 +146,10 @@ def test_crash_table(team, point, expected):
         a._store_recovery(r, turn)
     page = read(a, r)
     if point == "before dispatch":
-        assert page["next_call"]["tool"] == "agent_close" and not page["retry_safe"]
-        assert page["next_call"]["arguments"]["expected_generation_id"] == r["id"]
-        assert "original assignments" in page["suggested_action"]
+        step = page["next_call"]
+        assert step["tool"] == "agent_spawn" and page["retry_safe"] and step["template"]
+        assert step["required"] == ["assignments"] and step["arguments"]["request_key"]
+        assert step["arguments"]["expected_generation_id"] == r["id"]
     elif expected == "interrupted":
         assert not page["retry_safe"] and page["terminal_state"] == "unresolved"
         verbose = a._result("job", None, page["next_call"]["arguments"], CTX)
@@ -229,7 +230,10 @@ def test_rootless_backoff(team, monkeypatch):
     monkeypatch.setattr(wp, "reconcile_managed_fork", lambda *args, **kw: None)
     for _ in range(2):
         page = a.call("adopt", {"name": "job"}, NS(http_client=("test", ""), cancel_event=threading.Event()))
-    assert not page["retryable"] and not page["next_call"]
+    assert page["next_call"]["arguments"]["ack"] and not page["retryable"]
+    answer = a._result("job", None, page["next_call"]["arguments"], CTX)
+    assert answer["text"] == "old" and not answer["next_call"] and not answer["retryable"]
+    assert "Cannot verify" in answer["suggested_action"]
 
 
 def test_cancel_intent(team):
@@ -506,4 +510,11 @@ def test_rootless_without_manifest(team):
     a.result_root = None
     row["captures"] = {"1": {"job": {"paths": [], "manifest_hash": "missing"}}}
     view = a._capture_view(row)
-    assert view["outputs_incomplete"] and not view["retryable"] and not view["next_call"]
+    assert view["outputs_incomplete"] and not view["retryable"]
+    assert view["next_call"]["arguments"]["ack"]
+    row.update(owner_transport="http")
+    a.http_principal = row["owner_principal"]
+    a._save(row)
+    answer = a._result("job", None, view["next_call"]["arguments"], CTX)
+    assert answer["text"] == "old" and answer["next_call"] is None
+    assert "missing manifest" in answer["suggested_action"]

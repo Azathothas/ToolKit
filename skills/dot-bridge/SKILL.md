@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close named MCP workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=a1fd462b334f596278feb52f711aa86246d3b51da70032e2067a943933e493e9 -->
+<!-- bridge-sha256: PinnedSha256=8a876f8845d58ec09ced81944e81211caf0e2e1f50f7e79ec7c45101628f01ad -->
 
 # dot-bridge
 
@@ -11,7 +11,7 @@ Use dot-bridge for agent_spawn. Choose dot-bridge-operator for gateways. Choose 
 
 Before delegation, check tools/list and agent_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. Workers use their own shell.
 
-Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.6#subdirectory=scripts/dot_bridge"`. For an upgrade, add `--force` after `install`. For a checkout, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the ToolKit root.
+Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.7#subdirectory=scripts/dot_bridge"`. For an upgrade, add `--force` after `install`. For a checkout, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the ToolKit root.
 
 Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Run `dot_bridge post-install --dry-run` for each CLI home. Review the plan. Run `dot_bridge post-install`. Restart running gateways and affected clients.
 
@@ -26,7 +26,7 @@ dot_bridge needs Codex CLI 0.177.4 or newer. Check with `codex --version`. Packa
 
 Setup downloads Codex CLI 0.177.4 from GitHub (`openai/codex`). It verifies the SHA-256 digest. Windows uses `%LOCALAPPDATA%/DotBridge/tools/codex.exe`. Unix uses `~/.local/share/dot-bridge/tools/codex` by default. If you set `XDG_DATA_HOME`, Unix uses `$XDG_DATA_HOME/dot-bridge/tools/codex`.
 
-The default provider display name is "Dot Bridge". Monthly estimates use the API list price for the same tokens. This estimate is for display only. Dot credits pay for Dot work. Dot publishes no balance.
+The default provider display name is "Dot Bridge". Monthly estimates use the API list price for the same tokens. This estimate is for display only. Dot credits pay for Dot work. The estimate gives no remaining balance.
 
 ## Client setup
 
@@ -54,7 +54,7 @@ Both backends share the same result shape, error codes and paging. Only Dot supp
 
 HTTP limits workspace reads to `--allowed-file-root`. Dot routes cannot confirm Fast. HTTP rejects nondefault tiers with 400 `unsupported_service_tier`.
 
-The default model is `gpt-6.3-astra`. Explicit effort overrides the server default. The server checks `--default-effort`, then `DOT_BRIDGE_DEFAULT_EFFORT`, then a `catalog_effort_hint` the worker supports. Fresh `post-install` leaves effort unpinned but upgrades can keep pins. By default, `setup-profile` and remote setup pin `xhigh`. Without a usable hint, workers use `medium` or the first supported effort in a limited catalog.
+The default model is `gpt-6.3-astra`. Explicit effort overrides the server's default guidance. The server checks `--default-effort`, then `DOT_BRIDGE_DEFAULT_EFFORT`, then a `catalog_effort_hint` the worker supports. Fresh `post-install` leaves effort unpinned but upgrades can keep pins. By default, `setup-profile` and remote setup pin `xhigh`. Without a usable hint, workers use `medium` or the first supported effort in a limited catalog.
 
 Dot `context_window` choices
 
@@ -118,13 +118,13 @@ The gateway operator sets the default with `--default-effort` or `DOT_BRIDGE_DEF
 For delegation, call `agent_capabilities()`. Check enabled backends, models, efforts, context windows and limits.
 Check `status` for pending, stale or partial results. Check `models_age_s` for catalog age. For a large catalog, check `model_names` for other models.
 
-Call `agent_capabilities(refresh=true)` for full model rows, overhead, examples, cloud checks and the managed container slot. Only Codex reports reset windows. The Dot reset time is unknown.
+Call `agent_capabilities(refresh=true)` for full model rows, overhead, examples, cloud checks and the managed container slot. Use `agent_capabilities(slot_only=true)` to check just the managed fork slot. Check `retry_after_s` during cooldown.
 
 
 Check `quota.limits` for recent Dot refusals. A success on that plane clears the refusal. Evidence expires after a day.
 
 A typed ListTurns refusal can supply `retry_after`. The bridge interprets the clock as the next occurrence in UTC.
-Check `observed_at` and `age_s` before retrying. Dot publishes no balance.
+Check `observed_at` and `age_s` before retrying. Treat refusals as observations. They do not give a balance.
 
 ## Spawn
 
@@ -143,7 +143,13 @@ A profile with no fork source seeds one once under a profile lock. The default `
 
 A batch takes 1 to 4 assignments. Each has a worker and can override the default `model`, `effort` and `context_window` for that spawn. With `assignments`, the optional top-level `prompt` gives all workers the same preamble. All workers are ephemeral. Omit `ephemeral` or set it to `true`.
 
+Use top-level `files` for common inputs. Put private inputs in `assignments[].files`.
+Check `assignment_files` on the receipt. For example, share `files=["brief.md"]` and give only `edge` its own `files=["limits.py"]`.
+A private file plan requires separate workers. The bridge refuses a shared room fallback for that plan.
+
 Read a finished assignment while the others run. For example, use `agent_wait(names=["edge"])` or `agent_result(name="edge")`. Use `agent_send(name="edge", message="Check the boundary.")` to follow up with that worker. Send to the spawn name to reach all assignments.
+
+Use `agent_result(name="copy", member_turn=2)` for the second turn of `copy`. Omit `turn` and `snapshot`.
 
 Use unique worker names. Turn numbers count across the batch. Receipts mark this with `turn_scope=batch`. After the initial turn, `edge` can get turn 2 and `copy` turn 3. Keep the assignment name, batch and turn together. For different efforts, the roster shows `effort: mixed` and an `assignments` map.
 
@@ -153,11 +159,16 @@ Without `environment` a Dot worker answers from its own reasoning and runs no to
 Use managed storage for audio and opaque binaries. For small binaries, send base64 as text in a `content` field.
 
 For inline text, send `path` and `content`. For binary files, send `path` and `data_base64` with optional `mimeType` and `detail`.
-Use a distinct path for each file. Error messages count from zero, so `files[1].data_base64` means the second file.
+Use distinct paths within each worker. Different workers can reuse a path. Error messages count from zero, so `files[1].data_base64` means the second file.
 
 MCP image, audio and embedded resource blobs keep URIs inert. HTTP without roots accepts inline objects only.
 Each call accepts 32 files. Each file can use 8 MiB, up to 32 MiB total.
 The bridge counts decoded bytes for base64. Direct workers share a 256 KiB UTF-8 limit across path text, inline text and decoded text.
+
+The bridge accepts up to 40 pages per PDF and 40 converted media parts in total.
+For `media_too_large`, check the reported budget. Split long PDFs across calls.
+Each page adds an image and can add text. Send only the pages each worker needs.
+ASSUMED for planning, a 36-page example adds about 64,456 input tokens per worker at one token per image patch and four characters per text token.
 
 See Limits for media. Request managed outputs by relative path. Export artifacts before close. Restore them with `files`.
 
@@ -172,13 +183,28 @@ Only the full tool set offers `env_exec`. Check `env_status` before using it. Ch
 
 ## Getting the answer
 
-Use `agent_wait(include_text=false)` for status, `total_chars`, `total_bytes` and `first_line` (at most 160 characters). For file size, use `total_bytes` (UTF-8 bytes). Use `total_chars` for paging.
+Use `agent_wait(include_text=false)` for a short receipt with status and `total_bytes` in UTF-8.
+Add `verbose=true` for `total_chars`, `first_line` (up to 160 characters), route and delivery details.
+Use `agent_result` to page through text or read a long question.
 
-This wait consumes the inbox entry. A normal result read leaves it undelivered. Use `agent_result(name="notes", ack=true)` to collect that answer instead. Fetch the full answer with `agent_result(name="notes", save_to="notes.md")` before closing.
+A short wait collects the inbox entry. It leaves the answer unread.
+For `unread_results`, follow each proposed `agent_result` with `ack=true` through the final page.
+A plain result read leaves delivery unchanged. Use `agent_result(name="notes", ack=true)` to collect that answer instead. Fetch the full answer with `agent_result(name="notes", save_to="notes.md")` before closing.
 
 By default `agent_wait` puts the answer first in both `text` and the content blocks. Use `agent_result` with `offset` for longer answers.
 
 Worker token totals include cached input. Report coordinator totals separately when available. Check `route` and `fallback` on every turn. `verbose=true` adds full `settings` even when saving or extracting files. A batch turn shows each worker after a `=== name ===` line, and `assignments` lists them.
+
+Declare `outputs=["src/main.py"]` on the spawn or send. A text worker must return a FILE block for each declared path.
+For `outputs_incomplete`, check `missing_outputs`. A repair can start another turn. Use the suggested key once.
+
+Check `omitted_from_earlier_turns` after batch extraction. The check compares paths across the entire batch.
+When members reuse a path, fetch each version by member and turn. Use separate destinations.
+
+`unchanged_since_turn` maps each unchanged path to an earlier turn. The bridge compares bytes and, for managed files, modification times.
+Use `require_fresh=true` with `extract_files=true` or `export_artifacts=true`. Omit `save_to`.
+The bridge refuses unchanged files, `stale_outputs`, `freshness_unknown` and files without declared proof before writing.
+
 To keep code out of your context, ask the workers for file blocks and write them straight to disk:
 
 ```text
@@ -197,6 +223,7 @@ Use base64 for binary files or literal FILE markers in documentation. Each `\n` 
 - Text block - `=== FILE: a.txt ===\nhi\n=== END FILE ===`
 - Text fence - ```` ```text path=a.txt\nhi\n``` ````
 - Binary block - `=== FILE: b.bin (base64) ===\nAA==\n=== END FILE ===`
+- Attached image - `=== FILE: copy.png (base64) ===\n@input photo.png\n=== END FILE ===` copies the original bytes. Use the exact input path for that worker.
 - Binary fence - ```` ```base64 filename="b.bin"\nAA==\n``` ````
 - Text without a final newline - `=== FILE: a.txt ===\nhi\n=== END FILE (no final newline) ===`
 
@@ -205,9 +232,21 @@ Use `strip_prefix="work"` with `dest="work/round"` to export `work/copy` as `wor
 The bridge strips the folder from matching paths only. It keeps each assignment folder.
 If no path matches or two paths would collide, the bridge refuses the export.
 
+Give each FILE block a distinct path. Conflicts can give `manifest_checked=false`.
+For an existing destination, choose another `dest` or explicitly permit replacement.
+
 During `phase=capture`, check `capture.files_done`, `files_total`, `bytes`, `last_remote_observation` and `workspace_reachable`.
-For `outputs_incomplete`, inspect `missing_outputs`. Follow `next_call` to collect the original bytes without a model turn.
-After owner exit, use `agent_adopt` with the batch name. Keep the workspace open until the bridge verifies every output.
+After owner exit, adopt the batch. Check `agent_list` during recovery. Follow the latest `next_call`.
+
+Skip old questions marked `question_current=false`. Answer open questions and read outstanding replies first. Keep the proposed `outputs` when answering a question.
+For a retry template, fill `required` from the original call. Stop if the outcome remains uncertain.
+
+Use the proposed partial export with `export_artifacts=true`, `allow_partial=true` and `inline_artifacts=false`. Omit `ack` for that export.
+Keep the suggested destination. For `unpublished_only=true`, select one member and one turn.
+This skips files with matching export receipts. Verify the actual bytes under `written`.
+
+To give up missing paths, use the exact `agent_close` call with `expected_generation_id` and `abandon`.
+The bridge checks again for late files. Review any new evidence before you retry.
 
 Closing with `discard_unread=true` can lose the only copy.
 Exports and text saves report each path, byte count and SHA-256 hash in `written` under `result_root`.
@@ -246,14 +285,17 @@ agent_list()
 ```
 
 - Wait between your own tasks and before you finish. Repeat the wait while work remains. One wait lasts at most 30 s or the lower server limit. The server refuses longer waits before collecting results. Call `agent_wait` again to keep waiting.
-- The inbox delivers each completed turn once per session. Another session may see `delivery=redelivered`. Check `first_delivered_by` and `first_delivered_at`. A pending delivery still needs confirmation.
+- The inbox delivers each completed turn once per session. After collection, the same session sees `delivery=reread` and another session sees `delivery=redelivered`. Check `first_delivered_by` and `first_delivered_at`. A pending delivery still needs confirmation.
 - Read the result before taking external action. Call `agent_result` with `ack=true` and `expected_completion_id` set to the returned `completion_id`.
 - Act only on `claimed=true`. A lost reply preserves the claim. Check `claimed_by` and `claimed_at` before any manual recovery.
 - An ordinary acknowledgement collects the result for your session. It gives no exclusive claim. Use `next_offset` with `agent_result` for more pages.
 - A follow-up goes to the same worker, which keeps its history. Follow-ups to distinct direct workers can run together. One follow-up can queue per target during a turn. `interrupt=true` stops the turn and replaces a queued follow-up. Interrupting a managed upload releases its container. Check `agent_wait` for a numbered `follow_up: dropped` result if the worker closes or loses its container.
-- A follow-up inherits the spawn's timeout unless it passes `timeout_s`. The Dot turn timeout starts at admission (turn creation). It sets an approximate limit on model time. Cancellation and cleanup can take longer. Acquisition and fork use a separate startup budget. First-turn input staging uses turn time.
+- A follow-up inherits the spawn's timeout unless it passes `timeout_s`. The timeout starts at admission or after staging, whichever comes later. It sets an approximate limit on model time. Cancellation and cleanup can take longer. Acquisition and fork use a separate startup budget. First-turn input staging has its own budget.
 - After timeout or cancellation, check `terminal_state` and `next_call`. If a draft exists, use `allow_partial=true` with `save_to`.
 - Set `queue_timeout_s` separately. An expired queue wait returns `queue_timeout`.
+- To correct one direct worker, use `agent_send(name="edge", interrupt=true, message="Check again")`. This keeps its history.
+- To start fresh, collect unread answers and call `agent_close(name="edge")`. Wait for queued broadcasts first. Managed batches and shared room workers need a batch stop.
+- For `stopping`, repeat close with `expected_generation_id`. Reuse the name only after `name_free=true`. Use a new request key. Address remaining members separately.
 - Use the batch name to close or adopt a batch. `agent_close` archives the remote threads and reports `remote_archive` as `confirmed`, `not_needed`, `failed` or `pending`. Collect outstanding results with `agent_wait`. For pending fork cleanup, check `agent_list`. Follow `retry_advice` after `retry_after_s` seconds. Only `container=stopped` confirms a stop.
 - For fork cleanup, `unknown` means the bridge lacks evidence. `ambiguous` means it cannot identify the fork safely. With `fork_final=true`, review the warning before repeating work. Otherwise repeat `agent_close` after the indicated delay.
 - With `_meta.progressToken`, `agent_wait` reports phases, summary updates, tool names and short output previews about once a second. Live previews stay in the worker's MCP process.
@@ -269,23 +311,28 @@ agent_list()
 
 | Fact | Value |
 | --- | --- |
-| Containers | Profiles share one managed fork per account. Each owned configuration has its own draft slot. A capacity refusal delays only that slot. Check `agent_list` for `assignment_status` and `queue_position`. |
+| Containers | The bridge reserves one fork slot per account and one draft slot per owned configuration. A capacity refusal delays only that slot. Check `agent_list` for `assignment_status` and `queue_position`. |
 | Machine | Check `cw-session-start --status` on the named worker. The base runs as `agent` without sudo. Use `uv` or install packages in a virtual environment. |
 | Configuration | The operator's cloud worker provides `cw-session-start`, `rootbox`, `/workspace/AGENTS.md` and skills in `~/.agents/skills`. Check `settings.confirmed.*.environment_config`. Check `source` and `fallback`. An unavailable explicit selection blocks admission. |
 | First turn | Allow 50 to 201 s for provisioning. Stale content can block admission. Run `dot_bridge cloudenv update`. Run `dot_bridge cloudenv verify` before retrying. |
 | Writes | With `allow_writes=false`, the whole file system stays read-only, including `/workspace`, `/tmp` and `~`. Use `allow_writes=true` for builds. Check `environment_config.thread_sandbox` for `workspace_write` or a refusal. |
 | Lost writes | If `/workspace` becomes read-only, the worker ends with `WRITE_ACCESS_LOST`. Check `write_access_lost`. Close the worker. Spawn again. |
-| Network | On by default through the proxy. `network=false` uses the offline configuration with networking disabled and a blank installer by default. Overrides can add setup and skills. The server creates it on first use and refuses to run if verification fails. The bridge verifies the disabled network policy at fork time. The platform can still supply `https_proxy` and `GH_TOKEN`. The bridge sets neither. Keep credentials private. File transfers use the platform control service. The bridge does not independently measure egress on each run. `connecting` means the container is still starting. |
+| Network | On by default through the proxy. `network=false` uses the offline configuration with networking disabled and a blank installer by default. Overrides can add setup and skills. The server creates it on first use and refuses to run if verification fails. The bridge verifies the disabled network policy at fork time. Check the guest environment for inherited variables. Keep credentials private. File transfers use the platform control service. The bridge does not independently measure egress on each run. `connecting` means the container is still starting. |
 | Assignments | Managed batches run serially, each with a fresh container. |
 | Lifetime | A single worker keeps its container until `agent_close` or another queued job needs the slot. Batch containers close after each assignment. Results remain readable until `agent_close`. |
 | Compaction | The bridge sets automatic compaction at 75% of the configured `context_window`. |
 | Counters | Each answer reports `requests`, `context_tokens`, `compactions`, `context_reset` and cumulative tokens under `context`. |
 | Recap | After mid-turn compaction, the client recaps the first and latest turns on the next turn. Check `recap_chars`. Repeat essential rules in follow-ups. Ask the worker to keep state in `/workspace/NOTES.md`. |
-| Tool output | The server truncates each output at about 4 KB. It can summarize parallel results together. Request small chunks. Verify counts or checksums. |
+| Tool output | Read up to about 512 KB per command, less to save tokens. Check the middle of larger reads against the file. Verify counts or checksums. |
 | Files in | The bridge writes `files` into `/workspace`. On the first turn the worker waits for `/workspace/.dot-bridge-inputs`. Check `staging` in `agent_list` for phase, elapsed seconds and timeout. Do not send secrets. |
+| Transfer | Check `input_route` for the upload method and `route` for the worker. The bridge can group three or more files up to 4 MiB each. Larger files transfer separately. |
+| Upload failure | For `input_upload_failed`, check the phase and path. Follow `next_call`. Never resend an admitted turn. |
+| Early answer | If `inputs_used=false`, the answer excludes staged files. Inspect `input_note` on the full result. |
+| Cancellation | `input_commit=uncertain` means the marker may exist. `committed` confirms the upload only. Check admission before retrying. |
 | Staging connection | Allow 120 seconds to connect. |
 | Staging step | Directory creation, each file and the marker each get 30 seconds. |
-| Staging total | Allow up to 210 seconds within the remaining budget. Follow-up uploads precede admission. |
+| Staging total | First-turn staging has its own 210 seconds. Follow-up uploads precede admission. Check `staging_ms`, the UTC `turn_deadline` and `time_left_s` while running. |
+| Planning | Give a managed worker one bounded job per turn. Ask it to keep state in `/workspace/NOTES.md` and use follow-up turns for more work. |
 
 Add `tailnet=true` for an operator-managed join after turn 1. The operator needs an API access token or an OAuth client. Invalid credentials can block spawn. Later join errors can leave the turn intact. See `dot_bridge tailnet setup --help` on the operator PC.
 
@@ -295,21 +342,22 @@ Add `tailnet=true` for an operator-managed join after turn 1. The operator needs
 | Setting | Value |
 | --- | --- |
 | Running workers | 8 for each session. Each assignment counts as one worker. Completed workers that are still open do not count. |
-| Assignments | 1 to 4 for each spawn |
+| Forks | Default 2 across processes per profile. Ranks per session. Estimates need samples. |
+| Assignments | 1 to 4 for each spawn. Read an assignment with `member_turn=2` for its second answer. To free a rejected name before respawning, use `agent_close(name='review', release_rejected=true)`. |
 | Wait | Effective cap is the smaller of 30 s and the configured limit (`--max-wait-seconds` accepts 1 to 120). Call `agent_wait` again for more time. |
 | Result page | 6000 characters by default |
-| Turn timeout | `timeout_s` on `agent_spawn` and `agent_send`, 1 to 1800 s. Default 240, or 900 for a managed worker. A follow-up without `timeout_s` inherits the spawn's. The Dot turn timeout starts at admission (turn creation). It sets an approximate limit on model time. Cancellation and cleanup can take longer. Check `partial` after `turn_timeout`. |
+| Turn timeout | `timeout_s` on `agent_spawn` and `agent_send`, 1 to 1800 s. Default 240, or 900 for a managed worker. A follow-up without `timeout_s` inherits the spawn's. The timeout starts at admission or after staging, whichever comes later. It sets an approximate limit on model time. Cancellation and cleanup can take longer. Check `partial` after `turn_timeout`. |
 | Queue timeout | Set `queue_timeout_s` from 1 to 1800 seconds. The default is 300 seconds. Expiry returns `queue_timeout`. Follow-ups inherit the spawn limit unless you override it. |
 | Context window | Dot accepts 56000 through the model maximum. A smaller window leaves too little room for the preamble and triggers `context_window_too_small`. |
-| Managed tool output | each tool output the worker sees is cut to about 4 KB, and many parallel calls come back as one summary. Read chunks under 4 KB. |
+| Managed tool output | Read up to about 512 KB at a time. Check larger reads against the file. |
 | Input files | Up to 32 files per call. Use distinct destination paths. All types share 8 MiB per file and 32 MiB total. |
 | Path text | Direct workers count UTF-8 bytes from disk toward the shared 256 KiB text limit. |
 | Inline text | Direct workers count `content` toward the same 256 KiB UTF-8 total. |
 | Base64 | Count decoded bytes. Allow 8 MiB per file and 32 MiB total. Decoded direct text also counts toward 256 KiB. |
 | Media | 8 MiB each, 32 MiB total. Media skips the text limit. Pixel and duration limits also apply. |
 | Managed files | 8 MiB each, 32 MiB total. Managed workers skip the direct text limit. |
-| Overhead | An estimate. Costs vary by account and model. One fresh fork used 33821 input tokens on its first turn. `overhead_input_tokens.measured` reports `first turn on a Dot fork with inherited context, one account, gpt-6.3-astra, low, 2026-12-14`. That includes about 375 for the bridge. Managed workers used 35000 to 60000 input tokens. Check `usage` and `context` with `agent_result(verbose=true, name='review')`. |
-| Managed container | One managed fork per account and one draft per owned configuration. Account reservations in `managed-container.json` span profiles. Allow about 50 to 201 s for startup. Capacity refusals can delay a slot for 5 to 600 s. Managed assignments queue in order. |
+| Overhead | An estimate. Check `overhead_input_tokens.observed` for the range and sample count. First turns include the prompt. One fresh fork used 33821 input tokens on its first turn. `overhead_input_tokens.measured` reports `first turn on a Dot fork with inherited context, one account, gpt-6.3-astra, low, 2026-12-14`. That includes about 375 for the bridge. Managed workers used 35000 to 60000 input tokens. Check `usage` and `context` with `agent_result(verbose=true, name='review')`. |
+| Managed container | The bridge reserves one fork per account and one draft per owned configuration. Account reservations in `managed-container.json` span profiles. Allow about 50 to 201 s for startup. Capacity refusals can delay a slot for 5 to 600 s. Managed assignments queue in order. |
 | Host timeout | Codex defaults to `tool_timeout_sec = 300`. Other hosts set their own limits. Poll asynchronous work with `agent_wait`. Keep synchronous calls like `env_exec` inside the host timeout or raise it first. |
 <!-- agent_spec:end limits -->
 
@@ -325,7 +373,7 @@ Add `tailnet=true` for an operator-managed join after turn 1. The operator needs
 
 ## Errors
 
-Every failure has an `error_code`. Refusals also carry `code`. The table gives default guidance. A result can include more specific instructions.
+Check `status` on short receipts. Detailed failures give `error_code`. Refusals also carry `code`. Follow the turn-specific `next_call` first. Check admission before you apply generic retry advice.
 
 <!-- agent_spec:begin errors -->
 | Code | Meaning and action |
@@ -347,7 +395,7 @@ Every failure has an `error_code`. Refusals also carry `code`. The table gives d
 | `batch_failed` | Every assignment failed. Causes differ. Inspect failed_members. Follow next_call. |
 | `batch_aborted` | A sibling could not start. Check member_actions with agent_result on the batch. |
 | `newer_turn_pending` | Older servers refused exports while work was pending. Wait or pin a completed turn. |
-| `generation_mismatch` | expected_generation_id does not match. Call agent_list for generation_id. |
+| `generation_mismatch` | The expected_generation_id ended or was replaced. Check agent_list before new work. |
 | `completion_mismatch` | The completion does not match this worker and turn. Check agent_wait. |
 | `worker_closing` | The worker is closing. Collect outstanding results with agent_wait. Repeat agent_close. |
 | `unknown_id` | No worker or resource matches that name or ID. Check agent_list or the resource list. |
@@ -367,11 +415,11 @@ Every failure has an `error_code`. Refusals also carry `code`. The table gives d
 | `cloud_env_busy` | The requested fork or draft slot is busy or cooling down. Check agent_list and dot_bridge doctor. Close an idle worker with agent_close or follow the recovery advice. Wait retry_after_s seconds before retrying. |
 | `cloud_env_expired` | The lease is unavailable or has ended. Check env status in the original session. Start a new environment for fresh compute. |
 | `cloud_env_connecting` | The cloud environment is connecting. Retry in 5 seconds. |
-| `cloud_env_config_error` | Run `dot_bridge cloudenv verify`. For stale content run `dot_bridge cloudenv update`. |
+| `cloud_env_config_error` | Run `dot_bridge cloudenv verify`. For stale content run `dot_bridge cloudenv update` (usually 80 to 140 seconds). |
 | `environment_unverified` | The bridge could not verify the cloud environment's identity or receipt, so it did not use it. Run `dot_bridge cloudenv verify`. Check pending items after `dot_bridge env gc`. |
 | `environment_unsupported` | That environment is not available to workers. Use environment=managed or none. |
 | `network_isolation_unsupported` | The offline config could not be verified. The worker did not start. |
-| `input_upload_failed` | The input files could not be written into the container. Close and spawn again. |
+| `input_upload_failed` | Check the upload phase and next_call. Retry a rejected follow-up only when the receipt permits it. Never resend an admitted turn. |
 | `worker_unavailable` | No Dot worker could be forked. Tell the user; do not switch backend silently. |
 | `worker_lost` | The worker cannot continue its history. Follow next_call. Check agent_list before repeating work. |
 | `worker_released` | The worker was released while the turn started. Spawn again. |
@@ -386,22 +434,22 @@ Every failure has an `error_code`. Refusals also carry `code`. The table gives d
 | `request_key_retired` | This worker closed. You cannot reuse a closed worker's key for seven days. This applies to request_key under the same spawn name. Call agent_spawn with a fresh request_key. |
 | `request_key_conflict` | This key identifies another request. You cannot reuse a closed worker's key for seven days. This applies to request_key under the same spawn name. Use a new request_key for new work with agent_spawn or agent_send. |
 | `stream_lost` | The bridge could not verify the final answer. For a partial draft, call agent_result with save_to and allow_partial=true. |
-| `queue_timeout` | The queue wait expired before admission. Check agent_list before retrying. |
-| `turn_timeout` | Startup or execution timed out. Check submission and next_call before retrying. The Dot turn timeout starts at admission (turn creation). It sets an approximate limit on model time. Cancellation and cleanup can take longer. For a partial draft, call agent_result with save_to and allow_partial=true. |
+| `queue_timeout` | The queue wait expired before admission. Follow next_call. Check agent_list for queue position. |
+| `turn_timeout` | Startup or execution timed out. Check submission and next_call before retrying. The timeout starts at admission or after staging, whichever comes later. It sets an approximate limit on model time. Cancellation and cleanup can take longer. For a partial draft, call agent_result with save_to and allow_partial=true. |
 | `context_window_too_large` | The context_window exceeds the model limit. Call agent_capabilities with refresh=true for model bounds. |
 | `context_window_too_small` | That context_window leaves no room above the worker's preamble. Use at least 56000. |
 | `cancelled` | The turn stopped before completion. Call agent_list to check for pending work. |
 | `auth_error` | Authentication failed. Run `dot_bridge doctor` and sign in again. |
 | `reauth_required` | The sign-in expired. Run `dot_bridge doctor` and sign in again. |
 | `instructions_not_delivered` | The bridge could not encode developer instructions. Check the message wire map. |
-| `instructions_unconfirmed` | Developer instruction delivery is unconfirmed. For submission=unknown, check agent_list. Do not resend unconfirmed work. For a started turn, call agent_wait. After rejection, check request_key_reusable before retrying. |
+| `instructions_unconfirmed` | Developer instruction delivery is unconfirmed. For submission=unknown, follow next_call once. Do not resend unconfirmed work. For a started turn, call agent_wait. After rejection, check request_key_reusable before retrying. |
 | `update_config_unavailable` | The server refused the worker configuration (UpdateConfig). Retry; report it if it repeats. |
 | `rpc_unavailable` | The server no longer offers a method the worker needs. The bridge may need an update. |
 | `admission_refused` | The server refused to start the turn. Check agent_list before retrying. |
 | `invalid_response` | The reply was malformed or the inventory exceeded the page limit. Repeat the read. Run `dot_bridge doctor` if the limit persists. |
-| `backend_error` | The Dot backend returned an error. For submission=unknown, check agent_list. Do not resend unconfirmed work. For a started turn, call agent_wait. After rejection, check request_key_reusable before retrying. |
-| `asb_rpc_error` | The worker service returned an error. For submission=unknown, check agent_list. Do not resend unconfirmed work. For a started turn, call agent_wait. After rejection, check request_key_reusable before retrying. |
-| `timeout_error` | The server did not answer in time. For submission=unknown, check agent_list. Do not resend unconfirmed work. For a started turn, call agent_wait. After rejection, check request_key_reusable before retrying. |
+| `backend_error` | The Dot backend returned an error. For submission=unknown, follow next_call once. Do not resend unconfirmed work. For a started turn, call agent_wait. After rejection, check request_key_reusable before retrying. |
+| `asb_rpc_error` | The worker service returned an error. For submission=unknown, follow next_call once. Do not resend unconfirmed work. For a started turn, call agent_wait. After rejection, check request_key_reusable before retrying. |
+| `timeout_error` | The server did not answer in time. For submission=unknown, follow next_call once. Do not resend unconfirmed work. For a started turn, call agent_wait. After rejection, check request_key_reusable before retrying. |
 | `upstream_unavailable` | The service was unavailable. If remote_turn_created is true, check agent_result first. Follow next_call. If retry_after_ms applies, wait that long before retrying. For an unknown provider submission, wait reconcile_after seconds and check dot_bridge replay status. |
 | `tool_not_advertised` | The worker called a tool it was not given; the call was refused. |
 | `room_busy` | Another Dot room turn is running. Retry shortly. |
@@ -412,13 +460,14 @@ Every failure has an `error_code`. Refusals also carry `code`. The table gives d
 | `tailnet_unavailable` | The tailnet join is not configured on this server. Leave tailnet out. |
 | `tailnet_join_failed` | The container could not join the tailnet; the turn itself is unaffected. |
 | `tailnet_leave_unverified` | The tailnet node may still be listed; the operator should check it. |
+| `outputs_incomplete` | Check missing_outputs. Follow next_call to repair text blocks or recover managed files before close. |
 | any other | Worker execution failed (code). Call agent_list to reconcile existing work. Report the code if delivery remains unknown. |
 <!-- agent_spec:end errors -->
 
 ## Version
 
 <!-- agent_spec:begin stamp -->
-Tool spec `3b3bb67646da`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
+Tool spec `9017216b4e25`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
 <!-- agent_spec:end stamp -->
 
 ## Permissions and privacy
@@ -426,7 +475,7 @@ Tool spec `3b3bb67646da`. `agent_list` and `agent_capabilities` report the runni
 Allow `agent_list`, `agent_wait` and `agent_capabilities` as read tools. Review `agent_spawn`, `agent_send`, `agent_result`, `agent_adopt` and `agent_close`. `agent_result` can overwrite files.
 Claude Code names them `mcp__dot_bridge__agent_list` and so on. The installer leaves approval rules unchanged.
 
-Forked workers receive your prompts and any text you send. The Dot room fallback also keeps them in a persistent room that you cannot erase.
+Forked workers receive your prompts and any text you send. Treat the Dot room fallback as persistent.
 Do not send credentials or secret files. Local records under `$CODEX_HOME/.dot_bridge/agents` hold previews and results until close. Protect them as you protect the workspace. Close receipts and retired key hashes remain for seven days.
 
 The full tool set adds `dot_delegate` and `dot_project_run`. Both use the Dot room (Dot credits) by default. `dot_delegate(task="Review the parser", mode="subagent", wait=false, ephemeral=true)` runs one-shot work on Codex credits. It needs a server started with `--allow-codex-credits`. Poll `dot_delegate_wait_any`. Use `dot_delegate_list` to recover IDs. `dot_delegate` cannot use forked Dot workers.
@@ -449,7 +498,7 @@ Text clients get the refusal code, stage and correlation. Check any retry fields
 
 ### agent_adopt
 
-`Take ownership after exit.`
+`Take ownership.`
 
 While the owner lock remains held, recheck `agent_list` after one second. Once orphaned, call `agent_adopt` with the parent name. The bridge checks each interrupted turn and assignment. Use `agent_wait` while recovery follows active work.
 
@@ -457,7 +506,7 @@ Check `recovery_summary` for `safe_completions`, `pending`, `dropped`, `supersed
 
 Check unresolved work once with `verbose=true`. Never repeat an uncertain submission. `usage_partial` flags gaps in recovered usage. Check the original ledger entry.
 
-For `interrupted`, read the original turn with `agent_result`. Do not resend uncertain work. For `not_submitted`, follow `next_call`. Reuse the key only with `request_key_reusable=true`.
+For `interrupted`, read the original turn with `agent_result`. Do not resend uncertain work. For `not_submitted`, fill the template's `required` fields from the original request. Keep the member selection. Reuse the key only with `request_key_reusable=true`.
 
 **Unattended decisions**
 
@@ -477,11 +526,11 @@ Check `isError` first. Then check each worker's status and outcome. A completed 
 
 Required inputs are `name`.
 
-Check availability for `name`.
+Check availability for `expected_generation_id, name`.
 
 ### agent_capabilities
 
-`Check models. refresh=true adds cloud.`
+`Check models. refresh=true.`
 
 The default reply covers direct workers. Check `status`, `unknown` and `stale` for incomplete checks. Check `models_source` and `models_age_s` for cached catalog results. Follow `next_call` once. If the refresh still lacks current evidence, run `dot_bridge doctor`.
 
@@ -489,33 +538,41 @@ For large catalogs, `model_names` lists every choice and `models` shows the defa
 
 If cloud data is missing, `capability_cache.cloud_config_last_known` can show prior checks and ages. Partial lists preserve prior checks. The detailed reply puts history at the top level. Use only current `cloud_config_state` and `managed_slot.free` for managed forks.
 
+Use `agent_capabilities(slot_only=true)` for the account fork slot alone. Check `retry_after_s` before retrying. The slot check excludes drafts.
+
 Check `confirmation_fields` for the receipt format. Read `confirmed` on compact results and `assignments[].confirmed` on batch results. For details, call `agent_result` with `verbose=true`. Look up each worker by name in `settings.confirmed`.
 
 `agent_capabilities({})`
 
 Required inputs are `none`.
 
-Check availability for `refresh`.
+Check availability for `refresh, slot_only`.
 
 ### agent_close
 
-`Close after pickup. Ends queued sends.`
+`Close worker.`
 
-Use the batch name for `agent_close` and `agent_adopt`. Collect outstanding results with `agent_wait` before closing the batch. For `unread_results`, collect the remaining deliveries before retrying. For `outputs_incomplete`, follow `next_call` before closing. The last copy may still live in the workspace. Only use `discard_unread=true` if you accept losing those files.
+Adopt by batch name. Close a direct member by name. Its peers keep running. Wait for a queued broadcast first. Close managed or shared room work by batch name. After a member leaves, send to the remaining members individually.
+
+Use `release_rejected=true` only for a member with verified rejection before admission. For `stopping`, repeat close with `expected_generation_id`. Wait for `name_free=true` before reuse.
+
+Resolve questions and read each answer. Follow the proposed partial export without `ack`. To give up missing files, copy the proposed close call. Keep the exact `abandon` list and generation. The bridge rechecks the workspace for late files.
+
+Collect outstanding results with `agent_wait` before closing the batch. For `unread_results`, read all pages with `ack=true` and export outstanding files. For `outputs_incomplete`, follow `next_call` before closing. The last copy may still live in the workspace. Only use `discard_unread=true` if you accept losing those files.
 
 During recovery, `remote_cancel=unavailable` means the bridge cannot cancel remote work. With `discard_unread=true` it stops local observation. For pending fork cleanup, check `agent_list` and follow `retry_advice`.
 
-Closing frees the worker name. You cannot reuse a closed worker's key for seven days. This applies to request_key under the same spawn name. Check `key_expires_at` after `request_key_retired`. A new send to a closed worker returns `closed_generation`. Use a fresh key with `agent_spawn` for new work.
+Use a new generation for new work. You cannot reuse a closed worker's key for seven days. This applies to request_key under the same spawn name. Check `key_expires_at` after `request_key_retired`. A new send to a closed worker returns `closed_generation`. Use a fresh key with `agent_spawn` for new work.
 
 `agent_close({"name": "review"})`
 
 Required inputs are `name`.
 
-Check availability for `discard_unread, expected_generation_id, name`.
+Check availability for `abandon, discard_unread, expected_generation_id, name, release_rejected`.
 
 ### agent_list
 
-`List workers.`
+`List team.`
 
 inputs_ready covers file staging only. It can be true before startup when you send no files. Before execution, check agent_list. Wait for exec_ready=true and inputs_ready=true.
 
@@ -539,11 +596,11 @@ Check `agent_capabilities.limits` for `running_now`, `acquiring_now` and `queued
 
 Required inputs are `none`.
 
-Check availability for `compact, current, generation_id, mine, name`.
+Check availability for `compact, current, expected_generation_id, generation_id, mine, name`.
 
 ### agent_result
 
-Read member. last_completed (latest finished turn), last_successful (latest success). all reads batch. ack logs delivery. extract_files adds hashes. save_to + limit or offset>0 sets save_scope=page_only. Check eof.
+Read batch/member turn. last_completed=finished, last_successful, all. ack=delivery. save_scope=page_only. Check eof, hashes.
 
     === FILE: hello.py ===
     print(1)
@@ -555,7 +612,9 @@ Read member. last_completed (latest finished turn), last_successful (latest succ
 
 Settle pending work and dropped submissions. Alternatively, pin a finished turn before export. Neither `allow_partial` nor `overwrite` bypasses this check.
 
-Batch reads combine the latest finished turns. Use `all=true` with the batch name. Check `assignments[].turn`, `member_turns` and `source_span.turn`. Pin each member separately to claim results from different turns.
+Batch reads combine the latest finished turns. Use `all=true` with the batch name. Use one assignment name with `member_turn`. Start at 1. Omit `turn` and `snapshot`. Check `omitted_from_earlier_turns` for separate file reads.
+
+Check `assignments[].turn`, `member_turns` and `source_span.turn`. Pin each member separately to claim results from different turns.
 
 Absent members show `not_in_this_turn` and the other turn number. A wrong member pin returns `available_turns`. Use `last_completed=true` for the latest finish. This includes failures even during newer work. Use `last_successful=true` for each member's latest completed turn. Members share the page limit.
 
@@ -571,13 +630,19 @@ Owners can preview declared outputs during managed work. This snapshot permits r
 
 Check `observed_at`, `files` and `missing_outputs`. Files can change during the read. Each file has its own observation. The inline limit is 1 MiB. Snapshots never claim, write or complete results. Wait for final capture before delivery.
 
-Declare `outputs` before dispatch. The bridge retains verified bytes until close. Other sessions need matching profile and custody for historical exports. The owner can remain active.
+Declare `outputs` on spawn or send. Text workers must return matching FILE blocks. For `outputs_incomplete`, inspect `missing_outputs` and check for conflicting paths. Follow the proposed repair once. If files remain missing, review the answer. To copy an attached image, use `@input photo.png` alone inside a base64 block.
+
+`unchanged_since_turn` maps paths to earlier turns with matching bytes. Managed files also need matching modification times. Use `require_fresh=true` on extraction or export. Omit `save_to`. The bridge refuses unchanged, stale or unverified files before writing. Check `stale_outputs` and `freshness_unknown`.
+
+For managed outputs, the bridge retains verified bytes until close. Other sessions need matching profile and custody for historical exports. The owner can remain active.
 
 Check `available` and `missing_outputs`. A total transfer failure reports `failed` with `phase=outputs_incomplete`. Later batch assignments may still await submission.
 
 To retry collection without a model turn, specify `turn` and `export_artifacts=true`. Restore changed bytes first. Choose a fresh `dest` if needed. Older keyed records can have only a path hash. Supply `expected_files` in the original order. Old unkeyed records without metadata cannot reveal their paths.
 
 Use `allow_partial=true` to export available files. A failed export leaves the claim untouched.
+
+For a partial export, retain the proposed `dest` and `unpublished_only=true` when present. Pin one assignment and turn. The bridge skips matching exports by path and hash. Verify local copies before close. For a collision, choose a fresh destination.
 
 An ordinary read leaves delivery unchanged. Set `ack=true` to collect the result. Verify the output before claiming it. To claim it across sessions, also set `expected_completion_id` to its `completion_id`. Only the first claimant gets `claimed=true`. Check `claimed_by` and `claimed_at` for the winner.
 
@@ -599,7 +664,7 @@ Put each delimiter on its own line. For a fence, put the language first. Use one
 
 `expected_files` checks the complete path list. It does not filter the answer. An incomplete block prevents extraction even with `allow_partial=true`. Use `save_to` alone to inspect the raw answer.
 
-Use `strip_prefix` with `extract_files=true` or `export_artifacts=true`. It removes a matching folder. For disk exports, set `inline_artifacts=false` to skip duplicate image and resource blocks. This requires a result root. If the bridge omits requested inline copies, check `inline_incomplete`.
+Use `strip_prefix` with `extract_files=true` or `export_artifacts=true`. It removes a matching folder. For disk exports, set `inline_artifacts=false` to skip duplicate image and resource blocks. Disk exports need a result root. By default the bridge requests inline copies at every size. If the bridge omits requested inline copies, check `inline_incomplete`.
 
 An otherwise completed export reports `status=partial`. Read the files listed in `written` under `result_root`. If no path matches, the export fails.
 
@@ -609,11 +674,11 @@ List expected paths after `strip_prefix` and before `dest`. Include any assignme
 
 Required inputs are `name`.
 
-Check availability for `ack, all, allow_partial, dest, expected_completion_id, expected_files, expected_generation_id, export_artifacts, extract_files, inline_artifacts, last_completed, last_successful, limit, name, offset, overwrite, root_index, save_to, snapshot, strip_prefix, turn, verbose`.
+Check availability for `ack, all, allow_partial, dest, expected_completion_id, expected_files, expected_generation_id, export_artifacts, extract_files, inline_artifacts, last_completed, last_successful, limit, member_turn, name, offset, overwrite, require_fresh, root_index, save_to, snapshot, strip_prefix, turn, unpublished_only, verbose`.
 
 ### agent_send
 
-`Send. Keep batch turn. Check request_key_reusable.`
+`Send batch turn. Use request_key.`
 
 Suppose helpers `edge` and `copy` finished their first turn together. Each send returns a batch turn number (`turn_scope=batch`). Keep each helper name with the returned `turn`.
 
@@ -634,17 +699,25 @@ To restart one assignment, send it a message with `interrupt=true`. The interrup
 
 Required inputs are `name, message`.
 
-Check availability for `expected_generation_id, files, interrupt, message, name, outputs, queue_timeout_s, request_key, root_index, steer, timeout_s`.
+Check availability for `expected_generation_id, files, force, interrupt, message, name, outputs, queue_timeout_s, request_key, root_index, steer, timeout_s`.
 
 ### agent_spawn
 
-`Start on Dot credits. name+prompt or assignments. 4 assignments per spawn, 8 running workers total. <first assignment>-batch default. Lost reply? Reuse request_key.`
+`Start on Dot credits: name+prompt or assignments (<first assignment>-batch). 4 assignments per spawn, 8 running workers total. extract_files. Lost reply? Reuse request_key.`
 
-Dot workers accept `context_window` from 56000 to the model maximum. For `context_window_too_small` or `context_window_too_large`, use the reported bounds. The Dot turn timeout starts at admission (turn creation). It sets an approximate limit on model time. Cancellation and cleanup can take longer.
+Dot workers accept `context_window` from 56000 to the model maximum. For `context_window_too_small` or `context_window_too_large`, use the reported bounds. The timeout starts at admission or after staging, whichever comes later. It sets an approximate limit on model time. Cancellation and cleanup can take longer.
 
-Acquisition and fork use a separate startup budget. First-turn input staging uses turn time.
+Acquisition and fork use a separate startup budget. First-turn input staging has its own budget.
 
-Set `queue_timeout_s` on `agent_spawn` or `agent_send` to bound queue time separately. Choose 1 to 1800 seconds for `timeout_s` and `queue_timeout_s`. The default queue limit is 300 seconds. Follow-ups inherit the spawn limit unless you override it. If the wait exceeds that limit, the bridge returns `queue_timeout`. Check `agent_list` before retrying.
+Set `queue_timeout_s` on `agent_spawn` or `agent_send` to bound queue time separately. Choose 1 to 1800 seconds for `timeout_s` and `queue_timeout_s`. The default queue limit is 300 seconds. Follow-ups inherit the spawn limit unless you override it. If the wait exceeds that limit, the bridge returns `queue_timeout`. Follow `next_call` and check `request_key_reusable` before retrying.
+
+Top-level `files` go to each worker. Add `assignments[].files` for one member. Check the combined paths in `assignment_files`. Use unique paths within each member. The call shares the file count and byte limits. Private inputs exclude shared room fallback.
+
+Give a managed worker one bounded job per turn. Ask it to keep state in `/workspace/NOTES.md`. Use follow-up turns for more work. Check `staging_ms`, the UTC `turn_deadline` and `time_left_s` while running.
+
+For managed uploads, check `input_route` for archive or individual transfers. Check `route` separately for the worker. For `input_upload_failed`, inspect the phase and path. Follow `next_call` and check admission before any retry.
+
+Check `input_note` if the worker finishes early. With `inputs_used=false`, review the answer separately. After cancellation, `input_commit` can be `uncertain` or `committed`. Never assume that the worker read the uploaded files.
 
 Managed workers use a proxy by default. Set `network=false` to block network traffic. Use `allow_writes=true` for a writable `/workspace`. With `tailnet=true`, the bridge tries to join after turn one.
 
@@ -654,23 +727,25 @@ Convert UTF-16 and UTF-32 text to UTF-8 first. Then encode it for `data_base64`.
 
 Supply `name` and `prompt` for one worker or `assignments` for a batch. Each assignment needs its own name and prompt. A batch can include a shared prompt. Omitted batch names use the first assignment name. Keep its first 58 characters and append `-batch`.
 
-Check availability for `allow_writes, assignments, backend, context_window, effort, environment, ephemeral, expect_input, files, model, name, network, outputs, prompt, queue_timeout_s, request_key, root_index, service_tier, tailnet, timeout_s, workspace, workspace_root`.
+Check availability for `allow_writes, assignments, backend, context_window, effort, environment, ephemeral, expect_input, expected_generation_id, files, force, model, name, network, outputs, prompt, queue_timeout_s, request_key, root_index, service_tier, tailnet, timeout_s, workspace, workspace_root`.
 
 ### agent_wait
 
-`Collect by session. Poll pending. UTF-8 total_bytes.`
+`Collect. Poll pending. UTF-8 total_bytes.`
 
-Check `counts` for completed, failed and cancelled members. `failed` includes `outputs_incomplete`. Count `needs_input` separately.
+Check `counts` for completed, failed and cancelled members. `failed` includes `outputs_incomplete`. Count `needs_input` separately. Ignore questions with `question_current=false`.
 
 Success with failure or cancellation gives `outcome=mixed`. Each session collects each completion once through `agent_wait`, even with `include_text=false`.
 
-Another session can receive the same `completion_id`. Check each ready entry and assignment for `delivery=first` or `delivery=redelivered`. The wait summary says `collected` unless any completion repeats. Then it says `redelivered`.
+Another session can receive the same `completion_id`. Check each entry for `delivery=first`, `delivery=reread` in the first session or `delivery=redelivered` in another. A reread includes `legacy_delivery=redelivered`. The wait summary shows `collected` for fresh results. Redelivery takes precedence over rereads.
 
 `delivery_pending=true` means the bridge still awaits confirmation of an earlier delivery.
 
 `first_delivered_at` records the first collection time in UTC. `first_delivered_by` gives the session label. Legacy receipts can show a null time and an unknown label. Confirm an interruption and its recovered answer separately. Both share one claim. The roster shows `unread=true` and `undelivered=true` until a session confirms each result. If a name fails validation, check `valid_names` before retrying.
 
-Use `total_chars` for answer length and `total_bytes` for UTF-8 size. `first_line` previews the answer. Use `verbose=true` for diagnostics, latency and `timing_scope`. `run_ms` measures admission through the terminal event. First-turn uploads can overlap execution. `member_ready_ms` measures queue entry to the member's collectible result. `batch_collection_ms` measures that same start to collection of the whole batch.
+Use `include_text=false` for short receipts with status and UTF-8 `total_bytes`. Add `verbose=true` for `total_chars`, `first_line`, delivery details and `timing_scope`. Follow the member's `next_call` to read long questions or repair files.
+
+`run_ms` measures admission through the terminal event. First-turn uploads can overlap execution. `member_ready_ms` measures queue entry to the member's collectible result. `batch_collection_ms` measures that same start to collection of the whole batch.
 
 These times overlap. An early member can be ready before the batch time exists. Follow-up uploads precede admission. Turn duration includes synchronous cleanup. Later exports count separately. History can omit measurements.
 
@@ -682,7 +757,7 @@ With `timing: buffered`, output may arrive in a batch. Work under one millisecon
 
 Required inputs are `none`.
 
-Check availability for `activity, all, cursor, include_text, mine, names, timeout, verbose`.
+Check availability for `activity, all, cursor, expected_generation_id, include_text, mine, names, timeout, verbose`.
 
 ### dot_delegate
 

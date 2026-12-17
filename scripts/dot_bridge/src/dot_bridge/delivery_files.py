@@ -1,0 +1,192 @@
+# SPDX-License-Identifier: 0BSD
+"""Evidence for file delivery, scoped to a generation, assignment and turn."""
+
+import base64
+import hashlib
+
+from .result_files import ResultFileError, check_extraction_paths, file_blocks
+
+
+def blocks(store, row, member, number, body):
+    def image(path):
+        versions = row.get("input_images", {})
+        for key in sorted(versions, key=int, reverse=True):
+            if int(key) <= number and (item := versions[key].get(member, {}).get(path)):
+                pending = row.get("submissions", {}).get(key, {})
+                turn = next((t for t in row["turns"] if t["turn"] == int(key)), {})
+                receipt = turn.get("submission_evidence", pending).get(member, {})
+                if receipt.get("state") in ("prepared", "rejected"):
+                    continue
+                if not (receipt.get("admitted_at") or receipt.get("state") == "admitted"):
+                    raise ResultFileError("Image admission is uncertain. Attach the image again.")
+                return store.read(dict(generation_id=row["id"], turn=int(key)), item)
+        raise ResultFileError("Unknown input image. Use the exact attached path after @input.")
+
+    return file_blocks(body, input_image=image)
+
+
+def _digest(content):
+    return hashlib.sha256(content if isinstance(content, bytes) else content.encode()).hexdigest()
+
+
+def _digests(store, row, member, number, body):
+    try:
+        files = [(b.path, b.content) for b in blocks(store, row, member, number, body or "")]
+        # Check before indexing by path, which would silently keep the last conflicting block.
+        check_extraction_paths(files, [{"name": member}] * len(files), {})
+        return {path: _digest(content) for path, content in files}, None
+    except ResultFileError as exc:
+        return {}, str(exc)
+
+
+def earlier(store, row, member, number, *, managed=False):
+    for old in sorted(row["turns"], key=lambda t: t["turn"], reverse=True):
+        n = old["turn"]
+        if n >= number:
+            continue
+        if managed:
+            plan = row.get("captures", {}).get(str(n), {}).get(member, {})
+            files = dict(plan.get("digests", {}))
+            files.update({p: x["sha256"] for p, x in plan.get("items", {}).items() if not x.get("generated")})
+        else:
+            body = old["text"] if member == row["name"] else (old.get("parts") or {}).get(member)
+            if not body:
+                continue
+            files, _ = _digests(store, row, member, n, body)
+        if files:
+            yield n, files
+
+
+def repair_key(row, member, number):
+    digest = hashlib.sha256(f"{row['id']}:{number}:{member}".encode()).digest()
+    return base64.urlsafe_b64encode(digest[:12]).decode("ascii")
+
+
+def repair_turn(row, member, number):
+    key = repair_key(row, member, number)
+    receipt = row.get("send_receipts", {}).get(key, {})
+    if receipt.get("name") == member and receipt["turn"] > number:
+        return receipt["turn"]
+    return None
+
+
+def evidence(store, row, t, member):
+    number = t.get("member_turns", {}).get(member, t["turn"])
+    key = str(number)
+    plan = row.get("captures", {}).get(key, {}).get(member, {})
+    required = row.get("text_outputs", {}).get(key, {}).get(member)
+    invalid = None
+    if plan.get("paths"):
+        current = {p: x["sha256"] for p, x in plan.get("items", {}).items() if p in plan["paths"]}
+    elif required:
+        info = ((t.get("settings") or {}).get("confirmed") or {}).get(member) or {}
+        status = info.get("status", "completed") if t.get("parts") else t["status"]
+        if status != "completed" or info.get("error_code"):
+            return {}
+        body = t["parts"].get(member) if t.get("parts") else t.get("text")
+        current, invalid = _digests(store, row, member, number, body)
+    else:
+        return {}
+    result = {"manifest_checked": invalid is None}
+    if required and (missing := [p for p in required if p not in current]):
+        result.update(
+            status="outputs_incomplete",
+            outputs_incomplete=True,
+            missing_outputs=missing,
+            files_status="incomplete",
+            available=False,
+            error_code="outputs_incomplete",
+            error=invalid or "Declared FILE blocks missing.",
+        )
+    candidates = set(current).intersection(required) if required else set(current)
+    stamps = plan.get("mtimes_ns", {})
+    unknown = set()
+    unchanged = {}
+    if candidates:
+        for n, previous in earlier(store, row, member, number, managed=bool(plan)):
+            for path in candidates.intersection(previous):
+                prior = row.get("captures", {}).get(str(n), {}).get(member, {})
+                old_stamp = prior.get("mtimes_ns", {}).get(path)
+                stamp = stamps.get(path)
+                same = previous[path] == current[path]
+                if (
+                    plan
+                    and path not in unchanged
+                    and (old_stamp is None or stamp is None or stamp < old_stamp or (stamp == old_stamp and not same))
+                ):
+                    unknown.add(path)
+                if same and (not plan or (stamp is not None and old_stamp == stamp)):
+                    unchanged[path] = n
+                else:
+                    candidates.remove(path)
+            if not candidates:
+                break
+    if unchanged:
+        result["unchanged_since_turn"] = unchanged
+    if plan:
+        # A later observation cannot make a previously future-dated file trustworthy.
+        start = plan.get("started_s")
+        stale = []
+        for path in current:
+            stamp = stamps.get(path)
+            observed = plan.get("observed_ns", {}).get(path)
+            if not start or stamp is None or observed is None or stamp > observed:
+                unknown.add(path)
+            elif stamp < start * 1e9:
+                stale.append(path)
+        if stale:
+            result["stale_outputs"] = sorted(stale)
+        if unknown:
+            result["freshness_unknown"] = sorted(unknown)
+    return result
+
+
+def incomplete(store, row, t, states=None):
+    if not row.get("text_outputs"):
+        return {}
+    first = {}
+    for member in t.get("parts") or [t.get("assignment") or row["name"]]:
+        view = evidence(store, row, t, member)
+        if view.get("outputs_incomplete"):
+            if states and member in states:
+                states[member].update(view)
+            first = first or view
+    return first
+
+
+def check_source(row, t, member, path, digest, *, artifact=False):
+    """Bind the published bytes to the original member path before strip_prefix or dest."""
+    key = str(t.get("member_turns", {}).get(member, t["turn"]))
+    plan = row.get("captures", {}).get(key, {}).get(member)
+    if plan:
+        item = plan.get("items", {}).get(path, {})
+        if path in plan["paths"] and not item.get("generated") and item.get("sha256") == digest:
+            return
+    elif not artifact and path in row.get("text_outputs", {}).get(key, {}).get(member, ()):
+        # The member check hashed this same immutable answer, including any admitted image reference.
+        return
+    raise ResultFileError(
+        f"Cannot prove freshness for {member!r} file {path!r}. No files written.",
+        details=dict(written=[], freshness_unknown=[path]),
+    )
+
+
+def check_blocks(row, t, member, blocks):
+    for block in blocks:
+        check_source(row, t, member, block.path, _digest(block.content))
+
+
+def check_fresh(page, args):
+    if not args.get("require_fresh"):
+        return
+    for part in page.get("assignments") or [page]:
+        if not part.get("manifest_checked"):
+            raise ResultFileError(
+                "Declare outputs on agent_spawn or agent_send before requiring fresh files.", details=dict(written=[])
+            )
+        reasons = {k: part[k] for k in ("unchanged_since_turn", "stale_outputs", "freshness_unknown") if part.get(k)}
+        if reasons:
+            raise ResultFileError(
+                "Fresh outputs required. Inspect this turn before exporting.",
+                details=dict(reasons, written=[]),
+            )

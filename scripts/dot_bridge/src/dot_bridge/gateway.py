@@ -134,10 +134,18 @@ class GatewaySettings:
     idle_refresh_days: int = 0
     confirm_wait_seconds: float = DEFAULT_CONFIRM_WAIT
     worker_turn_timeout_s: float = DEFAULT_TURN_TIMEOUT_S
+    log_model_names: tuple[str, ...] = ()
+    dot_pool: str | None = None
 
     def serve_settings(self) -> dict[str, Any]:
         out = asdict(self)
         out.pop("codex_bin")
+        if self.dot_pool is None:
+            out.pop("dot_pool")
+        if self.log_model_names:
+            out["log_model_names"] = list(self.log_model_names)
+        else:
+            out.pop("log_model_names")
         if out["worker_strategy"] is not None:
             out["worker_strategy"] = list(out["worker_strategy"])
         return out
@@ -147,7 +155,11 @@ class GatewaySettings:
         return {var: str(getattr(self, name)) for name, var in ENV_OVERRIDES.items() if getattr(self, name) is not None}
 
 
-_SETTING_DEFAULTS = {f.name: f.default for f in fields(GatewaySettings) if f.name not in ("mode", "port", "codex_bin")}
+_SETTING_DEFAULTS = {
+    f.name: f.default
+    for f in fields(GatewaySettings)
+    if f.name not in ("mode", "port", "codex_bin", "log_model_names", "dot_pool")
+}
 
 
 def _int_setting(name: str, value: Any, limits: tuple[int, int]) -> int:
@@ -213,6 +225,8 @@ def gateway_settings(
     worker_max: Any = None,
     worker_environment: str | None = None,
     expose_cloud_models: Any = None,
+    log_model_names: Any = None,
+    dot_pool: str | None = None,
     usage_passthrough: bool = False,
     expose_max_models: bool = True,
     codex_cli_version: str | None = None,
@@ -261,6 +275,14 @@ def gateway_settings(
         raise ValidationError(f"Gateway fallback must be one of {', '.join(FALLBACK_PLANES)}.")
     if fallback == mode:
         raise ValidationError("Gateway fallback must differ from its mode.")
+    if dot_pool is not None:
+        from .profiles import validate_pool_name
+
+        validate_pool_name(dot_pool)
+        if mode != "worker" or fallback != "none" or usage_passthrough or allow_codex_credits:
+            raise ValidationError(
+                "Dot pools require worker mode, fallback none, no usage passthrough and no Codex credits."
+            )
     body = (
         DEFAULT_MAX_BODY_MIB if max_body_mib is None else _int_setting("maxBodyMiB", max_body_mib, MAX_BODY_MIB_LIMITS)
     )
@@ -308,6 +330,14 @@ def gateway_settings(
         if worker_environment is None
         else _choice_setting("workerEnvironment", worker_environment, WORKER_ENVIRONMENTS)
     )
+    if log_model_names is not None and (
+        not isinstance(log_model_names, (list, tuple))
+        or any(
+            not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", name)
+            for name in log_model_names
+        )
+    ):
+        raise ValidationError("Use --log-model-name with one public model label per flag.")
     if expose_cloud_models is not None and not isinstance(expose_cloud_models, bool):
         raise ValidationError("Gateway exposeCloudModels must be true or false.")
     if not isinstance(usage_passthrough, bool) or not isinstance(expose_max_models, bool):
@@ -352,6 +382,8 @@ def gateway_settings(
         worker_turn_timeout_s=float(worker_turn_timeout_s),
         worker_environment=wenv,
         expose_cloud_models=bool(expose_cloud_models),
+        log_model_names=tuple(log_model_names or ()),
+        dot_pool=dot_pool,
         usage_passthrough=usage_passthrough and billing_of(mode) == "dot",
         expose_max_models=expose_max_models,
         allow_codex_credits=bool(allow_codex_credits),
@@ -384,6 +416,8 @@ def serve_argv(settings: GatewaySettings, root: Path) -> list[str]:
         "--rate-limit-per-minute",
         str(settings.rate_limit_per_minute),
     ]
+    if settings.dot_pool is not None:
+        argv += ["--dot-pool", settings.dot_pool]
     if settings.worker_turn_timeout_s != DEFAULT_TURN_TIMEOUT_S:
         argv += ["--worker-turn-timeout", str(settings.worker_turn_timeout_s)]
     if settings.confirm_wait_seconds != DEFAULT_CONFIRM_WAIT:
@@ -400,6 +434,8 @@ def serve_argv(settings: GatewaySettings, root: Path) -> list[str]:
         argv += ["--worker-max", str(settings.worker_max)]
     if settings.worker_environment is not None:
         argv += ["--worker-environment", settings.worker_environment]
+    for label in settings.log_model_names:
+        argv.extend(["--log-model-name", label])
     if settings.expose_cloud_models:
         argv.append("--expose-cloud-models")
     if not settings.expose_max_models:
@@ -461,11 +497,16 @@ def child_env(
         env[var] = value
     if os.name == "nt":
         # A Windows child cannot start Python (or resolve sockets/crypto DLLs) without these,
-        # even when the caller passed a scrubbed or empty environment.
-        for key in ("SystemRoot", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP"):
-            value = (environ or {}).get(key) or bridge_env.get(key)
-            if value and not any(k.upper() == key.upper() for k in env):
-                env[key] = value
+        # even when the caller passed a scrubbed or empty environment. Without a profile folder
+        # Path.home() fails, and `dot_bridge claude` and `fleet` could not start a stopped gateway.
+        keep = ("SystemRoot", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP")
+        keep += ("USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA", "PATH")
+    else:
+        keep = ("HOME", "PATH")
+    for key in keep:
+        value = (environ or {}).get(key) or bridge_env.get(key)
+        if value and not any(k.upper() == key.upper() for k in env):
+            env[key] = value
     return env
 
 
@@ -997,7 +1038,7 @@ def _read_record(path: Path) -> dict[str, Any]:
         ) from exc
 
 
-def _saved_settings(home: Path) -> dict[str, Any]:
+def _saved_settings(home: Path, *, ignored: list[str] | None = None) -> dict[str, Any]:
     root = home / ".dot_bridge"
     try:
         settings = json.loads((root / "gateway-settings.json").read_text(encoding="utf-8"))
@@ -1020,14 +1061,19 @@ def _saved_settings(home: Path) -> dict[str, Any]:
             raise ValidationError("Cannot read the previous gateway settings.") from exc
     except (OSError, ValueError) as exc:
         raise ValidationError("Cannot read gateway-settings.json. Run profile setup again.") from exc
-    if not isinstance(settings, dict) or settings.keys() - {f.name for f in fields(GatewaySettings)}:
+    if not isinstance(settings, dict):
         raise ValidationError("Invalid saved gateway settings. Run profile setup again.")
-    return settings
+    known = {f.name for f in fields(GatewaySettings)}
+    if ignored is not None:
+        ignored.extend(sorted(settings.keys() - known))
+    return {key: value for key, value in settings.items() if key in known}
 
 
 def _save_settings(root: Path, settings: GatewaySettings) -> bool:
     path = root / "gateway-settings.json"
-    text = json.dumps(asdict(settings), sort_keys=True)
+    # Keep the 0.1.6 schema by omitting unset log_model_names and dot_pool.
+    saved = dict(settings.serve_settings(), codex_bin=settings.codex_bin)
+    text = json.dumps(saved, sort_keys=True)
     if path.is_file() and path.read_text(encoding="utf-8") == text:
         return False
     atomic_write_text(path, text)
@@ -1292,6 +1338,78 @@ def _owner_revision(record: dict[str, Any]) -> str:
     return hashlib.sha256(record["instance"].encode()).hexdigest()
 
 
+def _managed_pool(home, name):
+    from .profiles import MANAGED_PRINCIPAL, load_dot_pool, resolve_profile
+
+    pool = load_dot_pool(resolve_profile(codex_home=home), name)
+    if not pool or MANAGED_PRINCIPAL not in pool.principals:
+        raise ValidationError("Pool must authorize managed-gateway. See dot_bridge pool create --help.")
+    return pool
+
+
+def _recent_pool_requests(path, pool):
+    # Bound status cost independently of the lifetime of this gateway. Resolve only
+    # slots from this revision, even if the same pool name was reused or reordered.
+    try:
+        with path.open("rb") as stream:
+            limit = 256 * 1024
+            size = stream.seek(0, os.SEEK_END)
+            stream.seek(max(0, size - limit))
+            lines = stream.read(limit).splitlines()
+    except OSError:
+        return []
+    recent = []
+    for line in reversed(lines):
+        try:
+            row = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(row, dict) or row.get("pool_revision") != pool.revision[:16]:
+            continue
+        index = row.get("pool_index")
+        if type(index) is int and 0 <= index < len(pool.labels) and type(row.get("status")) is int:
+            request = dict(member=pool.labels[index], status=row["status"])
+            if isinstance(row.get("ts"), str) and re.fullmatch(r"[0-9T:.-]{19,26}Z", row["ts"]):
+                request["ts"] = row["ts"]
+            recent.append(request)
+            if len(recent) == 10:
+                break
+    return recent
+
+
+def _pool_status(home, name):
+    from .dot_limits import health
+
+    try:
+        pool = _managed_pool(home, name)
+        members = []
+        for label, member in zip(pool.labels, pool.members, strict=True):
+            state = health(member.profile.codex_home)
+            fields = (
+                "reset_source",
+                "reset_precision",
+                "reset_basis",
+                "retry_after",
+                "retry_after_source",
+                "probe_due",
+            )
+            members.append(
+                dict(
+                    name=label,
+                    state=state.get("state", "unknown"),
+                    reset_at=state.get("reset_at"),
+                    **{key: state[key] for key in fields if key in state},
+                )
+            )
+        return dict(
+            name=name,
+            members=members,
+            recent_requests=_recent_pool_requests(home / ".dot_bridge" / "gateway-access.jsonl", pool),
+        )
+    except (BridgeError, OSError, ValueError):
+        return dict(name=name, error="Check pool consent, profile labels and member logins.")
+
+
 def manage(
     home: Path,
     action: str,
@@ -1358,6 +1476,7 @@ def manage(
         options = {key: value for key, value in options.items() if value is not None}
         opted_in = not token_only and options.get("allow_codex_credits") is True
         settings_env = environ
+        ignored: list[str] = []
         if token_only:
             match = re.fullmatch(r"http://127\.0\.0\.1:(\d+)/v1", profile.get("base_url") or "")
             if not match or profile["backend"] != "dots":
@@ -1372,8 +1491,8 @@ def manage(
                 raise ValidationError("Gateway port mismatch. Run profile setup for this home.")
             port = expected
             action = "start"
-        elif port is None and action != "configure":
-            saved = _saved_settings(home)
+        elif port is None and (action != "configure" or "dot_pool" in options or options.get("no_dot_pool")):
+            saved = _saved_settings(home, ignored=ignored)
             port = saved.pop("port", None)
             if port is None:
                 configured = re.fullmatch(r"http://127\.0\.0\.1:(\d{1,5})/v1", profile.get("base_url") or "")
@@ -1388,10 +1507,23 @@ def manage(
                 require_dot_settings({**saved, "mode": mode})
             options = {**saved, **options}
             settings_env = {}
+        elif port is not None:
+            # cg_profile supplies an explicit port even for ordinary restarts. Its
+            # serve options replace the defaults, but only --no-dot-pool revokes pooling.
+            try:
+                saved = _saved_settings(home, ignored=ignored)
+            except ValidationError:
+                saved = {}  # Preserve explicit-port repair of malformed settings.
+            if "dot_pool" in saved:
+                options.setdefault("dot_pool", saved["dot_pool"])
+        if options.pop("no_dot_pool", False):
+            options.pop("dot_pool", None)
         if options.get("usage_passthrough") is None or (action != "configure" and profile["auth_mode"] != "signed_in"):
             options["usage_passthrough"] = False
         settings, notes = gateway_settings(mode, port, environ=settings_env, **options)
         if action == "configure":
+            if settings.dot_pool:
+                _managed_pool(home, settings.dot_pool)
             owner = _read_record(root / "managed.json") if _active(root) else None
             if expected_owner is not None and (not owner or expected_owner != _owner_revision(owner)):
                 raise ValidationError("Gateway ownership changed. Check status before migrating the port.")
@@ -1434,6 +1566,12 @@ def manage(
             usage_passthrough=settings.usage_passthrough,
             passthrough_healthy=False,
         )
+        if action in ("start", "status"):
+            from .dot_limits import quota
+
+            out["dot_quota"] = quota(home)
+        if action == "status" and ignored:
+            out["ignored_settings"] = ignored
         if notes:
             out["deprecations"] = notes
         checkout_version = _code_version()
@@ -1482,11 +1620,22 @@ def manage(
             out["healthy"] = bool(proof)
             if isinstance(proof, dict):
                 out["crash_count"] = proof.get("crash_count", 0)
+                if waits := proof.get("fork_queue"):
+                    out.update(fork_queue=waits, queue_scope="gateway")
+                if rejected := proof.get("refused_desktop_version"):
+                    out["advisories"].append(
+                        f"Codex Desktop version {rejected} was refused. "
+                        "Set DOT_BRIDGE_CODEX_DESKTOP_VERSION to a supported version and restart the gateway."
+                    )
             running_version = record.get("code_version")
             out.update(running_version=running_version, update_pending=running_version != checkout_version)
             if same_endpoint and settings.usage_passthrough and out["healthy"] and wired and running.usage_passthrough:
                 out["passthrough_healthy"] = passthrough_health(settings.port, record["instance"])["healthy"]
             if action != "start":
+                if running.dot_pool != settings.dot_pool:
+                    out["configured_dot_pool"] = settings.dot_pool
+                if running.dot_pool:
+                    out["dot_pool"] = _pool_status(home, running.dot_pool)
                 if proof is None:
                     out.update(
                         error="Gateway is busy. Retry dot_bridge gateway status shortly.", error_code="gateway_busy"
@@ -1524,6 +1673,8 @@ def manage(
             out["stale_cleaned"] = True
         out["overrides"] = settings.overrides()
         if action != "start":
+            if settings.dot_pool:
+                out["dot_pool"] = _pool_status(home, settings.dot_pool)
             out["advisories"] = _advisories(settings, out, home)
             _warn_occupied(out, settings.port)
             return out
@@ -1560,10 +1711,12 @@ def manage(
         atomic_write_text(path, json.dumps(record))
         log_path = root / "gateway-child.log"
         log_rotated = _rotate_child_log(log_path)
+        env = child_env(home, refresh_codex, environ, settings.overrides())
+        if settings.dot_pool and (config := bridge_env.get("CG_PROFILES_CONFIG")):
+            # Claude and fleet can request an on-demand launch with a scrubbed environment.
+            env["CG_PROFILES_CONFIG"] = config
         with open(log_path, "ab") as log:
-            proc, breakaway = _spawn_child(
-                child_argv(home, instance, settings), log, child_env(home, refresh_codex, environ, settings.overrides())
-            )
+            proc, breakaway = _spawn_child(child_argv(home, instance, settings), log, env)
         record.update(pid=proc.pid, job_breakaway=breakaway)
         atomic_write_text(path, json.dumps(record))
         extra = dict(
@@ -1683,8 +1836,11 @@ def add_gateway_arguments(parser: argparse.ArgumentParser) -> None:
         "subagent spends Codex credits and needs --allow-codex-credits.",
     )
     parser.add_argument(
-        "--port", type=int, help="Defaults to the saved port for start, status and stop. Required for configure."
+        "--port", type=int, help="Configure requires a port unless changing the pool on a configured gateway."
     )
+    pools = parser.add_mutually_exclusive_group()
+    pools.add_argument("--dot-pool", help="Configure a consented worker pool for the next gateway start.")
+    pools.add_argument("--no-dot-pool", action="store_true", help="Configure single-profile routing.")
     # subagent stays a choice so its refusal can explain the ruling instead of argparse's "invalid choice".
     parser.add_argument("--fallback", choices=(*FALLBACK_PLANES, "subagent"), help="none (default) or room.")
     parser.add_argument(
@@ -1718,6 +1874,12 @@ def add_gateway_arguments(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("--worker-max", type=int, help="serve --worker-max.")
     parser.add_argument("--worker-environment", choices=("none", "managed"), help="serve --worker-environment.")
+    parser.add_argument(
+        "--log-model-name",
+        dest="log_model_names",
+        action="append",
+        help="Allow this exact public label in access logs even on refusal. Repeat for multiple names.",
+    )
     parser.add_argument("--expose-cloud-models", action="store_true", default=None, help="serve --expose-cloud-models.")
     parser.add_argument("--usage-passthrough", action=argparse.BooleanOptionalAction, default=None)
     parser.add_argument("--no-max-models", action="store_true", help="Hide -max picker entries.")
@@ -1731,6 +1893,10 @@ def add_gateway_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def run_gateway_command(home: Path, args: argparse.Namespace) -> dict[str, Any]:
+    pool = getattr(args, "dot_pool", None)
+    disable = getattr(args, "no_dot_pool", False)
+    if (pool is not None or disable) and args.action != "configure":
+        raise ValidationError("Use --dot-pool or --no-dot-pool with gateway configure.")
     expected = getattr(args, "expected_owner", None)
     limit = getattr(args, "worker_turn_timeout", None)
     if limit is not None and args.action not in ("start", "configure", "status"):
@@ -1772,6 +1938,9 @@ def run_gateway_command(home: Path, args: argparse.Namespace) -> dict[str, Any]:
         worker_max=args.worker_max,
         worker_environment=args.worker_environment,
         expose_cloud_models=args.expose_cloud_models,
+        **({"log_model_names": args.log_model_names} if getattr(args, "log_model_names", None) else {}),
+        **({"dot_pool": pool} if pool is not None else {}),
+        **({"no_dot_pool": True} if disable else {}),
         usage_passthrough=args.usage_passthrough,
         expose_max_models=False if args.no_max_models else None,
         worker_spares=args.worker_spares,

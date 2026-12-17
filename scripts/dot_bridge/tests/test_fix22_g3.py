@@ -119,6 +119,10 @@ def test_capture_progress_and_close(clients, managed, monkeypatch):
 def test_crash_recollects_only_missing(clients, managed, tmp_path, monkeypatch, boundary):
     owner = clients()
     original = managed.asb._exec
+    from dot_bridge.worker_plane import TurnHandle
+
+    # A zero-duration fake is classified as buffered. Exercise actual timing recovery.
+    monkeypatch.setattr(TurnHandle, "run_ms", property(lambda self: 2500))
     snapshots, reads = {}, []
     save = owner.team._save
 
@@ -164,7 +168,8 @@ def test_crash_recollects_only_missing(clients, managed, tmp_path, monkeypatch, 
         assert receipt["recovery_summary"]["safe_completions"] == [{"name": "job", "turn": 1}]
         info = call(adopter, "result", turn=1, verbose=True)["settings"]["confirmed"]["job"]
         assert info["context_window"] == 828400
-        assert info["run_ms"] >= 0 and info["usage"]["input_tokens"] == 10
+        assert info["run_ms"] == row["submissions"]["1"]["job"]["confirmed"]["run_ms"]
+        assert 0 < info["run_ms"] <= 2500 and info["usage"]["input_tokens"] == 10
     assert reads == (["second"] if boundary == "between" else ["first", "second"])
     export(adopter, expected_files=["first", "second"])
     for path in ("first", "second"):
@@ -344,10 +349,13 @@ def test_missing_output_blocks_close_after_delivery(clients, managed, monkeypatc
 
     monkeypatch.setattr(managed.asb, "_exec", missing)
     spawn(owner)
-    for page in (wait_ready(owner, ["job"])[0], spawn(owner), call(owner, "result"), call(owner, "close")):
+    for page in (wait_ready(owner, ["job"])[0], spawn(owner), call(owner, "result")):
         assert page["status"] == "outputs_incomplete"
         assert page["missing_outputs"] == ["first"]
         assert page["next_call"]["arguments"]["turn"] == 1
+    refusal = call(owner, "close")
+    assert refusal["status"] == "unread_results" and refusal["outputs_incomplete"]
+    assert refusal["next_call"] == page["next_call"]
     assert not managed.asb.stopped
     assert call(owner, "close", discard_unread=True)["status"] == "closed"
 
@@ -492,8 +500,20 @@ def test_managed_batch_preserves_incomplete_workspace(clients, managed, monkeypa
     monkeypatch.setattr(managed.asb, "_exec", original)
     next(iter(managed.asb.files.values()))["/workspace/first"] = b"restored"
     step = page["next_call"]
-    assert step["tool"] == "agent_result"
-    assert not tool(owner, "result", **step["arguments"])["isError"]
+    assert step["tool"] == "agent_spawn" and "assignments" in step["required"]
+    retry = tool(
+        owner,
+        "spawn",
+        **step["arguments"],
+        environment="managed",
+        allow_writes=True,
+        assignments=[dict(name=h, prompt="prepare") for h in ("left", "right")],
+        outputs=["first"],
+    )
+    late = retry["structuredContent"]["next_call"]
+    assert late["tool"] == "agent_result" and late["arguments"]["name"] == "left"
+    assert tool(owner, "result", **late["arguments"])["structuredContent"]["written"]
+    assert len(managed.asb.added) == 1
 
 
 def test_snapshot_reads_only_live_declarations(clients, managed, monkeypatch):
@@ -605,14 +625,15 @@ def test_refused_export_ends_automatic_retry(clients, managed, monkeypatch, tmp_
     spawn(owner, ["first"])
     page = wait_ready(owner, ["job"])[0]
     close = call(owner, "close")
-    assert close["next_call"]["tool"] == "agent_result"
-    args = close["next_call"]["arguments"]
+    assert close["next_call"]["tool"] == "agent_close"
+    assert close["next_call"]["arguments"]["abandon"] == ["first"]
+    args = dict(name="job", turn=1, export_artifacts=True, expected_generation_id=page["generation_id"])
     refused = tool(owner, "result", **args, ack=True, expected_completion_id=page["completion_id"])
     assert refused["isError"]
     data = refused["structuredContent"]
     assert data["status"] == "outputs_incomplete"
     assert data["available"] is False and data["missing_outputs"] == ["first"]
-    assert not data["retryable"] and data["next_call"] is None
+    assert not data["retryable"] and data["next_call"] == close["next_call"]
     assert data["written"] == [] and not (tmp_path / "first").exists()
     monkeypatch.setattr(managed.asb, "_exec", original)
     repaired = tool(owner, "result", **args, ack=True, expected_completion_id=page["completion_id"])
@@ -649,16 +670,21 @@ def test_recollection_does_not_offer_an_empty_wait(clients, managed, monkeypatch
         view = call(owner, "adopt")
         assert view["recovery_summary"]["pending"] == [1]
         assert not view["recovery_summary"]["safe_completions"]
-        roster = tool(peer, "list", compact=True)["structuredContent"]["agents"][0]
-        for response in (view, roster, call(peer, "result", turn=1), call(owner, "close")):
+        roster = tool(peer, "list", name="job", compact=True)["structuredContent"]["agents"][0]
+        for response in (roster, call(peer, "result", turn=1)):
             assert response["status"] == "running" and response["available"] is False
-            assert response["next_call"]["tool"] == "agent_result"
-            assert response["next_call"]["arguments"]["turn"] == 1
+            assert not response.get("next_call") and "owning session" in response["suggested_action"]
+        for response in (view, call(owner, "close")):
+            assert response["status"] == "running" and response["available"] is False
+            assert response["next_call"]["tool"] == "agent_wait"
+            assert response["next_call"]["arguments"]["names"] == ["job"]
     finally:
         resume.set()
         retry.join(12)
     assert completed
-    assert tool(owner, "result", **response["next_call"]["arguments"])["structuredContent"]["available"]
+    wait = tool(owner, "wait", **response["next_call"]["arguments"])["structuredContent"]
+    assert not wait["pending"]
+    assert tool(owner, "result", **wait["next_call"]["arguments"])["structuredContent"]["available"]
 
 
 @pytest.mark.parametrize("cut", ["first", "third"])
@@ -758,12 +784,17 @@ def test_reachability_tracks_last_file_and_retry_reuses_checkpoint(clients, mana
     assert page["capture"]["workspace_reachable"] is False
     assert page["capture"]["last_durable_checkpoint"]["path"] == "first"
     step = page["next_call"]
-    assert step["tool"] == "agent_result"
+    assert step["tool"] == "agent_result" and step["arguments"]["allow_partial"]
+    saved = tool(owner, "result", **step["arguments"])["structuredContent"]
+    assert (tmp_path / step["arguments"]["dest"] / "first").read_text() == "first"
+    assert reads == ["first", "second"]
+    step = saved["next_call"]
+    assert step["tool"] == "agent_result" and not step["arguments"].get("allow_partial")
     result = tool(owner, "result", **step["arguments"])["structuredContent"]
     assert result["available"] and result["status"] == "completed"
     assert reads == ["first", "second", "second"]
-    assert (tmp_path / "first").read_text() == "first"
-    assert (tmp_path / "second").read_text() == "second"
+    for path in ("first", "second"):
+        assert (tmp_path / step["arguments"]["dest"] / path).read_text() == path
     assert len(managed.asb.added) == 1
 
 

@@ -10,29 +10,29 @@ standing rules and the rulings in force, and history is in git, the entries and
 ## State
 
 ```text
-session started 2026-12-16T10:07:57Z (Windows baseline)
-baseline        dot-bridge-v0.1.5, 25 gate checks passed, 100% reference coverage
-head            main at 01f0b85, bridge 0.1.6 changes in the working tree
-entries         total 338  open 23  blocked 0  done 315
-this session    Integrated the 0.1.6 fixes and recorded the 0.1.5 scores
+session started 2026-12-17 (Windows integration)
+baseline        dot-bridge-v0.1.6
+head            main at 6325131, bridge 0.1.7 changes in the working tree
+entries         total 339  open 23  blocked 0  done 316
+this session    Integrated the 0.1.7 fixes and recorded the 0.1.6 scores
 ```
 
 ## Baseline
 
 The Windows probe and gate cover this checkout. The documentation checks cover the current edits.
-Older suite and host measurements retain their original scope. See `TOOL-87` for the 0.1.5 trials.
+Older suite and host measurements retain their original scope. See `TOOL-87` for the 0.1.6 trials.
 
 | what | value | read from |
 | --- | --- | --- |
 | the gate | 25/25 passed, no skips | `pwsh -NoProfile -File scripts/common/check-gate.ps1` |
-| bridge release | Six tags from `dot-bridge-v0.1.0` through `dot-bridge-v0.1.5`. The last tag precedes HEAD. | `git tag --list 'dot-bridge-v*'` and `git describe --tags --exact-match` |
+| bridge release | Seven tags from `dot-bridge-v0.1.0` through `dot-bridge-v0.1.6`. | `git tag --list 'dot-bridge-v*'` and `git describe --tags --exact-match` |
 | bridge documentation | 52 tests passed. Ruff lint and format checks passed. | `tests/test_docs.py` and `tests/test_doc_facts.py` |
 | last recorded full bridge runs | 3,030 passed and 16 skipped twice before 0.1.0 | `TOOL-83` |
-| last blind QA | 0.1.5 rubric 10.0, Opus 6.0 (capped, weighted 8.9), operator's agent 5/10. | `TOOL-87` |
+| last blind QA | 0.1.6 Codex rubric 9.8, Opus 9.5, operator's agent 7/10. | `TOOL-87` |
 | Pester | 37/37 passed | `TOOL-79`, profile checks |
 | profile suite | 79 passed, 5 live cases skipped | Earlier run of `pwsh -NoProfile -File scripts/cg_profile/tests/cg_profile.tests.ps1` |
 | ShellCheck | 0.9.0 and 0.11.0 each passed 67 tracked scripts | `TOOL-79`, `-s sh` |
-| manuals and skills | 100% coverage. 107 commands, 221 options, 25 profile verbs, 54 tools, 70 variants and 25 routes. 159 inputs, 209 files, 213 codes and 762 examples. | `dot_bridge.docs --check` |
+| manuals and skills | 100% coverage. 112 commands, 245 options, 25 profile verbs, 54 tools, 70 variants and 25 routes. 171 inputs, 221 files, 218 codes and 908 examples. | `dot_bridge.docs --check` |
 | mutation rows | 2,161 at `2225272` | `tools/repo/mutations.json` |
 | CI | 20 jobs, 3 of them required; a `wsl-toolkit` push 752 to 780 s, its 12 shards at most 736 s | `gh run view` on the last five runs |
 | the pre-push proof | ShellCheck, the go job and the added rows in containers, one at a time | `.githooks/pre-push` |
@@ -59,15 +59,13 @@ The inventory below comes from prior checks. The record pass did not change live
 
 ## This session
 
-- Integrated nine groups for `TOOL-92`. Five more groups resolved 70 findings from two reviews, including 11 critical findings. Live tests found and fixed four more, including instructions that never reached the workers.
-- Recorded the 0.1.5 trials in `TOOL-87`. Two scores fell below target.
+- Integrated the 0.1.7 changes under `TOOL-93`. Updated the manuals, skills and contract.
+- Recorded the three 0.1.6 trials in `TOOL-87`. The operator's agent scored below target.
 
 ## In progress
 
-- 0.1.5 ships owner-loss recovery, delivery claims, orphan release, gateway reconciliation and opt-in headless Local Work.
-  `TOOL-91` tracks acceptance. `TOOL-87` holds the trial scores.
-- Issues 51 to 53, 55 to 62 and 64 to 68 closed with evidence.
-  The release fixes 54, 63 and 69. They await verification and closure. Issue 70 concerns `host.sh`.
+- Check the review findings before release. Repeat the three trials after release.
+- Verify the fixes for issues 135 to 138 with the reporters.
 - The manual Linux executor ran a command. Only fakes cover `dot_bridge computer`.
   Live acceptance needs Bubblewrap, user namespaces and user sign-in.
 - The VPS was unreachable. Clean public installs remain unverified from 0.1.2 onward.
@@ -101,7 +99,7 @@ The inventory below comes from prior checks. The record pass did not change live
 16. **Integrated review.** **Closed:** `TOOL-83`. Six reviews produced 60 dispositions and seven fix packages.
 17. **Release fixes.** **Closed:** `TOOL-88`, `TOOL-89` and `TOOL-90` shipped in 0.1.2, 0.1.3 and 0.1.4 respectively.
    Each release received three trial scores.
-18. **Bridge integration.** **Closed:** `TOOL-92` covers the 0.1.6 changes.
+18. **Bridge integration.** **Closed:** `TOOL-93` covers the 0.1.7 changes.
 
 ## Open questions for the operator
 

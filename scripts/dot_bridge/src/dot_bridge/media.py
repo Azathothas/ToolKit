@@ -26,6 +26,7 @@ if TYPE_CHECKING:
 MAX_FILE_BYTES = 8 << 20
 MAX_TOTAL_BYTES = 32 << 20
 MAX_PARTS = 32
+MAX_CONVERTED_PARTS = 40
 MAX_PIXELS = 16_000_000
 MAX_TOTAL_PIXELS = 64_000_000
 MAX_AUDIO_SECONDS = 120
@@ -51,8 +52,18 @@ class MediaError(ValidationError):
         self.status_code = status_code
 
 
-def too_large() -> MediaError:
-    return MediaError("Media exceeds the file, count or decode budget.", code="media_too_large", status_code=413)
+def too_large(budget, value, limit, fix=None) -> MediaError:
+    fix = fix or "Split the input across requests."
+    return MediaError(f"{budget}: {value} (limit {limit}). {fix}", code="media_too_large", status_code=413)
+
+
+def check_limit(budget, value, limit, fix=None):
+    if value > limit:
+        raise too_large(budget, value, limit, fix)
+
+
+def _file_size(size):
+    check_limit("Media file bytes", size, MAX_FILE_BYTES, "Compress the file.")
 
 
 def _unsupported() -> MediaError:
@@ -65,14 +76,12 @@ def _unsupported() -> MediaError:
 def decode_base64(value: str) -> bytes:
     if not isinstance(value, str) or not value or len(value) % 4:
         raise MediaError("Expected canonical base64.")
-    if len(value) > 4 * ((MAX_FILE_BYTES + 2) // 3):
-        raise too_large()
+    _file_size(len(value) // 4 * 3 - int(value.endswith("=")) - int(value.endswith("==")))
     try:
         data = base64.b64decode(value, validate=True)
     except (binascii.Error, ValueError):
         raise MediaError("Expected canonical base64.") from None
-    if len(data) > MAX_FILE_BYTES:
-        raise too_large()
+    _file_size(len(data))
     if base64.b64encode(data).decode("ascii") != value:
         raise MediaError("Expected canonical base64.")
     return data
@@ -89,6 +98,7 @@ class MediaPart:
     text: str = field(default="", repr=False)
     pixels: int = 0
     audio_seconds: float = 0
+    rendered_page: bool = False
     sha256: str = field(init=False)
 
     def __post_init__(self):
@@ -176,8 +186,7 @@ def _inspect(data, mime, role, call_id, detail, *, convert):
 
     if not isinstance(data, bytes) or not data:
         raise MediaError("Expected nonempty media bytes.")
-    if len(data) > MAX_FILE_BYTES:
-        raise too_large()
+    _file_size(len(data))
     mime = _mime(mime) if mime is not None else _sniff(data)
     kind = MIME_KINDS[mime]
     if detail is not None and (kind != "image" or detail not in ("low", "high", "auto", "original")):
@@ -225,14 +234,12 @@ class _Usage:
         self.size += part.size
         self.pixels += part.pixels
         self.seconds += part.audio_seconds
-        if (
-            part.size > MAX_FILE_BYTES
-            or self.count > MAX_PARTS
-            or self.size > MAX_TOTAL_BYTES
-            or self.pixels > MAX_TOTAL_PIXELS
-            or self.seconds > MAX_AUDIO_SECONDS
-        ):
-            raise too_large()
+        _file_size(part.size)
+        stage = "Converted" if derived else "Source"
+        check_limit(f"{stage} media count", self.count, MAX_CONVERTED_PARTS if derived else MAX_PARTS)
+        check_limit(f"{stage} total bytes", self.size, MAX_TOTAL_BYTES)
+        check_limit(f"{stage} total pixels", self.pixels, MAX_TOTAL_PIXELS)
+        check_limit(f"{stage} audio duration (seconds)", self.seconds, MAX_AUDIO_SECONDS)
 
 
 @dataclass
@@ -243,10 +250,16 @@ class MediaBudget:
     output: _Usage = field(default_factory=_Usage)
 
 
-def validate_parts(parts: Iterable[MediaPart]) -> None:
+def validate_parts(parts: Iterable[MediaPart], *, converted=False) -> None:
     usage = _Usage()
+    originals = 0
     for part in parts:
-        usage.add(part)
+        if part.kind == "text":
+            continue
+        if converted and not part.rendered_page:
+            originals += 1
+            check_limit("Source media count", originals, MAX_PARTS)
+        usage.add(part, derived=converted)
 
 
 # No default opener, proxy environment, cookies, netrc, authorization or redirected headers.
@@ -333,8 +346,8 @@ def _download(url: str, deadline: float) -> tuple[bytes, str]:
                     continue
                 if response.status != 200 or response.getheader("Content-Encoding", "identity") != "identity":
                     raise MediaError("HTTPS media fetch failed.")
-                if response.length is not None and response.length > MAX_FILE_BYTES:
-                    raise too_large()
+                if response.length is not None:
+                    _file_size(response.length)
                 mime = _mime(response.getheader("Content-Type", ""))
                 data = bytearray()
                 while len(data) <= MAX_FILE_BYTES:
@@ -346,7 +359,7 @@ def _download(url: str, deadline: float) -> tuple[bytes, str]:
                             raise MediaError()
                         return bytes(data), mime
                     data.extend(chunk)
-                raise too_large()
+                raise too_large("Media file bytes", f"at least {len(data)}", MAX_FILE_BYTES, "Compress the file.")
         finally:
             conn.finish()
     raise MediaError("Too many HTTPS redirects.")
@@ -482,8 +495,8 @@ def _payload(block: dict, files: FileScope | None, allow_https: bool):
         data = decode_base64(value)
     elif key in ("image_url", "imageUrl", "video_url", "url", "file_url", "file_data"):
         if value.startswith("data:"):
-            if len(value) > 4 * ((MAX_FILE_BYTES + 2) // 3) + 144:
-                raise too_large()
+            if value.find(",", 0, 145) < 0:
+                raise MediaError("Expected a base64 data URL.")
             header, sep, encoded = value.partition(",")
             if not sep or not header.endswith(";base64"):
                 raise MediaError("Expected a base64 data URL.")
@@ -530,11 +543,9 @@ def normalize_parts(
             continue
         if typ not in _MEDIA_TYPES:
             raise _unsupported()
-        if budget.source.count >= MAX_PARTS:
-            raise too_large()
+        check_limit("Source media count", budget.source.count + 1, MAX_PARTS)
         data, mime, detail = _payload(block, files, allow_https)
-        if len(data) + budget.source.size > MAX_TOTAL_BYTES:
-            raise too_large()
+        check_limit("Source total bytes", len(data) + budget.source.size, MAX_TOTAL_BYTES)
         mime = mime if mime is not None else _sniff(data)
         if _MEDIA_TYPES[typ] and MIME_KINDS[mime] != _MEDIA_TYPES[typ]:
             raise MediaError("Media type and block disagree.")

@@ -1445,6 +1445,8 @@ class DelegationManager:
                 rec.error = ROOM_RESULT_TEXT.get(rec.error_code, "The Dot turn did not complete.")
         if result is not None and result.server_notice == dot_limits.DAILY:
             dot_limits.remember(getattr(self.ledger, "codex_home", None), result.server_notice, result.text)
+        elif final_status == "completed" and result and result.complete and not result.server_notice:
+            dot_limits.room_success(getattr(self.ledger, "codex_home", None))
         fields = dict(
             profile=self.profile_name,
             plane="room",

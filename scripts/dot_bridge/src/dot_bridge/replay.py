@@ -21,6 +21,7 @@ from .fileio import atomic_write_text
 TTL = 3600
 PENDING_TTL = 24 * 3600
 MAX_CHECKS = 3
+IDENTITY_BATCH = 32
 MANUAL_ACTION = "Check the original turn and tool results. Start a new conversation only after you verify the outcome."
 MAX_UNCERTAIN_S = 20
 READER_GRACE_S = 12
@@ -141,11 +142,12 @@ def _page(asb, thread, limit, cursor=None):
         if isinstance(envelope, dict):
             if _scope_id("thread", envelope) not in (None, thread):
                 raise invalid
-            cursor = envelope.get("nextCursor") or envelope.get("next_cursor")
-            if cursor:
-                if not isinstance(cursor, str) or next_page not in (None, cursor) or not rows:
-                    raise invalid
-                next_page = cursor
+            for key in ("nextCursor", "next_cursor"):
+                if key in envelope:
+                    cursor = envelope[key]
+                    if not isinstance(cursor, str) or next_page not in (None, cursor) or (cursor and not rows):
+                        raise invalid
+                    next_page = cursor
     page_turn = _scope_id("turn", page, data if isinstance(data, dict) else {})
     for row in rows:
         if not isinstance(row, dict) or _scope_id("thread", row) not in (None, thread):
@@ -173,31 +175,41 @@ def recent_turns(session):
     return turns
 
 
-def _message_id(row, thread, turn):
+def _message_ids(row, thread, turn):
     """Only inspect message identity metadata, never prompt or output text."""
     from .asb import _scope_id
 
     items = row.get("items") or []
     if isinstance(items, dict):
+        if _scope_id("thread", items) not in (None, thread) or _scope_id("turn", items) not in (None, turn):
+            raise ValueError("Foreign item collection scope")
         items = items.get("values") or []
     identities = set()
     for item in [row, *items]:
         if not isinstance(item, dict):
             continue
         body = item.get("item", item)
-        for source in (item, body, body.get("userMessage")):
+        aliases = set()
+        users = (body.get("userMessage"), body.get("user_message"))
+        if body.get("type") in ("userMessage", "user_message"):
+            users = (*users, body)
+        for source in (item, body, *users):
             if not isinstance(source, dict):
                 continue
             if _scope_id("thread", source) not in (None, thread) or _scope_id("turn", source) not in (None, turn):
                 raise ValueError("Foreign message scope")
-            for key in ("clientUserMessageId", "client_user_message_id"):
+            keys = ("clientUserMessageId", "client_user_message_id")
+            if any(source is user for user in users):
+                keys += ("clientId", "client_id")
+            for key in keys:
                 if key in source:
                     if not isinstance(source[key], str) or not source[key]:
                         raise ValueError("Invalid message identity")
-                    identities.add(source[key])
-    if len(identities) > 1:
-        raise ValueError("Conflicting message identities")
-    return next(iter(identities), None)
+                    aliases.add(source[key])
+        if len(aliases) > 1:
+            raise ValueError("Conflicting message identities")
+        identities.update(aliases)
+    return identities
 
 
 def undispatched(saved):
@@ -209,12 +221,88 @@ def undispatched(saved):
     )
 
 
+def _find_message(asb, thread, saved):
+    """Search all candidates before publishing a match. Resume by page and row, without saving item text."""
+    from .asb import ADMISSION_OUTCOMES, scoped_items, turn_status_class
+    from .result_recovery import partial_view
+
+    message = saved["client_message_id"]
+    baseline = saved.get("baseline")
+    rows, more = _page(asb, thread, 100)
+    head = _digest([thread, message, baseline, rows, more])
+    scan = saved.get("identity_scan", {})
+    if scan.get("head") != head:
+        scan = dict(head=head, cursor=None, offset=0, seen=[], match=None)
+    saved["identity_scan"] = scan
+    seen = set(scan["seen"])
+    remaining = IDENTITY_BATCH
+    reached_baseline = False
+    for _ in range(20):
+        if scan["cursor"]:
+            rows, more = _page(asb, thread, 100, scan["cursor"])
+        # A changed page invalidates both the saved offset and any provisional match.
+        page = _digest([rows, more])
+        if scan.get("page", page) != page:
+            saved.pop("identity_scan")
+            return Lookup("incomplete")
+        scan["page"] = page
+        for row in rows[scan["offset"] :]:
+            turn = row.get("id")
+            if baseline and turn == baseline:
+                reached_baseline = True
+                more = None
+                break
+            stamp = _digest(turn)[:32]
+            if turn and stamp in seen:
+                saved.pop("identity_scan")
+                return Lookup()
+            ids = _message_ids(row, thread, turn)
+            if turn and message not in ids and (not ids or partial_view(row)):
+                if not remaining:
+                    return Lookup("incomplete")
+                remaining -= 1
+                items = scoped_items(asb, thread, turn)
+                ids.update(_message_ids({"items": items}, thread, turn))
+            if message in ids:
+                if scan["match"]:
+                    saved.pop("identity_scan")
+                    return Lookup()
+                refused = ADMISSION_OUTCOMES.get(row.get("admissionOutcome")) == "refused"
+                if refused:
+                    if saved.get("phase") != "dispatching" or turn or row.get("status"):
+                        saved.pop("identity_scan")
+                        return Lookup()
+                    scan["match"] = ["not_admitted", None, None]
+                else:
+                    scan["match"] = ["admitted", turn_status_class(row.get("status")), turn]
+            scan["seen"].append(stamp)
+            seen.add(stamp)
+            scan["offset"] += 1
+        if not more:
+            saved.pop("identity_scan")
+            if not seen and "baseline" in saved and (not baseline or reached_baseline):
+                return Lookup("no_successor")
+            return Lookup(*scan["match"]) if scan["match"] else Lookup()
+        cursor_stamp = _digest(["cursor", more])[:32]
+        if cursor_stamp in seen:
+            saved.pop("identity_scan")
+            return Lookup()
+        seen.add(cursor_stamp)
+        scan["seen"].append(cursor_stamp)
+        scan.update(cursor=more, offset=0)
+        scan.pop("page")
+    return Lookup("incomplete")
+
+
 def _lookup(asb, thread, saved):
     from .asb import ADMISSION_OUTCOMES, scoped_items, turn_status_class
+    from .result_recovery import partial_view
 
     pinned = saved.get("turn_id")
     message = saved.get("client_message_id")
-    if not pinned and not message and "baseline" not in saved:
+    if message and not pinned:
+        return _find_message(asb, thread, saved)
+    if not pinned and "baseline" not in saved:
         return Lookup()
     baseline = saved.get("baseline")
     cursor = None
@@ -229,32 +317,25 @@ def _lookup(asb, thread, saved):
             seen.add(turn)
             if pinned:
                 if turn == pinned:
-                    if message and _message_id(row, thread, turn) not in (None, message):
+                    ids = _message_ids(row, thread, turn)
+                    if message and message not in ids and partial_view(row):
+                        ids.update(_message_ids({"items": scoped_items(asb, thread, turn)}, thread, turn))
+                    if message and ids and message not in ids:
                         return Lookup()
                     return Lookup("admitted", turn_status_class(row.get("status")), turn)
                 continue
             if baseline and turn == baseline:
                 cursor = None
                 break
-            candidates.append((row, _message_id(row, thread, turn)))
+            candidates.append((row, _message_ids(row, thread, turn)))
         if not cursor:
             break
     else:
-        return Lookup()
+        return Lookup("incomplete")
     if pinned:
         return Lookup()
-    matches = [r for r, identity in candidates if message and identity == message]
-    if message and not any(r.get("id") for r in matches):
-        # Look for contradictory admission evidence before accepting a refusal.
-        # Never infer absence from a truncated search.
-        stubs = [row for row, identity in candidates if not identity and row.get("id")]
-        if len(stubs) > 8:
-            return Lookup()
-        for row in stubs:
-            items = scoped_items(asb, thread, row["id"])
-            if _message_id({"items": items}, thread, row["id"]) == message:
-                matches.append(row)
-    elif not message and "baseline" in saved and len(candidates) == 1 and (baseline is None or baseline in seen):
+    matches = []
+    if "baseline" in saved and len(candidates) == 1 and (baseline is None or baseline in seen):
         # Legacy receipts predate the client message checkpoint. Require the same
         # worker generation and a single successor to the recorded frontier.
         row, identity = candidates[0]
@@ -274,6 +355,33 @@ def _lookup(asb, thread, saved):
     return Lookup("admitted", status, row["id"])
 
 
+def lookup_message(asb, thread, message_id):
+    """Allow a short delay for a queued message to appear. Never resubmit from here."""
+    from .upstream import current_deadline, request_deadline
+
+    receipt = current_receipt.get()
+    saved = (
+        receipt.data
+        if receipt and receipt.data.get("client_message_id") == message_id
+        else {"client_message_id": message_id}
+    )
+    result = Lookup()
+    try:
+        end = min(time.monotonic() + 5, current_deadline() or float("inf"))
+        with request_deadline(end):
+            for delay in (0, 0.1, 0.3):
+                if time.monotonic() + delay >= end:
+                    break
+                if delay:
+                    time.sleep(delay)
+                result = _lookup(asb, thread, saved)
+                if result.outcome == "admitted":
+                    return result
+    except Exception:
+        return Lookup("incomplete")
+    return result
+
+
 def lookup(asb, thread, saved):
     """A missing or truncated read is not proof that an upstream mutation failed."""
     from .upstream import request_deadline
@@ -284,8 +392,11 @@ def lookup(asb, thread, saved):
             return Lookup()
         with request_deadline(time.monotonic() + 5):
             return _lookup(asb, thread, saved)
-    except Exception:
+    except ValueError:
+        saved.pop("identity_scan", None)
         return Lookup()
+    except Exception:
+        return Lookup("incomplete") if "identity_scan" in saved else Lookup()
 
 
 @contextmanager
@@ -488,7 +599,9 @@ class Receipt:
 
     def reference(self):
         # Backoff changes are not new submissions. All admission evidence remains versioned.
-        stable = {k: v for k, v in self.data.items() if k not in ("checks", "reconcile_at", "first_seen")}
+        stable = {
+            k: v for k, v in self.data.items() if k not in ("checks", "reconcile_at", "first_seen", "identity_scan")
+        }
         return self.path.stem[:12] + "-" + _digest(stable)[:16]
 
     def age(self):
@@ -963,6 +1076,14 @@ def resolve(home, ref, asb=None, *, confirm_not_admitted=False):
         saved = receipt.data
         if receipt.retire():
             raise ValueError("The recovery window expired. Check the prior result before starting a new conversation.")
+        if result.outcome == "incomplete":
+            receipt.save(**saved)
+            return dict(
+                status="incomplete",
+                cleared=False,
+                lookup=result.outcome,
+                suggested_action="Repeat the lookup to continue the history search.",
+            )
         if result.outcome == "not_admitted" and not saved.get("turn_id") and not saved.get("submitted"):
             receipt.rejected()
             return {"status": "cleared", "cleared": True, "lookup": result.outcome}

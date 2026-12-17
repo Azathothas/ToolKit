@@ -229,6 +229,8 @@ def normalize_message(
         out["system_type"] = content["type"]
     meta = message.get("message_metadata") if isinstance(message.get("message_metadata"), dict) else {}
     server_notice = meta.get("server_notice") or message.get("server_notice")
+    if str(server_notice).strip() == "orbit_daily_limit" and meta.get("server_notice") != "orbit_daily_limit":
+        server_notice = None
     if isinstance(server_notice, str) and server_notice.strip():
         out["server_notice"] = server_notice.strip()
     if isinstance(meta.get("turn_trigger"), str) and meta["turn_trigger"].strip():

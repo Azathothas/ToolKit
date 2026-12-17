@@ -9,6 +9,7 @@ import time
 
 import pytest
 from test_agent_tools import call, client
+from test_fix_f import finish_batch
 from test_qa_blind_fixes import answer_script, make_bundle, write_catalog
 from test_worker_plane import FakeAsb
 
@@ -109,6 +110,8 @@ def test_a_batch_reports_each_assignment_mismatch(tmp_path, dots):
     a = client(tmp_path, "host", dots)
     tasks = [dict(name="hi", prompt="a", effort="high"), dict(name="lo", prompt="b", effort="low")]
     assert not call(a, "spawn", name="team", prompt="c", backend="dots", assignments=tasks)["isError"]
+    # A fast low-effort member alone has no mismatch. Check the complete roster.
+    finish_batch(a, "team")
     page = _wait(a, "team")
     assert page["settings_mismatch"] == {"hi": {"effort": {"requested": "high", "confirmed": "low"}}}
     rows = {r["name"]: r for r in page["assignments"]}
@@ -186,18 +189,20 @@ def test_service_tier_default_is_accepted_on_a_dot_worker(tmp_path, dots):
     a.close()
 
 
-def test_managed_only_and_dots_only_fields_name_the_real_blocker(tmp_path, dots):
+def test_managed_only_and_dots_only_fields_name_the_real_blocker(tmp_path, dots, bundle):
     a = client(tmp_path, "host", dots)
-    # Dot worker without a container: outputs and tailnet are named together, before any file is read.
+    # Text workers accept outputs. Reject tailnet before reading files.
     out = call(
         a, "spawn", name="o", prompt="p", backend="dots", outputs=["x.txt"], tailnet=True, files=["missing.txt"]
     )["structuredContent"]
-    assert out["error"] == "Set environment=managed to use outputs, tailnet in agent_spawn."
+    assert out["error"] == "Set environment=managed to use tailnet in agent_spawn."
     # Codex worker: the environment fields need backend=dots, before the workspace_root rule.
     out = call(a, "spawn", name="c", prompt="p", backend="codex", workspace="read", environment="managed")[
         "structuredContent"
     ]
     assert out["error"].startswith("Set backend=dots to use environment")
-    out = call(a, "spawn", name="c", prompt="p", backend="codex", outputs=["x.txt"])["structuredContent"]
-    assert out["error"].startswith("Set backend=dots to use outputs")
+    a.close()
+    a = client(tmp_path, "host", bundle)
+    assert not call(a, "spawn", name="c", prompt="p", backend="codex", ephemeral=True, outputs=["x.txt"])["isError"]
+    assert _wait(a, "c")["missing_outputs"] == ["x.txt"]
     a.close()

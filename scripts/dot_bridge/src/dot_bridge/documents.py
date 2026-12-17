@@ -21,6 +21,7 @@ if __name__ == "__main__":
 
 from dot_bridge.media import (
     MAX_AUDIO_SECONDS,
+    MAX_CONVERTED_PARTS,
     MAX_DIMENSION,
     MAX_FILE_BYTES,
     MAX_PIXELS,
@@ -28,12 +29,14 @@ from dot_bridge.media import (
     MAX_TOTAL_PIXELS,
     MediaError,
     MediaPart,
+    check_limit,
     decode_base64,
     text_part,
     too_large,
 )
 
-MAX_PAGES = 8
+MAX_PAGES = MAX_CONVERTED_PARTS
+MAX_PAGE_SIDE = 2048
 MAX_TEXT_BYTES = 1 << 20
 MAX_VIDEO_FRAMES = 1800
 MAX_SAMPLES = 8
@@ -97,8 +100,10 @@ def _limit_memory():
 
 
 def _pixels(width, height):
-    if min(width, height) < 1 or max(width, height) > MAX_DIMENSION or width * height > MAX_PIXELS:
-        raise too_large()
+    if min(width, height) < 1:
+        raise MediaError()
+    check_limit("Longest side (pixels)", max(width, height), MAX_DIMENSION, "Resize the image or video.")
+    check_limit("Pixels per image or frame", width * height, MAX_PIXELS, "Resize the image or video.")
     return width * height
 
 
@@ -130,15 +135,13 @@ class _Output:
         self.seconds += seconds
         if mime == "text/plain":
             self.text += len(data)
-        if (
-            not data
-            or len(data) > MAX_FILE_BYTES
-            or self.size > MAX_TOTAL_BYTES
-            or self.pixels > MAX_TOTAL_PIXELS
-            or self.text > MAX_TEXT_BYTES
-            or self.seconds > MAX_AUDIO_SECONDS
-        ):
-            raise too_large()
+        if not data:
+            raise MediaError()
+        check_limit("Decoded part bytes", len(data), MAX_FILE_BYTES, "Reduce the source resolution.")
+        check_limit("Decoded total bytes", self.size, MAX_TOTAL_BYTES)
+        check_limit("Rendered pixels", self.pixels, MAX_TOTAL_PIXELS)
+        check_limit("Extracted text bytes", self.text, MAX_TEXT_BYTES)
+        check_limit("Audio duration (seconds)", float(self.seconds), MAX_AUDIO_SECONDS, "Trim the audio.")
         if self.convert:
             self.rows.append([mime, base64.b64encode(data).decode("ascii"), pixels, seconds])
 
@@ -159,18 +162,21 @@ def _pdf(data, out):
         raise MediaError()
     with pdf.PdfDocument(data) as doc:
         count = len(doc)
-        if not 1 <= count <= MAX_PAGES:
-            raise too_large()
+        if count < 1:
+            raise MediaError()
+        check_limit("PDF pages", count, MAX_PAGES, f"Split the PDF into parts of at most {MAX_PAGES} pages.")
         for index in range(count):
             page = doc[index]
             width, height = page.get_size()
-            if not all(math.isfinite(n) and 0 < n <= 14400 for n in (width, height)):
-                raise too_large()
-            scale = min(2.0, 2048 / max(width, height))
+            if not all(math.isfinite(n) and n > 0 for n in (width, height)):
+                raise MediaError()
+            check_limit("PDF page side (points)", max(width, height), 14400, "Reduce the page size.")
+            # Divide the existing pixel budget across long decks, allowing for rounding each edge up.
+            area = MAX_TOTAL_PIXELS // count - (2 * MAX_PAGE_SIDE + 1)
+            scale = min(2.0, MAX_PAGE_SIDE / max(width, height), math.sqrt(area / (width * height)))
             _pixels(math.ceil(width * scale), math.ceil(height * scale))
             textpage = page.get_textpage()
-            if textpage.count_chars() > MAX_TEXT_BYTES:
-                raise too_large()
+            check_limit("PDF page characters", textpage.count_chars(), MAX_TEXT_BYTES, "Split the page.")
             text = textpage.get_text_range()
             textpage.close()
             out.add("text/plain", f"[PDF page {index + 1}/{count}, rendered PNG and extracted text]\n{text}".encode())
@@ -181,8 +187,11 @@ def _pdf(data, out):
 
 
 def _check_audio(frame):
-    if not 8000 <= frame.sample_rate <= 192000 or len(frame.layout.channels) > 8 or frame.samples <= 0:
-        raise too_large()
+    if not 8000 <= frame.sample_rate <= 192000:
+        raise too_large("Sample rate (Hz)", frame.sample_rate, "8000-192000", "Resample the audio.")
+    check_limit("Audio channels", len(frame.layout.channels), 8, "Downmix to stereo.")
+    if frame.samples <= 0:
+        raise MediaError()
     return Fraction(frame.samples, frame.sample_rate)
 
 
@@ -206,21 +215,25 @@ def _av(data, mime, out):
         if not is_video:
             if mime == "audio/wav":
                 with wave.open(io.BytesIO(data), "rb") as wav:
-                    if wav.getnframes() > MAX_AUDIO_SECONDS * wav.getframerate():
-                        raise too_large()
+                    check_limit(
+                        "Audio duration (seconds)",
+                        wav.getnframes() / wav.getframerate(),
+                        MAX_AUDIO_SECONDS,
+                        "Trim the audio.",
+                    )
                     expected = wav.getnframes()
             samples = 0
             for frame in container.decode(audio=0):
                 samples += frame.samples
                 out.seconds += _check_audio(frame)
-                if out.seconds > MAX_AUDIO_SECONDS:
-                    raise too_large()
+                check_limit("Audio duration (seconds)", float(out.seconds), MAX_AUDIO_SECONDS, "Trim the audio.")
             if not samples or (mime == "audio/wav" and expected != samples):
                 raise MediaError()
             return
         duration = container.duration / av.time_base if container.duration else 0
-        if not 0 < duration <= MAX_VIDEO_SECONDS:
-            raise too_large()
+        if duration <= 0:
+            raise MediaError()
+        check_limit("Video duration (seconds)", duration, MAX_VIDEO_SECONDS, "Trim the video.")
         if video[0].name not in ("h264", "hevc", "vp8", "vp9", "av1", "mpeg4"):
             raise MediaError()
         _pixels(video[0].width, video[0].height)
@@ -239,19 +252,23 @@ def _av(data, mime, out):
                 for frame in container.decode():
                     if isinstance(frame, av.AudioFrame):
                         seconds += _check_audio(frame)
-                        if seconds > MAX_VIDEO_SECONDS:
-                            raise too_large()
+                        check_limit(
+                            "Video audio duration (seconds)", float(seconds), MAX_VIDEO_SECONDS, "Trim the video."
+                        )
                         _pcm(resampler, wav, frame)
                         continue
                     frames += 1
                     decoded += _pixels(frame.width, frame.height)
-                    if frames > MAX_VIDEO_FRAMES or decoded > MAX_VIDEO_PIXELS or frame.time is None:
-                        raise too_large()
+                    check_limit("Video frame count", frames, MAX_VIDEO_FRAMES, "Reduce the frame rate.")
+                    check_limit("Decoded video pixels", decoded, MAX_VIDEO_PIXELS, "Reduce the video resolution.")
+                    if frame.time is None:
+                        raise MediaError()
                     if start is None:
                         start = frame.time
                     elapsed = frame.time - start
-                    if not 0 <= elapsed <= MAX_VIDEO_SECONDS:
-                        raise too_large()
+                    if elapsed < 0:
+                        raise MediaError()
+                    check_limit("Video duration (seconds)", elapsed, MAX_VIDEO_SECONDS, "Trim the video.")
                     if selected < MAX_SAMPLES and elapsed >= selected * duration / MAX_SAMPLES:
                         selected += 1
                         out.add("text/plain", f"[Sample at {elapsed:.3f}s]".encode())
@@ -287,8 +304,9 @@ def _worker():
         return 4
     try:
         data = sys.stdin.buffer.read(MAX_FILE_BYTES + 1)
-        if not 0 < len(data) <= MAX_FILE_BYTES:
-            return 3
+        if not data:
+            return 2
+        check_limit("Media file bytes", len(data), MAX_FILE_BYTES, "Compress the file.")
         result = _decode(data, sys.argv[1], sys.argv[2] == "1")
         sys.stdout.buffer.write(json.dumps(result).encode("ascii"))
         return 0
@@ -297,7 +315,10 @@ def _worker():
     except MemoryError:
         return 3
     except MediaError as exc:
-        return 3 if exc.status_code == 413 else 2
+        if exc.status_code != 413:
+            return 2
+        sys.stdout.buffer.write(json.dumps(str(exc)).encode("ascii"))
+        return 3
     except Exception:
         return 2
 
@@ -319,7 +340,9 @@ def inspect_media(data: bytes, mime: str, *, convert: bool) -> dict:
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         if child.returncode == 3:
-            raise too_large()
+            if child.stdout:
+                raise MediaError(json.loads(child.stdout), code="media_too_large", status_code=413)
+            raise too_large("Decoder memory bytes", "allocation failed", _MEMORY, "Reduce the input resolution.")
         if child.returncode == 2:
             raise MediaError("Invalid or unsupported media encoding. Use static images or a client conversion tool.")
         if child.returncode == 0:
@@ -347,7 +370,10 @@ def converted_parts(part: MediaPart, info: dict) -> list[MediaPart]:
         if mime == "text/plain":
             result.append(text_part(data.decode(), **context))
         elif mime == "image/png":
-            result.append(MediaPart("image", part.role, part.call_id, "high", mime, data, pixels=pixels))
+            page = part.mime == "application/pdf"
+            result.append(
+                MediaPart("image", part.role, part.call_id, "high", mime, data, pixels=pixels, rendered_page=page)
+            )
         elif mime == "audio/wav":
             result.append(MediaPart("audio", part.role, part.call_id, None, mime, data, audio_seconds=float(seconds)))
         else:

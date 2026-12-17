@@ -42,6 +42,10 @@ def load_aliases(home: Path | None) -> dict[str, ModelAlias]:
         return {}
     except (OSError, ValueError) as exc:
         raise ValidationError("Cannot read model-aliases.json. Check JSON syntax and duplicate keys.") from exc
+    return _parse_aliases(data)
+
+
+def _parse_aliases(data):
     if not isinstance(data, dict):
         raise ValidationError("model-aliases.json must map names to models.")
     aliases = {}
@@ -118,9 +122,79 @@ def alias_eligible(target: dict[str, Any] | None, effort=None, window=None) -> b
     )
 
 
-def project_aliases(home: Path | None, rows: list[dict[str, Any]], *, key="slug", normalized=None):
+def recommended_aliases(rows, key="slug", default=None):
+    from .agent_spec import DEFAULT_MODEL, DOTS_CONTEXT_WINDOW_MIN
+
+    offered = {
+        row[key]: row
+        for row in rows
+        if row.get(key)
+        and not row[key].startswith("dot:")
+        and "@" not in row[key]
+        and alias_eligible(row, window=DOTS_CONTEXT_WINDOW_MIN)
+    }
+    candidates = sorted(offered, key=lambda name: (not alias_eligible(offered[name], "high"), name))
+    main = next((name for name in (default, DEFAULT_MODEL, *candidates) if name in offered), None)
+    if not main:
+        return {}
+    result = {"claude-sonnet*": ModelAlias(main)}
+    if alias_eligible(offered[main], "high"):
+        result["claude-opus*"] = ModelAlias(main, "high")
+    fast = next(
+        (
+            name
+            for name in ("gpt-6.2-sol", *sorted(offered))
+            if name != main and alias_eligible(offered.get(name), "low")
+        ),
+        None,
+    )
+    if fast:
+        result["claude-haiku*"] = ModelAlias(fast, "low")
+    return result
+
+
+def managed_families(home):
+    """Read only committed preset choices. Pending writes retain the previous choice."""
+    if home:
+        for record in sorted((home / ".dot_bridge").glob("claude-settings-*.json")):
+            if (
+                not record.is_file()
+                or record.is_symlink()
+                or not re.fullmatch(r"claude-settings-[0-9a-f]{64}\.json", record.name)
+            ):
+                continue
+            try:
+                saved = json.loads(record.read_bytes(), object_pairs_hook=_unique)
+                if isinstance(saved, dict) and "phase" in saved:
+                    saved = saved.get("previous")
+                if not isinstance(saved, dict) or not isinstance(saved.get("settings"), dict):
+                    continue
+                families = _parse_aliases(saved.get("recommended", {}))
+                if families and families.keys() <= {"claude-sonnet*", "claude-haiku*", "claude-opus*"}:
+                    return families
+            except (OSError, ValueError, RecursionError, ValidationError):
+                continue
+    return {}
+
+
+def claude_preset(home, preset=None):
+    return preset == "recommended" if preset else bool(managed_families(home))
+
+
+def family_aliases(aliases, families):
+    return {**{k: v for k, v in families.items() if not resolve_model(aliases, k[:-1], None, None)[3]}, **aliases}
+
+
+def project_aliases(
+    home: Path | None, rows: list[dict[str, Any]], *, key="slug", normalized=None, preset=None, default=None
+):
     """Keep upstream rows intact. Patterns are discovery metadata, never picker choices."""
     aliases = profile_aliases(home)
+    configured = set(aliases)
+    families = managed_families(home)
+    if not families and preset == "recommended":
+        families = recommended_aliases(rows, key, default)
+    aliases = family_aliases(aliases, families)
     offered = rows if normalized is None else normalized
     if not aliases:
         return offered, {}
@@ -156,6 +230,11 @@ def project_aliases(home: Path | None, rows: list[dict[str, Any]], *, key="slug"
                 entry["supported_efforts"] = [alias.effort]
         if name.endswith("*"):
             patterns[name] = {
+                **(
+                    {"source": "recommended", "dot_bridge_alias": True, "alias_of": alias.model}
+                    if name not in configured
+                    else {}
+                ),
                 "model": alias.model,
                 "effort": alias.effort,
                 "context_window": entry.get("context_window"),

@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=e7c7c9b2a150583f33bee60477699a4c8a11d95f4af83d8e1d9b51c475c4e481 -->
+<!-- bridge-sha256: PinnedSha256=9d0b88b3cff869b49dd8d102cd079da2b3eecc3ba8d1d76175a3bf5850c9cc09 -->
 
 # dot-bridge-operator
 
@@ -11,7 +11,7 @@ Use dot-bridge for agent_spawn. Choose dot-bridge-operator for gateways. Choose 
 
 Before delegation, check tools/list and agent_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. Workers use their own shell.
 
-Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.6#subdirectory=scripts/dot_bridge"`. For an upgrade, add `--force` after `install`. For a checkout, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the ToolKit root.
+Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.7#subdirectory=scripts/dot_bridge"`. For an upgrade, add `--force` after `install`. For a checkout, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the ToolKit root.
 
 Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Run `dot_bridge post-install --dry-run` for each CLI home. Review the plan. Run `dot_bridge post-install`. Restart running gateways and affected clients.
 
@@ -26,7 +26,7 @@ dot_bridge needs Codex CLI 0.177.4 or newer. Check with `codex --version`. Packa
 
 Setup downloads Codex CLI 0.177.4 from GitHub (`openai/codex`). It verifies the SHA-256 digest. Windows uses `%LOCALAPPDATA%/DotBridge/tools/codex.exe`. Unix uses `~/.local/share/dot-bridge/tools/codex` by default. If you set `XDG_DATA_HOME`, Unix uses `$XDG_DATA_HOME/dot-bridge/tools/codex`.
 
-The default provider display name is "Dot Bridge". Monthly estimates use the API list price for the same tokens. This estimate is for display only. Dot credits pay for Dot work. Dot publishes no balance.
+The default provider display name is "Dot Bridge". Monthly estimates use the API list price for the same tokens. This estimate is for display only. Dot credits pay for Dot work. The estimate gives no remaining balance.
 
 ## Gateway host
 
@@ -66,6 +66,10 @@ If the CLI rejects the directory, try a trusted repository. Use `--skip-git-repo
 
 For Claude Code on Dot credits, preview `dot_bridge claude --dry-run`. Start with `dot_bridge claude`.
 For a manual SDK client, set ANTHROPIC_BASE_URL to the origin. Supply ANTHROPIC_API_KEY privately.
+
+Use `--claude-aliases recommended` on `serve` for family aliases. Check `alias_patterns` in `/v1/models`.
+Send `Idempotency-Key` from the first call. Without a retry identity, identical requests can run twice.
+
 Use POST /v1/messages with an offered model or explicit alias. Count with /v1/messages/count_tokens.
 
 Upload a vision image at /v1/files. Pass its file_id to Responses input_image.
@@ -92,7 +96,7 @@ Expect route echo and billing none. Never register an executable fixture action.
 
 Run `dot_bridge status` for provider and gateway details. Check quotas, MCP entries, Fleet and compute there.
 Use `dot_bridge status --json` for scripts. Inspect partial or stale data before acting.
-Use `dot_bridge status --live` to check the recorded loopback listener only. Dot publishes no remaining balance.
+Use `dot_bridge status --live` to check the recorded loopback listener only. This check gives no remaining balance.
 
 A local snapshot gives partial results. It cannot confirm authenticated health or account capacity.
 Cached Codex windows become stale after reset or one hour.
@@ -109,7 +113,9 @@ Check the selected account's model and effort before switching. Check replay sta
 
 Room jobs remain discoverable until process exit or history pruning.
 Only saved background subagents support restart recovery.
-An empty page cannot measure hidden threads. Treat message identifiers as opaque.
+
+The bridge fills a thread page across up to eight requests. Follow `next_call` on a partial page.
+Only supplied counts contribute to `hidden_count`. Treat message identifiers as opaque.
 Explicit room errors keep their classification.
 
 List configuration and catalog backups with `dot_bridge backups list`.
@@ -119,6 +125,16 @@ This default applies to each configuration and catalog.
 
 Use `--keep-backups 0` for unlimited retention on one invocation. The bridge checks `.dot_bridge/backup-index.json`.
 Legacy, replaced, edited and linked copies remain unverified. Rotation skips these and Claude restore copies.
+
+For older regular files run `dot_bridge backups prune --include-unindexed`. Review `would_remove` for each target.
+Repeat with the displayed `--confirm CODE` to remove that list. A change to a candidate requires a new review.
+
+Use `post-install --no-agents-md` or `setup-profile --no-agents-md` to remove the managed block and remember the choice.
+Resolve conflicts separately if you edited the block. The skills remain installed.
+
+After sign-in, `post-install` can offer a recognized cloud update. Review custom changes manually.
+For a guarded update use `dot_bridge cloudenv update --if-release REVISION`.
+Use the `upgrade_revision` from `cloudenv verify --json`. Verify again if the configuration changes.
 
 Check `dot_bridge gateway status`, `dot_bridge use status` or `dot_bridge doctor` before sending private requests.
 Check the port in a foreign listener warning. Look for the process ID and executable.
@@ -140,7 +156,12 @@ A recovered generic failure can retain `response.failed`. The gateway can stream
 
 New gateway conversations share the profile fork limit with MCP.
 `x-dot-bridge-queue` and `x-dot-bridge-fork-queue-ms` report measured waits when headers go out.
-They cannot predict queue position. When measured, `queue_ms` includes `admission_queue_ms` and `fork_queue_ms`.
+Check `gateway status` for current fork waiters. The access log records `queue_position` at entry within the gateway.
+When measured, `queue_ms` includes `admission_queue_ms` and `fork_queue_ms`.
+
+Unknown model names use `model_digest`. Hash the UTF-8 label with SHA-256. Compare the first 16 hex digits.
+To log a public diagnostic label literally, add `--log-model-name LABEL` to `serve` or `gateway configure`.
+Repeat the flag for each exact public label. Keep private names out of the log.
 
 Check `attempt_timings` for retries and hedges. Analytics and log review show stage percentiles.
 `attach_ms` measures turn startup. `first_output_ms` measures from the start of each try.
@@ -255,6 +276,7 @@ dot_bridge fleet run docs --brief brief.md
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `NAME` | `required` | `name` |
+| `--force` | `optional` | `Try the first request despite this account's recorded Dot limit.` |
 | `--brief FILE` | `required` | `UTF-8 instructions.` |
 | `--account ACCOUNT` | `optional` | `Provider profile or absolute Codex home. Keep the session home.` |
 | `--effort EFFORT` | `optional, default xhigh` | `Use a worker effort offered by the model.` |
@@ -277,6 +299,7 @@ dot_bridge fleet send docs --message next.md
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `NAME` | `required` | `name` |
+| `--force` | `optional` | `Try the first request despite this account's recorded Dot limit.` |
 | `--message FILE` | `required` | `UTF-8 instructions.` |
 | `--account ACCOUNT` | `optional` | `Provider profile or absolute Codex home. Keep the session home.` |
 | `--effort EFFORT` | `optional, inherits saved value` | `Use a worker effort offered by the model.` |
@@ -345,7 +368,7 @@ Status reads local records. It labels stale quota and incomplete results. Use --
 dot_bridge backups list
 ```
 
-Rotation protects the oldest and newest verified copies of each file. The bridge leaves unverified copies alone, including backups from older releases.
+Rotation protects the oldest and newest verified copies of each file. Rotation skips unverified copies. Review legacy files with `backups prune --include-unindexed`.
 
 ### backups list
 
@@ -369,6 +392,8 @@ dot_bridge backups prune --dry-run
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
+| `--include-unindexed` | `optional` | `Review legacy backups too. Confirm the listed removals separately.` |
+| `--confirm CONFIRM` | `optional` | `Confirmation code from the reviewed backup list.` |
 | `--dry-run` | `optional` | `Preview removals without changing files.` |
 | `--keep-backups N` | `optional, default 5` | `Keep the oldest and N newest verified backups per target. Zero keeps all.` |
 
@@ -763,6 +788,76 @@ dot_bridge usage
 | `--breakdown` | `optional` | `Attach redacted daily workspace token breakdown.` |
 | `--credits` | `optional` | `Attach redacted /wham/rate-limit-reset-credits.` |
 
+### analytics
+
+`Review usage and bridge telemetry.`
+
+```sh
+dot_bridge analytics
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `--by {model,day,hour,month,session,effort,status,source,route,profile,account,pool,surface,client}` | `at most one in group 1` | `Show a detailed table grouped by this key.` |
+| `--view {overview,activity,health}` | `at most one in group 1` | `Select a report (default: overview).` |
+| `--notes` | `optional` | `Expand data notes, ledger limits and quota details.` |
+| `--since SINCE` | `optional` | `Window start: 24h, 7d, 30m, 2026-12-01 (local day) or ISO-8601.` |
+| `--until UNTIL` | `optional` | `Window end (exclusive; a date includes that whole local day).` |
+| `--source {codex,bridge,claude,all}` | `optional` | `Sources (default: codex rollouts + bridge ledger).` |
+| `--include-claude` | `optional` | `Also read Claude Code transcripts.` |
+| `--wire {messages}` | `optional` | `Filter bridge usage by wire. Session grouping uses Claude transcripts.` |
+| `--claude-dir CLAUDE_DIR` | `optional, repeatable` | `Claude config or projects dir (repeatable; default: auto-discover).` |
+| `--all-profiles` | `optional` | `Read rollouts of every discovered cg_profile.` |
+| `--offline` | `optional` | `No network: no quota panel, no pricing refresh.` |
+| `--refresh-pricing` | `optional` | `Re-fetch the LiteLLM price list now.` |
+| `--server` | `optional` | `Show the /wham daily per-model usage breakdown.` |
+| `--raw` | `optional` | `Print the redacted /wham/usage JSON (old behaviour).` |
+| `--no-color` | `optional` | `Disable ANSI colour.` |
+| `--limit N` | `optional, default 25` | `Rows shown for --by session.` |
+| `--history` | `optional` | `Attach redacted /wham/usage/plan_limit_history.` |
+| `--breakdown` | `optional` | `Attach redacted daily workspace token breakdown.` |
+| `--credits` | `optional` | `Attach redacted /wham/rate-limit-reset-credits.` |
+| `--project PROJECT` | `optional` | `Filter telemetry to one project_id.` |
+| `--client {codex,claude,dot_bridge,unknown}` | `optional` | `Filter by advisory client family.` |
+| `--surface SURFACE` | `optional` | `Filter by ledger surface, such as responses, messages, mcp or cli.` |
+| `--group-by {model,project,profile,plane,effort,day,host,account,pool,surface,client}` | `optional` | `group by` |
+| `--table` | `optional` | `Print the plain usage table (by route by default).` |
+
+### stats
+
+`Review usage and bridge telemetry.`
+
+```sh
+dot_bridge stats
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `--by {model,day,hour,month,session,effort,status,source,route,profile,account,pool,surface,client}` | `at most one in group 1` | `Show a detailed table grouped by this key.` |
+| `--view {overview,activity,health}` | `at most one in group 1` | `Select a report (default: overview).` |
+| `--notes` | `optional` | `Expand data notes, ledger limits and quota details.` |
+| `--since SINCE` | `optional` | `Window start: 24h, 7d, 30m, 2026-12-01 (local day) or ISO-8601.` |
+| `--until UNTIL` | `optional` | `Window end (exclusive; a date includes that whole local day).` |
+| `--source {codex,bridge,claude,all}` | `optional` | `Sources (default: codex rollouts + bridge ledger).` |
+| `--include-claude` | `optional` | `Also read Claude Code transcripts.` |
+| `--wire {messages}` | `optional` | `Filter bridge usage by wire. Session grouping uses Claude transcripts.` |
+| `--claude-dir CLAUDE_DIR` | `optional, repeatable` | `Claude config or projects dir (repeatable; default: auto-discover).` |
+| `--all-profiles` | `optional` | `Read rollouts of every discovered cg_profile.` |
+| `--offline` | `optional` | `No network: no quota panel, no pricing refresh.` |
+| `--refresh-pricing` | `optional` | `Re-fetch the LiteLLM price list now.` |
+| `--server` | `optional` | `Show the /wham daily per-model usage breakdown.` |
+| `--raw` | `optional` | `Print the redacted /wham/usage JSON (old behaviour).` |
+| `--no-color` | `optional` | `Disable ANSI colour.` |
+| `--limit N` | `optional, default 25` | `Rows shown for --by session.` |
+| `--history` | `optional` | `Attach redacted /wham/usage/plan_limit_history.` |
+| `--breakdown` | `optional` | `Attach redacted daily workspace token breakdown.` |
+| `--credits` | `optional` | `Attach redacted /wham/rate-limit-reset-credits.` |
+| `--project PROJECT` | `optional` | `Filter telemetry to one project_id.` |
+| `--client {codex,claude,dot_bridge,unknown}` | `optional` | `Filter by advisory client family.` |
+| `--surface SURFACE` | `optional` | `Filter by ledger surface, such as responses, messages, mcp or cli.` |
+| `--group-by {model,project,profile,plane,effort,day,host,account,pool,surface,client}` | `optional` | `group by` |
+| `--table` | `optional` | `Print the plain usage table (by route by default).` |
+
 ### models
 
 `List unified Codex Cloud models (ASB + /wham/models context windows).`
@@ -788,46 +883,6 @@ dot_bridge quota
 | `--history` | `optional` | `Include plan limit history.` |
 | `--breakdown` | `optional` | `Include daily token breakdown.` |
 | `--flags` | `optional` | `Include non-PII account plan flags.` |
-
-### analytics
-
-`Summarize local zero-PII token, latency, and quota telemetry.`
-
-```sh
-dot_bridge analytics
-```
-
-| Usage | Requirement and default | Purpose |
-| --- | --- | --- |
-| `--since SINCE` | `optional` | `Relative window (e.g. 24h, 7d) or ISO-8601 UTC timestamp.` |
-| `--project PROJECT` | `optional` | `Filter telemetry to one project_id.` |
-| `--client {codex,claude,dot_bridge,unknown}` | `optional` | `Filter by advisory client family.` |
-| `--surface SURFACE` | `optional` | `Filter by ledger surface, such as responses, messages, mcp or cli.` |
-| `--group-by {model,project,profile,plane,effort,day,host,account,pool,surface,client}` | `optional` | `group by` |
-| `--history` | `optional` | `Attach server plan_limit_history.` |
-| `--breakdown` | `optional` | `Attach server daily token breakdown.` |
-| `--table` | `optional` | `Print the human table even when stdout is not a terminal.` |
-| `--no-color` | `optional` | `Disable ANSI colour in the table.` |
-
-### stats
-
-`Summarize local zero-PII token, latency, and quota telemetry.`
-
-```sh
-dot_bridge stats
-```
-
-| Usage | Requirement and default | Purpose |
-| --- | --- | --- |
-| `--since SINCE` | `optional` | `Relative window (e.g. 24h, 7d) or ISO-8601 UTC timestamp.` |
-| `--project PROJECT` | `optional` | `Filter telemetry to one project_id.` |
-| `--client {codex,claude,dot_bridge,unknown}` | `optional` | `Filter by advisory client family.` |
-| `--surface SURFACE` | `optional` | `Filter by ledger surface, such as responses, messages, mcp or cli.` |
-| `--group-by {model,project,profile,plane,effort,day,host,account,pool,surface,client}` | `optional` | `group by` |
-| `--history` | `optional` | `Attach server plan_limit_history.` |
-| `--breakdown` | `optional` | `Attach server daily token breakdown.` |
-| `--table` | `optional` | `Print the human table even when stdout is not a terminal.` |
-| `--no-color` | `optional` | `Disable ANSI colour in the table.` |
 
 ### project
 
@@ -1017,6 +1072,7 @@ dot_bridge doctor
 | `--probe-worker` | `optional` | `With --live, create one Dot worker, run a marker turn, archive.` |
 | `--worker-strategy {prewarm_orbit,fork,fork_full,direct_source,worker_tool_create}` | `optional, repeatable` | `Worker creation strategy, repeatable, tried in order (default: bounded forks). Both forks require empty history or one verified seed turn. prewarm_orbit is opt-in only: its Dot quota admission rests on a client-supplied service label, recorded per worker as billing_basis=client_service_label. Also DOT_BRIDGE_WORKER_STRATEGIES (comma list).` |
 | `--contract` | `optional` | `Also run the live backend contract canary (same report as dot_bridge contract).` |
+| `--force` | `optional` | `Try one worker probe despite a recorded Dot limit.` |
 
 ### contract
 
@@ -1059,13 +1115,15 @@ dot_bridge gateway status --owner-only
 | `--owner-only` | `optional` | `For status, check only the managed child lease.` |
 | `--expected-owner EXPECTED_OWNER` | `optional` | `Configure a port move only for the owner_revision returned by gateway status.` |
 | `--mode {worker,room,subagent,dots-only}` | `optional, uses saved settings when available` | `Plane before client overrides (saved mode, otherwise worker, Dot credits). subagent spends Codex credits and needs --allow-codex-credits.` |
-| `--port N` | `optional, uses saved settings when available` | `Defaults to the saved port for start, status and stop. Required for configure.` |
+| `--port N` | `optional, uses saved settings when available` | `Configure requires a port unless changing the pool on a configured gateway.` |
+| `--dot-pool DOT_POOL` | `at most one in group 1` | `Configure a consented worker pool for the next gateway start.` |
+| `--no-dot-pool` | `at most one in group 1` | `Configure single-profile routing.` |
 | `--fallback {none,room,subagent}` | `optional` | `none (default) or room.` |
 | `--allow-codex-credits` | `optional` | `Allow --mode subagent (Codex credits; cg_profile gateway key allowCodexCredits). Never a fallback.` |
 | `--max-body-mib N` | `optional` | `max body mib` |
 | `--rate-limit-per-minute N` | `optional` | `rate limit per minute` |
-| `--idle-refresh-days N` | `at most one in group 1` | `Refresh only after N whole days of inactivity and credential age (default off).` |
-| `--no-idle-refresh` | `at most one in group 1` | `Disable idle refresh.` |
+| `--idle-refresh-days N` | `at most one in group 2` | `Refresh only after N whole days of inactivity and credential age (default off).` |
+| `--no-idle-refresh` | `at most one in group 2` | `Disable idle refresh.` |
 | `--confirm-wait-seconds CONFIRM_WAIT_SECONDS` | `optional` | `Set the streaming confirmation wait in seconds (default 8). Use 0 to skip the wait.` |
 | `--worker-turn-timeout N` | `optional` | `Worker turn limit in seconds, excluding client tool waits (default 14400).` |
 | `--default-model DEFAULT_MODEL` | `optional` | `default model` |
@@ -1076,6 +1134,7 @@ dot_bridge gateway status --owner-only
 | `--worker-strategy {prewarm_orbit,fork,fork_full,direct_source,worker_tool_create}` | `optional, repeatable` | `serve --worker-strategy.` |
 | `--worker-max N` | `optional` | `serve --worker-max.` |
 | `--worker-environment {none,managed}` | `optional` | `serve --worker-environment.` |
+| `--log-model-name LOG_MODEL_NAMES` | `optional, repeatable` | `Allow this exact public label in access logs even on refusal. Repeat for multiple names.` |
 | `--expose-cloud-models` | `optional` | `serve --expose-cloud-models.` |
 | `--usage-passthrough, --no-usage-passthrough` | `optional` | `usage passthrough` |
 | `--no-max-models` | `optional` | `Hide -max picker entries.` |
@@ -1084,6 +1143,29 @@ dot_bridge gateway status --owner-only
 | `--codex-cli-version CODEX_CLI_VERSION` | `optional` | `Claimed Codex CLI version (DOT_BRIDGE_CODEX_CLI_VERSION).` |
 | `--desktop-version DESKTOP_VERSION` | `optional` | `Claimed Codex Desktop version (DOT_BRIDGE_CODEX_DESKTOP_VERSION).` |
 | `--client-version CLIENT_VERSION` | `optional` | `Catalog client_version (DOT_BRIDGE_OAI_CLIENT_VERSION).` |
+
+### pool
+
+`Manage consented Dot gateway pools.`
+
+```sh
+dot_bridge pool --help
+```
+
+### pool create
+
+`History sharing is inside dot_bridge only. On failover, dot_bridge sends this conversation's history to the other member's account as that user's own private thread. Nothing is shared in the ChatGPT workspace.`
+
+```sh
+dot_bridge pool create team --members primary,secondary --same-workspace --share-history
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `NAME` | `required` | `name` |
+| `--members MEMBERS` | `required` | `Comma-separated cg_profile names or aliases.` |
+| `--same-workspace` | `optional` | `Require distinct users of one workspace.` |
+| `--share-history` | `optional` | `History sharing is inside dot_bridge only. On failover, dot_bridge sends this conversation's history to the other member's account as that user's own private thread. Nothing is shared in the ChatGPT workspace.` |
 
 ### acp
 
@@ -2168,6 +2250,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/agents/{session}.owner` | `Workers and cloud` | `agents` | `Session lease` |
 | `D/analytics.jsonl` | `Sessions and reporting` | `analytics` | `Per-turn telemetry` |
 | `D/analytics.lock` | `Sessions and reporting` | `analytics` | `Ledger lock` |
+| `D/analytics.{serial}.jsonl` | `Sessions and reporting` | `analytics` | `Rotated telemetry with a 12-digit serial` |
 | `D/backup-index.json` | `Setup and client` | `install_mcp` | `Ownership of config and catalog backups` |
 | `D/bindings/links/{sha256}.json` | `Workers and cloud` | `provider_bridge` | `Private response and paused tool lookup` |
 | `D/bindings/{hash40}.json` | `Workers and cloud` | `provider_bridge` | `Conversation mapping` |
@@ -2187,7 +2270,9 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/delegations/{id}.cancel` | `Sessions and reporting` | `delegate` | `Stop request` |
 | `D/delegations/{id}.json` | `Sessions and reporting` | `cli delegate` | `Background result` |
 | `D/dot-pools.json` | `Gateway` | `profiles` | `Optional pool membership and consent` |
-| `D/dot_worker_limit.json` | `Setup and client` | `dot_limits` | `Worker refusal with an optional retry time from ListTurns` |
+| `D/dot_worker_limit.json` | `Setup and client` | `dot_limits` | `Per-account worker outcomes and optional retry time` |
+| `D/dot_worker_limit.json.lock` | `Setup and client` | `dot_limits` | `Serializes worker outcome updates` |
+| `D/env/attachment.json` | `Workers and cloud` | `env_access` | `Short-lived inventory verification digests` |
 | `D/env/audit.jsonl` | `Workers and cloud` | `env_access` | `Direct access ledger` |
 | `D/env/audit.lock` | `Workers and cloud` | `env_access` | `Audit lock` |
 | `D/env/env-{handle}.lock` | `Workers and cloud` | `env_access` | `Standalone startup and cleanup mutex` |
@@ -2210,7 +2295,8 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/managed-token.txt` | `Managed gateway, remote plan and logs` | `gateway` | `Private provider credential` |
 | `D/managed.json` | `Managed gateway, remote plan and logs` | `gateway` | `Active record` |
 | `D/model-aliases.json` | `Setup and client` | `model_aliases` | `Optional alias definitions` |
-| `D/orbit_daily_limit.json` | `Setup and client` | `dot_limits` | `Private Dot daily notice` |
+| `D/orbit_daily_limit.json` | `Setup and client` | `dot_limits` | `Per-account room outcomes and daily notices` |
+| `D/orbit_daily_limit.json.lock` | `Setup and client` | `dot_limits` | `Serializes room outcome updates` |
 | `D/pools/*/*.lock` | `Gateway` | `pool` | `Conversation, retry and probe locks` |
 | `D/pools/*/affinity.sqlite3*` | `Gateway` | `affinity` | `Private routing state and journals` |
 | `D/pricing-cache.json` | `Sessions and reporting` | `pricing` | `Fetched pricing` |
@@ -2361,7 +2447,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 
 ## Failure reference
 
-Preserve unknown upstream codes. Check the redacted message. Verify delivery before retrying a write.
+Follow the turn-specific `next_call` before generic advice. Check admission before repeating an upload.
 
 | Code | Source | Recovery |
 | --- | --- | --- |
@@ -2371,9 +2457,9 @@ Preserve unknown upstream codes. Check the redacted message. Verify delivery bef
 | `admission_rejected` | `asb` | `Inspect the redacted cause and operation status before retrying.` |
 | `admission_unknown` | `asb` | `Inspect the redacted cause and operation status before retrying.` |
 | `artifacts_not_negotiated` | `responses` | `Set x-dot-bridge-artifacts to references for Chat.` |
-| `asb_rpc_error` | `agent_spec` | `The worker service returned an error. For submission=unknown, check agent_list. Do not resend unconfirmed work. For a started turn, call agent_wait. After rejection, check request_key_reusable before retrying.` |
+| `asb_rpc_error` | `agent_spec` | `The worker service returned an error. For submission=unknown, follow next_call once. Do not resend unconfirmed work. For a started turn, call agent_wait. After rejection, check request_key_reusable before retrying.` |
 | `auth_error` | `agent_spec` | `Authentication failed. Run dot_bridge doctor and sign in again.` |
-| `backend_error` | `agent_spec` | `The Dot backend returned an error. For submission=unknown, check agent_list. Do not resend unconfirmed work. For a started turn, call agent_wait. After rejection, check request_key_reusable before retrying.` |
+| `backend_error` | `agent_spec` | `The Dot backend returned an error. For submission=unknown, follow next_call once. Do not resend unconfirmed work. For a started turn, call agent_wait. After rejection, check request_key_reusable before retrying.` |
 | `batch_aborted` | `agent_spec` | `A sibling could not start. Check member_actions with agent_result on the batch.` |
 | `batch_failed` | `agent_spec` | `Every assignment failed. Causes differ. Inspect failed_members. Follow next_call.` |
 | `bridge_error` | `errors` | `Inspect the redacted cause and operation status before retrying.` |
@@ -2385,7 +2471,7 @@ Preserve unknown upstream codes. Check the redacted message. Verify delivery bef
 | `closed` | `agent_spec` | `This MCP session is shutting down.` |
 | `closed_generation` | `agent_spec` | `This worker closed. You cannot reuse a closed worker's key for seven days. This applies to request_key under the same spawn name. Check key_expires_at when present. Call agent_spawn with a fresh request_key.` |
 | `cloud_env_busy` | `agent_spec` | `The requested fork or draft slot is busy or cooling down. Check agent_list and dot_bridge doctor. Close an idle worker with agent_close or follow the recovery advice. Wait retry_after_s seconds before retrying.` |
-| `cloud_env_config_error` | `agent_spec` | `Run dot_bridge cloudenv verify. For stale content run dot_bridge cloudenv update.` |
+| `cloud_env_config_error` | `agent_spec` | `Run dot_bridge cloudenv verify. For stale content run dot_bridge cloudenv update (usually 80 to 140 seconds).` |
 | `cloud_env_connecting` | `agent_spec` | `The cloud environment is connecting. Retry in 5 seconds.` |
 | `cloud_env_expired` | `agent_spec` | `The lease is unavailable or has ended. Check env status in the original session. Start a new environment for fresh compute.` |
 | `cloud_env_offline` | `agent_spec errors` | `Inspect the redacted cause and operation status before retrying.` |
@@ -2442,16 +2528,16 @@ Preserve unknown upstream codes. Check the redacted message. Verify delivery bef
 | `gateway_start_failed` | `gateway` | `Read the managed child log. Verify the configured port is free.` |
 | `gateway_stop_timeout` | `gateway` | `Check the managed PID and active requests before another stop.` |
 | `gateway_unhealthy` | `gateway` | `The gateway failed verification. Check the selected port, ownership and recent child log.` |
-| `generation_mismatch` | `agent_spec` | `expected_generation_id does not match. Call agent_list for generation_id.` |
+| `generation_mismatch` | `agent_spec` | `The expected_generation_id ended or was replaced. Check agent_list before new work.` |
 | `image_generation_failed` | `result_recovery` | `Verify inline bytes and file scope. Try a client tool or managed render.` |
 | `incomplete` | `http_server` | `Inspect the redacted cause and operation status before retrying.` |
 | `incomplete_body` | `http_server` | `Inspect the redacted cause and operation status before retrying.` |
 | `inherited_history` | `worker_plane` | `Discard the fork. Check the seed source and its inherited turns.` |
 | `input_file_refused` | `agent_spec` | `Check the root, paths, media format and input limits.` |
-| `input_upload_failed` | `agent_spec` | `The input files could not be written into the container. Close and spawn again.` |
+| `input_upload_failed` | `agent_spec` | `Check the upload phase and next_call. Retry a rejected follow-up only when the receipt permits it. Never resend an admitted turn.` |
 | `inputs_not_ready` | `agent_spec` | `File staging has not finished. inputs_ready covers file staging only. It can be true before startup when you send no files. Before execution, check agent_list. Wait for exec_ready=true and inputs_ready=true.` |
 | `instructions_not_delivered` | `agent_spec` | `The bridge could not encode developer instructions. Check the message wire map.` |
-| `instructions_unconfirmed` | `agent_spec` | `Developer instruction delivery is unconfirmed. For submission=unknown, check agent_list. Do not resend unconfirmed work. For a started turn, call agent_wait. After rejection, check request_key_reusable before retrying.` |
+| `instructions_unconfirmed` | `agent_spec` | `Developer instruction delivery is unconfirmed. For submission=unknown, follow next_call once. Do not resend unconfirmed work. For a started turn, call agent_wait. After rejection, check request_key_reusable before retrying.` |
 | `insufficient_quota` | `http_server` | `Check pending work and retry only after the indicated delay.` |
 | `internal_error` | `delegate` | `Inspect the redacted cause and operation status before retrying.` |
 | `interrupted` | `agent_spec` | `The worker lost contact. Call agent_list to reconcile the existing turn before repeating work.` |
@@ -2490,6 +2576,7 @@ Preserve unknown upstream codes. Check the redacted message. Verify delivery bef
 | `not_submitted` | `agent_spec` | `Recovery found no submission or a verified rejection. Follow next_call. Reuse the original key only if request_key_reusable is true.` |
 | `orbit_daily_limit` | `agent_spec` | `Dot reached its daily limit. Check agent_capabilities before retrying.` |
 | `out_of_credits` | `agent_spec` | `Codex credits are exhausted until reset_at. Use backend=dots (Dot credits).` |
+| `outputs_incomplete` | `agent_spec` | `Check missing_outputs. Follow next_call to repair text blocks or recover managed files before close.` |
 | `partial_failure` | `agent_spec` | `Some assignments failed. Inspect failed_members. For partial exports, call agent_result with allow_partial=true.` |
 | `payload_too_large` | `http_server` | `Reduce the encoded and decoded body sizes before retrying.` |
 | `pc_ambiguous` | `cloud_env` | `Inspect the redacted cause and operation status before retrying.` |
@@ -2503,7 +2590,7 @@ Preserve unknown upstream codes. Check the redacted message. Verify delivery bef
 | `pricing_invalid` | `pricing` | `Correct the input or enable the required server feature.` |
 | `profile_isolation_error` | `errors` | `Use the selected home or explicitly allow the intended profile.` |
 | `purged` | `worker_plane` | `Inspect the redacted cause and operation status before retrying.` |
-| `queue_timeout` | `agent_spec` | `The queue wait expired before admission. Check agent_list before retrying.` |
+| `queue_timeout` | `agent_spec` | `The queue wait expired before admission. Follow next_call. Check agent_list for queue position.` |
 | `rate_limit_exceeded` | `http_server` | `Check pending work and retry only after the indicated delay.` |
 | `reauth_required` | `agent_spec` | `The sign-in expired. Run dot_bridge doctor and sign in again.` |
 | `refresh_app_server_exited` | `auth` | `Inspect the redacted cause and operation status before retrying.` |
@@ -2548,14 +2635,14 @@ Preserve unknown upstream codes. Check the redacted message. Verify delivery bef
 | `thread_not_found` | `agent_spec` | `The worker's remote thread is gone. Close this worker and spawn again.` |
 | `thread_prefix_ambiguous` | `exec_store` | `Select the complete thread ID from the current roster.` |
 | `timeout` | `agent_spec delegate sessions ws` | `Check pending work and retry only after the indicated delay.` |
-| `timeout_error` | `agent_spec` | `The server did not answer in time. For submission=unknown, check agent_list. Do not resend unconfirmed work. For a started turn, call agent_wait. After rejection, check request_key_reusable before retrying.` |
+| `timeout_error` | `agent_spec` | `The server did not answer in time. For submission=unknown, follow next_call once. Do not resend unconfirmed work. For a started turn, call agent_wait. After rejection, check request_key_reusable before retrying.` |
 | `tool_not_advertised` | `agent_spec` | `The worker called a tool it was not given; the call was refused.` |
 | `tool_refusal_failed` | `asb` | `Inspect the redacted cause and operation status before retrying.` |
 | `tool_timeout` | `asb` | `Check pending work and retry only after the indicated delay.` |
 | `turn_failed` | `asb` | `Inspect the redacted cause and operation status before retrying.` |
 | `turn_finished` | `asb provider_bridge` | `Inspect the redacted cause and operation status before retrying.` |
 | `turn_stalled` | `asb` | `Three checks could not confirm the turn. Check the original result before retrying the same request.` |
-| `turn_timeout` | `agent_spec` | `Startup or execution timed out. Check submission and next_call before retrying. The Dot turn timeout starts at admission (turn creation). It sets an approximate limit on model time. Cancellation and cleanup can take longer. For a partial draft, call agent_result with save_to and allow_partial=true.` |
+| `turn_timeout` | `agent_spec` | `Startup or execution timed out. Check submission and next_call before retrying. The timeout starts at admission or after staging, whichever comes later. It sets an approximate limit on model time. Cancellation and cleanup can take longer. For a partial draft, call agent_result with save_to and allow_partial=true.` |
 | `unconfirmed` | `worker_plane` | `Inspect the redacted cause and operation status before retrying.` |
 | `unexpected` | `contract` | `Inspect the redacted cause and operation status before retrying.` |
 | `unexpected_error` | `cli` | `Inspect the redacted cause and operation status before retrying.` |
@@ -2595,4 +2682,4 @@ Preserve unknown upstream codes. Check the redacted message. Verify delivery bef
 
 CLI success returns 0. A refused operation normally returns 1. Argument errors return 2. Child processes can return their own status.
 
-After setup, `post-install` runs `doctor --local-only`. Exit 10 means only sign-in remains. Exit 5 means the check failed or other issues remain. Check the report. Run `dot_bridge env gc` for pending cleanup.
+After setup, `post-install` runs `doctor --local-only`. Exit 10 means only sign-in remains. Exit 5 can indicate a failed cloud update. Check the report. Exit 11 requires confirmation. Run `dot_bridge env gc` for pending cleanup.

@@ -6922,6 +6922,16 @@ Verify the saved answer and remote state before any retry. Record each score sep
 
 `TOOL-92` covers the findings. Repeat all three trials after release.
 
+## Blind trials on 0.1.6
+
+| Track | Score |
+| --- | --- |
+| Codex rubric | 9.8/10 |
+| Opus | 9.5/10 |
+| Operator's agent | 7/10 |
+
+`TOOL-93` covers the findings. Repeat all three trials after release.
+
 ## TOOL-88. Fix the first external user's reports and the round 3 to 5 findings
 
 **Source** GitHub issues 51 to 64 (the first external user, 2026-12-15) and blind rounds 3, 4 and 5.
@@ -7193,3 +7203,49 @@ The uncertain-delivery probe uses a mock provider. The supervisor tests check th
 
 The offline tests cover crash recovery, mixed turns, replay and usage. Repeat the three blind trials
 under `TOOL-87` after release. `TOOL-85` tracks the live snapshot check.
+
+## TOOL-93. Integrate assignment controls, file delivery and gateway recovery for 0.1.7
+
+**Source** the trials on 0.1.6, the reviews and GitHub issues 71 to 138, 2026-12-17.
+**Category** tooling, **Priority** P1, **Effort** L, **Status** done
+
+---
+
+## Problem
+
+The operator's agent scored 7/10 on 0.1.6. See `TOOL-87` for all three trials.
+A worker could report success without the requested files. After a crash, recovery could hide another answer.
+Repeated requests could share work by mistake. A stale process number could block a cloud upgrade.
+
+## Premise
+
+A completion receipt proves neither file delivery nor freshness. A disconnected reader can leave a turn running.
+Each retry needs a stable identity. Each export needs evidence for the selected worker and turn.
+
+## Approach
+
+- Check message identity across history pages. Keep changed instructions with the tool reply.
+- Recover files and answers across owner loss. Check missing paths again before close.
+- Check text outputs and file freshness. Keep wait receipts short and offer a detailed read.
+- Verify installer identity. Offer recognized upgrades and preserve custom settings for review.
+- Share common inputs and isolate assignment files. Stop a direct member separately and report when its name is free.
+- Group small uploads, report conversion budgets and check the original turn after a stream loss.
+- Start a stopped gateway with the local home settings. Check the documentation contract and refresh the skills.
+
+MEASURED on 2026-12-16 with managed `cat`, 1 MiB arrived intact. At 1,048,577 bytes the middle was lost.
+See the managed output check in the L1 review and the X4 command test.
+
+## Consumers
+
+None in [the consumer register](../docs/consumers.md). The changes affect bridge and profile clients.
+
+## Prove
+
+```bash
+uv run --directory scripts/dot_bridge --frozen --offline --no-sync python -I -B -m dot_bridge.docs --check
+uv run --directory scripts/dot_bridge --frozen --offline --no-sync pytest -q tests/test_round4_core.py tests/test_docs.py
+uv run --directory scripts/dot_bridge --frozen --offline --no-sync pytest -q tests/test_distribution.py tests/test_fix_f.py tests/test_round6_core.py
+pwsh -NoProfile -File scripts/common/check-gate.ps1
+```
+
+Repeat all three trials under `TOOL-87` after release. Check owner loss and a partial export before close.

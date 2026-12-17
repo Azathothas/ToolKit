@@ -114,13 +114,16 @@ def test_recovery_measurements_and_drop(dispatcher, monkeypatch):
     row["submissions"]["1"]["team"]["confirmed"] = {"effort": "low", "effort_evidence": "configuration_update"}
     orphan(d, row)
     b.asb.listed_turns[req["thread"]] = [terminal(req["turn"])]
-    owner = call(d, "list")["agents"][0]
+    owner = call(d, "list", name="team")["agents"][0]
     assert owner["status"] == "orphaned"
     adopted = follow(d, owner)
-    assert adopted["status"] == "partial_failure" and follow(d, adopted)["request_key_reusable"]
+    assert adopted["status"] == "partial_failure" and adopted["next_call"]["arguments"]["turn"] == 1
     assert call(d, "list", compact=True)["agents"][0]["next_call"] == adopted["next_call"]
     assert call(d, "result", name="team")["status"] == "partial_failure"
-    ready = wait_ready(d, ["team"], n=2)
+    recovered = follow(d, adopted)
+    assert recovered["text"] == "PEAR" and recovered["acknowledged"] and recovered["request_key_reusable"]
+    assert call(d, "list", compact=True)["agents"][0]["next_call"] == recovered["next_call"]
+    ready = wait_ready(d, ["team"])
     result = call(d, "result", name="team", turn=1, verbose=True)
     assert result["usage_unknown"] and result["usage"]["usage_unknown"] and result["measurement_note"]
     assert result["settings"]["confirmed"]["team"]["effort"] == "low"
@@ -138,12 +141,13 @@ def test_recovery_measurements_and_drop(dispatcher, monkeypatch):
     assert settings["effort"] == "low" and settings["effort_evidence"] == "unchanged_since_confirmed"
     assert call(d, "send", **SEND)["replayed"]
     old = call(d, "result", name="team", turn=2)
-    assert old["superseded_by"] == 3 and follow(d, old)["status"] == "completed"
+    assert old["superseded_by"] == 3 and old["next_call"] is None and not old["retry_safe"]
+    assert call(d, "result", name="team", turn=old["superseded_by"])["status"] == "completed"
     orphan(d, snapshot(d))
     summary = call(d, "adopt", name="team")["recovery_summary"]
     assert not summary["dropped"] and summary["superseded"][0]["replaced_by"] == 3
     old = next(page for page in wait_ready(d, ["team"], n=3) if page["turn"] == 2)
-    assert not old["retry_safe"] and follow(d, old)["status"] == "completed"
+    assert not old["retry_safe"] and old["next_call"] is None and old["superseded_by"] == 3
 
 
 def test_superseded_retry(dispatcher, monkeypatch):
@@ -156,7 +160,8 @@ def test_superseded_retry(dispatcher, monkeypatch):
     follow(d, retry, prompt=SPAWN["prompt"], request_key=SPAWN["request_key"])
     wait_ready(d, ["team"], all=True)
     old = call(d, "result", name="team", turn=1, verbose=True)
-    assert old["superseded_by"] == 2 and follow(d, old)["status"] == "completed"
+    assert old["superseded_by"] == 2 and old["next_call"] is None
+    assert call(d, "result", name="team", turn=old["superseded_by"])["status"] == "completed"
     assert not old["retryable"] and not old["retry_safe"] and not old["request_key_reusable"]
 
 
@@ -177,7 +182,8 @@ def test_superseded_broadcast_reads_whole_replacement(dispatcher):
     old = call(d, "result", name="team", turn=2, all=True)
     assert old["terminal_state"] == "superseded" and old["superseded_by"] == 3
     assert old["suggested_action"] in old["error"] and not old["retry_safe"]
-    current = follow(d, old)
+    assert old["next_call"] is None
+    current = call(d, "result", name="team", turn=old["superseded_by"], all=True)
     assert current["turn"] == 3 and current["status"] == "completed"
     assert len(current["assignments"]) == 2
 
@@ -189,7 +195,9 @@ def test_terminal_timeout(dispatcher, tmp_path, draft):
     if draft:
         assert page["terminal_state"] == "timeout_draft"
         saved = follow(d, page, save_to="partial")
-        assert saved["next_call"] is None and (tmp_path / "partial").read_text() == draft
+        assert saved["text_omitted"] and (tmp_path / "partial").read_text() == draft
+        read = follow(d, saved)
+        assert read["text"] == draft and read["next_call"] is None
     else:
         assert page["terminal_state"] == "timeout_empty" and page["next_call"] is None
         assert "agent_wait" not in page["error"]
@@ -201,7 +209,10 @@ def test_terminal_timeout(dispatcher, tmp_path, draft):
             d.team._save(row)
         pending = call(d, "result", name="team", turn=1)
         assert pending["terminal_state"] == "undelivered"
-        assert follow(d, pending)["ready"][0]["next_call"] is None
+        assert pending["next_call"]["arguments"]["ack"]
+        acknowledged = follow(d, pending)
+        assert acknowledged["acknowledged"] and acknowledged["next_call"] is None
+        assert not call(d, "wait", names=["team"], timeout=0)["ready"]
         assert call(d, "result", name="team", turn=1)["next_call"] is None
 
 
@@ -254,13 +265,15 @@ def test_queue_retry_member(dispatcher, monkeypatch):
     replay = call(d, "spawn", **args)
     assert replay["replayed"] and not replay["retry_safe"]
     assert replay["suggested_action"] in replay["error"]
-    assert replay["next_call"] == page["next_call"] and page["next_call"]["arguments"]["name"] == "right"
+    assert replay["next_call"] == page["next_call"] and page["next_call"]["arguments"]["name"] == "team"
+    assert page["next_call"]["tool"] == "agent_spawn" and "assignments" in page["next_call"]["required"]
     monkeypatch.setattr(pool, "acquire", acquire)
-    follow(d, page, message="retry", request_key="fresh")
+    follow(d, page, assignments=args["assignments"])
     assert wait_ready(d, ["right"])[0]["status"] == "completed"
     historical = call(d, "result", name="right", turn=1, verbose=True)
-    assert not historical["retry_safe"] and "superseded_by" not in historical
-    assert follow(d, historical)["turn"] == 2
+    assert not historical["retry_safe"] and historical["superseded_by"] == 2
+    assert historical["next_call"] is None
+    assert call(d, "result", name="right", turn=2)["status"] == "completed"
     assert not historical["settings"]["confirmed"]["right"]["diagnostics"]["retryable"]
     assert len(b.asb.added) == 2
 
@@ -290,7 +303,7 @@ def test_owner_lock_hint(dispatcher):
     wait_ready(d, ["team"])
     failure = d.team._not_owner(snapshot(d))
     assert failure.details["retry_after_ms"] == 1000 and "orphaned" in str(failure)
-    assert follow(d, failure.details)["agents"]
+    assert failure.details["next_call"] is None and "owning session" in str(failure)
 
 
 def test_attempt_timings(tmp_path):
@@ -323,8 +336,11 @@ def test_ack_resolves_wait(dispatcher):
         row.pop("owner_delivered", None)
         d.team.seen.clear()
         d.team._save(row)
-    assert call(d, "result", name="team")["next_call"]["tool"] == "agent_wait"
-    ack = call(d, "result", name="team", ack=True)
+    page = call(d, "result", name="team")
+    assert page["next_call"] == dict(
+        tool="agent_result", arguments=dict(name="team", turn=1, ack=True, expected_generation_id=page["generation_id"])
+    )
+    ack = follow(d, page)
     assert ack["acknowledged"] and ack["next_call"] is None and "agent_wait" not in ack["error"]
     assert not call(d, "wait", names=["team"], timeout=0)["ready"]
 
@@ -338,16 +354,18 @@ def test_queue_expiry_identical_retry(dispatcher):
     call(d, "send", **args)
     with d.team.lock:
         d.team._timeout_pending(snapshot(d), None)
-    page = call(d, "result", name="team", turn=2, verbose=True)
+    pending = call(d, "result", name="team", turn=2, verbose=True)
+    assert pending["next_call"]["tool"] == "agent_wait"
     b.asb.script = respond("ok")
     req = b.asb.added[0]
     b.asb.feed(req["thread"]).put(done(req["thread"], req["turn"]))
     wait_ready(d, ["team"], n=2)
+    page = call(d, "result", name="team", turn=2, verbose=True)
     assert page["request_key_reusable"] and page["retry_safe"]
     assert page["next_call"]["arguments"]["queue_timeout_s"] == 1
     roster = call(d, "list", compact=True)["agents"][0]
     assert roster["status"] == "partial_failure"
-    assert follow(d, roster)["next_call"] == page["next_call"]
+    assert roster["next_call"] == page["next_call"]
     follow(d, page, message=SEND["message"], request_key=SEND["request_key"])
     assert wait_ready(d, ["team"])[0]["status"] == "completed"
     assert call(d, "send", **args)["replayed"] and len(b.asb.added) == 2
@@ -362,9 +380,9 @@ def test_missing_worker_after_delivery(dispatcher):
         d.team._save(row)
     refused = tool(d, "send", **SEND)["structuredContent"]
     assert refused["code"] == "worker_lost"
-    assert refused["next_call"]["tool"] == "agent_result"
+    assert refused["next_call"] is None and not refused.get("retry_safe")
     assert "next_call" not in refused["acquisition"]
-    assert follow(d, refused)["next_call"] is None
+    assert call(d, "result", name="team", turn=1)["next_call"] is None
 
 
 def test_scoped_roster(dispatcher):
@@ -477,10 +495,16 @@ def test_member_interrupt_before_admission(dispatcher, monkeypatch):
     page = call(d, "result", name="right", turn=2, verbose=True)
     replay = call(d, "send", **send)
     for result in (page, replay, next(p for p in pages if p["turn"] == 2)):
+        assert result.get("error_stage") != "start" and not result["retry_safe"]
+        if result["next_call"] is not None:
+            assert result["later_turns"] == [3]
+            assert result["next_call"] == dict(
+                tool="agent_wait", arguments=dict(names=["right"], expected_generation_id=result["generation_id"])
+            )
         assert result["error_code"] == "cancelled" and result["outcome"] == "cancelled_by_request"
         assert result["terminal_state"] == "cancelled_by_request"
         assert "worker_failed" not in str(result) and "The worker failed" not in str(result)
-        assert result.get("error_stage") != "start" and result["next_call"] is None
+    assert page["next_call"] is None and replay["next_call"] is None
     replacement = next(p for p in pages if p["turn"] == 3)
     assert replacement["status"] == "completed", replacement.get("error_code")
     assert len(b.asb.added) == 3

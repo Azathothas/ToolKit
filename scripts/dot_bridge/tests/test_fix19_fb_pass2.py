@@ -58,7 +58,8 @@ def test_issue68_rejected_bicycle_followup(tmp_path, bundle):
         assert _wait(a, (name,))["structuredContent"]["ready"][0]["text"] == "saddle, spoke"
         assert call(a, "send", **send)["structuredContent"]["replayed"]
         old = call(a, "result", name=name, turn=2)["structuredContent"]
-        assert not old.get("request_key_reusable") and old["next_call"]["tool"] == "agent_result"
+        assert not old.get("request_key_reusable") and old["next_call"] is None
+        assert old["superseded_by"] == 3 and not old["retry_safe"]
         assert len(bundle.asb.added) == 2
         assert call(a, "close", name=name)["structuredContent"]["status"] == "closed"
     finally:
@@ -294,6 +295,8 @@ def test_steer_replay_after_route_change(dispatcher):
         name="w",
         turn=2,
         route="dot_worker",
+        id="g",
+        helpers=["w"],
         send_receipts={"s": receipt},
         turns=[dict(turn=1, status="completed", route=None)],
     )

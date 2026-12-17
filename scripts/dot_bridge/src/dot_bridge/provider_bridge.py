@@ -23,6 +23,7 @@ Only hashes, opaque call ids and tool names are persisted (`$CODEX_HOME/.dot_bri
 from __future__ import annotations
 
 import base64
+import difflib
 import hashlib
 import json
 import logging
@@ -135,6 +136,9 @@ INSTRUCTIONS_ONLY_TURN = (
     "Do not repeat work that you already did. Answer in one short sentence."
 )
 BRIDGE_PREAMBLE = (
+    "This session has no computer to attach and needs none. Every earlier rule about attaching a computer, "
+    "an environment or a workspace to the worker (for example with environment_management) does not apply here. "
+    "Follow each client tool's declared prerequisites. "
     "Use only registered client tools for files, commands and delegation. If none are registered, answer "
     "without using tools. Never execute work on the worker's own "
     "shell, filesystem, environment or agents. No cloud attachment is needed. "
@@ -154,7 +158,14 @@ def client_routes(tools: list[dict[str, Any]]) -> str:
     )
     if not names:
         return "No client tools are registered."
-    note = "Client tool names in the dispatcher: " + ", ".join(names) + "."
+    note = "The registered client tools are connected and ready to use. Call them directly. "
+    if any(
+        (ns is None and name in {"shell", "exec_command", "read_file", "write_file", "exec"})
+        or (ns == "functions" and name == "exec")
+        for name, ns, _ in meta.values()
+    ):
+        note += "A local shell or file tool among them works on the user's own machine. "
+    note += "Client tool names in the dispatcher: " + ", ".join(names) + "."
     for name in ("local__functions__exec", "local__exec"):
         if name in names:
             note += (
@@ -536,6 +547,7 @@ class ProviderRequest:
     store: bool = True
     client_policy: ClientToolPolicy | None = None
     receipt: Any = None
+    leading_text: str = field(default="", repr=False)
     submission_key: str | None = None
     service_tier: str | None = None
     files: FileScope | None = field(default=None, repr=False)
@@ -857,6 +869,7 @@ def parse_request(
         raise ValidationError("input must contain messages or tool outputs.")
     tools = _array(body, "tools").copy()
     dev_parts: list[str] = [instructions] if instructions.strip() else []
+    leading = len(dev_parts)
     client_policy = None
     items: list[dict[str, Any]] = []
     budget = MediaBudget()
@@ -902,6 +915,8 @@ def parse_request(
                 client_policy = _developer_policy(item.get("content")) or client_policy
             if text.strip():
                 dev_parts.append(text)
+            if not items:
+                leading = len(dev_parts)
             if not items and not isinstance(item, _MediaItem):
                 continue
         items.append(item)
@@ -938,6 +953,7 @@ def parse_request(
         context_window=window if isinstance(window, int) else None,
         stream=bool(body.get("stream", False)),
         instructions="\n\n".join(dev_parts),
+        leading_text=_aliased_instructions("\n\n".join(dev_parts[:leading]), tools),
         client_policy=client_policy,
         items=items,
         tools=tools,
@@ -1000,15 +1016,22 @@ _CLIENT_CONTEXT = re.compile(
 )
 
 
+def _aliased_instructions(text, tools):
+    # Rewrite prose only. Paths and policy examples inside context blocks must travel verbatim.
+    parts = _CLIENT_CONTEXT.split(text)
+    return "".join(part if i % 2 else alias_instruction_refs(part, tools) for i, part in enumerate(parts))
+
+
 def developer_instructions(req: ProviderRequest, environment: EnvironmentSpec = NONE) -> str:
     if environment.own_tools:
         # Client tools are not registered; the pool prepends the environment's own preamble.
         return req.instructions
-    # Rewrite tool references in prose only. Paths and policy examples inside
-    # Codex context blocks must travel verbatim, even if they contain a tool name.
-    parts = _CLIENT_CONTEXT.split(req.instructions)
-    own = "".join(part if i % 2 else alias_instruction_refs(part, req.tools) for i, part in enumerate(parts))
-    return BRIDGE_PREAMBLE + "\n" + client_routes(req.tools) + ("\n\n" + own if own.strip() else "")
+    own = _aliased_instructions(req.instructions, req.tools)
+    routes = client_routes(req.tools)
+    preamble = BRIDGE_PREAMBLE
+    if "environment_management" in routes or any(t.get("name") == "environment_management" for t in req.tools):
+        preamble = preamble.replace(" (for example with environment_management)", "")
+    return preamble + "\n" + routes + ("\n\n" + own if own.strip() else "")
 
 
 def room_idempotency_key(req: ProviderRequest, principal_id: str) -> str | None:
@@ -1097,6 +1120,7 @@ class Binding:
         return ids
 
     # live, in-process only
+    leading_text: str | None = field(default=None, repr=False)
     linked: set[str] = field(default_factory=set)
     handle: Any = None
     # (worker thread, generation, requested effort, server confirmation), in-process only.
@@ -1656,7 +1680,11 @@ class Exchange:
             cause = getattr(self.handle, "upstream_error", None)
             refusal = DotWorkerLimitError(
                 dot_limits.refusal_text(dot_limits.retry_fields(cause)),
-                retry_after=getattr(cause, "retry_after", None) or 2,
+                method=getattr(cause, "method", None),
+                rpc_code=getattr(cause, "rpc_code", None),
+                codex_error_info=getattr(cause, "codex_error_info", None),
+                status_code=getattr(cause, "status_code", None),
+                retry_after=getattr(cause, "retry_after", None),
             )
             if isinstance(cause, BaseException):
                 refusal.__cause__ = cause
@@ -1849,11 +1877,13 @@ class Exchange:
                 if fresh:
                     items = [self._call_item(call) for call in fresh]
                     if self.handle.turn_id:
+                        self.binding.leading_text = self.req.leading_text
                         self.binding.paused = dict(
                             turn_id=self.handle.turn_id,
                             generation=self.session.generation,
                             thread_hash=short_hash(self.session.thread_id, 32),
                             calls=dict(self.binding.calls),
+                            leading_policy=_sha(self.req.leading_text),
                             upstream={c.request_id: c.call_id for c in fresh if c.call_id},
                         )
                         self.state.store.save(self.binding, required=True)
@@ -1900,6 +1930,7 @@ class Exchange:
             if self.handle.status in TERMINAL_TURN_STATES:
                 self.binding.calls = {}
                 self.binding.paused = {}
+                self.binding.leading_text = None
                 self.binding.handle = None
             # Capture the verdict while the binding lock still excludes the next request.
             self._final_effort = self._effort()
@@ -2335,6 +2366,8 @@ class WorkerBridge:
 
     def _reconcile(self, st, binding, req, plane, environment, resume_only):
         """Rebuild an active receipt, or return True to finish a verified pending delivery."""
+        from .upstream import current_deadline, request_deadline
+
         receipt = req.receipt
         saved = receipt.data
         if binding.prefix not in (saved.get("previous_prefix"), saved.get("prefix")):
@@ -2363,6 +2396,12 @@ class WorkerBridge:
         except BridgeError as exc:
             raise receipt.unresolved() from exc
         result = replay.lookup(session.pool.asb, session.thread_id, saved)
+        if result.outcome == "incomplete":
+            receipt.save(**saved)
+            raise BridgeError(
+                "The history search is incomplete. Retry with the same key to continue checking.",
+                code="upstream_unavailable",
+            )
         submitted = saved.get("submitted", [])
         if result.outcome == "not_admitted" and not submitted and not saved.get("turn_id"):
             # Only the original request, under its receipt and binding locks, may retry this mutation.
@@ -2382,19 +2421,41 @@ class WorkerBridge:
             live = binding.live_handle()
             if live and live.turn_id == turn:
                 pending = {c.request_id for c in live.pending_tool_calls()}
-                if pending.intersection(submitted) and (status == "completed" or not pending.difference(submitted)):
+                if status == "completed" or (pending.intersection(submitted) and not pending.difference(submitted)):
                     live._driver.detach()
             prior_reader = live
             live = session.recover_existing(turn, binding.answered, **_file_options(req))
             binding.handle = live
+            keep_turn = saved.get("turn_id") and not saved.get("resolve_requested")
+            # Give Attach its usual two seconds. For a known turn, keep the same
+            # reader and check history periodically, reserving a second for the last read.
+            started = time.monotonic()
+            deadline = current_deadline()
+            end = started + (45 if keep_turn else 2)
+            if deadline is not None:
+                end = min(end, deadline)
+            last_check = end - 1 if keep_turn else end
+            check_at = min(started + 2, last_check)
+            while status != "completed" and live.status not in TERMINAL_TURN_STATES and not live.pending_tool_calls():
+                now = time.monotonic()
+                if now >= end or (now >= started + 2 and live.first_output_ms is not None):
+                    break
+                if now < check_at:
+                    time.sleep(min(0.025, check_at - now))
+                    continue
+                with request_deadline(end):
+                    result = replay.lookup(session.pool.asb, session.thread_id, saved)
+                status = result.status or status
+                if status == "completed":
+                    # open() will recover this turn from history instead of reusing a silent reader.
+                    live._driver.detach()
+                    break
+                # Only extend the wait for a confirmed running turn. Empty history
+                # still leaves delivery uncertain and must not authorize a replay.
+                if status != "in_progress" or now >= last_check:
+                    break
+                check_at = min(time.monotonic() + 5, last_check)
             if status != "completed":
-                until = time.monotonic() + 2
-                while (
-                    live.status not in TERMINAL_TURN_STATES
-                    and not live.pending_tool_calls()
-                    and time.monotonic() < until
-                ):
-                    time.sleep(0.025)
                 calls = live.pending_tool_calls()
                 originals = binding.paused.get("upstream", {})
                 by_call = {cid: rid for rid, cid in originals.items()}
@@ -2429,6 +2490,8 @@ class WorkerBridge:
                     receipt.recovery = "tool_redelivery"
                     return True
                 if not calls and live.status not in TERMINAL_TURN_STATES and live.first_output_ms is None:
+                    if keep_turn:
+                        raise receipt.unresolved(schedule=False)
                     raise receipt.unresolved()
         elif result.outcome != "admitted":
             raise receipt.unresolved()
@@ -2590,7 +2653,8 @@ class WorkerBridge:
                         acknowledged=req.receipt.data.get("acknowledged", []),
                         response_id=req.receipt.response_id,
                     )
-                self._continue(binding, live, delta, receipt=req.receipt)
+                update = _instruction_update(binding, req.leading_text)
+                self._continue(binding, live, delta, receipt=req.receipt, update=update)
             except BridgeError as exc:
                 if req.receipt:
                     # Permit an immediate evidence check after the first lost delivery reply.
@@ -2600,7 +2664,7 @@ class WorkerBridge:
                 raise
             else:
                 binding.prefix = full_hashes
-                return Exchange(
+                exchange = Exchange(
                     self,
                     st,
                     binding,
@@ -2611,6 +2675,11 @@ class WorkerBridge:
                     hashes=hashes,
                     requested_effort=requested_effort,
                 )
+                if update:
+                    # Tool text is not a developer-field admission, even if a later edit reverts the change.
+                    live.instruction_key = None
+                    exchange.instruction_delivery = "unverified"
+                return exchange
 
         if state == "matched" and outputs:
             raise BridgeError("Cannot verify the original tool pause.", code="conversation_conflict")
@@ -2676,17 +2745,32 @@ class WorkerBridge:
             # The original request is authoritative. Never trim it to fit a replay budget.
             text = render_transcript(turn_items, reason="new_generation", max_chars=1 << 40)
         fresh = state in ("new", "mismatch")
-        session = st.pool.acquire(
-            binding.worker_key or binding.key,
-            model=req.model,
-            effort=req.effort,
-            context_window=req.context_window,
-            tools=req.tools,
-            developer_instructions=instructions,
-            fresh=fresh,
-            origin=origin,
-            **({"environment": environment} if environment.own_tools else {}),
-        )
+        try:
+            session = st.pool.acquire(
+                binding.worker_key or binding.key,
+                model=req.model,
+                effort=req.effort,
+                context_window=req.context_window,
+                tools=req.tools,
+                developer_instructions=instructions,
+                fresh=fresh,
+                origin=origin,
+                **({"environment": environment} if environment.own_tools else {}),
+            )
+        except DotWorkerLimitError as exc:
+            # Acquisition precedes preparation and dispatch of this user turn.
+            if not dot_limits.retry_fields(exc):
+                dot_limits.remember_worker(getattr(st.pool, "home", None), exc)
+            if (
+                pool_admission
+                and not getattr(exc, "output_seen", False)
+                and not exc.details.get("admission")
+                and getattr(exc, "submission", "rejected") == "rejected"
+            ):
+                from .pool import AdmissionError
+
+                raise AdmissionError(exc.code, submission="rejected", retry_after=exc.retry_after) from exc
+            raise
         tag = short_hash(session.thread_id, 16)
         if kind == "previous_response" and binding.thread_tag != tag:
             raise BridgeError(
@@ -2700,7 +2784,8 @@ class WorkerBridge:
         if req.tool_note and not environment.own_tools:
             text = _join([text, req.tool_note], "\n\n")
         provisioning = environment.mode == "managed" and not session.confirmed.get("environment")
-        if req.receipt:
+        checkpoint = req.receipt
+        if checkpoint:
             try:
                 previous = replay.recent_turns(session)
             except BridgeError as exc:
@@ -2708,13 +2793,13 @@ class WorkerBridge:
                 if not pool_admission and exc.details.get("frontier"):
                     raise req.receipt.frontier_failure() from exc
                 raise
-            if req.receipt.data.get("state") == "frontier":
-                req.receipt.rejected()
+            if checkpoint.data.get("state") == "frontier":
+                checkpoint.rejected()
             st.store.save(binding, required=True)
-            req.receipt.save(
+            checkpoint.save(
                 state="submitting",
                 phase="prepared",
-                safe=req.receipt.safe,
+                safe=checkpoint.safe,
                 created_at=time.time(),
                 key=binding.key,
                 thread_hash=short_hash(session.thread_id, 32),
@@ -2722,10 +2807,10 @@ class WorkerBridge:
                 previous_prefix=binding.prefix,
                 prefix=full_hashes,
                 baseline=previous[0]["id"] if previous else None,
-                response_id=req.receipt.response_id,
+                response_id=checkpoint.response_id,
             )
         try:
-            with replay.submitting(req.receipt):
+            with replay.submitting(checkpoint):
                 handle = session.start_turn(
                     text, model=req.model, effort=req.effort, client_policy=req.client_policy, **_file_options(req)
                 )
@@ -2738,6 +2823,9 @@ class WorkerBridge:
                 or getattr(exc.__cause__, "before_dispatch", False)
                 or ADMISSION_OUTCOMES.get(exc.details.get("admission", "")) == "refused"
             )
+            if ADMISSION_OUTCOMES.get(exc.details.get("admission", "")) == "started":
+                exc.submission = "started"
+                raise
             if rejected:
                 exc.submission = "rejected"
             # RES has a separate, same-member retry queue for typed refusals.
@@ -2749,9 +2837,26 @@ class WorkerBridge:
                 and exc.rpc_code is None
                 and not getattr(exc.__cause__, "__cause__", None)
             )
-            if req.receipt and (rejected or local_refusal):
-                req.receipt.rejected()
-            if pool_admission and rejected and isinstance(exc, DotWorkerLimitError):
+            if checkpoint and exc.code == "instructions_unconfirmed":
+                checkpoint.safe = False
+                checkpoint.save(**(checkpoint.data | {"safe": False}))
+                exc.args = (f"{exc} Receipt {checkpoint.reference()}.",)
+            elif checkpoint and (rejected or local_refusal):
+                checkpoint.rejected()
+            elif (
+                not checkpoint
+                and not rejected
+                and not local_refusal
+                and (exc.code == "instructions_unconfirmed" or isinstance(exc, AsbRpcError))
+            ):
+                exc.details["unkeyed_submission"] = True
+            if (
+                pool_admission
+                and rejected
+                and isinstance(exc, DotWorkerLimitError)
+                and not getattr(exc, "output_seen", False)
+                and ADMISSION_OUTCOMES.get(exc.details.get("admission", "")) != "started"
+            ):
                 from .pool import AdmissionError
 
                 raise AdmissionError(exc.code, submission="rejected", retry_after=exc.retry_after) from exc
@@ -2818,11 +2923,12 @@ class WorkerBridge:
         return out
 
     @staticmethod
-    def _continue(binding: Binding, live: Any, delta: list[dict[str, Any]], *, receipt=None) -> None:
+    def _continue(binding: Binding, live: Any, delta: list[dict[str, Any]], *, receipt=None, update="") -> None:
         # Keep additions between two results there, not after the entire batch.
         # Build every response before answering the first request.
         replies = []
-        prefix = []
+        # Attach to the first result only. A redelivery skips already acknowledged calls.
+        prefix = [update, "\n\n"] if update else []
         for item, (label, body) in _render_items(delta):
             if item["type"] in OUTPUT_TYPES:
                 replies.append((item, [*prefix, body]))
@@ -2852,8 +2958,32 @@ class WorkerBridge:
         for call_id in binding.calls:
             submit(call_id, "The client returned no result for this call.", False)
         binding.answered.extend(binding.calls.values())
+        binding.leading_text = None
         binding.calls = {}
         binding.paused = {}
+
+
+def _instruction_update(binding: Binding, current: str) -> str:
+    """Send the change from the last pause. Only its digest survives a restart."""
+    digest = binding.paused.get("leading_policy", _sha(""))
+    if digest == _sha(current):
+        return ""
+    previous = binding.leading_text
+    label = "\n\n[The client changed its instructions while the tool ran]"
+    if not current:
+        return label + "\n[Leading instructions cleared]"
+    replacement = label + "\n[Current leading instructions]\n" + current
+    if previous is not None and _sha(previous) == digest and "\n" in current:
+        before, after = previous.split("\n"), current.split("\n")
+        # Trim a common tail so repeated lines after a clock change do not defeat SequenceMatcher.
+        while before and after and before[-1] == after[-1]:
+            before.pop()
+            after.pop()
+        patch = "\n".join(difflib.unified_diff(before, after, "previous", "current", n=0, lineterm=""))
+        notice = label + "\n[Leading instructions, unified diff]\n" + patch
+        if len(notice.encode()) <= len(replacement.encode()):
+            return notice
+    return replacement
 
 
 def responses_usage(usage: Mapping[str, Any] | None) -> dict[str, Any]:

@@ -152,7 +152,7 @@ def test_early_delivery_shared_cursor(dispatcher, selector):
     tool(d, "spawn", name="batch", assignments=pair, request_key="original")
     try:
         selected = {"names": [selector]} if selector else {}
-        reply = tool(d, "wait", timeout=2, include_text=False, **selected)["structuredContent"]
+        reply = tool(d, "wait", timeout=2, include_text=False, verbose=True, **selected)["structuredContent"]
         assert [part["name"] for part in reply["ready"]] == ["fast"]
         early = reply["ready"][0]
         assert early["text_omitted"]

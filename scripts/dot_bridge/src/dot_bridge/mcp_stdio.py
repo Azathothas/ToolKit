@@ -385,7 +385,7 @@ def advertisements(specs, *, http: bool, workspace: bool, remote_files: bool, su
                 properties["workspace"] = {
                     **properties["workspace"],
                     "enum": ["off", "read"],
-                    "description": "Codex only. Read within --allowed-file-root.",
+                    "description": "Codex --allowed-file-root.",
                 }
         if remote_files and spec.name == "agent_result":
             description = agent_spec.REMOTE_RESULT_DESCRIPTION
@@ -395,8 +395,30 @@ def advertisements(specs, *, http: bool, workspace: bool, remote_files: bool, su
                 "files": {
                     **properties["files"],
                     "items": INLINE_FILE,
-                    "description": "Inline UTF-8 or binary objects only. Use relative paths.",
+                    "description": "Inline only.",
                 },
+            }
+        if spec.name == "agent_spawn":
+            if http and workspace:
+                properties["workspace"].pop("default", None)
+            # Use the same transport-specific schema without advertising it twice.
+            batch = properties["assignments"]
+            item = batch["items"]
+            fields = {
+                **item["properties"],
+                "files": {"$ref": "#/properties/files"},
+                "name": {"$ref": "#/properties/name"},
+            }
+            properties = {**properties, "assignments": {**batch, "items": {**item, "properties": fields}}}
+        if spec.name.startswith("agent_"):
+            # String enums already constrain type. Keep both one-request force flags within 8 KiB.
+            properties = {
+                name: (
+                    {k: v for k, v in field.items() if k != "type"}
+                    if field.get("type") == "string" and field.get("enum")
+                    else field
+                )
+                for name, field in properties.items()
             }
         tools.append(
             {
@@ -1063,13 +1085,17 @@ class McpDispatcher:
                 if (setup.get("bootstrap") or {}).get("state") == "no_install_script":
                     setup["bootstrap"] = {"state": "skipped", "reason": "no_install_script"}
             failed = _reports_failure(name, structured)
+            if name == "agent_wait" and arguments.get("include_text") is False and not arguments.get("verbose"):
+                # Classify full pages first so hidden artifacts and drafts still count.
+                structured["ready"] = [agent_spec.wait_receipt(page) for page in pages]
             inline = []
-            if (
-                arguments.get("export_artifacts") is True
-                and arguments.get("inline_artifacts", True)
-                and any(page.get("written") and page.get("artifacts") for page in pages)
+            if arguments.get("export_artifacts") is True and any(
+                p.get("written") and p.get("artifacts") for p in pages
             ):
-                inline.extend(_artifact_content(self._agent_team(ctx).artifacts, pages))
+                if "inline_artifacts" not in arguments:
+                    structured["inline_hint"] = "For disk only, set inline_artifacts=false."
+                if arguments.get("inline_artifacts", True):
+                    inline.extend(_artifact_content(self._agent_team(ctx).artifacts, pages))
             content = _answer_content(name, structured) + inline
             return {"content": content, "structuredContent": structured, "isError": failed}
         except BridgeError as exc:
@@ -1089,6 +1115,7 @@ class McpDispatcher:
             if name.startswith("agent_"):
                 guidance = (
                     "key_expires_at",
+                    "question",
                     "next_call",
                     "suggested_action",
                     "retry_safe",
@@ -1110,6 +1137,8 @@ class McpDispatcher:
                         "available",
                         "outputs_incomplete",
                         "missing_outputs",
+                        "recovered_paths",
+                        "owner_lost",
                         "capture",
                         "written",
                     )
@@ -1119,6 +1148,9 @@ class McpDispatcher:
                         k: exc.details[k]
                         for k in (
                             "changed_fields",
+                            "unchanged_since_turn",
+                            "freshness_unknown",
+                            "stale_outputs",
                             "total_chars",
                             "total_bytes",
                             "valid_names",
@@ -1157,7 +1189,7 @@ class McpDispatcher:
                 name == "agent_spawn"
                 or (name == "env_start" and not arguments.get("draft") and not arguments.get("adopt_worker"))
             ):
-                err_payload["error"] += " " + agent_spec.DRAFT_HINT
+                err_payload["error"] += " " + agent_spec.ENV_DRAFT_HINT
             if exc.code == "cloud_env_busy" and exc.details.get("holder"):
                 err_payload.update(holder=exc.details["holder"], holder_worker=exc.details.get("worker"))
             text = _refusal_text(err_payload)
@@ -2583,11 +2615,15 @@ _META_KEYS = (
     "error_code",
     "confirmed",
     "duration_ms",
+    "staging_ms",
+    "turn_deadline",
+    "time_left_s",
     "total_chars",
     "total_bytes",
     "eof",
     "completion_id",
     "delivery",
+    "legacy_delivery",
     "delivery_pending",
     "first_delivered_at",
     "first_delivered_by",
@@ -2598,6 +2634,8 @@ _META_KEYS = (
     "capped_at",
     "save_scope",
     "inline_incomplete",
+    "inline_hint",
+    "member_turn",
     "member_turns",
     "member_ready_ms",
     "batch_collection_ms",
@@ -2605,6 +2643,12 @@ _META_KEYS = (
     "skipped_turns",
     "available_turns",
     "artifact_validation",
+    "manifest_checked",
+    "unchanged_since_turn",
+    "stale_outputs",
+    "freshness_unknown",
+    "omitted_from_earlier_turns",
+    "missing_outputs",
     "next_offset",
     "retry_after",
     "retry_after_source",
@@ -2766,21 +2810,19 @@ def _reports_failure(name: str, structured: dict[str, Any]) -> bool:
                     counts["outputs_incomplete"] = counts.get("outputs_incomplete", 0) + 1
                     counts["failed"] += 1
                 elif status == "needs_input":
-                    counts["needs_input"] = counts.get("needs_input", 0) + 1
+                    key = "needs_input" if member.get("question_current", True) else "historical_questions"
+                    counts[key] = counts.get(key, 0) + 1
                 elif status in counts:
                     counts[status] += 1
                 elif status in ("interrupted", "partial_failure"):
                     counts["failed"] += 1
         structured["counts"] = counts
-        for status in ("outputs_incomplete", "needs_input"):
-            if counts.get(status):
-                lead = next((p for p in pages if p.get(status) or p.get("status") == status), None)
-                if lead:
-                    structured["status"] = status
-                    for key in ("error", "error_code", "next_call", "suggested_action", "retryable", "retry_safe"):
-                        if key in lead:
-                            structured[key] = lead[key]
-                    break
+        if structured.get("question") or counts.get("needs_input"):
+            structured["status"] = "needs_input"
+        elif counts.get("outputs_incomplete"):
+            structured["status"] = "outputs_incomplete"
+        elif counts.get("historical_questions") and counts["completed"]:
+            structured.setdefault("status", "completed")
         if counts["completed"] and (counts["failed"] or counts["cancelled"]):
             structured["outcome"] = "mixed"
             return False
@@ -2788,6 +2830,10 @@ def _reports_failure(name: str, structured: dict[str, Any]) -> bool:
         priority = ("usable_draft", "worker_failure", agent_spec.CANCELLED_BY_REQUEST)
         structured["outcome"] = next(outcome for outcome in priority if outcome in outcomes)
     return False
+
+
+def _wire_json(obj: dict[str, Any]) -> str:
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
 
 
 def _answer_content(name: str, structured: dict[str, Any]) -> list[dict[str, str]]:
@@ -2809,7 +2855,8 @@ def _answer_content(name: str, structured: dict[str, Any]) -> list[dict[str, str
                     f"{structured['result_root']}: {files}\n{_meta_line(structured)}",
                 }
             ]
-        return [{"type": "text", "text": json.dumps(structured, ensure_ascii=False)}]
+        text = _wire_json(structured) if name == "agent_wait" else json.dumps(structured, ensure_ascii=False)
+        return [{"type": "text", "text": text}]
     if len(answered) == 1:
         text = answered[0]["text"]
     else:
@@ -2825,7 +2872,7 @@ def _answer_content(name: str, structured: dict[str, Any]) -> list[dict[str, str
             f"{part['name']}: {part['question']}"
             for row in rows
             for part in row.get("assignments") or [row]
-            if part.get("question")
+            if part.get("question") and part.get("question_current", True)
         ]
         if questions:
             meta = "needs_input " + " | ".join(questions) + "\n" + meta
@@ -2904,7 +2951,7 @@ def run_stdio_server(
     roots_ready.set()
 
     def _send(obj: dict[str, Any]) -> None:
-        line = json.dumps(obj, ensure_ascii=False) + "\n"
+        line = _wire_json(obj) + "\n"
         with write_lock:
             written = out_stream.write(line)
             if isinstance(written, int) and written != len(line):

@@ -182,6 +182,11 @@ def _spawn(peer: Peer) -> dict:
         name=name, request_key=secrets.token_hex(16), backend="dots", prompt="Reply with exactly REMOTE_OK."
     )
 
+    from .dot_limits import forced
+
+    if forced():
+        submission["force"] = True
+
     def submit():
         data = peer.tool("agent_spawn", **submission)
         if data.get("name") != name or not data.get("status"):

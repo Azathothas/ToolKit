@@ -96,7 +96,16 @@ from .errors import (
 from .gateway import DEFAULT_CONFIRM_WAIT, WORKER_TIMEOUT_LIMITS_S, confirm_wait
 from .mcp_stdio import McpDispatcher, _rpc_error, client_identity, delivers
 from .media import MediaError
-from .model_aliases import alias_eligible, choices, profile_aliases, project_aliases, resolve_model
+from .model_aliases import (
+    alias_eligible,
+    choices,
+    family_aliases,
+    managed_families,
+    profile_aliases,
+    project_aliases,
+    recommended_aliases,
+    resolve_model,
+)
 from .profiles import ProfileContext, load_dot_pool
 from .provider_bridge import (
     DEFAULT_TRANSCRIPT_WINDOW_SHARE,
@@ -168,8 +177,10 @@ _MCP_SESSION_IDLE_S = 3600.0
 _HEADER_VALUE_RE = re.compile(r"^[A-Za-z0-9._:@/+=-]{1,128}$")
 
 
-def safe_header_value(value: Any) -> str:
+def safe_header_value(value: Any, *, name: str = "") -> str:
     text = str(value)
+    if name == "x-dot-bridge-limit" and re.fullmatch(r"[A-Za-z0-9._:+ ()',;-]{1,512}", text):
+        return text
     return text if _HEADER_VALUE_RE.match(text) else "invalid"
 
 
@@ -228,7 +239,7 @@ _CLIENT_ERROR_CODES = {"usage_limit_exceeded": "insufficient_quota"}
 # Turn failures of a worker's environment, by HTTP status (non-streaming responses).
 _ENVIRONMENT_FAILURE_STATUS = {
     dot_limits.DAILY: 429,
-    "dot_worker_limit": 503,
+    "dot_worker_limit": 400,
     "rate_limit_exceeded": 503,
     "upstream_unavailable": 503,
     "cloud_env_busy": 429,
@@ -250,10 +261,10 @@ def _client_error_code(code: str | None, route: str) -> str:
 
 def _limit_fields(cause, headers):
     fields = dot_limits.retry_fields(cause)
-    if fields:
+    if fields.get("retry_after"):
         dot_limits.refresh_age(fields)
         headers["Retry-After"] = str(max(1, math.ceil(fields.pop("retry_after_ms") / 1000)))
-    return fields
+    return fields | _rpc_fields(cause)
 
 
 def _rpc_fields(error):
@@ -286,20 +297,27 @@ def _rpc_fields(error):
                     else "rpc"
                 )
             )
-            return {"rpc_method": method, "grpc_status": status, "cause_class": kind}
+            fields = {"rpc_method": method, "grpc_status": status, "cause_class": kind}
+            if error.codex_error_info in (dot_limits.SERVICE_CODE, "CODEX_ERROR_INFO_STRING_USAGE_LIMIT_EXCEEDED"):
+                fields["service_code"] = dot_limits.SERVICE_CODE
+            if method == "unknown" and isinstance(cause, AsbRpcError):
+                error = cause
+                continue
+            return fields
         error = error.__cause__ or error.__context__
     return {}
 
 
 def _rpc_summary(fields):
-    return f"Upstream {fields['rpc_method']} failed ({fields['grpc_status']}, {fields['cause_class']})."
+    reason = fields.get("service_code") or fields["grpc_status"]
+    return f"Upstream {fields['rpc_method']} failed ({reason}, {fields['cause_class']})."
 
 
 def _rpc_message(fields):
     return _rpc_summary(fields) + " Check the original result before retrying."
 
 
-def _worker_failure(ex, code, message, headers):
+def _worker_failure(ex, code, message, headers, *, pooled=False):
     if code == "turn_timeout":
         return message, {}
     cause = getattr(getattr(ex, "handle", None), "upstream_error", None)
@@ -309,7 +327,7 @@ def _worker_failure(ex, code, message, headers):
         return dot_limits.DAILY_MESSAGE + suffix, {"source": "server_notice"}
     if code == dot_limits.WORKER:
         fields = _limit_fields(cause, headers)
-        return dot_limits.refusal_text(fields) + suffix, fields
+        return dot_limits.refusal_text(fields, option="x-dot-bridge-force: 1", pooled=pooled) + suffix, fields
     if rpc:
         return _rpc_message(rpc), {}
     return redact_text(message or "The worker turn failed."), {}
@@ -347,7 +365,9 @@ def _status_for(exc: BaseException) -> int:
         return 403
     if isinstance(exc, ThreadNotFoundError):
         return 404
-    if getattr(exc, "code", None) in ("dot_worker_limit", "rate_limit_exceeded"):
+    if getattr(exc, "code", None) == dot_limits.WORKER:
+        return 400
+    if getattr(exc, "code", None) == "rate_limit_exceeded":
         return 503
     if isinstance(exc, UsageLimitExceededError):
         return 429
@@ -446,6 +466,8 @@ class HttpGatewayConfig:
     environment_network: bool = False
     # Advertise `<slug>-cloud` entries (managed container) in /v1/codex/models.
     expose_cloud_models: bool = False
+    claude_aliases: str | None = None
+    log_model_names: tuple[str, ...] = ()
     expose_max_models: bool = True
     usage_passthrough: bool = False
     desktop_upstream: str = "https://chatgpt.com/backend-api"
@@ -942,14 +964,19 @@ class _ServerState:
             "policy_violation",
             "environment",
             *analytics.ACQUISITION_TIMINGS,
+            "queue_position",
+            "queue_scope",
             "first_event_ms",
             "first_output_ms",
             "attempt_timings",
             "rpc_method",
             "grpc_status",
+            "service_code",
             "cause_class",
             "operator_action",
             "replay_outcome",
+            "pool_revision",
+            "pool_index",
             "fallback_from",
             "fallback_reason",
             "models_count",
@@ -1139,11 +1166,17 @@ def default_pool_factory(config: HttpGatewayConfig) -> Callable[[Any, Any], Any]
     return build
 
 
-def _account_id(bundle):
+def _account_id(bundle, member=None):
     auth = getattr(bundle.backend, "auth", None)
     if auth is None:
         raise ProfileIsolationError("No authenticated file account.")
-    identity = auth.read(refresh_if_expired=False).account_id
+    creds = auth.read(refresh_if_expired=False)
+    if member and member.workspace:
+        identity = dot_limits.identity(creds)
+        if not identity:
+            raise ProfileIsolationError("Missing verified workspace and user.")
+        return identity
+    identity = creds.account_id
     if not isinstance(identity, str) or not identity.strip():
         raise ProfileIsolationError("Missing account identity.")
     return identity
@@ -1263,6 +1296,20 @@ def create_http_server(
     )
 
     pool_config = load_dot_pool(dispatcher.profile_ctx, config.dot_pool) if config.dot_pool is not None else None
+    if pool_config and instance and managed:
+        from .gateway import _reusable_token
+        from .profiles import MANAGED_PRINCIPAL
+
+        # Resolve the grant to the actual bearer principal. Keep receipt and affinity scopes
+        # token-specific, even after rotation. An instance flag alone cannot grant access.
+        token = _reusable_token(dispatcher.profile_ctx.codex_home / ".dot_bridge" / "managed-token.txt")
+        if (
+            MANAGED_PRINCIPAL not in pool_config.principals
+            or not token
+            or config.principals != parse_token_specs([token])
+        ):
+            raise ProfileIsolationError("This Dot pool does not authorize the managed gateway token.")
+        pool_config = replace(pool_config, principals=pool_config.principals | {config.principals[0].principal_id})
 
     # Bound parsing and followers independently of the producer limit. Allow eight extra readers.
     generation_slots = threading.BoundedSemaphore(max(1, config.max_concurrent) + 8)
@@ -1349,7 +1396,7 @@ def create_http_server(
                     if k == "Allow":
                         self.send_header(k, ", ".join(safe_header_value(method.strip()) for method in v.split(",")))
                     else:
-                        self.send_header(k, safe_header_value(v))
+                        self.send_header(k, safe_header_value(v, name=k))
             self.end_headers()
             self.wfile.write(body)
             if status >= 400 and self.command == "POST" and not self._body_consumed:
@@ -1380,6 +1427,14 @@ def create_http_server(
                     message += " " + _rpc_summary(self._rpc)
                 else:
                     message = _rpc_message(self._rpc)
+            if self._pool_error and self._pool_error.details.get("unkeyed_submission"):
+                prefix = (
+                    "The history search is incomplete and the" if self._pool_error.details.get("incomplete") else "The"
+                )
+                message = (
+                    f"{prefix} work may have run, so clients that retry automatically should send "
+                    "an idempotency-key or both a session ID and a turn ID."
+                )
             hdrs = dict(extra_headers or {})
             is_terminal = (not retryable) if retryable is not None else permanent_client_status(status)
             if is_terminal and "X-Should-Retry" not in hdrs and "x-should-retry" not in hdrs:
@@ -1394,6 +1449,8 @@ def create_http_server(
                 status = self._wire_status(status, getattr(self, "_pool_error", None))
                 body = anthropic.error_response(status, err_obj["message"])
                 body["error"].update(limit_fields or {})
+                if err_code == dot_limits.WORKER:
+                    body["error"]["code"] = err_code
                 self._send_json(status, body, hdrs)
                 return
             self._send_json(status, {"error": err_obj}, hdrs or None)
@@ -1435,7 +1492,17 @@ def create_http_server(
             if isinstance(retry_after, (int, float)) and retry_after > 0:
                 extra["Retry-After"] = str(max(1, math.ceil(retry_after)))
             status = _status_for(exc)
-            if status == 499:
+            if exc.code == dot_limits.WORKER:
+                fields = _limit_fields(exc, extra)
+                self._send_error(
+                    400,
+                    dot_limits.refusal_text(fields, option="x-dot-bridge-force: 1", pooled=bool(state.dot_pool)),
+                    err_code=exc.code,
+                    limit_fields=fields,
+                    extra_headers=extra,
+                    retryable=False,
+                )
+            elif status == 499:
                 self._send_error(
                     499, str(exc), err_type="cancelled", err_code=exc.code, extra_headers=extra, retryable=False
                 )
@@ -1486,14 +1553,14 @@ def create_http_server(
                     429, str(exc), err_type="rate_limit_error", err_code=exc.code, extra_headers=extra, retryable=True
                 )
             elif status == 503:
-                if exc.code in ("dot_worker_limit", "rate_limit_exceeded", "upstream_unavailable"):
+                if exc.code in ("rate_limit_exceeded", "upstream_unavailable"):
                     extra.setdefault("Retry-After", "2")
-                fields = _limit_fields(exc, extra) if exc.code == dot_limits.WORKER else {}
+                fields = {}
                 if exc.details.get("reconcile_after"):
                     fields["reconcile_after"] = exc.details["reconcile_after"]
                 self._send_error(
                     503,
-                    dot_limits.refusal_text(fields) if exc.code == dot_limits.WORKER else str(exc),
+                    str(exc),
                     limit_fields=fields,
                     err_type="server_overloaded",
                     err_code=exc.code,
@@ -1535,7 +1602,7 @@ def create_http_server(
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("X-Request-Id", self._request_id())
             for key, value in (extra_headers or {}).items():
-                self.send_header(key, safe_header_value(value))
+                self.send_header(key, safe_header_value(value, name=key))
             self.end_headers()
 
         def _write_sse(self, data: str, *, event: str | None = None) -> None:
@@ -1975,7 +2042,15 @@ def create_http_server(
                     key = bytes.fromhex(config.principals[0].token_sha256)
                     health["proof"] = hmac.digest(key, f"health:{instance or ''}:{nonce}".encode(), "sha256").hex()
                     if challenge and instance:
+                        from .runtime_env import desktop_refused
+                        from .worker_plane import fork_waiters
+
                         stats = activity.snapshot()
+                        home = dispatcher.profile_ctx.codex_home
+                        if waits := fork_waiters(home / ".dot_bridge" / "workers"):
+                            stats["fork_queue"] = waits
+                        if rejected := desktop_refused(home):
+                            stats["refused_desktop_version"] = rejected
                         health["activity"] = stats
                         health["activity_proof"] = activity_proof(key, instance, nonce, stats)
                 if not challenge and desktop_enabled():
@@ -2108,7 +2183,7 @@ def create_http_server(
                 self._artifact_account = account
                 pctx = member.profile
             bundle = state.dispatcher._get_clients(pctx)
-            identity = _account_id(bundle)
+            identity = _account_id(bundle, member if state.dot_pool else None)
             if state.dot_pool:
                 member.verify_account(identity)
             digest = hash_token(identity.strip().casefold())
@@ -2410,7 +2485,13 @@ def create_http_server(
                             retryable=status in (429, 502, 503, 504),
                         )
                         return
-                models_out, patterns = project_aliases(pctx.codex_home, models_out, key="id")
+                models_out, patterns = project_aliases(
+                    pctx.codex_home,
+                    models_out,
+                    key="id",
+                    preset=state.config.claude_aliases,
+                    default=state.config.default_model,
+                )
                 models_out = filter_dot_tiers(models_out, state.config.force_plane or state.config.default_plane)
                 for item in models_out:
                     if item.get("dot_bridge_alias"):
@@ -2665,6 +2746,10 @@ def create_http_server(
             }
             attempts = entry.pop("_attempts", [])
             if attempts:
+                for _, spans in attempts:
+                    if "queue_position" in spans:
+                        entry.update(queue_position=spans["queue_position"], queue_scope="gateway at entry")
+                        break
                 if entry.get("outcome") is None:
                     entry.update(attempts[-1][1])
                 if len(attempts) > 1 or entry.get("fallback_from"):
@@ -2690,6 +2775,8 @@ def create_http_server(
                         known |= value.startswith("dot:")
                     if key == "effective_model":
                         known |= entry.get("model_evidence") in ("modelRerouted", "configurationUpdate")
+                if key == "requested_model" and value in state.config.log_model_names:
+                    known = True
                 if not known or not _LOG_MODEL.fullmatch(value):
                     if key == "requested_model":
                         entry["model_digest"] = hashlib.sha256(value.encode("utf8", "replace")).hexdigest()[:16]
@@ -2776,6 +2863,14 @@ def create_http_server(
             return row
 
         def _serve_generation(self, principal: TokenPrincipal, body: dict[str, Any], *, wire: str) -> None:
+            force = self.headers.get("x-dot-bridge-force") == "1"
+            once = self.headers.get("x-dot-bridge-force-once")
+            if once and re.fullmatch("[0-9a-f]{32}", once) and self._route != _Route.COUNT and not state.dot_pool:
+                force = dot_limits.fleet_force(self._resolve_principal_profile(principal).codex_home, once)
+            with dot_limits.request(force=force):
+                self._generate(principal, body, wire=wire)
+
+        def _generate(self, principal, body, *, wire):
             started = time.monotonic()
             # Generation owns the log from here, including errors sent before its finalizer.
             self._local_wire = None
@@ -2819,8 +2914,26 @@ def create_http_server(
                 # also append an effort to an already advertised cloud slug.
                 pctx = self._resolve_principal_profile(principal)
                 self._client_home = pctx.codex_home
+                # Reject before any catalog fetch, preserving keyed recovery and local-only routes.
+                if (
+                    not (
+                        state.dot_pool
+                        or count
+                        or title is not None
+                        or body.get("project_id")
+                        or replay.request_identity(req, self.headers)
+                    )
+                    and self._plane_for(req) == "worker"
+                ):
+                    dot_limits.admit(pctx.codex_home)
                 aliases = profile_aliases(pctx.codex_home) if req.model and not req.model.startswith("dot:") else {}
                 row_sets = None
+                if req.model.startswith("claude-"):
+                    families = managed_families(pctx.codex_home)
+                    if not families and state.config.claude_aliases == "recommended":
+                        row_sets = self._catalog_rows(principal, pctx, state.dispatcher._get_clients(pctx), req.model)
+                        families = recommended_aliases(merged_rows(row_sets), default=state.config.default_model)
+                    aliases = family_aliases(aliases, families)
                 if req.model.split("@", 1)[0].endswith((CLOUD_SUFFIX, MAX_SUFFIX)) and title is None:
                     row_sets = self._catalog_rows(principal, pctx, state.dispatcher._get_clients(pctx), req.model)
                 req.model, req.effort, cloud = resolve_alias(
@@ -2831,7 +2944,9 @@ def create_http_server(
                 )
                 if self._model_alias:
                     log["model_alias"] = self._model_alias
-                    row_sets = self._catalog_rows(principal, pctx, state.dispatcher._get_clients(pctx), req.model)
+                    row_sets = row_sets or self._catalog_rows(
+                        principal, pctx, state.dispatcher._get_clients(pctx), req.model
+                    )
                     target = self._validate_generation(row_sets, req, aliases)
                     if not alias_eligible(target, req.effort, req.context_window):
                         raise ValidationError(
@@ -2980,11 +3095,13 @@ def create_http_server(
                         if receipt and _account_id(bundle) != req.account_scope:
                             raise ProfileIsolationError("Account changed during retry.")
                         req.receipt = receipt
-                        if receipt and receipt.data.get("state") == "complete":
+                        if receipt and (receipt.data.get("state") == "complete" or "terminal_limit" in receipt.data):
                             self._replay(receipt, log, started)
                             return
                         if not self._admit_producer(wire):
                             return
+                        if plane == "worker" and not (receipt and receipt.data):
+                            dot_limits.admit(pctx.codex_home)
                         self._serve_worker(
                             principal, body, req, plane, log, started, row_sets, aliases, pctx, bundle, account
                         )
@@ -3002,6 +3119,17 @@ def create_http_server(
             )
 
         def _replay(self, receipt, log, started):
+            if "terminal_limit" in receipt.data:
+                # The original turn ran. Even a forced retry must use a fresh request identity.
+                fields = receipt.data["terminal_limit"]
+                headers = {"X-Should-Retry": "false"}
+                remaining = dot_limits.refresh_age(fields).pop("retry_after_ms", 0)
+                if remaining:
+                    headers["Retry-After"] = str(max(1, math.ceil(remaining / 1000)))
+                message = "The admitted turn failed with a Dot usage limit. Use a new request key for new work."
+                self._log_generation(log, started, status=400, route="local", error_code=dot_limits.WORKER)
+                self._send_error(400, message, err_code=dot_limits.WORKER, limit_fields=fields, extra_headers=headers)
+                return
             log.update(route="local", replay_outcome="invalid")
             try:
                 receipt.replay(self)
@@ -3056,7 +3184,7 @@ def create_http_server(
                 ctx = member.profile
                 bundle = dispatcher._get_clients(ctx)
                 try:
-                    member.verify_account(_account_id(bundle))
+                    member.verify_account(_account_id(bundle, member))
                     rows = self._catalog_rows(principal, ctx, bundle, candidate.model)
                     aliases = profile_aliases(ctx.codex_home)
                     model, effort, size, _ = resolve_model(
@@ -3108,7 +3236,7 @@ def create_http_server(
                 ctx = member.profile
                 bundle = dispatcher._get_clients(ctx)
                 request = attempt.request
-                request.account_scope = _account_id(bundle)
+                request.account_scope = _account_id(bundle, member)
                 member.verify_account(request.account_scope)
                 request.context_window = window
                 if attempt.failover:
@@ -3128,11 +3256,11 @@ def create_http_server(
                 with ExitStack() as claim:
                     receipt = claim.enter_context(replay.claim(ctx.codex_home, attempt.receipt_key))
                     request.receipt = receipt
-                    member.verify_account(_account_id(bundle))
+                    member.verify_account(_account_id(bundle, member))
                     saved = receipt.data
                     response_id = saved.get("response_id") or response_id
                     receipt.response_id = response_id
-                    if saved.get("state") == "complete":
+                    if saved.get("state") == "complete" or "terminal_limit" in saved:
                         claims.enter_context(claim.pop_all())
                         return receipt
                     if attempt.completed or (
@@ -3207,8 +3335,15 @@ def create_http_server(
                     deadline=deadline,
                 ) as turn:
                     ex = turn.exchange
+                    log.update(
+                        pool_revision=router.config.revision[:16], pool_index=router.config.members.index(turn.member)
+                    )
                     if isinstance(ex, replay.Receipt):
                         log.update(route="local", replay_outcome="invalid")
+                        if "terminal_limit" in ex.data:
+                            turn.finish(error_code=dot_limits.WORKER, output_items=())
+                            self._replay(ex, log, started)
+                            return
                         items = ex.response_items()
                         turn.finish(
                             response_id=ex.data.get("response_id"),
@@ -3335,6 +3470,8 @@ def create_http_server(
             queued = (
                 plane == "worker"
                 and not reattaching
+                and not dot_limits.forced()
+                and not dot_limits.health(pctx.codex_home)
                 and state.dot_limited(pctx.codex_home)
                 and not any(
                     item.get("type") in ("function_call_output", "custom_tool_call_output") for item in req.items[-1:]
@@ -3360,6 +3497,9 @@ def create_http_server(
                     if (
                         queued
                         or reattaching
+                        or dot_limits.forced()
+                        or dot_limits.retry_fields(limit)
+                        or getattr(limit, "submission", None) == "started"
                         or limit.code != "dot_worker_limit"
                         or state.config.fallback_plane != "none"
                     ):
@@ -3382,6 +3522,8 @@ def create_http_server(
                 if (
                     reattaching
                     or target in ("none", plane)
+                    or exc.code == dot_limits.WORKER
+                    and (target == "subagent" or dot_limits.retry_fields(exc))
                     or req.cloud_alias
                     or req.has_media
                     or req.has_attachments
@@ -3453,6 +3595,11 @@ def create_http_server(
             failure = None
             published = False
             extra = turn.headers if turn else {}
+            if turn and turn.refusal:
+                label = turn.member.profile.name
+                if not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", label):
+                    label = turn.member.account[:12]
+                extra["x-dot-bridge-limit"] = dot_limits.refusal_text(turn.refusal, routed=label)
             reason = "failover" if turn and turn.attempt.failover else "primary"
             keyed = turn.attempt.keyed if turn else req.receipt is not None
             try:
@@ -3469,7 +3616,9 @@ def create_http_server(
                     account=account,
                     pool=state.dot_pool.config.id if turn else None,
                     # A key suppresses racing even on the first, primary attempt.
-                    seconds=0 if keyed else config.hedge_first_output,
+                    seconds=0
+                    if keyed or dot_limits.forced() or dot_limits.health(pctx.codex_home).get("state") == "refused"
+                    else config.hedge_first_output,
                     started=started,
                     deadline=started + config.worker_turn_timeout_s,
                     disconnected=self._abandoned,
@@ -3498,8 +3647,6 @@ def create_http_server(
                 # A terminal can arrive while collecting the confirmation fields, even with zero wait.
                 early = ex.early_failure()
                 if early is not None:
-                    if req.receipt and early.code == "dot_worker_limit":
-                        req.receipt.rejected()
                     if early.code == "turn_timeout":
                         early = BridgeError(worker_timeout_message(config.worker_turn_timeout_s), code=early.code)
                     self._rpc = _rpc_fields(early)
@@ -3551,12 +3698,19 @@ def create_http_server(
                 if failure is not None:
                     ex.error_code = failure.code
                     ex.final_status = ex.final_status or "failed"
+                if ex.error_code == dot_limits.WORKER and req.receipt and req.receipt.data.get("state") == "active":
+                    fields = _limit_fields(getattr(ex.handle, "upstream_error", None), {})
+                    req.receipt.save(**req.receipt.data, terminal_limit=fields)
                 self._finish_worker_log(ex, req, log, started, status, pctx, bundle, fallback, usage)
                 if turn and not published:
                     turn.finish(
                         response_id=response_id if req.store else None,
                         pending=tuple(ex.binding.calls),
-                        output_items=self._output_items if status == 200 else None,
+                        output_items=()
+                        if ex.error_code == dot_limits.WORKER and not ex._output_seen
+                        else self._output_items
+                        if status == 200
+                        else None,
                         error_code=ex.error_code or ("client_disconnected" if client_gone else None),
                     )
 
@@ -3676,10 +3830,8 @@ def create_http_server(
                         code = _client_error_code(out.code, ex.route)
                         if code in ("dot_worker_limit", "upstream_unavailable"):
                             hdrs.setdefault("Retry-After", "2")
-                        message, fields = _worker_failure(ex, code, out.message, hdrs)
+                        message, fields = _worker_failure(ex, code, out.message, hdrs, pooled=bool(state.dot_pool))
                         failed = (code, message)
-                        if receipt and code == "dot_worker_limit" and not ex._output_seen:
-                            receipt.rejected()
                         events, result = enc.failed(*failed, provider_usage(usage))
                         result["error"].update(fields)
                 if writer is not None:
@@ -3719,8 +3871,10 @@ def create_http_server(
                         elif rpc := _rpc_fields(getattr(ex.handle, "upstream_error", None)):
                             event["error"]["message"] = _rpc_message(rpc)
                     if event["type"] == "error" and enc.error_code in (dot_limits.WORKER, dot_limits.DAILY):
-                        message, fields = _worker_failure(ex, enc.error_code, None, hdrs)
+                        message, fields = _worker_failure(ex, enc.error_code, None, hdrs, pooled=bool(state.dot_pool))
                         event["error"].update(message=message, **fields)
+                        if enc.error_code == dot_limits.WORKER:
+                            event["error"].update(type="invalid_request_error", code=dot_limits.WORKER)
                     if req.stream:
                         encoded = json.dumps(event)
                         if receipt:
@@ -3742,6 +3896,10 @@ def create_http_server(
             if not req.stream:
                 if enc.error:
                     status = {"rate_limit_error": 429, "overloaded_error": 529}.get(enc.error["error"]["type"], 500)
+                    if enc.error_code == dot_limits.WORKER:
+                        status = 400
+                        hdrs["X-Should-Retry"] = "false"
+                        enc.error["error"].update(type="invalid_request_error", code=dot_limits.WORKER)
                     if status in (429, 529) and enc.error_code != dot_limits.DAILY:
                         hdrs.setdefault("Retry-After", "2")
                     send(self._send_json, status, enc.error, hdrs)
@@ -3793,7 +3951,7 @@ def create_http_server(
                         code = _client_error_code(out.code, ex.route)
                         if code in ("dot_worker_limit", "upstream_unavailable", "rate_limit_exceeded"):
                             hdrs.setdefault("Retry-After", "2")
-                        message, fields = _worker_failure(ex, code, out.message, hdrs)
+                        message, fields = _worker_failure(ex, code, out.message, hdrs, pooled=bool(state.dot_pool))
                         failed = (code, message)
                 if req.stream:
                     for chunk in chunks:
@@ -4183,10 +4341,10 @@ def create_http_server(
         with request_deadline(settings["deadline"], cancel=settings["cancel"]):
             check_probe(settings)
             bundle = dispatcher._get_clients(member.profile)
-            member.verify_account(_account_id(bundle))
+            member.verify_account(_account_id(bundle, member))
             bundle.backend.list_dots(use_cache=False)
             check_probe(settings)
-            identity = _account_id(bundle)
+            identity = _account_id(bundle, member)
             member.verify_account(identity)
             return identity
 
@@ -4205,7 +4363,7 @@ def create_http_server(
     def run_probe(member, settings):
         ctx = member.profile
         bundle = dispatcher._get_clients(ctx)
-        account = _account_id(bundle)
+        account = _account_id(bundle, member)
         member.verify_account(account)
         request = parse_request(
             {"model": settings["model"], "input": settings["input"], "reasoning": {"effort": settings["effort"]}},
@@ -4275,7 +4433,8 @@ def create_http_server(
         for ctx, account in targets:
             if isinstance(ctx.codex_home, Path) and (ctx.codex_home / ".dot_bridge" / "hedge-cleanup").is_dir():
                 bundle = dispatcher._get_clients(ctx)
-                verified = hash_token(_account_id(bundle).strip().casefold())
+                member = next((m for m in pool_config.members if m.account == account), None) if pool_config else None
+                verified = hash_token(_account_id(bundle, member).strip().casefold())
                 if account and account != verified:
                     raise ProfileIsolationError("Pool account changed before cleanup.")
                 hedge.retry_cleanup(bundle.ledger, state.bridge.state(ctx, bundle).pool, account=verified)

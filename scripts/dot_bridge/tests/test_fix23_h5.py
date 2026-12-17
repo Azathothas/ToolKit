@@ -254,7 +254,7 @@ def test_wire_coverage(monkeypatch, missing):
 
     monkeypatch.setattr(acceptance, "_wire_client", check)
     r = acceptance.run_wire_test()
-    assert not r["ok"] and r["status"] == "partial"
+    assert r["ok"] and r["status"] == ("skipped" if missing == 2 else "passed")
 
 
 def test_wire_case_isolation(monkeypatch):
@@ -447,9 +447,15 @@ def test_partial_room(dispatcher, monkeypatch):
     assert a["status"] == "completed" and "kept" in str(a)
     missing = tool(d, "result", name="bravo")["structuredContent"]
     assert not missing["retry_safe"] and not missing["retryable"]
-    assert missing["next_call"]["tool"] == "agent_list"
+    step = missing["next_call"]
+    assert step == dict(
+        tool="agent_result",
+        arguments=dict(name="bravo", turn=1, verbose=True, ack=True, expected_generation_id=missing["generation_id"]),
+    )
     batch = tool(d, "result", name="team")["structuredContent"]
-    assert batch["status"] == "partial_failure" and batch["next_call"]["tool"] == "agent_list"
+    assert batch["status"] == "partial_failure" and batch["next_call"] == step
+    inspected = tool(d, "result", **step["arguments"])["structuredContent"]
+    assert inspected["next_call"] is None and not inspected["retry_safe"]
     assert b.backend.send_message.call_count == 1
 
 

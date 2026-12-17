@@ -76,6 +76,49 @@ class VisibleItem(NamedTuple):
     image: tuple[str, str] | None = None
 
 
+def _corroborate(summary, history):
+    """The earliest and latest ordered matches must agree when IDs are missing."""
+
+    def matches(row, item):
+        if row.image or item.image:
+            return row == item
+        if not row.ident or not item.ident:
+            return row.text == item.text
+        return row.ident == item.ident and (
+            row.text == item.text or (row is summary[-1] and row.text and item.text.startswith(row.text))
+        )
+
+    def positions(rows, indices):
+        remaining = iter(indices)
+        for row in rows:
+            index = next((i for i in remaining if matches(row, history[i])), None)
+            if index is None:
+                raise BridgeError("Incomplete item history.", code="stream_lost")
+            yield index
+
+    indices = range(len(history))
+    if list(positions(summary, indices)) != list(positions(reversed(summary), reversed(indices)))[::-1]:
+        raise BridgeError("Ambiguous item history.", code="stream_lost")
+
+
+def partial_view(turn):
+    """TurnItemsView is a oneof. Some decoders emit the enum number instead of its name."""
+    items = turn.get("items")
+    if isinstance(items, dict) and any(k in items and items[k] != "" for k in ("nextCursor", "next_cursor")):
+        return True
+    view = turn.get("itemsView", turn.get("items_view"))
+    if isinstance(view, dict):
+        if any(view.get(key) for key in ("string", "string2", "string_2")):
+            return True
+        return any(str(v).upper().endswith(("SUMMARY", "NOT_LOADED")) for v in view.values())
+    return str(view).upper().endswith(("SUMMARY", "NOT_LOADED"))
+
+
+def generation_names():
+    fields = wire.table("asb.media_fields")
+    return (fields["generation"], fields["generation_call"], "image_generation_call")
+
+
 class GeneratedImages:
     """Per-turn collector shared by Attach, ListTurns, ListItems and offline replay.
 
@@ -93,9 +136,9 @@ class GeneratedImages:
         self._budget = MediaBudget()
         self.history: list[VisibleItem] = []
         self.incomplete = False
+        self.history_verified = False
         self._previous: dict[str, str] = {}
-        fields = wire.table("asb.media_fields")
-        self._names = (fields["generation"], fields["generation_call"], "image_generation_call")
+        self._names = generation_names()
 
     def reuse(self, previous: GeneratedImages):
         """Re-check opaque IDs on repeated recovery of this same session turn."""
@@ -197,11 +240,10 @@ class GeneratedImages:
         if isinstance(items, dict):
             _check_scope(items, turn_id, thread_id)
         history = _visible_items(turn, self, turn_id, thread_id)
-        # A complete page must corroborate the earlier partial sequence in order.
-        remaining = iter(history)
-        if self.incomplete and any(row not in remaining for row in self.history):
-            raise BridgeError("Incomplete item history.", code="stream_lost")
-        self.incomplete = isinstance(items, dict) and bool(items.get("nextCursor") or items.get("next_cursor"))
+        self.history_verified = False
+        if self.incomplete:
+            _corroborate(self.history, history)
+        self.incomplete = partial_view(turn)
         # A second lookup can supply just the bytes for a metadata-only image.
         if history and (not self.history or any(row.text for row in history)):
             self.history = history
@@ -291,7 +333,7 @@ def _visible_items(turn: dict, images=None, turn_id=None, thread_id=None) -> lis
     if not isinstance(items, list):
         return []
     visible: list[VisibleItem] = []
-    seen: set[str] = set()
+    seen: dict[str, str] = {}
     seen_images = set()
     for entry in items:
         if not isinstance(entry, dict):
@@ -313,8 +355,10 @@ def _visible_items(turn: dict, images=None, turn_id=None, thread_id=None) -> lis
         ident = _message_id(item, entry)
         if ident:
             if ident in seen:
+                if seen[ident] != text:
+                    raise BridgeError("Conflicting message history.", code="stream_lost")
                 continue
-            seen.add(ident)
+            seen[ident] = text
         elif visible and not visible[-1].ident and item.get("role") == "assistant" and not item.get("type"):
             # A legacy role-only snapshot replaces an anonymous provisional message.
             visible.pop()

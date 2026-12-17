@@ -2,6 +2,7 @@
 """Offline G1 regressions for member selection, receipts and accounting."""
 
 import base64
+import sys
 from itertools import product
 
 import pytest
@@ -86,6 +87,38 @@ def test_batch_matrix(dispatcher, monkeypatch, updates, selector):
             assert writes["receipt.txt"].decode() == (full["text"][3:20] if paging else full["text"])
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows directory sharing modes")
+@pytest.mark.parametrize("error,failures,attempts", [(32, 1, 2), (32, 3, 3), (5, 1, 1)])
+def test_directory_pin_contention(tmp_path, monkeypatch, error, failures, attempts):
+    import ctypes
+
+    from dot_bridge import result_files
+
+    original = result_files._windows_open
+    writer = result_files.ResultWriter(tmp_path)
+    opens = 0
+
+    def busy(path, **options):
+        nonlocal opens
+        if path == writer.root and options.get("directory"):
+            opens += 1
+            if opens <= failures:
+                raise ctypes.WinError(error)
+        return original(path, **options)
+
+    monkeypatch.setattr(result_files, "_windows_open", busy)
+    files = [("a", b"one"), ("b", b"two")]
+    if attempts > failures:
+        writer.write_many(files)
+        assert [(tmp_path / path).read_bytes() for path, _ in files] == [b"one", b"two"]
+    else:
+        with pytest.raises(ResultFileError) as refused:
+            writer.write_many(files)
+        assert refused.value.__cause__.winerror == error
+        assert not list(tmp_path.iterdir())
+    assert opens == attempts
+
+
 def test_pinned_sibling(dispatcher):
     d, _ = batch(dispatcher)
     page = call(d, "result", name="team", turn=2)
@@ -126,16 +159,20 @@ def test_draft_advice(dispatcher, tmp_path, code, include):
 
     d = _failure(dispatcher, code, "admitted", "draft")
     d.team.seen.clear()
-    page = call(d, "wait", names=["team"], timeout=0, include_text=include)["ready"][0]
+    page = call(d, "wait", names=["team"], timeout=0, include_text=include, verbose=not include)["ready"][0]
+    args = dict(name="team", turn=1, expected_generation_id=page["generation_id"], ack=True, allow_partial=True)
     for out in [page, call(d, "result", name="team", verbose=True)]:
-        next_call = out["next_call"]
-        assert next_call["template"] and next_call["required"] == ["save_to"]
-        assert next_call["tool"] == "agent_result" and next_call["arguments"]["allow_partial"]
-        assert "save_to" in out["error"] and "allow_partial" in out["suggested_action"]
         assert not out["retry_safe"] and not out["retryable"]
-    args = next_call["arguments"]
-    part = call(d, "result", **args, limit=2, save_to="first.txt")
-    assert part["next_call"]["arguments"]["offset"] == 2
+        if include:
+            assert out["text"] == "draft" and out["next_call"] is None
+        else:
+            assert out["next_call"] == dict(tool="agent_result", arguments=args)
+    part = call(d, "result", **args, limit=2)
+    assert part["text"] == "dr"
+    if not include:
+        assert part["next_call"]["arguments"]["offset"] == 2
+        last = call(d, "result", **part["next_call"]["arguments"])
+        assert last["text"] == "aft" and last["next_call"] is None
     saved = call(d, "result", **args, save_to="draft.txt")
     assert saved["next_call"] is None and "save_to" not in saved["error"]
     assert (tmp_path / "draft.txt").read_bytes() == b"draft"
@@ -147,8 +184,8 @@ def test_closed_unkeyed(dispatcher):
     wait_ready(d, ["solo"])
     call(d, "close", name="solo")
     out = tool(d, "result", name="solo")["structuredContent"]
-    assert "request_key" not in out["error"] and "new worker name" in out["error"]
-    assert out["next_call"]["tool"] == "agent_spawn"
+    assert "request_key" not in out["error"] and "ended" in out["error"]
+    assert out["code"] == "closed_generation" and out["next_call"] is None and not out["retry_safe"]
 
 
 def test_wait_counts():
@@ -323,7 +360,8 @@ def test_draft_without_root(dispatcher):
     d = _failure(dispatcher, "turn_timeout", "admitted", "draft")
     d.team.result_root = None
     d.team.client_roots = None
-    page = call(d, "result", name="team", limit=2)
+    page = call(d, "result", name="team", limit=2, ack=True)
+    assert page["text"] == "dr" and page["acknowledged"]
     assert page["next_call"]["arguments"]["offset"] == 2 and "save_to" not in page["error"]
     last = call(d, "result", **page["next_call"]["arguments"])
     assert last["text"] == "aft" and last["next_call"] is None
@@ -338,8 +376,9 @@ def test_partial_batch_save(dispatcher, tmp_path):
         right.update(status="failed", error_code="stream_lost")
         d.team._save(row)
     page = call(d, "result", name="team")
-    assert page["next_call"]["arguments"]["name"] == "right"
-    assert page["next_call"]["arguments"]["allow_partial"]
+    assert page["next_call"] is None and not page.get("retry_safe")
+    assert block("right", 3) in page["text"]
+    assert tool(d, "result", name="team", save_to="partial.txt")["isError"]
     saved = call(d, "result", name="team", save_to="partial.txt", allow_partial=True)
     assert (tmp_path / "partial.txt").exists() and saved["status"] == "partial_failure"
     assert saved["next_call"] is None
@@ -472,8 +511,10 @@ def test_polaris_bad_files(dispatcher, tmp_path):
         ("verifytests", "=== FILE: bad.bin (base64) ===\n@@@\n=== END FILE ==="),
     ]:
         b.asb.script = respond(body)
-        call(d, "send", name=member, message="next")
-        wait_ready(d, [member])
+        sent = call(d, "send", name=member, message="next")
+        assert wait_ready(d, [member])[-1]["turn"] == sent["turn"]
+        # A member receipt can precede the aggregate commit. Inspect settled history.
+        finish_batch(d, "verify", sent["turn"])
     for member, number in [("verifylib", 3), ("verifytests", 4)]:
         options = dict(name=member, last_successful=True)
         raw = call(d, "result", **options)
@@ -528,7 +569,14 @@ def test_polaris_last_exportable(dispatcher, tmp_path):
     assert page["status"] == "historical" and page["selected_turn"] == 4
     assert page["skipped_turns"] == [dict(turn=5, reason="outputs_incomplete")]
     assert all((tmp_path / "last-output" / p).read_bytes() == b"four" for p in paths)
-    assert page["next_call"] is None and not page["retryable"]
+    for turn in (4, 5):
+        step = page["next_call"]
+        assert step["arguments"]["ack"] and step["arguments"]["turn"] == turn and not page["retryable"]
+        page = call(d, "result", **step["arguments"])
+        assert page["text"] == "hashes"
+    assert page["outputs_incomplete"] and page["missing_outputs"] == paths
+    assert page["status"] == "failed" and not page["retryable"]
+    assert not (page.get("next_call") or {}).get("arguments", {}).get("unpublished_only")
     history = call(d, "result", **args)
     assert history["selected_turn"] == 4 and history["status"] == "historical"
 
@@ -571,7 +619,7 @@ def test_polaris_member_timing(dispatcher):
         ready = {}
         for m in members:
             gates[m].set()
-            page = wait_ready(d, [m if m == members[0] else "verify"], include_text=False)[0]
+            page = wait_ready(d, [m if m == members[0] else "verify"], include_text=False, verbose=True)[0]
             assert page["name"] == m
             ready[m] = page["member_ready_ms"]
             if m == members[0]:
@@ -701,7 +749,13 @@ def test_unavailable_only_copy_inspection(dispatcher, tmp_path):
     assert call_info["tool"] == "agent_result"
     inspected = call(d, "result", **call_info["arguments"])
     assert inspected["status"] == "outputs_incomplete" and inspected["available"] is False
-    assert inspected["next_call"] is None and not inspected["retryable"]
+    rescue = inspected["next_call"]
+    assert rescue["arguments"]["unpublished_only"] and not inspected["retryable"]
+    saved = call(d, "result", **rescue["arguments"])
+    assert sorted(p["path"].split("/")[-1] for p in saved["written"]) == paths[1:]
+    assert not saved["next_call"] and not saved["retryable"]
+    assert "damaged" in saved["suggested_action"]
+    assert not call(d, "result", name="team", turn=4)["next_call"]
     assert inspected["missing_outputs"] == [paths[0]]
     assert not any((tmp_path / p).exists() for p in paths)
 
@@ -722,9 +776,10 @@ def test_follow_member_pin_and_save(dispatcher, tmp_path):
     d, turns = batch(dispatcher)
     partial = call(d, "result", name="team", turn=turns["right"])
     assert partial["status"] == "partial_failure"
-    nxt = partial["next_call"]
-    assert nxt["tool"] == "agent_result"
-    selected = call(d, "result", **nxt["arguments"])
+    assert partial["next_call"] is None and not partial.get("retry_safe")
+    left = next(m for m in partial["assignments"] if m["name"] == "left")
+    assert left["status"] == "not_in_this_turn"
+    selected = call(d, "result", name="left", turn=left["turn"], expected_generation_id=partial["generation_id"])
     assert selected["name"] == "left" and selected["turn"] == turns["left"]
     assert not selected.get("next_call")
     saved = call(d, "result", name="left", last_successful=True, save_to="left", ack=True)
@@ -773,9 +828,17 @@ def test_follow_mixed_draft_page(dispatcher, tmp_path):
         d.team._save(row)
     full = call(d, "result", name="team")["text"]
     page = call(d, "result", name="team", allow_partial=True, save_to="first", limit=12)
-    nxt = page["next_call"]
-    assert nxt["tool"] == "agent_result" and nxt["required"] == ["save_to"]
-    rest = call(d, "result", **nxt["arguments"], save_to="rest")
+    assert page["next_call"] is None and page["save_scope"] == "page_only"
+    assert not page["eof"] and page["next_offset"] == 12
+    rest = call(
+        d,
+        "result",
+        name="team",
+        expected_generation_id=page["generation_id"],
+        allow_partial=True,
+        offset=page["next_offset"],
+        save_to="rest",
+    )
     assert (tmp_path / "first").read_text() + (tmp_path / "rest").read_text() == full
     assert rest["member_turns"] == turns and rest["next_call"] is None
 
@@ -803,10 +866,14 @@ def test_inspect_malformed_only_turn(dispatcher):
     wait_ready(d, ["team"])
     refused = tool(d, "result", name="team", last_successful=True, extract_files=True)
     assert refused["isError"]
-    nxt = refused["structuredContent"]["next_call"]
-    assert nxt["tool"] == "agent_result"
-    inspection = call(d, "result", **nxt["arguments"])
-    assert inspection["status"] == "invalid_files" and inspection["artifact_validation"] == "invalid"
+    error = refused["structuredContent"]
+    assert error["next_call"] is None and not error.get("retry_safe")
+    inspection = call(d, "result", name="team", last_successful=True)
+    assert (
+        inspection["selected_turn"] == 1
+        and inspection["status"] == "invalid_files"
+        and inspection["artifact_validation"] == "invalid"
+    )
     assert inspection["next_call"] is None and not inspection["retryable"]
 
 

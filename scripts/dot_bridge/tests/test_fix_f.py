@@ -143,6 +143,8 @@ def test_both_backends_share_the_call_shape_result_schema_and_paging(tmp_path, m
     assert not spawn["isError"], spawn
     view = spawn["structuredContent"]
     assert view["effort"] == "mixed" and view["assignments"] == {"a1": "gpt-6.3-astra/high", "a2": "gpt-6.3-astra/low"}
+    # A timed wait can deliver just a2. This check needs the complete two-member page.
+    finish_batch(d, "team")
     page = wait_ready(d, ["team"], all=True)[0]
     # The same keys, text first, for both backends.
     assert list(page)[0] == "text"
@@ -162,6 +164,15 @@ def test_both_backends_share_the_call_shape_result_schema_and_paging(tmp_path, m
     own = tool(d, "result", name="a2")["structuredContent"]
     assert own["name"] == "a2" and own["batch"] == "team" and own["requested"].startswith("gpt-6.3-astra/low")
     assert "first long question" not in own["text"]
+    # A partial batch page does not confirm either member's complete answer.
+    pending = tool(d, "close", name="team")["structuredContent"]
+    assert pending["status"] == "unread_results" and pending["name_free"] is False
+    assert pending["next_call"]["tool"] == "agent_result"
+    for member in ("a1", "a2"):
+        part = tool(d, "result", name=member, turn=1, ack=True)["structuredContent"]
+        if not part["eof"]:
+            part = tool(d, "result", name=member, turn=1, ack=True, offset=part["next_offset"])["structuredContent"]
+        assert part["eof"]
     closed = tool(d, "close", name="team")["structuredContent"]
     assert closed["status"] == "closed" and closed["remote_archive"] in ("confirmed", "not_needed")
     d.close()
@@ -573,7 +584,8 @@ def test_interrupt_replaces_the_queued_follow_up_and_close_confirms_the_archive(
     closed = tool(d, "close", name="w")["structuredContent"]
     assert closed["remote_archive"] == "confirmed"
     again = tool(d, "send", name="w", message="hi")["structuredContent"]
-    assert again["code"] == "closed_generation" and "was closed" in again["error"]
+    assert again["code"] == "closed_generation" and "generation ended" in again["error"]
+    assert not again.get("next_call")
     d.close()
 
 
@@ -586,7 +598,10 @@ def test_a_fresh_server_closes_a_dead_owners_worker_and_not_owner_says_adopt(tmp
     first.team._pool._lease.release()
     second = server(tmp_path, dots)
     refused = tool(second, "send", name="left", message="y")["structuredContent"]
-    assert refused["code"] == "not_owner" and "agent_adopt" in refused["error"]
+    assert refused["code"] == "not_owner" and "Adopt" in refused["error"]
+    assert refused["next_call"]["tool"] == "agent_adopt"
+    assert refused["next_call"]["arguments"]["name"] == "left"
+    assert refused["next_call"]["arguments"]["expected_generation_id"]
     closed = tool(second, "close", name="left")["structuredContent"]
     assert closed["status"] == "closed" and closed["remote_archive"] == "confirmed"
     second.close()

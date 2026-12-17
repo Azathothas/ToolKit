@@ -53,6 +53,9 @@ def add_parser(parser, parent):
             p.add_argument("name", metavar="NAME")
         if action in ("run", "send"):
             p.add_argument(
+                "--force", action="store_true", help="Try the first request despite this account's recorded Dot limit."
+            )
+            p.add_argument(
                 "--brief" if action == "run" else "--message",
                 type=Path,
                 required=True,
@@ -141,6 +144,8 @@ def command(row):
     # A staged output identifies an execution attempt. Pure argv previews never start a gateway.
     if row.get("pending_report"):
         _verify(Path(row["account"]), values)
+    if row.get("force_pass"):
+        values["model_providers.dot_bridge.http_headers.x-dot-bridge-force-once"] = row["force_pass"]
     values.update(model_reasoning_effort=row["effort"], approval_policy="never")
     if row.get("sandbox"):
         values["sandbox_mode"] = row["sandbox"]
@@ -841,6 +846,11 @@ def submit(folder, args, home):
             row = stop(folder)
             if _uncertain(row):
                 return row
+        from .dot_limits import fleet_force
+
+        row.pop("force_pass", None)
+        if getattr(args, "force", False) and (value := fleet_force(account)):
+            row["force_pass"] = value
         row.update(
             prompt=prompt,
             binary=binary,

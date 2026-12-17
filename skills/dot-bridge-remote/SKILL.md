@@ -2,7 +2,7 @@
 name: dot-bridge-remote
 description: "Install, update or distribute the bridge. Connect Codex or Claude Code, wire a provider or remote HTTP MCP tunnel and verify client copies."
 ---
-<!-- bridge-sha256: PinnedSha256=b0f1b6d37e55618fa5c51ee273daae7a025b8cb5c1ccfae273dcddd2a58246b7 -->
+<!-- bridge-sha256: PinnedSha256=3a3fb0e4401476b15df6c578715e9797af2cd7c142e2095e5b1eeec50eb67a75 -->
 
 # dot-bridge-remote
 
@@ -11,7 +11,7 @@ Use dot-bridge for agent_spawn. Choose dot-bridge-operator for gateways. Choose 
 
 Before delegation, check tools/list and agent_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. Workers use their own shell.
 
-Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.6#subdirectory=scripts/dot_bridge"`. For an upgrade, add `--force` after `install`. For a checkout, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the ToolKit root.
+Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.7#subdirectory=scripts/dot_bridge"`. For an upgrade, add `--force` after `install`. For a checkout, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the ToolKit root.
 
 Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Run `dot_bridge post-install --dry-run` for each CLI home. Review the plan. Run `dot_bridge post-install`. Restart running gateways and affected clients.
 
@@ -26,11 +26,14 @@ dot_bridge needs Codex CLI 0.177.4 or newer. Check with `codex --version`. Packa
 
 Setup downloads Codex CLI 0.177.4 from GitHub (`openai/codex`). It verifies the SHA-256 digest. Windows uses `%LOCALAPPDATA%/DotBridge/tools/codex.exe`. Unix uses `~/.local/share/dot-bridge/tools/codex` by default. If you set `XDG_DATA_HOME`, Unix uses `$XDG_DATA_HOME/dot-bridge/tools/codex`.
 
-The default provider display name is "Dot Bridge". Monthly estimates use the API list price for the same tokens. This estimate is for display only. Dot credits pay for Dot work. Dot publishes no balance.
+The default provider display name is "Dot Bridge". Monthly estimates use the API list price for the same tokens. This estimate is for display only. Dot credits pay for Dot work. The estimate gives no remaining balance.
 
 ## Distribution and host wiring
 
 If setup exits with code 10, sign in on that host. Repeat `dot_bridge post-install`.
+After sign-in, setup can offer an update for a recognized cloud release. Review custom edits manually.
+Use `post-install --no-agents-md` to omit the managed guidance and keep the skills.
+
 Preview removal with `dot_bridge post-install --uninstall --dry-run`.
 Run `dot_bridge post-install --uninstall` for each home.
 
@@ -85,7 +88,17 @@ Check user, project and local overrides together. After an interrupted write, re
 
 Use `--model` for a visible Dot model or configured alias.
 Use `--haiku-model` for a separate model that supports low effort. Omit the effort suffix.
-Claude shows its list prices. Bridge estimates use API prices. Dot publishes no balance.
+Opt in with `dot_bridge use claude --claude-aliases recommended` or add the same flag to `serve`.
+
+Sonnet uses the selected profile default when available. Opus requests high effort if supported.
+Haiku uses a distinct low-effort model when available. Explicit profile aliases win.
+Check `alias_patterns` in `/v1/models`.
+
+Setup records the preset in `.dot_bridge/claude-settings-{digest}.json`. Scopes share it until the last rollback.
+Check `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_OPUS_MODEL` and `ANTHROPIC_DEFAULT_HAIKU_MODEL`.
+`ANTHROPIC_MODEL` selects the scope model. An explicit `--haiku-model` overrides Haiku for that scope.
+
+Claude shows its list prices. Bridge estimates use API prices. The estimate gives no remaining balance.
 
 Run `dot_bridge usage --source bridge --wire messages --by session --offline` for local estimates.
 Use `--claude-dir DIR` for custom transcripts. Use `--include-claude` for combined reporting.
@@ -94,7 +107,7 @@ Unverified overlaps remain separate and can inflate partial totals.
 Conflicting session claims leave the Messages session unknown. The report counts the gateway winner once.
 
 Run `dot_bridge doctor --wire-test --json` for offline loopback checks in disposable homes.
-Missing clients make the wire report partial. Replays use inert functions.
+Absent clients skip their suites. Check for `skipped` when neither is installed. Replays use inert functions.
 Check each case's kind, features, version and first refusal.
 
 Select the Dot provider for Desktop, Codex CLI and OpenAI checks. Verify the Dot-only gateway first.
@@ -150,9 +163,10 @@ dot_bridge post-install --dry-run
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--yes` | `optional` | `Accept a private Codex CLI download, or remove an older private copy.` |
-| `--dry-run` | `optional` | `Print the plan the real run applies. Exit 11: the real run will ask.` |
+| `--yes` | `optional` | `Accept private Codex CLI installation or cleanup and an offered cloud worker update (80 to 140 seconds).` |
+| `--dry-run` | `optional` | `Preview local setup only. Exit 11 if CLI installation needs confirmation.` |
 | `--uninstall` | `optional` | `Detach this command from the selected home.` |
+| `--no-agents-md` | `optional` | `Remove or omit the managed AGENTS.md block and remember this preference.` |
 | `--keep-backups N` | `optional, default 5` | `Keep the oldest and N newest verified backups per target. Zero keeps all.` |
 
 ### mcp-probe
@@ -168,6 +182,7 @@ dot_bridge mcp-probe --url http://127.0.0.1:18426/mcp --token-file FILE
 | `--url URL` | `required` | `url` |
 | `--token-file TOKEN_FILE` | `required` | `token file` |
 | `--spawn` | `optional` | `Run and close one real worker (spends credits).` |
+| `--force` | `optional` | `Try one worker probe despite a recorded Dot limit.` |
 
 ### remote-mcp
 
@@ -223,6 +238,7 @@ dot_bridge --codex-home HOME setup-profile --dry-run
 | `--default-effort DEFAULT_EFFORT` | `optional, default xhigh` | `default effort` |
 | `--no-max-models` | `optional` | `no max models` |
 | `--dry-run` | `optional` | `dry run` |
+| `--no-agents-md` | `optional` | `Remove or omit the managed AGENTS.md block and remember this preference.` |
 | `--background` | `optional` | `Internal profile setup in the background.` |
 | `--keep-backups N` | `optional, default 5` | `Keep the oldest and N newest verified backups per target. Zero keeps all.` |
 
@@ -277,6 +293,7 @@ dot_bridge use status
 | `--dry-run` | `optional` | `dry run` |
 | `--no-max-models` | `optional` | `no max models` |
 | `--keep-backups N` | `optional, default 5` | `Keep the oldest and N newest verified backups per target. Zero keeps all.` |
+| `--claude-aliases {recommended}` | `optional` | `Opt in to catalog-backed Claude family aliases.` |
 
 ### claude
 
@@ -336,6 +353,8 @@ dot_bridge serve --token-file FILE
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
+| `--claude-aliases {recommended}` | `optional` | `Opt in to catalog-backed Claude family aliases.` |
+| `--log-model-name LOG_MODEL_NAME` | `optional, repeatable` | `Allow this exact diagnostic label in access logs. Other unknown models retain only a SHA-256 prefix.` |
 | `--idle-refresh-days N` | `at most one in group 1` | `Refresh only after N whole days of inactivity and credential age (default off).` |
 | `--no-idle-refresh` | `at most one in group 1` | `Disable idle refresh.` |
 | `--confirm-wait-seconds CONFIRM_WAIT_SECONDS` | `optional, default 8.0` | `Set the streaming confirmation wait in seconds (default 8). Use 0 to skip the wait.` |

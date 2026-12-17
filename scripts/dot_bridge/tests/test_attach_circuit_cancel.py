@@ -13,8 +13,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from dot_bridge import agent_spec, upstream
-from dot_bridge.analytics import action_for
+from dot_bridge import advice, agent_spec, rescue, upstream
 from dot_bridge.asb import TURN_INTERRUPTED, TURN_RUNNING, AsbClient, AsbTurnDriver, WorkerStartup
 from dot_bridge.dots_workers import _receipt, turn_diagnostics
 from dot_bridge.errors import BridgeError
@@ -258,31 +257,40 @@ def _refused(turn, kind):
     return row, _receipt(row, "essay", startup, "upstream_unavailable", exc)
 
 
+def _decision(row, data, **extra):
+    turn = dict(turn=row["turn"], status="failed", error_code="upstream_unavailable", diagnostics=data, **extra)
+    row.update(id="g", turns=[turn])
+    return advice.guidance(dict(row, items=list(rescue.observations(row, None))))
+
+
 def test_a_refused_follow_up_says_to_send_again():
     row, data = _refused(4, "interrupt")
     assert data["submission"] == "rejected" and data["remote_turn_created"] is False
     assert data["retry_safe"] is True and data["retryable"] is True
     assert data["retry_after_ms"] == 9000
-    assert data["next_call"] == {
-        "tool": "agent_send",
-        "arguments": {"name": "essay"},
-        "template": True,
-        "required": ["message"],
-    }
-    assert "agent_send" in data["suggested_action"] and "request_key" in data["suggested_action"]
-    assert "agent_close" not in data["suggested_action"]
+    step = _decision(row, data)
+    args = step["next_call"]["arguments"]
+    assert step["next_call"]["tool"] == "agent_send" and step["next_call"]["template"]
+    assert step["next_call"]["required"] == ["message"]
+    assert args["name"] == "essay" and args["expected_generation_id"] == "g" and args["request_key"]
+    assert "agent_send" in step["suggested_action"] and "request_key" in step["suggested_action"]
+    assert "agent_close" not in step["suggested_action"]
     text = agent_spec.error_text("upstream_unavailable")
     assert "retry once" not in text.lower() and "next_call" in text
     # The turn-level record keeps the same advice.
     row["_diagnostics"] = {"essay": data}
-    assert turn_diagnostics(row, "failed", "upstream_unavailable", None, 9, False)["next_call"]["tool"] == "agent_send"
+    receipt = turn_diagnostics(row, "failed", "upstream_unavailable", None, 9, False)
+    assert _decision(row, receipt) == step and "next_call" not in receipt
 
 
-def test_a_refused_spawn_still_closes_before_respawning():
-    _, data = _refused(1, "spawn")
+def test_a_refused_spawn_retries_the_original_tool():
+    row, data = _refused(1, "spawn")
     assert data["retryable"] is True
-    assert data["next_call"]["tool"] == "agent_close"
-    assert data["suggested_action"] == action_for(data) and "agent_spawn" in data["suggested_action"]
+    step = _decision(row, data)
+    retry = step["next_call"]
+    assert retry["tool"] == "agent_spawn" and retry["required"] == ["prompt"]
+    assert retry["arguments"]["expected_generation_id"] == "g" and retry["arguments"]["request_key"]
+    assert step["retry_safe"] and "agent_spawn" in step["suggested_action"]
 
 
 def test_a_partly_run_batch_never_advises_repeating_the_send():
@@ -290,4 +298,13 @@ def test_a_partly_run_batch_never_advises_repeating_the_send():
     ran = dict(data, error_code=None, run_ms=1200, retry_safe=False)
     row.update(helpers=["essay", "cli"], _diagnostics={"essay": data, "cli": ran})
     out = turn_diagnostics(row, "failed", "upstream_unavailable", None, 9, False)
-    assert out["retryable"] is False and out["next_call"]["tool"] == "agent_result"
+    assert not out["retryable"] and not out.get("next_call")
+    members = dict(
+        essay=dict(status="failed", error_code="upstream_unavailable", diagnostics=data),
+        cli=dict(status="completed", diagnostics=ran),
+    )
+    step = _decision(row, out, parts={"essay": "", "cli": "answer"}, settings=dict(confirmed=members))
+    assert step["next_call"] == dict(
+        tool="agent_result", arguments=dict(name="cli", turn=2, ack=True, expected_generation_id="g")
+    )
+    assert not step["retry_safe"]

@@ -94,7 +94,7 @@ def test_generated_images_not_in_receipts(server, stream):
         ref = next(
             e["choices"][0]["delta"]["artifacts"][0]
             for e in sse_events(r.text)
-            if "artifacts" in e["choices"][0]["delta"]
+            if e.get("choices") and "artifacts" in e["choices"][0]["delta"]
         )
     else:
         ref = r.json()["choices"][0]["message"]["artifacts"][0]

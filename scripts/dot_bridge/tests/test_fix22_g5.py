@@ -282,7 +282,7 @@ def test_wire_discovery(tmp_path, monkeypatch):
     assert acceptance._wire_binary("claude-code") == (binary, "desktop")
     monkeypatch.setattr(hosts, "claude_desktop_cli", lambda: None)
     report = acceptance.run_wire_test()
-    assert not report["ok"] and report["status"] == "partial" and not report["tested"]
+    assert report["ok"] and report["status"] == "skipped" and not report["tested"]
     assert all(check["status"] == "skip" for check in report["checks"])
     monkeypatch.setattr(hosts.shutil, "which", lambda n: str(binary) if n == "claude" else None)
     monkeypatch.setattr(subprocess, "run", lambda argv, **kw: subprocess.CompletedProcess(argv, 2))
@@ -421,7 +421,8 @@ def test_fleet_preserves_uncertain_exit_and_scrubs():
     assert row["admission"] == "uncertain"
 
 
-def test_session_filter_partial(tmp_path, capsys):
+@pytest.mark.parametrize(("model_calls", "expected_status"), [(1, "complete"), (None, "partial")])
+def test_session_filter_partial(tmp_path, capsys, model_calls, expected_status):
     from dot_bridge.profiles import resolve_profile
 
     home = resolve_profile(codex_home=tmp_path)
@@ -433,6 +434,7 @@ def test_session_filter_partial(tmp_path, capsys):
         client_home=tmp_path,
         model="gpt-6-sol",
         response_id="resp_fixture",
+        model_calls=model_calls,
         usage={"input_tokens": 10, "cached_input_tokens": 0, "output_tokens": 2},
     )
     path = tmp_path / "client" / "projects" / "session.jsonl"
@@ -471,7 +473,8 @@ def test_session_filter_partial(tmp_path, capsys):
     message["message"]["id"] = "msg_resp_fixture"
     path.write_text((json.dumps(message) + "\n") * 2)
     data = report()
-    assert data["status"] == "complete" and data["sources"]["claude"]["matched_messages"] == 1
+    # Matching the transcript resolves the session gap, but cannot supply missing ledger counters.
+    assert data["status"] == expected_status and data["sources"]["claude"]["matched_messages"] == 1
     assert "resp_fixture" not in str(data)
 
 

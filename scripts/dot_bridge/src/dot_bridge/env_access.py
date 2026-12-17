@@ -236,8 +236,131 @@ def resolve_worker_row(home: Path, token: str) -> tuple[str, dict[str, Any]]:
     raise BridgeError("Unknown worker. Check `dot_bridge workers list` or agent_list.", code="unknown_id")
 
 
+ATTACHMENT_TTL_S = 20
+
+
+class _Attachment:
+    """Reuse only a recent inventory verdict. Always read the fork's live attachment set."""
+
+    def __init__(self, home):
+        self.path = home / ".dot_bridge" / "env" / "attachment.json"
+        self.check = None
+        self.proof = {}
+        self.started = time.time()
+        self.refresh = None
+        self.metadata_changed = False
+
+    def bind(self, binding, check, *, created=False):
+        self.check = check
+        self.binding = _sha(json.dumps(binding, sort_keys=True), 64)
+        if created:
+            if self.proof and self.started <= time.time() < self.started + ATTACHMENT_TTL_S:
+                self.publish()
+            return
+        try:
+            if self.path.is_symlink() or self.path.stat().st_size > 1024:
+                return
+            saved = json.loads(self.path.read_bytes())
+            if (
+                isinstance(saved, dict)
+                and saved.get("binding") == self.binding
+                and 0 <= self.started - saved["at"] < ATTACHMENT_TTL_S
+                and all(
+                    isinstance(saved.get(key), str) and re.fullmatch("[a-f0-9]{64}", saved[key])
+                    for key in ("candidates", "selected")
+                )
+            ):
+                self.proof = saved
+                self.started = saved["at"]
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+
+    def discard(self):
+        self.proof = {}
+        if self.check:
+            try:
+                self.path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def validate(self):
+        if not self.check:
+            return
+        try:
+            valid = self.check()
+        except Exception:
+            self.discard()
+            raise
+        if not valid:
+            self.discard()
+            raise BridgeError(
+                "Lease changed during attachment. Run dot_bridge env status --worker HANDLE.",
+                code="environment_unverified",
+            )
+
+    def ensure(self):
+        self.validate()
+        if self.refresh and (
+            self.metadata_changed or not self.proof or not 0 <= time.time() - self.started < ATTACHMENT_TTL_S
+        ):
+            self.refresh()
+
+    def remember(self, candidates, env):
+        self.validate()
+        self.proof = dict(
+            at=self.started,
+            selected=_sha(env, 64),
+            candidates=_sha(json.dumps(sorted(candidates)), 64),
+        )
+        if self.check:
+            self.publish()
+
+    def publish(self):
+        from .sessions import _atomic_write_json
+
+        try:
+            _ensure_private_dir(self.path.parent)
+            _atomic_write_json(self.path, dict(self.proof, binding=self.binding))
+        except OSError:
+            pass
+
+    def match(self, candidates):
+        if self.proof.get("candidates") == _sha(json.dumps(sorted(candidates)), 64):
+            for candidate in candidates:
+                if _sha(candidate, 64) == self.proof.get("selected"):
+                    if (timings := _timings.get()) is not None:
+                        timings.update(attachment_reused=True, inventory_ms=0)
+                    return candidate
+        self.discard()
+        raise BridgeError("Managed attachment changed. Recheck env status.", code="environment_unverified")
+
+
+def _worker_binding(key, row):
+    """Turn counts, active/idle transitions and usage reports can change without a handoff."""
+    fields = (
+        "owner",
+        "owner_pid",
+        "generation",
+        "thread_id",
+        "compute_owner",
+        "compute_account",
+        "created_at",
+        "environment",
+        "stop_environment_id",
+        "environment_id",
+    )
+    return key, {field: row[field] for field in fields if field in row}
+
+
 def resolve_target(
-    home: Path, backend: Any, asb: Any, *, worker: str | None = None, target: str | None = None, owner=None
+    home: Path,
+    backend: Any,
+    asb: Any,
+    *,
+    worker: str | None = None,
+    target: str | None = None,
+    owner=None,
+    attachment=None,
 ) -> Target:
     if bool(worker) == bool(target):
         raise ValidationError("Name exactly one of --worker or --target (dot-workspace or pc).")
@@ -247,7 +370,7 @@ def resolve_target(
             raise ValidationError("--target must be dot-workspace or pc (use --worker for a worker container).")
         return Target(kind, computer_environment(backend, "openai_cloud" if kind == "dot_workspace" else "user"))
     if isinstance(worker, str) and _HANDLE.fullmatch(worker):
-        return Environments(home, backend, asb).target(worker, owner=owner)
+        return Environments(home, backend, asb).target(worker, owner=owner, attachment=attachment)
     khash, row = resolve_worker_row(home, str(worker))
     env = row.get("environment") if isinstance(row.get("environment"), dict) else {}
     if env.get("mode") != "managed":
@@ -257,7 +380,16 @@ def resolve_target(
             "The managed container is unavailable. Check agent_list for the worker state.",
             code="cloud_env_expired",
         )
-    env_id = managed_environment_id(asb, backend, row["thread_id"])
+    if attachment:
+        binding = _worker_binding(khash, row)
+
+        def still_bound():
+            key, current = resolve_worker_row(home, str(worker))
+            attachment.metadata_changed = current != row
+            return current.get("status") in ACTIVE_STATES and _worker_binding(key, current) == binding
+
+        attachment.bind(binding, still_bound)
+    env_id = managed_environment_id(asb, backend, row["thread_id"], attachment=attachment)
     if env_id is None:
         raise BridgeError(
             "The worker's container is not provisioned yet: it starts on the worker's first turn.",
@@ -276,11 +408,13 @@ def _environment_id(row: Any) -> str:
     raise BridgeError("Invalid environment identity.", code="environment_unverified")
 
 
-def managed_environment_id(asb: Any, backend: Any, thread_id: str) -> str | None:
+def managed_environment_id(asb: Any, backend: Any, thread_id: str, *, attachment=None) -> str | None:
     """Select a unique thread attachment after excluding a complete account computer inventory."""
     # Use independent clients and propagate the caller's deadline to the inventory request.
     with ThreadPoolExecutor(max_workers=1) as pool:
-        inventory = pool.submit(copy_context().run, _timed_inventory, backend)
+        inventory = (
+            None if attachment and attachment.proof else pool.submit(copy_context().run, _timed_inventory, backend)
+        )
         res = asb.read_thread(thread_id)
     thread = res.get("thread") if isinstance(res, dict) else None
     if not isinstance(thread, dict) or thread.get("id", thread_id) != thread_id:
@@ -299,9 +433,14 @@ def managed_environment_id(asb: Any, backend: Any, thread_id: str) -> str | None
         return None
     if len(candidates) != len(values):
         raise BridgeError("Ambiguous managed attachments. Check agent_list.", code="environment_unverified")
+    if inventory is None:
+        return attachment.match(candidates)
     remaining = candidates - inventory.result()
     if len(remaining) == 1:
-        return remaining.pop()
+        selected = remaining.pop()
+        if attachment:
+            attachment.remember(candidates, selected)
+        return selected
     if remaining:
         raise BridgeError("Ambiguous managed attachments.", code="environment_unverified")
     raise BridgeError(
@@ -375,6 +514,7 @@ class EnvAccess:
         self.target = target
         self.chunk_bytes = int(chunk_bytes)
         self.timings = {}
+        self.attachment = _Attachment(home)
         self.audit = AuditLog(home)
         self.clock = clock
 
@@ -388,8 +528,11 @@ class EnvAccess:
         if self.target.worker:
             row["worker_hash"] = _sha(self.target.worker)
         try:
+            self.attachment.ensure()
+            rpc_start = self.clock()
             out = fn()
         except BaseException as exc:
+            self.attachment.discard()
             # Every failure is recorded, remote operations may already have happened. The error code is
             # the typed code or the exception class name, never its message.
             if isinstance(exc, BridgeError):
@@ -404,7 +547,8 @@ class EnvAccess:
             except Exception:  # noqa: BLE001 - the original error is the one the caller must see
                 pass
             raise
-        row.update(ok=True, duration_ms=int((self.clock() - t0) * 1000))
+        finished = self.clock()
+        row.update(ok=True, duration_ms=int((finished - t0) * 1000))
         if verb == "exec":
             code = out["exit_code"]
             row.update(rpc_ok=True, ok=code == 0)
@@ -421,7 +565,7 @@ class EnvAccess:
         out["duration_ms"] = row["duration_ms"]
         if self.timings:
             out.update(self.timings)
-            out.setdefault("rpc_ms", row["duration_ms"])
+            out.setdefault("rpc_ms", int((finished - rpc_start) * 1000))
         return out
 
     def _default_cwd(self) -> str | None:
@@ -430,8 +574,13 @@ class EnvAccess:
     # read-only verbs
 
     def status(self) -> dict[str, Any]:
+        self.attachment.ensure()
         start = self.clock()
-        out = {"target": self.target.describe(), **self.service.status(self.target.env_id)}
+        try:
+            out = {"target": self.target.describe(), **self.service.status(self.target.env_id)}
+        except Exception:
+            self.attachment.discard()
+            raise
         if self.timings:
             out.update(self.timings, rpc_ms=round((self.clock() - start) * 1000))
         self._record_probe("status")
@@ -449,13 +598,46 @@ class EnvAccess:
             )
         return out
 
-    def info(self) -> dict[str, Any]:
+    def info(self, *, docker=False) -> dict[str, Any]:
+        self.attachment.ensure()
         start = self.clock()
-        result = {"target": self.target.describe(), **self.service.info(self.target.env_id)}
+        try:
+            result = {"target": self.target.describe(), **self.service.info(self.target.env_id)}
+        except Exception:
+            self.attachment.discard()
+            raise
+        if docker:
+            result["docker"] = self._docker_info()
         if self.timings:
             result.update(self.timings, rpc_ms=round((self.clock() - start) * 1000))
         self._record_probe("info")
         return result
+
+    def _docker_info(self):
+        self._allow("exec")
+        script = """df -Pk . | awk 'END {print "free", $4}'
+docker info --format 'driver {{.Driver}}' && docker system df --format '{{.Type}} {{.Size}}'
+"""
+        data = {}
+        try:
+            result = self.exec(["sh", "-c", script], timeout_ms=10000, output_bytes_cap=4096)
+        except (OSError, BridgeError):
+            return {"status": "unavailable"}
+        for line in result["stdout"].splitlines():
+            key, _, value = line.rpartition(" ")
+            if key == "free" and re.fullmatch("[0-9]{1,20}", value):
+                data["workspace_free_bytes"] = int(value) * 1024
+            elif key == "driver" and re.fullmatch("[a-zA-Z0-9_.-]{1,48}", value):
+                data["driver"] = value
+            elif key in ("Images", "Containers", "Local Volumes", "Build Cache") and re.fullmatch(
+                r"[0-9.]+[kKMGTPE]?i?B", value
+            ):
+                data.setdefault("disk_usage", {})[key] = value
+        if "driver" not in data:
+            data["status"] = "unavailable"
+        elif "disk_usage" not in data or "workspace_free_bytes" not in data or result["exit_code"] != 0:
+            data["status"] = "partial"
+        return data
 
     def _record_probe(self, verb):
         if self.target.worker:
@@ -720,17 +902,41 @@ def open_target(
     owner=None,
     **kwargs: Any,
 ) -> EnvAccess:
-    timings = {}
-    token = _timings.set(timings)
-    start = time.monotonic()
-    try:
-        selected = resolve_target(home, backend, asb, worker=worker, target=target, owner=owner)
-        timings["attach_ms"] = round((time.monotonic() - start) * 1000)
-        access = EnvAccess(home, asb, selected, **kwargs)
-        access.timings = timings
-        return access
-    finally:
-        _timings.reset(token)
+    def resolve():
+        timings = {}
+        token = _timings.set(timings)
+        start = time.monotonic()
+        attachment = _Attachment(home)
+        try:
+            selected = resolve_target(
+                home, backend, asb, worker=worker, target=target, owner=owner, attachment=attachment
+            )
+            attachment.validate()
+            timings["attach_ms"] = round((time.monotonic() - start) * 1000)
+            return selected, attachment, timings
+        except Exception:
+            attachment.discard()
+            raise
+        finally:
+            _timings.reset(token)
+
+    selected, attachment, timings = resolve()
+    access = EnvAccess(home, asb, selected, **kwargs)
+    access.timings = timings
+    access.attachment = attachment
+
+    def refresh():
+        current, fresh, measured = resolve()
+        if current != selected or fresh.binding != attachment.binding:
+            fresh.discard()
+            raise BridgeError("Managed attachment changed.", code="environment_unverified")
+        fresh.refresh = refresh
+        access.attachment = fresh
+        access.timings = measured
+
+    if attachment.check:
+        attachment.refresh = refresh
+    return access
 
 
 # Standalone leases survive a CLI process. There is no upstream draft inventory.
@@ -788,15 +994,19 @@ def _other_environments(backend, candidates):
     return candidates - _timed_inventory(backend)
 
 
-def _check_attachment(lease, backend, asb):
+def _check_attachment(lease, backend, asb, attachment=None):
     env = lease.get("environment_id")
     if lease["mode"] == "fork":
-        attached = managed_environment_id(asb, backend, lease["thread_id"])
+        attached = managed_environment_id(asb, backend, lease["thread_id"], attachment=attachment)
         if not attached or (env and attached != env):
             raise BridgeError("Missing or changed managed attachment.", code="environment_unverified")
         return attached
+    if attachment and attachment.proof and env:
+        return attachment.match({env})
     if not env or not _other_environments(backend, {env}):
         raise BridgeError("Unverified draft environment.", code="environment_unverified")
+    if attachment:
+        attachment.remember({env}, env)
     return env
 
 
@@ -845,7 +1055,7 @@ DRAFT_SETTLE_S = 180.0
 ONBOARDING_DELETE_WAIT_S = 75.0
 
 
-def cleanup_report(row):
+def cleanup_report(row, worker=None):
     phase = row.get("last_phase") or "unknown"
     reason = row.get("cleanup_reason", "termination_unverified")
     if row.get("account_changed"):
@@ -870,6 +1080,11 @@ def cleanup_report(row):
     ):
         action = "Ask cloud support to verify deletion of the onboarding environment."
         next_call = None
+        if worker and row.get("closed") and not row.get("onboarding_thread") and row.get("discard_revision") is None:
+            next_call = f"dot_bridge env gc --recheck {worker}"
+            action = f"Run {next_call} after new binding evidence. Otherwise ask cloud support to verify deletion."
+        elif worker:
+            action += f" Then run dot_bridge env gc --recheck {worker}."
     else:
         action = "Run dot_bridge env gc."
         next_call = "dot_bridge env gc"
@@ -880,6 +1095,9 @@ def cleanup_report(row):
         "observation": "stale" if row.get("observation_failed") else "last_known",
         **({"completion_error": row["completion_error"]} if row.get("completion_error") else {}),
         "next_call": next_call,
+        **({"observed_at": row["observed_at"]} if row.get("observed_at") else {}),
+        **({"publication": "published"} if row.get("published") else {}),
+        **({"stale_base": True} if row.get("legacy_predecessor") else {}),
         "recovery": f"Environment cleanup remains pending (phase {phase}). {action}",
         **({"next_check": row["next_check"]} if "next_check" in row else {}),
     }
@@ -946,7 +1164,7 @@ class Environments:
                 rows[worker] = row
             self._save(rows)
 
-    def target(self, worker, *, owner=None):
+    def target(self, worker, *, owner=None, attachment=None):
         row = self.records().get(worker)
         if not row or (owner is not None and row.get("owner") != _sha(owner, 64)):
             raise BridgeError("This handle is unavailable. Start a new environment.", code="cloud_env_expired")
@@ -956,7 +1174,12 @@ class Environments:
         held = self._reservation(row).holder()
         if not held or held.get("session") != worker or held.get("worker") != worker:
             raise BridgeError("Lease owner unverified. Run dot_bridge env gc.", code="environment_unverified")
-        env = _check_attachment(row, self.backend, self.asb)
+        if attachment:
+            attachment.bind(
+                (worker, row, held),
+                lambda: self.records().get(worker) == row and self._reservation(row).holder() == held,
+            )
+        env = _check_attachment(row, self.backend, self.asb, attachment)
         if self.records().get(worker) != row or not self._reservation(row).owns(worker):
             raise BridgeError(
                 "Lease changed during attachment. Run dot_bridge env status --worker HANDLE.",
@@ -1040,8 +1263,10 @@ class Environments:
                 row["thread_id"] = tid
                 save()
                 pool._finish_dispatch(ref, made=tid)
-        row["environment_id"] = _check_attachment(row, self.backend, self.asb)
+        attachment = _Attachment(self.home)
+        row["environment_id"] = _check_attachment(row, self.backend, self.asb, attachment)
         save()
+        return attachment
 
     def _wait(self, env, *, starting, cancel=None):
         from .cloud_env import PHASE_STOPPED
@@ -1111,7 +1336,12 @@ class Environments:
             status = self.service.status(row["environment_id"], timeout=10)
             if not status.get("phase") or not slot.owns(worker):
                 return
-            row.update(legacy_predecessor=True, last_phase=status["phase"], cleanup_reason="legacy_closed")
+            row.update(
+                legacy_predecessor=True,
+                last_phase=status["phase"],
+                observed_at=_now_iso(),
+                cleanup_reason="legacy_closed",
+            )
             self._store(worker, row)
 
     def retiring(self, held, config_id, root):
@@ -1184,8 +1414,8 @@ class Environments:
             try:
                 if cancel and cancel.is_set():
                     raise BridgeError("Environment startup cancelled.", code="cancelled")
-                self._create(pool, row, lambda: self._store(worker, row))
-                return slot
+                verified = self._create(pool, row, lambda: self._store(worker, row))
+                return slot, verified
             except AsbRpcError as exc:
                 conflict = (
                     draft
@@ -1297,7 +1527,7 @@ class Environments:
                 failure = None
                 try:
                     with draft_mutex(root) if draft else nullcontext():
-                        slot = self._launch(pool, worker, row, root, cancel)
+                        slot, verified = self._launch(pool, worker, row, root, cancel)
                     try:
                         status = self._wait(row["environment_id"], starting=True, cancel=cancel)
                     except CloudEnvBusyError as exc:
@@ -1315,6 +1545,8 @@ class Environments:
                         row["transferable"] = True
                     row["state"] = "running"
                     self._store(worker, row)
+                    if verified:
+                        verified.bind((worker, row, slot.holder()), None, created=True)
                     return {
                         **status,
                         "worker": worker,
@@ -1537,18 +1769,18 @@ class Environments:
         if not self._reservation(row).owns(worker):
             raise BridgeError("Lease ownership changed. Run dot_bridge env gc.", code="environment_unverified")
         try:
-            status = self.service.status(row["environment_id"], timeout=10) if row.get("environment_id") else {}
+            status = self._observe_cleanup(worker, row) if row.get("environment_id") else {}
         except (BridgeError, OSError):
             return {
                 "status": "cleanup_pending",
                 "connection": "unknown",
-                **cleanup_report({**row, "observation_failed": True}),
+                **cleanup_report({**row, "observation_failed": True}, worker),
             }
         row.pop("observation_failed", None)
         return {
             "status": "cleanup_pending",
             "connection": status.get("status", "unknown"),
-            **cleanup_report({**row, "last_phase": status.get("phase")}),
+            **cleanup_report(row, worker),
             "observation": "current" if status.get("phase") else "unknown",
         }
 
@@ -1558,7 +1790,9 @@ class Environments:
             from .cloud_worker_env import _remaining
 
             status = self.service.status(row["environment_id"], timeout=_remaining(10))
-            row["last_phase"] = status.get("phase") or "unknown"
+            if not status.get("phase"):
+                raise BridgeError("Cannot verify cleanup phase.", code="cleanup_pending")
+            row.update(last_phase=status["phase"], observed_at=_now_iso())
             row.pop("observation_failed", None)
             return status
         except (BridgeError, OSError):
@@ -1712,7 +1946,7 @@ class Environments:
                 return status
             time.sleep(min(3, max(0, end - time.monotonic())))
 
-    def _stop(self, worker, row):
+    def _stop(self, worker, row, *, recheck=False):
         from .errors import ThreadNotFoundError
 
         row["state"] = "cleanup_pending"
@@ -1772,6 +2006,8 @@ class Environments:
                     raise BridgeError("No termination receipt. Run dot_bridge env gc.", code="cleanup_pending")
                 status = self._observe_cleanup(worker, row)
                 if row["last_phase"] != "deleted" and not row.get("onboarding_thread"):
+                    if recheck:
+                        row.pop("thread_checked", None)
                     self._recover_onboarding_thread(worker, row)
                 if row.get("approval") and not row.get("published") and not row.get("approval_failed"):
                     # Deletion proves compute termination only. Approval can still need its original lease.
@@ -1830,7 +2066,7 @@ class Environments:
         except Exception as exc:
             if row.get("identity_conflict") or row.get("account_changed"):
                 self._store(worker, row)
-            report = cleanup_report(row)
+            report = cleanup_report(row, worker)
             raise BridgeError(
                 report["recovery"],
                 code="cleanup_pending",
@@ -1922,7 +2158,7 @@ class Environments:
                 "Environment transition in progress. Retry environment status.", code="cleanup_pending"
             ) from exc
 
-    def gc(self, *, automatic=False):
+    def gc(self, *, automatic=False, recheck=None):
         released, pending, active = [], [], []
         try:
             rows = self.records()
@@ -1932,7 +2168,11 @@ class Environments:
             if "managed_slot" not in result:
                 raise
             return result
-        for worker in rows:
+        if recheck is not None and (
+            not isinstance(recheck, str) or rows.get(recheck, {}).get("state") != "cleanup_pending"
+        ):
+            raise ValidationError("Choose a pending lease from dot_bridge env gc.")
+        for worker in [recheck] if recheck is not None else rows:
             try:
                 with self._operation(worker):
                     row = self.records().get(worker)
@@ -1951,7 +2191,7 @@ class Environments:
                     ):
                         pending.append(worker)
                         continue
-                    self._stop(worker, row)
+                    self._stop(worker, row, recheck=recheck is not None)
                     released.append(worker)
             except (Timeout, BridgeError, OSError):
                 pending.append(worker)
@@ -1959,8 +2199,10 @@ class Environments:
         if pending:
             current = self.records()
             result["status"] = "cleanup_pending"
-            result["cleanup"] = {w: cleanup_report(current.get(w, {})) for w in pending}
+            result["cleanup"] = {w: cleanup_report(current.get(w, {}), w) for w in pending}
             result["recovery"] = next(iter(result["cleanup"].values()))["recovery"]
+        if recheck is not None:
+            return result
         self._check_fork(result)
         # Old versions reserved before journaling. Another profile may own the slot.
         root = compute_root(self.home, self.asb)
@@ -2127,7 +2369,12 @@ def add_env_commands(envsub, sub_globals):
     stop = envsub.add_parser("stop", parents=[sub_globals], help="Close and verify a standalone environment.")
     stop.add_argument("--worker", required=True, help="Handle returned by env start.")
     stop.add_argument("--recover", action="store_true", help="Stop a verified orphan after its MCP owner exits.")
-    envsub.add_parser("gc", parents=[sub_globals], help="Retry unfinished cleanup, preserving running leases.")
+    gc = envsub.add_parser("gc", parents=[sub_globals], help="Retry unfinished cleanup, preserving running leases.")
+    gc.add_argument(
+        "--recheck",
+        metavar="HANDLE",
+        help="Recheck one pending lease and look again for its original onboarding thread.",
+    )
 
 
 def env_command(args, home, backend, asb):
@@ -2139,5 +2386,5 @@ def env_command(args, home, backend, asb):
     if args.env_verb == "stop":
         return env.stop(args.worker, recover=getattr(args, "recover", False))
     if args.env_verb == "gc":
-        return env.gc()
+        return env.gc(recheck=getattr(args, "recheck", None))
     raise ValidationError("Unknown lifecycle command.")

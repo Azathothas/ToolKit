@@ -159,8 +159,8 @@ CONTEXT_RESET_RATIO = 0.6
 
 SUBAGENT_LIMIT_CONFIG: dict[str, Any] = {"agents": {"max_threads": 1, "max_depth": 1}}
 SUBAGENT_CLIENT_PREAMBLE = (
-    "You run without a cloud environment. Use only permitted client tools to read or change files "
-    "or run commands. Never execute on the worker itself. "
+    "Use only permitted client tools to read or change files or run commands. "
+    "Client calls need no worker attachment. Never execute on the worker itself. "
     "Dispatcher transport for client calls is allowed. Never use the built-in "
     "collaboration or multi-agent tools (spawn_agent, send_message, wait_agent, followup_task, list_agents, "
     "interrupt_agent). Delegate only through a delegation tool the client provides; otherwise do the work yourself."
@@ -776,6 +776,20 @@ def _gate_wait(gate):
         yield
 
 
+_fork_wait_lock = threading.Lock()
+_fork_waiting = {}
+
+
+def fork_waiters(root):
+    """Observed gateway order, independent of cross-process file lock acquisition."""
+    with _fork_wait_lock:
+        now = time.monotonic()
+        return [
+            dict(queue_position=i, elapsed_ms=int((now - start) * 1000))
+            for i, start in enumerate(_fork_waiting.get(root, {}).values(), 1)
+        ]
+
+
 def fork_concurrency():
     limit = bridge_env.get("DOT_BRIDGE_FORK_CONCURRENCY", "2").strip()
     if limit not in {str(n) for n in range(1, 9)}:
@@ -791,6 +805,9 @@ class TurnHandle:
         self._driver = driver
         # Never restored from the registry. A recovered turn has no local submission receipt.
         self.instruction_key: tuple[str, str] | None = None
+        self.instruction_text: str | None = None
+        self.instruction_epoch = driver.instruction_epoch
+        self.instruction_context = session.last_context
         self._attempt = _attempt.get()
 
     @property
@@ -825,10 +842,11 @@ class TurnHandle:
     def signals(self) -> dict[str, Any]:
         return dict(self._driver.signals)
 
-    def note_instruction_steer(self, text: str, *, accepted: bool) -> None:
+    def note_instruction_steer(self, text: str, *, accepted: bool, epoch) -> None:
         # Steers can reassert the policy after compaction. Never assume an uncertain steer stuck.
         signals = self._driver.signals
         if accepted:
+            self.instruction_epoch = epoch
             self.instruction_key = (self.session.fingerprint, key_hash(text))
             signals["instructions"] = "message"
             signals["instruction_tokens_estimate"] = signals.get("instruction_tokens_estimate", 0) + estimate_tokens(
@@ -1068,7 +1086,12 @@ class WorkerSession:
             else:
                 time.sleep(remaining(poll_s))
         try:
-            folders = sorted({MANAGED_ROOT + "/" + f.path.rsplit("/", 1)[0] for f in files if "/" in f.path})
+            from .input_archive import upload_archive
+            from .input_staging import _current
+
+            upload = _current.get()
+            individual = upload_archive(svc, env_id, files, remaining, upload) if upload else files
+            folders = sorted({MANAGED_ROOT + "/" + f.path.rsplit("/", 1)[0] for f in individual if "/" in f.path})
             if folders:
                 result = svc.execute(
                     env_id,
@@ -1085,14 +1108,17 @@ class WorkerSession:
 
             # The first write invalidates a prior turn's marker. Batch the remaining independent
             # write/readback pairs, carrying the staging context and deadline into every thread.
-            if files:
-                write_input(files[0])
-            if len(files) == 2:
-                write_input(files[1])
-            elif len(files) > 2:
+            if individual and (not upload or not upload.written):
+                write_input(individual[0])
+                individual = individual[1:]
+            if len(individual) == 1:
+                write_input(individual[0])
+            elif individual:
                 with ThreadPoolExecutor(max_workers=4, thread_name_prefix="managed-input") as executor:
-                    for start in range(1, len(files), 4):
-                        batch = [executor.submit(copy_context().run, write_input, f) for f in files[start : start + 4]]
+                    for start in range(0, len(individual), 4):
+                        batch = [
+                            executor.submit(copy_context().run, write_input, f) for f in individual[start : start + 4]
+                        ]
                         for task in batch:
                             task.result()
             if marker:
@@ -1126,10 +1152,14 @@ class WorkerSession:
         A steer shares its active turn. A new turn can reuse only a completed predecessor.
         Fingerprint the effective policy too, since writes and network can change in place.
         """
-        text = override or self.pool.effective_instructions(
-            self.client_instructions, self.environment, setup=self.environment_config
-        )
         prior = self._turn
+        # Steers share the effective policy pinned at start, including a per-call override.
+        if handle is None and prior and prior.status not in TERMINAL_TURN_STATES and prior.instruction_text is not None:
+            text = prior.instruction_text
+        else:
+            text = self.pool.effective_instructions(
+                override or self.client_instructions, self.environment, setup=self.environment_config
+            )
         if not text and (prior is None or prior.instruction_key is None):
             return {}
         text = text or ""
@@ -1144,14 +1174,21 @@ class WorkerSession:
             and prior.turn_id
             and signals.get("instructions") in ("message", "retained")
             and (handle is None or prior.status == TURN_COMPLETED)
-            and not prior._driver.compacted
-            and not signals.get("recovered")
-            and not signals.get("reattached")
-            and not context.get("compactions")
-            and not context.get("context_reset")
+            and prior.instruction_epoch == prior._driver.instruction_epoch
+            and not (
+                prior.instruction_context is not self.last_context
+                and (context.get("context_reset") or (context.get("compactions") and not prior._driver.compacted))
+            )
         )
         if handle is not None:
             handle.instruction_key = key
+            handle.instruction_text = text
+            if prior:
+                handle._driver.replayed_compactions = prior._driver.replayed_compactions
+                if prior._driver.compacted and prior.turn_id:
+                    handle._driver.replayed_compactions.add(prior.turn_id)
+            if reuse:
+                handle._driver.retained_instructions = text
             handle._driver.signals["instructions"] = "retained" if reuse else "message"
             handle._driver.signals["instruction_tokens_estimate"] = 0 if reuse else estimate_tokens(text)
         return {} if reuse else {"developer_instructions": text}
@@ -1279,6 +1316,8 @@ class WorkerSession:
                 turn_timeout_s=self.pool.turn_timeout_s,
                 on_finish=self._on_finish,
             )
+            if self.route != ROUTE_CODEX_PREWARM:
+                driver.limit_scope = dot_limits.scope(self.pool.home)
             if self._turn is not None and self._turn.turn_id == turn_id:
                 driver.generated.reuse(self._turn._driver.generated)
             driver.signals["instructions"] = "unverified"
@@ -1315,6 +1354,9 @@ class WorkerSession:
             turn_timeout_s=self.pool.turn_timeout_s,
             on_finish=self._on_finish,
         )
+        if self.route != ROUTE_CODEX_PREWARM:
+            dot_limits.admit(self.pool.home)
+            driver.limit_scope = dot_limits.scope(self.pool.home)
         handle = TurnHandle(self, driver)
         with self._lock:
             if self._turn is not None and self._turn.status not in TERMINAL_TURN_STATES:
@@ -1366,7 +1408,7 @@ class WorkerSession:
         except UsageLimitExceededError as exc:
             self.pool._record(self, status="idle")
             if self.route != ROUTE_CODEX_PREWARM and not isinstance(exc, (DotWorkerLimitError, Throttled)):
-                dot_limits.remember_worker(self.pool.home, exc)
+                dot_limits.remember_worker(self.pool.home, exc, key=driver.limit_scope)
                 raise DotWorkerLimitError(
                     str(exc),
                     method=exc.method,
@@ -1395,7 +1437,11 @@ class WorkerSession:
         if self.environment.mode == "managed" and driver.error_code == "cloud_env_busy":
             ContainerLock.compute(compute_root(self.pool.home, self.pool.asb)).note_refused()
         if self._map_code(driver.error_code) == dot_limits.WORKER:
-            dot_limits.remember_worker(self.pool.home, driver.upstream_error)
+            dot_limits.remember_worker(
+                self.pool.home, driver.upstream_error, turn=driver.turn_id, key=getattr(driver, "limit_scope", None)
+            )
+        elif self.route != ROUTE_CODEX_PREWARM and driver.status == TURN_COMPLETED:
+            dot_limits.remember_success(self.pool.home, getattr(driver, "limit_scope", None), turn=driver.turn_id)
         confirmed: dict[str, Any] = {
             "route": self.route,
             "isolation": self.isolation,
@@ -2971,6 +3017,41 @@ class WorkerPool:
     @contextmanager
     def _fork_slot(self):
         """Profile-wide counting semaphore, including other stdio servers and spare refills."""
+        token = object()
+        attempt = _attempt.get()
+
+        registered = False
+
+        def waiting(since):
+            nonlocal registered
+            if attempt and not registered:
+                with _fork_wait_lock:
+                    waits = _fork_waiting.setdefault(self.root, {})
+                    waits[token] = since
+                    attempt[1].setdefault("queue_position", len(waits))
+                    registered = True
+
+        def acquired():
+            nonlocal registered
+            if not registered:
+                return
+            registered = False
+            with _fork_wait_lock:
+                waits = _fork_waiting.get(self.root)
+                if waits:
+                    waits.pop(token, None)
+                    if not waits:
+                        del _fork_waiting[self.root]
+
+        try:
+            with self._take_fork_slot(waiting):
+                acquired()
+                yield
+        finally:
+            acquired()
+
+    @contextmanager
+    def _take_fork_slot(self, waiting):
         startup = worker_startup.get()
         queued = time.monotonic()
         if startup:
@@ -3001,6 +3082,7 @@ class WorkerPool:
                 return
             if startup and startup.stop.is_set():
                 raise CancelledError
+            waiting(queued)
             time.sleep(min(0.05, left))
 
     def _fork_sources(self, request: CreateRequest, *, strategy: str, through_first_turn: bool) -> Created:
@@ -3625,6 +3707,7 @@ class WorkerPool:
                     status_code=exc.status_code,
                     codex_error_info=exc.codex_error_info,
                     retry_after=exc.retry_after,
+                    details=exc.details,
                 ) from exc
             except (AuthError, UpstreamForbidden) as exc:
                 self._note_strategy(name, "failed", exc.code, [])
@@ -4103,6 +4186,8 @@ class WorkerPool:
             raise ValidationError(f"origin must be one of {sorted(ORIGINS)}.")
         if origin == "prewarm":
             require_codex_credits(self.allow_codex_credits, "A Prewarm worker (origin prewarm)")
+        elif not (binding and binding.get("state") == "active" and binding.get("turn_id")):
+            dot_limits.admit(self.home, claim=True)
         if not isinstance(model, str) or not model.strip():
             raise ValidationError("model is required.")
         norm_effort = _validate_effort(effort) if effort is not None else None
@@ -4706,6 +4791,7 @@ class WorkerPool:
 
     def _capture_held(self, khash, worker):
         """The atomic agent plan is the hold. It predates dispatch and survives both owners."""
+        from . import rescue
         from .result_files import TurnArtifacts
 
         if (worker.get("environment") or {}).get("mode") != "managed":
@@ -4756,7 +4842,28 @@ class WorkerPool:
                             return True
                         if not turn and not plan.get("files_terminal") and "images" not in plan:
                             return True
-                        if not plan["paths"] or len(blobs.verified(row["id"], int(key), plan)) != len(plan["paths"]):
+                        verified = blobs.verified(row["id"], int(key), plan)
+                        abandoned = set(plan.get("abandoned", ())) & set(row.get("abandoned_outputs", ()))
+                        missing = set(rescue.remaining(row, plan, member)) - abandoned
+                        held = row.get("held_workspace", {})
+                        if (
+                            held.get("name") == member
+                            and held["turn"] == key
+                            and held.get("handoff") in row.get("inflight", {})
+                            and not plan.get("capture_error")
+                            and all(rescue.published(turn, plan, member, i) for i in verified.values())
+                        ):
+                            # Only a fresh, successful absence probe on this exact plan lets
+                            # the batch move its slot to a previously unsent assignment.
+                            for p, count in held["absence"].items():
+                                attempt = plan["attempts"][p]
+                                if (
+                                    count > 0
+                                    and attempt["tries"] == count
+                                    and attempt["cause"] == "missing_in_workspace"
+                                ):
+                                    missing.discard(p)
+                        if not plan["paths"] or missing or set(plan.get("items", ())) - verified.keys():
                             return True
                         images = [i for i in info.get("artifacts", []) if i.get("generated")]
                         if any(not blobs.available(row["id"], int(key), i) for i in images or plan.get("images", [])):
@@ -5417,6 +5524,36 @@ def read_drift(root: Path) -> dict[str, int]:
     return {k: int(v) for k, v in (stored if isinstance(stored, dict) else {}).items() if isinstance(v, int)}
 
 
+def _agent_recovery(pool, keys):
+    """Read only agent records visible to this CLI principal, using the MCP file decision."""
+    from .agents import AgentTeam, worker_key
+
+    if not keys or not getattr(pool, "home", None):
+        return {}
+    team = AgentTeam(pool.home, lambda: None)
+    recovery = {}
+    try:
+        for row in team._rows():
+            if row.get("discard_outputs") or row.get("abandoned_outputs"):
+                continue
+            if not row.get("captures") and (row.get("environment") or {}).get("mode") != "managed":
+                continue
+            view = None
+            for member in row["helpers"]:
+                if member in row.get("released_names", ()):
+                    continue
+                digest = key_hash(worker_key(row, member))
+                if digest in keys:
+                    if view is None:
+                        view = team._capture_state(row)
+                        team._project(row, view)
+                    if view.get("suggested_action") or view.get("outputs_incomplete"):
+                        recovery[digest] = view
+        return recovery
+    finally:
+        team.close()
+
+
 def workers_command(
     pool: WorkerPool,
     action: str,
@@ -5437,6 +5574,9 @@ def workers_command(
         except BridgeError as exc:
             out["sources_error"] = exc.code
         rows = pool.list_registry(show_ids=show_ids)
+        managed = {pool.resolve_key_hash(item["key"]): item for item in rows if item.get("environment") == "managed"}
+        for digest, view in _agent_recovery(pool, managed).items():
+            managed[digest]["recovery"] = view
         out.update(
             registry=rows, counts=_status_counts(rows), strategies=pool.strategy_status(), spares=pool.spare_status()
         )
@@ -5452,7 +5592,11 @@ def workers_command(
     if action == "close":
         if not key:
             raise ValidationError("A worker key or key-hash prefix is required.")
-        return pool.release_hash(pool.resolve_key_hash(key))
+        digest = pool.resolve_key_hash(key)
+        recovery = _agent_recovery(pool, {digest})
+        if digest in recovery:
+            return dict(recovery[digest], remote_archive="pending")
+        return pool.release_hash(digest)
     raise ValidationError(f"Unknown workers action {action!r}.")
 
 

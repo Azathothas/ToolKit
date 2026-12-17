@@ -1050,9 +1050,9 @@ def test_cli_usage_offline_json_and_analytics_table(usage_home: Path, capsys: py
     assert "subagent" in table and "50.0%" in table and "300ms" in table and "900ms" in table
     assert "rate_limited" in table
 
-    # Piped without --table keeps the JSON scripts rely on.
-    assert cli_main(["--codex-home", str(usage_home), "stats"]) == 0
-    assert json.loads(capsys.readouterr().out)["totals"]["turns"] == 3
+    # Scripts opt into JSON. Combined and ledger-only counters are both available.
+    assert cli_main(["--codex-home", str(usage_home), "stats", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["ledger_totals"]["turns"] == 3
 
 
 def test_u01_duplicate_terminal_counts_once_across_reports(tmp_path):

@@ -213,7 +213,9 @@ def test_codex_upgrade_requires_consent_and_verified_bytes(tmp_path, monkeypatch
     monkeypatch.setattr(
         runtime_env, "codex_binary_version", lambda path: "0.1.0" if Path(path) == target else pytest.fail()
     )
-    monkeypatch.setattr(sys, "stdin", io.StringIO("n\n"))
+    terminal = io.StringIO("n\n")
+    monkeypatch.setattr(terminal, "isatty", lambda: True)
+    monkeypatch.setattr(sys, "stdin", terminal)
     with pytest.raises(ValidationError, match="declined"):
         post_install.post_install(tmp_path, yes=False, dry_run=False, uninstall=False)
     monkeypatch.setattr(post_install.platform, "machine", lambda: "x86_64")

@@ -136,7 +136,7 @@ def test_a_configured_window_brings_its_auto_compact_limit(tmp_path, managed):
 
 def test_managed_preamble_states_the_tool_output_limits_and_notes_file():
     text = EnvironmentSpec("managed", allow_writes=True, network=True).preamble()
-    assert "about 4 KB" in text and "/workspace/NOTES.md" in text and "voice handoff" in text
+    assert "about 512 KB" in text and "/workspace/NOTES.md" in text and "voice handoff" in text
 
 
 # --- Bug 17: turn_timeout, timeout_s ---
@@ -276,13 +276,13 @@ def dots(monkeypatch):
 
 
 def test_skill_and_capabilities_state_the_round3_facts(tmp_path, dots):
-    skill = spec_mod.SKILL_PATH.read_text(encoding="utf-8")
-    for needle in ("turn_timeout", "context_window_too_small", "timeout_s", "about 4 KB", "managed-container.json"):
+    skill = spec_mod.render_skill(spec_mod.SKILL_PATH.read_text(encoding="utf-8"))
+    for needle in ("turn_timeout", "context_window_too_small", "timeout_s", "about 512 KB", "managed-container.json"):
         assert needle in skill
     d = server(tmp_path, dots)
     lim = tool(d, "capabilities", refresh=True)["structuredContent"]["limits"]
     assert lim["timeout_s"]["default_managed"] == spec_mod.MANAGED_TIMEOUT_DEFAULT_S
-    assert lim["timeout_s"]["max"] == spec_mod.SPAWN_TIMEOUT_MAX_S and "4 KB" in lim["managed_tool_output"]
+    assert lim["timeout_s"]["max"] == spec_mod.SPAWN_TIMEOUT_MAX_S and "512 KB" in lim["managed_tool_output"]
     d.close()
     time.sleep(0)
 

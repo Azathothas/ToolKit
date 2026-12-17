@@ -532,7 +532,8 @@ def _select_codex(found: list[CodexCandidate]) -> CodexSelection:
             notes.append(
                 f"The private Codex CLI {private['path']} ({private['version']}) is older than "
                 f"{chosen['path']} ({chosen['version']}). "
-                "Run dot_bridge post-install --yes to remove the private copy."
+                "Run dot_bridge post-install --yes to remove the private copy. "
+                "This also accepts an offered cloud worker update."
             )
     if chosen is not None and reason != "explicit" and chosen["version"] and not chosen["compatible"]:
         notes.append(
@@ -635,6 +636,48 @@ def locate_refresh_codex_all(
 
 def codex_cli_user_agent() -> str:
     return f"codex_cli_rs/{detect_codex_cli_version()}"
+
+
+# Process-local, profile scoped. Keep only the rejected version and method, never the payload.
+_desktop_refusals = {}
+_desktop_lock = threading.Lock()
+
+
+def observe_desktop(home, agent, method, status, body=""):
+    import json
+
+    match = re.match(r"Codex Desktop/([0-9.]+) ", agent or "")
+    if not home or not match:
+        return
+    version = match[1]
+    with _desktop_lock:
+        if status == 200:
+            if _desktop_refusals.get(home) == (version, method):
+                _desktop_refusals.pop(home, None)
+            return
+        if status not in (400, 403, 426):
+            return
+        try:
+            data = json.loads(body)
+        except (ValueError, RecursionError):
+            data = None
+        if isinstance(data, dict):
+            error = data.get("error") or data
+            body = error.get("message") if isinstance(error, dict) else error
+        v = re.escape(version)
+        if isinstance(body, str) and re.fullmatch(
+            rf"(?:unsupported Codex Desktop version[: ]+{v}|"
+            rf"Codex Desktop version {v} is (?:unsupported|no longer supported))[.]?",
+            body.strip(),
+            re.I,
+        ):
+            _desktop_refusals[home] = (version, method)
+
+
+def desktop_refused(home):
+    with _desktop_lock:
+        evidence = _desktop_refusals.get(home)
+    return evidence[0] if evidence and evidence[0] == detect_codex_desktop_version() else None
 
 
 def codex_desktop_user_agent() -> str:

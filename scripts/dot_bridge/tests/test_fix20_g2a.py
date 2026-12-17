@@ -27,13 +27,14 @@ def test_pinned_history(dispatcher):
     wait_ready(d, ["left"])
     page = tool(d, "result", name="team", turn=1, all=True)["structuredContent"]
     assert page["later_turns"] == [2]
-    for action in page["member_actions"]:
-        assert "replacement" not in action
-        args = action["next_call"]["arguments"]
-        assert args == dict(name=action["name"], turn=1, expected_generation_id=page["generation_id"])
-        assert action.get("later_turns", []) == ([2] if action["name"] == "left" else [])
+    assert page["next_call"] is None and not page.get("member_actions")
+    assert {m["name"] for m in page["assignments"]} == {"left", "right"}
+    for item in page["assignments"]:
+        assert item["next_call"] is None
+        args = dict(name=item["name"], turn=1, expected_generation_id=page["generation_id"])
         part = tool(d, "result", **args)["structuredContent"]
-        assert part["turn"] == 1 and not part.get("next_call")
+        assert part["turn"] == 1 and part["text"] == "done" and not part.get("next_call")
+        assert part.get("later_turns", []) == ([2] if item["name"] == "left" else [])
 
 
 def _failure(dispatcher, code, submission, text=""):
@@ -77,7 +78,9 @@ def test_guidance_terminates(dispatcher, code, submission):
             if submission != "rejected":
                 assert not page["retry_safe"]
                 if submission == "unknown":
-                    assert page["next_call"]["tool"] == "agent_list"
+                    assert page["next_call"] == dots_workers.read_call(
+                        dict(id=page["generation_id"]), "team", 1, verbose=True, ack=True
+                    )
                 else:
                     assert page["next_call"] is None
         call = page.get("next_call")
@@ -109,9 +112,13 @@ def test_admission_evidence(dispatcher, local):
         assert page["submission"] == "unknown"
         replay = tool(d, "send", **send)["structuredContent"]
         for response in (page, replay, refused):
-            assert "agent_list" in response["error"] and "again" not in response["error"]
-            assert response["next_call"]["tool"] == "agent_list"
+            assert "again" not in response["error"] and "Do not resend" in response["suggested_action"]
+            assert response["next_call"] == dots_workers.read_call(
+                dict(id=page["generation_id"]), "left", 2, verbose=True, ack=True
+            )
             assert not response["retry_safe"]
+        final = tool(d, "result", **page["next_call"]["arguments"])["structuredContent"]
+        assert final["next_call"] is None and not final["retry_safe"]
 
 
 @pytest.mark.parametrize("code", ["turn_timeout", "stream_lost"])
@@ -158,8 +165,8 @@ def test_bad_assignment(tmp_path):
 
 def test_member_close_and_retired_key(dispatcher):
     d = _start(dispatcher, assignments=PAIR, request_key="one")
-    refusal = tool(d, "close", name="left")["structuredContent"]
-    assert "agent_send" in refusal["error"] and "left" in refusal["error"]
+    closed_member = tool(d, "close", name="left")["structuredContent"]
+    assert closed_member["name_free"] and closed_member["status"] == "closed"
     assert tool(d, "result", name="right")["structuredContent"]["text"] == "done"
     tool(d, "close", name="team")
     member = tool(d, "send", name="left", message="hello")["structuredContent"]
@@ -180,7 +187,9 @@ def test_unknown_wait_and_replay(dispatcher):
     wait = tool(d, "wait", names=["team"], timeout=2, include_text=False)
     assert not wait["isError"] and wait["structuredContent"]["outcome"] == "worker_failure"
     page = wait["structuredContent"]["ready"][0]
-    assert page["outcome"] == "worker_failure" and page["next_call"]["tool"] == "agent_list"
+    assert page["outcome"] == "worker_failure" and page["next_call"] == dots_workers.read_call(
+        dict(id=page["generation_id"]), "team", 2, verbose=True, ack=True
+    )
     replay = tool(d, "send", **args)["structuredContent"]
     assert replay["replayed"] and replay["outcome"] == "worker_failure"
     assert replay["next_call"] == page["next_call"]
@@ -217,25 +226,32 @@ def test_duplicate_assignment(dispatcher):
     assert all(x in error for x in ("assignments[0].name", "assignments[1].name", "left", "agent_spawn"))
 
 
-def test_stale_retry_flags_do_not_override_unknown():
-    from dot_bridge.agents import AgentTeam
-
-    row = dict(name="team", helpers=["a", "b"], workers={"a": {}}, turns=[dict(turn=3, parts={"a": "new"})])
+def test_stale_retry_flags_do_not_override_unknown(dispatcher):
+    row = dict(
+        id="g",
+        name="team",
+        helpers=["a", "b"],
+        workers={"a": {}},
+        turns=[dict(turn=3, status="completed", parts={"a": "new"})],
+    )
     info = dict(
         status="failed",
         error_code="asb_rpc_error",
         diagnostics=dict(submission="unknown", remote_turn_created=None, retry_safe=True, retryable=True),
     )
     turn = dict(turn=2, status="failed", assignment="a", settings=dict(confirmed={"a": info}))
-    data = AgentTeam._turn_advice(row, turn, verbose=True)
+    row["turns"].insert(0, turn)
+    data = dispatcher[0].team._turn_advice(row, turn, verbose=True)
     assert not data["retry_safe"] and data["later_turns"] == [3]
-    assert data["next_call"]["tool"] == "agent_list"
+    assert data["next_call"] == dots_workers.read_call(row, "a", 3, ack=True)
+    row["turns"].pop()
+    assert dispatcher[0].team._turn_advice(row, turn)["next_call"] == dots_workers.read_call(
+        row, "a", 2, verbose=True, ack=True
+    )
 
 
-def test_no_sibling_evidence_for_legacy_row():
-    from dot_bridge.agents import AgentTeam
-
-    row = dict(name="team", helpers=["a", "b"], workers={"a": {}})
+def test_no_sibling_evidence_for_legacy_row(dispatcher):
+    row = dict(id="g", name="team", helpers=["a", "b"], workers={"a": {}})
     turn = dict(
         turn=1,
         status="failed",
@@ -249,8 +265,9 @@ def test_no_sibling_evidence_for_legacy_row():
             helper_diagnostics=[{}, {}],
         ),
     )
-    data = AgentTeam._turn_advice(row, turn, verbose=True)
-    assert not data.get("retry_safe") and data["next_call"] is None
+    row["turns"] = [turn]
+    data = dispatcher[0].team._turn_advice(row, turn, verbose=True)
+    assert not data["retry_safe"] and data["next_call"] == dots_workers.read_call(row, "a", 1, verbose=True, ack=True)
 
 
 def test_verbose_evidence_has_no_stale_calls(dispatcher):
@@ -261,14 +278,12 @@ def test_verbose_evidence_has_no_stale_calls(dispatcher):
     assert "next_call" not in evidence and "suggested_action" not in evidence
 
 
-def test_older_broadcast_key_is_not_a_member_key():
-    from dot_bridge.agents import AgentTeam
-
+def test_older_broadcast_key_is_not_a_member_key(dispatcher):
     diag = dict(submission="rejected", remote_turn_created=False, retryable=True, retry_safe=True)
     own = dict(status="failed", error_code="asb_rpc_error", diagnostics=diag)
     turn = dict(turn=2, status="failed", assignment="a", request_key_reusable=True, settings={"confirmed": {"a": own}})
-    row = dict(name="team", helpers=["a", "b"], workers={"a": {}})
-    advice = AgentTeam._turn_advice(row, turn)
+    row = dict(id="g", name="team", helpers=["a", "b"], workers={"a": {}}, turns=[turn])
+    advice = dispatcher[0].team._turn_advice(row, turn)
     assert not advice.get("request_key_reusable") and "fresh request_key" in advice["suggested_action"]
 
 
@@ -280,14 +295,20 @@ def test_rejected_broadcast(dispatcher):
     wait_ready(d, ["team"], all=True)
     page = tool(d, "result", name="team", turn=2, all=True)["structuredContent"]
     assert page["request_key_reusable"] and page["retry_safe"]
-    assert page["next_call"]["arguments"] == dict(name="team", timeout_s=9)
-    assert all(not item["request_key_reusable"] for item in page["member_actions"])
+    assert page["next_call"]["arguments"] == dict(
+        name="team", timeout_s=9, expected_generation_id=page["generation_id"]
+    )
+    assert {item["name"] for item in page["member_actions"]} == {"left", "right"}
+    assert all(
+        item["next_call"] == page["next_call"] and item["request_key_reusable"] for item in page["member_actions"]
+    )
     dispatcher[1].asb.add_error = None
     assert tool(d, "send", **args)["structuredContent"]["turn"] == 3
     wait_ready(d, ["team"], all=True)
     old = tool(d, "result", name="team", turn=2, all=True)["structuredContent"]
     assert old["later_turns"] == [3] and not old.get("request_key_reusable")
-    assert old["next_call"]["arguments"]["turn"] == 3
+    assert old["next_call"] is None and not old["retry_safe"]
+    assert tool(d, "result", name="team", turn=3, all=True)["structuredContent"]["status"] == "completed"
 
 
 def test_codex_bad_assignment(tmp_path):

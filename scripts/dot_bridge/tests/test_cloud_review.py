@@ -107,13 +107,16 @@ def block_rpc(monkeypatch, asb, method):
     return entered, release
 
 
-def test_turn_timeout_wins_during_write(client, managed, monkeypatch):
+def test_staging_timeout_during_write(client, managed, monkeypatch):
+    from dot_bridge import input_staging
+
+    monkeypatch.setattr(input_staging, "TOTAL_S", 0.5)
     entered, release = block_rpc(monkeypatch, managed.asb, "WriteFile")
     try:
         spawn(client, files=FILES, timeout_s=1)
         assert entered.wait(3)
         page = wait(client)
-        assert page["error_code"] == "turn_timeout" and page["text"] == "partial"
+        assert page["error_code"] == "input_upload_failed" and page["staging_ms"] >= 400
     finally:
         release.set()
 
@@ -364,7 +367,7 @@ def test_compact_batch_previews_fit_budget(client, managed):
     managed.asb.script = script
     client.team.max_chars = 90
     tool(client, "spawn", name="ci", assignments=[dict(name=n, prompt=n) for n in ("alpha", "beta")])
-    result = wait(client, all=True, include_text=False)
+    result = wait(client, all=True, include_text=False, verbose=True)
     rows = result["assignments"]
     assert all(r.get("first_line") and body.startswith(r["first_line"]) for r in rows)
     assert all(r["total_bytes"] == len(body.encode()) for r in rows)

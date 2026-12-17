@@ -56,6 +56,15 @@ from .upstream import current_deadline, request_deadline
 from .wire import CONFIG_ID as _CONFIG_ID
 
 CONFIG_NAME = "dot-bridge cloud worker"
+# build_spec from each published tag, checked against git archives in test_fix26_l1.
+RELEASE_FINGERPRINTS = {
+    "dot-bridge-v0.1.1": "ff312a0c540d1345",
+    "dot-bridge-v0.1.2": "ff312a0c540d1345",
+    "dot-bridge-v0.1.3": "ff312a0c540d1345",
+    "dot-bridge-v0.1.4": "ff312a0c540d1345",
+    "dot-bridge-v0.1.5": "ff312a0c540d1345",
+    "dot-bridge-v0.1.6": "c19e5318c8884ae1",
+}
 POOL_PREFIX = "dot-bridge vm-pool"
 
 
@@ -713,7 +722,7 @@ class ConfigService:
             raise CloudEnvConfigError("CreateConfig returned no config id.")
         return cfg
 
-    def update(self, config_id: str, spec: ConfigSpec) -> dict[str, Any]:
+    def update(self, config_id: str, spec: ConfigSpec, *, expected_upgrade=None, before_write=None) -> dict[str, Any]:
         """Draft the new content on the live version, then approve it (the approval builds a new version)."""
         cfg = self.read(config_id)
         if _identity_error(cfg, config_id) or cfg.get("name") != spec.name:
@@ -726,6 +735,10 @@ class ConfigService:
             or not all(verify(cfg, spec)["checks"][k] for k in ("private", "provider_caas", "no_secrets"))
         ):
             raise CloudEnvConfigError("Cannot verify the config base or policy. Check dot_bridge cloudenv verify.")
+        if expected_upgrade is not None and expected_upgrade != _upgrade_revision(cfg, spec):
+            raise CloudEnvConfigError("The offered configuration changed. Run dot_bridge cloudenv verify.")
+        if before_write:
+            before_write()
         res = self._call(
             "UPDATE_DRAFT",
             {"environment_config_id": config_id, "update": spec.draft_patch(base, None)},
@@ -1130,7 +1143,7 @@ def _resolve_choice(asb: Any, choice: str, origin: str, home: Path) -> Resolutio
             if cfg.get("draft") is not None:
                 _require_vacant(cfg)
             raise CloudEnvConfigError(
-                "Cloud worker config is stale. Run `dot_bridge cloudenv update`.",
+                "Cloud worker config is stale. Run `dot_bridge cloudenv update` (usually 80 to 140 seconds).",
                 details={"next_call": "dot_bridge cloudenv update"},
             )
         if not all(checks.values()):
@@ -1348,7 +1361,7 @@ def _pending_record(path):
     raise CloudEnvConfigError("Cannot read the pending snapshot. Restore the last valid snapshot journal from backup.")
 
 
-def _report_publication(result, asb, config_id, cleanup=None):
+def _report_publication(result, asb, config_id, cleanup=None, *, current=None):
     """A verified new deletion must not hide a predecessor that is still outstanding."""
     if cleanup:
         result.update(
@@ -1357,10 +1370,10 @@ def _report_publication(result, asb, config_id, cleanup=None):
             suggested_action=cleanup["recovery"],
             next_call=cleanup["next_call"],
         )
-        return
-    result.update(status="published", cleanup={"state": "released", "phase": "deleted"})
+    else:
+        result.update(status="published", cleanup={"state": "released", "phase": "deleted"})
     predecessor = {}
-    _show_cleanup(predecessor, asb, asb.auth.codex_home, config_id)
+    _show_cleanup(predecessor, asb, asb.auth.codex_home, config_id, exclude=current)
     if predecessor:
         result.update(
             status="published_cleanup_pending",
@@ -1630,17 +1643,39 @@ def _resume_snapshot(service, pending, config_id, timeout_s):
             try:
                 manager.settle(worker, lease)
             except (BridgeError, OSError, Timeout):
-                build["cleanup"] = cleanup_report(lease)
-        _report_publication(build, service.asb, config_id, build.get("cleanup"))
+                build["cleanup"] = cleanup_report(lease, worker)
+        _report_publication(
+            build, service.asb, config_id, build.get("cleanup"), current=(lease or {}).get("environment_id")
+        )
         return cfg, build
 
 
-def _update_snapshot(asb, service, spec, pending, wait, timeout_s, show_ids):
+def _upgrade_revision(cfg, spec):
+    """Bind automatic consent to a published source, its owner-verified revision and this target."""
+    checks = verify(cfg, spec)["checks"]
+    fingerprint = config_view(cfg)["fingerprint"]
+    version = _field(cfg, "version_id")
+    if (
+        cfg.get("name") != CONFIG_NAME
+        or cfg.get("draft") is not None
+        or not version
+        or fingerprint not in RELEASE_FINGERPRINTS.values()
+        or checks["content_current"]
+        or not all(v for k, v in checks.items() if k != "content_current")
+    ):
+        return None
+    values = [cfg["id"], version, _field(cfg, "version_revision"), fingerprint, spec.fingerprint]
+    return hashlib.sha256(json.dumps(values).encode()).hexdigest()
+
+
+def _update_snapshot(asb, service, spec, pending, wait, timeout_s, show_ids, expected_upgrade=None):
     from .sessions import _atomic_write_json
 
     config_id = service.named_id(spec.name)
     cfg = service.read(config_id)
     current = verify(cfg, spec)
+    if expected_upgrade is not None and (pending.exists() or expected_upgrade != _upgrade_revision(cfg, spec)):
+        raise CloudEnvConfigError("The offered configuration changed. Run dot_bridge cloudenv verify.")
     if _identity_error(cfg, config_id) or cfg.get("name") != spec.name:
         raise CloudEnvConfigError("The selected config changed. Run dot_bridge cloudenv verify.")
     if not all(current["checks"][k] for k in ("private", "provider_caas", "no_secrets")):
@@ -1680,10 +1715,15 @@ def _update_snapshot(asb, service, spec, pending, wait, timeout_s, show_ids):
             raise CloudEnvBusyError(
                 "The draft slot is occupied. Check dot_bridge env gc for the owning lease.", retry_after=120
             )
-        _atomic_write_json(pending, {"config": config_id, "fingerprint": spec.fingerprint})
-        clear_resolution_cache()
-        if not content_matches:
-            cfg = service.update(config_id, spec)
+
+        def record_update():
+            _atomic_write_json(pending, {"config": config_id, "fingerprint": spec.fingerprint})
+            clear_resolution_cache()
+
+        if content_matches:
+            record_update()
+        else:
+            cfg = service.update(config_id, spec, expected_upgrade=expected_upgrade, before_write=record_update)
     out = {"updated": True}
     if wait:
         service.wait_ready(config_id, timeout_s=timeout_s)
@@ -1748,12 +1788,14 @@ def _publish(service, config_id, spec, pending, timeout_s):
     return cfg, result
 
 
-def _show_cleanup(result, asb, home, config_id):
+def _show_cleanup(result, asb, home, config_id, *, exclude=None):
     from .env_access import Environments, cleanup_report
 
-    for row in Environments(home, None, asb).records().values():
+    for worker, row in Environments(home, None, asb).records().items():
+        if exclude and row.get("environment_id") == exclude:
+            continue
         if row.get("environment_config_id") == config_id and row.get("state") == "cleanup_pending":
-            cleanup = cleanup_report(row)
+            cleanup = cleanup_report(row, worker)
             result.update(
                 status="published_cleanup_pending" if row.get("published") else "cleanup_pending",
                 cleanup=cleanup,
@@ -1772,6 +1814,7 @@ def cloudenv_command(
     wait: bool = True,
     timeout_s: float = 1800.0,
     show_ids: bool = False,
+    expected_upgrade: str | None = None,
 ) -> tuple[dict[str, Any], int]:
     """show | create | update | build | verify | select. Returns (payload, exit code)."""
     timeout_s = _remaining(timeout_s)
@@ -1859,7 +1902,7 @@ def cloudenv_command(
                 if verb == "build":
                     _, result = _publish(service, service.named_id(spec.name), spec, pending, timeout_s)
                     return result, 0
-                return _update_snapshot(asb, service, spec, pending, wait, timeout_s, show_ids), 0
+                return _update_snapshot(asb, service, spec, pending, wait, timeout_s, show_ids, expected_upgrade), 0
         except (Timeout, OSError) as exc:
             if pending.exists() and _pending_record(pending).get("generation"):
                 raise CloudEnvConfigError(
@@ -1920,6 +1963,25 @@ def cloudenv_command(
             else:
                 report.setdefault("action", "The worker configuration needs an update. Run dot_bridge cloudenv update.")
                 report["next_call"] = "dot_bridge cloudenv update"
+                report["differences"] = [
+                    label
+                    for field, label in (
+                        ("install_script", "installer"),
+                        ("start_skill", "start skill"),
+                        ("cwd", "working directory"),
+                    )
+                    if str(_field(cfg, field) or "").replace("\r\n", "\n") != getattr(spec, field).replace("\r\n", "\n")
+                ]
+                if not checks["network_unrestricted"]:
+                    report["differences"].append("network policy")
+                if not report["publication_pending"] and (revision := _upgrade_revision(cfg, spec)):
+                    report.update(upgrade_available=True, upgrade_revision=revision)
+                elif report["differences"] and not report["publication_pending"]:
+                    report["action"] = (
+                        "Review changed "
+                        + ", ".join(report["differences"])
+                        + " before manually running dot_bridge cloudenv update. This replaces custom content."
+                    )
             report["suggested_action"] = report["action"]
         return report, 0 if report["ok"] else 1
     raise ValidationError(f"Unknown cloudenv verb {verb!r}.")
@@ -1937,7 +1999,30 @@ mode=$1; run=$2; want=$3; script=/tmp/dot-bridge-cw-$run.sh
 mkdir -p "$d"
 exec 9>"$d/bootstrap.lock"
 flock -n 9 || { echo STATE=running; exit 1; }
-if [ -f "$d/bootstrap.pid" ] && kill -0 "$(cat "$d/bootstrap.pid")" 2>/dev/null; then echo STATE=running; exit 1; fi
+# 0.1.5 wrote a pid file, and the saved image keeps it. A new container gives that number to another process.
+if [ -f "$d/bootstrap.pid" ]; then
+  old=$(cat "$d/bootstrap.pid")
+  if [ "$old" != "$$" ] && python3 - "$old" "$d" <<'PID_CHECK'
+import os, sys
+pid, state = sys.argv[1:]
+if not pid.isascii() or not pid.isdigit():
+    sys.exit(1)
+try:
+    with open("/proc/" + pid + "/cmdline", "rb") as proc:
+        args = proc.read().rstrip(b"\0").split(b"\0")
+except OSError:
+    sys.exit(1)
+script = b"/tmp/dot-bridge-cw-install.sh"
+shell = os.path.basename(args[0]) == b"sh"
+runner = args[1:2] == [b"-c"] and len(args) >= 4
+legacy = runner and args[3:5] == [b"_", os.fsencode(state)] and args[2].startswith(
+    b'echo $$ > "$1/bootstrap.pid"; sh ' + script + b" "
+)
+sys.exit(0 if shell and (args[1:2] == [script] or (runner and args[3] == script) or legacy) else 1)
+PID_CHECK
+  then echo STATE=running; exit 1; fi
+  rm -f "$d/bootstrap.pid"
+fi
 echo "$want  $script" | sha256sum -c --quiet >/dev/null 2>&1 || { echo STATE=bad_script; exit 3; }
 check='import json, sys
 setup = json.load(open(sys.argv[1]))["setup"]
@@ -2026,6 +2111,8 @@ def bootstrap(
     state = res["stdout"].strip().removeprefix("STATE=")
     if state == "bad_script":
         raise CloudEnvConfigError("The install script was damaged in transfer. Retry the build.")
+    if state == "running":
+        raise CloudEnvConfigError("An installer is still running in this container. Wait one minute, then retry.")
     if (
         res.get("exit_code") != 0
         or res["stdout"].strip() not in ("STATE=started", "STATE=current")
@@ -2217,7 +2304,7 @@ def _snapshot_lease(asb, config_id):
                         raise
                     from .env_access import cleanup_report
 
-                    row["cleanup"] = cleanup_report(row)
+                    row["cleanup"] = cleanup_report(row, worker)
 
 
 def build_snapshot(asb: Any, config_id: str, *, timeout_s: float = 1800.0, sleep=time.sleep, clock=time.monotonic):
@@ -2237,7 +2324,7 @@ def _run_snapshot(asb, config_id, timeout_s, sleep, clock):
     with _snapshot_lease(asb, config_id) as lease:
         cfg, result = _build_snapshot(asb, config_id, lease, timeout_s=timeout_s, sleep=sleep, clock=clock)
     if lease:
-        _report_publication(result, asb, config_id, lease.get("cleanup"))
+        _report_publication(result, asb, config_id, lease.get("cleanup"), current=lease.get("environment_id"))
     return cfg, result
 
 

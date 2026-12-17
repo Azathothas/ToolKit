@@ -8,7 +8,7 @@ from unittest.mock import Mock
 import pytest
 from test_cloud_worker_env import FakeAsb as ConfigAsb
 from test_cloud_worker_env import FakeBuildAsb, ready_config
-from test_fix_f import codex_bundle, server, tool, wait_ready
+from test_fix_f import codex_bundle, finish_batch, server, tool, wait_ready
 from test_mcp_remote import call, initialize
 from test_mcp_remote import remote as remote
 from test_round2_core import PAIR, acquire, rpc
@@ -240,7 +240,9 @@ def test_policy_only_update_repairs_then_noop(tmp_path, monkeypatch):
     cfg = ready_config(network_policy={"disabled": {}})
     service = ConfigAsb([cfg])
 
-    def update(self, config_id, spec):
+    def update(self, config_id, spec, *, expected_upgrade, before_write):
+        assert expected_upgrade is None
+        before_write()
         cfg.update(spec.draft_patch(None, None))
         return cfg
 
@@ -251,7 +253,13 @@ def test_policy_only_update_repairs_then_noop(tmp_path, monkeypatch):
     assert not cloud.cloudenv_command(service, tmp_path, "update")[0]["updated"]
     bake.assert_called_once()
     cfg["network_policy"] = {"unrestricted": {}, "disabled": {}}
-    monkeypatch.setattr(cloud.ConfigService, "update", lambda *_: cfg)
+
+    def stale_update(self, config_id, spec, *, expected_upgrade, before_write):
+        assert expected_upgrade is None
+        before_write()
+        return cfg
+
+    monkeypatch.setattr(cloud.ConfigService, "update", stale_update)
     with pytest.raises(cloud.CloudEnvConfigError):
         cloud.cloudenv_command(service, tmp_path, "update")
     assert cloud._snapshot_pending(tmp_path).exists()
@@ -294,6 +302,8 @@ def test_replay_uses_own_evidence(dispatcher, order):
     d, _ = dispatcher
     row = {
         "name": "pair",
+        "id": "1" * 32,
+        "owner": d.team.session,
         "turns": [],
         "send_receipts": {},
         "helpers": ["a", "b"],
@@ -356,7 +366,7 @@ def test_unclosed_second_fence_refuses_entire_delivery(dispatcher, tmp_path, rem
     if remote_delivery:
         d.team.result_root = None
     t = {"turn": 1, "status": "completed", "error": None, "text": "```py path=a.py\nx\n```\n```py path=b.py\ny"}
-    row = {"name": "a", "turns": [t], "model": "m", "effort": "high"}
+    row = {"name": "a", "id": "2" * 32, "owner": d.team.session, "turns": [t], "model": "m", "effort": "high"}
     ctx = Mock(http_client=("test", "") if remote_delivery else None)
     with pytest.raises(BridgeError) as caught:
         d.team._save_result(row, t, {"extract_files": True, "overwrite": True}, ctx)
@@ -472,7 +482,10 @@ def test_partial_wait_and_roster_follow_batch_turn_numbers(dispatcher):
     bundle.asb.script = script
     tool(d, "spawn", name="pair", assignments=PAIR)
     tool(d, "spawn", name="other", prompt="other")
-    wait_ready(d, ["pair", "other"], 2, all=True)
+    # Two early receipts may be one member and the unrelated worker.
+    finish_batch(d, "pair")
+    initial = wait_ready(d, ["pair", "other"], 2, all=True)
+    assert {(r["name"], r["turn"]) for r in initial} == {("pair", 1), ("other", 1)}
     try:
         tool(d, "send", name="a", message="slow")
         tool(d, "send", name="b", message="fast")

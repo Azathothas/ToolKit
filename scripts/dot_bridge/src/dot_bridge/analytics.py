@@ -47,6 +47,7 @@ DEFAULT_QUOTA_CACHE_TTL = 20.0
 MAX_LEDGER_TEXT_LEN = 160
 MAX_LEDGER_READ_BYTES = 16 * 1024 * 1024  # 16 MiB tail window
 MAX_LEDGER_RECORDS = 50_000
+LEDGER_ROTATE_BYTES = 32 * 1024 * 1024
 
 ATTEMPT_GROUPS = ("account", "pool", "surface", "client")
 ALLOWED_GROUP_BY = frozenset({"model", "project", "profile", "plane", "effort", "day", "host", *ATTEMPT_GROUPS})
@@ -506,11 +507,16 @@ def failure_summary(records):
                 if isinstance(raw_code, str) and raw_code in ERROR_CODES
                 else safe_detail(raw_code or "unknown")[:64]
             )
-            upstream = safe_detail(item.get("upstream") or "unknown")[:64]
+            if code in ("dot_worker_limit", "orbit_daily_limit", "usage_limit_exceeded"):
+                if stage == "unknown":
+                    stage = "limit"
+                upstream = "Codex" if code == "usage_limit_exceeded" else "Dot"
+            else:
+                upstream = safe_detail(item.get("upstream") or "unknown")[:64]
             detail = item.get("error_detail")
             cause = safe_detail(detail) if detail and detail != code else code
             stages[stage] += 1
-            causes[(stage, code, upstream, cause, action_for(item))] += 1
+            causes[(stage, code, upstream, cause, ERROR_CODES.get(code))] += 1
     return {
         "by_stage": dict(stages),
         "top_causes": [
@@ -915,6 +921,15 @@ class AnalyticsLedger:
         _ensure_private_dir(self.state_dir)
         line_bytes = (json.dumps(entry, ensure_ascii=False) + "\n").encode("utf-8")
         with FileLock(str(self.lock_path), timeout=15):
+            if self.ledger_path.exists() and self.ledger_path.stat().st_size >= LEDGER_ROTATE_BYTES:
+                # Writers hold the same lock across rollover and append. Never reuse a segment.
+                segments = self._segments()
+                serial = int(segments[-1].stem.split(".")[-1]) + 1 if segments else 1
+                try:
+                    self.ledger_path.rename(self.state_dir / f"analytics.{serial:012d}.jsonl")
+                except PermissionError:
+                    # Windows readers can hold the file open. Retry on the next append.
+                    log.debug("Postponing analytics rotation while file is open")
             created = not self.ledger_path.exists()
             flags = os.O_RDWR | os.O_CREAT | os.O_APPEND
             if hasattr(os, "O_BINARY"):
@@ -938,6 +953,36 @@ class AnalyticsLedger:
                 _chmod_private(self.ledger_path)
         return entry
 
+    def _segments(self):
+        if not self.state_dir.exists():
+            return []
+        return sorted(p for p in self.state_dir.iterdir() if re.fullmatch(r"analytics\.\d{12}\.jsonl", p.name))
+
+    def _lines(self, scope, max_bytes):
+        """Stream immutable segments oldest first, applying an optional byte budget across files."""
+        segments = self._segments()
+        paths = segments + ([self.ledger_path] if self.ledger_path.exists() else [])
+        scope["segments"] = len(paths)
+        skip = max(0, sum(p.stat().st_size for p in paths) - max_bytes) if max_bytes else 0
+        scope["truncated_bytes"] = bool(skip)
+        for path in paths:
+            try:
+                with path.open("rb") as handle:
+                    if skip:
+                        size = os.fstat(handle.fileno()).st_size
+                        if skip >= size:
+                            skip -= size
+                            continue
+                        handle.seek(skip - 1)
+                        handle.readline()
+                        skip = 0
+                    yield from handle
+            except OSError:
+                scope["read_error"] = True
+        # A rollover between listing and opening the active file can leave a gap.
+        if segments != self._segments():
+            scope["read_error"] = True
+
     def read_records(
         self,
         *,
@@ -946,13 +991,14 @@ class AnalyticsLedger:
         limit: int | None = None,
         client: str | None = None,
         surface: str | None = None,
-        max_bytes: int = MAX_LEDGER_READ_BYTES,
-        max_records: int = MAX_LEDGER_RECORDS,
+        max_bytes: int = 0,
+        max_records: int = 0,
         scope: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
-        """Stream JSONL records with bounded memory/tail cap without blocking writers."""
+        """Read retained history by default. Positive caps request an explicit tail."""
         if scope is None:
             scope = {}
+        scope.pop("read_error", None)
         scope.update(
             max_bytes=max_bytes,
             max_records=max_records,
@@ -966,62 +1012,49 @@ class AnalyticsLedger:
             first=None,
             last=None,
         )
-        if not self.ledger_path.is_file():
-            return []
         cutoff = _parse_since_ts(since)
-        effective_max = max_records
-        ring: collections.deque[dict[str, Any]] = collections.deque(maxlen=max(1, effective_max))
+        ring: collections.deque[dict[str, Any]] = collections.deque(maxlen=max_records or None)
         try:
-            with self.ledger_path.open("rb") as handle:
-                handle.seek(0, os.SEEK_END)
-                size = handle.tell()
-                if max_bytes > 0 and size > max_bytes:
-                    scope["truncated_bytes"] = True
-                    handle.seek(size - max_bytes - 1)
-                    handle.readline()  # Discard partial leading line.
-                else:
-                    handle.seek(0)
-                for raw_line in handle:
-                    stripped = raw_line.decode("utf-8", errors="replace").strip()
-                    if not stripped:
+            for raw_line in self._lines(scope, max_bytes):
+                stripped = raw_line.decode("utf-8", errors="replace").strip()
+                if not stripped:
+                    continue
+                try:
+                    obj = json.loads(stripped)
+                except ValueError:
+                    scope["malformed"] += 1
+                    continue
+                if not isinstance(obj, dict):
+                    scope["malformed"] += 1
+                    continue
+                if project and str(obj.get("project_id") or "") != project:
+                    continue
+                if cutoff is not None:
+                    ts_raw = obj.get("ts")
+                    if not isinstance(ts_raw, str):
                         continue
                     try:
-                        obj = json.loads(stripped)
+                        rec_dt = dt.datetime.fromisoformat(ts_raw.replace("Z", "+00:00"))
+                        if rec_dt.tzinfo is None:
+                            rec_dt = rec_dt.replace(tzinfo=dt.UTC)
+                        if rec_dt < cutoff:
+                            continue
                     except ValueError:
-                        scope["malformed"] += 1
                         continue
-                    if not isinstance(obj, dict):
-                        scope["malformed"] += 1
-                        continue
-                    if project and str(obj.get("project_id") or "") != project:
-                        continue
-                    if cutoff is not None:
-                        ts_raw = obj.get("ts")
-                        if not isinstance(ts_raw, str):
-                            continue
-                        try:
-                            rec_dt = dt.datetime.fromisoformat(ts_raw.replace("Z", "+00:00"))
-                            if rec_dt.tzinfo is None:
-                                rec_dt = rec_dt.replace(tzinfo=dt.UTC)
-                            if rec_dt < cutoff:
-                                continue
-                        except ValueError:
-                            continue
-                    if len(ring) == ring.maxlen:
-                        scope["truncated_rows"] = True
-                    # Normalize historical refusals too, without rewriting the ledger.
-                    if obj.get("error_code") == "unsupported_effort":
-                        obj["status"] = "refused"
-                    if obj.get("status") == "refused":
-                        obj.pop("effort", None)
-                    # Legacy gateways substituted profile names for verified accounts.
-                    if obj.get("account") == _digest("account", obj.get("profile") or "default"):
-                        obj["account"] = ""
-                    obj["client"] = client_family(obj.get("client"))
-                    ring.append(obj)
+                if len(ring) == ring.maxlen:
+                    scope["truncated_rows"] = True
+                # Normalize historical refusals too, without rewriting the ledger.
+                if obj.get("error_code") == "unsupported_effort":
+                    obj["status"] = "refused"
+                if obj.get("status") == "refused":
+                    obj.pop("effort", None)
+                # Legacy gateways substituted profile names for verified accounts.
+                if obj.get("account") == _digest("account", obj.get("profile") or "default"):
+                    obj["account"] = ""
+                obj["client"] = client_family(obj.get("client"))
+                ring.append(obj)
         except OSError:
             scope["read_error"] = True
-            return []
 
         # Resolve persisted events once, before stats or a rollout join can consume them.
         # An exchange can have multiple attempts. Each has one immutable terminal.
@@ -1073,9 +1106,26 @@ class AnalyticsLedger:
             rows = [r for r in rows if r["client"] == client_family(client)]
         if surface is not None:
             rows = [r for r in rows if r.get("surface") == surface]
-        timestamps = [r["ts"] for r in rows if isinstance(r.get("ts"), str)]
-        scope.update(first=min(timestamps, default=None), last=max(timestamps, default=None))
-        return rows[-limit:] if limit and limit > 0 else rows
+        if limit and limit > 0:
+            scope["truncated_rows"] |= len(rows) > limit
+            rows = rows[-limit:]
+        # ISO strings with different offsets or fractional seconds do not sort chronologically.
+        first = last = None
+        for row in rows:
+            raw = row.get("ts")
+            if not isinstance(raw, str):
+                continue
+            try:
+                instant = dt.datetime.fromisoformat(raw)
+                if instant.tzinfo is None:
+                    instant = instant.replace(tzinfo=dt.UTC)
+            except ValueError:
+                continue
+            if first is None or instant < first:
+                first, scope["first"] = instant, raw
+            if last is None or instant > last:
+                last, scope["last"] = instant, raw
+        return rows
 
     def summarize(
         self,
@@ -1090,6 +1140,10 @@ class AnalyticsLedger:
             raise ValidationError(f"Unsupported group_by {group_by!r}; expected one of {sorted(ALLOWED_GROUP_BY)}.")
         scope = {}
         records = self.read_records(since=since, project=project, scope=scope, client=client, surface=surface)
+        return self.summarize_records(records, scope, since, project, group_by, client, surface)
+
+    def summarize_records(self, records, scope, since, project, group_by, client, surface):
+        """Use the same read and window as the combined report."""
         summary: dict[str, Any] = {
             "ledger_path": str(self.ledger_path),
             "scope": scope,
@@ -1179,7 +1233,15 @@ def _aggregate_bucket(records: list[dict[str, Any]], *, probes: bool = False) ->
     exchanges = [r for r in outcomes if r.get("response_digest")]
     refusals = sum(r.get("status") == "refused" for r in outcomes)
     outcomes = [r for r in outcomes if r.get("status") != "refused"]
-    records = [r for r in attempts if r.get("status") != "refused" or r.get("usage_known")]
+    records = [
+        r
+        for r in attempts
+        if r.get("status") != "refused"
+        or r.get("usage_known")
+        or r.get("total_tokens")
+        or r.get("input_tokens")
+        or r.get("output_tokens")
+    ]
     terminal = [
         r
         for r in outcomes
@@ -1222,7 +1284,9 @@ def _aggregate_bucket(records: list[dict[str, Any]], *, probes: bool = False) ->
     out = sum(int(r.get("output_tokens") or 0) for r in records)
     unknown_reasoning = sum(r.get("reasoning_tokens") is None for r in records)
     reasoning = None if unknown_reasoning or not records else sum(r["reasoning_tokens"] for r in records)
-    total = sum(int(r.get("total_tokens") or 0) for r in records)
+    total = sum(
+        int(r.get("total_tokens") or (r.get("input_tokens") or 0) + (r.get("output_tokens") or 0)) for r in records
+    )
 
     cache_hit_pct = round((real_cached / real_inp) * 100.0, 2) if real_inp > 0 else None
     utils = [
@@ -1258,7 +1322,11 @@ def _aggregate_bucket(records: list[dict[str, Any]], *, probes: bool = False) ->
         "model_calls": sum(calls) if calls else None,
         "unknown_model_call_rows": len(records) - len(calls),
         "unknown_usage_rows": sum(
-            r.get("usage_known") is False or (r.get("status") == "tool_pause" and not r.get("total_tokens"))
+            r.get("usage_known") is False
+            or (
+                "usage_known" not in r
+                and not (r.get("total_tokens") or r.get("input_tokens") or r.get("output_tokens"))
+            )
             for r in records
         ),
         "partial_usage_rows": sum(bool(r.get("usage_partial")) for r in records),

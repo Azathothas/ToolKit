@@ -12,8 +12,8 @@ Reads are confined to the server's result root (the MCP server's working directo
 
 Delivery depends on the worker:
 
-* a managed container gets each file written to `/workspace/<relative path>` through EnvironmentService
-  WriteFile (binary is fine). On the first turn the container does not exist yet, so the prompt tells the
+* a managed container gets verified bytes at `/workspace/<relative path>` via an archive or individual
+  transfers. On the first turn the container does not exist yet, so the prompt tells the
   worker to wait for `/workspace/.dot-bridge-inputs` (written last, listing the files) before reading them;
 * other workers receive inline UTF-8 and validated ordered media. No URI is fetched.
 """
@@ -25,11 +25,13 @@ import codecs
 import hashlib
 import os
 import stat
+from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from . import agent_spec as spec
+from .media import MediaBudget, MediaPart
 from .result_files import ResultFileError, _is_link, check_relative, checked_root, pinned_parent
 
 READY_MARKER = ".dot-bridge-inputs"
@@ -89,27 +91,31 @@ def _relative(root: Path, raw: Any) -> list[str]:
         raise InputFileError(str(exc)) from exc
 
 
-def read_inputs(root: Path | tuple[Path, ...] | None, paths: Any, *, field: str = "files") -> list[InputFile]:
+def read_inputs(
+    root: Path | tuple[Path, ...] | None, paths: Any, *, field: str = "files", common=(), previous=()
+) -> list[InputFile]:
     """Read and check every input file before anything is sent. All or nothing."""
     if paths is None:
         return []
-    if not isinstance(paths, list) or not paths:
-        raise InputFileError("files must be a non-empty list of paths or {path, content} objects.")
-    if len(paths) > spec.MAX_INPUT_FILES:
-        raise InputFileError(f"{field} exceeds {spec.MAX_INPUT_FILES} items. Split the list across calls.")
+    if not isinstance(paths, list):
+        raise InputFileError("files must be a list of paths or {path, content} objects.")
+    if len(common) + len(paths) + len(previous) > spec.MAX_INPUT_FILES:
+        raise InputFileError(f"{field} exceeds {spec.MAX_INPUT_FILES} items per call. Split the list across calls.")
     try:
         folders = root if isinstance(root, tuple) else ((root,) if root else ())
         roots = tuple(checked_root(Path(p).expanduser().absolute()) for p in folders)
         identities = {folder: folder.lstat() for folder in roots}
     except (OSError, RuntimeError, ResultFileError) as exc:
         raise InputFileError("The input root is unavailable. Check root_index and the client's roots.") from exc
-    out: list[InputFile] = []
-    seen: dict[str, int] = {}
-    total = 0
+    # Common paths share the destination namespace, other members only share the byte budget.
+    out = list(common)
+    seen = {item.path.casefold(): (f"files[{i}]", item.path) for i, item in enumerate(common)}
+    total = sum(len(item.data) for item in (*common, *previous))
     for index, raw in enumerate(paths):
+        location = f"{field}[{index}]"
         mime = detail = kind = None
         if isinstance(raw, dict) and "content" not in raw:
-            parts, data, mime, detail, kind = _embedded(raw, index)
+            parts, data, mime, detail, kind = _embedded(raw, len(out), location)
         elif isinstance(raw, dict):
             if raw.keys() != {"path", "content"} or not isinstance(raw["content"], str):
                 raise InputFileError("Inline files need exactly path and UTF-8 text content.")
@@ -137,14 +143,14 @@ def read_inputs(root: Path | tuple[Path, ...] | None, paths: Any, *, field: str 
         key = name.casefold()
         if parts[0].casefold() == READY_MARKER:
             raise InputFileError(f"{field}[{index}] uses a reserved name. Retry with another path.")
-        for other, previous in seen.items():
+        for other, (origin, path) in seen.items():
             if key == other or key.startswith(other + "/") or other.startswith(key + "/"):
                 conflict = "duplicate destination" if key == other else "file and folder conflict"
                 raise InputFileError(
-                    f"{field}[{index}] {name[:80]!r} and {field}[{previous}] {out[previous].path[:80]!r} "
+                    f"{location} {name[:80]!r} and {origin} {path[:80]!r} "
                     f"have a {conflict}. Retry agent_spawn or agent_send with distinct paths."
                 )
-        seen[key] = index
+        seen[key] = (location, name)
         if len(data) > spec.MAX_INPUT_FILE_BYTES:
             raise InputFileError(
                 f"{field}[{index}] exceeds {spec.MAX_INPUT_FILE_BYTES} bytes per file. Retry with a smaller file."
@@ -185,7 +191,7 @@ def _read_local(base: Path, parts: list[str], identity: os.stat_result) -> bytes
         raise InputFileError(f"Cannot safely read {name!r}.") from exc
 
 
-def _embedded(raw, index):
+def _embedded(raw, index, location):
     from .media import MediaError, decode_base64
 
     kind = raw.get("type")
@@ -223,14 +229,54 @@ def _embedded(raw, index):
         value = source.get(field)
         data = b"" if field in ("data_base64", "blob") and value == "" else decode_base64(value)
     except MediaError as exc:
-        location = f"files[{index}]." + ("resource." if kind == "resource" else "") + field
+        location += (".resource." if kind == "resource" else ".") + field
         reason = (
-            "exceeds the decoded file limit. Retry with a smaller file."
+            str(exc)
             if exc.code == "media_too_large"
             else "requires canonical base64. Retry with padded base64 and no whitespace."
         )
         raise MediaError(f"{location} {reason}", code=exc.code, status_code=exc.status_code) from exc
     return parts, data, mime, detail, kind
+
+
+def read_assignments(roots, tasks, common):
+    """Count private files once per call. Only destinations in the same worker can collide."""
+    previous = []
+    private = {}
+    for index, task in enumerate(tasks):
+        if own := task.get("files"):
+            field = f"assignments[{index}].files"
+            combined = read_inputs(roots, own, field=field, common=common, previous=previous)
+            private[task["name"]] = combined
+            own_files = combined[len(common) :]
+            previous.extend(own_files)
+            task["files"] = [item.summary() for item in own_files]
+    return private
+
+
+def member_files(files, name):
+    return getattr(files, "by_member", {}).get(name, getattr(files, "common", files))
+
+
+def prepare_batch(common, private, managed, outputs, *, common_only=True):
+    """Prepare shared inputs once, then extend each recipient's copy of the budget."""
+    if outputs:
+        destinations = [{"path": p, "content": ""} for p in outputs]
+        outputs = [item.path for item in read_inputs(None, destinations, field="outputs")]
+    shared = _prepare_parts(common, managed)
+    if not private:
+        return shared.plan(common, managed, outputs)
+
+    batch = Transfers(common, outputs=outputs if managed else ())
+    batch.text_outputs = () if managed else tuple(outputs)
+    batch.common = shared.plan(common, managed, outputs) if common_only else None
+    batch.by_member = {}
+    for name, items in private.items():
+        own = items[len(common) :]
+        prepared = _prepare_parts(own, managed, shared, offset=len(common))
+        batch.by_member[name] = prepared.plan(items, managed, outputs)
+        batch.extend(own)
+    return batch
 
 
 class Transfers(list):
@@ -254,19 +300,34 @@ _BINARY_OPTIONS = (
 
 
 def prepare_inputs(files, managed, outputs=()):
-    from .media import MediaBudget, MediaError, normalize_parts, text_part
+    return prepare_batch(files, {}, managed, outputs)
 
-    if outputs:
-        if not managed:
-            raise InputFileError("outputs requires environment=managed.")
-        # Same path, collision and marker policy as for staging.
-        destinations = [{"path": p, "content": ""} for p in outputs]
-        outputs = [item.path for item in read_inputs(None, destinations, field="outputs")]
-    budget = MediaBudget()
-    total = 0
-    ordered = []
-    delivery = False
-    for index, item in enumerate(files):
+
+@dataclass
+class _Prepared:
+    budget: MediaBudget
+    total: int
+    ordered: list[MediaPart]
+    images: list[InputFile]
+    delivery: bool
+
+    def plan(self, files, managed, outputs):
+        plan = Transfers(files, outputs=outputs if managed else (), parts=self.ordered if self.delivery else ())
+        plan.text_outputs = () if managed else tuple(outputs)
+        plan.images = self.images
+        return plan
+
+
+def _prepare_parts(files, managed, shared=None, *, offset=0):
+    from .media import MediaError, normalize_parts, text_part
+
+    # Both source and converted counters are mutable. MediaPart and InputFile are frozen.
+    budget = deepcopy(shared.budget) if shared else MediaBudget()
+    total = shared.total if shared else 0
+    ordered = shared.ordered.copy() if shared else []
+    images = shared.images.copy() if shared else []
+    delivery = shared.delivery if shared else False
+    for index, item in enumerate(files, start=offset):
         mime = (item.mime or "").partition(";")[0].strip().lower()
         # Preserve arbitrary managed files byte for byte. Check declared text before
         # media validation and direct inputs before sniffing them as opaque media.
@@ -324,6 +385,8 @@ def prepare_inputs(files, managed, outputs=()):
                 code="unsupported_media",
             )
         delivery = True
+        if any(p.kind == "image" for p in parts):
+            images.append(item)
         ordered.extend([text_part(f"Input file: {item.path}"), *parts])
     if total > spec.MAX_INLINE_TOTAL_BYTES:
         raise InputFileError(
@@ -331,7 +394,7 @@ def prepare_inputs(files, managed, outputs=()):
             f"Path and inline text share a limit of {spec.MAX_INLINE_TOTAL_BYTES} bytes. "
             "Retry with less text or spawn a managed worker."
         )
-    return Transfers(files, outputs=outputs, parts=ordered if delivery else ())
+    return _Prepared(budget, total, ordered, images, delivery)
 
 
 def check_inline(files):
@@ -374,11 +437,13 @@ def managed_note(files: list[InputFile], *, first_turn: bool) -> str:
     names = ", ".join(f"{MANAGED_ROOT}/{f.path}" for f in files[:40])
     note = f"Input files from the client: {names}."
     if first_turn:
+        from .input_staging import TOTAL_S
+
         note += (
-            f" They are being copied into the container now: before you read any of them, wait until "
-            f"{MANAGED_ROOT}/{READY_MARKER} exists (for example: for i in $(seq 120); do test -f "
-            f"{MANAGED_ROOT}/{READY_MARKER} && break; sleep 2; done). If that file says FAILED, report it and "
-            "stop."
+            f" Before reading inputs, wait up to {TOTAL_S + 30}s for {MANAGED_ROOT}/{READY_MARKER}. "
+            f"Use a command timeout of {TOTAL_S + 40}s or repeat shorter waits until then. "
+            f"Run: for i in $(seq {int(TOTAL_S + 31) // 2}); do test -s {MANAGED_ROOT}/{READY_MARKER} "
+            "&& break; sleep 2; done. If absent or marked FAILED, report it and stop."
         )
     return note
 

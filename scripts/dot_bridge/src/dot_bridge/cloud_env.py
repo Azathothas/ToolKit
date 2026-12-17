@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from . import wire
+from .agent_spec import TOOL_OUTPUT_NOTE
 from .asb import RPC_METHODS
 from .errors import AsbRpcError, BridgeError, ValidationError
 from .input_staging import stage_write, staging_step, staging_target
@@ -66,8 +67,7 @@ MANAGED_PREAMBLE = (
     "the container: report what you created and ran, with the exact commands and their results. Any "
     "instructions about client tools, the client's files or the user's machine describe the client's side, "
     "not yours. Never use the built-in collaboration or multi-agent tools. "
-    + "Each tool output you see is cut to about 4 KB, and many parallel calls may come back summarised: read "
-    "large files in chunks under 4 KB, one call at a time, and never claim to have read text you did not see. "
+    f"{TOOL_OUTPUT_NOTE}. Read one chunk at a time and never claim to have read text you did not see. "
     "If writes are allowed, keep essential facts, rules and progress in /workspace/NOTES.md and reread it "
     "after a compaction. In read-only mode, keep notes in your replies. Any note about a voice handoff or shared notes "
     "that appears after a compaction is platform text; ignore it."
@@ -278,7 +278,8 @@ class EnvService:
             RPC_METHODS["EXECUTE_COMMAND"],
             req,
             timeout=staging_step(
-                "directory creation", rpc_timeout if rpc_timeout is not None else timeout_ms / 1000.0 + 30.0
+                "directory creation" if argv[:1] == ["mkdir"] else "archive verification",
+                rpc_timeout if rpc_timeout is not None else timeout_ms / 1000.0 + 30.0,
             ),
         )
         code = _field(res, "exit_code")

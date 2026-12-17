@@ -145,7 +145,7 @@ def facts(spec):
         "provider.usage": (
             f'The default provider display name is "{DEFAULT_MODEL_PROVIDER_NAME}". '
             "Monthly estimates use the API list price for the same tokens. "
-            "This estimate is for display only. Dot credits pay for Dot work. Dot publishes no balance."
+            "This estimate is for display only. Dot credits pay for Dot work. The estimate gives no remaining balance."
         ),
         "post_install.needs_confirmation": NEEDS_CONFIRMATION,
     }
@@ -338,7 +338,7 @@ def cli_text(spec, owner=None):
         if key == "backups":
             out.append(
                 "Rotation protects the oldest and newest verified copies of each file. "
-                "The bridge leaves unverified copies alone, including backups from older releases."
+                "Rotation skips unverified copies. Review legacy files with `backups prune --include-unindexed`."
             )
         if key == "status":
             out.append(
@@ -442,6 +442,8 @@ def worker_help(name):
             "If cloud data is missing, `capability_cache.cloud_config_last_known` can show prior checks and ages. "
             "Partial lists preserve prior checks. The detailed reply puts history at the top level. "
             "Use only current `cloud_config_state` and `managed_slot.free` for managed forks.\n\n"
+            "Use `agent_capabilities(slot_only=true)` for the account fork slot alone. "
+            "Check `retry_after_s` before retrying. The slot check excludes drafts.\n\n"
             "Check `confirmation_fields` for the receipt format. "
             "Read `confirmed` on compact results and `assignments[].confirmed` on batch results. "
             "For details, call `agent_result` with `verbose=true`. "
@@ -457,7 +459,19 @@ def worker_help(name):
             f"The default queue limit is {agent_spec.QUEUE_TIMEOUT_DEFAULT_S} seconds. "
             "Follow-ups inherit the spawn limit unless you override it. "
             "If the wait exceeds that limit, the bridge returns `queue_timeout`. "
-            "Check `agent_list` before retrying.\n\n"
+            "Follow `next_call` and check `request_key_reusable` before retrying.\n\n"
+            "Top-level `files` go to each worker. Add `assignments[].files` for one member. "
+            "Check the combined paths in `assignment_files`. Use unique paths within each member. "
+            "The call shares the file count and byte limits. Private inputs exclude shared room fallback.\n\n"
+            "Give a managed worker one bounded job per turn. Ask it to keep state in `/workspace/NOTES.md`. "
+            "Use follow-up turns for more work. Check `staging_ms`, the UTC `turn_deadline` and "
+            "`time_left_s` while running.\n\n"
+            "For managed uploads, check `input_route` for archive or individual transfers. "
+            "Check `route` separately for the worker. For `input_upload_failed`, inspect the phase and path. "
+            "Follow `next_call` and check admission before any retry.\n\n"
+            "Check `input_note` if the worker finishes early. With `inputs_used=false`, review the answer separately. "
+            "After cancellation, `input_commit` can be `uncertain` or `committed`. "
+            "Never assume that the worker read the uploaded files.\n\n"
             "Managed workers use a proxy by default. Set `network=false` to block network traffic. "
             "Use `allow_writes=true` for a writable `/workspace`. "
             "With `tailnet=true`, the bridge tries to join after turn one.\n\n"
@@ -499,7 +513,8 @@ def worker_help(name):
             "Check unresolved work once with `verbose=true`. Never repeat an uncertain submission. "
             "`usage_partial` flags gaps in recovered usage. Check the original ledger entry.\n\n"
             "For `interrupted`, read the original turn with `agent_result`. Do not resend uncertain work. "
-            "For `not_submitted`, follow `next_call`. Reuse the key only with `request_key_reusable=true`.\n\n"
+            "For `not_submitted`, fill the template's `required` fields from the original request. "
+            "Keep the member selection. Reuse the key only with `request_key_reusable=true`.\n\n"
             "**Unattended decisions**\n\n"
             "Another session can collect and claim a completion. Ownership controls the worker. "
             "Owner loss can drop queued sends. Files may remain only in the workspace.\n\n"
@@ -523,16 +538,23 @@ def worker_help(name):
         )
     if name == "agent_close":
         return (
-            "Use the batch name for `agent_close` and `agent_adopt`. "
+            "Adopt by batch name. Close a direct member by name. Its peers keep running. "
+            "Wait for a queued broadcast first. Close managed or shared room work by batch name. "
+            "After a member leaves, send to the remaining members individually.\n\n"
+            "Use `release_rejected=true` only for a member with verified rejection before admission. "
+            "For `stopping`, repeat close with `expected_generation_id`. Wait for `name_free=true` before reuse.\n\n"
+            "Resolve questions and read each answer. Follow the proposed partial export without `ack`. "
+            "To give up missing files, copy the proposed close call. "
+            "Keep the exact `abandon` list and generation. The bridge rechecks the workspace for late files.\n\n"
             "Collect outstanding results with `agent_wait` before closing the batch. "
-            "For `unread_results`, collect the remaining deliveries before retrying. "
+            "For `unread_results`, read all pages with `ack=true` and export outstanding files. "
             "For `outputs_incomplete`, follow `next_call` before closing. "
             "The last copy may still live in the workspace. "
             "Only use `discard_unread=true` if you accept losing those files.\n\n"
             "During recovery, `remote_cancel=unavailable` means the bridge cannot cancel remote work. "
             "With `discard_unread=true` it stops local observation. "
             "For pending fork cleanup, check `agent_list` and follow `retry_advice`.\n\n"
-            "Closing frees the worker name. "
+            "Use a new generation for new work. "
             f"{agent_spec.KEY_RULE} Check `key_expires_at` after `request_key_retired`. "
             "A new send to a closed worker returns `closed_generation`. "
             "Use a fresh key with `agent_spawn` for new work."
@@ -540,20 +562,23 @@ def worker_help(name):
     if name == "agent_wait":
         return (
             "Check `counts` for completed, failed and cancelled members. "
-            "`failed` includes `outputs_incomplete`. Count `needs_input` separately.\n\n"
+            "`failed` includes `outputs_incomplete`. Count `needs_input` separately. "
+            "Ignore questions with `question_current=false`.\n\n"
             "Success with failure or cancellation gives `outcome=mixed`. "
             "Each session collects each completion once through `agent_wait`, even with `include_text=false`.\n\n"
             "Another session can receive the same `completion_id`. "
-            "Check each ready entry and assignment for `delivery=first` or `delivery=redelivered`. "
-            "The wait summary says `collected` unless any completion repeats. Then it says `redelivered`.\n\n"
+            "Check each entry for `delivery=first`, `delivery=reread` in the first session or "
+            "`delivery=redelivered` in another. A reread includes `legacy_delivery=redelivered`. "
+            "The wait summary shows `collected` for fresh results. Redelivery takes precedence over rereads.\n\n"
             "`delivery_pending=true` means the bridge still awaits confirmation of an earlier delivery.\n\n"
             "`first_delivered_at` records the first collection time in UTC. "
             "`first_delivered_by` gives the session label. Legacy receipts can show a null time and an unknown label. "
             "Confirm an interruption and its recovered answer separately. Both share one claim. "
             "The roster shows `unread=true` and `undelivered=true` until a session confirms each result. "
             "If a name fails validation, check `valid_names` before retrying.\n\n"
-            "Use `total_chars` for answer length and `total_bytes` for UTF-8 size. "
-            "`first_line` previews the answer. Use `verbose=true` for diagnostics, latency and `timing_scope`. "
+            "Use `include_text=false` for short receipts with status and UTF-8 `total_bytes`. "
+            "Add `verbose=true` for `total_chars`, `first_line`, delivery details and `timing_scope`. "
+            "Follow the member's `next_call` to read long questions or repair files.\n\n"
             "`run_ms` measures admission through the terminal event. First-turn uploads can overlap execution. "
             "`member_ready_ms` measures queue entry to the member's collectible result. "
             "`batch_collection_ms` measures that same start to collection of the whole batch.\n\n"
@@ -598,6 +623,8 @@ def worker_help(name):
             "Settle pending work and dropped submissions. Alternatively, pin a finished turn before export. "
             "Neither `allow_partial` nor `overwrite` bypasses this check.\n\n"
             "Batch reads combine the latest finished turns. Use `all=true` with the batch name. "
+            "Use one assignment name with `member_turn`. Start at 1. "
+            "Omit `turn` and `snapshot`. Check `omitted_from_earlier_turns` for separate file reads.\n\n"
             "Check `assignments[].turn`, `member_turns` and `source_span.turn`. "
             "Pin each member separately to claim results from different turns.\n\n"
             "Absent members show `not_in_this_turn` and the other turn number. "
@@ -623,7 +650,15 @@ def worker_help(name):
             "Check `observed_at`, `files` and `missing_outputs`. Files can change during the read. "
             f"Each file has its own observation. The inline limit is {agent_spec.MAX_RESULT_FILE_BYTES // MIB} MiB. "
             "Snapshots never claim, write or complete results. Wait for final capture before delivery.\n\n"
-            "Declare `outputs` before dispatch. The bridge retains verified bytes until close. "
+            "Declare `outputs` on spawn or send. Text workers must return matching FILE blocks. "
+            "For `outputs_incomplete`, inspect `missing_outputs` and check for conflicting paths. "
+            "Follow the proposed repair once. If files remain missing, review the answer. "
+            "To copy an attached image, use `@input photo.png` alone inside a base64 block.\n\n"
+            "`unchanged_since_turn` maps paths to earlier turns with matching bytes. "
+            "Managed files also need matching modification times. Use `require_fresh=true` on extraction or export. "
+            "Omit `save_to`. The bridge refuses unchanged, stale or unverified files before writing. "
+            "Check `stale_outputs` and `freshness_unknown`.\n\n"
+            "For managed outputs, the bridge retains verified bytes until close. "
             "Other sessions need matching profile and custody for historical exports. The owner can remain active.\n\n"
             "Check `available` and `missing_outputs`. A total transfer failure reports `failed` with "
             "`phase=outputs_incomplete`. Later batch assignments may still await submission.\n\n"
@@ -632,6 +667,9 @@ def worker_help(name):
             "Older keyed records can have only a path hash. Supply `expected_files` in the original order. "
             "Old unkeyed records without metadata cannot reveal their paths.\n\n"
             "Use `allow_partial=true` to export available files. A failed export leaves the claim untouched.\n\n"
+            "For a partial export, retain the proposed `dest` and `unpublished_only=true` when present. "
+            "Pin one assignment and turn. The bridge skips matching exports by path and hash. "
+            "Verify local copies before close. For a collision, choose a fresh destination.\n\n"
             "An ordinary read leaves delivery unchanged. Set `ack=true` to collect the result. "
             "Verify the output before claiming it. "
             "To claim it across sessions, also set `expected_completion_id` to its `completion_id`. "
@@ -662,7 +700,7 @@ def worker_help(name):
             "Use `save_to` alone to inspect the raw answer.\n\n"
             "Use `strip_prefix` with `extract_files=true` or `export_artifacts=true`. It removes a matching folder. "
             "For disk exports, set `inline_artifacts=false` to skip duplicate image and resource blocks. "
-            "This requires a result root. "
+            "Disk exports need a result root. By default the bridge requests inline copies at every size. "
             "If the bridge omits requested inline copies, check `inline_incomplete`.\n\n"
             "An otherwise completed export reports `status=partial`. "
             "Read the files listed in `written` under `result_root`. "
@@ -764,6 +802,7 @@ def profile_text(ps):
 
 
 def state_text(spec):
+    agent_errors = agent_spec.documented_errors()
     return "\n\n".join(
         [
             "## Environment and child processes",
@@ -787,11 +826,11 @@ def state_text(spec):
                 [(k, v.scope, v.source, v.purpose) for k, v in sorted(registry.FILES.items())],
             ),
             "## Failure reference",
-            "Preserve unknown upstream codes. Check the redacted message. Verify delivery before retrying a write.",
+            "Follow the turn-specific `next_call` before generic advice. Check admission before repeating an upload.",
             table(
                 ["Code", "Source", "Recovery"],
                 [
-                    (k, "agent_spec" if k in agent_spec.ERROR_CODES else registry.FAILURES[k].source, reason)
+                    (k, "agent_spec" if k in agent_errors else registry.FAILURES[k].source, reason)
                     for k, reason in sorted(spec.errors.items())
                 ],
             ),
@@ -799,7 +838,7 @@ def state_text(spec):
             "CLI success returns 0. A refused operation normally returns "
             "1. Argument errors return 2. Child processes can return their own status.",
             "After setup, `post-install` runs `doctor --local-only`. Exit 10 means only sign-in remains. "
-            "Exit 5 means the check failed or other issues remain. Check the report. "
+            "Exit 5 can indicate a failed cloud update. Check the report. Exit 11 requires confirmation. "
             "Run `dot_bridge env gc` for pending cleanup.",
         ]
     )
@@ -1002,10 +1041,11 @@ def requirements_text(known):
             "Restart running gateways and MCP clients after setup.",
             setup_text(known),
             f"`dot_bridge post-install --dry-run` exits {known['post_install.needs_confirmation']} "
-            "when setup would ask. "
+            "when local CLI setup would ask. It skips the signed-in cloud check. "
             "`dot_bridge doctor` reports the selected binary's path and version. "
             "When a newer binary replaces the private copy, setup reports the unused copy. "
-            "Run `dot_bridge post-install --yes` to remove it.",
+            "Run `dot_bridge post-install --yes` to remove it. This also accepts an offered cloud worker update. "
+            "To decide separately, run `dot_bridge post-install` interactively.",
         ]
     )
 

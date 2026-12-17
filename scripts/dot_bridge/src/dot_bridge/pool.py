@@ -17,6 +17,7 @@ from typing import Any
 
 from filelock import FileLock, Timeout
 
+from . import dot_limits
 from .affinity import Affinity, Conversation, Intent, PoolError, Route, digest
 from .errors import BridgeError, ProfileIsolationError, ValidationError
 from .profiles import Member, PoolConfig
@@ -172,6 +173,7 @@ class Turn:
     _conversation: Conversation | None
     _tip: str
     _replayable: bool
+    refusal: dict | None = None
 
     @property
     def member(self) -> Member:
@@ -225,6 +227,9 @@ class Turn:
             completed=conv.route.intent if self.attempt.keyed and retained else None,
             resume_only=state == "active",
         )
+        if error_code == dot_limits.WORKER and dot_limits.health(self.member.profile.codex_home).get("retry_after"):
+            # The worker recorded the refusal before publication. Never add legacy jitter to a scoped deadline.
+            return
         if error_code in AUTH_FAILURES or error_code == "dot_worker_limit":
             conv.store.note(self.member.account, code=error_code, retry_after=retry_after or 0)
         elif error_code is None:
@@ -275,9 +280,15 @@ class DotPool:
     def _check(self, member: Member, deadline: float | None) -> bool:
         """Bound even an uncooperative probe. Its worker retains the single-flight lock until close."""
         health = self._store.health(member.account)
+        evidence = dot_limits.health(member.profile.codex_home)
+        if dot_limits.blocked(evidence):
+            return False
         if health.quarantined:
             if self._verify_login is None or self._login_retry.get(member.account, 0) > time.monotonic():
                 return False
+        elif evidence and (health.limits or evidence["count"]):
+            # Scoped evidence supersedes legacy canary cooldowns for quota only.
+            return True
         elif health.until > time.time():
             return False
         elif self._probe is None:
@@ -346,6 +357,8 @@ class DotPool:
                     return False
                 health = self._store.health(member.account)
             now = time.time()
+            if dot_limits.blocked(dot_limits.health(member.profile.codex_home)):
+                return False
             if health.quarantined or health.until > now:
                 return False
             if self._probe is None:
@@ -570,7 +583,17 @@ class DotPool:
             owner = route.intent.account if route.intent else route.account
             failover = route.intent.failover if route.intent else route.refused
             skipped = {owner} if route.refused and not route.intent else set()
+            limited = []
             while True:
+                if owner and owner not in skipped and not route.intent:
+                    current = next(m for m in self.config.members if m.account == owner)
+                    evidence = dot_limits.health(current.profile.codex_home)
+                    if dot_limits.blocked(evidence):
+                        if not can_move or not _portable(req):
+                            raise dot_limits.refusal(evidence)
+                        limited.append(evidence)
+                        skipped.add(owner)
+                        failover = True
                 candidates = [
                     m
                     for m in self.config.members
@@ -581,7 +604,18 @@ class DotPool:
                 if not candidates and artifact_account is not None:
                     raise ProfileIsolationError("Unknown artifact owner.")
                 if not route.intent:
-                    candidates = [m for m in candidates if compatible(m, copy.deepcopy(req)) is True]
+                    ready = []
+                    for m in candidates:
+                        evidence = dot_limits.health(m.profile.codex_home)
+                        if dot_limits.blocked(evidence):
+                            limited.append(evidence)
+                        elif compatible(m, copy.deepcopy(req)) is True:
+                            ready.append(m)
+                    if not ready and limited:
+                        raise dot_limits.refusal(min(limited, key=lambda r: r["retry_after"]))
+                    if limited:
+                        failover = True
+                    candidates = ready
                 with self._reserve(candidates, deadline, resume=bool(route.intent)) as member:
                     fresh = member.account != route.account
                     intent = route.intent or Intent(
@@ -604,17 +638,27 @@ class DotPool:
                         try:
                             exchange = self._submit(submit, reattach, attempt)
                         except AdmissionError as exc:
-                            if exc.submission != "rejected" or exc.output_seen is not False:
+                            if (
+                                exc.submission != "rejected"
+                                or exc.output_seen is not False
+                                or str(exc.details.get("admission", "")).endswith("_STARTED")
+                            ):
                                 raise
                             if exc.code != "dot_worker_limit":
                                 conv.save(route)
                                 raise
-                            self._store.note(member.account, code=exc.code, retry_after=exc.retry_after or 0)
+                            evidence = dot_limits.health(member.profile.codex_home)
+                            if evidence.get("retry_after"):
+                                limited.append(evidence)
+                            else:
+                                self._store.note(member.account, code=exc.code, retry_after=exc.retry_after or 0)
                             if route.account and not pinned:
                                 route = replace(route, refused=True)
                             conv.save(route)
                             skipped.add(member.account)
                             if pinned or len(skipped) == len(self.config.members):
+                                if limited:
+                                    raise dot_limits.refusal(min(limited, key=lambda r: r["retry_after"])) from exc
                                 delay = self._store.health(member.account).until - time.time()
                                 raise PoolError(status_code=429, retry_after=delay) from None
                             if not can_move or not _portable(req):
@@ -642,7 +686,7 @@ class DotPool:
                         if hasattr(exchange, "close"):
                             exchange.close(client_gone=True)
                         raise
-                    yield Turn(exchange, attempt, conv, tip, replayable)
+                    yield Turn(exchange, attempt, conv, tip, replayable, limited[0] if limited else None)
                     return
 
     def _submit(

@@ -176,5 +176,5 @@ def test_monthly_usage_explained(rendered):
         text = rendered[path]
         assert 'provider display name is "Dot Bridge"' in text
         assert "API list price for the same tokens" in text
-        assert "display only" in text and "Dot credits" in text and "Dot publishes no balance" in text
+        assert "display only" in text and "Dot credits" in text and "The estimate gives no remaining balance." in text
         assert "Dot Bridge (estimated USD)" not in text

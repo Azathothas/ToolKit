@@ -425,6 +425,10 @@ class ProjectSessionManager:
             from .dot_limits import remember
 
             remember(getattr(self.ledger, "codex_home", None), turn.server_notice, turn.text)
+        elif status == "completed" and turn.complete and not turn.server_notice:
+            from .dot_limits import room_success
+
+            room_success(getattr(self.ledger, "codex_home", None))
         fields = dict(
             response_id=response_id,
             turn_ms=int((time.monotonic() - started) * 1000),

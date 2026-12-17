@@ -253,9 +253,21 @@ def test_an_unsettled_fork_fails_only_its_member_and_close_settles_it(tmp_path, 
     done_members = [n for n in QUAD if n != failed["name"]]
     assert all(f"answer to: {QUAD[n]}" in page["text"] for n in done_members)
     actions = {m["name"]: m for m in page["member_actions"]}
-    assert actions[failed["name"]]["action"] == "reconcile"
-    assert {actions[n]["action"] for n in done_members} == {"collect"}
-    assert page["next_call"]["tool"] != "agent_close" or page["next_call"]["arguments"]["name"] != "team"
+    assert set(actions) == {failed["name"]}
+    inspect = actions[failed["name"]]
+    assert inspect["action"] == "inspect" and not inspect["retry_safe"]
+    assert (
+        page["next_call"]
+        == inspect["next_call"]
+        == dict(
+            tool="agent_result",
+            arguments=dict(
+                name=failed["name"], turn=1, verbose=True, ack=True, expected_generation_id=page["generation_id"]
+            ),
+        )
+    )
+    checked = call(a, "result", **page["next_call"]["arguments"])["structuredContent"]
+    assert checked["next_call"] is None and not checked["retry_safe"]
     assert out["isError"] is False  # other members returned usable answers
     assert len(asb.forks) == 4  # no blind second Fork for the uncertain one
 
@@ -263,7 +275,10 @@ def test_an_unsettled_fork_fails_only_its_member_and_close_settles_it(tmp_path, 
     monkeypatch.setattr(worker_plane, "FORK_SETTLE_S", 3600.0)
     first = call(a, "close", name="team")["structuredContent"]
     assert first["status"] == "cleanup_pending" and first["remote_archive"] == "pending"
-    assert first["next_call"] == {"tool": "agent_list", "arguments": {}}
+    assert first["retry_after_s"] > 0
+    assert first["next_call"] == dict(
+        tool="agent_close", arguments=dict(name="team", expected_generation_id=first["generation_id"])
+    )
     assert "reconciliation_required" not in first
     listed = call(a, "list")["structuredContent"]["agents"][0]
     assert listed["status"] == "cleanup_pending" and listed["next_call"]["tool"] == "agent_close"
@@ -271,7 +286,7 @@ def test_an_unsettled_fork_fails_only_its_member_and_close_settles_it(tmp_path, 
     # The listing works again and the settle delay has passed: the next close is final.
     asb.asb_threads_error = None
     monkeypatch.setattr(worker_plane, "FORK_SETTLE_S", 0.0)
-    final = call(a, "close", name="team")["structuredContent"]
+    final = call(a, "close", **first["next_call"]["arguments"])["structuredContent"]
     assert final["status"] == "closed" and final["remote_archive"] == "ambiguous", final
     assert asb.lost_ids[0] not in asb.archived
     assert call(a, "list")["structuredContent"]["agents"] == []
@@ -529,11 +544,16 @@ def test_mixed_batch_stays_partial_failure_and_advises_each_member(tmp_path, bun
     assert page["status"] == page["error_code"] == "partial_failure", page
     assert [m["name"] for m in page["failed_members"]] == ["bad"]
     actions = {m["name"]: m["action"] for m in page["member_actions"]}
-    assert actions == {"ok1": "collect", "bad": "wait", "asker": "answer"}
+    assert actions == {"ok1": "inspect", "bad": "inspect", "asker": "answer"}
+    for member in page["member_actions"]:
+        if member["name"] != "asker":
+            step = member["next_call"]
+            assert step["tool"] == "agent_result" and step["arguments"]["name"] == member["name"]
+            assert step["arguments"]["ack"] and step["arguments"]["turn"] == 1 and not member["retry_safe"]
     # A question is live: never close the batch, answer it first.
     assert page["next_call"] == {
         "tool": "agent_send",
-        "arguments": {"name": "asker"},
+        "arguments": {"name": "asker", "expected_generation_id": page["generation_id"]},
         "template": True,
         "required": ["message"],
     }
@@ -566,13 +586,18 @@ def test_failed_start_member_is_retried_alone(tmp_path, bundle, monkeypatch):
     action = next(m for m in page["member_actions"] if m["name"] == failed["name"])
     # Nothing ran for it: retry that member alone, never close the batch.
     assert action["action"] == "retry"
-    assert (
-        page["next_call"]
-        == action["next_call"]
-        == {"tool": "agent_send", "arguments": {"name": failed["name"]}, "template": True, "required": ["message"]}
-    )
-    sent = call(a, "send", name=failed["name"], message="task again")
+    step = page["next_call"]
+    assert step == action["next_call"] and step["tool"] == "agent_spawn" and step["template"]
+    assert set(step["required"]) == {"assignments", "backend", "name", "prompt"}
+    assert step["arguments"]["expected_generation_id"] == page["generation_id"] and step["arguments"]["request_key"]
+    tasks = [dict(name=n, prompt=p, ephemeral=True) for n, p in {"m1": "task one", "m2": "task two"}.items()]
+    before = len(bundle.asb.added)
+    sent = call(a, "spawn", prompt="common", backend="dots", assignments=tasks, **step["arguments"])
     assert not sent["isError"], sent
     again = _wait(a, names=(failed["name"],))["structuredContent"]["ready"][0]
-    assert again["status"] == "completed" and again["text"] == "answer to: task again", again
+    assert again["status"] == "completed" and again["text"] == "answer to: " + next(
+        t["prompt"] for t in tasks if t["name"] == failed["name"]
+    )
+    assert len(bundle.asb.added) == before + 1
+    assert again["turn"] == 2 and again["name"] == failed["name"]
     a.close()

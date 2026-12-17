@@ -7,7 +7,7 @@ from contextvars import Context
 from unittest.mock import Mock
 
 import pytest
-from test_fix_f import tool, wait_ready
+from test_fix_f import finish_batch, tool, wait_ready
 from test_qa_blind_fixes import write_catalog
 from test_round3_core import dispatcher as dispatcher
 from test_round12_integrity import respond
@@ -139,13 +139,20 @@ def test_wait_typo_and_ack(dispatcher):
     assert [p["name"] for p in inbox["ready"]] == ["right"]
     assert inbox["delivery"] == "collected"
     assert not call(d, "list")["agents"][0]["undelivered"]
+    blocked = call(d, "close", name="team")
+    assert blocked["status"] == "unread_results" and blocked["next_call"] == inbox["ready"][0]["next_call"]
+    assert blocked["next_call"]["arguments"]["name"] == "right"
+    assert call(d, "result", **blocked["next_call"]["arguments"])["acknowledged"]
     assert call(d, "close", name="team")["status"] == "closed"
 
 
 def test_batch_shapes(dispatcher):
     d = start(dispatcher, True)
-    preview = wait_ready(d, ["team"], all=True, include_text=False)[0]
+    # A single member has a worker field. Check the aggregate after both finish.
+    finish_batch(d, "team")
+    preview = wait_ready(d, ["team"], all=True, include_text=False, verbose=True)[0]
     assert preview["first_line"] and "worker" not in preview
+    assert {part["name"] for part in preview["assignments"]} == {"left", "right"}
     assert all(p["total_chars"] == len(BODY) and "chars" not in p for p in preview["assignments"])
     assert "(mixed)" not in call(d, "result", name="right")["requested"]
     sent = call(d, "send", name="right", message="new")
@@ -255,9 +262,14 @@ def test_default_tool_budgets(dispatcher):
     check("list", 1700, compact=True)
     check("adopt", 2700, name="team")
     check("send", 2100, name="team", message="next")
-    assert check("wait", 3400, timeout=2, include_text=False)["delivery"] == "collected"
-    check("result", 2400, name="team", save_to="text")
-    check("close", 800, name="team")
+    receipt = check("wait", 3400, timeout=2, include_text=False)
+    assert receipt["delivery"] == "collected" and not receipt["pending"]
+    item = receipt["ready"][0]
+    assert item["completion_id"] and item["generation_id"] == roster["generation_id"]
+    saved = check("result", 2400, name="team", save_to="text")
+    assert saved["written"] and saved["next_call"] == item["next_call"]
+    assert check("result", 2400, **item["next_call"]["arguments"])["acknowledged"]
+    assert check("close", 800, name="team")["status"] == "closed"
 
 
 def test_failed_ack_does_not_collect(dispatcher):

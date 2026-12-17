@@ -195,7 +195,7 @@ def _bad_form():
 def _form(content_type: str, body: bytes) -> tuple[bytes, str | None, str]:
     # Exactly two bounded binary-safe form parts. No MIME recursion, transfer decoding or filename storage.
     if len(body) > MAX_UPLOAD_BYTES:
-        raise too_large()
+        raise too_large("Multipart upload bytes", len(body), MAX_UPLOAD_BYTES, "Compress the file.")
     match = re.fullmatch(
         r"""multipart/form-data[ \t]*;[ \t]*boundary=("[A-Za-z0-9'()+_,./:=?-]{1,70}"|[A-Za-z0-9'._+-]{1,70})""",
         content_type,

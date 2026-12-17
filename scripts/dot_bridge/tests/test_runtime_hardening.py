@@ -203,6 +203,7 @@ def _admitting(outcome: str) -> FakeAsb:
 
     def add(tid, text, **kw):
         res = original(tid, text, **kw)
+        asb.listed_turns[tid] = [dict(id=res["turn"]["id"], clientUserMessageId=kw["client_user_message_id"])]
         return {**res, "admissionOutcome": outcome}
 
     asb.add_user_message = add

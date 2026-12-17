@@ -46,9 +46,9 @@ def test_wait_preview_and_early_export_validation(tmp_path, managed):
             refusal = tool(d, "result", name="slow", **args)
             assert refusal["structuredContent"]["error_code"] == "result_file_refused"
         gate.set()
-        result = tool(d, "wait", names=["slow"], timeout=2, include_text=False)
+        result = tool(d, "wait", names=["slow"], timeout=2, include_text=False, verbose=True)
         page = result["structuredContent"]["ready"][0]
-        assert "text" not in page and "settings" not in page and page["text_omitted"]
+        assert "text" not in page and "settings" in page and page["text_omitted"]
         assert page["first_line"] == "short" and "omittedomitted" not in json.dumps(result)
         assert page["total_chars"] == page["total_bytes"] == len(body)
         assert not tool(d, "result", name="slow", save_to="answer.txt")["isError"]

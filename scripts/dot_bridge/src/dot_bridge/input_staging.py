@@ -28,6 +28,7 @@ def staging_step(phase: str, timeout: float) -> float:
         upload.written += 1
         phase = f"file {upload.written}/{upload.count}"
     if phase != upload.step[0]:
+        upload.record_step()
         upload.step = (phase, time.monotonic(), STEP_S)
     return min(timeout, upload.check_deadline())
 
@@ -57,25 +58,47 @@ def stage_write(write, env_id, path, data, timeout):
     marker = f"{MANAGED_ROOT}/{READY_MARKER}"
     turn = upload.staging.turn
     if path == marker:
-        if not data.startswith(b"FAILED"):
-            data = f"# turn {turn}\n".encode() + data
+        if data.startswith(b"FAILED"):
+            if upload.staging.marker_state:
+                # The valid write may already have landed. Never undo a commit.
+                return
+            # Reporting the failure must not obscure the original failing phase.
+            return write(env_id, marker, data, min(timeout, upload.check_deadline()))
+        data = f"# turn {turn}\n".encode() + data
         phase = "ready marker"
-        upload.staging.publishing.set()
     else:
-        if turn > 1 and not upload.written:
+        if turn > 1 and not upload.invalidated:
             invalid = f"FAILED incomplete turn {turn}\n".encode()
             write(env_id, marker, invalid, staging_step("marker invalidation", timeout))
-        phase = "file"
+            upload.invalidated = True
+        phase = "archive upload" if path == upload.archive_path else "file"
     with upload.progress_lock:
         budget = staging_step(phase, timeout)
-    write(env_id, path, data, budget)
-    upload.check_deadline()
-    if path != marker:
+        label, since, _ = upload.step
+        if phase == "file":
+            upload.active_files[label] = (since, path.removeprefix(MANAGED_ROOT + "/"))
+    if phase != "file":
+        if path == marker:
+            staging = upload.staging
+            # The driver may still be draining events when the uploader gets here.
+            if staging.handle and staging.handle.status == "completed":
+                staging.early_answer = True
+            staging.marker_state = "uncertain"
+        write(env_id, path, data, budget)
+        if path == marker:
+            staging.marker_state = "committed"
+        upload.check_deadline()
+        return
+    operation = "write"
+    try:
+        write(env_id, path, data, budget)
+        upload.check_deadline()
         # The ready marker is the commit point. Read from the same verified
         # target before publishing it, inside the original per-file deadline.
         from .cloud_env import EnvService
 
         service = EnvService(upload.session.pool.asb)
+        operation = "readback"
         actual = service.read_file(env_id, path, timeout=min(timeout, upload.check_deadline()))
         if actual != data:
             raise BridgeError("Input file verification failed.", code="input_upload_failed")
@@ -83,6 +106,16 @@ def stage_write(write, env_id, path, data, timeout):
         with upload.progress_lock:
             upload.verified += 1
             upload.verified_bytes += len(data)
+    except Exception:
+        with upload.progress_lock:
+            if not upload.failed_path:
+                upload.failed_path = upload.active_files[label][1]
+                upload.staging.failure = f"failed during {label} {operation}"
+        raise
+    finally:
+        with upload.progress_lock:
+            upload.staging.timings[label] = round((time.monotonic() - since) * 1000)
+            del upload.active_files[label]
 
 
 class StagingPool:
@@ -94,18 +127,37 @@ class StagingPool:
         self.stop = stop
         self._progress = progress
         self.failure = None
+        self.timings = {}
+        self.route = "per_file"
         self.handle = None
         self.transfer = None
-        self.turn_expired = False
+        self.marker_state = None
+        self.early_answer = False
         self.published = threading.Event()
         self.finished = threading.Event()
-        self.publishing = threading.Event()
         self.deadline = time.monotonic() + TOTAL_S
 
     def progress(self, *args, **kwargs):
         if kwargs.get("inputs_ready"):
             self.published.set()
         self._progress(*args, **kwargs)
+
+    def facts(self):
+        facts = {}
+        notes = []
+        if self.early_answer:
+            facts["inputs_used"] = False
+            notes.append("The worker finished before the inputs were ready. Its answer does not cover those inputs.")
+        if self.marker_state and (self.stop.is_set() or self.failure):
+            facts["input_commit"] = self.marker_state
+            notes.append(
+                "The ready marker write was acknowledged. The inputs were committed."
+                if self.marker_state == "committed"
+                else "The ready marker write was in flight. The inputs may have been committed."
+            )
+        if notes:
+            facts["input_note"] = " ".join(notes)
+        return facts
 
     def upload_error(self):
         """Recover the initiating turn failure when teardown also cancelled the uploader."""
@@ -118,11 +170,15 @@ class StagingPool:
             if handle.error_code == "stream_lost":
                 failure.partial = handle.partial_text
             return failure
-        if self.turn_expired or (handle and handle.error_code == "turn_timeout"):
+        if handle and handle.error_code == "turn_timeout":
             partial = (handle.text or getattr(handle, "partial_text", "")) if handle else ""
             return TurnTimeoutError("Turn expired during input staging.", partial=partial or "")
         reason = self.failure or "failed before the ready marker"
-        return BridgeError(f"Input staging {reason}. Close and spawn again.", code="input_upload_failed")
+        timings = ", ".join(f"{name} {ms}ms" for name, ms in self.timings.copy().items())
+        failure = BridgeError(f"Input staging {reason} ({self.route}, {timings}).", code="input_upload_failed")
+        if self.early_answer and handle:
+            failure.partial = handle.text
+        return failure
 
     def acquire(self, *args, **kwargs):
         return _UploadSession(self.pool.acquire(*args, **kwargs), self)
@@ -147,14 +203,10 @@ class _StagingTurn:
         status = self.handle.status
         if status == "completed" and not self.checked and not self.staging.stop.is_set():
             self.checked = True
-            # The worker can see the manifest before WriteFile returns. Give
-            # that transfer its original deadline, including the final receipt.
-            # A worker that finishes before staging has even reached the
-            # manifest cannot have consumed it. Keep the short grace there.
-            grace = time.monotonic() + 0.5
+            if self.staging.marker_state is None:
+                self.staging.early_answer = True
+            # A terminal notification must not cancel a live transfer or its marker receipt.
             while not self.staging.stop.is_set() and not self.staging.finished.is_set():
-                if time.monotonic() >= grace and not self.staging.publishing.is_set():
-                    break
                 if time.monotonic() >= self.staging.deadline or self.staging.published.wait(0.05):
                     break
         return status
@@ -166,7 +218,10 @@ class _UploadSession:
         self.staging = staging
         self.cancel = threading.Event()
         self.written = 0
-        self.progress_lock = threading.Lock()
+        self.invalidated = False
+        self.archive_path = self.failed_path = None
+        self.active_files = {}
+        self.progress_lock = threading.RLock()
         self.verified = self.verified_bytes = 0
         self.target = None
         self.ready = False
@@ -186,12 +241,22 @@ class _UploadSession:
             return {"status": "connecting", "phase": "starting"}
         return self.session.container_status()
 
+    def record_step(self):
+        phase, since, _ = self.step
+        if not phase.startswith("file "):
+            self.staging.timings[phase] = round((time.monotonic() - since) * 1000)
+
     def check_deadline(self):
         phase, since, limit = self.step
+        # Starting a sibling must not extend the oldest write/readback deadline.
+        with self.progress_lock:
+            if self.active_files:
+                phase, (since, path) = next(iter(self.active_files.items()))
+                if time.monotonic() >= min(self.deadline, since + limit):
+                    self.failed_path = self.failed_path or path
         end = min(self.deadline, since + limit)
         remaining = end - time.monotonic()
         if remaining <= 0:
-            self.staging.turn_expired = self.turn_deadline <= end
             self.staging.failure = f"timed out during {phase}"
             raise BridgeError("Input deadline exceeded.", code="input_upload_failed")
         if self.cancel.is_set() or self.staging.stop.is_set() or self.cancel_upload.is_set():
@@ -215,8 +280,9 @@ class _UploadSession:
                     if status.get("failure") == "caas_session_limit_reached":
                         self.session.check_capacity(status)
                     if status.get("status") == "connected" and status.get("phase") == "running":
-                        _, since, limit = self.step
-                        self.step = ("workspace transport", since, limit)
+                        if self.step[0] != "workspace transport":
+                            self.record_step()
+                            self.step = ("workspace transport", time.monotonic(), self.check_deadline())
                         service.read_directory(target, MANAGED_ROOT)
                         self.check_deadline()
                         return
@@ -236,7 +302,6 @@ class _UploadSession:
         start = time.monotonic()
         self.cancel_upload = cancel_event
         budget = min(timeout_s, TOTAL_S)
-        self.turn_deadline = start + timeout_s
         self.staging.deadline = self.deadline = start + budget
         self.step = ("container connection", start, CONNECT_S)
         self.count = len(files)
@@ -286,9 +351,19 @@ class _UploadSession:
             self.check_deadline()
             outcome = result.result()
             self.ready = True
+            outcome["input_route"] = self.staging.route
             return outcome
-        except Exception:
+        except Exception as exc:
+            with self.progress_lock:
+                self.record_step()
+                for label, (since, _) in self.active_files.items():
+                    self.staging.timings[label] = round((time.monotonic() - since) * 1000)
             self.staging.failure = self.staging.failure or f"failed during {self.step[0]}"
+            if path := self.failed_path:
+                self.staging.failure += f" for {path!r}"
+            if self.staging.marker_state and (self.staging.stop.is_set() or self.cancel_upload.is_set()):
+                facts = self.staging.facts()
+                raise BridgeError("Upload cancelled. " + facts["input_note"], code="cancelled", details=facts) from exc
             raise
         finally:
             if not self.ready:

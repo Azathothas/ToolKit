@@ -5,6 +5,7 @@ import json
 import re
 import threading
 import time
+import uuid
 from collections import deque
 
 from .errors import redact_text
@@ -194,7 +195,7 @@ class Steering:
             self.handle = handle
 
     def send(self, text):
-        from .asb import ADMISSION_OUTCOMES, _scope_id
+        from .asb import ADMISSION_OUTCOMES, _check_receipt, _scope_id
 
         with self.lock:
             handle = self.handle
@@ -203,27 +204,31 @@ class Steering:
             session = handle.session
             fields = {}
             try:
+                epoch = handle._driver.instruction_epoch
                 fields = session._turn_fields()
+                message_id = str(uuid.uuid4())
                 reply = session.pool.asb.add_user_message(
                     session.thread_id,
                     text,
+                    client_user_message_id=message_id,
                     mode="steer",
                     model=session.requested["model"],
                     effort=session.requested.get("effort"),
                     deadline=time.monotonic() + 10,
                     **fields,
                 )
+                _check_receipt(reply, message_id, session.thread_id)
                 admission = ADMISSION_OUTCOMES.get(str(reply.get("admissionOutcome")))
                 if admission == "refused":
                     return "refused"
-                if admission == "steered" and _scope_id("turn", reply) in (None, handle.turn_id):
+                if admission == "steered" and _scope_id("turn", reply) == handle.turn_id and handle.turn_id:
                     if "developer_instructions" in fields:
-                        handle.note_instruction_steer(fields["developer_instructions"], accepted=True)
+                        handle.note_instruction_steer(fields["developer_instructions"], accepted=True, epoch=epoch)
                     return "steered"
             except Exception as exc:
                 if getattr(exc, "code", None) in ("rpc_unavailable", "admission_refused", "admission_rejected"):
                     return "refused"
                 # A lost response may follow admission. Never replay on uncertainty.
             if "developer_instructions" in fields:
-                handle.note_instruction_steer(fields["developer_instructions"], accepted=False)
+                handle.note_instruction_steer(fields["developer_instructions"], accepted=False, epoch=epoch)
             return "unconfirmed"

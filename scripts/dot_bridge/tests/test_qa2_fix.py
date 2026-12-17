@@ -236,8 +236,10 @@ def test_interrupt_guidance(dispatcher, monkeypatch):
         assert entered.wait(2)
         call(d, "send", message="replace", interrupt=True)
         page = wait_ready(d, ["pair"])[0]
-        assert page["next_call"] is None and not page["retry_safe"]
-        assert page["later_turns"] == [3]
+        assert page["next_call"] == dict(
+            tool="agent_wait", arguments=dict(names=["pair"], expected_generation_id=page["generation_id"])
+        )
+        assert not page["retry_safe"] and page["later_turns"] == [3]
     finally:
         release.set()
 
@@ -313,7 +315,7 @@ def test_close_during_send_admission(dispatcher, monkeypatch):
             release.set()
         with pytest.raises(BridgeError) as exc:
             sending.result()
-    assert exc.value.code == "worker_closing"
+    assert exc.value.code == "closed_generation" and exc.value.details["next_call"] is None
 
 
 def test_old_partial_batch_is_not_replayed_as_success(dispatcher, tmp_path):
@@ -354,6 +356,8 @@ def test_single_assignment_timeout(dispatcher):
         notif("itemAgentMessageDelta", threadId=thread, turnId=turn, delta="draft")
     ]
     call(d, "spawn", assignments=[dict(name="slow", prompt="slow")], timeout_s=1)
+    # The turn timer starts after acquisition. Wait for its terminal receipt.
+    finish_batch(d, "pair")
     aggregate = tool(d, "wait", names=["pair"], timeout=2, all=True)["structuredContent"]["ready"][0]
     assert aggregate["status"] == "failed" and aggregate["error_code"] == "turn_timeout"
     own = call(d, "result", "slow", expected_completion_id=aggregate["failed_members"][0]["completion_id"])

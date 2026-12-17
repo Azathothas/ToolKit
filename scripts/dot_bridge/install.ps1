@@ -116,12 +116,24 @@ function Assert-BridgeTool {
     }
     $script:Receipt = $current
 }
+# Windows cannot replace files in use. uv removes half of the tool then and leaves a broken command.
+function Assert-BridgeIdle {
+    $root = (Join-Path $toolDir 'dot-bridge').TrimEnd('\') + '\'
+    $inUse = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+            Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($root, [StringComparison]::OrdinalIgnoreCase) })
+    if ($inUse.Count) {
+        Write-Output "dot-bridge is in use (process $(($inUse | ForEach-Object { $_.ProcessId }) -join ', ')). Nothing changed."
+        Write-Output 'Finish open work, run dot_bridge gateway stop, quit Codex and Claude Code, then run this script again.'
+        exit 12
+    }
+}
 $flags = @()
 if (Test-Path -LiteralPath "$toolDir/dot-bridge/uv-receipt.toml") {
     if ($Uninstall) {
         Assert-BridgeTool
         & $bridge post-install --uninstall --dry-run
         if ($LASTEXITCODE -ne 0 -or $DryRun) { exit $LASTEXITCODE }
+        Assert-BridgeIdle
         Confirm-BridgeAction 'Detach this home and uninstall dot-bridge for all clients?'
         Assert-BridgeTool
         & $bridge post-install --uninstall
@@ -136,6 +148,7 @@ if (Test-Path -LiteralPath "$toolDir/dot-bridge/uv-receipt.toml") {
         if ($Yes) { & $bridge post-install --dry-run --yes } else { & $bridge post-install --dry-run }
         exit $LASTEXITCODE
     }
+    Assert-BridgeIdle
     Confirm-BridgeAction "Replace the installed dot-bridge tool with ${Source}?"
     $flags += '--reinstall'
 } elseif ($Uninstall -or $DryRun) {

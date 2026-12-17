@@ -24,6 +24,7 @@ from dot_bridge.input_files import read_inputs
 from dot_bridge.mcp_stdio import McpDispatcher
 from dot_bridge.profiles import resolve_profile
 from dot_bridge.provider_bridge import progress_line
+from dot_bridge.result_files import check_relative
 from dot_bridge.worker_plane import WorkerUnavailable
 
 
@@ -122,7 +123,9 @@ def test_file_hints_and_anchored_roots(tmp_path, monkeypatch, transport):
     result = next(t for t in listing if t["name"] == "agent_result")
     hints = result["annotations"]
     assert hints["readOnlyHint"] is False and hints["destructiveHint"] is True
-    assert "relative" in result["inputSchema"]["properties"]["dest"]["description"].lower()
+    # The list has no room for a hint. The refusal of an absolute path says what is allowed.
+    with pytest.raises(BridgeError, match="[Rr]elative"):
+        check_relative("/outside")
     if not remote:
         assert read_inputs((Path("work"),), ["in"])[0].data == b"data"
         monkeypatch.chdir(root)
@@ -201,7 +204,7 @@ def test_resume_failed_update(tmp_path, monkeypatch):
     cfg = ready_config(install_script="old")
     asb = ConfigAsb([cfg])
 
-    def approve(self, config_id, spec):
+    def approve(self, config_id, spec, **kwargs):
         cfg.update(ready_config(spec))
         return cfg
 

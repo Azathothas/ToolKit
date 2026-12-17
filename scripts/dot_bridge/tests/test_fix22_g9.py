@@ -34,6 +34,7 @@ def add(home, **fields):
         account="private",
         client="codex",
         first_output_ms=320,
+        model_calls=1,
     )
     AnalyticsLedger(home).record_turn(**(defaults | fields))
 
@@ -115,9 +116,9 @@ def test_view_snapshots(tmp_path, case, flags):
     populate(tmp_path, case)
     output = report(tmp_path, flags)
     assert output == SNAPSHOTS[case, flags]
-    assert output.count("Dot publishes no balance") == 1
+    assert "Dot Account 1" in output and "Dot publishes no balance" not in output
     if not flags:
-        assert len(output.splitlines()) <= 24
+        assert len(output.splitlines()) <= 28
 
 
 @pytest.mark.parametrize("columns", [80, 100, 140])
@@ -390,7 +391,7 @@ def test_health_families_and_input_exclusion(tmp_path):
     assert data["summary"]["failure_rate"] == 0.5 and data["summary"]["success_rate"] == 0.25
     assert data["summary"]["turns"] == 4
     text = report(tmp_path, "--view health")
-    assert text.count("usage_limit_exceeded") == 1 and "CODEX_ERROR_INFO" not in text
+    assert text.count("usage_limit_exceeded") == 2 and "CODEX_ERROR_INFO" not in text  # row and advice
     assert "exclude refusals for bad caller input" in report(tmp_path, "--notes")
 
 
@@ -407,9 +408,8 @@ def test_columns_and_exact_labels(tmp_path, monkeypatch):
 SNAPSHOTS = {
     ("mixed", ""): """Partial bridge report
 Usage   Nov 16 to Dec 16 (UTC+00:00)            Dot and Codex together, at API list prices
-<$1+          50.4K+     6         2            4               66.7%          50.0%
-API value     Tokens     Turns     Sessions     Active days     From cache     Succeeded
-
+<$1+          50.4K+     6         2            4               66.7%            50.0%
+API value     Tokens     Turns     Sessions     Active days     Cache/input*     Succeeded
 Tokens per day    Peak 25.2K+ on Wed Dec 16    # Dot  = Codex
   25.2K |                                                                               #####
         |                                                                               #####
@@ -428,18 +428,27 @@ Credit pool                               Tokens    Cost  Turns  Share
 Dot                 ###############       37.8K+  $0.05+      5  75.0%
 Codex               #####                  12.6K  <$0.01      1  25.0%
 More   --view activity   --view health   --by day   --by session   --by client
-+ partial (3 usage gaps)  ? unknown  Dot publishes no balance.  18 data notes (--notes)
+Bridge   0 recorded HTTP exchanges   7 model calls   0 refused   0 room estimates
+Home 1 ledger   2026-12-09T09:20:00Z to 2026-12-16T10:00:00Z
+Dot Account 1   worker served (0 limit refusals)   /   room unknown (0 limit refusals)
+* Cache share uses measured input only.
++ partial (3 usage gaps)  ? unknown  18 data notes (--notes)
 """,
     ("mixed", "--by model"): """Partial bridge report
 By model   Nov 16 to Dec 16 (UTC+00:00)            Dot and Codex together, at API list prices
-Model              Tokens  Share   Cost Turns Fail Fail % Tok/turn Cache   p50   p95 Input  Read
-gpt-6-sol          37.8K+  75.0% $0.05+     5    3  60.0%   12.6K+ 66.7% 320ms 1.80s  9.0K 24.0K
-gpt-6-luna          12.6K  25.0% <$0.01     1    0   0.0%    12.6K 66.7%   0ms   0ms  3.0K  8.0K
-Total              50.4K+ 100.0% $0.05+     6    3  50.0%   12.6K+ 66.7% 320ms 1.80s 12.0K 32.0K
-+ partial (3 usage gaps)  Dot publishes no balance.  18 data notes (--notes)
+Model              Tokens  Share   Cost Turns Fail Fail % Tok/turn Cache/input*   p50   p95 Input
+gpt-6-sol          37.8K+  75.0% $0.05+     5    3  60.0%   12.6K+        66.7% 320ms 1.80s  9.0K
+gpt-6-luna          12.6K  25.0% <$0.01     1    0   0.0%    12.6K        66.7%   0ms   0ms  3.0K
+Total              50.4K+ 100.0% $0.05+     6    3  50.0%   12.6K+        66.7% 320ms 1.80s 12.0K
+Bridge   0 recorded HTTP exchanges   7 model calls   0 refused   0 room estimates
+Home 1 ledger   2026-12-09T09:20:00Z to 2026-12-16T10:00:00Z
+Dot Account 1   worker served (0 limit refusals)   /   room unknown (0 limit refusals)
+* Cache share uses measured input only.
++ partial (3 usage gaps)  18 data notes (--notes)
 """,
     ("mixed", "--view activity"): """Partial bridge report
 Activity   Nov 16 to Dec 16 (UTC+00:00)
+Tokens 50.4K+   Turns 6   Refused 0   API value $0.05+
 Peak day 12-15 (2)   Longest streak 3 days   Busiest hour 09:00 (2)
 
 Events by week   2026-11-16 to 2026-12-16   . none   o O % # low to high
@@ -465,11 +474,15 @@ Local hour   /   Events
 09:00       2  #################################  21:00       0
 10:00       2  #################################  22:00       0
 11:00       1  ################                   23:00       0
-+ partial  Dot publishes no balance.  18 data notes (--notes)
+Bridge   0 recorded HTTP exchanges   7 model calls   0 refused   0 room estimates
+Home 1 ledger   2026-12-09T09:20:00Z to 2026-12-16T10:00:00Z
+Dot Account 1   worker served (0 limit refusals)   /   room unknown (0 limit refusals)
++ partial (3 usage gaps)  18 data notes (--notes)
 """,
     ("mixed", "--view health"): """Partial bridge report
 Health   Nov 16 to Dec 16 (UTC+00:00)
-Health excludes refusals before a turn starts. See gateway-access.jsonl.
+Tokens 50.4K+   Turns 6   Refused 0   API value $0.05+
+Health includes recorded refusals. They do not count as completed or failed turns.
 Throttled 2   Refused 0   Failovers 1   Hedges 1   Losing attempts 1
 
 Error code        Count   Share          14 days   Last seen (local)
@@ -484,12 +497,14 @@ Slowest models by p95 first output
 Model          Samples     p50     p95
 gpt-6-sol            2   320ms   1.80s
 gpt-6-luna           1     0ms     0ms
-+ partial  Dot publishes no balance.  18 data notes (--notes)
+Bridge   0 recorded HTTP exchanges   7 model calls   0 refused   0 room estimates
+Home 1 ledger   2026-12-09T09:20:00Z to 2026-12-16T10:00:00Z
+Dot Account 1   worker served (0 limit refusals)   /   room unknown (0 limit refusals)
++ partial (3 usage gaps)  18 data notes (--notes)
 """,
     ("one", ""): """Usage   Nov 16 to Dec 16 (UTC+00:00)            Dot and Codex together, at API list prices
-<$1           12.6K      1         1            1               66.7%          100.0%
-API value     Tokens     Turns     Sessions     Active days     From cache     Succeeded
-
+<$1           12.6K      1         1            1               66.7%            100.0%
+API value     Tokens     Turns     Sessions     Active days     Cache/input*     Succeeded
 Tokens per day    Peak 12.6K on Wed Dec 16    # Dot
   12.6K |                                                                               #####
         |                                                                               #####
@@ -506,18 +521,27 @@ gpt-6-sol           ####################   12.6K  $0.02      1   3.0K    8.0K   
 Credit pool                               Tokens   Cost  Turns   Share
 Dot                 ####################   12.6K  $0.02      1  100.0%
 More   --view activity   --view health   --by day   --by session   --by client
-Dot publishes no balance.  17 data notes (--notes)
+Bridge   0 recorded HTTP exchanges   1 model call   0 refused   0 room estimates
+Home 1 ledger   2026-12-16T10:00:00Z to 2026-12-16T10:00:00Z
+Dot Account 1   worker served (0 limit refusals)   /   room unknown (0 limit refusals)
+* Cache share uses measured input only.
+17 data notes (--notes)
 """,
     (
         "one",
         "--by model",
     ): """By model   Nov 16 to Dec 16 (UTC+00:00)            Dot and Codex together, at API list prices
-Model              Tokens  Share  Cost Turns Fail Fail % Tok/turn Cache   p50   p95 Input Read
-gpt-6-sol           12.6K 100.0% $0.02     1    0   0.0%    12.6K 66.7% 320ms 320ms  3.0K 8.0K
-Total               12.6K 100.0% $0.02     1    0   0.0%    12.6K 66.7% 320ms 320ms  3.0K 8.0K
-Dot publishes no balance.  17 data notes (--notes)
+Model              Tokens  Share  Cost Turns Fail Fail % Tok/turn Cache/input*   p50   p95 Input
+gpt-6-sol           12.6K 100.0% $0.02     1    0   0.0%    12.6K        66.7% 320ms 320ms  3.0K
+Total               12.6K 100.0% $0.02     1    0   0.0%    12.6K        66.7% 320ms 320ms  3.0K
+Bridge   0 recorded HTTP exchanges   1 model call   0 refused   0 room estimates
+Home 1 ledger   2026-12-16T10:00:00Z to 2026-12-16T10:00:00Z
+Dot Account 1   worker served (0 limit refusals)   /   room unknown (0 limit refusals)
+* Cache share uses measured input only.
+17 data notes (--notes)
 """,
     ("one", "--view activity"): """Activity   Nov 16 to Dec 16 (UTC+00:00)
+Tokens 12.6K   Turns 1   Refused 0   API value $0.02
 Peak day 12-16 (1)   Longest streak 1 day   Busiest hour 10:00 (1)
 
 Events by week   2026-11-16 to 2026-12-16   . none   o O % # low to high
@@ -543,10 +567,14 @@ Local hour   /   Events
 09:00       0                                     21:00       0
 10:00       1  #################################  22:00       0
 11:00       0                                     23:00       0
-Dot publishes no balance.  17 data notes (--notes)
+Bridge   0 recorded HTTP exchanges   1 model call   0 refused   0 room estimates
+Home 1 ledger   2026-12-16T10:00:00Z to 2026-12-16T10:00:00Z
+Dot Account 1   worker served (0 limit refusals)   /   room unknown (0 limit refusals)
+17 data notes (--notes)
 """,
     ("one", "--view health"): """Health   Nov 16 to Dec 16 (UTC+00:00)
-Health excludes refusals before a turn starts. See gateway-access.jsonl.
+Tokens 12.6K   Turns 1   Refused 0   API value $0.02
+Health includes recorded refusals. They do not count as completed or failed turns.
 Throttled 0   Refused 0   Failovers 0   Hedges 0   Losing attempts 0
 
 No errors recorded on selected attempts.
@@ -554,13 +582,15 @@ No errors recorded on selected attempts.
 Slowest models by p95 first output
 Model          Samples     p50     p95
 gpt-6-sol            1   320ms   320ms
-Dot publishes no balance.  17 data notes (--notes)
+Bridge   0 recorded HTTP exchanges   1 model call   0 refused   0 room estimates
+Home 1 ledger   2026-12-16T10:00:00Z to 2026-12-16T10:00:00Z
+Dot Account 1   worker served (0 limit refusals)   /   room unknown (0 limit refusals)
+17 data notes (--notes)
 """,
     ("failed", ""): """Partial bridge report
 Usage   Nov 16 to Dec 16 (UTC+00:00)            Dot and Codex together, at API list prices
-?             ?          1         1            1               ?              0.0%
-API value     Tokens     Turns     Sessions     Active days     From cache     Succeeded
-
+?             ?          1         1            1               ?                0.0%
+API value     Tokens     Turns     Sessions     Active days     Cache/input*     Succeeded
 Tokens per day    No measured tokens in these 14 days.
 
 Breakdown by Model           Token share  Turns
@@ -569,17 +599,25 @@ gpt-6-sol                    ?                1
 Credit pool                               Turns
 Dot                          ?                1
 More   --view activity   --view health   --by day   --by session   --by client
-+ partial (1 usage gaps)  ? unknown  Dot publishes no balance.  18 data notes (--notes)
+Bridge   0 recorded HTTP exchanges   1 model call   0 refused   0 room estimates
+Home 1 ledger   2026-12-16T10:00:00Z to 2026-12-16T10:00:00Z
+Dot Account 1   worker unknown (0 limit refusals)   /   room unknown (0 limit refusals)
+* Cache share uses measured input only.
++ partial (1 usage gaps)  ? unknown  18 data notes (--notes)
 """,
     ("failed", "--by model"): """Partial bridge report
 By model   Nov 16 to Dec 16 (UTC+00:00)            Dot and Codex together, at API list prices
 Model               Turns  Fail  Fail %
 gpt-6-sol               1     1  100.0%
 Total                   1     1  100.0%
-+ partial  Dot publishes no balance.  18 data notes (--notes)
+Bridge   0 recorded HTTP exchanges   1 model call   0 refused   0 room estimates
+Home 1 ledger   2026-12-16T10:00:00Z to 2026-12-16T10:00:00Z
+Dot Account 1   worker unknown (0 limit refusals)   /   room unknown (0 limit refusals)
++ partial  18 data notes (--notes)
 """,
     ("failed", "--view activity"): """Partial bridge report
 Activity   Nov 16 to Dec 16 (UTC+00:00)
+Tokens ?   Turns 1   Refused 0   API value ?
 Peak day 12-16 (1)   Longest streak 1 day   Busiest hour 10:00 (1)
 
 Events by week   2026-11-16 to 2026-12-16   . none   o O % # low to high
@@ -605,11 +643,15 @@ Local hour   /   Events
 09:00       0                                     21:00       0
 10:00       1  #################################  22:00       0
 11:00       0                                     23:00       0
-+ partial  Dot publishes no balance.  18 data notes (--notes)
+Bridge   0 recorded HTTP exchanges   1 model call   0 refused   0 room estimates
+Home 1 ledger   2026-12-16T10:00:00Z to 2026-12-16T10:00:00Z
+Dot Account 1   worker unknown (0 limit refusals)   /   room unknown (0 limit refusals)
++ partial (1 usage gaps)  ? unknown  18 data notes (--notes)
 """,
     ("failed", "--view health"): """Partial bridge report
 Health   Nov 16 to Dec 16 (UTC+00:00)
-Health excludes refusals before a turn starts. See gateway-access.jsonl.
+Tokens ?   Turns 1   Refused 0   API value ?
+Health includes recorded refusals. They do not count as completed or failed turns.
 Throttled 0   Refused 0   Failovers 0   Hedges 0   Losing attempts 0
 
 Error code        Count    Share          14 days   Last seen (local)
@@ -621,37 +663,50 @@ Cancelled             0
 
 Slowest models by p95 first output
 First output unknown. No timing samples.
-+ partial  Dot publishes no balance.  18 data notes (--notes)
+Bridge   0 recorded HTTP exchanges   1 model call   0 refused   0 room estimates
+Home 1 ledger   2026-12-16T10:00:00Z to 2026-12-16T10:00:00Z
+Dot Account 1   worker unknown (0 limit refusals)   /   room unknown (0 limit refusals)
++ partial (1 usage gaps)  ? unknown  18 data notes (--notes)
 """,
     ("empty", ""): """Partial bridge report  /  Missing or incomplete bridge
 Usage   Nov 16 to Dec 16 (UTC+00:00)            Dot and Codex together, at API list prices
-?             ?          ?         ?            ?               ?              ?
-API value     Tokens     Turns     Sessions     Active days     From cache     Succeeded
+?             ?          ?         ?            ?               ?                ?
+API value     Tokens     Turns     Sessions     Active days     Cache/input*     Succeeded
 No usage recorded in this window.
 More   --view activity   --view health   --by day   --by session   --by client
-+ partial  ? unknown  Dot publishes no balance.  18 data notes (--notes)
+Bridge   0 recorded HTTP exchanges   unknown model calls   0 refused   0 room estimates
+Dot Account 1   worker unknown (0 limit refusals)   /   room unknown (0 limit refusals)
+* Cache share uses measured input only.
++ partial  ? unknown  18 data notes (--notes)
 """,
     ("empty", "--by model"): """Partial bridge report  /  Missing or incomplete bridge
 By model   Nov 16 to Dec 16 (UTC+00:00)            Dot and Codex together, at API list prices
 No usage recorded in this window.
-+ partial  Dot publishes no balance.  18 data notes (--notes)
+Bridge   0 recorded HTTP exchanges   unknown model calls   0 refused   0 room estimates
+Dot Account 1   worker unknown (0 limit refusals)   /   room unknown (0 limit refusals)
++ partial  18 data notes (--notes)
 """,
     ("empty", "--view activity"): """Partial bridge report  /  Missing or incomplete bridge
 Activity   Nov 16 to Dec 16 (UTC+00:00)
+Tokens ?   Turns ?   Refused 0   API value ?
 No dated activity recorded in this window.
-+ partial  Dot publishes no balance.  18 data notes (--notes)
+Bridge   0 recorded HTTP exchanges   unknown model calls   0 refused   0 room estimates
+Dot Account 1   worker unknown (0 limit refusals)   /   room unknown (0 limit refusals)
++ partial  ? unknown  18 data notes (--notes)
 """,
     ("empty", "--view health"): """Partial bridge report  /  Missing or incomplete bridge
 Health   Nov 16 to Dec 16 (UTC+00:00)
-Health excludes refusals before a turn starts. See gateway-access.jsonl.
+Tokens ?   Turns ?   Refused 0   API value ?
+Health includes recorded refusals. They do not count as completed or failed turns.
 No bridge attempts in this window. Run dot_bridge usage --source bridge --view health --since 90d.
-+ partial  Dot publishes no balance.  18 data notes (--notes)
+Bridge   0 recorded HTTP exchanges   unknown model calls   0 refused   0 room estimates
+Dot Account 1   worker unknown (0 limit refusals)   /   room unknown (0 limit refusals)
++ partial  ? unknown  18 data notes (--notes)
 """,
     ("unpriced", ""): """Partial bridge report
 Usage   Nov 16 to Dec 16 (UTC+00:00)            Dot and Codex together, at API list prices
-Unpriced      12.6K      1         1            1               66.7%          100.0%
-API value     Tokens     Turns     Sessions     Active days     From cache     Succeeded
-
+Unpriced      12.6K      1         1            1               66.7%            100.0%
+API value     Tokens     Turns     Sessions     Active days     Cache/input*     Succeeded
 Tokens per day    Peak 12.6K on Wed Dec 16    # Dot
   12.6K |                                                                               #####
         |                                                                               #####
@@ -668,17 +723,26 @@ new-model           ####################   12.6K  Unpriced      1   3.0K    8.0K
 Credit pool                               Tokens      Cost  Turns   Share
 Dot                 ####################   12.6K  Unpriced      1  100.0%
 More   --view activity   --view health   --by day   --by session   --by client
-+ partial  Dot publishes no balance.  18 data notes (--notes)
+Bridge   0 recorded HTTP exchanges   1 model call   0 refused   0 room estimates
+Home 1 ledger   2026-12-16T10:00:00Z to 2026-12-16T10:00:00Z
+Dot Account 1   worker served (0 limit refusals)   /   room unknown (0 limit refusals)
+* Cache share uses measured input only.
++ partial  18 data notes (--notes)
 """,
     ("unpriced", "--by model"): """Partial bridge report
 By model   Nov 16 to Dec 16 (UTC+00:00)            Dot and Codex together, at API list prices
-Model              Tokens  Share     Cost Turns Fail Fail % Tok/turn Cache   p50   p95 Input Read
-new-model           12.6K 100.0% Unpriced     1    0   0.0%    12.6K 66.7% 320ms 320ms  3.0K 8.0K
-Total               12.6K 100.0% Unpriced     1    0   0.0%    12.6K 66.7% 320ms 320ms  3.0K 8.0K
-+ partial  Dot publishes no balance.  18 data notes (--notes)
+Model              Tokens  Share     Cost Turns Fail Fail % Tok/turn Cache/input*   p50   p95 Input
+new-model           12.6K 100.0% Unpriced     1    0   0.0%    12.6K        66.7% 320ms 320ms  3.0K
+Total               12.6K 100.0% Unpriced     1    0   0.0%    12.6K        66.7% 320ms 320ms  3.0K
+Bridge   0 recorded HTTP exchanges   1 model call   0 refused   0 room estimates
+Home 1 ledger   2026-12-16T10:00:00Z to 2026-12-16T10:00:00Z
+Dot Account 1   worker served (0 limit refusals)   /   room unknown (0 limit refusals)
+* Cache share uses measured input only.
++ partial  18 data notes (--notes)
 """,
     ("unpriced", "--view activity"): """Partial bridge report
 Activity   Nov 16 to Dec 16 (UTC+00:00)
+Tokens 12.6K   Turns 1   Refused 0   API value Unpriced
 Peak day 12-16 (1)   Longest streak 1 day   Busiest hour 10:00 (1)
 
 Events by week   2026-11-16 to 2026-12-16   . none   o O % # low to high
@@ -704,11 +768,15 @@ Local hour   /   Events
 09:00       0                                     21:00       0
 10:00       1  #################################  22:00       0
 11:00       0                                     23:00       0
-+ partial  Dot publishes no balance.  18 data notes (--notes)
+Bridge   0 recorded HTTP exchanges   1 model call   0 refused   0 room estimates
+Home 1 ledger   2026-12-16T10:00:00Z to 2026-12-16T10:00:00Z
+Dot Account 1   worker served (0 limit refusals)   /   room unknown (0 limit refusals)
++ partial  18 data notes (--notes)
 """,
     ("unpriced", "--view health"): """Partial bridge report
 Health   Nov 16 to Dec 16 (UTC+00:00)
-Health excludes refusals before a turn starts. See gateway-access.jsonl.
+Tokens 12.6K   Turns 1   Refused 0   API value Unpriced
+Health includes recorded refusals. They do not count as completed or failed turns.
 Throttled 0   Refused 0   Failovers 0   Hedges 0   Losing attempts 0
 
 No errors recorded on selected attempts.
@@ -716,6 +784,9 @@ No errors recorded on selected attempts.
 Slowest models by p95 first output
 Model          Samples     p50     p95
 new-model            1   320ms   320ms
-+ partial  Dot publishes no balance.  18 data notes (--notes)
+Bridge   0 recorded HTTP exchanges   1 model call   0 refused   0 room estimates
+Home 1 ledger   2026-12-16T10:00:00Z to 2026-12-16T10:00:00Z
+Dot Account 1   worker served (0 limit refusals)   /   room unknown (0 limit refusals)
++ partial  18 data notes (--notes)
 """,
 }

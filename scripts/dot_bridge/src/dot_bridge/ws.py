@@ -284,6 +284,8 @@ def _extract_server_notice(body: dict[str, Any]) -> str | None:
     msg = body.get("message") if isinstance(body.get("message"), dict) else body
     meta = msg.get("message_metadata") if isinstance(msg.get("message_metadata"), dict) else {}
     notice = meta.get("server_notice") or msg.get("server_notice") or body.get("server_notice")
+    if str(notice).strip() == "orbit_daily_limit" and meta.get("server_notice") != "orbit_daily_limit":
+        return None
     return str(notice).strip() if isinstance(notice, str) and notice.strip() else None
 
 

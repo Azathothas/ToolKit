@@ -84,14 +84,17 @@ def test_member_failure_replay(tmp_path, bundle, monkeypatch):
     member = call(a, "result", name="fast")
     assert not member["isError"] and member["structuredContent"]["outcome"] == "worker_failure"
     page = member["structuredContent"]
-    assert page["next_call"]["arguments"]["name"] == "fast" and page["next_call"]["tool"] == "agent_send"
-    assert page["next_call"]["required"] == ["message"]
+    assert page["next_call"] == dw.read_call(dict(id=page["generation_id"]), "tests", 1, ack=True)
+    inspected = call(a, "result", **page["next_call"]["arguments"])["structuredContent"]
+    assert inspected["next_call"]["tool"] == "agent_spawn" and inspected["retry_safe"]
+    assert set(inspected["next_call"]["required"]) == set(args)
     batch = call(a, "result", name="team")["structuredContent"]
     assert batch["error_code"] == "batch_failed" and batch["error"].count("Every assignment failed") == 1
     assert not batch["partial"]
     assert {m["error_code"] for m in batch["failed_members"]} == {"worker_unavailable", "validation_error"}
     replay = call(a, "spawn", **args)
     assert not replay["isError"] and replay["structuredContent"]["member_actions"] == batch["member_actions"]
+    assert [a["name"] for a in replay["structuredContent"]["assignments"]] == ["fast", "tests"]
     a.close()
 
 
@@ -218,7 +221,7 @@ def test_foreign_rows_and_closed(tmp_path, bundle):
     _team(a)
     _wait(a)
     assert not call(b, "wait", timeout=0)["structuredContent"]["agents"]
-    foreign = call(b, "list", compact=True)["structuredContent"]["agents"][0]
+    foreign = call(b, "list", name="team", compact=True)["structuredContent"]["agents"][0]
     assert not foreign["mine"] and "age_s" in foreign and foreign["owner_host"]
     row = a.team._load(a.team._path("team"))
     call(a, "close", name="team")
@@ -244,7 +247,7 @@ def test_dropped_waits_for_cancel(dispatcher):
     assert list(d.team._unread(row))
 
 
-def test_actions():
+def test_actions(dispatcher):
     info = dict(
         status="failed",
         error_code="upstream_unavailable",
@@ -257,18 +260,30 @@ def test_actions():
         ),
     )
     t = dict(turn=2, status="failed", assignment="a", settings={"confirmed": {"a": info}})
-    row = dict(name="batch", helpers=["a", "b"], workers={"a": {}}, pending_turns={"3": ["b"]})
-    page = agents.AgentTeam._turn_advice(row, t)
-    assert page["next_call"]["arguments"] == {"name": "a"} and "fresh" in page["suggested_action"]
-    row["turns"] = [dict(turn=4, parts={"a": "ok"})]
-    assert agents.AgentTeam._turn_advice(row, t)["next_call"] == dict(
-        tool="agent_result", arguments=dict(name="a", turn=2, verbose=True)
-    )
+    team = dispatcher[0].team
+    row = dict(id="g", name="batch", helpers=["a", "b"], workers={"a": {}}, pending_turns={"3": ["b"]}, turns=[t])
+    page = team._turn_advice(row, t)
+    assert page["next_call"]["arguments"]["name"] == "a" and "fresh" in page["suggested_action"]
+    assert page["next_call"]["arguments"]["request_key"] and not page["request_key_reusable"]
+    row["turns"].append(dict(turn=4, status="completed", parts={"a": "ok"}))
+    # The failed turn still owes an empty status receipt before the newer answer.
+    assert team._turn_advice(row, t)["next_call"] == dw.read_call(row, "a", 2, ack=True)
+    team.seen.add(agents.delivery_ledger.cursor(row, t, "a"))
+    assert team._turn_advice(row, t)["next_call"] == dw.read_call(row, "a", 4, ack=True)
     row["inflight"] = {"5": ["a"]}
-    assert agents.AgentTeam._turn_advice(row, t)["later_turns"] == [4, 5]
-    managed = dict(name="batch", helpers=["a", "b"], environment={"mode": "managed"})
+    assert team._turn_advice(row, t)["later_turns"] == [4, 5]
+    assert team._turn_advice(row, t)["next_call"]["tool"] == "agent_wait"
     for state in [info, dict(status="needs_input")]:
-        assert agents._member_action(managed, t, "a", state)["next_call"]["tool"] == "agent_spawn"
+        first = dict(
+            turn=1,
+            status=state["status"],
+            parts={"a": "which?" if state != info else ""},
+            settings={"confirmed": {"a": state}},
+        )
+        managed = dict(id="g", name="batch", helpers=["a", "b"], environment={"mode": "managed"}, turns=[first])
+        action = team._guidance(managed, "a")
+        assert action["next_call"]["tool"] == ("agent_spawn" if state == info else "agent_send")
+        assert action["next_call"]["arguments"]["expected_generation_id"] == "g"
 
 
 def test_managed_questions(dispatcher):
@@ -289,6 +304,7 @@ def test_queue_and_phase(dispatcher):
 
     row = dict(
         name="team",
+        turn=1,
         helpers=["a", "b", "c"],
         status="running",
         queue_order=1,
@@ -403,21 +419,20 @@ def test_broadcast_refusal_only_retries_one(tmp_path, bundle):
     page = result["structuredContent"]
     assert not result["isError"] and page["submission"] == "rejected"
     assert page["remote_archive"] == "not_needed" and page["retry_safe"]
-    assert page["next_call"]["arguments"] == {"name": "tests"}
+    retry = page["next_call"]
+    assert retry["tool"] == "agent_send" and retry["arguments"]["name"] == "tests"
+    assert retry["arguments"]["expected_generation_id"] == page["generation_id"]
+    assert retry["arguments"]["request_key"] and not page["request_key_reusable"]
     bundle.asb.add_user_message = real
-    call(a, "send", name="tests", message="again")
+    assert not call(a, "send", message="again", **retry["arguments"])["isError"]
     _wait(a, ("tests",))
     earlier = call(a, "result", name="team", turn=2)["structuredContent"]
-    assert next(m for m in earlier["member_actions"] if m["name"] == "tests")["next_call"]["arguments"] == {
-        "name": "tests",
-        "turn": 2,
-        "verbose": True,
-        "expected_generation_id": earlier["generation_id"],
-    }
+    assert earlier["next_call"] is None and not earlier.get("retry_safe")
+    assert call(a, "result", name="tests", turn=3)["structuredContent"]["status"] == "completed"
     a.close()
 
 
-def test_refuse_uncertain_member():
+def test_refuse_uncertain_member(dispatcher):
     info = dict(
         status="failed",
         error_code="upstream_unavailable",
@@ -434,9 +449,13 @@ def test_refuse_uncertain_member():
         ],
     )
     with pytest.raises(BridgeError, match="worker") as failure:
-        dw.refuse_missing_history(row, "a")
+        dispatcher[0].team._check_history(dict(row, id="g"), "a")
     assert failure.value.code == "worker_lost"
-    assert "agent_spawn" not in str(failure.value) and failure.value.details["next_call"]["tool"] == "agent_list"
+    assert "agent_spawn" not in str(failure.value) and not failure.value.details["retry_safe"]
+    assert failure.value.details["next_call"] == dw.read_call(dict(id="g"), "b", 1, ack=True)
+    assert dispatcher[0].team._guidance(dict(row, id="g"), "a")["next_call"] == dw.read_call(
+        dict(id="g"), "a", 1, verbose=True, ack=True
+    )
     dw.refuse_missing_history(row, "b")
 
 

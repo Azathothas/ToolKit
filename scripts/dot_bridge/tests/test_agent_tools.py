@@ -78,6 +78,15 @@ def test_shared_inbox_archive_retry_and_restart(tmp_path, bundle):
     assert not call(b, "send", name="alpha", message="next")["isError"]
     assert call(b, "wait", timeout=2)["content"][0]["text"] == "two"
     assert bundle.asb.run_turn.call_args.kwargs["thread_id"] == "worker-thread"
+    # Seeing the last page did not deliver the gap after the first page.
+    page = call(b, "close", name="alpha")["structuredContent"]
+    assert page["status"] == "unread_results"
+    for offset in range(3000, 100000, 3000):
+        step = page["next_call"]
+        assert step["tool"] == "agent_result" and step["arguments"]["offset"] == offset
+        page = call(b, "result", **step["arguments"])["structuredContent"]
+        assert page["text"] == "A" * min(3000, 100000 - offset)
+    assert page["eof"]
     bundle.asb.archive_thread.side_effect = BackendError("offline")
     assert call(b, "close", name="alpha")["isError"]
     assert call(b, "list")["structuredContent"]["agents"]

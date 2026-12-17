@@ -64,6 +64,7 @@ def codex_world(tmp_path, monkeypatch):
 def _run(argv, capsys, stdin=""):
     previous = sys.stdin
     sys.stdin = io.StringIO(stdin)
+    sys.stdin.isatty = lambda: bool(stdin)
     try:
         code = main(argv)
     finally:
@@ -329,7 +330,7 @@ NOT_OFFLINE = {
     "download", "elicitation", "env", "environment", "exec", "exec-recorder", "fleet", "gateway", "install-provider",
     "list", "logs", "mark-read", "mcp", "mcp-probe", "models", "plugins", "project", "quota", "react", "read",
     "runtime", "send", "serve", "tailnet", "threads", "upload", "usage", "use", "watch", "watch-codex",
-    "workers", "claude",
+    "workers", "claude", "pool",  # Pool creation needs two accounts. Both JSON forms run in test_fix29_m5.
 }  # fmt: skip
 
 

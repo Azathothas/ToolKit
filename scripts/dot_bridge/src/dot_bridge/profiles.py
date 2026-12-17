@@ -315,6 +315,7 @@ class Member:
 
     profile: ProfileContext
     account: str
+    workspace: str | None = None
 
     def verify_account(self, account_id: str) -> None:
         """Detect a different login on an already resolved member's client."""
@@ -332,6 +333,7 @@ class PoolConfig:
     principals: frozenset[str]
     probe: bool
     root: Path
+    labels: tuple[str, ...] = ()
 
 
 def _unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -353,10 +355,10 @@ def _labels(values: Any) -> list[str]:
     return values
 
 
-def _pool_member(base: ProfileContext, name: str) -> Member:
+def _pool_member(base: ProfileContext, name: str, *, by_user=False) -> Member:
     from hashlib import sha256
 
-    from .auth import load_auth_file
+    from .auth import AuthManager, load_auth_file
     from .errors import AuthError
 
     matches = [p for p in base.discovered if any(name.casefold() == label.casefold() for label in (p.name, *p.aliases))]
@@ -365,7 +367,7 @@ def _pool_member(base: ProfileContext, name: str) -> Member:
     info = matches[0]
     home = info.codex_home.resolve(strict=True)
     try:
-        creds = load_auth_file(home)
+        creds = AuthManager(home).read(refresh_if_expired=False) if by_user else load_auth_file(home)
     except AuthError:
         raise ProfileIsolationError("Cannot identify the signed-in Dot pool account.") from None
     account = creds.account_id.strip().casefold()
@@ -374,28 +376,69 @@ def _pool_member(base: ProfileContext, name: str) -> Member:
         raise ProfileIsolationError("Inconsistent Dot pool account identity.")
     # Do not inherit the server's allow_cross_profile flag, profile index or aliases.
     ctx = ProfileContext(info.name, home, "dot-pool", info.email, home, discovered=(info,))
-    return Member(ctx, sha256(account.encode()).hexdigest())
+    workspace = sha256(account.encode()).hexdigest()
+    if by_user:
+        from .dot_limits import identity
+
+        pair = identity(creds)
+        if not pair:
+            raise ProfileIsolationError("Workspace-user pools require matching workspace and user claims.")
+        return Member(ctx, sha256(pair.encode()).hexdigest(), workspace)
+    return Member(ctx, workspace)
 
 
-def load_dot_pool(base: ProfileContext, pool_id: str | None) -> PoolConfig | None:
-    """Freeze an explicitly consented pool once at startup, independent of caller overrides."""
-    from hashlib import sha256
+MANAGED_PRINCIPAL = "managed-gateway"
 
-    if pool_id is None:
-        return None
-    folder = base.codex_home / ".dot_bridge"
+
+def validate_pool_name(name: str) -> None:
+    import re
+
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", name):
+        raise ValidationError("Invalid managed Dot pool name.")
+
+
+POOL_CONSENT = (
+    "History sharing is inside dot_bridge only. On failover, dot_bridge sends this conversation's history "
+    "to the other member's account as that user's own private thread. Nothing is shared in the ChatGPT workspace."
+)
+
+
+def _pool_entries(path: Path, *, creating=False) -> list[dict[str, Any]]:
     try:
-        pools = json.loads(
-            (folder / "dot-pools.json").read_text(encoding="utf-8-sig"), object_pairs_hook=_unique_fields
-        )
+        pools = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=_unique_fields)
+    except FileNotFoundError:
+        if creating:
+            return []
+        raise ValidationError("Cannot read Dot pool configuration.") from None
     except (OSError, ValueError):
         raise ValidationError("Cannot read Dot pool configuration.") from None
     if not isinstance(pools, list):
         raise ValidationError("Expected an array of Dot pools.")
+    return pools
+
+
+def load_dot_pool(base: ProfileContext, pool_id: str | None) -> PoolConfig | None:
+    """Freeze an explicitly consented pool once at startup, independent of caller overrides."""
+    if pool_id is None:
+        return None
+    return _resolve_pool(base, pool_id, _pool_entries(base.codex_home / ".dot_bridge" / "dot-pools.json"))
+
+
+def _resolve_pool(base: ProfileContext, pool_id: str, pools: list[dict[str, Any]]) -> PoolConfig:
+    from hashlib import sha256
+
+    folder = base.codex_home / ".dot_bridge"
     ids: set[str] = set()
     selected = None
     for entry in pools:
-        if not isinstance(entry, dict) or entry.keys() - {"id", "members", "principals", "share_history", "probe"}:
+        if not isinstance(entry, dict) or entry.keys() - {
+            "id",
+            "members",
+            "principals",
+            "share_history",
+            "probe",
+            "member_key",
+        }:
             raise ValidationError("Invalid Dot pool fields.")
         label = _labels([entry.get("id")])[0]
         if label.casefold() in ids:
@@ -414,12 +457,56 @@ def load_dot_pool(base: ProfileContext, pool_id: str | None) -> PoolConfig | Non
     names = _labels(selected.get("members"))
     if any(name.casefold() in ids for name in names):
         raise ProfileIsolationError("Nested Dot pools are not allowed.")
-    members = tuple(_pool_member(base, name) for name in names)
+    mode = selected.get("member_key", "account")
+    if mode not in ("account", "workspace_user"):
+        raise ValidationError("Expected member_key account or workspace_user.")
+    members = tuple(_pool_member(base, name, by_user=mode == "workspace_user") for name in names)
+    if len({m.workspace for m in members}) != 1:
+        raise ProfileIsolationError("Workspace-user pools require a single workspace.")
     homes = [m.profile.codex_home for m in members]
     if len(set(homes)) != len(homes) or len({m.account for m in members}) != len(members):
         raise ProfileIsolationError("Dot pool members must have distinct homes and accounts.")
     identities = [(m.profile.name, os.path.normcase(str(m.profile.codex_home)), m.account) for m in members]
     revision = sha256(json.dumps([pool_id, identities, sorted(principals), probe]).encode()).hexdigest()
     return PoolConfig(
-        pool_id, revision, members, principals, probe, folder / "pools" / sha256(pool_id.encode()).hexdigest()
+        pool_id,
+        revision,
+        members,
+        principals,
+        probe,
+        folder / "pools" / sha256(pool_id.encode()).hexdigest(),
+        tuple(names),
     )
+
+
+def create_pool(base: ProfileContext, name: str, members: list[str], *, same_workspace: bool, share_history: bool):
+    from filelock import FileLock
+
+    from .analytics import _ensure_private_dir
+    from .fileio import atomic_write_text
+
+    if not same_workspace or not share_history:
+        raise ValidationError(f"Pool creation requires --same-workspace and --share-history. {POOL_CONSENT}")
+    validate_pool_name(name)
+    if len(_labels(members)) < 2:
+        raise ValidationError("Specify at least two Dot pool members.")
+    root = base.codex_home / ".dot_bridge"
+    _ensure_private_dir(root)
+    path = root / "dot-pools.json"
+    with FileLock(str(root / "gateway.lock"), timeout=30):
+        pools = _pool_entries(path, creating=True)
+        pools.append(
+            dict(
+                id=name,
+                members=members,
+                principals=[MANAGED_PRINCIPAL],
+                member_key="workspace_user",
+                share_history=True,
+            )
+        )
+        _resolve_pool(base, name, pools)
+        # A new pool name must not turn a pre-existing member into a nested pool.
+        if any(name.casefold() in {m.casefold() for m in _labels(p.get("members"))} for p in pools[:-1]):
+            raise ValidationError("Pool name conflicts with an existing Dot pool member.")
+        atomic_write_text(path, json.dumps(pools, indent=2) + "\n", private=True)
+    return {"pool": name, "members": members, "consent": POOL_CONSENT}

@@ -224,6 +224,8 @@ def test_failed_export_consent_preserves_verified_files(team, monkeypatch, tmp_p
     assert refusal["files_status"] == "complete" and refusal["answer_status"] == "failed"
     assert not (tmp_path / "out").exists()
     args = refusal["next_call"]["arguments"]
+    assert args["ack"] and not args.get("export_artifacts")
+    args = a.call("result", args, CTX)["next_call"]["arguments"]
     assert args["allow_partial"] and args["expected_generation_id"] == r["id"]
     assert len(a.call("result", args, CTX)["written"]) == 3
     assert len(reads) == 3
@@ -267,7 +269,8 @@ def test_peer_progress_distinguishes_never_captured(team, monkeypatch, tmp_path)
         (progress,) = seen
         assert progress["files_status"] == "collecting"
         assert progress["capture"]["workspace_reachable"] and progress["never_captured"] == PATHS
-        assert progress["next_call"]["tool"] == "agent_result"
+        assert progress["next_call"]["tool"] == "agent_wait"
+        assert progress["next_call"]["arguments"]["expected_generation_id"] == row["id"]
         assert len(reads) == 3
     finally:
         a.close()

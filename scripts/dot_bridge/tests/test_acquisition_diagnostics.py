@@ -101,7 +101,14 @@ def test_lost_mutation_reply_never_replayed(workers, stage):
     page = wait_ready(d, ["lost"])[0]
     rpc.assert_called_once()
     assert page["error_stage"] == stage and not page["retry_safe"]
-    assert page["next_call"] == {"tool": "agent_list", "arguments": {}}
+    step = page["next_call"]
+    assert step == dict(
+        tool="agent_result",
+        arguments=dict(name="lost", turn=1, verbose=True, ack=True, expected_generation_id=page["generation_id"]),
+    )
+    checked = tool(d, "result", **step["arguments"])["structuredContent"]
+    assert checked["next_call"] is None and not checked["retry_safe"]
+    rpc.assert_called_once()
     assert page["remote_thread_created" if stage == "fork" else "remote_turn_created"] is None
     assert ledger.read_records()[0]["retryable"] is False
     close = tool(d, "close", name="lost")["structuredContent"]

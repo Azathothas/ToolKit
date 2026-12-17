@@ -159,14 +159,27 @@ def test_dispatch_without_receipt_never_guesses(dispatcher, monkeypatch):
     assert call(d, "spawn", **SPAWN)["replayed"]
 
 
+def check_recovered_pair(d, page):
+    read = page["next_call"]
+    assert read["arguments"]["name"] == "left" and read["arguments"]["ack"]
+    left = call(d, "result", **read["arguments"])
+    assert left["text"] == "FAST"
+    step = left["next_call"]
+    assert step == dict(
+        tool="agent_result",
+        arguments=dict(name="right", turn=1, verbose=True, ack=True, expected_generation_id=page["generation_id"]),
+    )
+    right = call(d, "result", **step["arguments"])
+    assert not right["retry_safe"] and right["next_call"] is None
+
+
 def test_mixed_batch_preserves_roster(dispatcher, monkeypatch):
     d, _ = dispatcher
     interrupted(dispatcher, monkeypatch, batch=True)
     call(d, "adopt", name="team")
     page = call(d, "result", name="team", turn=1, verbose=True)
     assert {a["name"]: a["status"] for a in page["assignments"]} == {"left": "completed", "right": "interrupted"}
-    assert page["next_call"]["arguments"]["name"] == "right"
-    assert call(d, "result", name="left")["text"] == "FAST"
+    check_recovered_pair(d, page)
 
 
 @pytest.mark.parametrize("compact", [True, False])
@@ -175,9 +188,11 @@ def test_orphan_advice(dispatcher, compact):
     call(d, "spawn", **SPAWN)
     wait_ready(d, ["team"])
     orphan(d, snapshot(d))
-    row = call(d, "list", compact=compact)["agents"][0]
+    row = call(d, "list", name="team", compact=compact)["agents"][0]
     assert row["status"] == "orphaned" and "agent_close" not in row["recovery"]
-    assert row["next_call"] == {"tool": "agent_adopt", "arguments": {"name": "team"}}
+    assert row["next_call"] == dict(
+        tool="agent_adopt", arguments=dict(name="team", expected_generation_id=row["generation_id"])
+    )
 
 
 def test_last_successful_extracts_valid_files(dispatcher, tmp_path):
@@ -275,8 +290,13 @@ def test_unkeyed_early_loss_has_working_retry(dispatcher, monkeypatch):
     orphan(d, initial)
     call(d, "adopt", name="team")
     page = call(d, "result", name="team", turn=1)
-    assert page["next_call"]["tool"] == "agent_send"
-    assert call(d, "send", name="team", message="pear")["turn"] == 2
+    step = page["next_call"]
+    assert step["tool"] == "agent_spawn" and step["template"] and "prompt" in step["required"]
+    assert step["arguments"]["request_key"] and step["arguments"]["expected_generation_id"] == page["generation_id"]
+    assert wait_ready(d, ["team"])[0]["status"] == "interrupted"
+    assert call(d, "spawn", prompt="pear", **step["arguments"])["turn"] == 2
+    done = wait_ready(d, ["team"])[0]
+    assert done["turn"] == 2 and done["status"] == "completed"
 
 
 def test_timeout_override_in_batch(dispatcher, monkeypatch):
@@ -295,7 +315,9 @@ def test_orphan_pending_result(dispatcher, monkeypatch):
     d, _ = dispatcher
     interrupted(dispatcher, monkeypatch)
     page = call(d, "result", name="team", turn=1)
-    assert page["next_call"] == {"tool": "agent_adopt", "arguments": {"name": "team"}}
+    assert page["next_call"] == dict(
+        tool="agent_adopt", arguments=dict(name="team", expected_generation_id=page["generation_id"])
+    )
 
 
 def test_unknown_read_then_completed_is_waitable(dispatcher, monkeypatch):
@@ -305,9 +327,11 @@ def test_unknown_read_then_completed_is_waitable(dispatcher, monkeypatch):
     page = call(d, "wait", names=["team"], timeout=0)["ready"][0]
     assert page["status"] == "interrupted"
     b.asb.listed_turns[req["thread"]] = [terminal(req["turn"])]
-    assert call(d, "result", **page["next_call"]["arguments"])["status"] == "completed"
-    again = call(d, "wait", names=["team"], timeout=0)
-    assert [r["text"] for r in again["ready"]] == ["PEAR"]
+    assert page["next_call"]["arguments"]["ack"]
+    recovered = call(d, "result", **page["next_call"]["arguments"])
+    assert recovered["status"] == "completed" and recovered["text"] == "PEAR" and recovered["acknowledged"]
+    assert not call(d, "wait", names=["team"], timeout=0)["ready"]
+    assert call(d, "result", name="team", turn=1)["text"] == "PEAR"
 
 
 def test_repeated_adopt_refreshes_unknown(dispatcher, monkeypatch):
@@ -374,10 +398,18 @@ def test_only_unsubmitted_batch_member_can_retry(dispatcher, monkeypatch):
     call(d, "adopt", name="team")
     page = call(d, "result", name="team", turn=1)
     assert not page["retry_safe"]
-    assert page["next_call"]["tool"] == "agent_send"
-    assert page["next_call"]["arguments"]["name"] == "right"
+    assert page["next_call"]["tool"] == "agent_result"
+    left = call(d, "result", **page["next_call"]["arguments"])
+    assert left["text"] == "FAST"
     own = call(d, "result", name="right", turn=1)
-    assert own["next_call"]["arguments"]["name"] == "right" and own["retry_safe"]
+    retry = own["next_call"]
+    assert retry == left["next_call"] and retry["tool"] == "agent_spawn" and own["retry_safe"]
+    assert "assignments" in retry["required"] and retry["arguments"]["request_key"] != SPAWN["request_key"]
+    assert wait_ready(d, ["right"])[0]["status"] == "interrupted"
+    before = len(dispatcher[1].asb.added)
+    assert call(d, "spawn", **(dict(SPAWN, assignments=PAIR) | retry["arguments"]))["turn"] == 2
+    assert wait_ready(d, ["right"])[-1]["status"] == "completed"
+    assert len(dispatcher[1].asb.added) == before + 1 and call(d, "result", name="left")["text"] == "FAST"
 
 
 def test_close_recovering_never_claims_remote_cancel(dispatcher, monkeypatch):
@@ -498,7 +530,7 @@ def test_sparse_legacy_batch_keeps_original_roster(dispatcher, monkeypatch):
     call(d, "adopt", name="team")
     result = call(d, "result", name="team", turn=1, verbose=True)
     assert roster(result) == [("left", "completed"), ("right", "interrupted")]
-    assert result["next_call"]["arguments"]["name"] == "right"
+    check_recovered_pair(d, result)
 
 
 def test_targeted_turn_does_not_invent_peer_completion(dispatcher):

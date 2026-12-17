@@ -336,7 +336,9 @@ def test_manual_build_repairs_pending_update(tmp_path, monkeypatch):
     cfg = ready_config(install_script="old")
     service = ConfigAsb([cfg])
 
-    def update(*args):
+    def update(self, config_id, spec, *, expected_upgrade, before_write):
+        assert expected_upgrade is None
+        before_write()
         cfg.update(ready_config())
         return cfg
 

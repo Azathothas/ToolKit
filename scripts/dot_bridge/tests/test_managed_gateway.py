@@ -39,6 +39,68 @@ def _wired_home(tmp_path: Path, port: int) -> Path:
     return home
 
 
+def test_default_save_is_readable_by_016(tmp_path):
+    root = tmp_path / ".dot_bridge"
+    root.mkdir()
+    settings, _ = gw.gateway_settings(None, _free_port(), environ={})
+    assert gw._save_settings(root, settings)
+    saved = json.loads((root / "gateway-settings.json").read_text())
+    known_016 = {
+        "mode",
+        "port",
+        "fallback",
+        "max_body_mib",
+        "rate_limit_per_minute",
+        "default_model",
+        "default_effort",
+        "default_context_window",
+        "codex_bin",
+        "worker_strategy",
+        "worker_max",
+        "worker_environment",
+        "expose_cloud_models",
+        "codex_cli_version",
+        "desktop_version",
+        "client_version",
+        "base_url",
+        "asb_url",
+        "worker_spares",
+        "worker_subagents",
+        "allow_codex_credits",
+        "usage_passthrough",
+        "expose_max_models",
+        "idle_refresh_days",
+        "confirm_wait_seconds",
+        "worker_turn_timeout_s",
+    }
+    assert saved.keys() <= known_016
+    assert gw.gateway_settings(**gw._saved_settings(tmp_path), environ={})[0] == settings
+    assert not gw._save_settings(root, settings)
+    custom, _ = gw.gateway_settings(None, settings.port, log_model_names=["test-model"], environ={})
+    assert gw._save_settings(root, custom)
+    assert gw.gateway_settings(**gw._saved_settings(tmp_path), environ={})[0] == custom
+
+
+def test_status_names_ignored_settings_without_showing_values(tmp_path):
+    root = tmp_path / ".dot_bridge"
+    root.mkdir()
+    port = _free_port()
+    saved = dict(mode="worker", port=port, worker_max=3, z_future="opaque-value", a_future={"opt": True})
+    path = root / "gateway-settings.json"
+    path.write_text(json.dumps(saved))
+    assert gw._saved_settings(tmp_path) == dict(mode="worker", port=port, worker_max=3)
+    for explicit in (None, port):
+        status = gw.manage(tmp_path, "status", port=explicit, environ={})
+        assert status["ignored_settings"] == ["a_future", "z_future"]
+        assert "opaque-value" not in json.dumps(status)
+        if explicit is None:
+            assert status["settings"]["worker_max"] == 3
+    assert json.loads(path.read_text()) == saved
+    path.write_text(json.dumps(dict(saved, worker_max=-1)))
+    with pytest.raises(ValidationError):
+        gw.manage(tmp_path, "status", environ={})
+
+
 def test_serve_argv_is_exact_with_every_setting(tmp_path):
     settings, notes = gw.gateway_settings(
         "worker",
@@ -133,6 +195,7 @@ def test_supported_environment_becomes_flags_and_the_rest_is_scrubbed(tmp_path):
     assert argv[argv.index("--default-model") + 1] == "gpt-6.3-luna"
     env = gw.child_env(tmp_path, str(codex), environ)
     essentials = {"SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "TEMP", "TMP"}
+    essentials |= {"USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA"} if os.name == "nt" else {"HOME"}
     core = {k: v for k, v in env.items() if k.upper() not in essentials}
     assert core == {"PATH": "C:\\bin", "CODEX_HOME": str(tmp_path), "DOT_BRIDGE_CODEX_BIN": str(codex)}
     if os.name == "nt":

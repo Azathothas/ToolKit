@@ -19,7 +19,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from . import __version__, wire
+from . import __version__, dot_limits, wire
 from .acp import AcpAdapter, run_acp_stdio
 from .analytics import AnalyticsLedger, QuotaInspector, client_context, discover_unified_models
 from .asb import DEFAULT_APPROVAL_POLICY, DEFAULT_SANDBOX_MODE, AsbClient, _validate_effort
@@ -78,7 +78,6 @@ from .usage_report import (
     SOURCE_CHOICES,
     USAGE_EPILOG,
     redact_server_payload,
-    run_analytics_table,
     run_usage,
 )
 from .watch import watch_events
@@ -158,6 +157,12 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
         "list", parents=[sub_globals], help="List backup names and rotation candidates."
     )
     prune = backup_actions.add_parser("prune", parents=[sub_globals], help="Remove only verified older backups.")
+    prune.add_argument(
+        "--include-unindexed",
+        action="store_true",
+        help="Review legacy backups too. Confirm the listed removals separately.",
+    )
+    prune.add_argument("--confirm", help="Confirmation code from the reviewed backup list.")
     prune.add_argument("--dry-run", action="store_true", help="Preview removals without changing files.")
     recovery = _add("replay", "Check pending submissions and request recovery.")
     actions = recovery.add_subparsers(dest="replay_action", required=True)
@@ -171,10 +176,14 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
     )
     post = _add("post-install", "Set up MCP for one CLI home, then run local doctor.")
     post.add_argument(
-        "--yes", action="store_true", help="Accept a private Codex CLI download, or remove an older private copy."
+        "--yes",
+        action="store_true",
+        help="Accept private Codex CLI installation or cleanup and an offered cloud worker update (80 to 140 seconds).",
     )
     post.add_argument(
-        "--dry-run", action="store_true", help="Print the plan the real run applies. Exit 11: the real run will ask."
+        "--dry-run",
+        action="store_true",
+        help="Preview local setup only. Exit 11 if CLI installation needs confirmation.",
     )
     post.add_argument("--uninstall", action="store_true", help="Detach this command from the selected home.")
     _add("profiles", "List discovered cg_profile entries.")
@@ -308,34 +317,40 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
     p_plug.add_argument("--dot", help="Validate this Dot before listing account plugins. The list covers every Dot.")
 
     p_usage = _add("usage", "Review token usage, API costs, activity and failures.")
-    p_usage.formatter_class = argparse.RawDescriptionHelpFormatter
-    p_usage.epilog = USAGE_EPILOG
-    display = p_usage.add_mutually_exclusive_group()
-    display.add_argument("--by", choices=GROUP_BY_CHOICES, help="Show a detailed table grouped by this key.")
-    display.add_argument(
-        "--view", choices=("overview", "activity", "health"), help="Select a report (default: overview)."
-    )
-    p_usage.add_argument("--notes", action="store_true", help="Expand data notes, ledger limits and quota details.")
-    p_usage.add_argument("--since", help="Window start: 24h, 7d, 30m, 2026-12-01 (local day) or ISO-8601.")
-    p_usage.add_argument("--until", help="Window end (exclusive; a date includes that whole local day).")
-    p_usage.add_argument("--source", choices=SOURCE_CHOICES, help="Sources (default: codex rollouts + bridge ledger).")
-    p_usage.add_argument("--include-claude", action="store_true", help="Also read Claude Code transcripts.")
-    p_usage.add_argument(
-        "--wire", choices=("messages",), help="Filter bridge usage by wire. Session grouping uses Claude transcripts."
-    )
-    p_usage.add_argument(
-        "--claude-dir", action="append", help="Claude config or projects dir (repeatable; default: auto-discover)."
-    )
-    p_usage.add_argument("--all-profiles", action="store_true", help="Read rollouts of every discovered cg_profile.")
-    p_usage.add_argument("--offline", action="store_true", help="No network: no quota panel, no pricing refresh.")
-    p_usage.add_argument("--refresh-pricing", action="store_true", help="Re-fetch the LiteLLM price list now.")
-    p_usage.add_argument("--server", action="store_true", help="Show the /wham daily per-model usage breakdown.")
-    p_usage.add_argument("--raw", action="store_true", help="Print the redacted /wham/usage JSON (old behaviour).")
-    p_usage.add_argument("--no-color", action="store_true", help="Disable ANSI colour.")
-    p_usage.add_argument("--limit", type=int, default=DEFAULT_SESSION_LIMIT, help="Rows shown for --by session.")
-    p_usage.add_argument("--history", action="store_true", help="Attach redacted /wham/usage/plan_limit_history.")
-    p_usage.add_argument("--breakdown", action="store_true", help="Attach redacted daily workspace token breakdown.")
-    p_usage.add_argument("--credits", action="store_true", help="Attach redacted /wham/rate-limit-reset-credits.")
+    p_an = _add("analytics", "Review usage and bridge telemetry.", aliases=["stats"])
+    for report in (p_usage, p_an):
+        report.formatter_class = argparse.RawDescriptionHelpFormatter
+        report.epilog = USAGE_EPILOG
+        display = report.add_mutually_exclusive_group()
+        display.add_argument("--by", choices=GROUP_BY_CHOICES, help="Show a detailed table grouped by this key.")
+        display.add_argument(
+            "--view", choices=("overview", "activity", "health"), help="Select a report (default: overview)."
+        )
+        report.add_argument("--notes", action="store_true", help="Expand data notes, ledger limits and quota details.")
+        report.add_argument("--since", help="Window start: 24h, 7d, 30m, 2026-12-01 (local day) or ISO-8601.")
+        report.add_argument("--until", help="Window end (exclusive; a date includes that whole local day).")
+        report.add_argument(
+            "--source", choices=SOURCE_CHOICES, help="Sources (default: codex rollouts + bridge ledger)."
+        )
+        report.add_argument("--include-claude", action="store_true", help="Also read Claude Code transcripts.")
+        report.add_argument(
+            "--wire",
+            choices=("messages",),
+            help="Filter bridge usage by wire. Session grouping uses Claude transcripts.",
+        )
+        report.add_argument(
+            "--claude-dir", action="append", help="Claude config or projects dir (repeatable; default: auto-discover)."
+        )
+        report.add_argument("--all-profiles", action="store_true", help="Read rollouts of every discovered cg_profile.")
+        report.add_argument("--offline", action="store_true", help="No network: no quota panel, no pricing refresh.")
+        report.add_argument("--refresh-pricing", action="store_true", help="Re-fetch the LiteLLM price list now.")
+        report.add_argument("--server", action="store_true", help="Show the /wham daily per-model usage breakdown.")
+        report.add_argument("--raw", action="store_true", help="Print the redacted /wham/usage JSON (old behaviour).")
+        report.add_argument("--no-color", action="store_true", help="Disable ANSI colour.")
+        report.add_argument("--limit", type=int, default=DEFAULT_SESSION_LIMIT, help="Rows shown for --by session.")
+        report.add_argument("--history", action="store_true", help="Attach redacted /wham/usage/plan_limit_history.")
+        report.add_argument("--breakdown", action="store_true", help="Attach redacted daily workspace token breakdown.")
+        report.add_argument("--credits", action="store_true", help="Attach redacted /wham/rate-limit-reset-credits.")
 
     p_models = _add("models", "List unified Codex Cloud models (ASB + /wham/models context windows).")
     p_models.add_argument("--include-hidden", action="store_true", help="Include hidden models from /wham/models.")
@@ -345,8 +360,6 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
     p_quota.add_argument("--breakdown", action="store_true", help="Include daily token breakdown.")
     p_quota.add_argument("--flags", action="store_true", help="Include non-PII account plan flags.")
 
-    p_an = _add("analytics", "Summarize local zero-PII token, latency, and quota telemetry.", aliases=["stats"])
-    p_an.add_argument("--since", help="Relative window (e.g. 24h, 7d) or ISO-8601 UTC timestamp.")
     p_an.add_argument("--project", help="Filter telemetry to one project_id.")
     p_an.add_argument(
         "--client", choices=("codex", "claude", "dot_bridge", "unknown"), help="Filter by advisory client family."
@@ -368,10 +381,7 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
             "client",
         ],
     )
-    p_an.add_argument("--history", action="store_true", help="Attach server plan_limit_history.")
-    p_an.add_argument("--breakdown", action="store_true", help="Attach server daily token breakdown.")
-    p_an.add_argument("--table", action="store_true", help="Print the human table even when stdout is not a terminal.")
-    p_an.add_argument("--no-color", action="store_true", help="Disable ANSI colour in the table.")
+    p_an.add_argument("--table", action="store_true", help="Print the plain usage table (by route by default).")
 
     p_proj = _add("project", "Manage room or subagent project sessions and parallel fanout.")
     psub = p_proj.add_subparsers(dest="project_command", required=True)
@@ -547,7 +557,10 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
         help=f"Bytes of stdout/stderr or file data returned (default {DEFAULT_OUTPUT_CAP}).",
     )
     envsub.add_parser("status", help="Connection status and phase.", parents=[sub_globals, env_target])
-    envsub.add_parser("info", help="Shell and working directory.", parents=[sub_globals, env_target])
+    info = envsub.add_parser("info", help="Shell and working directory.", parents=[sub_globals, env_target])
+    info.add_argument(
+        "--docker", action="store_true", help="Probe daemon driver, disk usage and available workspace space."
+    )
     p_eexec = envsub.add_parser(
         "exec", help="Run one argv (after --) with no agent.", parents=[sub_globals, env_target, env_cap]
     )
@@ -584,6 +597,8 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
     p_ehist.add_argument("--limit", type=int, default=50)
 
     p_work = _add("workers", "Inspect and manage forked Dot workers (backend=dots, worker plane).")
+    for command in (p_work, p_doc, probe):
+        command.add_argument("--force", action="store_true", help="Try one worker probe despite a recorded Dot limit.")
     p_work.add_argument("workers_action", choices=("list", "probe", "gc", "close"))
     p_work.add_argument("key", nargs="?", help="close: the worker key, or a key-hash prefix from `workers list`.")
     p_work.add_argument("--model", default="gpt-6.2-sol", help="probe: requested model.")
@@ -686,9 +701,10 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
     cesub.add_parser(
         "create", help="Create the config once and wait for a ready version.", parents=[sub_globals, ce_wait, ce_ids]
     )
-    cesub.add_parser(
+    ce_update = cesub.add_parser(
         "update", help="Draft the current sources and approve them.", parents=[sub_globals, ce_wait, ce_ids]
     )
+    ce_update.add_argument("--if-release", help="Require the published revision offered by cloudenv verify.")
     cesub.add_parser(
         "build", help="Run the install in an onboarding environment and snapshot it.", parents=[sub_globals, ce_timeout]
     )
@@ -743,6 +759,12 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
     setup.add_argument("--default-effort", default="xhigh")
     setup.add_argument("--no-max-models", action="store_true")
     setup.add_argument("--dry-run", action="store_true")
+    for installer in (post, setup):
+        installer.add_argument(
+            "--no-agents-md",
+            action="store_true",
+            help="Remove or omit the managed AGENTS.md block and remember this preference.",
+        )
     setup.add_argument("--background", action="store_true", help=argparse.SUPPRESS)
 
     p_iprov = _add("install-provider", "Wire [model_providers.dot_bridge] into Codex config.toml.")
@@ -869,6 +891,17 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
 
     add_gateway_arguments(_add("gateway", "Manage a pinned loopback provider for cg_profile."))
 
+    from .profiles import POOL_CONSENT
+
+    pools = _add("pool", "Manage consented Dot gateway pools.")
+    create = pools.add_subparsers(dest="pool_action", required=True).add_parser(
+        "create", parents=[sub_globals], description=POOL_CONSENT, allow_abbrev=False
+    )
+    create.add_argument("name")
+    create.add_argument("--members", required=True, help="Comma-separated cg_profile names or aliases.")
+    create.add_argument("--same-workspace", action="store_true", help="Require distinct users of one workspace.")
+    create.add_argument("--share-history", action="store_true", help=POOL_CONSENT)
+
     p_mcp = _add("mcp", "Run the stdio MCP server.")
     p_mcp.add_argument("--tool-set", choices=("agents", "full"), default="agents")
     p_mcp.add_argument("--default-effort", help="Worker effort when omitted (DOT_BRIDGE_DEFAULT_EFFORT, then catalog).")
@@ -926,6 +959,16 @@ def _build_parser(*, json_errors=False) -> argparse.ArgumentParser:
     )
 
     p_serve = _add("serve", "Run the opt-in Streamable-HTTP /mcp and OpenAI-compat gateway.")
+    for alias_parser in (p_use, p_serve):
+        alias_parser.add_argument(
+            "--claude-aliases", choices=["recommended"], help="Opt in to catalog-backed Claude family aliases."
+        )
+    p_serve.add_argument(
+        "--log-model-name",
+        action="append",
+        default=[],
+        help="Allow this exact diagnostic label in access logs. Other unknown models retain only a SHA-256 prefix.",
+    )
     from .gateway import add_confirm_wait_argument, add_idle_refresh_argument
 
     add_idle_refresh_argument(p_serve)
@@ -1536,7 +1579,8 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
                         **pool_options_from_env(strategies=args.worker_strategy, spares=0),
                     )
                     try:
-                        checks["worker_plane"], worker_advice = doctor_section(pool, probe=args.probe_worker)
+                        with dot_limits.request(force=getattr(args, "force", False)):
+                            checks["worker_plane"], worker_advice = doctor_section(pool, probe=args.probe_worker)
                         advisories.extend(worker_advice)
                     finally:
                         pool.close()
@@ -1665,7 +1709,7 @@ def _run_env(args: argparse.Namespace, pctx: ProfileContext, backend: Any, asb: 
     if verb == "status":
         res = access.status()
     elif verb == "info":
-        res = access.info()
+        res = access.info(docker=args.docker)
     elif verb == "exec":
         from .agents import require_inputs_ready
 
@@ -1817,11 +1861,14 @@ def main(argv: list[str] | None = None) -> int:
                 config_path=args.cg_config,
                 require_existing_codex_home=False,
             ).codex_home
+            review = dict(
+                include_unindexed=getattr(args, "include_unindexed", False), confirm=getattr(args, "confirm", None)
+            )
             if args.backup_action == "prune" and not args.dry_run:
                 with config_lock(home):
-                    _emit(backup_report(home, prune=True), as_json=args.as_json)
+                    _emit(backup_report(home, prune=True, **review), as_json=args.as_json)
             else:
-                _emit(backup_report(home, dry_run=getattr(args, "dry_run", False)), as_json=args.as_json)
+                _emit(backup_report(home, dry_run=getattr(args, "dry_run", False), **review), as_json=args.as_json)
             return 0
         if args.command in ("install-mcp", "setup-profile", "mcp") and args.default_effort is not None:
             args.default_effort = validate_worker_effort(args.default_effort)
@@ -1875,7 +1922,12 @@ def main(argv: list[str] | None = None) -> int:
                 require_existing_codex_home=False,
             )
             return post_install(
-                ctx.codex_home, yes=args.yes, dry_run=args.dry_run, uninstall=args.uninstall, as_json=args.as_json
+                ctx.codex_home,
+                yes=args.yes,
+                dry_run=args.dry_run,
+                uninstall=args.uninstall,
+                as_json=args.as_json,
+                no_agents_md=args.no_agents_md,
             )
 
         if args.command == "profiles":
@@ -1894,7 +1946,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "mcp-probe":
             from .mcp_probe import probe
 
-            _emit(probe(args.url, args.token_file, spawn=args.spawn), as_json=args.as_json)
+            with dot_limits.request(force=args.force):
+                _emit(probe(args.url, args.token_file, spawn=args.spawn), as_json=args.as_json)
             return 0
 
         if args.command == "install":
@@ -1924,6 +1977,7 @@ def main(argv: list[str] | None = None) -> int:
                 max_models=not args.no_max_models,
                 dry_run=args.dry_run,
                 background=args.background,
+                no_agents_md=args.no_agents_md,
             )
             _emit(result, as_json=args.as_json)
             return int(result.get("status") == "partial")
@@ -2033,7 +2087,14 @@ def main(argv: list[str] | None = None) -> int:
                     result = setup(uctx.codex_home, args)
                     _emit(result, as_json=args.as_json)
                     return int(not result["ok"])
-                claude_options = (args.model, args.haiku_model, args.rollback, args.status, args.claude_config_dir)
+                claude_options = (
+                    args.model,
+                    args.haiku_model,
+                    args.rollback,
+                    args.status,
+                    args.claude_config_dir,
+                    args.claude_aliases,
+                )
                 if any(claude_options) or args.scope != "user":
                     raise ValidationError("These options configure Claude Code. Run dot_bridge use claude --help.")
                 result = use_backend(
@@ -2075,6 +2136,18 @@ def main(argv: list[str] | None = None) -> int:
             strict_profile_mode=strict_mode,
             config_path=args.cg_config,
         )
+        if args.command == "pool":
+            from .profiles import create_pool
+
+            result = create_pool(
+                pctx,
+                args.name,
+                [label.strip() for label in args.members.split(",")],
+                same_workspace=args.same_workspace,
+                share_history=args.share_history,
+            )
+            _emit(result, as_json=args.as_json)
+            return 0
         if args.command == "claude":
             from .claude import launch
 
@@ -2393,6 +2466,8 @@ def main(argv: list[str] | None = None) -> int:
                 environment_allow_writes=args.environment_allow_writes,
                 environment_network=args.environment_network,
                 expose_cloud_models=args.expose_cloud_models,
+                claude_aliases=args.claude_aliases,
+                log_model_names=tuple(args.log_model_name),
                 expose_max_models=not args.no_max_models,
                 usage_passthrough=args.usage_passthrough,
                 desktop_upstream=args.desktop_upstream,
@@ -2446,24 +2521,12 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.command == "usage":
-            # Local readers first; the network (quota panel, pricing refresh) only when not --offline.
             return run_usage(args, pctx)
 
-        if args.command in ("analytics", "stats") and not (args.history or args.breakdown):
-            if args.table or (not args.as_json and sys.stdout.isatty()):
-                return run_analytics_table(args, pctx.codex_home)
-            ledger = AnalyticsLedger(pctx.codex_home)
-            _emit(
-                ledger.summarize(
-                    since=args.since,
-                    project=args.project,
-                    group_by=args.group_by,
-                    client=args.client,
-                    surface=args.surface,
-                ),
-                as_json=True,
-            )
-            return 0
+        if args.command in ("analytics", "stats") and not (
+            args.as_json and (args.history or args.breakdown) and not args.offline
+        ):
+            return run_usage(args, pctx)
 
         if args.command == "tailnet" and (
             args.tailnet_verb in ("ssh", "scp") or (args.tailnet_verb == "status" and not args.live)
@@ -2490,6 +2553,7 @@ def main(argv: list[str] | None = None) -> int:
                     asb,
                     pctx.codex_home,
                     args.cloudenv_verb,
+                    expected_upgrade=getattr(args, "if_release", None),
                     value=getattr(args, "selection", None),
                     wait=not getattr(args, "no_wait", False),
                     timeout_s=float(getattr(args, "timeout", 1800.0)),
@@ -2508,23 +2572,26 @@ def main(argv: list[str] | None = None) -> int:
                     **pool_options_from_env(strategies=args.worker_strategy, spares=0),
                 )
                 try:
+                    if args.workers_action == "probe" and not args.force:
+                        dot_limits.admit(pctx.codex_home)
                     if args.workers_action != "gc":
                         # Every CLI start sweeps stale workers of dead processes (bounded; never fails the command).
                         pool.janitor_pass()
-                    _emit(
-                        workers_command(
-                            pool,
-                            args.workers_action,
-                            show_ids=args.show_ids,
-                            refresh=args.refresh,
-                            model=args.model,
-                            effort=args.effort,
-                            context_window=args.context_window,
-                            older_than_s=args.older_than,
-                            key=args.key,
-                        ),
-                        as_json=args.as_json,
-                    )
+                    with dot_limits.request(force=args.force):
+                        _emit(
+                            workers_command(
+                                pool,
+                                args.workers_action,
+                                show_ids=args.show_ids,
+                                refresh=args.refresh,
+                                model=args.model,
+                                effort=args.effort,
+                                context_window=args.context_window,
+                                older_than_s=args.older_than,
+                                key=args.key,
+                            ),
+                            as_json=args.as_json,
+                        )
                 finally:
                     pool.close()
                 return 0
@@ -2712,18 +2779,9 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
 
             if args.command in ("analytics", "stats"):
-                ledger = AnalyticsLedger(pctx.codex_home)
-                summary = ledger.summarize(
-                    since=args.since,
-                    project=args.project,
-                    group_by=args.group_by,
-                    client=args.client,
-                    surface=args.surface,
-                )
                 from .analytics import attach_usage_sources
-                from .dot_limits import snapshot as dot_snapshot
 
-                summary["dot"] = dot_snapshot(pctx.codex_home)
+                summary = {}
                 attach_usage_sources(
                     summary,
                     backend,
@@ -2732,8 +2790,7 @@ def main(argv: list[str] | None = None) -> int:
                     prefix="server_",
                     redact=redact_server_payload,
                 )
-                _emit(summary, as_json=args.as_json)
-                return 0
+                return run_usage(args, pctx, legacy_server=summary)
 
             if args.command == "project":
                 ledger = AnalyticsLedger(pctx.codex_home)
@@ -2909,9 +2966,9 @@ def main(argv: list[str] | None = None) -> int:
         exc = classify_upstream(exc, resources)
         payload = {"error": str(exc), "code": exc.code}
         if exc.code == "cloud_env_busy" and args.command == "env" and args.env_verb == "start" and not args.draft:
-            from .agent_spec import DRAFT_HINT
+            from .agent_spec import ENV_DRAFT_HINT
 
-            payload["error"] += " " + DRAFT_HINT
+            payload["error"] += " " + ENV_DRAFT_HINT
         if exc.code == "tailnet_join_failed":
             payload["reason"] = exc.details.get("step")
         if pending and isinstance(cleanup, dict) and cleanup.get("recovery"):

@@ -272,7 +272,7 @@ def test_previous_response_id_continues_the_bound_worker(harness):
 @pytest.mark.parametrize(
     ("fallback", "route", "status"),
     # A subagent fallback (Codex credits) is refused at startup: see test_credit_policy.py.
-    [("none", None, 503), ("room", "room", 200)],
+    [("none", None, 400), ("room", "room", 200)],
 )
 def test_admission_refusal_is_a_real_status_or_a_reported_fallback(tmp_path, fallback, route, status):
     h = Harness(tmp_path, fallback_plane=fallback)
@@ -287,7 +287,8 @@ def test_admission_refusal_is_a_real_status_or_a_reported_fallback(tmp_path, fal
         h.asb.add_user_message = refuse_forks
         r = h.post("/v1/responses", {"model": "gpt-6.3-astra", "input": "hi", "stream": True})
         assert r.status_code == status
-        if status == 503:
+        if status == 400:
+            assert r.headers["X-Should-Retry"] == "false"
             assert int(r.headers["retry-after"]) >= 1
             assert r.headers["content-type"].startswith("application/json")
             assert r.json()["error"]["code"] == "dot_worker_limit"

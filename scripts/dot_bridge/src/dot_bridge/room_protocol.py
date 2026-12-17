@@ -367,8 +367,8 @@ class RoomUploads:
         if self.room_id != room_id or self.project_id != project_id:
             raise ValidationError("Room attachment destination changed.")
         artifacts = [self.files.resolve(key) for key in self.file_ids]
-        if sum(a.size for a in artifacts) > MAX_TOTAL_BYTES:
-            raise too_large()
+        if (size := sum(a.size for a in artifacts)) > MAX_TOTAL_BYTES:
+            raise too_large("Room attachment bytes", size, MAX_TOTAL_BYTES)
         return artifacts
 
     def bind_key(self, key: str | None) -> str | None:

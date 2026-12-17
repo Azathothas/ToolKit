@@ -10,7 +10,7 @@ from test_worker_plane import notif
 
 from dot_bridge import agent_spec as spec
 from dot_bridge import agents, doc_spec, docs
-from dot_bridge.result_files import extract_files
+from dot_bridge.result_files import extract_files, file_blocks
 
 
 @pytest.fixture(scope="module")
@@ -78,9 +78,15 @@ def test_rendered_file_examples(rendered):
 def test_one_line_examples(rendered):
     skill, _ = rendered
     examples = skill.split("below represents a line break.\n\n")[1].split("\n\n")[0]
+    assert "- Attached image - " in examples
     blocks = []
     for line in examples.splitlines():
-        code = line.split(" - ", 1)[1]
+        code = line.split(" - ", 1)[1].split("` copies the original bytes")[0]
+        if line.startswith("- Attached image"):
+            original = b"\x89PNG\r\n\x1a\n"
+            image = file_blocks(code[1:].replace("\\n", "\n"), input_image={"photo.png": original}.__getitem__)
+            assert image[0].path == "copy.png" and image[0].content == original
+            continue
         block = code[5:-5] if code.startswith("```` ") else code[1:-1]
         blocks.append(block.replace("\\n", "\n"))
     assert [extract_files(block)[0][1] for block in blocks] == ["hi\n", "hi\n", b"\0", b"\0", "hi"]

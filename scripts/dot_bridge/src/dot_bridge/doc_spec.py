@@ -163,7 +163,9 @@ def parse(parser, argv):
             raise ValueError("Invalid gateway credit or fallback policy")
         if (ns.if_unused and ns.action != "stop") or (ns.owner_only and ns.action != "status"):
             raise ValueError("gateway action restriction")
-        if ns.action == "configure" and ns.port is None:
+        if (ns.dot_pool or ns.no_dot_pool) and ns.action != "configure":
+            raise ValueError("gateway pool settings require configure")
+        if ns.action == "configure" and ns.port is None and not (ns.dot_pool or ns.no_dot_pool):
             raise ValueError("gateway configure requires port")
     if ns.command == "workers" and ns.workers_action == "close" and not ns.key:
         raise ValueError("workers close requires key")
@@ -382,7 +384,7 @@ def http_contract():
 
 def extract():
     tree = commands()
-    errors = {k: v.recovery for k, v in registry.FAILURES.items()} | agent_spec.ERROR_CODES
+    errors = {k: v.recovery for k, v in registry.FAILURES.items()} | agent_spec.documented_errors()
     token = registry.inputs.set({})
     try:
         return Spec(tree, profile(tree), tools(), http_contract(), errors)

@@ -260,7 +260,8 @@ def test_dropped_send_after_owner_exit(dispatcher, monkeypatch, guides):
     assert wait_ready(client, ["team"])[0]["status"] == "completed"
     old = tool(client, "result", name="team", turn=2)["structuredContent"]
     assert old["superseded_by"] == 3 and not old["retryable"]
-    assert follow(client, old)["turn"] == 3
+    assert old["next_call"] is None and not old["retry_safe"]
+    assert tool(client, "result", name="team", turn=old["superseded_by"])["structuredContent"]["status"] == "completed"
     assert "Never replay unknown or superseded work" in guides[1]
 
 

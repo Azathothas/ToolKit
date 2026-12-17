@@ -1541,18 +1541,35 @@ class DotsBackendClient:
         dot, _ = self.resolve_dot(dot_name)
         dot_id = urllib.parse.quote(str(dot["id"]), safe="")
         seen = set()
+        items = []
+        capacity = max(1, min(limit, 100))
+        skipped = 0
+        hidden = 0
         # Upstream may return empty pages with a continuation, even with no local filtering.
-        for _ in range(8):
+        for page in range(8):
             seen.add(cursor)
-            res = self.request_json(
-                "GET",
-                BACKEND_PATHS["dot_threads"].format(dot=dot_id),
-                params={
-                    "limit": max(1, min(limit, 100)),
-                    "cursor": cursor,
-                    "include_hidden": "true" if include_hidden else "false",
-                },
-            )
+            try:
+                res = self.request_json(
+                    "GET",
+                    BACKEND_PATHS["dot_threads"].format(dot=dot_id),
+                    params={
+                        "limit": capacity - len(items),
+                        "cursor": cursor,
+                        "include_hidden": "true" if include_hidden else "false",
+                    },
+                )
+            except BridgeError as exc:
+                transient = exc.code == "upstream_unavailable" or (
+                    isinstance(exc, BackendError)
+                    and (
+                        exc.status_code in RETRYABLE_STATUS
+                        or (exc.status_code is None and isinstance(exc.__cause__, httpx.TransportError))
+                    )
+                )
+                if not page or not transient:
+                    raise
+                # Keep the last validated page and its cursor for the continuation below.
+                break
             if not isinstance(res, dict) or not isinstance(res.get("items"), list):
                 raise BridgeError("Missing thread list. Call dot_threads again.", code="invalid_response")
             cursor = res.get("cursor")
@@ -1561,12 +1578,16 @@ class DotsBackendClient:
                 cursor is not None and (not isinstance(cursor, str) or not cursor.strip() or cursor in seen)
             ):
                 raise BridgeError("Invalid thread cursor. Call dot_threads without a cursor.", code="invalid_response")
-            if res["items"] or not cursor:
+            items.extend(res["items"])
+            count = res.get("hidden_count")
+            hidden = hidden + count if hidden is not None and type(count) is int and count >= 0 else None
+            if len(items) >= capacity or not cursor:
                 break
-        else:
+            skipped += not res["items"]
+        if cursor and len(items) < capacity:
             res.update(
                 status="partial",
-                suggested_action="Empty pages still have a cursor. Call dot_threads with this cursor.",
+                suggested_action="More pages may contain visible threads. Call dot_threads with this cursor.",
                 next_call={
                     "tool": "dot_threads",
                     "arguments": {
@@ -1577,8 +1598,13 @@ class DotsBackendClient:
                     },
                 },
             )
-        if len(seen) > 1:
-            res["empty_pages_skipped"] = len(seen) - 1
+        res["items"] = items
+        if skipped:
+            res["empty_pages_skipped"] = skipped
+        if hidden is None:
+            res.pop("hidden_count", None)
+        elif hidden:
+            res["hidden_count"] = hidden
         return {**res, "dot": dot_display_label(dot), "dot_id": dot.get("id")}
 
     def get_dot_by_thread(self, thread_id: str) -> dict[str, Any]:

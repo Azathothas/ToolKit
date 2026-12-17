@@ -584,6 +584,7 @@ def test_attach_drop_reattaches_and_dedupes_replayed_text(fakes):
         return [notif("itemAgentMessageDelta", threadId=thread, turnId=turn, delta="abc"), None]
 
     asb.script = script
+    asb.list_items = lambda *a, **kw: {"items": [{"agentMessage": {"text": "abcde"}}]}
     handle = session.start_turn("go", model="m", effort=None)
 
     def replay():
@@ -989,7 +990,7 @@ def test_client_subagent_policy_limits_steers_and_flags_cloud_subagents(fakes):
     session = pool.acquire("k", model="m", effort=None, context_window=None, tools=[], developer_instructions="mine")
     bind = asb.updates[-1]
     assert bind["config"] == {"agents": {"max_threads": 1, "max_depth": 1}}
-    assert bind["developer_instructions"].startswith("You run without a cloud environment.")
+    assert bind["developer_instructions"].startswith("Use only permitted client tools")
     assert bind["developer_instructions"].endswith("mine")
     assert session.confirmed["subagents"] == {
         "policy": "client",

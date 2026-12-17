@@ -10,6 +10,7 @@ import os
 import re
 import shlex
 import subprocess
+from dataclasses import asdict
 from pathlib import Path
 
 from . import gateway, hosts
@@ -92,11 +93,38 @@ def _command(home, origin):
     return shlex.join(argv)
 
 
-def _plan(home, model, haiku):
+def _profile_families(home):
+    from .catalog import base_rows, cached_models, local_catalog_path, read_local_catalog
+    from .model_aliases import managed_families, recommended_aliases
+
+    if families := managed_families(home):
+        return families
+    rows = base_rows(cached_models(home)) or base_rows(read_local_catalog(local_catalog_path(home)) or [])
+    return recommended_aliases(rows, default=_origin(home)[1].split("@", 1)[0])
+
+
+def _plan(home, model, haiku, *, families=None):
     origin, default = _origin(home)
     model = model or default
     hosts.checked_model(home, model, None)
     env = hosts.claude_env(origin, api_key=None, model=model)
+    if families:
+        from .model_aliases import family_aliases, profile_aliases, resolve_model
+
+        configured = profile_aliases(home)
+        aliases = family_aliases(configured, families)
+        for family in ("sonnet", "opus", "haiku"):
+            if family == "haiku" and haiku:
+                continue
+            label = "claude-" + family
+            target, effort, _, matched = resolve_model(aliases, label, None, None)
+            if not matched:
+                continue
+            value = (
+                label if resolve_model(configured, label, None, None)[3] else target + (f"@{effort}" if effort else "")
+            )
+            hosts.checked_model(home, value, effort)
+            env[f"ANTHROPIC_DEFAULT_{family.upper()}_MODEL"] = value
     if haiku:
         if "@" in haiku:
             raise ValidationError("Haiku uses low effort. Pass --haiku-model without a suffix.")
@@ -169,6 +197,19 @@ def settings_path(directory=None, scope="user"):
 def _record(home, path):
     name = hashlib.sha256(os.path.normcase(str(path)).encode()).hexdigest()
     return registered_path(home, "D/claude-settings-{digest}.json", digest=name)
+
+
+def _preset_view(plan, families, haiku):
+    if not families:
+        return {}
+    env = plan["env"]
+    view = {"claude_aliases": "recommended"}
+    if env["ANTHROPIC_MODEL"] != env["ANTHROPIC_DEFAULT_SONNET_MODEL"]:
+        view["scope_model"] = env["ANTHROPIC_MODEL"]
+        view["profile_sonnet"] = env["ANTHROPIC_DEFAULT_SONNET_MODEL"]
+    if haiku:
+        view["scope_haiku"] = env["ANTHROPIC_DEFAULT_HAIKU_MODEL"]
+    return view
 
 
 def _original(record):
@@ -254,7 +295,11 @@ def _recover(record, saved, raw, dry_run):
         raise ValidationError("Invalid Claude journal. Recover the backup before dot_bridge use claude --rollback.")
     current = _identity(raw)
     if current == saved["after"]:
-        result = None if saved["phase"] == "restore" else dict(original=saved["original"], settings=saved["settings"])
+        result = (
+            None
+            if saved["phase"] == "restore"
+            else {k: v for k, v in saved.items() if k not in ("phase", "before", "after", "previous")}
+        )
     elif current == saved["before"]:
         result = saved["previous"]
     else:
@@ -306,8 +351,11 @@ def inspect_settings(home, path):
             env = plan["env"]
             haiku = env["ANTHROPIC_DEFAULT_HAIKU_MODEL"]
             target = haiku.removesuffix("@low") if haiku != env["ANTHROPIC_MODEL"] else None
-            if plan == _plan(home, env["ANTHROPIC_MODEL"], target):
-                return dict(ok=True, status="managed", settings=plan)
+            families = _profile_families(home) if saved.get("recommended") else None
+            if families and not saved.get("haiku_override"):
+                target = None
+            if plan == _plan(home, env["ANTHROPIC_MODEL"], target, families=families):
+                return dict(ok=True, status="managed", settings=plan, **_preset_view(plan, families, target))
     except (KeyError, TypeError, AttributeError, OSError, BridgeError) as exc:
         if isinstance(exc, BridgeError):
             return dict(ok=False, status="conflict", error=str(exc))
@@ -343,7 +391,8 @@ def setup(home, args):
         raise ValidationError(
             "Codex options do not configure Claude. Retry dot_bridge use claude without Codex options."
         )
-    if (args.status or args.rollback) and (args.model or args.haiku_model):
+    preset = getattr(args, "claude_aliases", None)
+    if (args.status or args.rollback) and (args.model or args.haiku_model or preset):
         raise ValidationError("Status and rollback keep the saved model. Retry without model options.")
     if args.status:
         return dict(path=str(path), **inspect_settings(home, path))
@@ -387,15 +436,21 @@ def setup(home, args):
             raise ValidationError(
                 "Another helper owns Claude authentication. Remove it before running dot_bridge use claude."
             )
-        plan = _plan(home, args.model, args.haiku_model)
+        families = _profile_families(home) if preset else None
+        plan = _plan(home, args.model, args.haiku_model, families=families)
+        result.update(_preset_view(plan, families, args.haiku_model))
         _check_conflicts({"env": {**doc.get("env", {}), **plan["env"]}})
         _check_scopes(path, plan)
-        changed = not old or old["settings"] != plan
+        new = dict(original=old["original"] if old else raw, settings=plan)
+        if families:
+            new["recommended"] = {key: asdict(alias) for key, alias in families.items()}
+            if args.haiku_model:
+                new["haiku_override"] = True
+        changed = old != new
         if changed and not args.dry_run:
-            original = old["original"] if old else raw
             doc.setdefault("env", {}).update(plan["env"])
             doc["apiKeyHelper"] = plan["apiKeyHelper"]
-            _commit(path, record, raw, json.dumps(doc, indent=2) + "\n", old, dict(original=original, settings=plan))
+            _commit(path, record, raw, json.dumps(doc, indent=2) + "\n", old, new)
         return dict(
             result, status="preview" if args.dry_run else "managed", changed=changed, settings=plan, note=PRICE_NOTE
         )

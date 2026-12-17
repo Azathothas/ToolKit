@@ -5,7 +5,7 @@ from unittest.mock import Mock
 
 import pytest
 from test_cloud_env import EnvAsb, EnvironmentSpec
-from test_fix25_instructions import MODEL, OPTIONS, acquire, ask, scripted
+from test_fix25_instructions import MODEL, OPTIONS, acquire, ask, omit_receipt, scripted
 from test_provider_bridge import harness as harness
 from test_r17_p6 import base as base
 from test_r17_p6 import config as config
@@ -76,8 +76,7 @@ def test_a_running_turn_keeps_its_rights(tmp_path, monkeypatch):
 def test_a_reply_without_identity_keeps_the_answer(harness):
     asb = harness.asb
     scripted(asb)
-    add = asb.add_user_message
-    asb.add_user_message = lambda *args, **fields: add(*args, **fields) and {}
+    omit_receipt(asb)
     reply = harness.post("/v1/responses", dict(model=MODEL, input="work", instructions="OTTER"))
     assert reply.status_code == 200 and "OTTER" in reply.text
     assert reply.headers["x-dot-bridge-instructions"] == "unverified" and len(asb.added) == 1
@@ -90,6 +89,7 @@ def test_an_unnamed_turn_is_no_proof_of_retention(tmp_path):
     def submit(thread, text, **fields):
         asb.feed(thread).put(notif("itemAgentMessageDelta", threadId=thread, turnId="seen", delta="answer"))
         asb.feed(thread).put(done(thread, "seen"))
+        asb.listed_turns[thread] = [dict(id="seen", clientUserMessageId=fields["client_user_message_id"])]
         return {"admissionOutcome": OUTCOME + "QUEUED", "queuedSubmission": {"id": "queued"}}
 
     asb.add_user_message = submit

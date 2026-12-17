@@ -405,7 +405,7 @@ def test_managed_missing_source_explains_acquisition(tmp_path, managed, monkeypa
         assert page["remote_turn_created"] is False
         # A released managed worker needs a fresh spawn (H8).
         assert page["next_call"]["tool"] == "agent_spawn"
-        assert page["next_call"]["required"] == ["name", "prompt"]
+        assert page["next_call"]["required"] == ["environment", "files", "name", "prompt"]
         assert not managed.asb.added
     finally:
         d.close()

@@ -352,7 +352,7 @@ def test_wait_zero_stream_and_late_confirmation(h, monkeypatch, path):
     "code,status",
     [
         ("cloud_env_busy", 429),
-        ("dot_worker_limit", 503),
+        ("dot_worker_limit", 400),
         ("forbidden", 403),
         ("turn_timeout", 504),
         ("interrupted", 499),
@@ -380,6 +380,8 @@ def test_failure_during_headers(h, monkeypatch, code, status):
     h.asb.script = lambda t, u, _: [done(t, u)]
     r = h.post(RESPONSES, dict(model=MODEL, input="hello", stream=True))
     assert r.status_code == status and r.json()["error"]["code"] == code
+    if code == "dot_worker_limit":
+        assert r.headers["X-Should-Retry"] == "false"
     if status in (429, 503):
         assert int(r.headers["retry-after"]) > 0
     assert rows(h)[0]["error_code"] == code
@@ -406,7 +408,9 @@ def test_refusal_has_timings_without_fork(h, monkeypatch):
 
     monkeypatch.setattr(h.server.bridge, "open", refuse)
     result = h.post(RESPONSES, dict(model=MODEL, input="hello"))
-    assert result.status_code == 503
+    assert result.status_code == 400 and result.json()["error"]["code"] == "dot_worker_limit"
+    assert result.headers["X-Should-Retry"] == "false"
+    assert int(result.headers["Retry-After"]) >= 1
     assert result.headers["x-dot-bridge-queue"] == "fork_slot"
     assert result.headers["x-dot-bridge-fork-queue-ms"] == "7"
     [row] = rows(h)
@@ -620,6 +624,8 @@ def test_tool_delivery_resolve(h, monkeypatch, pause):
     attach = h.asb.attach
 
     redeliver = pause == "open"
+    if redeliver:
+        h.asb.list_items = Mock(return_value={"items": [{"agentMessage": {"text": "Done: CAPTURE-OK"}}]})
     if pause == "mixed":
         original_pending = worker_plane.TurnHandle.pending_tool_calls
 
@@ -651,6 +657,122 @@ def test_tool_delivery_resolve(h, monkeypatch, pause):
     recovery, replayed = rows(h, 4)[-2:]
     assert recovery["replay_outcome"] == ("tool_redelivery" if redeliver else "isolated_rebuild")
     assert replayed["replay_outcome"] == "replayed" and replayed["billing"] == "none"
+
+
+@pytest.mark.parametrize("case", ["late", "early", "live", "open", "history", "deadline", "empty"])
+def test_tool_delivery_after_timeout(h, monkeypatch, case):
+    from test_provider_bridge import codex_turn_script, completed, fixture, follow_up
+
+    from dot_bridge import provider_bridge, replay, upstream
+    from dot_bridge.errors import AsbRpcError
+
+    cap = fixture("codex_turn_request.json")
+    asb = h.asb
+    codex_turn_script(asb, final="recovered")
+    asb.archive_thread = Mock(side_effect=AsbRpcError("archive timeout"))
+
+    def send(body):
+        return h.post(RESPONSES, body, cap["headers"])
+
+    first = send(cap["body"])
+    assert first.status_code == 200 and send(cap["body"]).content == first.content
+    follow = follow_up(cap["body"], completed(first)["output"][-1], "one")
+    thread, turn = asb.added[0]["thread"], asb.added[0]["turn"]
+    asb.listed_turns[thread] = [dict(id=turn, status="IN_PROGRESS")]
+
+    def finish():
+        asb.listed_turns[thread] = [dict(id=turn, status="completed", items=[{"agentMessage": {"text": "recovered"}}])]
+
+    def lost(*args):
+        # FakeAsb has already recorded the result. Age only the receipt clock.
+        clock.time.return_value = time.time() + 60
+        raise AsbRpcError("timeout", rpc_code="UNKNOWN") from TimeoutError()
+
+    clock = Mock(wraps=time)
+    monkeypatch.setattr(replay, "time", clock)
+    with monkeypatch.context() as m:
+        m.setattr(asb, "on_tool", lost)
+        assert send(follow).status_code == 503
+
+    if case == "early":
+        finish()
+    elif case == "open":
+        attach = asb.attach
+
+        def resume(t, **kwargs):
+            yield asb.script(t, turn, "")[-1]
+            yield from attach(t, **kwargs)
+
+        asb.attach = resume
+        asb.list_items = Mock(return_value={"items": [{"agentMessage": {"text": "recovered"}}]})
+    else:
+        start = time.monotonic()
+        elapsed = 0.0
+
+        def advance(seconds):
+            nonlocal elapsed
+            before = elapsed
+            elapsed += seconds
+            if case == "history" and elapsed >= 20:
+                finish()
+            if case == "live" and before < 3 <= elapsed:
+                finish()
+                asb.feed(thread).put(notif("itemAgentMessageDelta", threadId=thread, turnId=turn, delta="recovered"))
+                asb.feed(thread).put(done(thread, turn))
+            if case == "live" and elapsed >= 3:
+                time.sleep(0.01)  # Let the real Attach reader run.
+
+        wait_clock = Mock(wraps=time)
+        wait_clock.monotonic.side_effect = lambda: start + elapsed
+        wait_clock.sleep.side_effect = advance
+        monkeypatch.setattr(provider_bridge, "time", wait_clock)
+        if case == "deadline":
+            monkeypatch.setattr(upstream, "current_deadline", lambda: start + 8)
+        elif case == "empty":
+            asb.listed_turns[thread] = []
+
+    reads = len(asb.list_turns_calls)
+    result = send(follow)
+    if case in ("late", "deadline", "empty"):
+        assert result.status_code == 503 and int(result.headers["retry-after"]) > 0
+        # Reserve the last second for history. Without evidence of progress, check once at two seconds.
+        assert elapsed == pytest.approx({"late": 44, "deadline": 7, "empty": 2}[case])
+        assert len(asb.list_turns_calls) - reads >= 3
+        finish()
+        result = send(follow)
+    elif case == "history":
+        assert 20 <= elapsed <= 25
+    elif case == "live":
+        assert 3 <= elapsed < 5
+    assert result.status_code == 200 and completed(result)["output_text"] == "recovered"
+    assert send(follow).content == result.content
+    assert len(asb.added) == 1
+    assert asb.responses == [("r1", True, "one")] * (2 if case == "open" else 1)
+    assert not asb.interrupts and not asb.archived
+    asb.archive_thread.assert_not_called()
+
+
+def test_retry_after_proven_pre_dispatch_failure(h, monkeypatch):
+    from test_provider_bridge import codex_turn_script, completed, fixture
+
+    from dot_bridge import replay
+
+    def fail_before_dispatch(*args, **kwargs):
+        assert replay.current_receipt.get().data["phase"] == "prepared"
+        exc = BridgeError("timeout", code="upstream_unavailable")
+        exc.before_dispatch = True
+        raise exc
+
+    cap = fixture("codex_turn_request.json")
+    codex_turn_script(h.asb)
+    with monkeypatch.context() as m:
+        m.setattr(worker_plane.WorkerSession, "start_turn", fail_before_dispatch)
+        assert h.post(RESPONSES, cap["body"], cap["headers"]).status_code == 503
+        assert not h.asb.added
+    result = h.post(RESPONSES, cap["body"], cap["headers"])
+    assert result.status_code == 200 and completed(result)["output"][-1]["type"] == "custom_tool_call"
+    assert h.post(RESPONSES, cap["body"], cap["headers"]).content == result.content
+    assert len(h.asb.added) == 1
 
 
 def test_attach_circuit_wait_inside_request(h, monkeypatch):
@@ -840,6 +962,7 @@ def test_silent_partial_verified_prefix(h, monkeypatch, matching):
         return [notif("itemAgentMessageDelta", threadId=t, turnId=u, delta="draft"), None]
 
     h.asb.script = partial
+    h.asb.list_items = Mock(return_value={"items": [{"agentMessage": {"text": "draft done" if matching else "other"}}]})
     attach = h.asb.attach
 
     def resume(t, **kwargs):
@@ -1174,6 +1297,7 @@ def test_running_turn_survives_exhausted_attach_budget(h, monkeypatch):
         clock.t += 45
         _until(lambda: h.asb.attach_count == 2)
         feed = h.asb.feed(driver.thread_id)
+        h.asb.list_items = Mock(return_value={"items": [{"agentMessage": {"text": "back"}}]})
         feed.put(notif("itemAgentMessageDelta", threadId=driver.thread_id, turnId=driver.turn_id, delta="back"))
         feed.put(done(driver.thread_id, driver.turn_id))
         reply = result.result(5)

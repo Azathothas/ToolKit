@@ -623,7 +623,7 @@ def read_bridge(codex_home: Path, profile: str) -> tuple[list[UsageRecord], Scan
     records: list[UsageRecord] = []
     ledger = AnalyticsLedger(codex_home)
     stats.ledger_rows = ledger.read_records(scope=stats.scope)
-    if not stats.ledger_rows and not ledger.ledger_path.is_file():
+    if not stats.ledger_rows and not stats.scope.get("segments") and not stats.scope.get("read_error"):
         stats.scope["missing"] = True
     for rec in stats.ledger_rows:
         stats.files_total = 1

@@ -188,6 +188,10 @@ def test_scoped_generation_and_ttl(tmp_path, monkeypatch):
 
 class Capture(EnvAsb):
     def _exec(self, fs, argv, req):
+        if argv[:2] == ["sh", "-c"] and len(argv) >= 7 and argv[-3].startswith("/workspace/.stage-"):
+            # This fixture models individual uploads. Signal an unavailable unpacker before installation.
+            fs.pop(argv[-3], None)
+            return {"exitCode": 127, "stdout": ""}
         if argv[0] == "/usr/bin/python3":
             assert req["environment_id"] not in self.stopped
             data = fs["/workspace/" + argv[-2]]

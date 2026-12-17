@@ -273,11 +273,8 @@ def test_async_cloud_env_busy_keeps_its_code_message_and_retry(tmp_path, dots):
     assert pool.attempts == 3
     assert ready["error_code"] == "cloud_env_busy" and ready["retry_after_s"] == 120
     assert "fork or draft slot" in ready["error"]
-    assert (
-        "may be free" in ready["error"]
-        and "dot_bridge env start --draft" in ready["error"]
-        and "quota" not in ready["error"]
-    )
+    assert "agent_capabilities(slot_only=true)" in ready["error"]
+    assert "--draft" not in ready["error"] and "quota" not in ready["error"]
     roster = call(a, "list")["structuredContent"]["agents"][0]
     assert roster["error_code"] == "cloud_env_busy" and roster["retry_after_s"] == 120
     call(a, "close", name="cloud")
@@ -904,7 +901,7 @@ def test_a_container_that_never_started_is_cloud_env_busy_not_success(tmp_path, 
         ready["status"] == "failed" and ready["error_code"] == "cloud_env_busy" and 30 <= ready["retry_after_s"] <= 600
     )
     assert "fork or draft slot" in ready["error"]
-    assert "may be free" in ready["error"] and "dot_bridge env start --draft" in ready["error"]
+    assert "agent_capabilities(slot_only=true)" in ready["error"] and "--draft" not in ready["error"]
     assert ready["remote_turn_created"] and not ready["retry_safe"]
     assert len(asb.added) == len(asb.forks) == len(asb.archived) == 1
     call(a, "close", name="cloud")
@@ -962,8 +959,9 @@ def test_batch_assignments_are_addressable_on_their_own(tmp_path, dots):
     assert clash["isError"] and clash["structuredContent"]["code"] == "name_in_use"
     clash = call(a, "spawn", name="new", prompt="x", backend="dots", assignments=[dict(name="batch", prompt="y")])
     assert clash["isError"] and clash["structuredContent"]["code"] == "name_in_use"
-    refused = call(a, "close", name="r2-a")
-    assert refused["isError"] and "close the spawn name 'batch'" in refused["structuredContent"]["error"]
+    closed = call(a, "close", name="r2-a")
+    assert not closed["isError"] and closed["structuredContent"]["status"] == "closed"
+    assert call(a, "result", name="r2-b")["structuredContent"]["turn"] == 1
     assert call(a, "close", name="batch")["structuredContent"]["remote_archive"] == "confirmed"
     a.close()
 

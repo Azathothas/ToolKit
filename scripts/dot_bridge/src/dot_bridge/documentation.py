@@ -54,6 +54,7 @@ def reconcile(
     remove=False,
     detach=False,
     strict=False,
+    no_agents_md=False,
 ):
     """Use only the standard library here. remote-mcp sends this function to the operator."""
     import hashlib
@@ -105,7 +106,7 @@ def reconcile(
             if staged is not None:
                 staged.unlink(missing_ok=True)
 
-    def plan(key, desired):
+    def plan(key, desired, remove):
         path = home / key
         hint = "/" not in key
         links = [p for p in (path, path.parent, path.parent.parent) if p != home and p != home.parent and linked(p)]
@@ -222,7 +223,12 @@ def reconcile(
         if any(not isinstance(r, dict) or any(not isinstance(v, dict) for v in r.values()) for r in receipts):
             raise ValueError("Invalid documentation manifest")
         next_manifest = {}
-        plans = {key: plan(key, value) for key, value in documents.items()}
+        omit = no_agents_md or any(r.get("AGENTS.md", {}).get("disabled") for r in receipts)
+        plans = {key: plan(key, value, remove or (omit and key == "AGENTS.md")) for key, value in documents.items()}
+        if omit and not remove:
+            next_manifest.setdefault("AGENTS.md", {})["disabled"] = True
+            if inspect_only and "AGENTS.md" in plans and plans["AGENTS.md"][0]["status"] == "missing":
+                del plans["AGENTS.md"]
         rows = {key: entry[0] for key, entry in plans.items()}
         if preview or inspect_only:
             return rows
@@ -244,7 +250,7 @@ def reconcile(
                 backup = path.with_name(path.name + ".dot_bridge-backup-" + secrets.token_hex(6))
                 atomic(backup, before)
                 row["backup_path"] = str(backup)
-            if remove and not payload:
+            if action in ("uninstall", "detach-link") and not payload:
                 if action != "detach-link":
                     path.unlink()
             else:

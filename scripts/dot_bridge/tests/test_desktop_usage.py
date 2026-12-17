@@ -3,6 +3,7 @@
 
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import httpx
@@ -153,6 +154,10 @@ def test_streamed_upload_headers_and_safe_log(relay):
         target, headers = received[-1]
         assert target == path and headers["Host"] == origin and headers["X-Test"] == "kept"
         assert "X-Local" not in headers and "Authorization" not in headers
+    # The relay writes its access line after the response is sent; allow for a busy machine.
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and not (h.log_path.is_file() and h.log_path.read_text().count("\n") >= 2):
+        time.sleep(0.05)
     log = h.log_path.read_text()
     assert "/backend-api/threads/{id}" in log
     assert all(set(json.loads(line)) == {"method", "path", "status", "wall_ms", "ts"} for line in log.splitlines())

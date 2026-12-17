@@ -42,7 +42,17 @@ Check user, project and local overrides together. After an interrupted write, re
 
 Use `--model` for a visible Dot model or configured alias.
 Use `--haiku-model` for a separate model that supports low effort. Omit the effort suffix.
-Claude shows its list prices. Bridge estimates use API prices. Dot publishes no balance.
+Opt in with `dot_bridge use claude --claude-aliases recommended` or add the same flag to `serve`.
+
+Sonnet uses the selected profile default when available. Opus requests high effort if supported.
+Haiku uses a distinct low-effort model when available. Explicit profile aliases win.
+Check `alias_patterns` in `/v1/models`.
+
+Setup records the preset in `.dot_bridge/claude-settings-{digest}.json`. Scopes share it until the last rollback.
+Check `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_OPUS_MODEL` and `ANTHROPIC_DEFAULT_HAIKU_MODEL`.
+`ANTHROPIC_MODEL` selects the scope model. An explicit `--haiku-model` overrides Haiku for that scope.
+
+Claude shows its list prices. Bridge estimates use API prices. The estimate gives no remaining balance.
 
 Run `dot_bridge usage --source bridge --wire messages --by session --offline` for local estimates.
 Use `--claude-dir DIR` for custom transcripts. Use `--include-claude` for combined reporting.
@@ -51,7 +61,7 @@ Unverified overlaps remain separate and can inflate partial totals.
 Conflicting session claims leave the Messages session unknown. The report counts the gateway winner once.
 
 Run `dot_bridge doctor --wire-test --json` for offline loopback checks in disposable homes.
-Missing clients make the wire report partial. Replays use inert functions.
+Absent clients skip their suites. Check for `skipped` when neither is installed. Replays use inert functions.
 Check each case's kind, features, version and first refusal.
 
 Select the Dot provider for Desktop, Codex CLI and OpenAI checks. Verify the Dot-only gateway first.
@@ -70,7 +80,7 @@ It archives that thread and checks the exact environment for deletion.
 A settled new publication reports `status=published` and `cleanup.phase=deleted`.
 `published_cleanup_pending` means publication succeeded and cleanup still needs confirmation.
 
-Check `cleanup.phase` and `cleanup.observation`. A stale observation cannot prove deletion.
+Check `cleanup.phase`, `cleanup.observed_at` and `cleanup.observation`. A stale observation cannot prove deletion.
 Check `previous_cleanup` even after the newest deletion. Follow the top-level `suggested_action`.
 Use `dot_bridge env gc` to recheck pending cleanup. See `cleanup.recovery` for the individual lease.
 
@@ -82,8 +92,14 @@ Run `dot_bridge cloudenv update` to resume approval. The bridge reuses the key a
 Keep the journal and lease. Run `dot_bridge env status --worker HANDLE` to inspect pending work.
 Pending leases cannot execute commands. Only verified deletion retires a provisioned lease.
 
+The bridge stores short-lived verification digests in `.dot_bridge/env/attachment.json`.
+For `environment_unverified`, check `env status` and the original worker binding.
+Run `dot_bridge env info --worker HANDLE --docker` for the driver, Docker usage and free workspace bytes.
+Commands can reuse an inventory check for 20 seconds. Forks still check the live thread on each attachment.
+
 A legacy lease can lack the original thread. Never substitute a fork.
-Without that binding, ask cloud support to verify deletion. No expiry time is known.
+After new evidence, use `dot_bridge env gc --recheck HANDLE`. Verify the original binding.
+For `cleanup_pending`, follow `next_call`. Without the original binding, ask support to verify deletion.
 
 After deletion, run `dot_bridge env gc`. Updates retain prior receipts. The server controls admission.
 
@@ -95,7 +111,7 @@ GATEWAY_GUIDE = """### Gateway checks and streaming
 
 Run `dot_bridge status` for provider and gateway details. Check quotas, MCP entries, Fleet and compute there.
 Use `dot_bridge status --json` for scripts. Inspect partial or stale data before acting.
-Use `dot_bridge status --live` to check the recorded loopback listener only. Dot publishes no remaining balance.
+Use `dot_bridge status --live` to check the recorded loopback listener only. This check gives no remaining balance.
 
 A local snapshot gives partial results. It cannot confirm authenticated health or account capacity.
 Cached Codex windows become stale after reset or one hour.
@@ -112,7 +128,9 @@ Check the selected account's model and effort before switching. Check replay sta
 
 Room jobs remain discoverable until process exit or history pruning.
 Only saved background subagents support restart recovery.
-An empty page cannot measure hidden threads. Treat message identifiers as opaque.
+
+The bridge fills a thread page across up to eight requests. Follow `next_call` on a partial page.
+Only supplied counts contribute to `hidden_count`. Treat message identifiers as opaque.
 Explicit room errors keep their classification.
 
 List configuration and catalog backups with `dot_bridge backups list`.
@@ -122,6 +140,16 @@ This default applies to each configuration and catalog.
 
 Use `--keep-backups 0` for unlimited retention on one invocation. The bridge checks `.dot_bridge/backup-index.json`.
 Legacy, replaced, edited and linked copies remain unverified. Rotation skips these and Claude restore copies.
+
+For older regular files run `dot_bridge backups prune --include-unindexed`. Review `would_remove` for each target.
+Repeat with the displayed `--confirm CODE` to remove that list. A change to a candidate requires a new review.
+
+Use `post-install --no-agents-md` or `setup-profile --no-agents-md` to remove the managed block and remember the choice.
+Resolve conflicts separately if you edited the block. The skills remain installed.
+
+After sign-in, `post-install` can offer a recognized cloud update. Review custom changes manually.
+For a guarded update use `dot_bridge cloudenv update --if-release REVISION`.
+Use the `upgrade_revision` from `cloudenv verify --json`. Verify again if the configuration changes.
 
 Check `dot_bridge gateway status`, `dot_bridge use status` or `dot_bridge doctor` before sending private requests.
 Check the port in a foreign listener warning. Look for the process ID and executable.
@@ -143,7 +171,12 @@ A recovered generic failure can retain `response.failed`. The gateway can stream
 
 New gateway conversations share the profile fork limit with MCP.
 `x-dot-bridge-queue` and `x-dot-bridge-fork-queue-ms` report measured waits when headers go out.
-They cannot predict queue position. When measured, `queue_ms` includes `admission_queue_ms` and `fork_queue_ms`.
+Check `gateway status` for current fork waiters. The access log records `queue_position` at entry within the gateway.
+When measured, `queue_ms` includes `admission_queue_ms` and `fork_queue_ms`.
+
+Unknown model names use `model_digest`. Hash the UTF-8 label with SHA-256. Compare the first 16 hex digits.
+To log a public diagnostic label literally, add `--log-model-name LABEL` to `serve` or `gateway configure`.
+Repeat the flag for each exact public label. Keep private names out of the log.
 
 Check `attempt_timings` for retries and hedges. Analytics and log review show stage percentiles.
 `attach_ms` measures turn startup. `first_output_ms` measures from the start of each try.
@@ -455,7 +488,7 @@ def manual_prose(text):
             "Check `server_notice` and `is_throttled` separately. A daily limit notice fails the room turn. "
             "Check `error_code` and `error` for details.\n\n"
             "The bridge reports recent refusals in `agent_capabilities.quota.limits`. "
-            "A ListTurns retry clock gives the next matching UTC time in `retry_after`. Dot publishes no balance.\n\n",
+            "The bridge converts a ListTurns retry clock to the next matching UTC time in `retry_after`.\n\n",
         ),
         (
             "s) per call; a longer `timeout` returns `capped_at_s`.",
@@ -611,8 +644,8 @@ def manual_prose(text):
         (
             "The shorter of <!--fact:agents.staging_total_s-->210<!--/fact--> seconds and the remaining turn"
             " budget applies.",
-            "Allow up to <!--fact:agents.staging_total_s--><!--/fact--> seconds within the remaining budget."
-            " First uploads use turn time. Follow-up uploads precede admission.",
+            "Allow up to <!--fact:agents.staging_total_s--><!--/fact--> seconds separately for first-turn staging."
+            " Follow-up uploads precede admission.",
         ),
         (
             "`managed` only: join the operator's tailnet after the first turn",
@@ -634,8 +667,8 @@ def manual_prose(text):
         (
             "After collecting a helper, use `agent_result` to read the whole finished batch again.",
             "Use `agent_result` to reread a finished batch.\n\nCheck `delivery` on each completion. Another "
-            "session can receive `redelivered` after the first collection. The wait summary reports "
-            "`collected` or `redelivered`. Check `first_delivered_at` and `first_delivered_by` for the first"
+            "session can receive `redelivered` after the first collection. The same session sees `reread` "
+            "with `legacy_delivery=redelivered`. Check `first_delivered_at` and `first_delivered_by` for the first"
             " receipt. A pending confirmation sets `delivery_pending=true`.\n\nA plain result read leaves "
             "delivery unchanged. Use `agent_result` with `ack=true` to collect it. For an exclusive claim, "
             "also set `expected_completion_id` to the returned `completion_id`. Act only on `claimed=true`. "
@@ -716,7 +749,7 @@ def manual_prose(text):
         ),
         (
             "Each account has one managed slot.",
-            "Profiles share one managed fork per account. Each owned configuration has a separate draft slot.",
+            "The bridge shares the account fork slot across profiles. Each owned configuration has a draft slot.",
         ),
         (
             "Container egress uses a proxy. The stock base lacks CMake, Go and Rust.",
@@ -729,7 +762,7 @@ def manual_prose(text):
         ),
         (
             "Billing is proven only as availability. Per-turn Dot quota accounting is not attributed.",
-            "Dot reports refusals. It publishes no balance, exact reset or verified account-wide worker cap.",
+            "Check recent refusals in `agent_capabilities.quota.limits`. They give no account balance.",
         ),
         (
             "A managed container binding is released after 30 idle minutes, because it holds "
@@ -855,8 +888,8 @@ INPUT_ROWS = (
     "<!--fact:agents.staging_connect_s--><!--/fact--> seconds. |\n"
     "| Staging step | Allow <!--fact:agents.staging_step_s--><!--/fact--> seconds for each directory "
     "step, file and marker. |\n"
-    "| Staging total | The shorter of <!--fact:agents.staging_total_s--><!--/fact--> seconds and the "
-    "remaining turn budget applies. |"
+    "| Staging total | First-turn staging has its own <!--fact:agents.staging_total_s--><!--/fact--> seconds. "
+    "Check `staging_ms`, the UTC `turn_deadline` and `time_left_s` while running. |"
 )
 
 
@@ -872,7 +905,7 @@ MANUAL_ROWS = (
         "| `cloud_env_busy` | The account's one container",
         "| `cloud_env_busy` | The requested slot lacks capacity. HTTP 429. "
         "Check `retry_after_s` and the slot state before retrying. |\n"
-        "| `queue_timeout` | The queue deadline expired. Check `agent_list` before retrying. |\n"
+        "| `queue_timeout` | The queue deadline expired. Check `next_call` and `request_key_reusable`. |\n"
         "| `turn_timeout` | Startup or execution exceeded its budget. "
         "Check `submission` and `next_call` before retrying. |",
     ),
@@ -922,7 +955,7 @@ MANUAL_ROWS = (
     ),
     (
         "- Only a verified current provider-wide block can set `reached`.",
-        "- The bridge sets `reached` only for a verified provider-wide block. Dot publishes no such signal today. "
+        "- The bridge sets `reached` only for a verified provider-wide block. "
         "Individual refusals leave Send enabled.\n- <!--fact:provider.usage--><!--/fact-->\n- "
         "The provider estimate excludes models without prices. The advisory `dot` object excludes Codex WHAM usage. "
         "Month end does not indicate a daily reset.",
@@ -1247,7 +1280,7 @@ Server memory holds 256 files or 128 MiB for one hour at most. Restart clears th
 
 Deletion cannot recall resolved inputs or upstream copies. Re-upload generated files to use them as new input.
 
-Allow 8 MiB each, 32 MiB and 32 attachments in total before and after conversion, within the HTTP cap.
+Allow 32 source attachments and 40 converted media parts. Keep each stage within 8 MiB per part and 32 MiB total.
 
 Multipart overhead has 32 KiB extra. Validate strict base64, actual format and decoded dimensions.
 
@@ -1260,8 +1293,12 @@ Two isolated decoder slots allow 15 seconds and 768 MiB per process.
 Only trusted library callers can enable public HTTPS, pinned per hop on 443 with three redirects, ten seconds and no
 proxy or credentials.
 
-UTF-8 text passes directly. PDF conversion includes up to eight pages, 1 MiB of labelled text and PNGs up to 2048
-pixels at most 2x.
+UTF-8 text passes directly. PDF conversion accepts up to 40 pages and 1 MiB of labelled text.
+Each page adds a PNG up to 2048 pixels per side at up to 2x scale. Long documents share the pixel budget.
+For HTTP 413 `media_too_large`, check the budget and split the document across requests.
+
+ASSUMED for planning, 36 pages at 1171 by 1516 pixels can add about 64,456 input tokens per recipient.
+This estimate uses one token per 32 by 32 patch and 520 text tokens. Check actual usage for your model.
 
 MP4 and WebM allow 60 seconds, 1800 frames and one billion decoded pixels.
 
@@ -1358,11 +1395,19 @@ persistent room through worker fallback. Choose the target and files explicitly 
 Use Idempotency-Key for a retry. Next in priority are a turn ID and a request ID distinct from the conversation.
 The gateway checks the signed-in account before lookup. Changing accounts requires fresh clients.
 
-Keep the same session, input, tools, output limits, stops, thinking and wire format. Independent unkeyed turns stay
-independent. Receipts contain private responses and recovery metadata. Generated image bytes stay out of receipts.
+Keep the same session, input, tools, output limits, stops, thinking and wire format.
+For automatic retries, supply Idempotency-Key or stable session and turn IDs on the first request.
+Without a retry identity, repeated requests normally run independently.
+
+With --hedge-first-output, matching worker streams can share a live response in the same explicit conversation.
+This exception requires a conversation header, no tools and environment mode none.
+After the stream ends, an unkeyed repeat starts new work.
+
+Receipts contain private responses and recovery metadata. Generated image bytes stay out of receipts.
 
 For an unknown submission, wait the number of seconds in `reconcile_after` or `Retry-After`.
-Retry the same request on the same owner. The gateway checks the original worker before it sends anything again.
+Retry only with the original identity on the same owner. Check unkeyed work before sending more.
+The gateway checks the original worker before it sends anything again.
 Run `dot_bridge replay status --codex-home HOME` for pending references, ages, phases and remote evidence.
 
 Run `dot_bridge replay resolve REF --codex-home HOME` to clear verified non-admission or request recovery.
@@ -1411,7 +1456,18 @@ transport upgrade gives no evidence of free generation.
 
 ## Pool consent and cost
 
-Keep provider dot_bridge. Only `--dot-pool dev` enables the operator file .dot_bridge/dot-pools.json.
+Keep provider dot_bridge. Pooling is off by default. For two distinct users of one workspace, use profile names
+or aliases from CG_PROFILES_CONFIG or ~/.cg_profiles.json. Each must resolve to one distinct signed-in home.
+On failover dot_bridge sends conversation history to the other account as that user's private thread.
+The bridge does not publish a shared thread to the workspace.
+
+Run `dot_bridge pool create business --members p1,p2 --same-workspace --share-history` in the gateway home.
+This adds consent to .dot_bridge/dot-pools.json for the managed gateway's authenticated principal.
+When idle, run `dot_bridge gateway stop`, `dot_bridge gateway configure --dot-pool business`, then
+`dot_bridge gateway start`. Use `dot_bridge gateway status` for member limits, resets and recent requests
+(newest first). To disable, use the same stop and start sequence with `dot_bridge gateway configure --no-dot-pool`.
+
+For a standalone listener use `serve --dot-pool dev` with authenticated tokens.
 
 An example is `[{"id":"dev","members":["p1","p2"],"principals":["local"],"share_history":true,"probe":false}]`.
 
@@ -1535,7 +1591,7 @@ rotations.
 COMPUTE = (
     """## Standalone compute and checkpoints
 
-Managed compute has a separate quota bucket from Dot model turns. Availability, price and lifetime are unknown.
+Check the selected slot before you start. Export results before you stop the worker.
 
 Run `dot_bridge env start --json` and use the returned worker handle.
 
@@ -1581,13 +1637,15 @@ It keeps the reservation when it cannot verify the draft. Retry `dot_bridge env 
 
 Check configuration.source and configuration.fallback in the start result. Drafts report owned:draft.
 
-One fork per account and one draft per owned configuration can run across homes. Each slot has its own cooldown.
+The bridge reserves one fork slot per account and one draft slot per owned configuration across homes.
+Each slot has its own cooldown.
 Use `dot_bridge env preflight --target pc` for redacted readiness without execution. A refusal exits nonzero.
 
 The --proxy option on env start and tailnet join setup install a guest shell helper.
 
 Run `dot_bridge cloudenv pool add 1` only when you want another configuration.
-It stays until you delete it. This version has no delete command. Contention never adds configurations automatically.
+Plan for persistent configurations. Stop their machines before removal.
+Contention never adds configurations automatically.
 Draft configurations are named dot-bridge vm-pool N. Provisioning reports tool availability for pip, pytest,
 cmake, node and uv as booleans.
 

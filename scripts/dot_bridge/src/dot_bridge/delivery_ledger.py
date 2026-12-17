@@ -67,7 +67,17 @@ def confirmed(row, turn, member):
     return not _needs_confirmation(_receipt(row, turn["turn"], member), cursor(row, turn, member))
 
 
-def describe(row, number, targets, page, first=()):
+def summarize(page, states, fresh="first"):
+    """A peer delivery takes precedence over a local reread in a mixed batch."""
+    if "redelivered" in states:
+        page["delivery"] = "redelivered"
+    elif "reread" in states:
+        page.update(delivery="reread", legacy_delivery="redelivered")
+    else:
+        page["delivery"] = fresh
+
+
+def describe(row, number, targets, page, label, first=()):
     """An aggregate warns on any repeat. Its assignments carry the individual receipts."""
     entries = {m: e for m in targets if (e := _receipt(row, number, m))}
     if not entries:
@@ -75,24 +85,27 @@ def describe(row, number, targets, page, first=()):
     for part in page.get("assignments", ()):
         member = part["name"]
         if member in entries:
-            _annotate(part, entries[member], member in first)
+            _annotate(part, entries[member], [] if member in first else [entries[member]], label)
     prior = [e for m, e in entries.items() if m not in first]
     earliest = min(prior or entries.values(), key=lambda e: e["first_delivered_at"] or "")
-    _annotate(page, earliest, not prior)
-    if any(e.get("pending") for e in prior):
-        page["delivery_pending"] = True
+    _annotate(page, earliest, prior, label)
     if claims := [e for e in entries.values() if "claimed_by" in e]:
         claim = min(claims, key=lambda e: e["claimed_at"])
         page.update(claimed_by=claim["claimed_by"], claimed_at=claim["claimed_at"])
 
 
-def _annotate(page, entry, first):
+def _reread(entry, label):
+    # A pending transport flush or a newly recovered answer still needs confirmation.
+    return entry["first_delivered_by"] == label and not entry.get("pending") and not entry.get("interrupted")
+
+
+def _annotate(page, entry, prior, label):
+    summarize(page, ["reread" if _reread(e, label) else "redelivered" for e in prior])
     page.update(
-        delivery="first" if first else "redelivered",
         first_delivered_at=entry["first_delivered_at"],
         first_delivered_by=entry["first_delivered_by"],
     )
-    if not first and entry.get("pending"):
+    if any(e.get("pending") for e in prior):
         page["delivery_pending"] = True
     if "claimed_by" in entry:
         page.update(claimed_by=entry["claimed_by"], claimed_at=entry["claimed_at"])
@@ -112,7 +125,7 @@ def reserve(row, positions, page, label, *, claim):
         # A retry can confirm a lost reply without winning again. A mixed batch
         # must leave its unclaimed members available for individual collection.
         if 0 < claimed < len(entries):
-            describe(row, number, entries, page)
+            describe(row, number, entries, page, label)
             return None
     now = _utc_now_iso()
     ledger = row.setdefault("deliveries", {})
@@ -133,7 +146,7 @@ def reserve(row, positions, page, label, *, claim):
             ledger[key] = entry
         if _needs_confirmation(entry, position):
             pending[position] = (entry, member in first)
-    describe(row, number, entries, page, first)
+    describe(row, number, entries, page, label, first)
     return pending
 
 

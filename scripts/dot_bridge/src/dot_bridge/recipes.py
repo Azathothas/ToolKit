@@ -124,6 +124,8 @@ OWNERS = {
             "contract": "contract",
             "acceptance": "acceptance",
             "gateway": "gateway status --owner-only",
+            "pool": "pool --help",
+            "pool create": "pool create team --members primary,secondary --same-workspace --share-history",
             "replay": "replay status",
             "replay status": "replay status --json",
             "replay resolve": "replay resolve REF",
@@ -279,7 +281,7 @@ Use Dot credits. Check the route. Wait for the first turn.
 
 {fact:agents.readiness_rule}
 
-Each account can run one managed fork and one draft per owned configuration.
+The bridge reserves one managed fork slot per account and one draft slot per owned configuration.
 Profiles on the account share these slots. A capacity refusal delays only the affected slot.
 
 Each profile allows {fact:agents.managed_jobs} live managed jobs and {fact:agents.managed_queue_mib} MiB of input.
@@ -288,15 +290,27 @@ Set `queue_timeout_s` for queueing. The default is {fact:agents.queue_default_s}
 
 {fact:agents.turn_clock} {fact:agents.startup_rule}
 
-Check `managed_slot` for forks in `agent_capabilities(refresh=true)`. Run `dot_bridge doctor` for a held reservation.
+Give a managed worker one bounded job per turn. Ask it to keep state in `/workspace/NOTES.md`.
+Use follow-up turns for more work. Check `staging_ms`, the UTC `turn_deadline` and `time_left_s` while running.
+
+Check `managed_slot` for forks in `agent_capabilities(refresh=true)`.
+Poll `agent_capabilities(slot_only=true)` for the fork alone.
+Run `dot_bridge doctor` for a held reservation.
 Use `dot_bridge env gc` to check orphaned reservations. Keep the files if `blocked_check` reports missing evidence.
+
+For `cleanup_pending`, follow `next_call`. Use `dot_bridge env gc --recheck HANDLE` after you find new evidence.
+Check Docker storage with `dot_bridge env info --worker HANDLE --docker`.
 
 For direct commands, try `dot_bridge env start --draft`. A draft slot may be free.
 Use `dot_bridge cloudenv pool add 1` only if you want another configuration. It stays until you delete it.
 
 A worker can keep its container for follow-ups.
 A batch assignment can release its container once the bridge verifies its outputs.
-Follow `next_call` for `outputs_incomplete`. An idle worker can yield to queued work.
+For `outputs_incomplete`, follow `next_call`. Answer questions and read replies before file recovery.
+
+Save verified files with `allow_partial=true`. Keep `unpublished_only=true` when present.
+Verify each export before you accept the proposed `abandon` list. Close checks for late files.
+An idle worker can yield to queued work.
 
 Keep-alive traffic cannot reserve a slot. Session expiry, stream heartbeats and container cleanup are separate.
 Poll status without spending a model turn. After close, verify both the archive and the stopped container.
@@ -356,6 +370,9 @@ If leave is unverified, check the node separately before retrying. Review the re
     "dot-bridge-remote": """## Distribution and host wiring
 
 If setup exits with code 10, sign in on that host. Repeat `dot_bridge post-install`.
+After sign-in, setup can offer an update for a recognized cloud release. Review custom edits manually.
+Use `post-install --no-agents-md` to omit the managed guidance and keep the skills.
+
 Preview removal with `dot_bridge post-install --uninstall --dry-run`.
 Run `dot_bridge post-install --uninstall` for each home.
 
@@ -416,6 +433,10 @@ If the CLI rejects the directory, try a trusted repository. Use `--skip-git-repo
 
 For Claude Code on Dot credits, preview `dot_bridge claude --dry-run`. Start with `dot_bridge claude`.
 For a manual SDK client, set ANTHROPIC_BASE_URL to the origin. Supply ANTHROPIC_API_KEY privately.
+
+Use `--claude-aliases recommended` on `serve` for family aliases. Check `alias_patterns` in `/v1/models`.
+Send `Idempotency-Key` from the first call. Without a retry identity, identical requests can run twice.
+
 Use POST /v1/messages with an offered model or explicit alias. Count with /v1/messages/count_tokens.
 
 Upload a vision image at /v1/files. Pass its file_id to Responses input_image.
@@ -443,7 +464,7 @@ GUIDES["dot-bridge-cloud"] += (
 ## Compute without model calls
 
 Use `dot_bridge env preflight --target pc` to check readiness without executing anything.
-Run `dot_bridge env start --json`. Managed compute uses a separate quota bucket from Dot models.
+Run `dot_bridge env start --json`. This starts compute without a model turn.
 
 Substitute the returned worker for HANDLE. Verify running state before exec.
 For transfer to local full stdio, start with `dot_bridge env start --allow-adoption`.

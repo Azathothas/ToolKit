@@ -321,7 +321,13 @@ keep_backups = ContextVar("keep_backups", default=DEFAULT_KEEP_BACKUPS)
 def _backup_identity(path):
     """Do not trust the name alone, or inspect the contents of old copies."""
     info = path.lstat()
-    if not info.st_ino or info.st_nlink != 1 or path.is_symlink() or not path.is_file():
+    if (
+        not info.st_ino
+        or info.st_nlink != 1
+        or getattr(info, "st_reparse_tag", 0)
+        or path.is_symlink()
+        or not path.is_file()
+    ):
         return None
     return [
         info.st_dev,
@@ -360,7 +366,7 @@ def _tracked_backup(home, target):
     return backup
 
 
-def backup_report(home, *, prune=False, dry_run=False, created=()):
+def backup_report(home, *, prune=False, dry_run=False, created=(), include_unindexed=False, confirm=None):
     """Caller holds config_lock for writes. Rotate only registered, unchanged copies of these two targets."""
     keep = keep_backups.get()
     if keep < 0:
@@ -370,6 +376,11 @@ def backup_report(home, *, prune=False, dry_run=False, created=()):
     path, index = _backup_index(home)
     prior = index.copy()
     targets = {}
+    if confirm is not None and not include_unindexed:
+        raise ValidationError("Use --confirm only with --include-unindexed.")
+    if include_unindexed and not confirm:
+        dry_run = True
+    removals = {}
     for target in (home / "config.toml", local_catalog_path(home)):
         prefix = target.name + ".dot_bridge-backup-"
         if created and not any(p and p.name.startswith(prefix) for p in created):
@@ -380,22 +391,26 @@ def backup_report(home, *, prune=False, dry_run=False, created=()):
             if match := pattern.fullmatch(item.name):
                 found[item.name] = (match[1], int(match[2] or 0))
         owned = {}
+        regular = {}
         for name in sorted(found, key=found.get):
             item = target.parent / name
             identity = _backup_identity(item)
+            if identity:
+                regular[name] = identity
             if identity and index.get(name) == identity:
                 owned[name] = identity
         # Protect both the chronological edges and any copy just returned by this write.
         unverified = len(found) - len(owned)
         candidates = list(owned)[1:-keep] if keep else []
+        if include_unindexed and keep:
+            candidates.extend(name for name in list(regular)[1:-keep] if name not in index)
         candidates = [name for name in candidates if target.parent / name not in created]
+        removals.update({target.parent / name: regular[name] for name in candidates})
         if prune and not dry_run:
             for name in candidates:
-                item = target.parent / name
-                if _backup_identity(item) != owned[name]:
-                    raise ValidationError("A backup changed. Run dot_bridge backups list before pruning again.")
-                item.unlink()
-                del owned[name]
+                if name not in owned:
+                    unverified -= 1
+                index.pop(name, None)
                 del found[name]
         targets[target.name] = dict(
             count=len(found),
@@ -403,12 +418,24 @@ def backup_report(home, *, prune=False, dry_run=False, created=()):
             files=sorted(found, key=found.get),
             **({"removed" if prune and not dry_run else "would_remove": candidates}),
         )
-        if prune and not dry_run:
-            index = {k: v for k, v in index.items() if not k.startswith(prefix)}
-            index.update(owned)
+    review = {}
+    if include_unindexed:
+        token = hashlib.sha256(json.dumps([(str(p), v) for p, v in removals.items()]).encode()).hexdigest()[:16]
+        if confirm and confirm != token:
+            raise ValidationError("Backup list changed. Review backups prune --include-unindexed again.")
+        if removals and dry_run:
+            review = {
+                "confirm": token,
+                "next_step": f"Review would_remove. Repeat with --confirm {token} to delete exactly these files.",
+            }
+    if prune and not dry_run:
+        for item, identity in removals.items():
+            if _backup_identity(item) != identity:
+                raise ValidationError("A backup changed. Review backups before pruning again.")
+            item.unlink()
     if prune and not dry_run and index != prior:
         _atomic_write_text(path, json.dumps(index), mode=0o600)
-    return dict(keep_backups=keep, targets=targets, dry_run=dry_run)
+    return dict(keep_backups=keep, targets=targets, dry_run=dry_run, **review)
 
 
 def _rotate(home, *created):
@@ -866,7 +893,7 @@ def migrated_provider(config: dict[str, Any], home: Path) -> dict[str, Any] | No
 
 
 def _setup_local(
-    home: Path, port: int | None, effort: str, max_models: bool, dry_run: bool, tool_set: str
+    home: Path, port: int | None, effort: str, max_models: bool, dry_run: bool, tool_set: str, no_agents_md=False
 ) -> dict[str, Any]:
     from .desktop import _switch_backend, backend_state, read_config_strict, use_backend
     from .documentation import refresh
@@ -917,7 +944,7 @@ def _setup_local(
         changes.extend(mcp["provider_changes"])
     if mcp["switching"]:
         notices.append(mcp["switching"])
-    docs = refresh(home, preview=dry_run)
+    docs = refresh(home, preview=dry_run, no_agents_md=no_agents_md)
     for key, item in docs.items():
         if item["problem"]:
             notices.append(f"{key}: {item['problem']}. Review the file and reconnect after repair.")
@@ -1073,6 +1100,7 @@ def setup_profile(
     max_models: bool = True,
     dry_run: bool = False,
     background: bool = False,
+    no_agents_md=False,
 ) -> dict[str, Any]:
     """Serialize short local changes separately from the account's network work."""
     from .analytics import _ensure_private_dir
@@ -1082,7 +1110,7 @@ def setup_profile(
         raise ValidationError("Expected a gateway port between 1024 and 65535.")
     if dry_run:
         # The same account step as the real run, as a notice only: nothing starts in the background.
-        result = _setup_local(home, port, effort, max_models, True, tool_set)
+        result = _setup_local(home, port, effort, max_models, True, tool_set, no_agents_md)
         notice = _account_setup(
             home, port, max_models, background=False, catalog_pending=result["catalog_pending"], preview=True
         )
@@ -1102,7 +1130,7 @@ def setup_profile(
             return {"busy": True}
         return {"busy": False}
     with config_lock(home):
-        result = _setup_local(home, port, effort, max_models, False, tool_set)
+        result = _setup_local(home, port, effort, max_models, False, tool_set, no_agents_md)
         notice = _account_setup(home, port, max_models, background=False, catalog_pending=result["catalog_pending"])
         if notice:
             result["notices"].append(notice)

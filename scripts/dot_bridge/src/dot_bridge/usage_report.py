@@ -20,9 +20,10 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from operator import attrgetter
-from pathlib import Path
 from typing import Any, TextIO
 
+from . import dot_limits
+from .agent_spec import ERROR_CODES
 from .analytics import (
     ATTEMPT_GROUPS,
     AnalyticsLedger,
@@ -323,6 +324,7 @@ def _attempt_usage(records: list[UsageRecord], rows: list[dict[str, Any]], profi
                 hash_id(row.get("thread_id")),
                 "",
                 requests=0,
+                response_key=row.get("response_digest") or "",
                 cache_known=False,
             )
         attempt = _AttemptUsage(
@@ -341,6 +343,9 @@ def _attempt_usage(records: list[UsageRecord], rows: list[dict[str, Any]], profi
 
 
 def group_key(rec: UsageRecord, by: str, tz: dt.tzinfo) -> tuple[str, str]:
+    if by in ("host", "project"):
+        value = getattr(rec, "event", {}).get("project_id" if by == "project" else by) or "unknown"
+        return value, value
     if by in ATTEMPT_GROUPS:
         value = getattr(rec, by, "") or "unknown"
         return value, value
@@ -422,8 +427,18 @@ def share_of(g: Group, total: Group) -> tuple[float | None, str]:
 
 # Reporting views keep attribution after the rollout/transcript joins. Never expose
 # the raw ledger event in JSON, even for attempts with no counters.
-_TERMINAL = {"completed", "cancelled", "interrupted", "failed", "timeout", "error", "incomplete", "expired"}
-_FAILURE = {"failed", "timeout", "error"}
+_TERMINAL = {
+    "completed",
+    "cancelled",
+    "interrupted",
+    "failed",
+    "partial_failure",
+    "timeout",
+    "error",
+    "incomplete",
+    "expired",
+}
+_FAILURE = {"failed", "partial_failure", "timeout", "error"}
 
 
 _DOT_PLANES = {
@@ -509,6 +524,11 @@ class _Metrics:
     failed: int = 0
     unknown_outcomes: int = 0
     unknown_usage: int = 0
+    refused: int = 0
+    http: int = 0
+    calls: int | None = None
+    missing_calls: int = 0
+    estimates: int = 0
     known: int = 0
     paired_turns: int = 0
     paired_tokens: int = 0
@@ -516,8 +536,19 @@ class _Metrics:
     rollout_turns: set = field(default_factory=set)
     matched: set = field(default_factory=set)
 
-    def add(self, status, sample, partial, known, turn, tokens):
+    def add(self, status, sample, partial, known, turn, tokens, event):
+        if event is not None:
+            if status != "loser":
+                self.http += bool(event.get("response_digest"))
+                self.estimates += bool(event.get("estimated_tokens")) and status != "refused"
+            if status != "refused" or known:
+                calls = event.get("model_calls")
+                if type(calls) is int:
+                    self.calls = (self.calls or 0) + calls
+                else:
+                    self.missing_calls += 1
         self.rows += 1
+        self.refused += status == "refused"
         self.known += known
         self.unknown_usage += partial
         if status in _TERMINAL:
@@ -532,7 +563,7 @@ class _Metrics:
         elif turn and status in (None, "tool_pause"):
             self.rollout_turns.add(turn)
             self.paired_tokens += tokens
-        elif status not in ("loser", "refused", "tool_pause"):
+        elif status not in ("loser", "refused", "rejected", "tool_pause"):
             self.unknown_outcomes += 1
         if sample is not None:
             self.first.append(sample)
@@ -546,6 +577,12 @@ class _Metrics:
         return dict(
             label=g.label,
             records=self.rows,
+            refused=self.refused,
+            http_exchanges=self.http,
+            model_calls=self.calls,
+            partial_model_calls=bool(self.missing_calls),
+            estimated_turns=self.estimates,
+            completed=self.completed,
             tokens=g.total if known else None,
             partial_tokens=bool(self.unknown_usage),
             estimated_tokens=g.estimated_tokens,
@@ -644,13 +681,15 @@ class _Views:
                     code = str(event.get("error_code") or (status if status in _CANCELLED else "unknown"))
                     code = code.lower().removeprefix("codex_error_info_string_")
                     category = _error_group(code, status)
-                    if category == "Refused input":
-                        status = "refused"
+                    if category == "Refused input" and status != "refused":
+                        # Exclude historical validation failures from turn outcomes without
+                        # inflating the count of explicit status=refused ledger entries.
+                        status = "rejected"
                 if status:
                     self.coverage["refused"] += 1
-                    self.health["refused"] += category == "Refused input"
+                    self.health["refused"] += status == "refused"
         turn = (rec.profile, rec.session_key, rec.turn_key) if rec.source == "codex" and rec.turn_key else None
-        self.metrics.add(status, sample, partial, known, turn, rec.total)
+        self.metrics.add(status, sample, partial, known, turn, rec.total, event)
         credit = _credit(rec)
         if credit == "Unknown" and rec.route == "gateway":
             self.gateway_tokens += rec.total
@@ -666,7 +705,7 @@ class _Views:
             if g.key not in self.details:
                 self.details[g.key] = g, _Metrics()
             metrics = self.details[g.key][1]
-        metrics.add(status, sample, partial, known, turn, rec.total)
+        metrics.add(status, sample, partial, known, turn, rec.total, event)
         if self.by == "model":
             self.models[rec.model] = g, metrics
         else:
@@ -674,12 +713,12 @@ class _Views:
                 self.models[rec.model] = Group(rec.model, rec.model), _Metrics()
             model, mm = self.models[rec.model]
             model.add(rec, cost)
-            mm.add(status, sample, partial, known, turn, rec.total)
+            mm.add(status, sample, partial, known, turn, rec.total, event)
         if credit not in self.pools:
             self.pools[credit] = Group(credit, credit), _Metrics()
         pool, pm = self.pools[credit]
         pool.add(rec, cost, breakdown=False)
-        pm.add(status, sample, partial, known, turn, rec.total)
+        pm.add(status, sample, partial, known, turn, rec.total, event)
         ts = _parse_ts(rec.ts)
         local = ts.astimezone(self.tz) if ts else None
         if local:
@@ -728,6 +767,9 @@ class _Views:
         if self.by == "pool":
             ordered = sorted(self.details, key=lambda pair: (pair[1], pair[0]))
         details = [self.details[k][1].report(self.details[k][0], total) for k in ordered]
+        if self.by == "day":
+            for key, item in zip(ordered, details, strict=True):
+                item["models"] = self.details[key][0].to_dict()["models"]
         if self.by == "session":
             number = 0
             for key, row in zip(ordered, details, strict=True):
@@ -769,6 +811,7 @@ class _Views:
                 )
             )
         activity = dict(
+            refused=self.metrics.refused,
             token_days=token_days,
             token_peak=max((d for d in token_days if d["tokens"]), key=lambda d: d["tokens"], default=None),
             start=start.isoformat(),
@@ -788,6 +831,7 @@ class _Views:
             errors.append(
                 dict(
                     code=code,
+                    suggested_action=ERROR_CODES.get(code),
                     category=category,
                     count=n,
                     share=_ratio(n, count),
@@ -1090,6 +1134,8 @@ class Collected:
     warnings: list[str]
     unmetered: list[_AttemptUsage] = field(default_factory=list)
     gaps: list[str] = field(default_factory=list)
+    ledger_rows: list[dict] = field(default_factory=list)
+    dot: dict = field(default_factory=dict)
 
 
 def _stats_dict(stats: ScanStats, **extra: Any) -> dict[str, Any]:
@@ -1104,6 +1150,94 @@ def _stats_dict(stats: ScanStats, **extra: Any) -> dict[str, Any]:
     }
 
 
+def _legacy_matches(records, attempts, rollouts, claims, origins, profile_counts):
+    """Infer only mutually unique legacy pairs. A timing match alone is never sufficient."""
+
+    def fingerprint(rec):
+        return (
+            rec.profile,
+            rec.model,
+            rec.input,
+            rec.cached_input,
+            rec.cache_write,
+            rec.output,
+            rec.reasoning,
+            rec.total,
+        )
+
+    candidates = {}
+    for key, indexes in rollouts.items():
+        if key in claims or len(indexes) != 1:
+            continue
+        rec = records[indexes[0]]
+        if rec.route != "gateway" or not rec.cache_known or rec.requests != 1:
+            continue
+        at = _parse_ts(rec.ts)
+        if at:
+            candidates.setdefault(fingerprint(rec), []).append((at, key))
+    matches = {}
+    for index, (home, rec, key) in enumerate(attempts):
+        if not (
+            rec.legacy
+            and not rec.surface
+            and rec.profile == home.profile
+            and profile_counts[rec.profile] == 1
+            and key
+            and key[0] == origins[rec.profile]
+            and rec.event.get("winner") is not False
+            and rec.event.get("status") in ("completed", "tool_pause")
+            and not rec.estimated
+            and rec.model != UNKNOWN_MODEL
+            and rec.cache_known
+            and rec.input + rec.cached_input
+            and rec.output
+            and _credit(rec) != "Unknown"
+        ):
+            continue
+        at = _parse_ts(rec.ts)
+        if not at:
+            continue
+        possible = [k for ts, k in candidates.get(fingerprint(rec), ()) if abs((ts - at).total_seconds()) <= 2]
+        claims.update(possible)
+        if len(possible) == 1:
+            matches[index] = possible[0]
+        elif possible:
+            # The attempt could match multiple rollouts, so none can be used.
+            claims.update(possible)
+    return matches
+
+
+def _limit_report(snapshot, rows, number):
+    # Account identifiers and free-text notices must never enter the report.
+    planes = {}
+    for plane, code in (("worker", dot_limits.WORKER), ("room", dot_limits.DAILY)):
+        value = snapshot["planes"][plane]
+        fields = (
+            "state",
+            "first_hit_at",
+            "last_refusal_at",
+            "last_success_at",
+            "observed_at",
+            "reset_at",
+            "reset_source",
+            "reset_precision",
+            "reset_basis",
+            "estimated_reset_at",
+            "confidence",
+            "count",
+            "retry_after",
+            "retry_after_source",
+        )
+        planes[plane] = {key: value.get(key) for key in fields}
+        planes[plane]["refusals"] = sum(
+            not row.get("probe")
+            and row.get("winner") is not False
+            and (row.get("error_code") == code or row.get("server_notice") == code)
+            for row in rows
+        )
+    return {"account": f"Account {number}", "planes": planes}
+
+
 def collect(
     pctx: ProfileContext,
     *,
@@ -1116,6 +1250,9 @@ def collect(
     wire: str | None = None,
     session_join: bool = False,
     with_activity: bool = True,
+    now: dt.datetime | None = None,
+    project: str | None = None,
+    client: str | None = None,
 ) -> Collected:
     sdir = state_dir(pctx.codex_home)
     warnings: list[str] = []
@@ -1163,10 +1300,12 @@ def collect(
 
     has_rollouts = bool(records)
     messages = {}
+    limits = []
+    primary_dot = {}
+    ledger_rows = []
     if "bridge" in sources:
         dropped = ambiguous = estimated = rows = 0
         scopes = []
-        ledger_rows = []
         attempts = []
         claims = Counter()
         for number, home in enumerate(homes, 1):
@@ -1177,19 +1316,50 @@ def collect(
             if invalid:
                 warnings.append(f"Cannot date {invalid} ledger rows. Check ledger timestamps.")
             scopes.append({"home": f"Home {number}", **bstats.scope, "invalid_dates": invalid})
-            if with_activity:
-                ledger_rows.extend(
-                    row
-                    for row in bstats.ledger_rows
-                    if (not wire or row.get("surface") == wire) and _in_window(row.get("ts"), since, until)
+
+            def selected(row):
+                return (
+                    (not wire or row.get("surface") == wire)
+                    and (not project or row.get("project_id") == project)
+                    and (not client or row.get("client") == client)
                 )
+
+            window_rows = [
+                row for row in bstats.ledger_rows if selected(row) and _in_window(row.get("ts"), since, until)
+            ]
+            dates = [t for row in window_rows if (t := _parse_ts(row.get("ts")))]
+            scopes[-1].update(
+                window_first=min(dates).isoformat() if dates else None,
+                window_last=max(dates).isoformat() if dates else None,
+            )
+            ledger_rows.extend(window_rows)
+            if now is not None:
+                snap = dot_limits.snapshot(home.codex_home, now=now.timestamp(), records=bstats.ledger_rows)
+                limits.append(_limit_report(snap, window_rows, number))
+                if number == 1:
+                    primary_dot = {
+                        **snap,
+                        "planes": {
+                            plane: {
+                                k: ("<redacted>" if k in ("member", "notice", "retry_hint") and v else v)
+                                for k, v in value.items()
+                            }
+                            for plane, value in snap["planes"].items()
+                        },
+                    }
             for rec, row, metered in _attempt_usage(recs, bstats.ledger_rows, home.profile):
-                if wire and rec.surface != wire:
+                if not selected(row):
                     continue
                 if (session_join or "claude" in sources) and rec.surface == "messages":
                     # The gateway's worker thread is not the Claude Code session.
                     rec.session_key = ""
-                if not metered:
+                if not metered and not (
+                    rec.response_key
+                    and rec.surface == "responses"
+                    and rollouts
+                    and row.get("winner") is True
+                    and row.get("status") in ("completed", "tool_pause")
+                ):
                     if _in_window(rec.ts, since, until):
                         unmetered.append(rec)
                     continue
@@ -1216,12 +1386,36 @@ def collect(
                 attempts.append((home, rec, key))
 
         # A second home can also claim a winner. Resolve after seeing all claims.
+        inferred = _legacy_matches(records, attempts, rollouts, claims, origins, profile_counts) if rollouts else {}
+        inferred_count = inferred_tokens = 0
         conflicts = {key for key, n in claims.items() if n != 1 or len(rollouts[key]) != 1}
-        for home, rec, key in attempts:
+        for index, (home, rec, key) in enumerate(attempts):
+            key = inferred.get(index, key)
             if key in rollouts and key not in conflicts:
                 match = rollouts[key][0]
                 # Price the ledger counters as a unit, retaining rollout attribution.
                 original = records[match]
+                if index in inferred and _in_window(rec.ts, since, until):
+                    inferred_count += 1
+                    inferred_tokens += rec.total
+                if not rec.total:
+                    # A selected exchange can establish the route even if only the rollout has counters.
+                    rec = replace(
+                        rec,
+                        **{
+                            name: getattr(original, name)
+                            for name in (
+                                "input",
+                                "cached_input",
+                                "cache_write",
+                                "output",
+                                "total",
+                                "reasoning",
+                                "cache_known",
+                                "requests",
+                            )
+                        },
+                    )
                 records[match] = replace(
                     rec,
                     source=original.source,
@@ -1234,6 +1428,9 @@ def collect(
                 dropped += int(_in_window(rec.ts, since, until))
                 continue
             if not _in_window(rec.ts, since, until):
+                continue
+            if not rec.total:
+                unmetered.append(rec)
                 continue
             if rec.legacy and home.profile in rollout_profiles:
                 ambiguous += 1
@@ -1256,6 +1453,9 @@ def collect(
             "rows": rows,
             "duplicates_dropped": dropped,
             "ambiguous_overlap": ambiguous + len(conflicts),
+            "inferred_matches": inferred_count,
+            "inferred_tokens": inferred_tokens,
+            "dot_limits": limits,
             "estimated_rows": estimated,
             "scope": scopes,
         }
@@ -1319,7 +1519,25 @@ def collect(
     # rollouts and transcripts can still fall outside the requested window.
     if has_rollouts or "claude" in sources:
         records = filter_window(records, since, until)
-    return Collected(records, out_sources, warnings, unmetered, gaps)
+    if "codex" in sources:
+        reasons = Counter()
+        for rec in records:
+            if rec.route != "gateway" or rec.source != "codex":
+                continue
+            key = (origins[rec.profile], rec.response_key)
+            if isinstance(rec, _AttemptUsage):
+                reason = "matched record lacks a clear billing route"
+            elif "bridge" not in sources:
+                reason = "bridge excluded"
+            elif not rec.response_key:
+                reason = "no response key"
+            elif key in conflicts:
+                reason = "ambiguous matches"
+            else:
+                reason = "no matching bridge record in selected homes"
+            reasons[reason] += rec.total
+        out_sources["codex"]["unmatched_gateway_tokens"] = dict(reasons)
+    return Collected(records, out_sources, warnings, unmetered, gaps, ledger_rows, primary_dot)
 
 
 def _in_window(raw, since, until):
@@ -1452,6 +1670,11 @@ def _data_notes(collected, total, unpriced, warnings, book, views, data, quota, 
     gaps = list(collected.gaps)
     for name, info in collected.sources.items():
         if name == "bridge":
+            if info["inferred_matches"]:
+                notes.append(
+                    f"{info['inferred_matches']:,} inferred legacy matches required the same home, "
+                    "model and token mix within two seconds. Ambiguous pairs stay separate."
+                )
             notes.append(
                 f"Bridge ledger: {info['rows']} metered rows and {info['duplicates_dropped']} matched rollouts."
             )
@@ -1598,13 +1821,32 @@ def run_usage(
     now: dt.datetime | None = None,
     tz: dt.tzinfo | None = None,
     http_get: Callable[[str], bytes] | None = None,
+    legacy_server: dict | None = None,
 ) -> int:
     stream = out or sys.stdout
     tz = tz or _local_tz()
     now = now or dt.datetime.now(dt.UTC)
-    by = args.by or "model"
-    online = not args.offline
-    wire = getattr(args, "wire", None)
+    analytics = getattr(args, "command", None) in ("stats", "analytics")
+    group = getattr(args, "group_by", None)
+    if group and args.by:
+        raise ValidationError("Choose either --by or --group-by.")
+    selected_by = args.by or ("route" if group == "plane" else group)
+    plain = getattr(args, "table", False)
+    if plain:
+        if getattr(args, "view", None) or args.raw:
+            raise ValidationError("Use --table with --by or omit --table to select a view.")
+        selected_by = selected_by or "route"
+    by = selected_by or "model"
+    # Keep legacy JSON scripts local unless they explicitly request a server component.
+    online = not args.offline and not (
+        (plain or (analytics and args.as_json))
+        and not (args.server or args.raw or args.credits or args.refresh_pricing)
+    )
+    wire = getattr(args, "wire", None) or getattr(args, "surface", None)
+    project, client = getattr(args, "project", None), getattr(args, "client", None)
+    ledger_only = bool(wire or project or client or group)
+    if ledger_only and (args.source not in (None, "bridge") or args.include_claude):
+        raise ValidationError("Ledger filters require --source bridge.")
     if wire and (args.raw or args.source not in (None, "default", "bridge")):
         raise ValidationError("Wire filtering needs the ledger. Run dot_bridge usage --source bridge --wire messages.")
     if args.raw and not online:
@@ -1612,7 +1854,7 @@ def run_usage(
 
     forbidden: set[str] = {pctx.email} if pctx.email else set()
     server = ServerData()
-    if not online:
+    if not online and legacy_server is None:
         for option in ("server", "history", "breakdown", "credits"):
             if getattr(args, option):
                 server.missing.append(option)
@@ -1645,7 +1887,7 @@ def run_usage(
         stream.write(text + "\n")
         return int(bool(server.errors))
 
-    src_arg = "bridge" if wire else args.source or "default"
+    src_arg = "bridge" if ledger_only else args.source or "default"
     if src_arg == "all":
         sources = {"codex", "bridge", "claude"}
     elif src_arg == "default":
@@ -1665,7 +1907,10 @@ def run_usage(
     show_notes = getattr(args, "notes", False)
     collected = collect(
         pctx,
-        with_activity=args.as_json or show_notes,
+        with_activity=True,
+        now=now,
+        project=project,
+        client=client,
         sources=sources,
         all_profiles=args.all_profiles,
         claude_dirs=args.claude_dir,
@@ -1676,9 +1921,16 @@ def run_usage(
         until=until,
     )
     records = collected.records
-    views = _Views(by, tz, since, until, now, breakdown=args.as_json)
+    views = _Views(by, tz, since, until, now, breakdown=args.as_json or by == "day")
     groups, total, unpriced = aggregate(records, by, book, tz=tz, views=views)
     data = views.finish(groups, total, collected.unmetered)
+    bridge = collected.sources.get("bridge", {})
+    data["dot_limits"] = bridge.get("dot_limits", [])
+    data["ledger"] = bridge.get("activity")
+    data["overlap"] = bridge.get("ambiguous_overlap", 0)
+    data["coverage"] = bridge.get("scope", [])
+    data["inferred_tokens"] = bridge.get("inferred_tokens", 0)
+    data["gateway_reasons"] = collected.sources.get("codex", {}).get("unmatched_gateway_tokens", {})
     warnings = [*collected.warnings, *book.warnings, *server.errors]
     if views.contradictions:
         warnings.append(
@@ -1694,6 +1946,10 @@ def run_usage(
     if (stats or wire) and any(s.get("missing") for s in collected.sources.get("bridge", {}).get("scope", [])):
         warnings.append("A bridge ledger is missing. Check the selected profile before comparing usage.")
     partial = _data_notes(collected, total, unpriced, warnings, book, views, data, quota, now, server.errors)
+    if bridge.get("activity", {}).get("unknown_model_call_rows") or (
+        legacy_server and legacy_server.get("partial_reasons")
+    ):
+        partial = True
     data["status"] = "partial" if partial else "complete"
     data["scope"] = ", ".join(collected.sources)
     if server.errors:
@@ -1719,6 +1975,47 @@ def run_usage(
             "quota": quota,
             "warnings": warnings,
         }
+        doc["totals"].update(
+            partial_model_calls=bool(bridge.get("activity", {}).get("unknown_model_call_rows")),
+            partial_cost=data["summary"]["partial_cost"],
+            partial_tokens=data["summary"]["partial_tokens"],
+            turns=data["summary"]["turns"],
+            partial_turns=data["summary"]["partial_turns"],
+            refused=data["summary"]["refused"],
+        )
+        if analytics:
+            scopes = bridge.get("scope", [])
+            scope = dict(scopes[0]) if scopes else {}
+            scope["since"] = since_raw
+            if "window_first" in scope:
+                scope.update(first=scope["window_first"], last=scope["window_last"])
+            legacy = AnalyticsLedger(pctx.codex_home).summarize_records(
+                collected.ledger_rows, scope, since_raw, project, group, client, wire
+            )
+            # Retain the original ledger-only counters separately when rollouts contribute.
+            doc["ledger_totals"] = legacy["totals"]
+            doc["totals"] = {
+                **legacy.pop("totals"),
+                **doc["totals"],
+                "total_tokens": total.total,
+                "input_tokens": total.input + total.cached_input + total.cache_write,
+                "measured_input_tokens": total.measured_input,
+                "cached_input_tokens": doc["totals"]["cached_input"],
+                "cache_write_tokens": total.cache_write,
+                "output_tokens": total.output,
+                "reasoning_tokens": total.reasoning,
+                "cache_hit_rate_pct": round(100 * total.cached_input / total.measured_input, 2)
+                if total.measured_input
+                else None,
+            }
+            legacy.pop("status")
+            doc.update(legacy)
+            doc["dot"] = collected.dot
+            if legacy_server is not None:
+                reasons = [*doc.get("partial_reasons", []), *legacy_server.get("partial_reasons", [])]
+                doc.update(legacy_server)
+                if reasons:
+                    doc["partial_reasons"] = reasons
         if stats or wire:
             doc["claude_pricing"] = (
                 "Claude shows list prices. Bridge estimates use the served model, excluding Dot balances."
@@ -1738,16 +2035,31 @@ def run_usage(
         stream.write(text + "\n")
         return 0
 
-    display = Display(stream, args.no_color)
+    display = Display(stream, args.no_color or plain)
     style = display.style
     view = getattr(args, "view", None) or "overview"
-    name = f"By {by}" if args.by else ("Usage" if view == "overview" else view.title())
+    name = f"By {by}" if selected_by else ("Usage" if view == "overview" else view.title())
     dates = data["activity"]
     start = dt.date.fromisoformat(dates["start"])
     end = dt.date.fromisoformat(dates["end"])
     period = f"{start:%b %d} to {end:%b %d}" if start.year == end.year else f"{start} to {end}"
     title = f"{name}   {period} ({tz_label})"
-    parts = [display.render(data, title, args.by, view, args.limit if by == "session" else None, show_notes)]
+    if plain:
+        display.line(title)
+        if data["status"] == "partial":
+            display.paragraph("Partial " + data["scope"] + " report")
+        if by == "route":
+            display.line("Bridge turns by route and rollout usage")
+        display.detail(data, by, args.limit if by == "session" else None, plain=True)
+        display.bridge(data)
+        display.line("* Cache share uses measured input only.")
+        display.footer(data, show_notes)
+        if show_notes:
+            for note in data["notes"]:
+                display.paragraph(note)
+        parts = ["\n".join(display.lines), render_analytics(collected.ledger_rows, group, style)]
+    else:
+        parts = [display.render(data, title, selected_by, view, args.limit if by == "session" else None, show_notes)]
     if show_notes and quota:
         parts.append(render_quota(quota, style, tz=tz, now=now))
     if args.server:
@@ -1785,7 +2097,8 @@ def _scope_header(home, scope):
         state = "read failed"
     if scope.get("missing"):
         state = "missing"
-    header = f"Ledger {home} | tail {limits} ({state}) | {dates} | malformed {scope['malformed']}"
+    scan = f"tail {limits}" if scope["max_bytes"] or scope["max_records"] else f"{scope.get('segments', 1)} files"
+    header = f"Ledger {home} | {scan} ({state}) | {dates} | malformed {scope['malformed']}"
     if scope["duplicate_terminals"] or scope["conflicting_terminals"]:
         header += (
             f" | duplicate terminals {scope['duplicate_terminals']}"
@@ -1798,6 +2111,8 @@ def _scope_header(home, scope):
 
 def _activity(totals):
     calls = totals["model_calls"]
+    if calls is not None and totals["unknown_model_call_rows"]:
+        calls = f"{calls}+"
     parts = [
         f"Ledger activity  {totals['turns']} turns, {totals['http_exchanges']} HTTP exchanges, "
         f"{calls if calls is not None else 'unknown'} model calls, {totals['completed']} completions"
@@ -1824,59 +2139,25 @@ def _activity(totals):
 
 
 def render_analytics(records: list[dict[str, Any]], group_by: str | None, style: Style) -> str:
-    """Human table over the bridge ledger: per route (plane) by default, or per --group-by key."""
+    """Supplement the plain table with bridge-only diagnostics for pipes."""
     failures = failure_summary(records)
     totals = _aggregate_bucket(records)
-    records = [r for r in records if not r.get("probe") and (r.get("status") != "refused" or r.get("usage_known"))]
-    key_name = group_by or "plane"
-    buckets: dict[str, list[dict[str, Any]]] = {}
-    for rec in records:
-        if key_name == "day":
-            k = str(rec.get("ts") or "")[:10] or "unknown"
-        elif key_name == "project":
-            k = str(rec.get("project_id") or "(unassigned)")
-        else:
-            k = str(rec.get(key_name) or "unknown")
-        buckets.setdefault(k, []).append(rec)
-
-    def stats(recs: list[dict[str, Any]]) -> list[str]:
-        bucket = _aggregate_bucket(recs)
-        hit = bucket["cache_hit_rate_pct"]
-        return [
-            str(bucket["turns"]),
-            str(bucket["http_exchanges"]),
-            str(bucket["model_calls"]) if bucket["model_calls"] is not None else "-",
-            str(bucket["completed"]),
-            str(bucket["failed"]),
-            humanize_count(bucket["total_tokens"]),
-            format_pct(hit) if hit is not None else "-",
-            str(bucket["estimated_turns"]),
-        ]
-
-    cols = [
-        Column({"plane": "Route"}.get(key_name, key_name.title()), shrinkable=True),
-        *(
-            Column(title, "right")
-            for title in ("Turns", "HTTP", "Calls", "OK", "Failed", "Tokens", "Cache hit", "Est.")
-        ),
-    ]
-    rows = [[k, *stats(v)] for k, v in sorted(buckets.items(), key=lambda kv: -len(kv[1]))]
-    parts = [style.paint(f"Bridge turns by {cols[0].header.lower()}", "bold")]
-    if not rows:
-        parts.append("No bridge turns recorded in this window.")
-    else:
-        parts.append(render_table(cols, rows, total=["Total", *stats(records)], style=style))
-    if len(buckets) > 1:
-        parts.append(
-            "\n".join(
-                f"{key}  " + ", ".join(f"{k} {v}" for k, v in sorted(_aggregate_bucket(rows)["statuses"].items()))
-                for key, rows in sorted(buckets.items())
-            )
-        )
+    records = [r for r in records if not r.get("probe")]
+    parts = []
+    if group_by in ("surface", "client", "plane"):
+        counts = Counter(str(r.get(group_by) or "unknown") for r in records)
+        parts.append("Ledger attempts by " + group_by + "  " + ", ".join(f"{k} {n}" for k, n in counts.items()))
     parts.append(_activity(totals))
     codes: dict[str, int] = {}
     for rec in records:
-        if rec.get("winner") is not False and rec.get("status") in ("failed", "error", "timeout", "cancelled"):
+        if rec.get("winner") is not False and rec.get("status") in (
+            "failed",
+            "error",
+            "timeout",
+            "cancelled",
+            "refused",
+            "partial_failure",
+        ):
             code = str(rec.get("error_code") or rec.get("status") or "unknown")
             codes[code] = codes.get(code, 0) + 1
     if codes:
@@ -1893,27 +2174,8 @@ def render_analytics(records: list[dict[str, Any]], group_by: str | None, style:
         parts.append(
             "\n".join(
                 f"{f['count']} x {f['stage']} / {f['error_code']} ({f['upstream']}) "
-                f"{f['cause']}. {f['suggested_action']}"
+                f"{f['cause']}. {f['suggested_action'] or ''}"
                 for f in failures["top_causes"]
             )
         )
-    note = "Cache hit uses measured input only. Est. counts room estimates (characters / 4, rounded up per message)."
-    parts.append(style.paint(note, "dim"))
     return "\n\n".join(parts)
-
-
-def run_analytics_table(args: argparse.Namespace, codex_home: Path, *, out: TextIO | None = None) -> int:
-    stream = out or sys.stdout
-    ledger = AnalyticsLedger(codex_home)
-    scope = {}
-    records = ledger.read_records(
-        since=args.since,
-        project=args.project,
-        scope=scope,
-        client=getattr(args, "client", None),
-        surface=getattr(args, "surface", None),
-    )
-    stream.write(_scope_header("Home 1", scope) + f" | since {args.since or 'all time'}\n")
-    style = Style.for_stream(stream, no_color=bool(getattr(args, "no_color", False)))
-    stream.write(render_analytics(records, args.group_by, style) + "\n")
-    return 0

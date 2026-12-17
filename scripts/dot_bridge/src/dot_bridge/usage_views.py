@@ -8,7 +8,7 @@ import textwrap
 import unicodedata
 
 from .registry import process
-from .usage_table import Style, format_usd, humanize_count
+from .usage_table import Column, Style, format_usd, humanize_count, render_table
 
 UNKNOWN = "?"
 BLOCKS = "\u2581\u2582\u2583\u2584\u2585\u2586\u2587\u2588"
@@ -207,7 +207,7 @@ class Display:
             ("Turns", _count(s["turns"], s["partial_turns"])),
             ("Sessions", _count(s["sessions"], s["partial_sessions"])),
             ("Active days", _number(s["active_days"])),
-            ("From cache", _percent(s["cache_hit"])),
+            ("Cache/input*", _percent(s["cache_hit"])),
             ("Succeeded", success),
         ]
         widths = [max(map(len, pair)) for pair in fields]
@@ -220,7 +220,6 @@ class Display:
         if not data["models"]:
             self.line("No usage recorded in this window.")
             return
-        self.line()
         self.chart(data["activity"])
         self.line()
         size = 20 if self.width >= 98 else 10
@@ -278,11 +277,11 @@ class Display:
         self.table(["Credit pool", "", "Tokens", "Cost", "Turns", "Share"], pools, label_min=18)
         if any(r["label"] == "Unknown" for r in data["pools"]):
             if data["gateway_tokens"]:
-                self.line(f"Gateway rollouts lack a billing route for {_number(data['gateway_tokens'])} tokens.", "dim")
+                self.gateway(data)
             else:
                 self.line("Older or incomplete rows lack a verified billing route.", "dim")
 
-    def detail(self, data, by, limit):
+    def detail(self, data, by, limit, *, plain=False):
         items = data["details"]
         shown = items[:limit] if limit else items
         if not items:
@@ -298,6 +297,22 @@ class Display:
                 label = f"No {by} ({r['records']:,})"
             if by == "pool" and label.startswith("Unknown"):
                 label = label.replace("Unknown", "Not recorded", 1)
+            if plain:
+                rows.append(
+                    [
+                        _text(label),
+                        _count(r["turns"], r["partial_turns"]),
+                        _count(r["http_exchanges"]),
+                        _count(r["model_calls"], r["partial_model_calls"]),
+                        _count(r["completed"]),
+                        _count(r["failures"]),
+                        _count(r["refused"]),
+                        _tokens(r),
+                        _percent(r["cache_hit"]),
+                        _count(r["estimated_turns"]),
+                    ]
+                )
+                continue
             rows.append(
                 [
                     label,
@@ -320,34 +335,57 @@ class Display:
                     _number(r["cache_write"]),
                     _number(r["output"]),
                     _count(r["records"]) if by == "status" else UNKNOWN,
+                    _count(r["refused"]) if by in ("route", "status") or data["summary"]["refused"] else UNKNOWN,
                 ]
             )
-        self.table(
-            [
-                by.title(),
-                "Tokens",
-                "Share",
-                "Cost",
+        if plain:
+            headers = [
                 "Turns",
-                "Fail/known" if show_base else "Fail",
-                "Fail %",
-                "Tok/turn",
-                "Cache",
-                "p50",
-                "p95",
-                "Input",
-                "Read",
-                "Write",
-                "Output",
-                "Rows",
-            ],
-            rows,
-            optional=(13, 14, 12, 11, 9, 2, 8, 10, 7, 3),
-            label_min=18 if by in ("hour", "session", "model", "pool") else 12,
-            highlight=True,
-        )
-        if by == "pool" and data["gateway_tokens"]:
-            self.line(f"Gateway rollouts lack a billing route for {_number(data['gateway_tokens'])} tokens.", "dim")
+                "HTTP exchanges",
+                "Model calls",
+                "Completed",
+                "Failed",
+                "Refused",
+                "Tokens",
+                "Cache/input*",
+                "Room estimates",
+            ]
+            columns = [Column(by.title(), shrinkable=True), *(Column(h, "right") for h in headers)]
+            self.lines.append(render_table(columns, rows[:-1], total=rows[-1], style=self.style))
+        else:
+            self.table(
+                [
+                    by.title(),
+                    "Tokens",
+                    "Share",
+                    "Cost",
+                    "Turns",
+                    "Fail/known" if show_base else "Fail",
+                    "Fail %",
+                    "Tok/turn",
+                    "Cache/input*",
+                    "p50",
+                    "p95",
+                    "Input",
+                    "Read",
+                    "Write",
+                    "Output",
+                    "Rows",
+                    "Refused",
+                ],
+                rows,
+                optional=(13, 14, 12, 11, 9, 2, 8, 10, 7, 3),
+                label_min=18 if by in ("hour", "session", "model", "pool") else 12,
+                highlight=True,
+            )
+        if by in ("route", "pool") and data["gateway_tokens"]:
+            self.gateway(data)
+        if by == "day":
+            self.line("Daily models by tokens (top three)", "bold")
+            for row in shown:
+                parts = [f"{m['model']} {_number(m['total'], row['partial_tokens'])}" for m in row["models"][:3]]
+                if parts:
+                    self.paragraph(row["label"] + "   " + "   ".join(parts))
         if len(shown) < len(items):
             self.line(f"{len(items) - len(shown)} more sessions. Increase --limit to see them.")
 
@@ -400,7 +438,7 @@ class Display:
             self.line(fields[0].ljust(self.width // 2) + fields[1])
 
     def health(self, h):
-        self.paragraph("Health excludes refusals before a turn starts. See gateway-access.jsonl.")
+        self.paragraph("Health includes recorded refusals. They do not count as completed or failed turns.")
         if not h["ledger_attempts"]:
             self.paragraph(
                 "No bridge attempts in this window. Run dot_bridge usage --source bridge --view health --since 90d."
@@ -433,6 +471,9 @@ class Display:
                             ]
                         )
             self.table(["Error code", "Count", "Share", "14 days", "Last seen (local)"], rows, sections=True)
+            for error in h["errors"]:
+                if error["suggested_action"]:
+                    self.paragraph(f"{error['code']}   {error['suggested_action']}")
         else:
             self.line(
                 "No errors in the available records."
@@ -452,6 +493,69 @@ class Display:
         else:
             self.line("First output unknown. No timing samples.")
 
+    def gateway(self, data):
+        for reason, tokens in data["gateway_reasons"].items():
+            self.paragraph(f"Gateway   {_number(tokens)} tokens unassigned ({reason}).")
+
+    def bridge(self, data):
+        ledger = data["ledger"]
+        if not ledger:
+            return
+        calls = (
+            _count(ledger["model_calls"], bool(ledger["unknown_model_call_rows"]))
+            if ledger["model_calls"] is not None
+            else "unknown"
+        )
+        unit = "call" if calls == "1" else "calls"
+        self.paragraph(
+            f"Bridge   {ledger['http_exchanges']:,} recorded HTTP exchanges   {calls} model {unit}   "
+            f"{ledger['refused']:,} refused   {ledger['estimated_turns']:,} room estimates"
+        )
+        for scope in data["coverage"]:
+            if scope["first"]:
+                self.paragraph(f"{scope['home']} ledger   {scope['first']} to {scope['last']}")
+            if scope.get("read_error"):
+                self.paragraph("Could not read every ledger file. Retry the report.")
+            if scope["malformed"] or scope.get("invalid_dates"):
+                self.paragraph(
+                    f"Ledger gaps   {scope['malformed']} malformed, {scope['invalid_dates']} undated. Check --notes."
+                )
+        if data["overlap"]:
+            self.paragraph(
+                f"Possible overlap   {data['overlap']:,} unmatched legacy rows or ambiguous keys. "
+                "Totals may include duplicate work."
+            )
+        if data["inferred_tokens"]:
+            self.paragraph(
+                f"Inferred {_number(data['inferred_tokens'])} gateway tokens "
+                "from unique model, counter and time matches."
+            )
+        for report in data["dot_limits"]:
+            items = []
+            for plane, value in report["planes"].items():
+                state = {"refused": "limited", "served": "served", "unknown": "unknown"}.get(
+                    value["state"], value["state"]
+                )
+                item = f"{plane} {state}"
+                if state == "limited" and value["first_hit_at"]:
+                    item += f" since {value['first_hit_at']}"
+                unit = "refusal" if value["refusals"] == 1 else "refusals"
+                item += f" ({value['refusals']:,} limit {unit})"
+                if value["count"]:
+                    item += f"   {value['count']:,} consecutive"
+                if value["reset_at"]:
+                    item += f" reset {value['reset_at']}"
+                    item += f" ({value['reset_source'] or 'source unknown'}, "
+                    item += f"{value['reset_precision'] or 'precision unknown'})"
+                    if value["reset_basis"]:
+                        item += " " + value["reset_basis"]
+                elif value["estimated_reset_at"]:
+                    item += f" estimated reset {value['estimated_reset_at']} (recovery history, low confidence)"
+                elif state == "limited":
+                    item += " reset unknown"
+                items.append(item)
+            self.paragraph(f"Dot {report['account']}   " + "   /   ".join(items), "bold")
+
     def footer(self, data, notes):
         # Inspect the displayed cells. A positive UTC offset isn't a coverage mark.
         visible = "\n".join(self.lines[1:])
@@ -464,7 +568,7 @@ class Display:
         if "?" in visible:
             marks.append("? unknown")
         suffix = f"{data['note_count']} data notes " + ("below" if notes else "(--notes)")
-        bits = [*marks, "Dot publishes no balance.", suffix]
+        bits = [*marks, suffix]
         if len("  ".join(bits)) > min(self.width, 99) and marks and marks[0].startswith("+"):
             bits[0] = "+ partial"
         if len("  ".join(bits)) > min(self.width, 99):
@@ -485,6 +589,12 @@ class Display:
                 label += f"  /  Missing or incomplete {gaps}"
             self.paragraph(label, "warn")
         self.line(title, "bold")
+        if view != "overview":
+            summary = data["summary"]
+            self.paragraph(
+                f"Tokens {_tokens(summary)}   Turns {_count(summary['turns'], summary['partial_turns'])}"
+                f"   Refused {summary['refused']:,}   API value {_cost(summary)}"
+            )
         if by:
             self.detail(data, by, limit)
         elif view == "activity":
@@ -496,6 +606,9 @@ class Display:
             for line in data["context"]:
                 self.line(line, "dim")
             self.line("More   --view activity   --view health   --by day   --by session   --by client", "bar")
+        self.bridge(data)
+        if any("Cache/input*" in line for line in self.lines):
+            self.line("* Cache share uses measured input only.")
         self.footer(data, notes)
         if notes:
             self.line()

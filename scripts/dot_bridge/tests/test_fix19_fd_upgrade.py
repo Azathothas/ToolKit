@@ -45,6 +45,9 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setattr("dot_bridge.gateway._port_free", lambda port: port == 18426)
 
     def local_doctor(argv, **kwargs):
+        if "cloudenv" in argv:
+            assert "verify" in argv
+            return subprocess.CompletedProcess(argv, 1, b"{}", b"")
         assert argv[3] == "dot_bridge" and "doctor" in argv
         with redirect_stdout(io.StringIO()) as stream:
             status = cli.main(argv[4:])

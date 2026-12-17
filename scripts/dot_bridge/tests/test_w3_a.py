@@ -195,7 +195,7 @@ def test_isolated_pdf_both_layers():
     assert len(rows) == 4 and rows[1].pixels == 96 * 48 * 4 and rows[3].pixels == 8 * 8 * 4
     assert "LIME" not in rows[0].text
     with pytest.raises(MediaError) as exc:
-        binary_part(picture("PDF", save_all=True, append_images=[page] * 8))
+        binary_part(picture("PDF", save_all=True, append_images=[page] * documents.MAX_PAGES))
     assert exc.value.status_code == 413
 
 

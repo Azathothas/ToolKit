@@ -237,8 +237,11 @@ def test_replacement_uncertainty_survives_send_and_close(workers):
     send = tool(d, "send", name="pivot", message="more")["structuredContent"]
     close = tool(d, "close", name="pivot")["structuredContent"]
     assert send["acquisition"].get("remote_archive") == "unknown"
-    # Unconfirmed cleanup needs reconciliation. Repeating the same close would loop.
-    assert close["remote_archive"] == "pending" and close["next_call"]["tool"] == "agent_list"
+    # Poll cleanup only after the reconciliation interval, on the same generation.
+    assert close["remote_archive"] == "pending" and close["retry_after_s"] > 0
+    assert close["next_call"] == dict(
+        tool="agent_close", arguments=dict(name="pivot", expected_generation_id=close["generation_id"])
+    )
 
 
 def test_close_cannot_mask_unknown_sibling(workers):

@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: 0BSD
-"""Low-resource CLI setup. Leave account, provider and cloud setup to their own commands."""
+"""Local CLI setup and an optional upgrade of an existing cloud worker configuration."""
 
 import hashlib
 import json
 import os
 import platform
+import re
 import shlex
 import shutil
 import subprocess
@@ -22,7 +23,7 @@ from .runtime_env import MIN_CODEX_CLI_VERSION, binary_stamp, codex_binary_versi
 
 CODEX = MIN_CODEX_CLI_VERSION
 INCOMPLETE_DETACH = 6
-# A dry run whose real run would stop to ask before downloading the private Codex CLI.
+# A required setup decision was previewed or has no interactive input.
 NEEDS_CONFIRMATION = 11
 PINNED_SHA256: dict[str, str] = {}
 PINNED_SHA256["x86_64-unknown-linux-musl"] = "ce7f935d57c42f85e579062da33705e99bd1f88dd174d2abd866db077e63d22c"
@@ -129,6 +130,7 @@ def plan_codex(yes: bool) -> _CodexPlan:
             else:
                 out["message"] += (
                     f" Keep the older private copy {private['path']}. Run dot_bridge post-install --yes to remove it."
+                    " This also accepts an offered cloud worker update."
                 )
         elif private and not private["version"]:
             out["message"] += f" Keep the unverified private copy {private['path']}."
@@ -208,15 +210,27 @@ def _check_private_plan(plan: _CodexPlan) -> None:
         raise ValidationError("The Codex selection or file changed. Repeat dot_bridge post-install.")
 
 
-def _apply_codex(plan: _CodexPlan, *, as_json: bool) -> Path:
+def _decision(prompt, as_json):
+    try:
+        if as_json or sys.stdin is None or not sys.stdin.isatty():
+            return None
+        print(prompt + " [y/N] ", end="", flush=True)
+        reply = sys.stdin.readline()
+    except (AttributeError, EOFError, OSError, ValueError):
+        return None
+    return reply.strip().lower() in {"y", "yes"} if reply else None
+
+
+def _apply_codex(plan: _CodexPlan, *, as_json: bool) -> Path | None:
     if plan["action"] == "error":
         raise ValidationError(plan["error"])
     if plan["action"] == "install_private":
         if plan["confirm"]:
             version = (plan["selected"] or {}).get("version")
-            stream = sys.stderr if as_json else sys.stdout
-            print(f"Codex {version} is outdated. Install private {CODEX}? [y/N] ", end="", flush=True, file=stream)
-            if sys.stdin.readline().strip().lower() not in {"yes", "y"}:
+            decision = _decision(f"Codex {version} is outdated. Install private {CODEX}?", as_json)
+            if decision is None:
+                return None
+            if not decision:
                 raise ValidationError("Upgrade declined.")
         target = Path(plan["download"]["path"])
         _check_private_plan(plan)
@@ -233,7 +247,7 @@ def _documents(rows: dict) -> dict:
     return {key: dict(row) for key, row in rows.items()}
 
 
-def plan_post_install(home: Path, *, yes: bool, uninstall: bool) -> dict:
+def plan_post_install(home: Path, *, yes: bool, uninstall: bool, no_agents_md=False) -> dict:
     """One plan for both modes: Codex CLI, MCP entry, documents and sign-in, in the order the real run applies
     them. Raises ValidationError for a document conflict on uninstall (strict reconciliation)."""
     from .documentation import refresh
@@ -257,7 +271,7 @@ def plan_post_install(home: Path, *, yes: bool, uninstall: bool) -> dict:
     elif uninstall:
         plan["documents"] = _documents(refresh(home, preview=True, remove=True, strict=True))
     else:
-        plan["documents"] = _documents(refresh(home, preview=True))
+        plan["documents"] = _documents(refresh(home, preview=True, no_agents_md=no_agents_md))
     return plan
 
 
@@ -274,7 +288,9 @@ def _render(plan: dict) -> None:
     print("MCP detach" if plan["uninstall"] else "MCP setup", plan["mcp"]["status"])
 
 
-def post_install(home: Path, *, yes: bool, dry_run: bool, uninstall: bool, as_json: bool = False) -> int:
+def post_install(
+    home: Path, *, yes: bool, dry_run: bool, uninstall: bool, as_json: bool = False, no_agents_md=False
+) -> int:
     def emit(payload: dict) -> None:
         if as_json:
             print(json.dumps(payload, ensure_ascii=False, indent=2))
@@ -316,7 +332,7 @@ def post_install(home: Path, *, yes: bool, dry_run: bool, uninstall: bool, as_js
             _render(plan)
         return 0
 
-    plan = plan_post_install(home, yes=yes, uninstall=False)
+    plan = plan_post_install(home, yes=yes, uninstall=False, no_agents_md=no_agents_md)
     codex_plan = plan["codex_cli"]
     if dry_run:
         plan["mode"] = "dry_run"
@@ -329,6 +345,14 @@ def post_install(home: Path, *, yes: bool, dry_run: bool, uninstall: bool, as_js
         return code
     plan["mode"] = "apply"
     codex = _apply_codex(codex_plan, as_json=as_json)
+    if codex is None:
+        plan.update(mode="needs_confirmation", exit_code=NEEDS_CONFIRMATION)
+        if as_json:
+            emit(plan)
+        else:
+            _render(plan)
+            print("Run post-install interactively or use --yes to accept the plan.")
+        return NEEDS_CONFIRMATION
     if not as_json:
         print(
             codex_plan["message"]
@@ -341,7 +365,7 @@ def post_install(home: Path, *, yes: bool, dry_run: bool, uninstall: bool, as_js
     with config_lock(home):
         result = update_codex_config(home, bootstrap=True)
         plan["mcp"] = {key: result[key] for key in plan["mcp"]}
-        plan["documents"] = _documents(refresh(home))
+        plan["documents"] = _documents(refresh(home, no_agents_md=no_agents_md))
     if result["switching"] and not as_json:
         print(result["switching"])
     plan["codex_cli"]["used"] = str(codex)
@@ -352,12 +376,81 @@ def post_install(home: Path, *, yes: bool, dry_run: bool, uninstall: bool, as_js
         print("MCP setup", result["status"])
 
     code = _check_sign_in(plan, home, codex)
+    if code == 0:
+        code = _offer_cloud_update(plan, home, yes=yes, as_json=as_json)
     plan["exit_code"] = code
     if as_json:
         emit(plan)
     else:
         print(plan["sign_in"]["detail"])
     return code
+
+
+def _offer_cloud_update(plan: dict, home: Path, *, yes: bool, as_json: bool) -> int:
+    """Only offer an upgrade when content is the sole failed check on our published configuration."""
+    command = [sys.executable, "-I", "-m", "dot_bridge", "--codex-home", str(home), "cloudenv"]
+    try:
+        check = subprocess.run([*command, "verify", "--json"], capture_output=True, timeout=90)
+        if check.returncode != 1:
+            return 0
+        report = json.loads(check.stdout)
+        if report.get("next_call") != "dot_bridge cloudenv update":
+            return 0
+    except (subprocess.SubprocessError, OSError, ValueError, TypeError, AttributeError):
+        return 0  # Optional remote check. Keep the local installation usable.
+    hint = f"dot_bridge --codex-home {_shell_path(home)} cloudenv update"
+    revision = report.get("upgrade_revision")
+    if (
+        report.get("upgrade_available") is not True
+        or not isinstance(revision, str)
+        or not re.fullmatch("[a-f0-9]{64}", revision)
+    ):
+        changes = report.get("differences")
+        if not isinstance(changes, list) or not changes:
+            return 0
+        fields = ", ".join(
+            k for k in ("installer", "start skill", "working directory", "network policy") if k in changes
+        )
+        detail = f"Changed {fields or 'configuration'}. Review customizations before running `{hint}` manually."
+        plan["cloud_update"] = {"status": "manual", "command": hint, "detail": detail}
+        if not as_json:
+            print(detail)
+        return 0
+    detail = f"Older cloud worker configuration. Run `{hint}` (usually 80 to 140 seconds)."
+    offer = plan["cloud_update"] = {"status": "offered", "command": hint, "detail": detail}
+    if not as_json:
+        print(detail)
+    if not yes:
+        decision = _decision("Update it now?", as_json)
+        if decision is None:
+            return NEEDS_CONFIRMATION
+        if not decision:
+            return 0
+    try:
+        result = subprocess.run(
+            [*command, "update", "--if-release", revision, "--json"], capture_output=True, timeout=1900
+        )
+        data = json.loads(result.stdout) if result.returncode == 0 else {}
+        status = data.get("status")
+    except (subprocess.SubprocessError, OSError, TypeError, ValueError, AttributeError):
+        status = None
+    if status in ("published_cleanup_pending", "cleanup_pending"):
+        action = data.get("next_call")
+        if not isinstance(action, str) or not re.fullmatch(
+            r"dot_bridge (?:env gc(?: --recheck [a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127})?|cloudenv (?:update|verify))", action
+        ):
+            action = "dot_bridge cloudenv verify"
+        detail = (
+            "Cloud configuration published. " if status == "published_cleanup_pending" else ""
+        ) + f"Cleanup pending. Run `{action}`."
+        offer.update(status=status, cleanup={"state": "cleanup_pending"}, next_call=action, detail=detail)
+    elif status == "published":
+        offer.update(status="published", detail="Cloud configuration published.")
+    else:
+        offer.update(status="failed", detail="Cloud update unconfirmed. Run `dot_bridge cloudenv verify`.")
+    if not as_json:
+        print(offer["detail"])
+    return 5 if offer["status"] == "failed" else 0
 
 
 def _shell_path(path: Path) -> str:

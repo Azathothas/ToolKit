@@ -89,8 +89,9 @@ def test_empty_admission_is_not_delivery(tmp_path):
     pool = make_pool(tmp_path, FakeBackend(), asb)
     try:
         session = acquire(pool, "ZEBRA")
-        handle = session.start_turn("test", **OPTIONS)
-        assert handle.signals["instructions"] == "unverified"
+        with pytest.raises(BridgeError) as error:
+            session.start_turn("test", **OPTIONS)
+        assert error.value.code == "instructions_unconfirmed"
         assert "ZEBRA" in session._turn_fields()["developer_instructions"]
     finally:
         pool.close()
@@ -209,11 +210,23 @@ def test_bound_gateway_and_change(tmp_path):
         server.stop()
 
 
+def omit_receipt(asb):
+    add = asb.add_user_message
+
+    def submit(thread, text, **fields):
+        reply = add(thread, text, **fields)
+        asb.listed_turns[thread] = [
+            dict(id=reply["turn"]["id"], status="in_progress", clientUserMessageId=fields["client_user_message_id"])
+        ]
+        return {}
+
+    asb.add_user_message = submit
+
+
 def test_gateway_missing_admission(tmp_path):
     server = Harness(tmp_path)
     scripted(server.asb)
-    add = server.asb.add_user_message
-    server.asb.add_user_message = lambda *args, **kwargs: add(*args, **kwargs) and {}
+    omit_receipt(server.asb)
     try:
         r = server.post("/v1/responses", {"model": MODEL, "input": "test", "instructions": "ZEBRA"})
         assert r.status_code == 200 and "ZEBRA" in r.text
@@ -300,8 +313,7 @@ def test_mcp_no_receipt(dispatcher):
 
     server, bundle = dispatcher
     scripted(bundle.asb)
-    add = bundle.asb.add_user_message
-    bundle.asb.add_user_message = lambda *a, **kw: add(*a, **kw) and {}
+    omit_receipt(bundle.asb)
     tool(server, "spawn", name="helper", prompt="one")
     wait_ready(server, ["helper"])
     data = tool(server, "result", name="helper", verbose=True)["structuredContent"]

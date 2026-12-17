@@ -898,12 +898,19 @@ def test_t08_shared_backend_refuses_member_interrupt_before_enqueue(tmp_path, mo
     d = server(tmp_path, codex_bundle())
     entered, release = threading.Event(), threading.Event()
 
-    def shared(bundle, row, prompt, assignments, stop, *args):
+    def unavailable(*args, **kwargs):
+        from dot_bridge.worker_plane import WorkerUnavailable
+
+        raise WorkerUnavailable("No source", [])
+
+    def shared(*args):
         entered.set()
         assert release.wait(5)
-        return "answers", {"route": "dot_worker"}, {}, {}, {"a": "one", "b": "two"}
+        return "answers", {}, {}, {"a": "one", "b": "two"}
 
-    monkeypatch.setattr(d.team, "_run_dots", shared)
+    # Exercise the actual transition from isolated direct workers to the shared room.
+    monkeypatch.setattr(agents, "run_dot_workers", unavailable)
+    monkeypatch.setattr(agents, "run_dots", shared)
     try:
         tasks = [{"name": n, "prompt": n} for n in ("a", "b")]
         assert not tool(d, "spawn", name="pair", assignments=tasks)["isError"]

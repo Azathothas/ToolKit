@@ -467,12 +467,13 @@ def test_http_limit_evidence(tmp_path, limit_clock, monkeypatch, late, route):
         else:
             body.update(max_tokens=64, messages=[{"role": "user", "content": "check"}])
         response = h.post("/v1/" + route, body, {"anthropic-version": "2023-06-01"})
-        assert response.status_code in ((429, 529) if route == "messages" else (503,))
+        assert response.status_code == 400
+        assert response.headers["X-Should-Retry"] == "false"
         assert response.headers["Retry-After"] == "90"
         error = response.json()["error"]
         assert error["retry_after"] == "2026-12-17T00:01:00+00:00"
         assert error["retry_after_source"] == "ListTurns" and error["age_s"] == 0
-        assert "agent_capabilities" in error["message"]
+        assert "x-dot-bridge-force: 1" in error["message"]
         assert "Private" not in str(error)
     finally:
         h.stop()

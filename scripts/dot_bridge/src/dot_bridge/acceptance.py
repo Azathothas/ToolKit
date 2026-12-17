@@ -1631,7 +1631,9 @@ def run_wire_test(*, timeout: float = 60.0) -> dict[str, Any]:
                 break
     failed = any(c["status"] == "fail" for c in checks)
     tested = sum(c["status"] != "skip" for c in checks)
-    missing = tested != sum(map(len, suites.values())) or any(not c.get("version") for c in checks)
+    absent = {c["client"] for c in checks if c["check"] == "discovery" and c["status"] == "skip"}
+    expected = sum(len(cases) for client, cases in suites.items() if client not in absent)
+    missing = tested != expected or any(not c.get("version") for c in checks if c["client"] not in absent)
     return {
         "ok": not failed and not missing,
         "status": "failed" if failed else "partial" if missing else "passed" if tested else "skipped",

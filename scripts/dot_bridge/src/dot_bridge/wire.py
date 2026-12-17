@@ -71,7 +71,14 @@ def _check_name(value: Any) -> str | None:
     return None if isinstance(value, str) and _NAME_RE.match(value) else "a wire name ([A-Za-z][A-Za-z0-9_./:-]*)"
 
 
+def _sharing_endpoint(value: str) -> bool:
+    # This bridge never needs to publish a conversation, even under wire overrides.
+    return bool(re.search(r"shar(?:e|ing)", urllib.parse.unquote(value), re.IGNORECASE))
+
+
 def _check_rpc(value: Any) -> str | None:
+    if isinstance(value, str) and _sharing_endpoint(value):
+        return "a non-sharing RPC"
     return None if isinstance(value, str) and _RPC_RE.match(value) else "Service/Method"
 
 
@@ -95,6 +102,8 @@ def _check_url(value: Any) -> str | None:
     if not isinstance(value, str):
         return "an https URL"
     parsed = urllib.parse.urlsplit(value)
+    if _sharing_endpoint(parsed.path):
+        return "a non-sharing API base"
     host = (parsed.hostname or "").lower()
     trusted = host in TRUSTED_HOSTS or any(host.endswith(s) for s in TRUSTED_HOST_SUFFIXES)
     if parsed.scheme != "https" or not trusted or parsed.query or parsed.fragment or parsed.username:
@@ -118,6 +127,8 @@ def _path_checker(default: str) -> Callable[[Any], str | None]:
     def check(value: Any) -> str | None:
         if not isinstance(value, str) or not _PATH_RE.match(value):
             return "an absolute path"
+        if _sharing_endpoint(value):
+            return "a non-sharing endpoint"
         if sorted(_PLACEHOLDER_RE.findall(value)) != want:
             return f"a path with placeholders {want}"
         return None
