@@ -169,8 +169,7 @@ def maintain(manager, worker, row, *, now=None):
     if "admission" in member:
         proof_wall = (member.get("proof") or {}).get("wall", 0)
         if member.get("admission") == "admitted" and not member.get("replaced") and tick - proof_wall >= 120:
-            from . import compute_session
-            from .compute_admission import live_proof, stamp, unavailable
+            from .compute_admission import live_proof, stamp
 
             # Renew the proof only after full ownership, isolation, host and boot checks. A definitive
             # rejection invalidates the last proof; a replaced machine is held, never reconnected silently.
@@ -178,14 +177,8 @@ def maintain(manager, worker, row, *, now=None):
                 seen, _ = live_proof(manager, worker, row)
                 stamp(member, worker, seen)
                 member["proof"]["live"] = True
-            except compute_session.Replaced as exc:
-                member["replaced"] = {"at": time.time(), **exc.details}
-                member.pop("proof", None)
-                member.pop("tickets", None)
             except FAILURES as exc:
-                if not unavailable(exc):
-                    member.pop("proof", None)
-                    member.pop("tickets", None)
+                record_failure(manager, worker, row, exc)
         member["grant"] = grant
     if checkpoint:
         member["checkpoint"] = checkpoint
@@ -336,10 +329,9 @@ def command(manager, action, worker, *, dry_run=False):
                 try:
                     compute_session.same_machine(row["compute"], compute_session.identity(manager, row))
                 except compute_session.Replaced as exc:
-                    local(manager, worker, row)
-                    row["compute"]["replaced"] = {"at": time.time(), **exc.details}
-                    row["compute"].pop("proof", None)
-                    manager._store(worker, row)
+                    from .compute_admission import record_failure
+
+                    record_failure(manager, worker, row, exc)
 
             snapshot = {**row, "compute": {**row["compute"], "grant": grant}}
             out = derive(manager, worker, snapshot)

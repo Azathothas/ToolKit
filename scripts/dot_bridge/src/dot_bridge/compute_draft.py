@@ -84,6 +84,10 @@ def publication(manager, config_id, cfg):
     return verify_publication(manager, config_id, cfg, approved, spec)
 
 
+class LeaseRowChanged(BridgeError):
+    """An overlapping local store invalidated the caller's snapshot."""
+
+
 def check_row(manager, worker, row):
     receipt = row.get("compute")
     require(isinstance(receipt, dict) and receipt.get("schema") == 1, "Invalid compute lease.")
@@ -93,10 +97,11 @@ def check_row(manager, worker, row):
         and receipt.get("class") == "dot_draft"
         and row.get("mode") == "draft"
         and not any(row.get(key) for key in ("snapshot", "approval", "thread_id", "onboarding_thread", "owner"))
-        and worker == receipt.get("generation")
-        and manager.record(worker) == row,
+        and worker == receipt.get("generation"),
         "Compute lease principal, generation or reservation changed.",
     )
+    if manager.record(worker) != row:
+        raise LeaseRowChanged("Compute lease changed during observation.", code="environment_unverified")
     return receipt
 
 

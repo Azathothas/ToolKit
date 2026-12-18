@@ -1061,3 +1061,58 @@ def test_stock_proof_runs_outside_the_handle_lock(lease, monkeypatch):  # noqa: 
     monkeypatch.setattr(admission, "live_proof", live)
     session.proxy(lease.m, HANDLE + ".dbr")
     assert lease.m.record(HANDLE)["compute"]["proof"]["live"]
+
+
+@pytest.mark.parametrize("has_proof", [True, False])
+def test_revocation_fences_inflight_stock_observation(lease, monkeypatch, has_proof):  # noqa: F811
+    row = admitted_row(lease)
+    if has_proof:
+        admission.stamp(row["compute"], HANDLE, {"boot_id": "boot-1"})
+        lease.m._store(HANDLE, row)
+
+    def observed(manager, worker, snapshot):
+        admission.invalidate(manager, worker, BridgeError("refused"))
+        return {"boot_id": "boot-1"}, snapshot["compute"]["grant"]
+
+    monkeypatch.setattr(admission, "live_proof", observed)
+    with pytest.raises(BridgeError):
+        admission.authorize(lease.m, HANDLE, purpose="proxy")
+    assert "proof" not in lease.m.record(HANDLE)["compute"]
+
+
+def test_timer_bookkeeping_during_stock_read_reloads(lease, monkeypatch):  # noqa: F811
+    from dot_bridge.compute_draft import local
+
+    row = admitted_row(lease)
+    admission.stamp(row["compute"], HANDLE, {"boot_id": "boot-1"})
+    lease.m._store(HANDLE, row)
+    reads = []
+
+    def observed(manager, worker, snapshot):
+        reads.append(1)
+        if len(reads) == 1:
+            current = manager.record(worker)
+            current["compute"]["timer"]["last_tick"] += 1
+            manager._store(worker, current)
+        local(manager, worker, snapshot)
+        return {"boot_id": "boot-1"}, snapshot["compute"]["grant"]
+
+    monkeypatch.setattr(admission, "live_proof", observed)
+    assert admission.authorize(lease.m, HANDLE, purpose="proxy")[1]["compute"]["proof"]["live"]
+    assert len(reads) == 2
+
+
+def test_shortened_grant_fences_stock_read(lease, monkeypatch):  # noqa: F811
+    admitted_row(lease)
+    shorter = time.time() + 1
+
+    def observed(manager, worker, snapshot):
+        current = manager.record(worker)
+        current["compute"]["grant"] = shorter
+        manager._store(worker, current)
+        return {"boot_id": "boot-1"}, snapshot["compute"]["grant"]
+
+    monkeypatch.setattr(admission, "live_proof", observed)
+    with pytest.raises(BridgeError):
+        admission.authorize(lease.m, HANDLE, purpose="proxy")
+    assert lease.m.record(HANDLE)["compute"]["grant"] == shorter

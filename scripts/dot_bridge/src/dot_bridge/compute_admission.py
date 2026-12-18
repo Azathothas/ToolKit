@@ -22,8 +22,9 @@ from websockets.exceptions import WebSocketException
 
 from . import compute_checkpoint, compute_keys, compute_lifecycle, compute_session, compute_transport
 from .cloud_worker_env import COMPUTE_CONFIG_NAME, CloudEnvConfigError, compute_config_name, require_compute_config
-from .compute_draft import check_row, local, operation, proof, require
+from .compute_draft import LeaseRowChanged, check_row, local, operation, proof, require
 from .errors import BridgeError
+from .upstream import current_deadline, request_deadline
 
 ORDER = compute_transport.ROUTES
 # Routes certified by this release. The others stay in ORDER as reserved names and report route_not_enabled.
@@ -418,18 +419,16 @@ def replaced_error(member):
 
 def record_failure(manager, worker, row, exc):
     """Store what a failed live proof established: replaced, or (on a definitive refusal) no valid proof."""
+    if unavailable(exc) or isinstance(exc, LeaseRowChanged):
+        return
+    local(manager, worker, row)
     member = row["compute"]
     if isinstance(exc, compute_session.Replaced):
-        local(manager, worker, row)
         member["replaced"] = {"at": time.time(), **exc.details}
-        member.pop("proof", None)
-        member.pop("tickets", None)
-        manager._store(worker, row)
-    elif not unavailable(exc) and ("proof" in member or "tickets" in member):
-        local(manager, worker, row)
-        member.pop("proof", None)
-        member.pop("tickets", None)
-        manager._store(worker, row)
+    member["admission_revision"] = member.get("admission_revision", 0) + 1
+    member.pop("proof", None)
+    member.pop("tickets", None)
+    manager._store(worker, row)
 
 
 def prove(manager, worker, row):
@@ -442,7 +441,12 @@ def prove(manager, worker, row):
         if unavailable(exc) and recent(member, worker, time.time(), time.monotonic()):
             partial = getattr(exc, "partial", {})
             # A grant read that did complete still counts: never extend beyond the shorter of the two.
-            return min(member["grant"], partial.get("grant", member["grant"]))
+            grant = min(member["grant"], partial.get("grant", member["grant"]))
+            if grant < member["grant"]:
+                local(manager, worker, row)
+                member["grant"] = grant
+                manager._store(worker, row)
+            return grant
         record_failure(manager, worker, row, exc)
         raise
     local(manager, worker, row)
@@ -474,6 +478,22 @@ def authorize(manager, host, *, purpose):
     - A wrapper session ticket stands for the live proof `compute ssh` just made, until that proof changes.
     - known-host also accepts the live proof its own connection's ProxyCommand made within FRESH_LIVE_S.
     - Otherwise a live proof now; a cached proof only while the authority is unavailable."""
+    with request_deadline(time.monotonic() + 60):
+        while True:
+            try:
+                return _authorize(manager, host, purpose)
+            except LeaseRowChanged:
+                if time.monotonic() >= current_deadline():
+                    raise
+
+
+def _authority(row):
+    # A change outside the timer/checkpoint and independently issued proof/tickets requires a fresh decision.
+    member = {k: v for k, v in row["compute"].items() if k not in ("timer", "checkpoint", "proof", "tickets")}
+    return {**row, "compute": member}
+
+
+def _authorize(manager, host, purpose):
     from .registry import process as bridge_env
 
     worker = compute_session.handle_of(host)
@@ -510,7 +530,7 @@ def authorize(manager, host, *, purpose):
         require(
             current
             and current.get("state") == "running"
-            and current["compute"].get("ssh") == member.get("ssh")
+            and _authority(current) == _authority(row)
             and current["compute"].get("admission") == "admitted"
             and not current["compute"].get("replaced"),
             "Compute lease changed.",
@@ -518,11 +538,16 @@ def authorize(manager, host, *, purpose):
         local(manager, worker, current)
         live = current["compute"]
         if failure is not None:
+            if isinstance(failure, LeaseRowChanged) or live.get("proof") != member.get("proof"):
+                raise LeaseRowChanged("Refresh overlapping compute observations.", code="environment_unverified")
             if not (unavailable(failure) and recent(live, worker, time.time(), time.monotonic())):
                 record_failure(manager, worker, current, failure)
                 raise failure
             partial = getattr(failure, "partial", {})
             grant = min(live["grant"], partial.get("grant", live["grant"]))
+            if grant < live["grant"]:
+                live["grant"] = grant
+                manager._store(worker, current)
         else:
             live["grant"] = grant
             stamp(live, worker, seen)
