@@ -1252,3 +1252,147 @@ def test_route_failure_identifies_each_certification_phase(monkeypatch, stage):
     assert f"phase={stage}" in result["detail"]  # detail is also the field copied into the drill log
     if stage == "download":
         assert result["cleanup"]["phase"] == "cleanup"
+
+
+def test_retry_preserves_unresolved_authority(monkeypatch):
+    from dot_bridge import asb
+    from dot_bridge.errors import AsbRpcError
+
+    ambiguous = AsbRpcError("authority", status_code=200)
+    read = Mock(side_effect=[ambiguous, asb.Throttled("busy", status_code=429)])
+    monkeypatch.setattr(asb, "backoff", lambda *a: 0)
+    with pytest.raises(AsbRpcError) as caught:
+        asb.retry_rpc(read, confirm_ambiguous_read=True)
+    assert caught.value is ambiguous and read.call_count == 2
+
+
+@pytest.mark.parametrize("partial", [False, True])
+def test_timer_schedules_against_renewal_grant(lease, monkeypatch, partial):  # noqa: F811
+    from dot_bridge import compute_checkpoint
+    from dot_bridge import compute_lifecycle as lifecycle
+
+    now = time.time()
+    row = admitted_row(lease, clock=now, checkpoint={"verified_at": now - 100})
+    grant = now + 25
+    outage = TimeoutError()
+    outage.partial = {"grant": grant}
+    monkeypatch.setattr(lifecycle, "grant_deadline", lambda *a: now + 7000)
+    renewal = Mock(side_effect=outage) if partial else Mock(return_value=({"boot_id": "boot-1"}, grant))
+    monkeypatch.setattr(admission, "live_proof", renewal)
+    copy = Mock(return_value={"verified_at": now})
+    monkeypatch.setattr(compute_checkpoint, "copy_outputs", copy)
+    lifecycle.maintain(lease.m, HANDLE, row, now=now)
+    member = lease.m.record(HANDLE)["compute"]
+    assert member["grant"] == grant and member["timer"]["next_due"] <= grant
+    copy.assert_called_once()
+
+
+def test_first_manifest_keeps_caller_deadline(monkeypatch):
+    from dot_bridge import compute_draft, compute_lifecycle, compute_portal
+    from dot_bridge.upstream import current_deadline, request_deadline
+
+    budgets = []
+    monkeypatch.setattr(compute_draft, "guest_manifest", lambda *a, **kw: budgets.append(current_deadline()))
+    monkeypatch.setattr(admission, "proof", Mock())
+    monkeypatch.setattr(compute_portal, "host_key_pin", Mock(return_value="pin"))
+    monkeypatch.setattr(session, "identity", Mock(return_value={"boot_id": "b"}))
+    monkeypatch.setattr(compute_lifecycle, "grant_deadline", Mock(return_value=123))
+    row = {"environment_id": "e", "compute": {"publication": {"manifest": "m"}, "portal_host_key": "pin"}}
+    deadline = time.monotonic() + 210
+    with request_deadline(deadline):
+        admission.live_proof(SimpleNamespace(service=Mock()), HANDLE, row)
+    assert budgets == [deadline]
+
+
+def test_replacement_is_persisted_across_proof_refresh(lease, monkeypatch):  # noqa: F811
+    admitted_row(lease)
+    replaced = session.Replaced("machine changed", code="environment_replaced")
+
+    def observe(manager, worker, snapshot):
+        current = manager.record(worker)
+        admission.stamp(current["compute"], worker, {"boot_id": "boot-1"})
+        manager._store(worker, current)
+        raise replaced
+
+    observations = iter([observe, Mock(side_effect=TimeoutError())])
+    monkeypatch.setattr(admission, "live_proof", lambda *a: next(observations)(*a))
+    with pytest.raises(session.Replaced):
+        admission.authorize(lease.m, HANDLE, purpose="proxy")
+    assert lease.m.record(HANDLE)["compute"]["replaced"]
+
+
+def test_delayed_timer_delivery_keeps_later_success(lease, monkeypatch):  # noqa: F811
+    row = admitted_row(lease)
+    refusal = BridgeError("grant refused")
+    monkeypatch.setattr(admission.compute_lifecycle, "grant_deadline", Mock(side_effect=refusal))
+    with pytest.raises(BridgeError):
+        admission.compute_lifecycle.maintain(lease.m, HANDLE, row)
+    monkeypatch.setattr(admission, "live_proof", Mock(return_value=({"boot_id": "boot-1"}, row["compute"]["grant"])))
+    refreshed = admission.authorize(lease.m, HANDLE, purpose="proxy")[1]["compute"]
+    admission.invalidate(lease.m, HANDLE, refusal)
+    assert lease.m.record(HANDLE)["compute"] == refreshed
+
+
+def test_stock_conflict_only_bounds_retry(monkeypatch):
+    from dot_bridge.compute_draft import LeaseRowChanged
+    from dot_bridge.upstream import current_deadline, request_deadline
+
+    budgets = []
+
+    def observe(*args):
+        budgets.append(current_deadline())
+        if len(budgets) == 1:
+            raise LeaseRowChanged("concurrent tick")
+        return "ok"
+
+    monkeypatch.setattr(admission, "_authorize", observe)
+    started = time.monotonic()
+    with request_deadline(started + 210):
+        assert admission.authorize(None, HANDLE, purpose="proxy") == "ok"
+    assert budgets[0] == started + 210
+    assert started + 60 <= budgets[1] <= time.monotonic() + 60
+
+
+def test_only_extra_confirmation_has_short_budget(monkeypatch):
+    from dot_bridge import asb
+    from dot_bridge.upstream import current_deadline, request_deadline
+
+    budgets = []
+
+    def read():
+        budgets.append(current_deadline())
+        if len(budgets) <= 3:
+            raise asb.AsbRpcError("ambiguous", status_code=200)
+        return "verified"
+
+    monkeypatch.setattr(asb, "backoff", lambda *a: 0)
+    started = time.monotonic()
+    with request_deadline(started + 210):
+        assert asb.retry_rpc(read, confirm_ambiguous_read=True) == "verified"
+    assert budgets[:3] == [started + 210] * 3
+    assert started + 60 <= budgets[3] <= time.monotonic() + 60
+
+
+def test_restarted_observer_reads_persisted_admission_revision(lease):  # noqa: F811
+    import sys
+
+    row = admitted_row(lease)
+    admission.record_failure(lease.m, HANDLE, row, BridgeError("owner refused"))
+    # A separate interpreter opens the production ledger, with no service or profile credentials.
+    program = """
+import json, sys
+from pathlib import Path
+from dot_bridge import compute_admission as admission
+from dot_bridge.env_access import Environments
+store = Environments(Path(sys.argv[1]), None, None)
+member = store.record(sys.argv[2])["compute"]
+print(json.dumps([member["admission_revision"], "proof" in member, "tickets" in member]))
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", program, str(lease.m.home), HANDLE],
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=True,
+    )
+    assert json.loads(result.stdout) == [1, False, False]

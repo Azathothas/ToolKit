@@ -180,32 +180,24 @@ def test_live_proof_retries_a_transient_service_error(monkeypatch):
 def test_one_driven_iteration_of_the_compute_timer(tmp_path, monkeypatch):
     from contextlib import nullcontext
 
-    from dot_bridge import compute_admission, compute_maintenance
+    from test_compute_draft import HANDLE, lease
+    from test_compute_routes import admitted_row
 
-    handle = "env-" + "a" * 32
-    rows = [{handle: {"state": "running", "compute": {"admission": "admitted", "timer": {}}}}, {}]
-    refusal = BridgeError("ownership refused", code="environment_unverified")
+    from dot_bridge import compute_draft, compute_maintenance
 
-    class Manager:
-        def __init__(self, *a):
-            pass
-
-        def records(self, errors=None):
-            return rows.pop(0)
-
-        def _check_lease(self, worker, row):
-            raise refusal
-
-    invalidated = []
+    machine = lease.__wrapped__(tmp_path, monkeypatch)
+    row = admitted_row(machine)
+    rows = [{HANDLE: row}, {}]
+    manager = machine.m
+    monkeypatch.setattr(manager, "records", lambda errors=None: rows.pop(0))
+    monkeypatch.setattr(compute_draft, "proof", Mock(side_effect=BridgeError("ownership refused")))
     monkeypatch.setattr(compute_maintenance, "AuthManager", lambda home: None)
     monkeypatch.setattr(compute_maintenance, "DotsBackendClient", lambda auth: nullcontext())
     monkeypatch.setattr(compute_maintenance, "AsbClient", lambda auth: nullcontext())
-    monkeypatch.setattr(compute_maintenance, "Environments", Manager)
+    monkeypatch.setattr(compute_maintenance, "Environments", lambda *a: manager)
     monkeypatch.setattr(compute_maintenance.time, "sleep", lambda s: None)
-    monkeypatch.setattr(compute_admission, "invalidate", lambda m, w, exc: invalidated.append((w, exc)))
-    (tmp_path / ".dot_bridge/env").mkdir(parents=True)
-    compute_maintenance.run(tmp_path)  # one pass over the lease, then no leases remain and the loop exits
-    assert invalidated == [(handle, refusal)]
+    compute_maintenance.run(manager.home)
+    assert manager.record(HANDLE)["compute"]["admission_revision"] == 1
 
 
 def test_final_journal_unlink_can_resume_without_another_approval(tmp_path, monkeypatch):
