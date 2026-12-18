@@ -239,6 +239,12 @@ def test_compute_guest_programs_never_name_platform_state():
     from dot_bridge import compute_checkpoint_guest, compute_session
 
     programs = {name: getattr(compute_session, name) for name in ("GUEST_IDENTITY", "START", "HOST", "RELAY")}
+    programs.update(
+        network=admission.NETWORK_PROGRAM,
+        upload=compute_session.UPLOAD_PROGRAM,
+        cleanup=compute_session.CLEANUP_PROGRAM,
+    )
+    programs["clock"] = admission.CLOCK_PROGRAM
     programs["TOOLS"] = admission.TOOLS
     programs["checkpoint"] = Path(compute_checkpoint_guest.__file__).read_text(encoding="utf-8")
     for name, text in programs.items():
@@ -253,6 +259,7 @@ def test_compute_guest_programs_never_name_platform_state():
         ["sh", "-c", 'rm -rf "$HOME/.config/x"'],
         ["find", "/home/agent/.docker", "-delete"],
         ["rm", "-rf", "/tmp/codex-exec-1"],
+        ["rm", "-rf", "./codex-_fixture"],
         ["cp", "x", "${HOME}/.codex/skills/y"],
     ],
 )

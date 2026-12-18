@@ -8,18 +8,37 @@ tailnet and exec-tunnel routes are reserved names (ROUTES) and are refused until
 import os
 import sys
 import threading
-from contextlib import suppress
+import time
+from contextlib import contextmanager, suppress
 
 from websockets.exceptions import ConnectionClosed
 from websockets.sync.client import connect
 
 from .compute_draft import require
 from .compute_portal import session_cookie
+from .errors import BridgeError
 
 # Route names in failover order. Only "portal" is implemented in this increment.
 ROUTES = ("portal", "tailnet", "tunnel")
 ENABLED = ("portal",)
 CHUNK = 1 << 20
+
+
+@contextmanager
+def route_phase(route, phase, attempt=1):
+    """Expose only local stage names, timings and numeric exit codes in the route receipt."""
+    started = time.monotonic()
+    fields = dict(route=route, phase=phase, attempt=attempt, returncode=None)
+    try:
+        yield fields
+    except Exception as exc:
+        rc = getattr(exc, "returncode", fields["returncode"])
+        fields["returncode"] = rc if type(rc) is int and -255 <= rc <= 255 else None
+        # BridgeError redacts its message at construction. Subprocess errors can contain the entire argv.
+        cause = str(exc)[:160] if isinstance(exc, BridgeError) else type(exc).__name__
+        fields.update(elapsed=round(time.monotonic() - started, 3), cause=cause)
+        exc.route_failure = fields
+        raise
 
 
 def port_number(row):

@@ -116,7 +116,9 @@ def test_wrong_key_accepted_withholds_route_before_transfer(monkeypatch):
     monkeypatch.setattr(
         session,
         "ssh",
-        lambda *args, **kw: subprocess.CompletedProcess([], 0, b"agent" if args[4][0] == "id" else b"nonce", b""),
+        lambda *args, **kw: subprocess.CompletedProcess(
+            [], 0, b"agent" if args[4][0] == "id" else args[4][-1].encode(), b""
+        ),
     )
     probe = Mock()
     monkeypatch.setattr(session, "transfer_probe", probe)
@@ -1202,3 +1204,48 @@ def test_cleanup_leaves_replacement_empty_directory(tmp_path, monkeypatch):
     keys.erase(tmp_path, HANDLE)
     assert len(directory_replaced) == 1
     assert (tmp_path / ".dot_bridge/compute-ssh" / (HANDLE + ".dbr")).is_dir() == directory_replaced[0]
+
+
+@pytest.mark.parametrize(
+    "stage", ["prepare", "identity", "login", "nonce", "wrong_key", "positive_control", "upload", "download", "cleanup"]
+)
+def test_route_failure_identifies_each_certification_phase(monkeypatch, stage):
+    import hashlib
+
+    # Advance beyond the login budget on a timeout without sleeping.
+    now = [100.0]
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    data = []
+    sequence = iter(["login", "nonce", "wrong_key", "positive_control", "upload", "download"])
+
+    def inject(phase):
+        if phase == stage or (phase == "cleanup" and stage == "download"):
+            now[0] += 31
+            raise subprocess.TimeoutExpired(["sensitive-argv"], 30, stderr=b"sensitive-stderr")
+
+    def ssh(*args, **kwargs):
+        phase = next(sequence)
+        inject(phase)
+        if phase == "wrong_key":
+            return subprocess.CompletedProcess([], 255, b"", b"Permission denied (publickey).")
+        if phase == "upload":
+            data.append(kwargs["input"])
+            output = hashlib.sha256(data[0]).hexdigest().encode()
+        elif phase == "download":
+            output = data[0]
+        else:
+            output = b"agent" if phase == "login" else args[4][-1].encode()
+        return subprocess.CompletedProcess([], 0, output, b"")
+
+    monkeypatch.setattr(session, "identity", lambda *args: inject("identity"))
+    monkeypatch.setattr(session, "shell", lambda *args: inject("cleanup"))
+    monkeypatch.setattr(session, "ssh", ssh)
+    result = admission.observe(
+        lambda: admission.certify(None, HANDLE, {}, "portal", "wrong", lambda: inject("prepare"))
+    )
+    assert not result["ok"] and result["route"] == "portal" and result["phase"] == stage
+    assert result["attempt"] == 1 and result["returncode"] is None and result["elapsed"] == 31
+    assert result["cause"] == "TimeoutExpired" and "sensitive" not in json.dumps(result)
+    assert f"phase={stage}" in result["detail"]  # detail is also the field copied into the drill log
+    if stage == "download":
+        assert result["cleanup"]["phase"] == "cleanup"

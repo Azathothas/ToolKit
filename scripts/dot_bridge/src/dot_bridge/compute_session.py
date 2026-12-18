@@ -118,7 +118,7 @@ PLATFORM_STATE = re.compile(
     r"(?:~|\$HOME|\$\{HOME\}|/home/[A-Za-z0-9_.-]+|/root)?/\.(?:codex|config|docker)(?![A-Za-z0-9_-])"
     # Relative to the SSH session's home or the exec channel's /tmp working directory.
     r"|(?:^|[\s\"'=;:(])(?:\./)?\.(?:codex|config|docker)(?![A-Za-z0-9_-])"
-    r"|/tmp/codex-|(?:^|[\s\"'=;:(])(?:\./)?codex-[A-Za-z0-9]"
+    r"|/tmp/codex-|(?:^|[\s\"'=;:(])(?:\./)?codex-"
 )
 
 
@@ -462,6 +462,10 @@ def ssh_invocation(manager, worker, row, route, command, *, tty=False, identity=
     return argv, {**bridge_env.copy(), TICKET_ENV: token}
 
 
+UPLOAD_PROGRAM = 'umask 077; set -C; cat > "$1" && sha256sum "$1"'
+CLEANUP_PROGRAM = 'rm -f -- "$HOME/$1"'
+
+
 def transfer_probe(manager, worker, row, route):
     """Upload through a fresh SSH process, then download through another."""
     import hashlib
@@ -470,22 +474,36 @@ def transfer_probe(manager, worker, row, route):
     # In the lease's own directory (relative to the login's home), never in /tmp or platform state.
     path = f"{LEASE_DIR}/{worker}/probe-{secrets.token_hex(16)}"
     require_no_platform_state(path)
+    primary = None
     try:
-        put = ssh(
-            manager,
-            worker,
-            row,
-            route,
-            ["sh", "-c", 'umask 077; set -C; cat > "$1" && sha256sum "$1"', "_", path],
-            input=payload,
-            capture_output=True,
-            timeout=90,
-        )
-        require(
-            put.returncode == 0 and put.stdout.split()[:1] == [hashlib.sha256(payload).hexdigest().encode()],
-            "SSH upload verification failed.",
-        )
-        get = ssh(manager, worker, row, route, ["cat", path], capture_output=True, timeout=90)
-        require(get.returncode == 0 and get.stdout == payload, "SSH download verification failed.")
+        with compute_transport.route_phase(route, "upload") as observation:
+            put = ssh(
+                manager,
+                worker,
+                row,
+                route,
+                ["sh", "-c", UPLOAD_PROGRAM, "_", path],
+                input=payload,
+                capture_output=True,
+                timeout=90,
+            )
+            observation["returncode"] = put.returncode
+            require(
+                put.returncode == 0 and put.stdout.split()[:1] == [hashlib.sha256(payload).hexdigest().encode()],
+                "SSH upload verification failed.",
+            )
+        with compute_transport.route_phase(route, "download") as observation:
+            get = ssh(manager, worker, row, route, ["cat", path], capture_output=True, timeout=90)
+            observation["returncode"] = get.returncode
+            require(get.returncode == 0 and get.stdout == payload, "SSH download verification failed.")
+    except Exception as exc:
+        primary = exc
+        raise
     finally:
-        shell(manager, row, ["sh", "-c", 'rm -f -- "$HOME/$1"', "_", path])
+        try:
+            with compute_transport.route_phase(route, "cleanup"):
+                shell(manager, row, ["sh", "-c", CLEANUP_PROGRAM, "_", path])
+        except Exception as cleanup:
+            if primary is None:
+                raise
+            primary.route_failure["cleanup"] = cleanup.route_failure

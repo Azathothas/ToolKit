@@ -61,6 +61,16 @@ def observe(fn):
         fn()
         return {"ok": True, "at": time.time(), "reason": "verified"}
     except FAILURES as exc:
+        if fields := getattr(exc, "route_failure", None):
+            # The drill log also captures detail. Keep it free of commands, stderr, keys and tokens.
+            detail = " ".join(f"{key}={value}" for key, value in fields.items())
+            return dict(
+                ok=False,
+                at=time.time(),
+                reason=getattr(exc, "details", {}).get("reason") or getattr(exc, "code", type(exc).__name__),
+                detail=detail,
+                **fields,
+            )
         return {
             "ok": False,
             "at": time.time(),
@@ -83,36 +93,74 @@ def remote(manager, worker, row, route, argv, check=True, **kwargs):
 
 
 def certify(manager, worker, row, route, wrong, prepare):
-    prepare()
-    compute_session.identity(manager, row)
+    phase = compute_transport.route_phase
+    with phase(route, "prepare"):
+        prepare()
+    with phase(route, "identity"):
+        compute_session.identity(manager, row)
     nonce = secrets.token_hex(16)
-    # A new portal can answer 502 for a few seconds after the relay starts. The first probe is a harmless
-    # login check, so it alone is retried, for at most 30 s.
     until = time.monotonic() + 30
+    attempt = 0
     while True:
-        first = compute_session.ssh(manager, worker, row, route, ["id", "-un"], capture_output=True, timeout=60)
-        if first.returncode == 0 or time.monotonic() >= until:
-            break
+        attempt += 1
+        with phase(route, "login", attempt) as observation:
+            try:
+                first = compute_session.ssh(
+                    manager,
+                    worker,
+                    row,
+                    route,
+                    ["id", "-un"],
+                    capture_output=True,
+                    timeout=max(0.001, min(20, until - time.monotonic())),
+                )
+            except (subprocess.TimeoutExpired, TimeoutError):
+                if time.monotonic() + 3 >= until:
+                    raise
+            else:
+                observation["returncode"] = first.returncode
+                if first.returncode == 0:
+                    require(first.stdout.strip() == b"agent", "Unexpected SSH login user.")
+                    break
+                transient = first.returncode == 255 and any(
+                    message in first.stderr.lower()
+                    for message in (
+                        b"connection timed out",
+                        b"connection refused",
+                        b"502 bad gateway",
+                        b"connection reset",
+                    )
+                )
+                require(transient and time.monotonic() + 3 < until, "SSH login failed.")
         time.sleep(3)
-    require(first.returncode == 0 and first.stdout.decode().strip() == "agent", "Unexpected SSH login user.")
-    require(remote(manager, worker, row, route, ["printf", "%s", nonce]) == nonce, "SSH login failed.")
-    rejected = compute_session.ssh(
-        manager, worker, row, route, ["printf", "%s", nonce], identity=wrong, capture_output=True, timeout=50
-    )
-    # A dead listener, DNS failure or broken pin is not an authentication rejection.
-    if rejected.returncode == 0:
-        raise BridgeError(
-            "The route accepted the wrong SSH client key.",
-            code="environment_unverified",
-            details={"reason": "wrong_client_key_accepted"},
+
+    def echo(observation, timeout, **kwargs):
+        result = compute_session.ssh(
+            manager, worker, row, route, ["printf", "%s", nonce], capture_output=True, timeout=timeout, **kwargs
         )
-    require(
-        rejected.returncode == 255 and b"Permission denied (publickey" in rejected.stderr and not rejected.stdout,
-        "The route did not refuse the independent wrong key.",
-    )
-    # The daemon exempts loopback from per-source penalties, so the positive control succeeds at once.
-    probe = compute_session.ssh(manager, worker, row, route, ["printf", "%s", nonce], capture_output=True, timeout=30)
-    require(probe.returncode == 0 and probe.stdout == nonce.encode(), "SSH positive control failed after rejection.")
+        observation["returncode"] = result.returncode
+        return result
+
+    with phase(route, "nonce") as observation:
+        result = echo(observation, 100)
+        require(result.returncode == 0 and result.stdout == nonce.encode(), "SSH login failed.")
+    with phase(route, "wrong_key") as observation:
+        rejected = echo(observation, 50, identity=wrong)
+        if rejected.returncode == 0:
+            raise BridgeError(
+                "The route accepted the wrong SSH client key.",
+                code="environment_unverified",
+                details={"reason": "wrong_client_key_accepted"},
+            )
+        require(
+            rejected.returncode == 255 and b"Permission denied (publickey" in rejected.stderr and not rejected.stdout,
+            "The route did not refuse the independent wrong key.",
+        )
+    with phase(route, "positive_control") as observation:
+        probe = echo(observation, 30)
+        require(
+            probe.returncode == 0 and probe.stdout == nonce.encode(), "SSH positive control failed after rejection."
+        )
     compute_session.transfer_probe(manager, worker, row, route)
 
 
@@ -222,15 +270,7 @@ def guest_checks(manager, worker, row, route):
     def network():
         clock_check(lambda: clock_sample(manager, worker, row, route))
         # Traversal of the platform proxy, measured: the CONNECT reply through the session's proxy setting.
-        reply = command(
-            [
-                "sh",
-                "-c",
-                'getent hosts example.com >/dev/null && test -n "$HTTPS_PROXY" && '
-                'curl --silent --show-error --max-time 20 -o /dev/null --proxy "$HTTPS_PROXY" '
-                "-w '%{http_connect} %{http_code}' https://example.com/",
-            ]
-        ).split()
+        reply = command(["sh", "-c", NETWORK_PROGRAM]).split()
         require(reply[:1] == ["200"] and reply[1:2] == ["200"], "Proxy traversal unverified.")
 
     checks = {"R3": observe(tmux)}
@@ -242,6 +282,12 @@ def guest_checks(manager, worker, row, route):
     return checks
 
 
+NETWORK_PROGRAM = (
+    'getent hosts example.com >/dev/null && test -n "$HTTPS_PROXY" && '
+    'curl --silent --show-error --max-time 20 -o /dev/null --proxy "$HTTPS_PROXY" '
+    "-w '%{http_connect} %{http_code}' https://example.com/"
+)
+
 CLOCK_TRIES = 3
 # The guest announces it is ready, then reads one byte and prints its clock. Connection setup is outside the
 # bracket, so the bracket is one request and one response over the established session.
@@ -252,6 +298,7 @@ def clock_sample(manager, worker, row, route, timeout=60):
     """One NTP-style sample: (t1 sent, guest time, t2 received), PC wall clock in seconds."""
     import threading
 
+    compute_session.require_no_platform_state(CLOCK_PROGRAM)
     argv, env = compute_session.ssh_invocation(manager, worker, row, route, ["sh", "-c", CLOCK_PROGRAM])
     proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
     timer = threading.Timer(timeout, proc.kill)
