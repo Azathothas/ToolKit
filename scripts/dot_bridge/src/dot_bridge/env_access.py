@@ -1208,23 +1208,42 @@ class Environments:
         row.pop("account_changed", None)
         return ContainerLock.compute(root, row["environment_config_id"] if row["mode"] == "draft" else None)
 
-    def records(self):
+    def _read_lease_map(self):
         try:
             rows = json.loads(self.path.read_text(encoding="utf8"))
-            if isinstance(rows, dict) and all(
-                _HANDLE.fullmatch(k) and isinstance(v, dict) and v.get("mode") in ("fork", "draft")
-                for k, v in rows.items()
-            ):
-                # Older releases persisted the final state before releasing the slot.
-                for row in rows.values():
-                    if row.get("state") == "unverified_stopped" and not row.get("reservation_released"):
-                        row.update(state="cleanup_pending", release_pending=True)
+            if isinstance(rows, dict):
                 return rows
         except FileNotFoundError:
             return {}
         except (ValueError, OSError):
             pass
         raise BridgeError("Cannot read environment leases.", code="invalid_registry")
+
+    @staticmethod
+    def _validate_record(worker, row):
+        if not _HANDLE.fullmatch(worker) or not isinstance(row, dict) or row.get("mode") not in ("fork", "draft"):
+            raise BridgeError("Invalid environment lease record.", code="invalid_registry")
+        # Older releases persisted the final state before releasing the slot.
+        if row.get("state") == "unverified_stopped" and not row.get("reservation_released"):
+            return dict(row, state="cleanup_pending", release_pending=True)
+        return row
+
+    def records(self, *, errors=None):
+        rows = {}
+        for worker, value in self._read_lease_map().items():
+            try:
+                rows[worker] = self._validate_record(worker, value)
+            except BridgeError as exc:
+                if errors is None:
+                    raise
+                # Do not reflect an unvalidated name in diagnostics.
+                name = worker if _HANDLE.fullmatch(worker) else "(invalid handle)"
+                errors["lease " + name] = exc.code
+        return rows
+
+    def record(self, worker):
+        rows = self._read_lease_map()
+        return self._validate_record(worker, rows[worker]) if worker in rows else None
 
     def _save(self, rows):
         from .sessions import _atomic_write_json
@@ -1239,7 +1258,11 @@ class Environments:
     def _store(self, worker, row):
         # Only the operation lock spans RPCs. Merge concurrent updates to unrelated handles.
         with self.lock:
-            rows = self.records()
+            rows = self._read_lease_map()
+            if worker in rows:
+                self._validate_record(worker, rows[worker])
+            if row is not None:
+                self._validate_record(worker, row)
             if row is None:
                 rows.pop(worker, None)
             else:

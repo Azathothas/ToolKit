@@ -60,7 +60,7 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
         return row
 
     manager = Environments(home, backend, asb)
-    leases = read("leases", manager.records, {})
+    leases = read("leases", lambda: manager.records(errors=errors), {})
     account = read("account_slot", lambda: compute_root(home, asb), None)
 
     def add_configurations():

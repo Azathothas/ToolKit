@@ -87,7 +87,7 @@ def check_row(manager, worker, row):
         and row.get("mode") == "draft"
         and not any(row.get(key) for key in ("snapshot", "approval", "thread_id", "onboarding_thread", "owner"))
         and worker == receipt.get("generation")
-        and manager.records().get(worker) == row,
+        and manager.record(worker) == row,
         "Compute lease principal, generation or reservation changed.",
     )
     return receipt
