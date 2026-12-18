@@ -136,7 +136,7 @@ def test_public_cli_defaults_to_uml_and_preserves_the_plain_option():
     args = parser.parse_args(["compute", "up"])
     assert not args.plain and args.net is None and args.ram_percent is None
     assert parser.parse_args(["compute", "up", "--plain"]).plain
-    args = parser.parse_args(["compute", "up", "--net", "podnet", "--ram-percent", "90", "--size", "2v8g20d",
-                              "--persistent-tailnet"])
+    args = parser.parse_args(
+        ["compute", "up", "--net", "podnet", "--ram-percent", "90", "--size", "2v8g20d", "--persistent-tailnet"]
+    )
     assert (args.net, args.ram_percent, args.size, args.persistent_tailnet) == ("podnet", 90, "2v8g20d", True)
-

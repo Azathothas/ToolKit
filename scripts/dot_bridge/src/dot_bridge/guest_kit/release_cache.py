@@ -62,7 +62,9 @@ def bake(directory):
         with file.open("rb") as stream:
             if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
                 raise ValueError("release verification failed")
-    disk_line = next(line for line in (directory / "kit.pin").read_text().splitlines() if line.startswith("file=root.ext4.zst "))
+    disk_line = next(
+        line for line in (directory / "kit.pin").read_text().splitlines() if line.startswith("file=root.ext4.zst ")
+    )
     disk = cache / disk_line.split()[1]
     if shutil.which("zstd"):
         with subprocess.Popen(["zstd", "-dcq", "--long=27", str(disk)], stdout=subprocess.PIPE) as decoder:
@@ -72,7 +74,10 @@ def bake(directory):
     else:
         import zstandard
 
-        with disk.open("rb") as stream, zstandard.ZstdDecompressor(max_window_size=1 << 27).stream_reader(stream) as data:
+        with (
+            disk.open("rb") as stream,
+            zstandard.ZstdDecompressor(max_window_size=1 << 27).stream_reader(stream) as data,
+        ):
             size = sum(map(len, iter(lambda: data.read(2**20), b"")))
     if size < 1024:
         raise ValueError("empty guest image")

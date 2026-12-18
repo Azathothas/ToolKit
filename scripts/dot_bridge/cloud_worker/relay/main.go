@@ -36,7 +36,10 @@ func main() {
 	case "version":
 		fmt.Println(version)
 	case "stream":
-		if len(os.Args) != 6 {
+		dial := dialLease
+		if len(os.Args) == 7 && os.Args[6] == "-uml" {
+			dial = dialGuest
+		} else if len(os.Args) != 6 {
 			log.Fatal("stream requires one lease and its certified port, pid and birth")
 		}
 		port, perr := strconv.Atoi(os.Args[3])
@@ -47,7 +50,7 @@ func main() {
 		if perr2 != nil {
 			log.Fatal("invalid certified pid")
 		}
-		conn, err := dialLease(os.Args[2], certifiedDaemon{port, pid, os.Args[5]})
+		conn, err := dial(os.Args[2], certifiedDaemon{port, pid, os.Args[5]})
 		if err != nil {
 			log.Fatal("lease listener unavailable")
 		}
