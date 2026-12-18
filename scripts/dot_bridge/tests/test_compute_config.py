@@ -120,11 +120,27 @@ def test_session_environment_is_validated_data(tmp_path, monkeypatch):
                 b"NO_PROXY=localhost,127.0.0.1,.internal",
                 b"SSL_CERT_FILE=" + str(ca).replace("\\", "/").encode(),
                 b"REQUESTS_CA_BUNDLE=/nonexistent/ca.pem",
-                b"PATH=/usr/bin",
+                b"PATH=/opt/runtime/bin:/usr/bin",
             ]
         )
     )
     env = module.session_environment(environ)
     assert env["HTTPS_PROXY"] == "http://proxy.internal:3128"
-    assert "HTTP_PROXY" not in env and "REQUESTS_CA_BUNDLE" not in env and "PATH" not in env
+    assert "HTTP_PROXY" not in env and "REQUESTS_CA_BUNDLE" not in env
+    # The platform runtime PATH reaches non-login sessions, so tools resolve to the attested binaries.
+    assert env["PATH"].endswith("/opt/runtime/bin:/usr/bin")
+    environ.write_bytes(b"PATH=/usr/bin:relative/dir")
+    assert "PATH" not in module.session_environment(environ)
     assert env["NO_PROXY"] == "localhost,127.0.0.1,.internal"
+
+
+def test_update_by_compute_name_converges_only_compute(tmp_path, monkeypatch):
+    converge = Mock(return_value={"created": False})
+    monkeypatch.setattr(cwe, "_create_compute", converge)
+    assert cwe.cloudenv_command(Mock(), tmp_path, "update", config_name=cwe.COMPUTE_CONFIG_NAME)[0] == {
+        "created": False
+    }
+    assert converge.call_args.args[3].name == cwe.COMPUTE_CONFIG_NAME
+    with pytest.raises(Exception):
+        cwe.cloudenv_command(Mock(), tmp_path, "update", config_name=cwe.CONFIG_NAME)
+    assert converge.call_count == 1

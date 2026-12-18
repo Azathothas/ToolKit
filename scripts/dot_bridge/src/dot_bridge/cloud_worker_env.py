@@ -2248,7 +2248,8 @@ def cloudenv_command(
         elif verb not in ("update", "verify") or not config_name.strip():
             raise ValidationError("--config-name requires an exact worker configuration name.")
         spec = replace(spec, name=config_name)
-        if verb == "create":
+        if verb == "create" or (verb == "update" and compute_config_name(config_name)):
+            # compute's own configuration converges to the current sources; the shared one never changes here.
             return _create_compute(asb, service, home, spec, wait, timeout_s, show_ids), 0
     if verb == "show":
         matches = service.find_named(spec.name)

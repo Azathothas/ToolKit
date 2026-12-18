@@ -64,9 +64,17 @@ def session_environment(source=Path("/proc/1/environ")):
     for entry in source.read_bytes().split(b"\0"):
         name, _, value = entry.partition(b"=")
         name, value = name.decode("ascii", "replace"), value.decode("ascii", "replace")
-        if name in PROXY_NAMES + CA_NAMES and value and name not in found:
+        if name in PROXY_NAMES + CA_NAMES + ("PATH",) and value and name not in found:
             found[name] = value
     out = {}
+    # PATH: the platform runtime PATH plus the user's tool directories, so a non-login `ssh host cmd`
+    # resolves the same attested binaries (python3, node, codex, uv) as the bake did. Validated entries only.
+    if path := found.pop("PATH", None):
+        home = Path.home()
+        extra = [str(home / d) for d in (".local/bin", ".cargo/bin", ".local/opt/go/bin") if (home / d).is_dir()]
+        entries = [e for e in path.split(":") if e]
+        if all(re.fullmatch(r"/[A-Za-z0-9._/+\-]+", e) for e in extra + entries):
+            out["PATH"] = ":".join(dict.fromkeys(extra + entries))
     for name, value in found.items():
         if name.lower() in ("http_proxy", "https_proxy"):
             ok = PROXY_URL.fullmatch(value) is not None
