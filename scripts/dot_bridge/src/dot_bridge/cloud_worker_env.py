@@ -2181,7 +2181,13 @@ def _create_compute(asb, service, home, spec, wait, timeout_s, show_ids, *, expe
                 "The compute configuration changed since cloudenv verify offered this update. "
                 "Run dot_bridge cloudenv verify again."
             )
-        pending, _, unfinished = publication_journal(home, spec.name, config_id)
+        journal, _, unfinished = publication_journal(home, spec.name, config_id)
+        if journal != pending:
+            # Both writers use cloud-config.lock. Move only an exactly bound legacy receipt,
+            # without displacing a scoped predecessor or changing any receipt bytes.
+            if pending.exists():
+                raise _PublicationJournalPending("Run dot_bridge cloudenv update.")
+            journal.rename(pending)
         if unfinished or not published or not verify(cfg, spec)["ok"]:
             if not all(checks[k] for k in ("owned", "private", "provider_caas", "no_secrets")):
                 raise CloudEnvConfigError("The compute configuration must be owned, private, CAAS and secret-free.")
@@ -2195,7 +2201,7 @@ def _create_compute(asb, service, home, spec, wait, timeout_s, show_ids, *, expe
                 cfg = service.wait_ready(config_id, timeout_s=timeout_s)
             cfg, build = _publish(service, config_id, spec, pending, timeout_s)
             _snapshot_result(out, build)
-            if pending.exists():
+            if publication_journal(home, spec.name, config_id)[2]:
                 raise _PublicationJournalPending("Run dot_bridge cloudenv update.")
         out.update(config=config_view(cfg, show_ids=show_ids), verify=verify(cfg, spec))
         return out
@@ -2468,7 +2474,6 @@ def _cloudenv_command(
         report["checks"]["id_match"] = cfg.get("id") == config_id and cfg.get("name") == spec.name
         report["ok"] = all(report["checks"].values())
         marker, pending_receipt, report["publication_pending"] = publication_journal(home, config_name, config_id)
-        pending_config = pending_receipt.get("config")
         # A check like the others, with what to do (GitHub issue 54: ok was false with every check true).
         report.setdefault("checks", {})["snapshot_published"] = not report["publication_pending"]
         if report["publication_pending"]:
@@ -2497,7 +2502,7 @@ def _cloudenv_command(
 
                 # compute's scoped journal is a separate recovery target, keyed by its configuration name.
                 ref = _recovery_ref(
-                    "snapshot", config_name if compute_config_name(config_name) else "", pending_receipt
+                    "snapshot", config_name if marker != _snapshot_pending(home) else "", pending_receipt
                 )
                 report["snapshot_recovery"] = dict(
                     ref=ref,
