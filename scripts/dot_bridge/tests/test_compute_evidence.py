@@ -2,9 +2,9 @@
 
 import itertools
 import json
-import time
 from contextlib import nullcontext
 from dataclasses import dataclass
+from types import SimpleNamespace
 
 import pytest
 from test_compute_draft import HANDLE
@@ -97,7 +97,11 @@ def test_ordered_evidence(tmp_path, monkeypatch, path, restart, first):
     # Use the production reader, commit rule, stock authorization and timer scheduling.
     # A stock read releases the lease lock. Competing stock readers can also *sample*
     # while the timer owns that lock, but can commit only after the timer releases it.
-    now = int(time.time())
+    # All schedules start at the same proof age, even on slow filesystems.
+    now = 2_000_000_000
+    clock = SimpleNamespace(time=lambda: now, monotonic=lambda: 1_000_000)
+    monkeypatch.setattr(admission, "time", clock)
+    monkeypatch.setattr(lifecycle, "time", clock)
     monkeypatch.setattr(admission, "local", lambda manager, worker, row: None)
     monkeypatch.setattr(lifecycle, "local", lambda manager, worker, row: None)
     monkeypatch.setattr(lifecycle, "grant_deadline", lambda *a: now + 7000)
@@ -124,6 +128,7 @@ def exercise_schedule(monkeypatch, path, restart, now, first, others):
     manager = LeaseStore(disk, restart)
     manager._store(HANDLE, dict(state="running", create_at=now, compute=member))
     deferred = []
+    sampled = []
 
     def reopen():
         return LeaseStore({}, restart) if restart else manager
@@ -139,6 +144,7 @@ def exercise_schedule(monkeypatch, path, restart, now, first, others):
 
     def during_read(*args):
         for event in others:
+            sampled.append(event)
             store = reopen()
             sample = store.record(HANDLE)
             with monkeypatch.context() as nested:
@@ -162,6 +168,7 @@ def exercise_schedule(monkeypatch, path, restart, now, first, others):
     else:
         lifecycle.maintain(manager, HANDLE, manager.record(HANDLE), now=now)
         expected.observe(first, 0, 7000)
+    assert tuple(sampled) == others, schedule
     expected.check(reopen(), now, schedule)
     for delivery in deferred:
         deliver(*delivery)
