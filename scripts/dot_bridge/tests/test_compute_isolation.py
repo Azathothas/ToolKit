@@ -10,7 +10,6 @@ import os
 import re
 import shutil
 import subprocess
-from pathlib import Path
 
 import pytest
 
@@ -46,8 +45,8 @@ def platform_entries(home):
     return sorted(str(p) for p in found)
 
 
-def go_version():
-    out = subprocess.run([GO, "env", "GOVERSION"], capture_output=True, text=True, env=environment(Path.home()))
+def go_version(home):
+    out = subprocess.run([GO, "env", "GOVERSION"], capture_output=True, text=True, env=environment(home))
     return out.stdout.strip()
 
 
@@ -79,17 +78,18 @@ def test_relay_build_keeps_go_state_in_its_build_directory(tmp_path):
     home, build = tmp_path / "home", tmp_path / "build"
     home.mkdir()
     shutil.copytree(cwe.SOURCE_DIR / "relay", build)
-    version = go_version()
+    version = go_version(tmp_path / "version-probe")
     major = re.match(r"go(\d+\.\d+(?:\.\d+)?)", version)
     if not major:
         pytest.skip("unrecognised local Go version")
     mod = (build / "go.mod").read_text()
     (build / "go.mod").write_text(re.sub(r"(?m)^go .*$", "go " + major[1], mod), newline="\n")
-    env = {**environment(home), "CW_GO_VERSION": version}
-    # The local toolchain differs from the pinned one, so the digest check at the end fails; only the
-    # filesystem effects of the build are under test here.
-    subprocess.run([SH, "build.sh"], cwd=build, env=env, capture_output=True, timeout=300)
-    assert (build / "dbrelay").exists() or (build / ".isolate" / "cache").exists()
+    script = build / "build.sh"
+    original = script.read_text()
+    assert '"go1.27.5"' in original and "CW_GO_VERSION" not in original
+    script.write_text(original.replace('"go1.27.5"', f'"{version}"'), newline="\n")
+    result = subprocess.run([SH, "build.sh"], cwd=build, env=environment(home), capture_output=True, timeout=300)
+    assert (build / "dbrelay").stat().st_size > 0, result.stderr
     assert platform_entries(home) == []
     assert (build / ".isolate").is_dir()
 
@@ -115,3 +115,18 @@ def test_git_defaults_preserve_existing_xdg_preference(tmp_path):
     subprocess.run([SH, "-ec", head + defaults + "\ngit_defaults"], env=env, cwd=home, check=True)
     pref = subprocess.check_output(["git", "config", "--get", "init.defaultBranch"], env=env, cwd=home, text=True)
     assert pref.strip() == "stable" and config.read_bytes() == before
+
+
+def test_inherited_go_version_cannot_open_compiler_gate(tmp_path):
+    build = tmp_path / "build"
+    build.mkdir()
+    fake = tmp_path / "go"
+    fake.write_text('#!/bin/sh\ncase "$1" in env) echo go9.9.9;; build) touch compiled;; esac\n', newline="\n")
+    fake.chmod(0o755)
+    env = {
+        **environment(tmp_path / "home"),
+        "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"],
+        "CW_GO_VERSION": "go9.9.9",
+    }
+    result = subprocess.run([SH, posix(cwe.SOURCE_DIR / "relay/build.sh")], cwd=build, env=env, capture_output=True)
+    assert result.returncode != 0 and not (build / "compiled").exists()
