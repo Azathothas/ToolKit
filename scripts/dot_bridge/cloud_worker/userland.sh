@@ -153,6 +153,32 @@ git_defaults() { # only where the account has no value; never a name or an email
   done
 }
 
+compute_tools() {
+  build=$(mktemp -d)
+  cp "$CW_DIR"/main.go "$CW_DIR"/go.mod "$CW_DIR"/dbrelay.sha256 "$build/"
+  (cd "$build" && sh "$CW_DIR/build-relay.sh")
+  install -m 755 "$build/dbrelay" "$BIN/dbrelay"
+  prefix=$OPT/compute-packages
+  mkdir -p "$prefix"
+  while read -r name url sum; do
+    fetch "$url" "$sum" "$build/archive"
+    if [ "$name" = claude ]; then
+      tar xzf "$build/archive" -C "$build" package/claude
+      install -m 755 "$build/package/claude" "$BIN/claude"
+    else
+      dpkg-deb -x "$build/archive" "$prefix"
+    fi
+  done < "$CW_DIR/compute-packages.tsv"
+  for name in tmux rsync nc; do
+    file=$name
+    [ "$name" != nc ] || file=nc.openbsd
+    printf '#!/bin/sh\nexport LD_LIBRARY_PATH="%s/usr/lib/x86_64-linux-gnu"\nexec "%s/usr/bin/%s" "$@"\n' \
+      "$prefix" "$prefix" "$file" > "$BIN/$name"
+    chmod 755 "$BIN/$name"
+  done
+  rm -rf "$build"
+}
+
 go_toolchain() { tool go; go version; }
 
 rust_toolchain() {
@@ -268,6 +294,7 @@ instructions_path=$(agents_md 2>> "$LOG")
 step agents-md test -n "$instructions_path"
 for s in rg fd jq yq shellcheck ninja cmake soar; do step "$s" tool "$s"; done
 step go go_toolchain
+step compute-tools compute_tools
 step rust rust_toolchain
 
 # Facts for the bridge, the start hook and the agent. No secrets, no addresses, no node ids.

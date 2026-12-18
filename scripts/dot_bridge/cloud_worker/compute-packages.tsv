@@ -1,0 +1,12 @@
+tmux	https://deb.debian.org/debian/pool/main/t/tmux/tmux_3.5a-3_amd64.deb	e6b6aa51780044e2c4a0e618c33f832b70ec80caa30303e6c254a0c851b5af78
+netcat-openbsd	https://deb.debian.org/debian/pool/main/n/netcat-openbsd/netcat-openbsd_1.229-1_amd64.deb	d24b18012d4567e9b8fce551293a2373c2bfea5373d012d7f7e81bf5bf17b13e
+rsync	https://deb.debian.org/debian/pool/main/r/rsync/rsync_3.5.0+ds1-0+deb13u2_amd64.deb	ae4136280d73f307f0908d9aa8e0f05d94b9ad8c35124ba9b83cb994c2f337e8
+libpopt0	https://deb.debian.org/debian/pool/main/p/popt/libpopt0_1.19+dfsg-2_amd64.deb	07f649b706852af937654295697dcfc7858f3295718ec18681dce1704663e4f2
+libevent-core-2.1-7t64	https://deb.debian.org/debian/pool/main/libe/libevent/libevent-core-2.1-7t64_2.1.13-stable-1~deb13u1_amd64.deb	faa7d20cc8fa05ac3b0497065fa60bc920eacd3711ff039649d43a7aa34421ce
+libbsd0	https://deb.debian.org/debian/pool/main/libb/libbsd/libbsd0_0.12.2-2_amd64.deb	e5a85986fa6bec3307ab1bc860736b478b331882bc45e17675a7bdf88eecb43a
+libmd0	https://deb.debian.org/debian/pool/main/libm/libmd/libmd0_1.1.0-2+b1_amd64.deb	7244ec3839b61fac0c1884fe08aaa040f26e8f1f35f1f5d3482eacefd30d1b44
+libxxhash0	https://deb.debian.org/debian/pool/main/x/xxhash/libxxhash0_0.8.3-2_amd64.deb	81da7064d56fc044f5db4bb3c1e80ff50a4986dcbbf80d958eeca565b44c157f
+liblz4-1	https://deb.debian.org/debian/pool/main/l/lz4/liblz4-1_1.10.0-4_amd64.deb	c31ec4c7c82755a38b2f3fe066fc0c5518cc91a601a268fbcd19bdacb1f22e1e
+claude	https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/claude-code-linux-x64-2.1.352.tgz	aa6c5fe617c96991641336efaa28c37f302a8cd4ea30b7b2c1fae20c0932b2b6
+libjemalloc2	https://deb.debian.org/debian/pool/main/j/jemalloc/libjemalloc2_5.3.0-3_amd64.deb	e7d64919e620e8ea46960104efe1e9c977d751e5b610a5d89b0b51aeae9530d7
+libacl1	https://deb.debian.org/debian/pool/main/a/acl/libacl1_2.3.2-2+b1_amd64.deb	08074f01e384bc07c0c2d79a58cf4a6523f71cf75d1808101c79617656c9a39d

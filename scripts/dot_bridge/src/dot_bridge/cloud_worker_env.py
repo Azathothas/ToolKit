@@ -118,6 +118,12 @@ CONFIG_METHODS: dict[str, str] = {
 # Payload: (file in cloud_worker/, name in the payload directory, mode). The id helper comes from
 # tailnet_worker.ID_HELPER (one source for the bridge and the install).
 PAYLOAD_FILES: tuple[tuple[str, str, str], ...] = (
+    ("relay/main.go", "main.go", "644"),
+    ("relay/go.mod", "go.mod", "644"),
+    ("relay/build.sh", "build-relay.sh", "644"),
+    ("relay/dbrelay.sha256", "dbrelay.sha256", "644"),
+    ("compute-manifest.py", "compute-manifest.py", "644"),
+    ("compute-packages.tsv", "compute-packages.tsv", "644"),
     ("userland.sh", "userland.sh", "755"),
     ("session-start.sh", "session-start.sh", "755"),
     ("rootbox", "rootbox", "755"),
@@ -297,6 +303,7 @@ class ConfigSpec:
             "install_script": self.install_script,
             "start_skill": self.start_skill,
             "cwd": self.cwd,
+            **self.portal_fields(),
             "network_policy": {self.network: {}},
             # Required by the server even when empty (measured: "CreateConfigRequest.repositories is required").
             "repositories": {"values": []},
@@ -305,6 +312,11 @@ class ConfigSpec:
             "idempotency_key": str(uuid.uuid5(uuid.NAMESPACE_URL, self._key_prefix() + self.fingerprint)),
         }
 
+    def portal_fields(self):
+        if self.network == "unrestricted":
+            return {"portals": {"ssh": True, "http_ports": {"values": [8080]}}}
+        return {}
+
     def _key_prefix(self) -> str:
         if self.network == "unrestricted" and self.name == CONFIG_NAME:
             return "dot-bridge-cloud-worker:"
@@ -312,6 +324,7 @@ class ConfigSpec:
 
     def draft_patch(self, base_version_id: str | None, expected_revision: int | None) -> dict[str, Any]:
         patch: dict[str, Any] = {
+            **self.portal_fields(),
             "install_script": self.install_script,
             "start_skill": self.start_skill,
             "cwd": self.cwd,
@@ -913,6 +926,7 @@ def verify(cfg: dict[str, Any], spec: ConfigSpec) -> dict[str, Any]:
         "network_unrestricted": view["network"] == "unrestricted",
         "cwd": view["cwd"] == spec.cwd,
         "content_current": view["fingerprint"] == spec.fingerprint,
+        "portal_current": cfg.get("portals") == spec.portal_fields()["portals"],
         "ready": view["ready"],
     }
     return {"ok": all(checks.values()), "checks": checks, "config": view, "local_fingerprint": spec.fingerprint}
@@ -1195,11 +1209,45 @@ def local_summary(spec: ConfigSpec, sources: Sources | None = None) -> dict[str,
     }
 
 
+def guest_manifest(env, environment_id, *, expected=None):
+    digest = _read_text(SOURCE_DIR / "relay/dbrelay.sha256").split()[0]
+    argv = [
+        "/bin/sh",
+        "-c",
+        'export PATH="$HOME/.local/bin:$PATH"; exec /usr/bin/python3 -I -c "$@"',
+        "manifest",
+        _read_text(SOURCE_DIR / "compute-manifest.py"),
+        "bake" if expected is None else "verify",
+        digest,
+    ]
+    if expected is not None:
+        if not _HEX64.fullmatch(expected):
+            raise CloudEnvConfigError("Invalid operator manifest digest.")
+        argv.append(expected)
+    result = env.execute(environment_id, argv, cwd="/workspace", timeout_ms=180000)
+    actual = result["stdout"].strip()
+    if result.get("exit_code") != 0 or not _HEX64.fullmatch(actual) or (expected is not None and actual != expected):
+        raise CloudEnvConfigError("Snapshot executable or manifest verification failed.")
+    return actual
+
+
 def _snapshot_pending(home: Path) -> Path:
     return home / ".dot_bridge" / "cloud-snapshot.pending"
 
 
 def readiness_history(asb, home, observations=None):
+    path = home / ".dot_bridge" / "cloud-readiness.json"
+    if observations is None and not path.exists():
+        return {}
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with FileLock(str(path) + ".lock", timeout=5):
+            return _readiness_history(asb, home, observations)
+    except (Timeout, OSError):
+        return {}
+
+
+def _readiness_history(asb, home, observations=None):
     """Diagnostic history only. Never consult this file when selecting a fork."""
     from .container_lock import compute_root
     from .sessions import _atomic_write_json
@@ -1399,7 +1447,7 @@ def _finish_approval(service, pending, record, timeout_s, *, lease=None):
     from .sessions import _atomic_write_json
 
     home = pending.parent.parent
-    spec = build_spec()
+    spec = replace(build_spec(), name=record.get("name", CONFIG_NAME))
     config_id = record["config"]
     if (
         record.get("account") != compute_root(home, service.asb).name
@@ -1509,6 +1557,21 @@ def _finish_approval(service, pending, record, timeout_s, *, lease=None):
         _store_snapshot(service.asb, lease)
     if _pending_record(pending) != committed:
         raise CloudEnvConfigError("Pending snapshot changed. Check dot_bridge cloudenv verify.")
+    if record.get("manifest"):
+        path = home / ".dot_bridge" / "cloud-readiness.json"
+        with FileLock(str(path) + ".lock"):
+            history = _pending_record(path)
+            if history.get("account") != record["account"]:
+                history = {"account": record["account"]}
+            history.setdefault("publications", {})[config_id] = dict(
+                config=config_id,
+                name=spec.name,
+                version=version,
+                revision=revision,
+                recipe=hashlib.sha256(spec.install_script.encode()).hexdigest(),
+                manifest=record["manifest"],
+            )
+            _atomic_write_json(path, history)
     pending.unlink()
     clear_resolution_cache()
     return cfg
@@ -1693,31 +1756,74 @@ def _resume_snapshot(service, pending, config_id, timeout_s, *, observe=False):
         return cfg, build
 
 
-def _upgrade_revision(cfg, spec):
+def _upgrade_revision(cfg, spec, *, rebake=False):
     """Bind automatic consent to a published source, its owner-verified revision and this target."""
     checks = verify(cfg, spec)["checks"]
     fingerprint = config_view(cfg)["fingerprint"]
     version = _field(cfg, "version_id")
     if (
-        cfg.get("name") != CONFIG_NAME
+        cfg.get("name") != spec.name
         or cfg.get("draft") is not None
+        or cfg.get("portals") not in (None, {}, {"ssh": True}, spec.portal_fields()["portals"])
         or not version
-        or fingerprint not in RELEASE_FINGERPRINTS.values()
-        or checks["content_current"]
-        or not all(v for k, v in checks.items() if k != "content_current")
+        or fingerprint not in (*RELEASE_FINGERPRINTS.values(), spec.fingerprint)
+        or (checks["content_current"] and checks["portal_current"] and not rebake)
+        or not all(v for k, v in checks.items() if k not in ("content_current", "portal_current"))
     ):
         return None
-    values = [cfg["id"], version, _field(cfg, "version_revision"), fingerprint, spec.fingerprint]
-    return hashlib.sha256(json.dumps(values).encode()).hexdigest()
+    values = [
+        cfg["id"],
+        spec.name,
+        cfg.get("portals"),
+        version,
+        _field(cfg, "version_revision"),
+        fingerprint,
+        hashlib.sha256(str(_field(cfg, "install_script")).encode()).hexdigest(),
+        hashlib.sha256(str(_field(cfg, "start_skill")).encode()).hexdigest(),
+        hashlib.sha256(spec.install_script.encode()).hexdigest(),
+        hashlib.sha256(spec.start_skill.encode()).hexdigest(),
+    ]
+    return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
 
 
-def _update_snapshot(asb, service, spec, pending, wait, timeout_s, show_ids, expected_upgrade=None):
+def published_manifest(asb, home, cfg, spec):
+    from .container_lock import compute_root
+
+    history = _pending_record(home / ".dot_bridge" / "cloud-readiness.json")
+    record = history.get("publications", {}).get(cfg.get("id"), {})
+    if (
+        history.get("account") == compute_root(home, asb).name
+        and record.get("config") == cfg.get("id")
+        and record.get("name") == cfg.get("name")
+        and record.get("version") == _field(cfg, "version_id")
+        and record.get("revision") is not None
+        and str(record["revision"]) == str(_field(cfg, "version_revision"))
+        and record.get("recipe") == hashlib.sha256(spec.install_script.encode()).hexdigest()
+        and _HEX64.fullmatch(str(record.get("manifest", "")))
+    ):
+        return record
+    return None
+
+
+def _update_snapshot(asb, service, spec, pending, wait, timeout_s, show_ids, expected_upgrade=None, *, named=False):
     from .sessions import _atomic_write_json
 
     config_id = service.named_id(spec.name)
     cfg = service.read(config_id)
     current = verify(cfg, spec)
-    if expected_upgrade is not None and (pending.exists() or expected_upgrade != _upgrade_revision(cfg, spec)):
+    if named and expected_upgrade is None:
+        journal = _pending_record(pending)
+        if (
+            not current["ok"]
+            or journal.get("config") != config_id
+            or journal.get("name", spec.name) != spec.name
+            or journal.get("fingerprint") != spec.fingerprint
+        ):
+            raise ValidationError("Named updates require --if-release from cloudenv verify --config-name NAME.")
+    rebake = named and current["ok"] and not published_manifest(asb, pending.parent.parent, cfg, spec)
+    if expected_upgrade is not None and (
+        pending.exists() or expected_upgrade != _upgrade_revision(cfg, spec, rebake=rebake)
+    ):
         raise CloudEnvConfigError("The offered configuration changed. Run dot_bridge cloudenv verify.")
     if _identity_error(cfg, config_id) or cfg.get("name") != spec.name:
         raise CloudEnvConfigError("The selected config changed. Run dot_bridge cloudenv verify.")
@@ -1734,11 +1840,11 @@ def _update_snapshot(asb, service, spec, pending, wait, timeout_s, show_ids, exp
         return _snapshot_result(
             {"updated": True, "config": config_view(cfg, show_ids=show_ids), "verify": verify(cfg, spec)}, build
         )
-    content_matches = current["checks"]["content_current"] and current["checks"]["network_unrestricted"]
+    content_matches = all(current["checks"][k] for k in ("content_current", "network_unrestricted", "portal_current"))
     from .env_access import Environments
 
     manager = Environments(pending.parent.parent, None, asb)
-    if content_matches and current["checks"]["ready"] and not pending.exists():
+    if content_matches and current["checks"]["ready"] and not pending.exists() and not rebake:
         result = {"updated": False, "reason": "content already current", "verify": current}
         _show_cleanup(result, asb, pending.parent.parent, config_id)
         return result
@@ -1764,6 +1870,10 @@ def _update_snapshot(asb, service, spec, pending, wait, timeout_s, show_ids, exp
             clear_resolution_cache()
 
         if content_matches:
+            if expected_upgrade is not None and expected_upgrade != _upgrade_revision(
+                service.read(config_id), spec, rebake=rebake
+            ):
+                raise CloudEnvConfigError("The offered configuration changed before publication.")
             record_update()
         else:
             cfg = service.update(config_id, spec, expected_upgrade=expected_upgrade, before_write=record_update)
@@ -1820,7 +1930,7 @@ def _publish(service, config_id, spec, pending, timeout_s):
     _bind_pending(pending, spec, config_id)
     _check_cancelled()
     if hasattr(service.asb, "auth"):
-        return _run_snapshot(service.asb, config_id, timeout_s, service.sleep, service.clock)
+        return _run_snapshot(service.asb, config_id, timeout_s, service.sleep, service.clock, name=spec.name)
     result = build_snapshot(service.asb, config_id, timeout_s=timeout_s)
     cfg = checked()
     expected = {"config": config_id, "fingerprint": spec.fingerprint}
@@ -1860,6 +1970,7 @@ def cloudenv_command(
     timeout_s: float = 1800.0,
     show_ids: bool = False,
     expected_upgrade: str | None = None,
+    config_name: str | None = None,
 ) -> tuple[dict[str, Any], int]:
     """show | create | update | build | verify | select. Returns (payload, exit code)."""
     timeout_s = _remaining(timeout_s)
@@ -1922,6 +2033,10 @@ def cloudenv_command(
             out.update(status="overridden", suggested_action=f"Unset {ENV_OVERRIDE} to use the saved selection.")
         return out, 0
     spec = build_spec()
+    if config_name is not None:
+        if verb not in ("update", "verify") or not config_name.strip():
+            raise ValidationError("--config-name requires an exact worker configuration name.")
+        spec = replace(spec, name=config_name)
     if verb == "show":
         matches = service.find_named(spec.name)
         result = {
@@ -1947,7 +2062,17 @@ def cloudenv_command(
                 if verb == "build":
                     _, result = _publish(service, service.named_id(spec.name), spec, pending, timeout_s)
                     return result, 0
-                return _update_snapshot(asb, service, spec, pending, wait, timeout_s, show_ids, expected_upgrade), 0
+                return _update_snapshot(
+                    asb,
+                    service,
+                    spec,
+                    pending,
+                    wait,
+                    timeout_s,
+                    show_ids,
+                    expected_upgrade,
+                    named=config_name is not None,
+                ), 0
         except (Timeout, OSError) as exc:
             if pending.exists() and _pending_record(pending).get("generation"):
                 raise CloudEnvConfigError(
@@ -1984,6 +2109,15 @@ def cloudenv_command(
                 "This snapshot is unfinished. Run `dot_bridge cloudenv update` before using this configuration."
             )
         report["ok"] = report["ok"] and not report["publication_pending"]
+        rebake = False
+        if config_name is not None and report["ok"]:
+            publication = published_manifest(asb, home, cfg, spec)
+            report["checks"]["manifest_published"] = bool(publication)
+            if publication:
+                report["manifest_sha256"] = publication["manifest"]
+            else:
+                rebake = True
+                report["ok"] = False
         if report["ok"]:
             report["resolves_to"] = resolve(asb, home, use_cache=False).public()
             _show_cleanup(report, asb, home, config_id)
@@ -2030,7 +2164,7 @@ def cloudenv_command(
                 ]
                 if not checks["network_unrestricted"]:
                     report["differences"].append("network policy")
-                if not report["publication_pending"] and (revision := _upgrade_revision(cfg, spec)):
+                if not report["publication_pending"] and (revision := _upgrade_revision(cfg, spec, rebake=rebake)):
                     report.update(upgrade_available=True, upgrade_revision=revision)
                 elif report["differences"] and not report["publication_pending"]:
                     report["action"] = (
@@ -2038,6 +2172,28 @@ def cloudenv_command(
                         + ", ".join(report["differences"])
                         + " before manually running dot_bridge cloudenv update. This replaces custom content."
                     )
+            if config_name is not None:
+                from .owned_compute import _display_command
+
+                args = ["dot_bridge", "--codex-home", str(home.resolve()), "cloudenv"]
+                if report.get("upgrade_available"):
+                    args += ["update", "--config-name", config_name, "--if-release", report["upgrade_revision"]]
+                elif (
+                    pending_receipt.get("config") == config_id
+                    and pending_receipt.get("fingerprint") == spec.fingerprint
+                    and pending_receipt.get("name", spec.name) == spec.name
+                    and verify(cfg, spec)["ok"]
+                ):
+                    args += ["update", "--config-name", config_name]
+                else:
+                    args += ["verify", "--config-name", config_name]
+                report["next_argv"] = args
+                report["next_call"] = _display_command(args)["action"]
+                report["action"] = (
+                    "Guarded configuration update available."
+                    if report.get("upgrade_available")
+                    else "The named configuration needs inspection."
+                )
             report["suggested_action"] = report["action"]
         return report, 0 if report["ok"] else 1
     raise ValidationError(f"Unknown cloudenv verb {verb!r}.")
@@ -2046,7 +2202,9 @@ def cloudenv_command(
 # --- bridge-side bootstrap ---
 
 BOOTSTRAP_DIR = "$HOME/.local/state/dot-bridge-cloud-worker"
-REQUIRED_STEPS = "payload shell-env git tailbridge skills agents-md rg fd jq yq shellcheck ninja cmake soar go rust"
+REQUIRED_STEPS = (
+    "payload shell-env git tailbridge skills agents-md rg fd jq yq shellcheck ninja cmake soar go rust compute-tools"
+)
 # Validate inside the detached runner before stamping. Old stamps also need
 # validation because the wrapper can return success after a failed step.
 BOOTSTRAP_START = r"""set -eu
@@ -2285,7 +2443,7 @@ def start_skill_text(source_dir: Path | None = None) -> str:
 
 
 @contextmanager
-def _snapshot_lease(asb, config_id):
+def _snapshot_lease(asb, config_id, name=CONFIG_NAME):
     """A snapshot and a standalone draft compete for exactly the same reservation."""
     from .backend import DotsBackendClient
     from .container_lock import compute_root, draft_mutex
@@ -2320,8 +2478,9 @@ def _snapshot_lease(asb, config_id):
                 cfg = service.read(config_id)
                 if _field(cfg, "draft") is not None:
                     raise CloudEnvBusyError("The selected configuration has a draft.", retry_after=120)
-                if cfg.get("id") != config_id or not verify(cfg, build_spec())["ok"]:
+                if cfg.get("id") != config_id or cfg.get("name") != name or not verify(cfg, build_spec())["ok"]:
                     raise CloudEnvConfigError("Cannot verify the selected snapshot configuration.")
+                row["config_name"] = cfg["name"]
                 try:
                     manager._create(None, row, lambda: manager._store(worker, row))
                 except AsbRpcError as exc:
@@ -2372,8 +2531,8 @@ def build_snapshot(asb: Any, config_id: str, *, timeout_s: float = 1800.0, sleep
     return _run_snapshot(asb, config_id, timeout_s, sleep, clock)[1]
 
 
-def _run_snapshot(asb, config_id, timeout_s, sleep, clock):
-    with _snapshot_lease(asb, config_id) as lease:
+def _run_snapshot(asb, config_id, timeout_s, sleep, clock, *, name=CONFIG_NAME):
+    with _snapshot_lease(asb, config_id, name) as lease:
         cfg, result = _build_snapshot(asb, config_id, lease, timeout_s=timeout_s, sleep=sleep, clock=clock)
     if lease:
         _report_publication(result, asb, config_id, lease.get("cleanup"), current=lease.get("environment_id"))
@@ -2423,7 +2582,7 @@ def _build_snapshot(
                 raise CloudEnvConfigError("The onboarding environment never came up.")
             service.sleep(_remaining(min(15.0, end - clock())))
         _check_cancelled()
-        spec = build_spec()
+        spec = replace(build_spec(), name=(lease or {}).get("config_name", CONFIG_NAME))
         if lease:
             marker = {"config": config_id, "fingerprint": spec.fingerprint}
             if _pending_record(_snapshot_pending(asb.auth.codex_home)) != marker or not verify(before, spec)["ok"]:
@@ -2441,6 +2600,7 @@ def _build_snapshot(
             clock=clock,
         )
         _require_setup(boot)
+        manifest = guest_manifest(environments, env_id) if lease is not None else None
         draft = service._call("READ_ONBOARDING", {"environment_config_id": config_id, "draft_id": draft_id})
         cfg = _field(draft, "config") if isinstance(_field(draft, "config"), dict) else {}
         revision = _int(_field(_field(cfg, "draft") or {}, "revision"))
@@ -2474,6 +2634,8 @@ def _build_snapshot(
                 raise CloudEnvConfigError("Snapshot draft changed. Check dot_bridge cloudenv verify.")
             record = dict(
                 marker,
+                name=spec.name,
+                manifest=manifest,
                 generation=req["idempotency_key"],
                 created=time.time(),
                 onboarding_thread=lease["onboarding_thread"],

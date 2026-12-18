@@ -43,6 +43,12 @@ class ResourceHook(BuildHookInterface):
             "session-start.sh",
             "skills/cloud-worker-ops/SKILL.md",
             "start-skill.md",
+            "relay/main.go",
+            "relay/build.sh",
+            "relay/dbrelay.sha256",
+            "relay/go.mod",
+            "compute-packages.tsv",
+            "compute-manifest.py",
             "userland.sh",
         ):
             sources[f"cloud_worker/{path}"] = worker / path

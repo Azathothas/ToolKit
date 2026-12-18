@@ -181,6 +181,8 @@ class Snapshot(FakeAsb):
         if name in ("ReadConfig", "ListConfigs"):
             return super().unary(method, request, **kw)
         self.calls.append((name, request))
+        if name == "ExecuteCommand":
+            return {"exit_code": 0, "stdout": "a" * 64}
         if name == "UpdateConfigDraft":
             cfg["draft"] = {"revision": 1}
             return {"config": dict(cfg)}

@@ -878,13 +878,14 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     ce_update = cesub.add_parser(
         "update", help="Draft the current sources and approve them.", parents=[sub_globals, ce_wait, ce_ids]
     )
+    ce_update.add_argument("--config-name", help="Exact configuration name for a guarded release update.")
     ce_update.add_argument("--if-release", help="Require the published revision offered by cloudenv verify.")
     cesub.add_parser(
         "build", help="Run the install in an onboarding environment and snapshot it.", parents=[sub_globals, ce_timeout]
     )
     cesub.add_parser(
         "verify", help="Check the live config against the sources (exit 1 when not).", parents=[sub_globals]
-    )
+    ).add_argument("--config-name", help="Exact configuration name to verify.")
     p_ceoff = cesub.add_parser(
         "offline",
         help="The network-disabled config agent_spawn network=false forks onto: show it, or create it once.",
@@ -2815,6 +2816,7 @@ def main(argv: list[str] | None = None) -> int:
                     pctx.codex_home,
                     args.cloudenv_verb,
                     expected_upgrade=getattr(args, "if_release", None),
+                    config_name=getattr(args, "config_name", None),
                     value=getattr(args, "selection", None),
                     wait=not getattr(args, "no_wait", False),
                     timeout_s=float(getattr(args, "timeout", 1800.0)),

@@ -73,6 +73,7 @@ def ready_config(spec: cwe.ConfigSpec | None = None, **over: Any) -> dict[str, A
         "is_owner": True,
         "provider": cwe.PROVIDER,
         "share_settings": cwe.SHARE_PRIVATE,
+        **spec.portal_fields(),
         "status": "ready",
         "version_id": "asenvcfgv_1",
         "latest_ready_version_id": "asenvcfgv_1",
@@ -237,7 +238,8 @@ def test_create_request_is_private_unrestricted_and_secret_free():
     assert req["provider"] == "ENVIRONMENT_PROVIDER_CAAS"
     assert req["network_policy"] == {"unrestricted": {}}
     assert req["cwd"] == "/workspace"
-    for absent in ("secrets", "runtime_requirements", "portals"):
+    assert req["portals"] == {"ssh": True, "http_ports": {"values": [8080]}}
+    for absent in ("secrets", "runtime_requirements"):
         assert absent not in req
     assert req["repositories"] == {"values": []}
     # Same content, same idempotency key: a retried create cannot make a second config.
