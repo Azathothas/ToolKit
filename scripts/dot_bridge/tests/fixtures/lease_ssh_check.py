@@ -126,6 +126,8 @@ with subprocess.Popen(
         "https://fixture.chatgpt.site",
         "-lease",
         handle,
+        "-port",
+        str(receipt["port"]),
     ],
     stdin=subprocess.DEVNULL,
     stdout=subprocess.DEVNULL,
@@ -140,7 +142,7 @@ with subprocess.Popen(
                 time.sleep(0.025)
         for mode, proxy in (
             ("direct", None),
-            ("exec-stream", shlex.join([str(root / "dbrelay"), "stream", handle])),
+            ("exec-stream", shlex.join([str(root / "dbrelay"), "stream", handle, str(receipt["port"])])),
             ("portal", shlex.join([sys.executable, "-IB", str(root / "proxy.py"), str(port)])),
         ):
             known.write_text(handle + " " + receipt["host_key"] + "\n")
@@ -162,6 +164,16 @@ with subprocess.Popen(
                 ), (mode, size, result.returncode, result.stderr[-1200:], result.stdout[:80])
                 result = ssh(good, "cat fixture-output", proxy=proxy)
                 assert result.returncode == 0 and result.stdout == payload
+            # Aborted handshakes from loopback (the source every relay shares) must not lock the next login
+            # out: the lease config exempts loopback from OpenSSH per-source penalties.
+            for _ in range(20):
+                with socket.create_connection(("127.0.0.1", receipt["port"]), timeout=2) as aborted:
+                    aborted.recv(64)
+            for _ in range(3):
+                assert ssh(wrong, "true", proxy=proxy).returncode == 255
+            started = time.monotonic()
+            assert ssh(good, "true", proxy=proxy).returncode == 0, "login penalised after aborted handshakes"
+            assert time.monotonic() - started < 10
             known.write_text(handle + " " + wrong.with_suffix(".pub").read_text())
             mismatch = ssh(good, "true", proxy=proxy)
             assert mismatch.returncode == 255 and b"Host key verification failed" in mismatch.stderr

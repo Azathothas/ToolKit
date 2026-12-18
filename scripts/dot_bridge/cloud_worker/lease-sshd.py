@@ -56,12 +56,12 @@ PROXY_URL = re.compile(r"https?://[A-Za-z0-9.\-]+(?::[0-9]{1,5})?/?")
 NO_PROXY = re.compile(r"[A-Za-z0-9.,*:/\-\[\]]{1,4096}")
 
 
-def session_environment():
+def session_environment(source=Path("/proc/1/environ")):
     """The platform's proxy and CA settings for lease sessions, as validated data for sshd SetEnv.
 
     The daemon passes them to every session; nothing is sourced or evaluated as shell code."""
     found = {}
-    for entry in Path("/proc/1/environ").read_bytes().split(b"\0"):
+    for entry in source.read_bytes().split(b"\0"):
         name, _, value = entry.partition(b"=")
         name, value = name.decode("ascii", "replace"), value.decode("ascii", "replace")
         if name in PROXY_NAMES + CA_NAMES and value and name not in found:

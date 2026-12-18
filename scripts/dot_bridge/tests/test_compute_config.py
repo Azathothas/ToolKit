@@ -87,3 +87,44 @@ def test_missing_publication_source_still_refuses_when_the_slot_is_free(tmp_path
     monkeypatch.setattr(cwe, "_slot_busy", lambda *a: False)
     with pytest.raises(cwe.CloudEnvConfigError, match="Missing publication source"):
         cwe.cloudenv_command(service, tmp_path, "update", wait=False)
+
+
+def lease_sshd_module(monkeypatch):
+    import importlib.util
+    import sys
+    import types
+
+    for name in ("fcntl", "pwd"):  # guest-only modules; the tested function does not use them
+        monkeypatch.setitem(sys.modules, name, sys.modules.get(name) or types.ModuleType(name))
+    spec = importlib.util.spec_from_file_location("lease_sshd", cwe.SOURCE_DIR / "lease-sshd.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_lease_daemon_exempts_loopback_from_penalties():
+    lines = (cwe.SOURCE_DIR / "lease-sshd.conf").read_text().splitlines()
+    assert "PerSourcePenaltyExemptList 127.0.0.1/32,::1/128" in lines
+
+
+def test_session_environment_is_validated_data(tmp_path, monkeypatch):
+    module = lease_sshd_module(monkeypatch)
+    ca = tmp_path / "ca.pem"
+    ca.write_text("x")
+    environ = tmp_path / "environ"
+    environ.write_bytes(
+        b"\0".join(
+            [
+                b"HTTPS_PROXY=http://proxy.internal:3128",
+                b"HTTP_PROXY=http://proxy.internal:3128; rm -rf ~",
+                b"NO_PROXY=localhost,127.0.0.1,.internal",
+                b"SSL_CERT_FILE=" + str(ca).replace("\\", "/").encode(),
+                b"REQUESTS_CA_BUNDLE=/nonexistent/ca.pem",
+                b"PATH=/usr/bin",
+            ]
+        )
+    )
+    env = module.session_environment(environ)
+    assert env["HTTPS_PROXY"] == "http://proxy.internal:3128"
+    assert "HTTP_PROXY" not in env and "REQUESTS_CA_BUNDLE" not in env and "PATH" not in env
+    assert env["NO_PROXY"] == "localhost,127.0.0.1,.internal"
