@@ -267,7 +267,13 @@ def baked_home(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "pwd", SimpleNamespace(getpwuid=lambda _: SimpleNamespace(pw_name="agent")))
     monkeypatch.setattr(os, "getuid", lambda: 1000, raising=False)
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
-    monkeypatch.setattr("shutil.which", lambda name: str(tmp_path / name))
+    def which(name, *, path=None):
+        if name in {"sshd", "ssh-keygen", "ssh-keyscan"}:
+            assert path == ("/usr/sbin" if name == "sshd" else "/usr/bin")
+            return str(tmp_path / name) if (tmp_path / name).is_file() else None
+        return str(tmp_path / name)
+
+    monkeypatch.setattr("shutil.which", which)
     active = "a" * 64
     for relative in (
         ".local/share/dot-bridge-cloud-worker/lease-sshd.conf",
@@ -294,6 +300,9 @@ def baked_home(tmp_path, monkeypatch):
         "codex",
         "uv",
         "gh",
+        "sshd",
+        "ssh-keygen",
+        "ssh-keyscan",
         "rootbox",
         "cw-session-start",
         "docker",
@@ -403,6 +412,13 @@ def test_changed_executable_with_unchanged_manifest(baked_home):
         g.verify()
     g.runner.assert_not_called()
     assert g.marker.read_bytes() == g.initial
+
+
+@pytest.mark.parametrize("name", ["sshd", "ssh-keygen", "ssh-keyscan"])
+def test_required_ssh_executable_missing(baked_home, name):
+    (baked_home.home / name).unlink()
+    with pytest.raises(SystemExit, match="required executable missing"):
+        baked_home.verify()
 
 
 def test_manifest_covers_installed_userland(baked_home):

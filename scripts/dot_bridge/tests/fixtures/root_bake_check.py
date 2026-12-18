@@ -105,6 +105,9 @@ bake = user(*argv, text=True, capture_output=True)
 assert bake.returncode == 0, bake.stderr
 marker = home / ".local/share/dot-bridge-cloud-worker/compute-manifest.json"
 data = json.loads(marker.read_bytes())["files"]
+for name in ("sshd", "ssh-keygen", "ssh-keyscan"):
+    path = Path("/usr/sbin" if name == "sshd" else "/usr/bin") / name
+    assert data[name][2] == str(path) and data[name][1] == hashlib.sha256(path.read_bytes()).hexdigest()
 entries = {v[2]: v for v in data.values() if len(v) >= 3}
 missing = assets.keys() - entries.keys()
 assert not missing, "installer outputs missing from manifest: " + str(sorted(missing))

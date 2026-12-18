@@ -73,6 +73,13 @@ def inventory(expected_files):
         "cargo",
     )
     paths = {name: Path(shutil.which(name) or "") for name in tools}
+    # Runtime uses Debian's system tools by absolute path. Bind those exact bytes
+    # even when a login PATH contains another program with the same name.
+    for name, directory in (("sshd", "/usr/sbin"), ("ssh-keygen", "/usr/bin"), ("ssh-keyscan", "/usr/bin")):
+        executable = shutil.which(name, path=directory)
+        if executable is None:
+            sys.exit(f"required executable missing: {directory}/{name}")
+        paths[name] = Path(executable)
     paths["tailbridge"] = home / ".dtn-tailbridge"
     for name in ("lease-sshd.conf", "lease-sshd.py"):
         paths[name] = home / ".local/share/dot-bridge-cloud-worker" / name
