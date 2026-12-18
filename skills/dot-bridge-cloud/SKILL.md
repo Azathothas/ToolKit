@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Manage cloud workers and snapshots. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check slot lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=0eda71537ea92d9b93b9b8b4ab9dd03e2552ab230a1618d53ba645cd66fc7af4 -->
+<!-- bridge-sha256: PinnedSha256=cba6980a0a99a62c31cdfff6874d83830598c7469292d5b2623dd235f780223e -->
 
 # dot-bridge-cloud
 
@@ -422,7 +422,7 @@ dot_bridge compute ssh HANDLE -- id -un
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `HANDLE` | `required` | `The compute lease handle.` |
-| `--route {auto,portal}` | `optional, default auto` | `Select a verified SSH route.` |
+| `--route {auto,portal,rendezvous}` | `optional, default auto` | `Select a verified SSH route.` |
 
 ### compute attach
 
@@ -435,11 +435,11 @@ dot_bridge compute attach HANDLE
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `HANDLE` | `required` | `The compute lease handle.` |
-| `--route {auto,portal}` | `optional, default auto` | `Select a verified SSH route.` |
+| `--route {auto,portal,rendezvous}` | `optional, default auto` | `Select a verified SSH route.` |
 
 ### compute proxy
 
-`OpenSSH ProxyCommand used by compute ssh: copy stdio over the lease's owner portal.`
+`OpenSSH ProxyCommand for the lease owner portal or the optional rendezvous route.`
 
 ```sh
 dot_bridge compute proxy HANDLE.dbr
@@ -447,6 +447,7 @@ dot_bridge compute proxy HANDLE.dbr
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
+| `--route {portal,rendezvous}` | `optional, default portal` | `route` |
 | `HANDLE` | `required` | `The compute lease handle, or HANDLE.dbr.` |
 
 ### compute known-host
@@ -468,6 +469,10 @@ dot_bridge compute known-host HANDLE.dbr
 ```sh
 dot_bridge compute ssh-config
 ```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `--route {auto,portal,rendezvous}` | `optional, default auto` | `route` |
 
 ### compute ls
 

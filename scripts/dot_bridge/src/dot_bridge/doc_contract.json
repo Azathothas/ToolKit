@@ -610,6 +610,7 @@
       "--allow-direct-refresh",
       "--base-url",
       "--asb-url",
+      "--route",
       "handle"
     ],
     "compute reap": [
@@ -647,7 +648,8 @@
       "--allow-cross-profile",
       "--allow-direct-refresh",
       "--base-url",
-      "--asb-url"
+      "--asb-url",
+      "--route"
     ],
     "compute status": [
       "-h --help",
@@ -2365,7 +2367,7 @@
     "scripts/dot_bridge/src/dot_bridge/claude.py names": "2IFccNCZz99fFNSQAuSddq2Re2/d5OBHueD7/BIQlxU=",
     "scripts/dot_bridge/src/dot_bridge/claude.py state": "R9pGXN4t5hVmndikB+IltV2LGUHwK2qV/WqJLVi6oBw=",
     "scripts/dot_bridge/src/dot_bridge/cli.py environment": "NT4K5Bp5qiPuyVHa2r+4CfM99+jdpqoEwlgUA8tRaKg=",
-    "scripts/dot_bridge/src/dot_bridge/cli.py errors": "0aTCHqKec0x6O98fMNenKn8LOyc9cY1Xke72vqMWGns=",
+    "scripts/dot_bridge/src/dot_bridge/cli.py errors": "kP8cZHeu7GqVi+9AL+BM1LBLYYCWmccN0DgJYYrL2gk=",
     "scripts/dot_bridge/src/dot_bridge/cli.py names": "ev0gSxKwBFu2hbAFfmpqnZfOQmCe+u14FDqy6SfGsIw=",
     "scripts/dot_bridge/src/dot_bridge/cli.py state": "bPP09GtdBIL5RAP3B/DQnRGa1YtvCBgdVBvAfrl7kpw=",
     "scripts/dot_bridge/src/dot_bridge/cloud_env.py environment": "gPft0zwZAoAXv1QVTQj8N8HL32c8tzo4PZZPR+5xtf8=",
@@ -2388,6 +2390,9 @@
     "scripts/dot_bridge/src/dot_bridge/compute_lifecycle.py errors": "ddtWzw8SUAQeklGAYYD/fK7tlVK/EfUr9Hsb4LSYTlA=",
     "scripts/dot_bridge/src/dot_bridge/compute_lifecycle.py routes": "NHrHPRxpoCmEfGGOg18Kd6pQ/w45i/j/sn95WFgOjH4=",
     "scripts/dot_bridge/src/dot_bridge/compute_maintenance.py state": "ip07xed/gSx7fUJPrQ6xtcFjLVCmNKTOUTtWYo+bB0g=",
+    "scripts/dot_bridge/src/dot_bridge/compute_rendezvous.py environment": "clZOM0unAh6yWiIqQiXslLe2BEt+uuylCiqBC1FaADU=",
+    "scripts/dot_bridge/src/dot_bridge/compute_rendezvous.py names": "StHIingnKu4UNnR6HXVsJFFpqvpw7h4tIZiQamp7FYg=",
+    "scripts/dot_bridge/src/dot_bridge/compute_rendezvous.py routes": "t/J5RvEktRzcPpFSRpkQTR07mChiYknTozm0VkLrIVg=",
     "scripts/dot_bridge/src/dot_bridge/compute_session.py environment": "/NlsL2ASbhv1mVOSDruW2OG3DNN/LTmjLYdv0aNrrQs=",
     "scripts/dot_bridge/src/dot_bridge/compute_session.py errors": "BEr+aKsAlfsMe1nDSGLMYXQtMBJDM0Ht52RDcXMBJ18=",
     "scripts/dot_bridge/src/dot_bridge/compute_session.py names": "RbazZnV80y1gixlmCOf+Z3YazgyybXzAB0eINeeQhpQ=",

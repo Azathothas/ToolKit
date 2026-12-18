@@ -2544,7 +2544,7 @@ dot_bridge compute ssh HANDLE -- id -un
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `HANDLE` | `required` | `The compute lease handle.` |
-| `--route {auto,portal}` | `optional, default auto` | `Select a verified SSH route.` |
+| `--route {auto,portal,rendezvous}` | `optional, default auto` | `Select a verified SSH route.` |
 
 ### compute attach
 
@@ -2557,11 +2557,11 @@ dot_bridge compute attach HANDLE
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `HANDLE` | `required` | `The compute lease handle.` |
-| `--route {auto,portal}` | `optional, default auto` | `Select a verified SSH route.` |
+| `--route {auto,portal,rendezvous}` | `optional, default auto` | `Select a verified SSH route.` |
 
 ### compute proxy
 
-`OpenSSH ProxyCommand used by compute ssh: copy stdio over the lease's owner portal.`
+`OpenSSH ProxyCommand for the lease owner portal or the optional rendezvous route.`
 
 ```sh
 dot_bridge compute proxy HANDLE.dbr
@@ -2569,6 +2569,7 @@ dot_bridge compute proxy HANDLE.dbr
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
+| `--route {portal,rendezvous}` | `optional, default portal` | `route` |
 | `HANDLE` | `required` | `The compute lease handle, or HANDLE.dbr.` |
 
 ### compute known-host
@@ -2590,6 +2591,10 @@ dot_bridge compute known-host HANDLE.dbr
 ```sh
 dot_bridge compute ssh-config
 ```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `--route {auto,portal,rendezvous}` | `optional, default auto` | `route` |
 
 ### compute ls
 
@@ -5392,7 +5397,18 @@ the first full admission or after the proof is dropped. Each connection's ProxyC
 and its KnownHostsCommand accepts that proof for 60 s. While the service cannot be reached, a proof up to
 300 s old is used, but only if it matches this lease, portal, host key and boot.
 A scoped retry uses `dot_bridge compute up --resume HANDLE --json`.
-This release offers the portal route only. The tailnet and exec-tunnel routes report `route_not_enabled`.
+Interactive SSH defaults to the portal. For a bulk transfer, select the resumable Worker with
+`dot_bridge compute ssh HANDLE --route rendezvous`. For stock SSH, scp or rsync, save the output of
+`dot_bridge compute ssh-config --route rendezvous` and pass that file to OpenSSH with -F. To select
+rendezvous for auto sessions and generated stanzas in one profile, set `bulk_route = "rendezvous"` under
+`[dot_bridge.compute]` in its config.toml. Select --route portal to use the owner portal explicitly.
+The first bulk connection uses the admitted lease's remaining lifetime to mint a Worker lease. The
+operator's DPAPI store is under %USERPROFILE%/.dbr-rendezvous/state. RDV_STATE_DIR overrides it.
+RDV_WORKER=v0100 selects protocol 2 and the frozen Worker. The default build supports RDV_COALESCE=0
+and RDV_PROXY_DETACH=0 on the PC, -linger-park and -no-ready-cap on the guest, and READY_MS=0 on
+the Worker. A Worker setup outage before streaming falls back to a newly authorized portal connection.
+After streaming starts, retry a failed transfer explicitly to avoid replaying a remote command. Retirement revokes the Worker lease and erases its local credentials.
+The tailnet and exec-tunnel routes report `route_not_enabled`.
 The platform's own sshd is never used.
 
 The lease SSH policy requires a fresh client key for portal and exec connections. Its private half stays
