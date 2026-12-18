@@ -66,14 +66,23 @@ def test_compute_publication_errors_and_reports_name_compute(tmp_path, monkeypat
     monkeypatch.setattr(cwe, "_create_compute", Mock(side_effect=failure))
     with pytest.raises(BridgeError) as caught:
         cwe.cloudenv_command(Mock(), tmp_path, "update", config_name=NAME)
-    blob = json.dumps([str(caught.value), caught.value.details])
-    assert blob.count("cloudenv update") == blob.count(f"cloudenv update {NAMED}".replace('"', '\\"')) == 3
+    from dot_bridge.owned_compute import _display_command
+
+    def command(verb):
+        return _display_command(["dot_bridge", "--codex-home", str(tmp_path), "cloudenv", verb, "--config-name", NAME])[
+            "action"
+        ]
+
+    assert command("update") in str(caught.value)
+    assert command("update") in caught.value.details["cleanup"]["recovery"]
+    assert caught.value.details["cleanup"]["next_call"] == command("update")
+    assert command("update") in caught.value.recovery and command("verify") in caught.value.recovery
     argv = ["dot_bridge", "--codex-home", "x", "cloudenv", "update", "--if-release", "d"]
     monkeypatch.setattr(
         cwe, "_create_compute", Mock(return_value={"next_call": "dot_bridge cloudenv update", "next_argv": argv})
     )
     out, _ = cwe.cloudenv_command(Mock(), tmp_path, "update", config_name=NAME)
-    assert out["next_call"] == f"dot_bridge cloudenv update {NAMED}"
+    assert out["next_call"] == command("update")
     assert out["next_argv"][3:7] == ["cloudenv", "update", "--config-name", NAME]
 
 
@@ -197,3 +206,46 @@ def test_one_driven_iteration_of_the_compute_timer(tmp_path, monkeypatch):
     (tmp_path / ".dot_bridge/env").mkdir(parents=True)
     compute_maintenance.run(tmp_path)  # one pass over the lease, then no leases remain and the loop exits
     assert invalidated == [(handle, refusal)]
+
+
+def test_final_journal_unlink_can_resume_without_another_approval(tmp_path, monkeypatch):
+    from test_fix22_g7 import snapshot
+
+    manager = snapshot.__wrapped__(tmp_path, monkeypatch)
+    manager.asb.configs[0].update(name=NAME)
+    shared = cwe._snapshot_pending(manager.home)
+    before = shared.read_bytes()
+    scoped = cwe._snapshot_pending(manager.home, NAME)
+    unlink = Path.unlink
+
+    def interrupted(path, *args, **kwargs):
+        if path == scoped:
+            raise PermissionError("interrupted final unlink")
+        return unlink(path, *args, **kwargs)
+
+    def run(verb):
+        return cwe.cloudenv_command(manager.asb, manager.home, verb, config_name=NAME)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(Path, "unlink", interrupted)
+        for verb in ("update", "verify", "update"):
+            report, code = run(verb)
+            assert code == 1 and report["publication_pending"]
+            assert "update" in report["next_argv"]
+    assert run("update")[1] == 0
+    assert run("verify")[1] == 0
+    assert len(manager.asb.keys) == 1 and shared.read_bytes() == before and not scoped.exists()
+
+
+def test_numbered_compute_conflict_scopes_verify_advice(tmp_path, monkeypatch):
+    from dot_bridge.owned_compute import _display_command
+
+    name = NAME + " 2"
+    exc = cwe.CloudEnvConfigError("Pending snapshot changed. Check dot_bridge cloudenv verify.")
+    monkeypatch.setattr(cwe, "_create_compute", Mock(side_effect=exc))
+    with pytest.raises(cwe.CloudEnvConfigError) as caught:
+        cwe.cloudenv_command(Mock(), tmp_path, "update", config_name=name)
+    command = _display_command(
+        ["dot_bridge", "--codex-home", str(tmp_path), "cloudenv", "verify", "--config-name", name]
+    )
+    assert command["action"] in str(caught.value) and command["action"] in caught.value.recovery

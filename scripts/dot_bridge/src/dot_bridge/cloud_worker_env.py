@@ -195,6 +195,16 @@ def _by_id(choice):
 class CloudEnvConfigError(BridgeError):
     code = "cloud_env_config_error"
 
+    @property
+    def recovery(self):
+        return name_update_calls(
+            super().recovery, getattr(self, "config_name", None), getattr(self, "profile_home", None)
+        )
+
+
+class _PublicationJournalPending(CloudEnvConfigError):
+    """Publication is recorded but the final journal unlink must be resumed."""
+
 
 def short_hash(value: Any, n: int = 8) -> str:
     return hashlib.sha256(str(value).encode("utf-8")).hexdigest()[:n]
@@ -1290,10 +1300,10 @@ def guest_manifest(env, environment_id, *, expected=None):
     return actual
 
 
-_UPDATE_CALL = re.compile(r"`?(?:dot_bridge )?cloudenv update`?(?! --config-name)")
+_UPDATE_CALL = re.compile(r"`?(?:dot_bridge )?cloudenv (update|verify)\b`?(?!`? --config-name| offered)")
 
 
-def name_update_calls(value, name):
+def name_update_calls(value, name, home=None):
     """compute's own publication: every update suggestion names compute's configuration.
 
     A plain `cloudenv update` republishes the shared worker configuration, which compute never changes. Applied
@@ -1301,27 +1311,41 @@ def name_update_calls(value, name):
     if not compute_config_name(name):
         return value
     if isinstance(value, str):
-        return _UPDATE_CALL.sub(f'dot_bridge cloudenv update --config-name "{name}"', value)
+        from .owned_compute import _display_command
+
+        def command(match):
+            verb = match[1]
+            if home is None:
+                return f'dot_bridge cloudenv {verb} --config-name "{name}"'
+            argv = ["dot_bridge", "--codex-home", str(home.resolve()), "cloudenv", verb, "--config-name", name]
+            return _display_command(argv)["action"]
+
+        return _UPDATE_CALL.sub(command, value)
     if isinstance(value, list):
         if (
             all(isinstance(v, str) for v in value)
             and "cloudenv" in value
-            and value[value.index("cloudenv") + 1 : value.index("cloudenv") + 2] == ["update"]
+            and value[value.index("cloudenv") + 1 : value.index("cloudenv") + 2] in (["update"], ["verify"])
             and "--config-name" not in value
         ):
             at = value.index("cloudenv") + 2
-            return [*value[:at], "--config-name", name, *value[at:]]
-        return [name_update_calls(v, name) for v in value]
+            argv = [*value[:at], "--config-name", name, *value[at:]]
+            if home is not None and "--codex-home" not in argv and argv[0] == "dot_bridge":
+                argv[1:1] = ["--codex-home", str(home.resolve())]
+            return argv
+        return [name_update_calls(v, name, home) for v in value]
     if isinstance(value, dict):
-        return {k: name_update_calls(v, name) for k, v in value.items()}
+        return {k: name_update_calls(v, name, home) for k, v in value.items()}
     return value
 
 
-def name_update_error(exc, name):
+def name_update_error(exc, name, home=None):
     """Rewrite an exception raised by a compute publication in place (message and details)."""
     if compute_config_name(name) and isinstance(exc, BridgeError):
-        exc.args = (name_update_calls(str(exc), name), *exc.args[1:])
-        exc.details = name_update_calls(exc.details, name)
+        if isinstance(exc, CloudEnvConfigError):
+            exc.config_name, exc.profile_home = name, home
+        exc.args = (name_update_calls(str(exc), name, home), *exc.args[1:])
+        exc.details = name_update_calls(exc.details, name, home)
     return exc
 
 
@@ -1685,7 +1709,12 @@ def _finish_approval(service, pending, record, timeout_s, *, lease=None):
                 manifest=record["manifest"],
             )
             _atomic_write_json(path, history)
-    pending.unlink()
+    try:
+        pending.unlink()
+    except OSError as exc:
+        if compute_config_name(spec.name):
+            raise _PublicationJournalPending("Run dot_bridge cloudenv update.") from exc
+        raise
     clear_resolution_cache()
     return cfg
 
@@ -2129,14 +2158,15 @@ def _create_compute(asb, service, home, spec, wait, timeout_s, show_ids, *, expe
         checks = verify(cfg, spec)["checks"]
         if expected is not None and expected != _upgrade_revision(cfg, spec, rebake=not published):
             raise CloudEnvConfigError(
-                "The compute configuration changed since cloudenv verify offered this update. Run verify again."
+                "The compute configuration changed since cloudenv verify offered this update. "
+                "Run dot_bridge cloudenv verify again."
             )
-        if not published or not verify(cfg, spec)["ok"]:
+        if pending.exists() or not published or not verify(cfg, spec)["ok"]:
             if not all(checks[k] for k in ("owned", "private", "provider_caas", "no_secrets")):
                 raise CloudEnvConfigError("The compute configuration must be owned, private, CAAS and secret-free.")
             if not created and verb == "create" and not (checks["content_current"] and checks["portal_current"]):
                 raise CloudEnvConfigError(
-                    "The compute configuration exists with other content. Run cloudenv verify --config-name, then "
+                    "The compute configuration exists with other content. Run cloudenv verify, then "
                     "the update it offers."
                 )
             if not (checks["content_current"] and checks["portal_current"]):
@@ -2144,6 +2174,8 @@ def _create_compute(asb, service, home, spec, wait, timeout_s, show_ids, *, expe
                 cfg = service.wait_ready(config_id, timeout_s=timeout_s)
             cfg, build = _publish(service, config_id, spec, pending, timeout_s)
             _snapshot_result(out, build)
+            if pending.exists():
+                raise _PublicationJournalPending("Run dot_bridge cloudenv update.")
         out.update(config=config_view(cfg, show_ids=show_ids), verify=verify(cfg, spec))
         return out
 
@@ -2256,9 +2288,9 @@ def cloudenv_command(asb: Any, home: Path, verb: str, **kwargs: Any) -> tuple[di
     try:
         out, code = _cloudenv_command(asb, home, verb, **kwargs)
     except BridgeError as exc:
-        name_update_error(exc, name)
+        name_update_error(exc, name, home)
         raise
-    return name_update_calls(out, name), code
+    return name_update_calls(out, name, home), code
 
 
 def _cloudenv_command(
@@ -2343,9 +2375,13 @@ def _cloudenv_command(
         if verb in ("create", "update"):
             # compute's own configuration converges to the current sources, with consent bound to the base
             # verify offered when a digest is supplied. The shared configuration never changes here.
-            return _create_compute(
-                asb, service, home, spec, wait, timeout_s, show_ids, expected=expected_upgrade, verb=verb
-            ), 0
+            try:
+                out = _create_compute(
+                    asb, service, home, spec, wait, timeout_s, show_ids, expected=expected_upgrade, verb=verb
+                )
+            except _PublicationJournalPending:
+                return _cloudenv_command(asb, home, "verify", config_name=config_name, show_ids=show_ids)
+            return out, 0
     if verb == "show":
         matches = service.find_named(spec.name)
         result = {

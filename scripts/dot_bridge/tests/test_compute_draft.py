@@ -901,3 +901,26 @@ def test_claim_never_reaps_live_undispatched_creator(lease, monkeypatch):
         with pytest.raises(BridgeError, match="free compute slot"):
             f.m._claim(None, "env-" + "b" * 32, deepcopy(row), root, [f.cfg["id"]])
     assert slot.owns(HANDLE) and f.m.records()[HANDLE] == row
+
+
+@pytest.mark.parametrize("at_allocation", [True, False])
+def test_compute_publication_uses_named_journal(lease, at_allocation):
+    receipt = lease.row["compute"]["publication"]
+    cfg = lease.cfg
+    cfg["name"] = receipt["name"] = cloud.COMPUTE_CONFIG_NAME
+    history = lease.m.home / ".dot_bridge/cloud-readiness.json"
+    saved = json.loads(history.read_text())
+    saved["publications"][cfg["id"]] = receipt
+    history.write_text(json.dumps(saved))
+    lease.m._store(HANDLE, lease.row)
+
+    def verify():
+        if at_allocation:
+            return compute.publication(lease.m, cfg["id"], cfg)
+        return compute.proof(lease.m, HANDLE, lease.row, running=True)
+
+    cloud._snapshot_pending(lease.m.home).write_text("{}")
+    verify()
+    cloud._snapshot_pending(lease.m.home, cfg["name"]).write_text(json.dumps({"config": cfg["id"]}))
+    with pytest.raises(BridgeError, match="unfinished"):
+        verify()

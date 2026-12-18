@@ -57,10 +57,6 @@ def context(manager):
 
 def verify_publication(manager, config_id, cfg, published, spec):
     """An allocated lease retains its operator receipt across diagnostic history refreshes."""
-    pending = _snapshot_pending(manager.home)
-    if pending.exists():
-        pending_id = _pending_record(pending).get("config")
-        require(_valid_id(pending_id) and pending_id != config_id, "Compute publication is unfinished.")
     require(
         isinstance(published, dict)
         and cfg.get("id") == published.get("config") == config_id
@@ -75,6 +71,10 @@ def verify_publication(manager, config_id, cfg, published, spec):
         and verify(cfg, spec)["ok"],
         "Stale or foreign compute publication. Verify the exact configuration.",
     )
+    pending = _snapshot_pending(manager.home, published["name"])
+    if pending.exists():
+        pending_id = _pending_record(pending).get("config")
+        require(_valid_id(pending_id) and pending_id != config_id, "Compute publication is unfinished.")
     return published
 
 
