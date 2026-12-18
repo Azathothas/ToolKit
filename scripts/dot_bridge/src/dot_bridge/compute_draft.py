@@ -6,7 +6,9 @@ import re
 from .cloud_worker_env import (
     SHARE_PRIVATE,
     ConfigService,
+    _pending_record,
     _snapshot_pending,
+    _valid_id,
     build_spec,
     guest_manifest,
     published_manifest,
@@ -48,9 +50,12 @@ def context(manager):
 
 def verify_publication(manager, config_id, cfg, published, spec):
     """An allocated lease retains its operator receipt across diagnostic history refreshes."""
+    pending = _snapshot_pending(manager.home)
+    if pending.exists():
+        pending_id = _pending_record(pending).get("config")
+        require(_valid_id(pending_id) and pending_id != config_id, "Compute publication is unfinished.")
     require(
         isinstance(published, dict)
-        and not _snapshot_pending(manager.home).exists()
         and cfg.get("id") == published.get("config") == config_id
         and identity(cfg.get("name"))
         and cfg["name"] == published.get("name")

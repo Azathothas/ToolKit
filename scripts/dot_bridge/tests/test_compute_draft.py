@@ -515,3 +515,12 @@ def test_failed_response_write_does_not_authorize_cleanup(lease, monkeypatch):
     assert f.m.gc(recheck=HANDLE)["pending"] == [HANDLE]
     f.service._call.assert_called_once()
     f.slot.release.assert_not_called()
+
+
+def test_another_configs_build_does_not_block_this_lease(lease):
+    marker = cloud._snapshot_pending(lease.m.home)
+    marker.write_text(json.dumps({"config": "asenvcfg_other"}))
+    assert lease.m.target(HANDLE).env_id == "env-id"
+    marker.write_text(json.dumps({"config": lease.cfg["id"]}))
+    with pytest.raises(BridgeError):
+        lease.m.target(HANDLE)
