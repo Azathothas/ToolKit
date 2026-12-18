@@ -17,7 +17,7 @@ func TestLeaseAndOrigin(t *testing.T) {
 	const origin = "https://lease.chatgpt.site"
 	token := strings.Repeat("ab", 32)
 	if listen := os.Getenv("DBRELAY_TEST_LISTEN"); listen != "" {
-		wsServe([]string{"-listen", listen, "-origin", origin, "-ssh-port", "20480"})
+		wsServe([]string{"-listen", listen, "-origin", origin, "-lease", "env-" + strings.Repeat("a", 32)})
 		return
 	}
 	addr, err := net.Listen("tcp", "127.0.0.1:0")
@@ -93,7 +93,7 @@ func TestFourConcurrentConnections(t *testing.T) {
 		return
 	}
 	const origin = "https://lease.chatgpt.site"
-	go wsServe([]string{"-listen", "127.0.0.1:0", "-origin", origin, "-ssh-port", "20480"})
+	go wsServe([]string{"-listen", "127.0.0.1:0", "-origin", origin, "-lease", "env-" + strings.Repeat("a", 32)})
 	request := func() *http.Request {
 		req := httptest.NewRequest("GET", "/ws", nil)
 		req.Header.Set("Origin", origin)
@@ -150,7 +150,7 @@ func TestRefuseUnsafePort(t *testing.T) {
 		cmd.Env = append(os.Environ(), "DBRELAY_TEST_PORT="+port, "DBRELAY_LEASE_TOKEN="+strings.Repeat("ab", 32))
 		output, err := cmd.CombinedOutput()
 		cancel()
-		if err == nil || !strings.Contains(string(output), "requires an unprivileged") {
+		if err == nil || !(strings.Contains(string(output), "requires a lease handle") || strings.Contains(string(output), "flag provided but not defined")) {
 			t.Fatalf("unsafe port %s: %s", port, output)
 		}
 	}

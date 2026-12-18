@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -16,7 +17,9 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -32,6 +35,22 @@ func main() {
 	switch os.Args[1] {
 	case "version":
 		fmt.Println(version)
+	case "stream":
+		if len(os.Args) != 3 {
+			log.Fatal("stream requires one lease")
+		}
+		conn, err := dialLease(os.Args[2])
+		if err != nil {
+			log.Fatal("lease listener unavailable")
+		}
+		defer conn.Close()
+		go func() {
+			_, _ = io.Copy(conn, os.Stdin)
+			_ = conn.(*net.TCPConn).CloseWrite()
+		}()
+		if _, err = io.Copy(os.Stdout, conn); err != nil {
+			log.Fatal("lease stream interrupted")
+		}
 	case "ws-serve":
 		wsServe(os.Args[2:])
 	default:
@@ -44,16 +63,55 @@ func main() {
 
 const wsGUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
+var leaseName = regexp.MustCompile(`^env-[a-f0-9]{32}$`)
+
+// Read the guest-generated binding on every connection. Neither transport accepts a dial address.
+func dialLease(lease string) (net.Conn, error) {
+	if !leaseName.MatchString(lease) {
+		return nil, errors.New("invalid lease")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, err
+	}
+	raw, err := os.ReadFile(filepath.Join(home, ".local/state/dot-bridge-cloud-worker/leases", lease, "listener.json"))
+	if err != nil {
+		return nil, err
+	}
+	var record struct {
+		Lease     string
+		Port, Pid int
+		Birth     string
+	}
+	if json.Unmarshal(raw, &record) != nil || record.Lease != lease || record.Port < 1024 || record.Port > 65535 || record.Pid < 1 {
+		return nil, errors.New("invalid listener receipt")
+	}
+	proc := filepath.Join("/proc", strconv.Itoa(record.Pid))
+	name, err := os.ReadFile(filepath.Join(proc, "comm"))
+	if err != nil || strings.TrimSpace(string(name)) != "sshd" {
+		return nil, errors.New("listener disappeared")
+	}
+	birth, err := os.ReadFile(filepath.Join(proc, "stat"))
+	if err != nil {
+		return nil, err
+	}
+	_, fields, ok := strings.Cut(string(birth), ") ")
+	values := strings.Fields(fields)
+	if !ok || len(values) < 20 || values[19] != record.Birth {
+		return nil, errors.New("listener changed")
+	}
+	return net.DialTimeout("tcp4", fmt.Sprintf("127.0.0.1:%d", record.Port), 5*time.Second)
+}
+
 func wsServe(args []string) {
 	fs := flag.NewFlagSet("ws-serve", flag.ExitOnError)
 	listen := fs.String("listen", "0.0.0.0:8080", "listen address")
-	port := fs.Uint("ssh-port", 0, "lease SSH daemon loopback port (required)")
+	lease := fs.String("lease", "", "lease handle (required)")
 	origin := fs.String("origin", "", "exact owner portal origin")
 	fs.Parse(args)
-	if *port < 1024 || *port > 65535 || fs.NArg() != 0 {
-		log.Fatal("ws-serve requires an unprivileged lease SSH port")
+	if !leaseName.MatchString(*lease) || fs.NArg() != 0 {
+		log.Fatal("ws-serve requires a lease handle")
 	}
-	target := fmt.Sprintf("127.0.0.1:%d", *port)
 	token, err := hex.DecodeString(strings.TrimSpace(os.Getenv("DBRELAY_LEASE_TOKEN")))
 	os.Unsetenv("DBRELAY_LEASE_TOKEN")
 	if err != nil || len(token) != 32 || !regexp.MustCompile(`^https://[a-z0-9-]+\.chatgpt\.site$`).MatchString(*origin) {
@@ -93,7 +151,7 @@ func wsServe(args []string) {
 			http.Error(w, "hijack", http.StatusInternalServerError)
 			return
 		}
-		up, err := net.Dial("tcp", target)
+		up, err := dialLease(*lease)
 		if err != nil {
 			http.Error(w, "target", http.StatusBadGateway)
 			return
@@ -108,7 +166,7 @@ func wsServe(args []string) {
 		brw.Flush()
 		bridgeWS(conn, brw.Reader, up)
 	})
-	log.Printf("%s ws-serve %s -> %s", version, *listen, target)
+	log.Printf("%s ws-serve listening", version)
 	server := &http.Server{Addr: *listen, ReadHeaderTimeout: 5 * time.Second, MaxHeaderBytes: 16384}
 	log.Fatal(server.ListenAndServe())
 }

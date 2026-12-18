@@ -1,11 +1,14 @@
 """Run inside a disposable Linux PID, network and private mount namespace."""
 
+import hashlib
 import json
 import os
 import pwd
+import shlex
 import socket
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 root = Path(sys.argv[1])
@@ -73,7 +76,8 @@ known = home / "known_hosts"
 known.write_text(handle + " " + receipt["host_key"] + "\n")
 
 
-def ssh(identity):
+def ssh(identity, command, *, proxy=None, payload=None):
+    extra = ["-o", "ProxyCommand=" + proxy] if proxy else []
     return subprocess.run(
         [
             "ssh",
@@ -98,19 +102,74 @@ def ssh(identity):
             str(identity),
             "-p",
             str(receipt["port"]),
+            *extra,
             "agent@127.0.0.1",
-            "id -un",
+            command,
         ],
+        input=payload,
         capture_output=True,
-        timeout=8,
+        timeout=30,
     )
 
 
-accepted = ssh(good)
-assert accepted.returncode == 0 and accepted.stdout.strip() == b"agent", (accepted.stderr, accepted.stdout)
-rejected = ssh(wrong)
-assert rejected.returncode == 255 and b"Permission denied (publickey)" in rejected.stderr, rejected.stderr
-known.write_text(handle + " " + wrong.with_suffix(".pub").read_text())
-mismatch = ssh(good)
-assert mismatch.returncode == 255 and b"Host key verification failed" in mismatch.stderr
-print("uid=1000 correct key accepted; wrong key refused; wrong host refused; repeat start preserved identity")
+with socket.socket() as origin:
+    origin.bind(("127.0.0.1", 0))
+    port = origin.getsockname()[1]
+os.environ["DBRELAY_LEASE_TOKEN"] = "a1" * 32
+with subprocess.Popen(
+    [
+        str(root / "dbrelay"),
+        "ws-serve",
+        "-listen",
+        f"127.0.0.1:{port}",
+        "-origin",
+        "https://fixture.chatgpt.site",
+        "-lease",
+        handle,
+    ],
+    stdin=subprocess.DEVNULL,
+    stdout=subprocess.DEVNULL,
+    stderr=subprocess.DEVNULL,
+) as relay:
+    try:
+        for _ in range(100):
+            try:
+                with socket.create_connection(("127.0.0.1", port), timeout=0.1):
+                    break
+            except OSError:
+                time.sleep(0.025)
+        for mode, proxy in (
+            ("direct", None),
+            ("exec-stream", shlex.join([str(root / "dbrelay"), "stream", handle])),
+            ("portal", shlex.join([sys.executable, "-IB", str(root / "proxy.py"), str(port)])),
+        ):
+            known.write_text(handle + " " + receipt["host_key"] + "\n")
+            accepted = ssh(good, "id -un", proxy=proxy)
+            assert accepted.returncode == 0 and accepted.stdout.strip() == b"agent", (accepted.stderr, accepted.stdout)
+            rejected = ssh(wrong, "true", proxy=proxy)
+            assert rejected.returncode == 255 and b"Permission denied (publickey)" in rejected.stderr, rejected.stderr
+            # Modern OpenSSH charges all loopback relays to one source. Preserve
+            # its failed-auth penalty and wait for the harmless positive control.
+            until = time.monotonic() + 30
+            while ssh(good, "true", proxy=proxy).returncode != 0:
+                assert time.monotonic() < until, "SSH positive control did not recover"
+                time.sleep(2)
+            for size in (262144, 4194304):
+                payload = os.urandom(size)
+                result = ssh(good, "tee fixture-output | sha256sum", proxy=proxy, payload=payload)
+                assert (
+                    result.returncode == 0 and result.stdout.split()[0].decode() == hashlib.sha256(payload).hexdigest()
+                ), (mode, size, result.returncode, result.stderr[-1200:], result.stdout[:80])
+                result = ssh(good, "cat fixture-output", proxy=proxy)
+                assert result.returncode == 0 and result.stdout == payload
+            known.write_text(handle + " " + wrong.with_suffix(".pub").read_text())
+            mismatch = ssh(good, "true", proxy=proxy)
+            assert mismatch.returncode == 255 and b"Host key verification failed" in mismatch.stderr
+            print(
+                mode, "correct key accepted, wrong key and wrong host refused, 256 KiB and 4 MiB round trips verified"
+            )
+    finally:
+        for line in (state / "leases" / handle / "sshd.log").read_text().splitlines():
+            if any(word in line.lower() for word in ("penalty", "penalised", "penalized", "refusing", "throttl")):
+                print(line, file=sys.stderr)
+        relay.terminate()

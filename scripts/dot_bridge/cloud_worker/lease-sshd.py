@@ -122,6 +122,12 @@ def start(handle, client):
                 proc.terminate()
                 proc.wait(timeout=5)
                 raise
+        pid = int((work / "sshd.pid").read_text().strip())
+        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        if Path(f"/proc/{pid}/comm").read_text().strip() != "sshd":
+            raise RuntimeError("Lease listener process changed")
+        binding = dict(lease=handle, port=port, pid=pid, birth=fields[19])
+        write(work / "listener.json", json.dumps(binding))
         digest = hashlib.sha256(base64.b64decode(pub.split()[1])).digest()
         return dict(
             handle=handle,
