@@ -3177,6 +3177,7 @@ dot_bridge cloudenv update
 | `--timeout TIMEOUT` | `optional, default 1800.0` | `Maximum seconds for configuration and publication.` |
 | `--no-wait` | `optional` | `Return before the new version is ready.` |
 | `--show-ids` | `optional` | `Print raw config and version ids.` |
+| `--config-name CONFIG_NAME` | `optional` | `Exact configuration name for a guarded release update.` |
 | `--if-release IF_RELEASE` | `optional` | `Require the published revision offered by cloudenv verify.` |
 
 ### cloudenv build
@@ -3198,6 +3199,10 @@ dot_bridge cloudenv build
 ```sh
 dot_bridge cloudenv verify
 ```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `--config-name CONFIG_NAME` | `optional` | `Exact configuration name to verify.` |
 
 ### cloudenv offline
 

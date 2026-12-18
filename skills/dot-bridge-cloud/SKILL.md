@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Manage cloud workers and snapshots. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check slot lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=d8bf8c6d4b0985ea6f1bd3a50591ce208399a8c6eee7bbccc7641c61f2f43271 -->
+<!-- bridge-sha256: PinnedSha256=a1923178149cd4a23b1066917dacee34862a6727ac9fb1b80bac9cadc988d95d -->
 
 # dot-bridge-cloud
 
@@ -812,6 +812,7 @@ dot_bridge cloudenv update
 | `--timeout TIMEOUT` | `optional, default 1800.0` | `Maximum seconds for configuration and publication.` |
 | `--no-wait` | `optional` | `Return before the new version is ready.` |
 | `--show-ids` | `optional` | `Print raw config and version ids.` |
+| `--config-name CONFIG_NAME` | `optional` | `Exact configuration name for a guarded release update.` |
 | `--if-release IF_RELEASE` | `optional` | `Require the published revision offered by cloudenv verify.` |
 
 ### cloudenv build
@@ -833,6 +834,10 @@ dot_bridge cloudenv build
 ```sh
 dot_bridge cloudenv verify
 ```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `--config-name CONFIG_NAME` | `optional` | `Exact configuration name to verify.` |
 
 ### cloudenv offline
 
