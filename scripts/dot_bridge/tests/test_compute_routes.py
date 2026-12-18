@@ -958,10 +958,11 @@ def test_offset_plus_half_rtt_must_stay_below_5_s(t1, stamp, t2, ok):
         assert abs(offset) + rtt / 2 < 5
     else:
         with pytest.raises(BridgeError):
-            admission.clock_check(samples((t1, stamp, t2)))
+            admission.clock_check(samples(*[(t1, stamp, t2)] * 3))
 
 
 def test_slow_samples_are_retried_then_fail_closed():
+    assert admission.clock_check(samples((1000, 1008, 1008), (1010, 1010, 1010))) == (0, 0)
     slow = (1000.0, 1006.0, 1012.0)  # offset 0, but RTT/2 = 6 s cannot bound the skew
     assert admission.clock_check(samples(slow, (1013.0, 1013.1, 1013.2)))[0] == pytest.approx(0.0)
     with pytest.raises(BridgeError, match="every one of 3 samples took too long"):

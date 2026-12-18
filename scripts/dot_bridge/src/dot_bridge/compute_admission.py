@@ -281,7 +281,7 @@ def clock_check(sample, tries=CLOCK_TRIES):
         offset = stamp - (t1 + t2) / 2
         if rtt >= 0 and abs(offset) + rtt / 2 < CLOCK_SKEW_S:
             return offset, rtt
-        if 0 <= rtt / 2 < CLOCK_SKEW_S and abs(offset) >= CLOCK_SKEW_S - rtt / 2:
+        if rtt >= 0 and abs(offset) - rtt / 2 >= CLOCK_SKEW_S:
             raise BridgeError(
                 f"Guest clock differs from this PC by {offset:+.1f} s (limit {CLOCK_SKEW_S} s).",
                 code="environment_unverified",
