@@ -258,3 +258,19 @@ def test_published_predecessor_keeps_fast_path(tmp_path, monkeypatch):
     pending.write_text(predecessor)
     assert run("verify")[1] == run("update")[1] == 0
     assert pending.read_text() == predecessor and len(manager.asb.keys) == 1
+
+
+def test_bound_journal_stays_pending_during_relocation(tmp_path, monkeypatch):
+    scoped, record = journal(tmp_path)
+    legacy = cwe._snapshot_pending(tmp_path)
+    scoped.rename(legacy)
+    read_record = cwe._pending_record
+
+    def read(path):
+        if path == legacy and legacy.exists():
+            legacy.rename(scoped)
+        return read_record(path)
+
+    monkeypatch.setattr(cwe, "_pending_record", read)
+    path, pending, blocked = cwe.publication_journal(tmp_path, NAME, record["config"])
+    assert blocked and path == scoped and pending == record

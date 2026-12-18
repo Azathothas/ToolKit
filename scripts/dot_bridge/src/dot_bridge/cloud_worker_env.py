@@ -1373,20 +1373,21 @@ def _snapshot_pending(home: Path, name: str | None = None) -> Path:
 def publication_journal(home, name, config_id):
     """Return the journal for this publication and whether it fences this target."""
     scoped = _snapshot_pending(home, name)
+    # Update moves a positively bound legacy receipt to the scoped path under the
+    # publication lock. Readers outside the lock must check the source first.
+    legacy = _snapshot_pending(home)
+    older = {}
+    if scoped != legacy and _valid_id(config_id):
+        try:
+            older = _pending_record(legacy)
+        except (CloudEnvConfigError, OSError):
+            pass
     record = _pending_record(scoped)
     bound = record.get("config")
     if scoped.exists() and (name is None or not _valid_id(bound) or bound == config_id):
         return scoped, record, True
-    if compute_config_name(name) and _valid_id(config_id):
-        # Older compute publications wrote the shared filename. Only a positive name AND id
-        # binding makes it this publication's journal; unrelated shared state stays independent.
-        legacy = _snapshot_pending(home)
-        try:
-            older = _pending_record(legacy)
-        except (CloudEnvConfigError, OSError):
-            older = {}
-        if older.get("name") == name and older.get("config") == config_id:
-            return legacy, older, True
+    if older and older.get("name") == name and older.get("config") == config_id:
+        return legacy, older, True
     return scoped, {}, False
 
 
