@@ -204,6 +204,8 @@ def proof(manager, worker, row, *, running=False):
             and exc.status_code in (None, 200, 404)
             and not exc.__cause__
         ):
+            if "guest_options" in row["compute"]:
+                require(current is None, "The configuration still references the original guest draft.")
             local(manager, worker, row, retiring=not running)
             return None, status
         raise

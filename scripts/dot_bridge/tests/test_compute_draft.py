@@ -964,5 +964,8 @@ def test_guest_discard_retries_original_id_and_requires_by_id_absence(lease):
     assert f.m.gc(recheck=HANDLE)["pending"] == [HANDLE]
     assert f.m.record(HANDLE)["discard_ack"] and revisions == [1, 2]
     absent = True
+    f.cfg["draft"] = {"id": "draft"}
+    assert f.m.gc(recheck=HANDLE)["pending"] == [HANDLE]
+    f.cfg.pop("draft")
     assert f.m.gc(recheck=HANDLE)["released"] == [HANDLE]
     assert f.m.record(HANDLE) is None and revisions == [1, 2]
