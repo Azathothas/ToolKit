@@ -12,7 +12,7 @@ from websockets.exceptions import WebSocketException
 
 from . import compute_checkpoint, compute_keys, compute_lifecycle, compute_session, compute_transport
 from .cloud_worker_env import CONFIG_NAME, ConfigService
-from .compute_draft import check_row, local, proof, require
+from .compute_draft import check_row, local, operation, proof, require
 from .errors import BridgeError
 
 ORDER = compute_transport.ROUTES
@@ -294,7 +294,7 @@ def launch(manager, args):
             worker = allocation["worker"]
         from .compute_maintenance import spawn
 
-        with manager._operation(worker):
+        with operation(manager, worker):
             row = manager.record(worker)
             require(row and row.get("state") == "running", "Compute lease is unavailable.")
             check_row(manager, worker, row)
@@ -340,7 +340,7 @@ def connect(manager, args):
     worker = args.handle
     out = compute_lifecycle.result(manager.home, state="refused", reason="unverified_lease")
     try:
-        with manager._operation(worker):
+        with operation(manager, worker):
             row = manager.record(worker)
             require(row and row.get("state") == "running", "Compute lease is unavailable.")
             local(manager, worker, row)

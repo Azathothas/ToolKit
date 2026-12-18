@@ -17,6 +17,13 @@ from .cloud_worker_env import (
 from .errors import AsbRpcError, BridgeError
 
 
+def operation(manager, worker, wait=30.0):
+    """The handle's operation lock, waited for: the profile timer holds it briefly every few seconds."""
+    lock = manager._operation(worker)
+    lock.timeout = wait
+    return lock
+
+
 def require(condition, reason):
     if not condition:
         raise BridgeError(reason, code="environment_unverified")

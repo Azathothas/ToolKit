@@ -52,6 +52,7 @@ for family,table in ((socket.AF_INET,"tcp"),(socket.AF_INET6,"tcp6")):
 print(json.dumps(dict(port=port,daemon=daemon,lease_loopback_only=bool(lease_listeners) and all(lease_listeners),
                       platform_port22_wildcard=bool(platform) and not all(platform))))
 """
+LEASE_DIR = ".local/state/dot-bridge-cloud-worker/leases"
 START = 'exec /usr/bin/python3 -IB "$HOME/.local/share/dot-bridge-cloud-worker/lease-sshd.py" "$1" "$2"'
 HOST = 'exec /usr/bin/ssh-keygen -lf "$HOME/.local/state/dot-bridge-cloud-worker/leases/$1/host.pub" -E sha256'
 RELAY = """
@@ -117,11 +118,6 @@ def origin(manager, row):
 
 def setup(manager, worker, row):
     platform_key = access(manager, worker, row)
-    # The lease daemon starts sessions with a clean environment. Install the guest proxy hook (the same one
-    # env start --proxy uses), so login and sshd-started shells reach the network through the platform proxy.
-    from .tailnet_worker import install_proxy
-
-    install_proxy(manager.service, row["environment_id"])
     public = compute_keys.identity(manager.home, worker)
     receipt = json.loads(shell(manager, row, ["sh", "-c", START, "_", worker, public]))
     host = receipt["host_key"]
@@ -135,6 +131,14 @@ def setup(manager, worker, row):
     port = receipt.get("port")
     require(type(port) is int and 1024 <= port <= 65535, "Invalid lease daemon port.")
     seen = isolation(manager, {**row, "compute": {**row["compute"], "ssh": {"port": port}}})
+    # The lease daemon starts sessions with a clean environment, and the attested ~/.profile and ~/.bashrc
+    # must not change. Keep the guest proxy settings in the lease's own state directory instead; every
+    # compute ssh command sources it (see remote_command).
+    from .tailnet_worker import PROXY_SHELL
+
+    home = shell(manager, row, ["sh", "-c", 'printf %s "$HOME"'])
+    require(re.fullmatch(r"/[A-Za-z0-9_/-]+", home) and ".." not in home, "Invalid guest home.")
+    manager.service.write_file(row["environment_id"], f"{home}/{LEASE_DIR}/{worker}/proxy.sh", PROXY_SHELL.encode())
     local(manager, worker, row)
     compute_keys.pin(manager.home, worker, worker, host)
     observed = {"port": port, "host_key": host, "client_pin": compute_keys.fingerprint(public)}
@@ -246,10 +250,14 @@ def ssh(manager, worker, row, route, command, *, tty=False, identity=None, **kwa
     argv = [compute_keys.binary("ssh"), "-F", "none", "-tt" if tty else "-T"]
     for option in options:
         argv.extend(["-o", option])
-    argv.extend(["-i", str(identity or client), "agent@" + worker])
-    if command:
-        argv.append(shlex.join(command))
+    argv.extend(["-i", str(identity or client), "agent@" + worker, remote_command(worker, command)])
     return subprocess.run(argv, **kwargs)
+
+
+def remote_command(worker, command):
+    """Source the lease proxy settings, then run the command, or a login shell when there is none."""
+    setup = f'. "$HOME/{LEASE_DIR}/{worker}/proxy.sh" 2>/dev/null || :; '
+    return setup + (shlex.join(command) if command else 'exec "${SHELL:-/bin/bash}" -l')
 
 
 def transfer_probe(manager, worker, row, route):

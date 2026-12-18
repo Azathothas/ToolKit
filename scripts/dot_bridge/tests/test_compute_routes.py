@@ -283,7 +283,9 @@ def test_portal_ssh_uses_pinned_proxycommand(tmp_path, monkeypatch):
     assert "compute proxy " + HANDLE in proxy and "-I -m dot_bridge" in proxy
     assert "StrictHostKeyChecking=yes" in options and "HostKeyAlias=" + HANDLE in options
     assert "PreferredAuthentications=publickey" in options and "BatchMode=yes" in options
-    assert argv[-2:] == ["agent@" + HANDLE, "id -un"]
+    assert argv[-2] == "agent@" + HANDLE
+    assert argv[-1].endswith("|| :; id -un") and f"/leases/{HANDLE}/proxy.sh" in argv[-1]
+    assert session.remote_command(HANDLE, []).endswith('exec "${SHELL:-/bin/bash}" -l')
 
 
 def test_ready_needs_only_enabled_routes(lease):  # noqa: F811
