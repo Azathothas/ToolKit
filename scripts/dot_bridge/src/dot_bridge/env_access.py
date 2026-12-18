@@ -1291,6 +1291,7 @@ class Environments:
                 compute = row["compute"]
                 check_dispatch(self, compute["generation"], row)
                 cfg = service.read(row["environment_config_id"])
+                check_dispatch(self, compute["generation"], row)
                 require(cfg.get("draft") is None, "Compute config has a current draft.")
                 require(
                     publication(self, row["environment_config_id"], cfg) == compute["publication"],
@@ -2693,11 +2694,12 @@ class Environments:
             return result
         if alias_slot and rows.get(recheck) != alias_row:
             return dict(status="owner_unverified", recovery="Draft reservation changed. List it again.")
-        if recheck is not None and (
-            not isinstance(recheck, str)
-            or rows.get(recheck, {}).get("state") not in ("cleanup_pending", "unverified_stopped")
-        ):
-            raise ValidationError("Choose a pending lease from dot_bridge env gc.")
+        if recheck is not None:
+            from .compute_draft import undispatched
+
+            selected = rows.get(recheck, {}) if isinstance(recheck, str) else {}
+            if selected.get("state") not in ("cleanup_pending", "unverified_stopped") and not undispatched(selected):
+                raise ValidationError("Choose a pending lease from dot_bridge env gc.")
         stopped = {}
         for worker in [recheck] if recheck is not None else rows:
             if automatic and rows[worker].get("state") == "running" and rows[worker].get("guarded"):

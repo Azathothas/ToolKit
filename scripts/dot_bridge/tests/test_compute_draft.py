@@ -586,7 +586,7 @@ def pre_create(f):
     return row
 
 
-@pytest.mark.parametrize("verb", ["gc", "stop"])
+@pytest.mark.parametrize("verb", ["gc", "gc_handle", "stop"])
 @pytest.mark.parametrize("stage", ["unacquired", "acquired", "journaled", "released"])
 def test_precreate_crash_recovery(lease,monkeypatch,verb,stage):
     f=lease
@@ -605,6 +605,8 @@ def test_precreate_crash_recovery(lease,monkeypatch,verb,stage):
     if verb=="gc":
         ref=env._recovery_ref("lease",HANDLE,row)
         assert f.m.gc(recheck=ref)["released"]==[ref]
+    elif verb=="gc_handle":
+        assert f.m.gc(recheck=HANDLE)["released"]==[HANDLE]
     else:
         assert f.m.stop(HANDLE)["lifecycle"]["state"]=="released"
     assert not f.m.records() and not slot.holder()
