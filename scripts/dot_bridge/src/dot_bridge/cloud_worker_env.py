@@ -1289,6 +1289,54 @@ def guest_manifest(env, environment_id, *, expected=None):
     return actual
 
 
+_UPDATE_CALL = re.compile(r"`?(?:dot_bridge )?cloudenv update`?(?! --config-name)")
+
+
+def name_update_calls(value, name):
+    """compute's own publication: every update suggestion names compute's configuration.
+
+    A plain `cloudenv update` republishes the shared worker configuration, which compute never changes. Applied
+    to messages, details and argv emitted for a compute publication (strings, lists and dicts, recursively)."""
+    if not compute_config_name(name):
+        return value
+    if isinstance(value, str):
+        return _UPDATE_CALL.sub(f'dot_bridge cloudenv update --config-name "{name}"', value)
+    if isinstance(value, list):
+        if (
+            all(isinstance(v, str) for v in value)
+            and "cloudenv" in value
+            and value[value.index("cloudenv") + 1 : value.index("cloudenv") + 2] == ["update"]
+            and "--config-name" not in value
+        ):
+            at = value.index("cloudenv") + 2
+            return [*value[:at], "--config-name", name, *value[at:]]
+        return [name_update_calls(v, name) for v in value]
+    if isinstance(value, dict):
+        return {k: name_update_calls(v, name) for k, v in value.items()}
+    return value
+
+
+def name_update_error(exc, name):
+    """Rewrite an exception raised by a compute publication in place (message and details)."""
+    if compute_config_name(name) and isinstance(exc, BridgeError):
+        exc.args = (name_update_calls(str(exc), name), *exc.args[1:])
+        exc.details = name_update_calls(exc.details, name)
+    return exc
+
+
+def compute_journals(home):
+    """compute's scoped publication journals: (name, path, record) for every file whose record names a compute
+    configuration and hashes to that file. Anything else in the directory is ignored."""
+    for path in sorted((home / ".dot_bridge").glob("cloud-snapshot.*.pending")):
+        try:
+            record = _pending_record(path)
+        except (OSError, ValueError, BridgeError):
+            continue
+        name = record.get("name")
+        if compute_config_name(name) and _snapshot_pending(home, name) == path:
+            yield name, path, record
+
+
 def _snapshot_pending(home: Path, name: str | None = None) -> Path:
     """The publication journal. compute's own configuration keeps its own journal, so an interrupted compute
     publication never suppresses the shared worker route; everything else keeps the released path."""
@@ -1714,8 +1762,10 @@ def _store_snapshot(asb, lease):
     Environments(asb.auth.codex_home, None, asb)._store(lease["worker"], lease)
 
 
-def observe_snapshot(asb, home, expected):
-    """Read only the journaled operation. Never issue Begin or create a draft here."""
+def observe_snapshot(asb, home, expected, name=None):
+    """Read only the journaled operation. Never issue Begin or create a draft here.
+
+    name selects compute's own scoped journal; None is the shared journal."""
     from .container_lock import compute_root
     from .env_access import RECOVERY_BUDGET_S
 
@@ -1723,7 +1773,7 @@ def observe_snapshot(asb, home, expected):
         # One sample per tick. Never sleep holding cloud-config.lock.
         raise CloudEnvConfigError("Snapshot verification pending.")
 
-    pending = _snapshot_pending(home)
+    pending = _snapshot_pending(home, name)
     with FileLock(str(pending.parent / "cloud-config.lock"), timeout=0):
         if (
             not expected.get("generation")
@@ -2197,7 +2247,20 @@ def _show_cleanup(result, asb, home, config_id, *, exclude=None):
             return
 
 
-def cloudenv_command(
+def cloudenv_command(asb: Any, home: Path, verb: str, **kwargs: Any) -> tuple[dict[str, Any], int]:
+    """show | create | update | build | verify | select. Returns (payload, exit code).
+
+    For compute's own configuration every recovery and retry suggestion names it (never the shared update)."""
+    name = kwargs.get("config_name")
+    try:
+        out, code = _cloudenv_command(asb, home, verb, **kwargs)
+    except BridgeError as exc:
+        name_update_error(exc, name)
+        raise
+    return name_update_calls(out, name), code
+
+
+def _cloudenv_command(
     asb: Any,
     home: Path,
     verb: str,
@@ -2209,7 +2272,6 @@ def cloudenv_command(
     expected_upgrade: str | None = None,
     config_name: str | None = None,
 ) -> tuple[dict[str, Any], int]:
-    """show | create | update | build | verify | select. Returns (payload, exit code)."""
     timeout_s = _remaining(timeout_s)
     if config_name is not None:
         # Before any service call: a named path never reaches the shared, offline or pool configurations.
@@ -2380,7 +2442,10 @@ def cloudenv_command(
             if pending_receipt.get("generation"):
                 from .env_access import RECHECK_S, _age, _recovery_ref
 
-                ref = _recovery_ref("snapshot", "", pending_receipt)
+                # compute's scoped journal is a separate recovery target, keyed by its configuration name.
+                ref = _recovery_ref(
+                    "snapshot", config_name if compute_config_name(config_name) else "", pending_receipt
+                )
                 report["snapshot_recovery"] = dict(
                     ref=ref,
                     age_s=_age(pending_receipt.get("created")),

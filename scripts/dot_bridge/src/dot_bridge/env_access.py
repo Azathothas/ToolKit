@@ -1148,8 +1148,12 @@ def cleanup_report(row, worker=None):
         action = f"The status lookup failed. The running gateway checks again every {RECHECK_S} s."
         next_call = "dot_bridge env gc"
     elif row.get("approval") and not row.get("published") and not row.get("approval_failed"):
-        action = "Run dot_bridge cloudenv update to reconcile the original approval."
-        next_call = "dot_bridge cloudenv update"
+        from .cloud_worker_env import name_update_calls
+
+        # A compute publication is reconciled through compute's own configuration, never the shared update.
+        name = row.get("config_name")
+        action = name_update_calls("Run dot_bridge cloudenv update to reconcile the original approval.", name)
+        next_call = name_update_calls("dot_bridge cloudenv update", name)
     elif (
         reason in ("non_editable", "approved", "legacy_closed", "missing_approval_receipt", "deletion_unconfirmed")
         and phase != "deleted"
@@ -2556,6 +2560,10 @@ class Environments:
         pending = _snapshot_pending(self.home)
         if pending.exists():
             yield "snapshot", "", _pending_record(pending)
+        from .cloud_worker_env import compute_journals
+
+        for name, _, record in compute_journals(self.home):
+            yield "snapshot", name, record
         for key, slot in self._cooldowns():
             rec = slot._cooldown()
             if "retry_at" in rec:
@@ -2570,7 +2578,7 @@ class Environments:
             if scope == "snapshot" and since is None:
                 from .cloud_worker_env import _snapshot_pending
 
-                since = _snapshot_pending(self.home).stat().st_mtime
+                since = _snapshot_pending(self.home, key or None).stat().st_mtime
             age = _age(since)
             reason = record.get("cleanup_reason") or record.get("state", "publication_pending")
             expires = FENCE_AFTER_S
@@ -2606,7 +2614,7 @@ class Environments:
             if scope == "cooldown":
                 return any(k == key and slot.retire_cooldown(expected) for k, slot in self._cooldowns())
             if scope == "snapshot":
-                return observe_snapshot(self.asb, self.home, expected)
+                return observe_snapshot(self.asb, self.home, expected, name=key or None)
             if scope == "account":
                 return recheck_account_reservation(self.home, self.backend, self.asb, (key, expected))
             view = _reconcile_profile_stop(self, expected, False)
@@ -2962,6 +2970,11 @@ class ManagedRecovery:
         pending = _snapshot_pending(manager.home)
         if pending.exists():
             launch("snapshot", "", lambda: manager._recheck("snapshot", "", _pending_record(pending)))
+        from .cloud_worker_env import compute_journals
+
+        # compute's own interrupted publications are resumed from their scoped journals too.
+        for name, _, record in compute_journals(manager.home):
+            launch("snapshot", name, lambda n=name, r=record: manager._recheck("snapshot", n, r))
         try:
             rows = list(manager.records(errors={}).items())
         except BridgeError:
