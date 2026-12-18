@@ -322,3 +322,16 @@ def test_ready_line_names_handle_route_command_and_expiry():
     line = admission.ready_line(out)
     assert line.startswith(f"READY {HANDLE} dot_draft portal | ")
     assert "compute ssh " + HANDLE in line and line.endswith("| expires 2026-12-18T10:00:00Z")
+
+
+@pytest.mark.parametrize("name", ["START", "HOST", "RELAY"])
+def test_guest_scripts_parse_as_posix_shell(name):
+    import shutil
+
+    shell = shutil.which("sh") or shutil.which("bash")
+    if not shell:
+        pytest.skip("No POSIX shell for a syntax check")
+    script = getattr(session, name)
+    assert subprocess.run([shell, "-n", "-c", script], capture_output=True).returncode == 0
+    if name == "RELAY":
+        compile(script.split("-c '", 1)[1].rsplit("'", 1)[0], "relay-wait", "exec")

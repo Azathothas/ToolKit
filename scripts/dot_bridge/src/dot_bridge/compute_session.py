@@ -64,13 +64,13 @@ DBRELAY_LEASE_TOKEN=$(cat "$dir/portal-token")
 export DBRELAY_LEASE_TOKEN
 setsid -f "$HOME/.local/bin/dbrelay" ws-serve -origin "$2" -lease "$1" </dev/null >"$dir/portal.log" 2>&1
 # Return only once the relay accepts connections on its portal port.
-exec /usr/bin/python3 -IB -c "
+exec /usr/bin/python3 -IB -c '
 import socket,time
 for _ in range(100):
     try:
-        socket.create_connection((\"127.0.0.1\",8080),0.2).close(); raise SystemExit(0)
+        socket.create_connection(("127.0.0.1",8080),0.2).close(); raise SystemExit(0)
     except OSError: time.sleep(0.1)
-raise SystemExit(1)"
+raise SystemExit(1)'
 """
 
 
