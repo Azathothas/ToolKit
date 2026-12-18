@@ -508,11 +508,13 @@ class TailscaleApi:
         self._bearer_until = self.clock() + max(60.0, lifetime - 120.0)
         return token
 
-    def mint_key(self, tag: str, *, expiry_s: int, description: str) -> tuple[str, str]:
-        """(key id, key): single-use, ephemeral, pre-authorized, tagged. The key lives in memory only."""
+    def mint_key(self, tag: str, *, expiry_s: int, description: str, persistent: bool = False) -> tuple[str, str]:
+        """Mint one tagged key. A persistent node still consumes the key on first use."""
+        if type(persistent) is not bool or not re.fullmatch(r"tag:[a-zA-Z][a-zA-Z0-9-]*", tag):
+            raise ValueError("Expected one device tag and a boolean persistence setting.")
         body = {
             "capabilities": {
-                "devices": {"create": {"reusable": False, "ephemeral": True, "preauthorized": True, "tags": [tag]}}
+                "devices": {"create": {"reusable": False, "ephemeral": not persistent, "preauthorized": True, "tags": [tag]}}
             },
             "expirySeconds": int(expiry_s),
             "description": description,

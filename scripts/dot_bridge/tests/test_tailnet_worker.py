@@ -286,6 +286,11 @@ def test_api_errors_carry_route_and_status_only():
         "tags": [TAG],
     }
     assert body["expirySeconds"] == 300 and sent[1][2]["Authorization"] == "Bearer bearer-xyz"
+    api.mint_key(TAG, expiry_s=300, description="guest", persistent=True)
+    create = json.loads(sent[-1][3])["capabilities"]["devices"]["create"]
+    assert create == {"reusable": False, "ephemeral": False, "preauthorized": True, "tags": [TAG]}
+    with pytest.raises(ValueError):
+        api.mint_key("", expiry_s=300, description="guest", persistent=True)
     assert api.delete_device(NODE_ID) == 403
     with pytest.raises(TailnetUnavailable) as exc:
         api.tagged_devices(TAG)
