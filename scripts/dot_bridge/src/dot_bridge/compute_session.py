@@ -345,11 +345,23 @@ def ticket(token):
         _TICKET.reset(reset)
 
 
-def proxy(manager, host):
+def proxy(manager, host, route="portal"):
     """Body of `compute proxy HOST`: bridge this process's stdio to the lease relay over the portal."""
     from .compute_admission import authorize
 
     worker, row = authorize(manager, host, purpose="proxy")
+    if route == "rendezvous":
+        from . import compute_rendezvous
+
+        try:
+            record = compute_rendezvous.prepare(manager, worker, row)
+        except compute_rendezvous.WorkerUnavailable:
+            import sys
+
+            print("Rendezvous unavailable during setup. Opening the owner portal.", file=sys.stderr)
+            return proxy(manager, host, "portal")
+        return compute_rendezvous.serve(record)
+    require(route == "portal", "Unknown proxy transport.")
     info = row["compute"].get("ssh") or {}
     require(isinstance(info.get("origin"), str), "Lease portal is not started.")
     with compute_keys.directory(manager.home, worker) as directory:
@@ -369,9 +381,14 @@ def known_host(manager, host):
     return f"{host} {pinned}"
 
 
-def ssh_config(home):
+def ssh_config(home, route="auto"):
     """An Include-able stanza: stock ssh, scp and rsync reach a lease as HANDLE.dbr with the pinned key."""
+    from .compute_rendezvous import selected
+
     base = dot_bridge_argv(home)
+    proxy = [*base, "compute", "proxy"]
+    if selected(home, route) == "rendezvous":
+        proxy.extend(["--route", "rendezvous"])
     keys = (home.resolve() / ".dot_bridge" / "compute-ssh").as_posix()
     return "\n".join(
         [
@@ -390,7 +407,7 @@ def ssh_config(home):
             "    GlobalKnownHostsFile none",
             "    CheckHostIP no",
             "    KnownHostsCommand " + command_text([*base, "compute", "known-host"]).replace("%", "%%") + " %n",
-            "    ProxyCommand " + command_text([*base, "compute", "proxy"]).replace("%", "%%") + " %n",
+            "    ProxyCommand " + command_text(proxy).replace("%", "%%") + " %n",
             "    ClearAllForwardings yes",
             "    ControlMaster no",
             # A user ControlPath with a live master would otherwise skip this connection's proof.
@@ -410,8 +427,8 @@ def ssh(manager, worker, row, route, command, *, tty=False, identity=None, **kwa
 
 def ssh_invocation(manager, worker, row, route, command, *, tty=False, identity=None):
     """The OpenSSH argv and environment (None: inherit) for one compute session."""
-    require(route in compute_transport.ROUTES, "Unverified compute SSH route.")
-    if route not in compute_transport.ENABLED:
+    require(route == "rendezvous" or route in compute_transport.ROUTES, "Unverified compute SSH route.")
+    if route != "rendezvous" and route not in compute_transport.ENABLED:
         raise BridgeError(
             "This compute route is not available in this release.",
             code="route_not_enabled",
@@ -424,8 +441,11 @@ def ssh_invocation(manager, worker, row, route, command, *, tty=False, identity=
         client = directory.path / "client"
     host = worker + SUFFIX
     base = dot_bridge_argv(manager.home)
+    proxy = [*base, "compute", "proxy"]
+    if route == "rendezvous":
+        proxy.extend(["--route", route])
     options = [
-        "ProxyCommand=" + proxy_command([*base, "compute", "proxy", host]),
+        "ProxyCommand=" + proxy_command([*proxy, host]),
         # The per-lease pin is the source of truth; no known_hosts file is read or written.
         "KnownHostsCommand=" + proxy_command([*base, "compute", "known-host", host]),
         "UserKnownHostsFile=none",

@@ -952,6 +952,8 @@ def launch(manager, args):
 
 
 def connect(manager, args):
+    from .compute_rendezvous import selected
+
     worker = args.handle
     out = compute_lifecycle.result(manager.home, worker, state="refused", reason="unverified_lease")
     derived = None
@@ -968,7 +970,9 @@ def connect(manager, args):
             row = manager.record(worker)
             local(manager, worker, row)
             member = row["compute"]
-            snapshot = {**row, "compute": {**member, "grant": grant, "route_requested": args.route}}
+            bulk = selected(manager.home, args.route) == "rendezvous"
+            verification_route = "auto" if bulk else args.route
+            snapshot = {**row, "compute": {**member, "grant": grant, "route_requested": verification_route}}
             derived = derive(manager, worker, snapshot)
             out = derived
             require(out["ssh_argv"], "Insufficient lifetime or no verified SSH route.")
@@ -976,8 +980,24 @@ def connect(manager, args):
             if token:
                 manager._store(worker, row)
         routes = [
-            r for r in ORDER if r in ENABLED and args.route in ("auto", r) and member["routes"].get(r, {}).get("ok")
+            r
+            for r in ORDER
+            if r in ENABLED and verification_route in ("auto", r) and member["routes"].get(r, {}).get("ok")
         ]
+        if bulk:
+            if args.as_json:
+                for key in ("ssh_argv", "attach_argv"):
+                    out[key] = [*out[key][:-1], "rendezvous"]
+                out.update(
+                    route_requested=args.route,
+                    route_chosen="rendezvous",
+                    route_reason="opt_in_bulk",
+                    routes={**out["routes"], "rendezvous": {"ok": None, "reason": "prepare_on_connect"}},
+                    next_argv=out["ssh_argv"],
+                )
+                return out, 0
+            with compute_session.ticket(token):
+                return attach_or_run(manager, worker, member, grant, "rendezvous", args)
         if args.as_json:
             return out, 0
         # One enabled route: no fallback exists, so no preflight. Failover arrives with a second route.

@@ -533,12 +533,13 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     for verb, description in (("ssh", "Open SSH or run the command after --."), ("attach", "Attach to tmux main.")):
         session = compute_actions.add_parser(verb, parents=[sub_globals], help=description)
         session.add_argument("handle", help="The compute lease handle.")
-        session.add_argument("--route", choices=routes, default="auto", help="Select a verified SSH route.")
+        session.add_argument("--route", choices=(*routes, "rendezvous"), default="auto", help="Select a verified SSH route.")
     proxy = compute_actions.add_parser(
         "proxy",
         parents=[sub_globals],
-        help="OpenSSH ProxyCommand used by compute ssh: copy stdio over the lease's owner portal.",
+        help="OpenSSH ProxyCommand for the lease owner portal or the optional rendezvous route.",
     )
+    proxy.add_argument("--route", choices=("portal", "rendezvous"), default="portal")
     proxy.add_argument("handle", help="The compute lease handle, or HANDLE.dbr.")
     known = compute_actions.add_parser(
         "known-host",
@@ -546,11 +547,12 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         help="OpenSSH KnownHostsCommand: print the lease's pinned host key, or nothing.",
     )
     known.add_argument("handle", help="The compute lease handle, or HANDLE.dbr.")
-    compute_actions.add_parser(
+    ssh_config_parser = compute_actions.add_parser(
         "ssh-config",
         parents=[sub_globals],
         help="Print an ssh_config stanza so ssh, scp and rsync reach a lease as HANDLE.dbr.",
     )
+    ssh_config_parser.add_argument("--route", choices=(*routes, "rendezvous"), default="auto")
     inventory_parser = compute_actions.add_parser(
         "ls", parents=[sub_globals], help="List profile resources, reservations and their management commands."
     )
@@ -2891,8 +2893,8 @@ def main(argv: list[str] | None = None) -> int:
 
                     # stdout carries the SSH stream: report failures on stderr only.
                     try:
-                        proxy(manager, args.handle)
-                        report, code = None, 0
+                        code = proxy(manager, args.handle, args.route) or 0
+                        report = None
                     except Exception as exc:
                         sys.stderr.write(f"dot_bridge compute proxy: {getattr(exc, 'code', type(exc).__name__)}\n")
                         report, code = None, 255
@@ -2909,7 +2911,7 @@ def main(argv: list[str] | None = None) -> int:
                 elif args.compute_action == "ssh-config":
                     from .compute_session import ssh_config
 
-                    sys.stdout.write(ssh_config(pctx.codex_home))
+                    sys.stdout.write(ssh_config(pctx.codex_home, args.route))
                     report, code = None, 0
                 elif args.compute_action in ("ssh", "attach"):
                     from .compute_admission import connect
