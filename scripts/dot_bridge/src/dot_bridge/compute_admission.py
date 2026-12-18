@@ -638,8 +638,8 @@ def commit(manager, worker, before):
     checks = {k: v for k, v in member.get("checks", {}).items() if k != "R8"}
     r8 = timer_check(member, row)
     passed = all(checks.get(f"R{i}", {}).get("ok") for i in range(1, 8)) and r8["ok"]
-    withdraw(member, "certify")
     if passed:
+        # The live proof fences the stored row, so nothing is changed in memory before it returns.
         seen, grant = live_proof(manager, worker, row)
         member["grant"] = grant
         stamp(member, worker, seen)
@@ -648,6 +648,7 @@ def commit(manager, worker, before):
         member.setdefault("admitted_at", time.time())
     elif member.get("admission") != "admitted":
         member["admission"] = "incomplete"
+    withdraw(member, "certify")
     member["checks"] = {**checks, "R8": r8}
     manager._store(worker, row)
     return row

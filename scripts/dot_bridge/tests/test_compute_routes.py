@@ -922,3 +922,20 @@ def test_clock_bracket_allows_slow_connections_but_not_skew(monkeypatch, offset,
     monkeypatch.setattr(session, "ssh", lambda *a, **k: subprocess.CompletedProcess([], 0, b"[detached]", b""))
     row = {"compute": {"publication": {"manifest": "1" * 64}, "ssh": {"port": 20480}}}
     assert admission.guest_checks(None, HANDLE, row, "portal")["R6"]["ok"] is ok
+
+
+def test_commit_proves_against_the_stored_row_then_withdraws_certification(lease, monkeypatch):  # noqa: F811
+    from dot_bridge.compute_draft import check_row
+
+    row = admitted_row(lease, admission="certifying", timer={"last_tick": time.time()})
+    admission.issue(row["compute"], "certify")
+    lease.m._store(HANDLE, row)
+
+    def live(manager, worker, current):
+        check_row(manager, worker, current)  # the real proof fences the stored row first
+        return {"boot_id": "boot-1"}, time.time() + 9000
+
+    monkeypatch.setattr(admission, "live_proof", live)
+    committed = admission.commit(lease.m, HANDLE, lease.m.record(HANDLE))
+    assert committed["compute"]["admission"] == "admitted"
+    assert not any(v["kind"] == "certify" for v in committed["compute"]["tickets"].values())
