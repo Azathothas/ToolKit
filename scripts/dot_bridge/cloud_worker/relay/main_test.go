@@ -204,3 +204,21 @@ func TestDialRefusesAnotherDaemon(t *testing.T) {
 		}
 	}
 }
+
+func TestGuestRejectsOtherLeaseOrPort(t *testing.T) {
+	validLease := "env-" + strings.Repeat("a", 32)
+	for _, item := range []struct {
+		lease    string
+		endpoint certifiedDaemon
+	}{
+		{"../other", certifiedDaemon{2022, 1, "42"}},
+		{validLease, certifiedDaemon{22, 1, "42"}},
+		{validLease, certifiedDaemon{2022, -1, "42"}},
+		{validLease, certifiedDaemon{2022, os.Getpid(), "1"}},
+	} {
+		if conn, err := dialGuest(item.lease, item.endpoint); err == nil {
+			conn.Close()
+			t.Fatal("accepted an uncertified router")
+		}
+	}
+}

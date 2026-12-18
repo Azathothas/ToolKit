@@ -196,6 +196,7 @@ func wsServe(args []string) {
 	certifiedPid := fs.Int("pid", 0, "lease daemon PID certified by the PC (required)")
 	certifiedBirth := fs.String("birth", "", "lease daemon start time certified by the PC (required)")
 	origin := fs.String("origin", "", "exact owner portal origin")
+	uml := fs.Bool("uml", false, "use the certified UML guest router on loopback port 2022")
 	fs.Parse(args)
 	if !leaseName.MatchString(*lease) || *certified < 1024 || *certified > 65535 || *certifiedPid < 1 ||
 		*certifiedBirth == "" || fs.NArg() != 0 {
@@ -205,6 +206,10 @@ func wsServe(args []string) {
 	os.Unsetenv("DBRELAY_LEASE_TOKEN")
 	if err != nil || len(token) != 32 || !regexp.MustCompile(`^https://[a-z0-9-]+\.chatgpt\.site$`).MatchString(*origin) {
 		log.Fatal("ws-serve requires the lease token and exact portal origin")
+	}
+	dial := dialLease
+	if *uml {
+		dial = dialGuest
 	}
 	slots := make(chan struct{}, 4)
 	http.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
@@ -240,7 +245,7 @@ func wsServe(args []string) {
 			http.Error(w, "hijack", http.StatusInternalServerError)
 			return
 		}
-		up, err := dialLease(*lease, certifiedDaemon{*certified, *certifiedPid, *certifiedBirth})
+		up, err := dial(*lease, certifiedDaemon{*certified, *certifiedPid, *certifiedBirth})
 		if err != nil {
 			http.Error(w, "target", http.StatusBadGateway)
 			return
@@ -377,4 +382,46 @@ func readFrame(r *bufio.Reader) (byte, []byte, error) {
 		}
 	}
 	return op, p, nil
+}
+
+// dialGuest accepts only the live, certified process from this lease's private mount namespace.
+// The client separately checks the disk-derived host key on every SSH connection.
+func dialGuest(lease string, certified certifiedDaemon) (net.Conn, error) {
+	if !leaseName.MatchString(lease) || certified.port != 2022 || certified.pid < 1 || certified.birth == "" {
+		return nil, errors.New("invalid guest endpoint")
+	}
+	root := filepath.Join("/workspace", lease)
+	proc := filepath.Join("/proc", strconv.Itoa(certified.pid))
+	if !sameGuestFile(root, filepath.Join(proc, "root/workspace/lease")) {
+		return nil, errors.New("guest lease mount changed")
+	}
+	exe := filepath.Join(proc, "exe")
+	if !sameGuestFile(exe, filepath.Join(root, "vm/bin/passt")) && !sameGuestFile(exe, filepath.Join(root, "in/podnet")) {
+		return nil, errors.New("guest router changed")
+	}
+	raw, err := os.ReadFile(filepath.Join(proc, "stat"))
+	if err != nil {
+		return nil, err
+	}
+	end := strings.LastIndex(string(raw), ") ")
+	if end < 0 {
+		return nil, errors.New("guest process unreadable")
+	}
+	fields := strings.Fields(string(raw)[end+2:])
+	if len(fields) < 20 || fields[19] != certified.birth {
+		return nil, errors.New("guest process changed")
+	}
+	if err := ownsListener(proc, certified.port); err != nil {
+		return nil, err
+	}
+	return net.DialTimeout("tcp4", "127.0.0.1:2022", 5*time.Second)
+}
+
+func sameGuestFile(a, b string) bool {
+	left, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	right, err := os.Stat(b)
+	return err == nil && os.SameFile(left, right)
 }
