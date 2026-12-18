@@ -136,9 +136,12 @@ func dialWS(raw, token, proto, extra string) (*wsConn, error) {
 	if err != nil {
 		return nil, err
 	}
-	port := "443"
-	if u.Scheme == "ws" {
-		port = "80"
+	if u.Scheme != "wss" || u.Hostname() == "" || u.User != nil {
+		return nil, errors.New("ws-dial requires a secure WebSocket origin")
+	}
+	port := u.Port()
+	if port == "" {
+		port = "443"
 	}
 	host := u.Hostname()
 	addr := net.JoinHostPort(host, port)
@@ -318,8 +321,8 @@ func wsDial(args []string) {
 				if errors.As(err, &rf) && (rf.code == 401 || rf.code == 403 || rf.code == 404 || rf.code == 410) {
 					dead++
 					if dead >= *quit {
-						mu.Unlock()
 						log.Printf("lease refused %d times in a row; exiting", dead)
+						mu.Unlock()
 						os.Exit(3)
 					}
 				} else if errors.As(err, &rf) && rf.code == 429 {
