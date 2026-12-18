@@ -350,14 +350,19 @@ def connect(manager, args):
             local(manager, worker, row)
             member = row["compute"]
             require(member.get("admission") == "observed", "Lease admission incomplete.")
-            try:
-                compute_session.access(manager, worker, row)
-                compute_session.isolation(manager, row)
-                grant = compute_lifecycle.grant_deadline(manager, row)
-            except FAILURES as exc:
-                if not unavailable(exc) or not recent(member, time.time(), time.monotonic()):
-                    raise
+            if recent(member, time.time(), time.monotonic()) and member.get("grant", 0) > time.time():
+                # The profile timer re-proved ownership, listener isolation and the pinned host key within
+                # the last 300 s (compute_lifecycle.maintain), so a session does not repeat those RPCs.
                 grant = member["grant"]
+            else:
+                try:
+                    compute_session.access(manager, worker, row)
+                    compute_session.isolation(manager, row)
+                    grant = compute_lifecycle.grant_deadline(manager, row)
+                except FAILURES as exc:
+                    if not unavailable(exc) or not recent(member, time.time(), time.monotonic()):
+                        raise
+                    grant = member["grant"]
             local(manager, worker, row)
             snapshot = {
                 **row,

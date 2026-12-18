@@ -354,3 +354,32 @@ def test_proxy_admits_a_lease_under_certification(lease, monkeypatch):  # noqa: 
     monkeypatch.setattr(session.compute_transport, "stdio", lambda: (None, None))
     session.proxy(lease.m, HANDLE)
     assert opened.call_args.args[1:] == ("https://lease.chatgpt.site", "a" * 64)
+
+
+def test_connect_reuses_a_recent_timer_proof(lease, monkeypatch):  # noqa: F811
+    row = lease.row
+    clock = time.time()
+    row.update(create_at=clock)
+    row["compute"].update(
+        admission="observed",
+        grant=clock + 9000,
+        ttl_seconds=7200,
+        route_requested="auto",
+        ssh={},
+        routes={"portal": {"ok": True}},
+        verified_wall=clock,
+        verified_mono=time.monotonic(),
+    )
+    lease.m._store(HANDLE, row)
+    access = Mock(side_effect=AssertionError("full proof repeated"))
+    monkeypatch.setattr(session, "access", access)
+    monkeypatch.setattr(session, "ssh", lambda *a, **k: subprocess.CompletedProcess([], 0, b"", b""))
+    args = SimpleNamespace(handle=HANDLE, route="auto", as_json=False, compute_action="ssh", remote_command=["true"])
+    assert admission.connect(lease.m, args) == (None, 0)
+    # Without a recent proof, the full ownership and isolation checks run before any SSH.
+    access.assert_not_called()
+    row["compute"]["verified_wall"] = clock - 1000
+    lease.m._store(HANDLE, row)
+    access.side_effect = BridgeError("Lease host changed.", code="environment_unverified")
+    assert admission.connect(lease.m, args)[1] == 1
+    access.assert_called_once()
