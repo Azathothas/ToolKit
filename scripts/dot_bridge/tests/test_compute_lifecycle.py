@@ -208,3 +208,21 @@ def test_grant_requires_the_installed_recipe(lease):  # noqa: F811
         lease.m.asb.unary.return_value = {"spec": broken}
         with pytest.raises(lifecycle.BridgeError):
             lifecycle.grant_deadline(lease.m, row)
+
+
+def test_timer_invalidates_the_proof_on_a_definitive_refusal(lease):  # noqa: F811
+    import httpx
+
+    row = lease.row
+    row.update(create_at=1_000)
+    row["compute"].update(ttl_seconds=7200, admission="admitted", proof={"wall": 1, "generation": HANDLE})
+    lease.m._store(HANDLE, row)
+    lease.m.asb.unary.side_effect = httpx.ConnectError("down")
+    with pytest.raises(httpx.ConnectError):
+        lifecycle.maintain(lease.m, HANDLE, row)
+    assert "proof" in lease.m.record(HANDLE)["compute"]
+    lease.m.asb.unary.side_effect = None
+    lease.m.asb.unary.return_value = {"spec": {"leaseExpiresAt": {"seconds": "9000"}, "installScript": "other"}}
+    with pytest.raises(lifecycle.BridgeError) as caught:
+        lifecycle.maintain(lease.m, HANDLE, row)
+    assert "proof" not in lease.m.record(HANDLE)["compute"], str(caught.value)

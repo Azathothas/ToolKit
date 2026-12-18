@@ -141,7 +141,15 @@ def maintain(manager, worker, row, *, now=None):
 
     now = time.time() if now is None else now
     member = row["compute"]
-    grant = grant_deadline(manager, row)
+    try:
+        grant = grant_deadline(manager, row)
+    except BridgeError:
+        # A definitive refusal of the lease invalidates the last proof; an outage (transport error) keeps it.
+        if "proof" in member:
+            local(manager, worker, row)
+            del member["proof"]
+            manager._store(worker, row)
+        raise
     deadline = grant
     if "ttl_seconds" in member:
         deadline = min(grant, row["create_at"] + member["ttl_seconds"])
@@ -320,6 +328,7 @@ def command(manager, action, worker, *, dry_run=False):
                 try:
                     compute_session.same_machine(row["compute"], compute_session.identity(manager, row))
                 except compute_session.Replaced as exc:
+                    local(manager, worker, row)
                     row["compute"]["replaced"] = {"at": time.time(), **exc.details}
                     row["compute"].pop("proof", None)
                     manager._store(worker, row)

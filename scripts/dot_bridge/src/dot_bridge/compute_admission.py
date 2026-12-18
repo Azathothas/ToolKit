@@ -351,7 +351,7 @@ def live_proof(manager, worker, row):
         compute_session.same_machine(member, results["identity"])
     if errors:
         raise next((e for e in errors if not unavailable(e)), errors[0])
-    local(manager, worker, row)
+    # Callers fence the row (local) before storing anything derived from this proof.
     require(member.get("portal_host_key") == results["pin"], "Portal SSH host key changed.")
     if "origin" in results:
         require(results["origin"] == (member.get("ssh") or {}).get("origin"), "Portal changed.")
@@ -550,6 +550,7 @@ def connect(manager, args):
             try:
                 seen, grant = live_proof(manager, worker, row)
             except compute_session.Replaced as exc:
+                local(manager, worker, row)
                 member["replaced"] = {"at": time.time(), **exc.details}
                 member.pop("proof", None)
                 manager._store(worker, row)
@@ -559,8 +560,9 @@ def connect(manager, args):
                 if unavailable(exc) and recent(member, worker, time.time(), time.monotonic()):
                     grant = member["grant"]
                 else:
-                    if not unavailable(exc):
-                        member.pop("proof", None)  # a definitive rejection invalidates the last proof
+                    if not unavailable(exc) and "proof" in member:
+                        local(manager, worker, row)
+                        del member["proof"]  # a definitive rejection invalidates the last proof
                         manager._store(worker, row)
                     raise
             else:
