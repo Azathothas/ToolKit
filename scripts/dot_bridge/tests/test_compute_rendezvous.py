@@ -1,5 +1,6 @@
 """Offline route selection, admission fences and lease cleanup."""
 
+import os
 import time
 from contextlib import nullcontext
 from types import SimpleNamespace
@@ -16,6 +17,9 @@ from dot_bridge.errors import BridgeError
 
 @pytest.fixture(autouse=True)
 def private_state(tmp_path, monkeypatch):
+    for key in list(os.environ):
+        if key.startswith("RDV_"):
+            monkeypatch.delenv(key)
     state = tmp_path / "rdv"
     state.mkdir()
     monkeypatch.setenv("RDV_STATE_DIR", str(state))
@@ -212,3 +216,149 @@ def test_worker_falls_back_only_before_pairing(tmp_path, monkeypatch, paired):
         assert code == 17
         assert portal.call_args.args[0][-3:] == ["compute", "proxy", HANDLE]
         assert "DBR_RDV_TOKEN" not in portal.call_args.kwargs["env"]
+
+
+def test_observed_provisioning_grant_survives_refusal(lease, monkeypatch):  # noqa: F811
+    row = admitted_row(lease)
+    short = time.time() + 25
+    with route.compute_keys.directory(lease.m.home, HANDLE, create=True):
+        pass
+    monkeypatch.setattr(admission, "live_proof", lambda *a: ({}, short))
+    with pytest.raises(BridgeError, match="Insufficient time"):
+        route.prepare(lease.m, HANDLE, row)
+    assert lease.m.record(HANDLE)["compute"]["grant"] == short
+
+
+def test_interrupted_setup_preserves_pending_revoke_and_reaches_portal(lease, monkeypatch):  # noqa: F811
+    row = admitted_row(lease)
+    with route.compute_keys.directory(lease.m.home, HANDLE, create=True):
+        pass
+    record = dict(
+        active=False, expires=time.time() + 300, origin="https://fixture.invalid", token="fixture", lease="id"
+    )
+    monkeypatch.setattr(route, "_read", lambda *a: record.copy())
+    monkeypatch.setattr(route, "_save", Mock(side_effect=AssertionError("overwrote pending record")))
+    monkeypatch.setattr(route.rdvlib, "revoke", Mock(return_value=(503, {})))
+    authorize = Mock(return_value=(HANDLE, row))
+    monkeypatch.setattr(admission, "authorize", authorize)
+    monkeypatch.setattr(session, "portal_token", lambda *a: "fixture")
+    monkeypatch.setattr(session.compute_transport, "portal_socket", Mock())
+    monkeypatch.setattr(session.compute_transport, "stdio", lambda: (None, None))
+    pump = Mock()
+    monkeypatch.setattr(session.compute_transport, "pump", pump)
+    session.proxy(lease.m, HANDLE, "rendezvous")
+    assert authorize.call_count == 2
+    pump.assert_called_once()
+
+
+def test_slow_pairing_leaves_time_for_portal(tmp_path, monkeypatch):
+    import asyncio
+
+    proxy = route.rdv_proxy
+    elapsed = 210
+    attempts = 0
+
+    async def sleep(delay):
+        nonlocal elapsed
+        elapsed += delay
+
+    async def recv():
+        await sleep(35)
+        raise TimeoutError
+
+    async def dial(resume):
+        nonlocal attempts
+        attempts += 1
+        await sleep(20)
+        if attempts < 4:
+            raise route.rdvlib.Refused(503)
+        return SimpleNamespace(recv=recv, abort=lambda: None)
+
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    monkeypatch.setattr(route.rdvlib, "ws_dialer", lambda *a: dial)
+    fallback = Mock(return_value=0)
+    monkeypatch.setattr(proxy.subprocess, "call", fallback)
+    assert proxy.run(False, {"DBR_RDV_URL": "fixture", "DBR_RDV_TOKEN": "fixture"}, ("profile", HANDLE)) == 0
+    fallback.assert_called_once()
+    assert attempts == 4
+    host = pinned(tmp_path)
+    argv, _ = session.ssh_invocation(
+        SimpleNamespace(home=tmp_path), HANDLE, {"compute": {"ssh": {"host_key": host}}}, "rendezvous", []
+    )
+    timeout = int(next(arg.split("=")[1] for arg in argv if arg.startswith("ConnectTimeout=")))
+    # Last attempt opens, then times out waiting for a guest. Portal needs a new admission.
+    assert elapsed == 328
+    assert timeout - elapsed >= 210 + 60
+
+
+def test_bulk_plan_keeps_resume(lease, monkeypatch):  # noqa: F811
+    row = admitted_row(lease, timer={})
+    monkeypatch.setattr(admission, "prove", lambda *a: row["compute"]["grant"])
+    plan, _ = admission.connect(lease.m, args_for(route="rendezvous", as_json=True))
+    assert "--resume" in plan["next_argv"]
+    assert plan["ssh_argv"][-1] == plan["attach_argv"][-1] == "rendezvous"
+
+
+@pytest.mark.parametrize("protocol,resume", [(2, None), (3, None), (3, ("fixture", 4))])
+def test_role_upgrade_rejects_redirect_before_retry(monkeypatch, protocol, resume):
+    import asyncio
+
+    from websockets.asyncio.client import connect
+    from websockets.datastructures import Headers
+    from websockets.exceptions import InvalidStatus
+    from websockets.http11 import Response
+
+    refusal = InvalidStatus(Response(302, "Found", Headers({"Location": "wss://other.invalid/"})))
+    decisions = []
+
+    async def check_policy(connection):
+        decisions.append(connection.process_redirect(refusal))
+        raise TimeoutError("synthetic handshake")
+
+    monkeypatch.setattr(connect, "connect", check_policy)
+    url = "wss://approved.invalid/leg"
+    with pytest.raises((RuntimeError, TimeoutError)):
+        asyncio.run(
+            route.rdvlib.open_leg(url, "fixture") if protocol == 2 else route.rdvlib.ws_dialer(url, "fixture")(resume)
+        )
+    assert decisions == [refusal]
+
+
+def test_fake_relay_ignores_inherited_log(tmp_path):
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    outside = tmp_path / "operator.log"
+    outside.write_bytes(b"sentinel")
+    tests = Path(__file__).resolve().parents[1] / "rendezvous/tests"
+    child = subprocess.run(
+        [sys.executable, "-B", "-m", "unittest", "test_rdvlib_b4.ProxyEndTests"],
+        cwd=tests,
+        env=dict(os.environ, RDV_DEBUG="1", RDV_LOG=str(outside), RDV_STATE_DIR=str(tmp_path / "rdv")),
+        capture_output=True,
+        timeout=60,
+    )
+    assert child.returncode == 0, child.stderr.decode(errors="replace")
+    assert outside.read_bytes() == b"sentinel"
+
+
+@pytest.mark.parametrize("verdict,usable", [("supported", True), ("blocked", False)])
+def test_previous_bulk_relay_checks_proxy_before_reuse(lease, monkeypatch, verdict, usable):  # noqa: F811
+    row = admitted_row(lease)
+    row["compute"]["publication"]["recipe"] = "439ae5ed642379ac1934184060fc118d07f144b316759f94a4a5a4774e3087ce"
+    lease.m._store(HANDLE, row)
+    with route.compute_keys.directory(lease.m.home, HANDLE, create=True):
+        pass
+    record = dict(
+        active=True, expires=time.time() + 300, lease="fixture", token="fixture", origin="https://fixture.invalid"
+    )
+    monkeypatch.setattr(session, "shell", Mock(return_value=verdict))
+    monkeypatch.setattr(route, "_read", Mock(return_value=record))
+    monkeypatch.setattr(route.rdvlib, "status", Mock(return_value=(200, {})))
+    if usable:
+        assert route.prepare(lease.m, HANDLE, row) == record
+    else:
+        with pytest.raises(route.WorkerUnavailable):
+            route.prepare(lease.m, HANDLE, row)
+        route.rdvlib.status.assert_not_called()

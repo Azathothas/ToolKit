@@ -7,6 +7,7 @@ import re
 import secrets
 import shlex
 import subprocess
+import time
 from contextlib import contextmanager
 
 from . import compute_keys, compute_transport
@@ -348,16 +349,27 @@ def ticket(token):
         _TICKET.reset(reset)
 
 
+# Bulk SSH banner budget: 210s initial authorization and setup, 120s pairing
+# (four 20s opens, 3s backoff and 35s PC wait including the 30s Worker wait),
+# 210s fresh portal authorization, and 60s for process startup, portal TLS and SSH.
+SETUP_SECONDS = 210
+BULK_CONNECT_SECONDS = 2 * SETUP_SECONDS + 120 + 60
+
+
 def proxy(manager, host, route="portal"):
     """Body of `compute proxy HOST`: bridge this process's stdio to the lease relay over the portal."""
     from .compute_admission import authorize
+    from .upstream import request_deadline
 
-    worker, row = authorize(manager, host, purpose="proxy")
+    deadline = time.monotonic() + SETUP_SECONDS
+    with request_deadline(deadline):
+        worker, row = authorize(manager, host, purpose="proxy")
     if route == "rendezvous":
         from . import compute_rendezvous
 
         try:
-            record = compute_rendezvous.prepare(manager, worker, row)
+            with request_deadline(deadline):
+                record = compute_rendezvous.prepare(manager, worker, row)
         except compute_rendezvous.WorkerUnavailable:
             import sys
 
@@ -461,7 +473,7 @@ def ssh_invocation(manager, worker, row, route, command, *, tty=False, identity=
         "BatchMode=yes",
         "PasswordAuthentication=no",
         "KbdInteractiveAuthentication=no",
-        "ConnectTimeout=30",
+        f"ConnectTimeout={BULK_CONNECT_SECONDS if route == 'rendezvous' else 30}",
         "ServerAliveInterval=20",
         "ClearAllForwardings=yes",
         "ControlMaster=no",

@@ -6,9 +6,11 @@ import os
 import re
 import secrets
 import time
+from urllib.error import URLError
 
 from . import compute_keys, compute_session
 from .catalog import read_home_config
+from .cloud_worker_env import BOUND_RECIPES
 from .compute_draft import local, operation, require
 from .compute_lifecycle import checkpoint_margin
 from .registry import process as bridge_env
@@ -19,6 +21,18 @@ class WorkerUnavailable(Exception):
     """Worker setup failed before this SSH stream started."""
 
 
+# C10a can still dial directly or through an unauthenticated HTTP proxy. Its
+# installed relay predates proxy TLS. Inspect only the mode, never return a URL.
+LEGACY_PROXY = """
+for proxy in "${HTTPS_PROXY:-}" "${https_proxy:-}" "${HTTP_PROXY:-}" "${http_proxy:-}"; do
+  case "$proxy" in
+    *'@'*) printf blocked; exit 0 ;;
+    ''|http://*) ;;
+    *) printf blocked; exit 0 ;;
+  esac
+done
+printf supported
+"""
 TARGETS = ("prod", "next", "v0100")
 RECORDS = tuple(f"rdv-{target}-{proto}.dpapi" for target in TARGETS for proto in (2, 3))
 START = """
@@ -60,7 +74,7 @@ def _save(directory, leaf, record):
         publish()
 
 
-def _revoke(record):
+def _revoke(record, *, connecting=False):
     if record["expires"] <= time.time():
         return
     code, _ = rdvlib.revoke(record["lease"], record["token"], origin=record["origin"])
@@ -72,6 +86,10 @@ def _revoke(record):
         status, _ = rdvlib.status(record["lease"], origin=record["origin"])
         if status == 404:
             return
+        if status >= 500 or status in (408, 425, 429):
+            code = status
+    if connecting and (code in (408, 425, 429) or 500 <= code < 600):
+        raise WorkerUnavailable
     require(code in (200, 404, 410), "Rendezvous revocation is pending.")
 
 
@@ -109,13 +127,18 @@ def _start(manager, worker, row, url, token, protocol, ttl):
         ]
         if protocol == 2:
             args.append("-v0100")
-        shell(manager, row, ["sh", "-c", START, "_", name, *args])
+        start = START
+        if row["compute"]["publication"]["recipe"] in BOUND_RECIPES:
+            # Recheck in the same environment inherited by the old relay.
+            start = 'if [ "$(' + LEGACY_PROXY + ')" != supported ]; then printf blocked; exit 0; fi\n' + START
+        if shell(manager, row, ["sh", "-c", start, "_", name, *args]) == "blocked":
+            raise WorkerUnavailable
     finally:
         shell(manager, row, ["rm", "-f", "--", name])
 
 
 def prepare(manager, worker, authorized):
-    from .compute_admission import FAILURES, live_proof, record_failure, valid_ticket
+    from .compute_admission import FAILURES, live_proof, record_failure, shorten_grant, valid_ticket
 
     entry = valid_ticket(authorized["compute"], bridge_env.get(compute_session.TICKET_ENV))
     require(not entry or entry["kind"] != "certify", "Bulk transport requires a session admission.")
@@ -138,6 +161,11 @@ def prepare(manager, worker, authorized):
         deadline = min(member["grant"], row["create_at"] + member["ttl_seconds"])
         remaining = math.floor(deadline - time.time())
         require(remaining > checkpoint_margin(row), "Lease is nearing expiry.")
+        previous = BOUND_RECIPES.get(member["publication"]["recipe"])
+        if previous and previous[0] == "e761c460f83a9dc8":
+            raise WorkerUnavailable  # C9c has no ws-dial mode.
+        if previous and compute_session.shell(manager, row, ["sh", "-c", LEGACY_PROXY]) != "supported":
+            raise WorkerUnavailable
         record = _read(directory, leaf)
         if record and record["active"] and time.time() < record["expires"] <= deadline:
             try:
@@ -150,7 +178,10 @@ def prepare(manager, worker, authorized):
             if status not in (403, 404, 410):
                 raise WorkerUnavailable
         if record:
-            _revoke(record)
+            try:
+                _revoke(record, connecting=True)
+            except (ConnectionError, TimeoutError, URLError) as exc:
+                raise WorkerUnavailable from exc
         # Provisioning performs guest writes. Require fresh ownership and executable verification.
         try:
             _, grant = live_proof(manager, worker, row)
@@ -158,7 +189,7 @@ def prepare(manager, worker, authorized):
             record_failure(manager, worker, row, exc)
             raise
         local(manager, worker, row)
-        deadline = min(deadline, grant)
+        deadline = min(deadline, shorten_grant(manager, worker, row, grant))
         ttl = min(43200, math.floor(deadline - time.time()) - 5)
         require(ttl >= max(60, checkpoint_margin(row)), "Insufficient time to mint a rendezvous lease.")
         try:

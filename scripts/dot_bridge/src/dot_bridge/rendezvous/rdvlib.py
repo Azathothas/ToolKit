@@ -133,6 +133,13 @@ def _req(
     timeout: float = 30,
     origin: str | None = None,
 ):
+    from dot_bridge.upstream import current_deadline
+
+    deadline = current_deadline()
+    if deadline is not None:
+        timeout = min(timeout, deadline - time.monotonic())
+        if timeout <= 0:
+            raise TimeoutError("Rendezvous preparation deadline expired.")
     headers = {"User-Agent": "dbr-rendezvous-client/0.1", "Accept": "application/json"}
     if admin:
         headers["Authorization"] = "Bearer " + load_store()["mint_key"]
@@ -237,6 +244,30 @@ class Credit:
         self.ev.set()
 
 
+def authenticated_connect(url, **options):
+    from websockets.asyncio.client import connect
+    from websockets.uri import parse_uri
+
+    endpoint = parse_uri(url)
+    if not endpoint.secure or endpoint.user_info is not None:
+        raise ValueError("Role credentials require a secure WebSocket endpoint.")
+
+    class RoleConnection(connect):
+        def process_redirect(self, exc):
+            redirect = super().process_redirect(exc)
+            if isinstance(redirect, str):
+                target = parse_uri(redirect)
+                if (
+                    not target.secure
+                    or target.user_info is not None
+                    or (target.host, target.port) != (endpoint.host, endpoint.port)
+                ):
+                    return exc
+            return redirect
+
+    return RoleConnection(url, **options)
+
+
 async def open_leg(url: str, token: str, *, wait_paired: float = 35.0, write_limit: int = 4 << 20):
     """Open one secure WebSocket PC leg and wait for the relay's "paired" frame.
 
@@ -246,8 +277,6 @@ async def open_leg(url: str, token: str, *, wait_paired: float = 35.0, write_lim
     """
     import asyncio
 
-    import websockets
-
     t0 = time.monotonic()
     urls = [url]  # wss only: a ws:// fallback would send the token in clear
     last = None
@@ -255,7 +284,7 @@ async def open_leg(url: str, token: str, *, wait_paired: float = 35.0, write_lim
     hdrs = {"X-DBR-Token": token} if os.environ.get("RDV_PROTO") == "1" else {"X-DBR-Token": token, "X-DBR-Proto": "2"}
     for u in urls:
         try:
-            ws = await websockets.connect(
+            ws = await authenticated_connect(
                 u,
                 additional_headers=hdrs,
                 compression=None,
@@ -591,14 +620,13 @@ def ws_dialer(url: str, token: str, *, write_limit: int = WRITE_LIMIT, proxy=Tru
     """Dialer for ResumableLeg: fresh legs, or resume legs with X-DBR-Resume / X-DBR-Rx (headers only)."""
 
     async def dial(resume):
-        import websockets
         from websockets.exceptions import InvalidStatus
 
         hdrs = {"X-DBR-Token": token, "X-DBR-Proto": "3"}
         if resume:
             hdrs["X-DBR-Resume"], hdrs["X-DBR-Rx"] = resume[0], str(resume[1])
         try:
-            ws = await websockets.connect(
+            ws = await authenticated_connect(
                 url,
                 additional_headers=hdrs,
                 compression=None,

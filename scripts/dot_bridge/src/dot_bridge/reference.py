@@ -1786,7 +1786,11 @@ operator's DPAPI store is under %USERPROFILE%/.dbr-rendezvous/state. RDV_STATE_D
 RDV_WORKER=v0100 selects protocol 2 and the frozen Worker. The default build supports RDV_COALESCE=0
 and RDV_PROXY_DETACH=0 on the PC, -linger-park and -no-ready-cap on the guest, and READY_MS=0 on
 the Worker. A Worker setup outage before streaming falls back to a newly authorized portal connection.
-After streaming starts, retry a failed transfer explicitly to avoid replaying a remote command. Retirement revokes the Worker lease and erases its local credentials.
+Wrapped bulk SSH allows 600 seconds to connect. Initial admission and preparation share 210 seconds.
+Pairing gets 120 seconds for four opens, backoff and a 35-second PC wait that covers the 30-second
+Worker wait. Fresh portal admission gets 210 seconds, with 60 seconds for startup and the handshake.
+After streaming starts, retry a failed transfer explicitly to avoid replaying a remote command.
+Retirement revokes the Worker lease and erases its local credentials.
 The tailnet and exec-tunnel routes report `route_not_enabled`.
 The platform's own sshd is never used.
 
