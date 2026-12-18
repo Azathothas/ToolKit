@@ -2110,7 +2110,13 @@ def cloudenv_command(
         report = verify(cfg, spec)
         report["checks"]["id_match"] = cfg.get("id") == config_id and cfg.get("name") == spec.name
         report["ok"] = all(report["checks"].values())
-        report["publication_pending"] = _snapshot_pending(home).exists()
+        marker = _snapshot_pending(home)
+        pending_receipt = _pending_record(marker)
+        pending_config = pending_receipt.get("config")
+        same_target = config_name is None or not _valid_id(pending_config) or pending_config == config_id
+        report["publication_pending"] = marker.exists() and same_target
+        if not same_target:
+            pending_receipt = {}
         # A check like the others, with what to do (GitHub issue 54: ok was false with every check true).
         report.setdefault("checks", {})["snapshot_published"] = not report["publication_pending"]
         if report["publication_pending"]:
@@ -2128,12 +2134,12 @@ def cloudenv_command(
                 rebake = True
                 report["ok"] = False
         if report["ok"]:
-            report["resolves_to"] = resolve(asb, home, use_cache=False).public()
+            if config_name is None:
+                report["resolves_to"] = resolve(asb, home, use_cache=False).public()
             _show_cleanup(report, asb, home, config_id)
         else:
             report["status"] = "publication_pending" if report["publication_pending"] else "unverified"
             checks = report["checks"]
-            pending_receipt = _pending_record(_snapshot_pending(home))
             if pending_receipt.get("generation"):
                 from .env_access import RECHECK_S, _age, _recovery_ref
 

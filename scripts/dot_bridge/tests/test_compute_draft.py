@@ -533,3 +533,14 @@ def test_legacy_worker_setup_receipt_remains_usable():
     boot["setup"]["steps_failed"].append("compute-tools")
     with pytest.raises(cloud.CloudEnvConfigError):
         cloud._require_setup(boot)
+
+
+def test_named_verify_ignores_other_pending_config(lease, monkeypatch):
+    f = lease
+    marker = cloud._snapshot_pending(f.m.home)
+    marker.write_text(json.dumps({"config": "asenvcfg_other", "generation": "other"}))
+    f.service.named_id.return_value = f.cfg["id"]
+    monkeypatch.setattr(cloud, "ConfigService", lambda _: f.service)
+    report, code = cloud.cloudenv_command(f.m.asb, f.m.home, "verify", config_name=f.cfg["name"])
+    assert code == 0 and report["ok"] and not report["publication_pending"]
+    assert json.loads(marker.read_text())["generation"] == "other"
