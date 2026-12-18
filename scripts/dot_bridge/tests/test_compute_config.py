@@ -1,5 +1,6 @@
 """compute bakes and allocates only on its own configuration, never on the shared worker configuration."""
 
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -141,6 +142,73 @@ def test_update_by_compute_name_converges_only_compute(tmp_path, monkeypatch):
         "created": False
     }
     assert converge.call_args.args[3].name == cwe.COMPUTE_CONFIG_NAME
-    with pytest.raises(Exception):
+    with pytest.raises(ValidationError):
         cwe.cloudenv_command(Mock(), tmp_path, "update", config_name=cwe.CONFIG_NAME)
     assert converge.call_count == 1
+
+
+# --- C8: one guard for every named configuration path; consent and journal scoping for compute's own ---------
+
+NAMED_REFUSED = [cwe.CONFIG_NAME, cwe.OFFLINE_CONFIG_NAME, "dot-bridge vm-pool 2", "vm-pool 7", "custom config"]
+
+
+@pytest.mark.parametrize("verb", ["create", "update", "verify"])
+@pytest.mark.parametrize("name", NAMED_REFUSED)
+def test_every_named_path_refuses_non_compute_names_before_any_rpc(tmp_path, verb, name):
+    service = ConfigAsb([ready_config(), ready_config(id="asenvcfg_pool", name="dot-bridge vm-pool 2")])
+    with pytest.raises(ValidationError):
+        cwe.cloudenv_command(service, tmp_path, verb, config_name=name, expected_upgrade="a" * 64)
+    assert service.calls == []
+
+
+def compute_config(**over):
+    spec = replace(cwe.build_spec(), name=cwe.COMPUTE_CONFIG_NAME)
+    return ready_config(spec, id="asenvcfg_compute", name=cwe.COMPUTE_CONFIG_NAME, version_revision=4, **over)
+
+
+def converge(monkeypatch, cfg):
+    service = ConfigAsb([cfg])
+    monkeypatch.setattr(cwe.ConfigService, "wait_ready", lambda self, ident, **kw: self.read(ident))
+    published = Mock(return_value=(cfg, {"ok": True}))
+    monkeypatch.setattr(cwe, "_publish", published)
+    monkeypatch.setattr(cwe, "_snapshot_result", lambda out, build: out.update(published=True))
+    return service, published
+
+
+def test_compute_update_honours_a_supplied_digest(tmp_path, monkeypatch):
+    stale = compute_config(install_script="echo older compute recipe")
+    service, published = converge(monkeypatch, stale)
+    spec = replace(cwe.build_spec(), name=cwe.COMPUTE_CONFIG_NAME)
+    offered = cwe._upgrade_revision(stale, spec, rebake=True)
+    assert offered
+    with pytest.raises(cwe.CloudEnvConfigError) as caught:
+        cwe.cloudenv_command(
+            service, tmp_path, "update", config_name=cwe.COMPUTE_CONFIG_NAME, expected_upgrade="b" * 64
+        )
+    assert caught.value.code == "consent_mismatch"
+    assert "UpdateConfigDraft" not in service.names() and not published.called
+    cwe.cloudenv_command(service, tmp_path, "update", config_name=cwe.COMPUTE_CONFIG_NAME, expected_upgrade=offered)
+    assert "UpdateConfigDraft" in service.names() and published.called
+
+
+def test_create_never_converges_an_existing_compute_configuration(tmp_path, monkeypatch):
+    service, published = converge(monkeypatch, compute_config(install_script="echo older compute recipe"))
+    with pytest.raises(cwe.CloudEnvConfigError) as caught:
+        cwe.cloudenv_command(service, tmp_path, "create", config_name=cwe.COMPUTE_CONFIG_NAME)
+    assert caught.value.code == "config_exists"
+    assert "UpdateConfigDraft" not in service.names() and not published.called
+
+
+def test_stale_portals_with_current_content_are_repaired(tmp_path, monkeypatch):
+    service, published = converge(monkeypatch, compute_config(portals={"ssh": True}))
+    cwe.cloudenv_command(service, tmp_path, "update", config_name=cwe.COMPUTE_CONFIG_NAME)
+    assert "UpdateConfigDraft" in service.names() and published.called
+
+
+def test_compute_publication_journal_never_blocks_the_shared_route(tmp_path):
+    compute = cwe._snapshot_pending(tmp_path, cwe.COMPUTE_CONFIG_NAME)
+    shared = cwe._snapshot_pending(tmp_path)
+    assert compute != shared and shared == cwe._snapshot_pending(tmp_path, cwe.CONFIG_NAME)
+    compute.parent.mkdir(parents=True)
+    compute.write_text("{}")
+    assert not shared.exists()

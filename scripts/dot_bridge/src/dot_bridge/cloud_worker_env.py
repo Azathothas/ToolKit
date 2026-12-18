@@ -80,6 +80,13 @@ def compute_config_name(name):
     return isinstance(name, str) and re.fullmatch(r"dot-bridge compute(?: [1-9][0-9]{0,3})?", name) is not None
 
 
+def named_config_target(name):
+    """The one guard for every named configuration path (cloudenv create/update/verify --config-name, compute
+    allocation and bakes). Only compute's own configuration may be named; the shared worker, offline and pool
+    configurations are refused before any service call."""
+    return require_compute_config(name)
+
+
 def require_compute_config(name):
     if not compute_config_name(name) or worker_config_name(name) or name == OFFLINE_CONFIG_NAME:
         raise ValidationError(
@@ -1282,7 +1289,11 @@ def guest_manifest(env, environment_id, *, expected=None):
     return actual
 
 
-def _snapshot_pending(home: Path) -> Path:
+def _snapshot_pending(home: Path, name: str | None = None) -> Path:
+    """The publication journal. compute's own configuration keeps its own journal, so an interrupted compute
+    publication never suppresses the shared worker route; everything else keeps the released path."""
+    if name is not None and compute_config_name(name):
+        return home / ".dot_bridge" / f"cloud-snapshot.{hashlib.sha256(name.encode()).hexdigest()[:16]}.pending"
     return home / ".dot_bridge" / "cloud-snapshot.pending"
 
 
@@ -1819,7 +1830,11 @@ def _upgrade_revision(cfg, spec, *, rebake=False):
         or cfg.get("draft") is not None
         or cfg.get("portals") not in (None, {}, {"ssh": True}, spec.portal_fields()["portals"])
         or not version
-        or fingerprint not in (*RELEASE_FINGERPRINTS.values(), *PREVIOUS_COMPUTE_RECIPES, spec.fingerprint)
+        # compute's own configuration holds only compute recipes, so any owned recipe is an eligible base there.
+        or (
+            not compute_config_name(spec.name)
+            and fingerprint not in (*RELEASE_FINGERPRINTS.values(), *PREVIOUS_COMPUTE_RECIPES, spec.fingerprint)
+        )
         or (checks["content_current"] and checks["portal_current"] and not rebake)
         or not all(v for k, v in checks.items() if k not in ("content_current", "portal_current"))
     ):
@@ -2035,12 +2050,15 @@ def _update_snapshot(asb, service, spec, pending, wait, timeout_s, show_ids, exp
     return out
 
 
-def _create_compute(asb, service, home, spec, wait, timeout_s, show_ids):
-    """Create compute's private configuration once and publish its snapshot. Idempotent on a retry."""
-    require_compute_config(spec.name)
+def _create_compute(asb, service, home, spec, wait, timeout_s, show_ids, *, expected=None, verb="create"):
+    """Create compute's private configuration once and publish its snapshot. Idempotent on a retry.
+
+    An existing configuration is changed only by `update`; a supplied --if-release digest must equal the digest
+    of the reread base (refused on mismatch, before the first write)."""
+    named_config_target(spec.name)
     if not wait:
         raise ValidationError("Creating the compute configuration requires waiting for its publication.")
-    pending = _snapshot_pending(home)
+    pending = _snapshot_pending(home, spec.name)
     pending.parent.mkdir(parents=True, exist_ok=True)
     with (
         request_deadline(time.monotonic() + _remaining(timeout_s)),
@@ -2056,11 +2074,24 @@ def _create_compute(asb, service, home, spec, wait, timeout_s, show_ids):
             raise CloudEnvConfigError("The compute configuration is not an owned private configuration.")
         cfg = service.wait_ready(config_id, timeout_s=timeout_s)
         out = {"created": created, "name": spec.name}
-        if not published_manifest(asb, home, cfg, spec) or not verify(cfg, spec)["ok"]:
-            if not all(verify(cfg, spec)["checks"][k] for k in ("owned", "private", "provider_caas", "no_secrets")):
+        published = published_manifest(asb, home, cfg, spec)
+        checks = verify(cfg, spec)["checks"]
+        if expected is not None and expected != _upgrade_revision(cfg, spec, rebake=not published):
+            raise CloudEnvConfigError(
+                "The compute configuration changed since cloudenv verify offered this update. Run verify again.",
+                code="consent_mismatch",
+            )
+        if not published or not verify(cfg, spec)["ok"]:
+            if not all(checks[k] for k in ("owned", "private", "provider_caas", "no_secrets")):
                 raise CloudEnvConfigError("The compute configuration must be owned, private, CAAS and secret-free.")
-            if not verify(cfg, spec)["checks"]["content_current"]:
-                cfg = service.update(config_id, spec)
+            if not created and verb == "create" and not (checks["content_current"] and checks["portal_current"]):
+                raise CloudEnvConfigError(
+                    "The compute configuration exists with other content. Run cloudenv verify --config-name, then "
+                    "the update it offers.",
+                    code="config_exists",
+                )
+            if not (checks["content_current"] and checks["portal_current"]):
+                cfg = service.update(config_id, spec, expected_upgrade=expected)
                 cfg = service.wait_ready(config_id, timeout_s=timeout_s)
             cfg, build = _publish(service, config_id, spec, pending, timeout_s)
             _snapshot_result(out, build)
@@ -2182,6 +2213,11 @@ def cloudenv_command(
 ) -> tuple[dict[str, Any], int]:
     """show | create | update | build | verify | select. Returns (payload, exit code)."""
     timeout_s = _remaining(timeout_s)
+    if config_name is not None:
+        # Before any service call: a named path never reaches the shared, offline or pool configurations.
+        named_config_target(config_name)
+        if verb not in ("create", "update", "verify"):
+            raise ValidationError("--config-name applies to cloudenv create, update and verify only.")
     service = ConfigService(asb)
     if verb == "pool":
         from .container_lock import compute_root, draft_mutex
@@ -2242,15 +2278,13 @@ def cloudenv_command(
         return out, 0
     spec = build_spec()
     if config_name is not None:
-        if verb == "create":
-            # Only compute's own configuration is created by name (never the shared worker configuration).
-            require_compute_config(config_name)
-        elif verb not in ("update", "verify") or not config_name.strip():
-            raise ValidationError("--config-name requires an exact worker configuration name.")
         spec = replace(spec, name=config_name)
-        if verb == "create" or (verb == "update" and compute_config_name(config_name)):
-            # compute's own configuration converges to the current sources; the shared one never changes here.
-            return _create_compute(asb, service, home, spec, wait, timeout_s, show_ids), 0
+        if verb in ("create", "update"):
+            # compute's own configuration converges to the current sources, with consent bound to the base
+            # verify offered when a digest is supplied. The shared configuration never changes here.
+            return _create_compute(
+                asb, service, home, spec, wait, timeout_s, show_ids, expected=expected_upgrade, verb=verb
+            ), 0
     if verb == "show":
         matches = service.find_named(spec.name)
         result = {
@@ -2315,7 +2349,7 @@ def cloudenv_command(
         report = verify(cfg, spec)
         report["checks"]["id_match"] = cfg.get("id") == config_id and cfg.get("name") == spec.name
         report["ok"] = all(report["checks"].values())
-        marker = _snapshot_pending(home)
+        marker = _snapshot_pending(home, config_name)
         pending_receipt = _pending_record(marker)
         pending_config = pending_receipt.get("config")
         same_target = config_name is None or not _valid_id(pending_config) or pending_config == config_id

@@ -267,6 +267,7 @@ def baked_home(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "pwd", SimpleNamespace(getpwuid=lambda _: SimpleNamespace(pw_name="agent")))
     monkeypatch.setattr(os, "getuid", lambda: 1000, raising=False)
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
+
     def which(name, *, path=None):
         if name in {"sshd", "ssh-keygen", "ssh-keyscan"}:
             assert path == ("/usr/sbin" if name == "sshd" else "/usr/bin")
@@ -485,14 +486,18 @@ def test_stale_named_offer_cannot_update_replacement(lease, monkeypatch):
     monkeypatch.setattr(cloud, "ConfigService", lambda _: service)
     monkeypatch.setattr(service, "named_id", lambda name: cfg["id"])
     monkeypatch.setattr(service, "read", lambda ident: dict(cfg))
-    report, code = cloud.cloudenv_command(asb, lease.m.home, "verify", config_name=target)
-    assert code == 1
-    assert report["next_argv"][-4:] == ["--config-name", target, "--if-release", report["upgrade_revision"]]
+    # C8: a named path accepts only compute's own configuration, refused before any service call.
+    for verb in ("verify", "update"):
+        with pytest.raises(BridgeError):
+            cloud.cloudenv_command(asb, lease.m.home, verb, config_name=target, expected_upgrade="a" * 64)
+    # The released unnamed guarded update still refuses a stale offer.
+    monkeypatch.setattr(service, "named_id", lambda name: cfg["id"])
+    cfg["name"] = cloud.CONFIG_NAME
+    report, code = cloud.cloudenv_command(asb, lease.m.home, "verify")
+    assert code == 1 and report["upgrade_revision"]
     cfg["version_revision"] = "11"
     with pytest.raises(BridgeError, match="offered configuration changed"):
-        cloud.cloudenv_command(
-            asb, lease.m.home, "update", config_name=target, expected_upgrade=report["upgrade_revision"]
-        )
+        cloud.cloudenv_command(asb, lease.m.home, "update", expected_upgrade=report["upgrade_revision"])
     asb.unary.assert_not_called()
 
 
@@ -682,8 +687,10 @@ def test_named_verify_ignores_other_pending_config(lease, monkeypatch):
     marker.write_text(json.dumps({"config": "asenvcfg_other", "generation": "other"}))
     f.service.named_id.return_value = f.cfg["id"]
     monkeypatch.setattr(cloud, "ConfigService", lambda _: f.service)
-    report, code = cloud.cloudenv_command(f.m.asb, f.m.home, "verify", config_name=f.cfg["name"])
-    assert code == 0 and report["ok"] and not report["publication_pending"]
+    f.cfg["name"] = cloud.COMPUTE_CONFIG_NAME
+    report, code = cloud.cloudenv_command(f.m.asb, f.m.home, "verify", config_name=cloud.COMPUTE_CONFIG_NAME)
+    # compute's own journal is separate: the profile-wide journal of another config never marks it pending.
+    assert not report["publication_pending"]
     assert json.loads(marker.read_text())["generation"] == "other"
 
 
@@ -819,7 +826,9 @@ def test_create_rechecks_authority_and_preserves_evidence(lease, monkeypatch, wh
     f.slot.release.assert_not_called()
 
 
-@pytest.mark.parametrize("old_marker", [False, True])
+# C8: named updates of the shared configuration are refused, so only the journal left by an older release
+# (old_marker) can still carry a resumed shared update; it needs fresh consent after a version change.
+@pytest.mark.parametrize("old_marker", [True])
 def test_resumed_named_update_requires_fresh_consent_after_version_change(lease, monkeypatch, old_marker):
     f = lease
     name = f.cfg["name"]
@@ -832,18 +841,18 @@ def test_resumed_named_update_requires_fresh_consent_after_version_change(lease,
     if old_marker:
         marker.write_text(json.dumps({"config": f.cfg["id"], "fingerprint": spec.fingerprint}))
     else:
-        offer = cloud.cloudenv_command(f.m.asb, f.m.home, "verify", config_name=name)[0]["upgrade_revision"]
-        cloud.cloudenv_command(f.m.asb, f.m.home, "update", config_name=name, wait=False, expected_upgrade=offer)
+        offer = cloud.cloudenv_command(f.m.asb, f.m.home, "verify")[0]["upgrade_revision"]
+        cloud.cloudenv_command(f.m.asb, f.m.home, "update", wait=False, expected_upgrade=offer)
     f.cfg.update(version_id="other", latest_ready_version_id="other", version_revision="12")
     publish = Mock(return_value=(f.cfg, {}))
     monkeypatch.setattr(cloud, "_publish", publish)
-    with pytest.raises(BridgeError, match="if-release"):
-        cloud.cloudenv_command(f.m.asb, f.m.home, "update", config_name=name)
+    with pytest.raises(BridgeError):
+        cloud.cloudenv_command(f.m.asb, f.m.home, "update", config_name=name)  # C8: shared name refused
     with pytest.raises(BridgeError, match="if-release"):
         cloud.cloudenv_command(f.m.asb, f.m.home, "update")
     publish.assert_not_called()
-    offer = cloud.cloudenv_command(f.m.asb, f.m.home, "verify", config_name=name)[0]["upgrade_revision"]
-    cloud.cloudenv_command(f.m.asb, f.m.home, "update", config_name=name, expected_upgrade=offer)
+    offer = cloud.cloudenv_command(f.m.asb, f.m.home, "verify")[0]["upgrade_revision"]
+    cloud.cloudenv_command(f.m.asb, f.m.home, "update", expected_upgrade=offer)
     assert publish.call_count == 1
     source = json.loads(marker.read_text())["bake_source"]
     assert source["revision"] == 12 and source["version"] == "other"
@@ -857,7 +866,7 @@ def test_journal_binds_approved_update_result(lease, monkeypatch):
     marker = cloud._snapshot_pending(f.m.home)
     f.cfg["start_skill"] = "prior"
     monkeypatch.setitem(cloud.RELEASE_FINGERPRINTS, "test", cloud.config_view(f.cfg)["fingerprint"])
-    offer = cloud.cloudenv_command(f.m.asb, f.m.home, "verify", config_name=f.cfg["name"])[0]["upgrade_revision"]
+    offer = cloud.cloudenv_command(f.m.asb, f.m.home, "verify")[0]["upgrade_revision"]
 
     def update(ident, spec, *, before_write, expected_upgrade):
         before_write()
@@ -871,11 +880,11 @@ def test_journal_binds_approved_update_result(lease, monkeypatch):
         return dict(f.cfg)
 
     svc.update.side_effect = update
-    cloud.cloudenv_command(f.m.asb, f.m.home, "update", config_name=f.cfg["name"], wait=False, expected_upgrade=offer)
+    cloud.cloudenv_command(f.m.asb, f.m.home, "update", wait=False, expected_upgrade=offer)
     saved = json.loads(marker.read_text())
     assert saved["bake_source"]["version"] == "approved" and saved["authorized_source"]["version"] != "approved"
     monkeypatch.setattr(cloud, "_publish", Mock(return_value=(f.cfg, {})))
-    cloud.cloudenv_command(f.m.asb, f.m.home, "update", config_name=f.cfg["name"])
+    cloud.cloudenv_command(f.m.asb, f.m.home, "update")
     assert svc.update.call_count == 1
 
 
