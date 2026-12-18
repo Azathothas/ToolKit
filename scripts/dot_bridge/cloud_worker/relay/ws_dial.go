@@ -147,15 +147,39 @@ func dialWS(raw, token, proto, extra string) (*wsConn, error) {
 	addr := net.JoinHostPort(host, port)
 	var c net.Conn
 	if p := proxyFor(u); p != nil {
-		c, err = net.DialTimeout("tcp", p.Host, 20*time.Second)
+		proxyPort := p.Port()
+		dialer := &net.Dialer{Timeout: 20 * time.Second}
+		switch p.Scheme {
+		case "https":
+			if proxyPort == "" {
+				proxyPort = "443"
+			}
+			c, err = tls.DialWithDialer(dialer, "tcp", net.JoinHostPort(p.Hostname(), proxyPort),
+				&tls.Config{ServerName: p.Hostname(), NextProtos: []string{"http/1.1"}})
+		case "http":
+			if p.User != nil {
+				return nil, errors.New("proxy credentials require HTTPS")
+			}
+			if proxyPort == "" {
+				proxyPort = "80"
+			}
+			c, err = dialer.Dial("tcp", net.JoinHostPort(p.Hostname(), proxyPort))
+		default:
+			return nil, errors.New("unsupported proxy scheme")
+		}
 		if err != nil {
 			return nil, err
 		}
 		req := "CONNECT " + addr + " HTTP/1.1\r\nHost: " + addr + "\r\n"
 		if p.User != nil {
-			req += "Proxy-Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte(p.User.String())) + "\r\n"
+			password, _ := p.User.Password()
+			req += "Proxy-Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte(p.User.Username()+":"+password)) + "\r\n"
 		}
-		c.Write([]byte(req + "\r\n"))
+		c.SetDeadline(time.Now().Add(20 * time.Second))
+		if _, err = c.Write([]byte(req + "\r\n")); err != nil {
+			c.Close()
+			return nil, err
+		}
 		br := bufio.NewReader(c)
 		resp, err := http.ReadResponse(br, &http.Request{Method: "CONNECT"})
 		if err != nil || resp.StatusCode != 200 {
@@ -172,6 +196,9 @@ func dialWS(raw, token, proto, extra string) (*wsConn, error) {
 		}
 	}
 	tcpConn := c
+	if proxyTLS, ok := c.(*tls.Conn); ok {
+		tcpConn = proxyTLS.NetConn()
+	}
 	if u.Scheme == "wss" {
 		tc := tls.Client(c, &tls.Config{ServerName: host, NextProtos: []string{"http/1.1"}}) // system roots honour SSL_CERT_FILE
 		tc.SetDeadline(time.Now().Add(20 * time.Second))
