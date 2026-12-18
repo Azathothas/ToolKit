@@ -941,6 +941,8 @@ def fenced(manager, worker):
 
 def launch(manager, args):
     worker = args.resume
+    if worker and compute_session.GUEST_NAME.fullmatch(worker.removesuffix(compute_session.SUFFIX)):
+        worker = compute_session.resolve_handle(manager, worker)
     out = compute_lifecycle.result(manager.home, state="refused", reason="allocation_refused")
     name = None
     foreign = False

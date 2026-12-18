@@ -5432,7 +5432,7 @@ identity. Both `compute up` and `compute guest-up` take `--net`, `--size` and `-
 Use `compute up --persistent-tailnet` for a single-use tagged key with a persistent node. The default
 enrollment, when the profile has tailnet API credentials, uses a single-use tagged ephemeral key.
 The guest hostname is reported under `guest_name`. Refresh `compute ssh-config` after a new lease
-to use `<guest_name>.dbr` with stock SSH. `compute ssh` also accepts the guest name.
+to use `<guest_name>.dbr` with stock SSH. The session, lifecycle and resume commands also accept the guest name.
 The Linux UML kit also has a container-side entry point, `guest-up ACTION --lease HANDLE`.
 Its actions are `up`, `stop`, `restart`, `kill`, `status` and `ident`. A planned restart syncs
 the disk and waits for poweroff. Use `kill` only to simulate sudden process loss.

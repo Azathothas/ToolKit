@@ -140,3 +140,17 @@ def test_public_cli_defaults_to_uml_and_preserves_the_plain_option():
         ["compute", "up", "--net", "podnet", "--ram-percent", "90", "--size", "2v8g20d", "--persistent-tailnet"]
     )
     assert (args.net, args.ram_percent, args.size, args.persistent_tailnet) == ("podnet", 90, "2v8g20d", True)
+
+
+def test_canonical_name_resolves_for_reap_without_touching_another_lease(monkeypatch):
+    from dot_bridge import compute_lifecycle
+
+    manager = Mock()
+    manager.records.return_value = {HANDLE: {"compute": {"uml_identity": {"name": NAME}}}}
+    manager.record.return_value = None
+    from pathlib import Path
+
+    manager.home = Path.cwd()
+    report, code = compute_lifecycle.command(manager, "reap", NAME + ".dbr", dry_run=True)
+    assert code == 0 and report["handle"] == HANDLE
+    manager.record.assert_called_with(HANDLE)

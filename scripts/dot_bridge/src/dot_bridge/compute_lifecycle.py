@@ -286,6 +286,10 @@ def projection(home, worker, row):
 
 
 def command(manager, action, worker, *, dry_run=False):
+    from .compute_session import GUEST_NAME, SUFFIX, resolve_handle
+
+    if isinstance(worker, str) and GUEST_NAME.fullmatch(worker.removesuffix(SUFFIX)):
+        worker = resolve_handle(manager, worker)
     if action == "reap" and worker is None:
         out = result(manager.home)
         errors = {}
