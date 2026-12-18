@@ -127,3 +127,73 @@ def test_recheck_resumes_from_the_scoped_journal(manager, monkeypatch):
     assert seen == {"pending": path, "config": "asenvcfg_compute", "observe": True}
     refs = {env._recovery_ref(s, k, r) for s, k, r in manager._recovery_targets() if s == "snapshot"}
     assert env._recovery_ref("snapshot", NAME, record) in refs  # named verify's advertised ref resolves
+
+
+# --- Item 5: regressions for the live fixes 620bfae (scoped journal in the bake) and cb05a9a (retry) ---------
+
+
+def test_compute_bake_uses_its_scoped_journal_end_to_end(tmp_path, monkeypatch):
+    from test_fix22_g7 import snapshot as shared_snapshot
+
+    manager = shared_snapshot.__wrapped__(tmp_path, monkeypatch) if hasattr(shared_snapshot, "__wrapped__") else None
+    if manager is None:
+        pytest.skip("snapshot harness unavailable")
+    asb = manager.asb
+    shared = cwe._snapshot_pending(manager.home)
+    before = shared.read_bytes()
+    asb.configs[0].update(name=NAME)  # content current, snapshot not yet published for compute: a bake
+    out, code = cwe.cloudenv_command(asb, manager.home, "update", config_name=NAME)
+    assert not code and out.get("published"), out
+    assert shared.read_bytes() == before  # the shared journal is never read or written for compute
+    assert not cwe._snapshot_pending(manager.home, NAME).exists()  # compute's journal completed and cleared
+
+
+def test_live_proof_retries_a_transient_service_error(monkeypatch):
+    from types import SimpleNamespace
+
+    from dot_bridge import compute_admission as admission
+    from dot_bridge import compute_draft, compute_lifecycle, compute_portal, compute_session
+    from dot_bridge.errors import AsbRpcError
+
+    monkeypatch.setattr("dot_bridge.asb.backoff", lambda attempt, retry_after=None: 0.01)
+    flaky = Mock(side_effect=[AsbRpcError("busy", rpc_code="UNAVAILABLE", status_code=503), None])
+    monkeypatch.setattr(admission, "proof", flaky)
+    monkeypatch.setattr(compute_draft, "guest_manifest", Mock())
+    monkeypatch.setattr(compute_portal, "host_key_pin", Mock(return_value="pin"))
+    monkeypatch.setattr(compute_session, "identity", lambda *a, **k: {"boot_id": "b"})
+    monkeypatch.setattr(compute_lifecycle, "grant_deadline", Mock(return_value=123.0))
+    manager = SimpleNamespace(service=Mock(), asb=Mock())
+    row = {"environment_id": "e", "compute": {"publication": {"manifest": "1" * 64}, "portal_host_key": "pin"}}
+    assert admission.live_proof(manager, "env-" + "a" * 32, row) == ({"boot_id": "b"}, 123.0)
+    assert flaky.call_count == 2  # one transient failure, retried, then success
+
+
+def test_one_driven_iteration_of_the_compute_timer(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+
+    from dot_bridge import compute_admission, compute_maintenance
+
+    handle = "env-" + "a" * 32
+    rows = [{handle: {"state": "running", "compute": {"admission": "admitted", "timer": {}}}}, {}]
+    refusal = BridgeError("ownership refused", code="environment_unverified")
+
+    class Manager:
+        def __init__(self, *a):
+            pass
+
+        def records(self, errors=None):
+            return rows.pop(0)
+
+        def _check_lease(self, worker, row):
+            raise refusal
+
+    invalidated = []
+    monkeypatch.setattr(compute_maintenance, "AuthManager", lambda home: None)
+    monkeypatch.setattr(compute_maintenance, "DotsBackendClient", lambda auth: nullcontext())
+    monkeypatch.setattr(compute_maintenance, "AsbClient", lambda auth: nullcontext())
+    monkeypatch.setattr(compute_maintenance, "Environments", Manager)
+    monkeypatch.setattr(compute_maintenance.time, "sleep", lambda s: None)
+    monkeypatch.setattr(compute_admission, "invalidate", lambda m, w, exc: invalidated.append((w, exc)))
+    (tmp_path / ".dot_bridge/env").mkdir(parents=True)
+    compute_maintenance.run(tmp_path)  # one pass over the lease, then no leases remain and the loop exits
+    assert invalidated == [(handle, refusal)]

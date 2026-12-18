@@ -898,14 +898,6 @@ def test_timer_drops_the_proof_on_a_definitive_refusal_only(lease):  # noqa: F81
     assert "proof" not in lease.m.record(HANDLE)["compute"]
 
 
-def test_timer_entry_point_routes_check_failures_to_invalidate():
-    import inspect
-
-    from dot_bridge import compute_maintenance
-
-    assert "invalidate(manager, worker, exc)" in inspect.getsource(compute_maintenance.run)
-
-
 def test_erase_removes_both_key_layouts_and_spares_siblings(tmp_path):
     sibling = HANDLE[:-1] + "b"
     keys.identity(tmp_path, HANDLE)
