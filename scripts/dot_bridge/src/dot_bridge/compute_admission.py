@@ -488,13 +488,17 @@ def recent(member, worker, now, monotonic):
 
 
 def unavailable(exc):
-    """Only a transport failure, a 502/503/504, or an UNAVAILABLE/DEADLINE_EXCEEDED RPC status from the
-    authority counts as unavailable. Every other refusal is definitive."""
+    """The authority did not answer: a transport failure, or a service error the bridge's RPC layer classifies
+    as transient (5xx, 409/429, UNAVAILABLE, DEADLINE_EXCEEDED, INTERNAL, ABORTED). A failed check or a
+    semantic refusal (NOT_FOUND, PERMISSION_DENIED, changed identity) is definitive."""
+    from .asb import transient_rpc
+
     rpc = str(getattr(exc, "rpc_code", "") or "").upper()
     return (
         isinstance(exc, (httpx.TransportError, ConnectionError, TimeoutError))
         or getattr(exc, "status_code", None) in (502, 503, 504)
         or rpc in ("14", "UNAVAILABLE", "4", "DEADLINE_EXCEEDED")
+        or (isinstance(getattr(exc, "code", None), str) and transient_rpc(exc))
     )
 
 
@@ -519,8 +523,11 @@ def live_proof(manager, worker, row):
     }
     if member.get("routes", {}).get("portal", {}).get("ok"):
         tasks["origin"] = lambda: compute_session.origin(manager, row)
+    from .asb import retry_rpc
+
     with ThreadPoolExecutor(len(tasks)) as pool:
-        futures = {name: pool.submit(task) for name, task in tasks.items()}
+        # Each read is retried on a transient service error (with the RPC layer's bounded backoff).
+        futures = {name: pool.submit(retry_rpc, task) for name, task in tasks.items()}
     results, errors = {}, []
     for name, future in futures.items():
         try:

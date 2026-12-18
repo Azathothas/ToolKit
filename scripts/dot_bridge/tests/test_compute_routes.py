@@ -731,13 +731,15 @@ def test_unavailable_classification():
 
     def rpc(code, status=200):
         exc = AsbRpcError.__new__(AsbRpcError)
-        exc.rpc_code, exc.status_code = code, status
+        exc.rpc_code, exc.status_code, exc.code = code, status, "asb_rpc_error"
         return exc
 
     assert admission.unavailable(httpx.ConnectError("x"))
     assert admission.unavailable(rpc("UNAVAILABLE")) and admission.unavailable(rpc(14))
     assert admission.unavailable(rpc("INTERNAL", 503))
-    for definitive in (rpc("PERMISSION_DENIED"), rpc("NOT_FOUND", 404), BridgeError("x")):
+    # Throttling and internal service errors are the authority not answering, not a refusal (C8, live).
+    assert admission.unavailable(rpc("INTERNAL")) and admission.unavailable(rpc("RESOURCE_EXHAUSTED", 429))
+    for definitive in (rpc("PERMISSION_DENIED", 403), rpc("NOT_FOUND", 404), BridgeError("x")):
         assert not admission.unavailable(definitive)
 
 
@@ -876,7 +878,7 @@ def test_timer_drops_the_proof_on_a_definitive_refusal_only(lease):  # noqa: F81
     admission.stamp(row["compute"], HANDLE, {"boot_id": "boot-1"})
     lease.m._store(HANDLE, row)
     outage = AsbRpcError.__new__(AsbRpcError)
-    outage.rpc_code, outage.status_code = "UNAVAILABLE", 200
+    outage.rpc_code, outage.status_code, outage.code = "UNAVAILABLE", 200, "asb_rpc_error"
     admission.invalidate(lease.m, HANDLE, outage)
     assert "proof" in lease.m.record(HANDLE)["compute"]
     admission.invalidate(lease.m, HANDLE, BridgeError("ownership refused", code="environment_unverified"))
