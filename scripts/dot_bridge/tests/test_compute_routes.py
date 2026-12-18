@@ -1396,3 +1396,12 @@ print(json.dumps([member["admission_revision"], "proof" in member, "tickets" in 
         check=True,
     )
     assert json.loads(result.stdout) == [1, False, False]
+
+
+def test_timer_retains_shorter_grant_before_checkpoint_setup(lease, monkeypatch):  # noqa: F811
+    now = time.time()
+    row = admitted_row(lease, clock=now, admission="allocating", checkpoint_required=False)
+    monkeypatch.setattr(admission.compute_lifecycle, "grant_deadline", lambda *a: now + 25)
+    assert not lease.m._check_lease(HANDLE, row)
+    member = lease.m.record(HANDLE)["compute"]
+    assert member["grant"] == now + 25 and "proof" not in member
