@@ -372,6 +372,9 @@ def connect(manager, args):
         if args.as_json:
             return out, 0
         for route in routes:
+            if len(routes) == 1:
+                # No other route to fall back to: a preflight would only add one more SSH connection.
+                return attach_or_run(manager, worker, member, grant, route, args)
             # Only retry a preflight which cannot execute the user's command.
             try:
                 nonce = secrets.token_hex(16)
@@ -392,24 +395,7 @@ def connect(manager, args):
             ):
                 continue
             require(probe.returncode == 0 and probe.stdout == nonce.encode(), "SSH preflight failed.")
-            current = manager.record(worker)
-            require(
-                current
-                and current.get("state") == "running"
-                and current["compute"].get("ssh") == member["ssh"]
-                and current["compute"].get("routes") == member["routes"],
-                "Compute session fenced.",
-            )
-            local(manager, worker, current)
-            require(
-                min(grant, current["create_at"] + member["ttl_seconds"])
-                > time.time() + compute_lifecycle.checkpoint_margin(current),
-                "Lease is nearing expiry.",
-            )
-            attach = args.compute_action == "attach"
-            command = ["tmux", "attach-session", "-t", "=main"] if attach else args.remote_command
-            proc = compute_session.ssh(manager, worker, current, route, command, tty=attach or not command)
-            return None, proc.returncode
+            return attach_or_run(manager, worker, member, grant, route, args)
         raise BridgeError("No verified route answered.", code="environment_offline")
     except FAILURES as exc:
         out.update(state="refused", reason=getattr(exc, "code", type(exc).__name__))
@@ -423,3 +409,25 @@ def ready_line(out):
     command = _display_command(out["ssh_argv"])["action"]
     kind = out.get("class") or "dot_draft"
     return f"READY {out['handle']} {kind} {out['route_chosen']} | {command} | expires {out['expires_at']}"
+
+
+def attach_or_run(manager, worker, member, grant, route, args):
+    """Fence the lease once more, then run the user's command or attach to tmux main in one SSH process."""
+    current = manager.record(worker)
+    require(
+        current
+        and current.get("state") == "running"
+        and current["compute"].get("ssh") == member["ssh"]
+        and current["compute"].get("routes") == member["routes"],
+        "Compute session fenced.",
+    )
+    local(manager, worker, current)
+    require(
+        min(grant, current["create_at"] + member["ttl_seconds"])
+        > time.time() + compute_lifecycle.checkpoint_margin(current),
+        "Lease is nearing expiry.",
+    )
+    attach = args.compute_action == "attach"
+    command = ["tmux", "attach-session", "-t", "=main"] if attach else args.remote_command
+    proc = compute_session.ssh(manager, worker, current, route, command, tty=attach or not command)
+    return None, proc.returncode

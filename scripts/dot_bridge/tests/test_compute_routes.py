@@ -119,12 +119,13 @@ def test_wrong_pin_or_uncertain_execution_never_retried(lease, monkeypatch):  # 
         return subprocess.CompletedProcess([], 255, None, None)
 
     monkeypatch.setattr(session, "ssh", ssh)
+    # One enabled route: the command runs once, in one SSH process, with no preflight.
     assert admission.connect(lease.m, args) == (None, 255)
-    assert calls == [("portal", "printf"), ("portal", "work")]
+    assert calls == [("portal", "work")]
     monkeypatch.setattr(
         session, "ssh", Mock(return_value=subprocess.CompletedProcess([], 255, b"", b"Host key verification failed."))
     )
-    assert admission.connect(lease.m, args)[1] == 1
+    assert admission.connect(lease.m, args)[1] == 255
     assert session.ssh.call_count == 1
 
 
@@ -178,9 +179,9 @@ def test_route_loss_only_retries_nonce(lease, monkeypatch):  # noqa: F811
     monkeypatch.setattr(session, "ssh", ssh)
     args = SimpleNamespace(handle=HANDLE, route="auto", as_json=False, compute_action="attach", remote_command=[])
     result, code = admission.connect(lease.m, args)
-    # Only the portal is enabled: a lost portal is reported, never retried with the user's command.
-    assert code == 1 and result["reason"] == "environment_offline"
-    assert calls == [("portal", "printf")]
+    # Only the portal is enabled: a lost portal is reported and never retried.
+    assert code == 1 and result["state"] == "refused"
+    assert calls == [("portal", "tmux")]
 
 
 def test_unadmitted_allocation_can_retire_without_output_obligation(lease):  # noqa: F811
