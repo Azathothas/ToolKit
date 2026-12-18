@@ -52,7 +52,7 @@ R = None  # rdvlib, loaded by _lib()
 def _lib():
     global R
     if R is None:
-        from . import rdvlib
+        from dot_bridge.rendezvous import rdvlib
 
         R = rdvlib
     return R

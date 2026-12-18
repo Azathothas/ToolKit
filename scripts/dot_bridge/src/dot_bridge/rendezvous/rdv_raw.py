@@ -20,7 +20,7 @@ import os
 import sys
 import time
 
-from . import rdvlib as R
+from dot_bridge.rendezvous import rdvlib as R
 
 
 def chaos_every():

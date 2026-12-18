@@ -36,7 +36,7 @@ import sys
 import time
 import urllib.request
 
-from . import rdvlib as R
+from dot_bridge.rendezvous import rdvlib as R
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
