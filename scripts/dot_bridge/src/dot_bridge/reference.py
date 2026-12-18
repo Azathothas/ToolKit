@@ -1752,6 +1752,17 @@ rotations.
 COMPUTE = (
     """## Standalone compute and checkpoints
 
+Start a private draft with `dot_bridge compute up --ttl 2h --json`. It allocates the default draft on the
+verified configuration, starts the lease's own key-only SSH daemon and the bundled relay, and runs the
+R1 to R8 readiness checks over the owner portal. The result includes the handle, the checks and a
+profile-qualified `next_argv`. Without --json a ready lease prints one READY line.
+Open a shell or run a command with `dot_bridge compute ssh HANDLE -- id -un`, or attach to tmux `main`
+with `dot_bridge compute attach HANDLE`. Each call starts a fresh OpenSSH process whose ProxyCommand is
+`dot_bridge compute proxy HANDLE`. It opens one owner-portal WebSocket with the per-lease token.
+The relay accepts at most four connections at once. A scoped retry uses `dot_bridge compute up --resume HANDLE --json`.
+This release offers the portal route only. The tailnet and exec-tunnel routes report `route_not_enabled`.
+The platform's own sshd is never used.
+
 The lease SSH policy requires a fresh client key for portal and exec connections. Its private half stays
 on the operator's PC. The client pins the lease daemon's host key through the exec channel before READY.
 The tailnet control route uses Tailscale SSH. Tailnet identity and the tailnet SSH policy authorize the

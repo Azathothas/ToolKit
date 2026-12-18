@@ -538,6 +538,19 @@
       "--base-url",
       "--asb-url"
     ],
+    "compute attach": [
+      "-h --help",
+      "--json",
+      "--profile",
+      "--codex-home",
+      "--config",
+      "--allow-cross-profile",
+      "--allow-direct-refresh",
+      "--base-url",
+      "--asb-url",
+      "handle",
+      "--route"
+    ],
     "compute checkpoint": [
       "-h --help",
       "--json",
@@ -574,6 +587,18 @@
       "--asb-url",
       "--offline"
     ],
+    "compute proxy": [
+      "-h --help",
+      "--json",
+      "--profile",
+      "--codex-home",
+      "--config",
+      "--allow-cross-profile",
+      "--allow-direct-refresh",
+      "--base-url",
+      "--asb-url",
+      "handle"
+    ],
     "compute reap": [
       "-h --help",
       "--json",
@@ -587,6 +612,19 @@
       "handle",
       "--dry-run"
     ],
+    "compute ssh": [
+      "-h --help",
+      "--json",
+      "--profile",
+      "--codex-home",
+      "--config",
+      "--allow-cross-profile",
+      "--allow-direct-refresh",
+      "--base-url",
+      "--asb-url",
+      "handle",
+      "--route"
+    ],
     "compute status": [
       "-h --help",
       "--json",
@@ -598,6 +636,21 @@
       "--base-url",
       "--asb-url",
       "handle"
+    ],
+    "compute up": [
+      "-h --help",
+      "--json",
+      "--profile",
+      "--codex-home",
+      "--allow-cross-profile",
+      "--allow-direct-refresh",
+      "--base-url",
+      "--asb-url",
+      "--config --config-name",
+      "--ttl",
+      "--output",
+      "--route",
+      "--resume"
     ],
     "computer": [
       "-h --help",
@@ -2298,12 +2351,20 @@
     "scripts/dot_bridge/src/dot_bridge/cloud_worker_env.py names": "ARCCNqpWCQmhsmin98kKk/fOBscjCuQX4ppI0D8Jiac=",
     "scripts/dot_bridge/src/dot_bridge/cloud_worker_env.py routes": "DiCzapM0df6m8DcKxg1oPhRTUiaNaivLc0ZMtUKn7O0=",
     "scripts/dot_bridge/src/dot_bridge/cloud_worker_env.py state": "F8Ky5Cwi27jVBgjaygl/XFLvmaA0youp9qVybu/VS1U=",
+    "scripts/dot_bridge/src/dot_bridge/compute_admission.py errors": "IGGk1osnP9K8J5cQDN47PwvGzOiNHECBLjYkjL2TgX4=",
+    "scripts/dot_bridge/src/dot_bridge/compute_admission.py names": "bC2bzFX2pYBxIjxVMbP4Hq4V1PQJeUeapKzp5I9Utw0=",
     "scripts/dot_bridge/src/dot_bridge/compute_checkpoint.py errors": "pzcM+iuNPIMdETblchJbnC0XmVjXXRgGf0oAvWUY7+E=",
     "scripts/dot_bridge/src/dot_bridge/compute_checkpoint.py state": "MpvjdLmw7u+Mc3BZwgoHH94hkECzmC9cDngjCJEVVr8=",
     "scripts/dot_bridge/src/dot_bridge/compute_checkpoint_guest.py state": "OzlhkJQAGmfo9rTDAym7mlQb6xvkvrWgx6LWNyuHjTU=",
     "scripts/dot_bridge/src/dot_bridge/compute_draft.py errors": "ddtWzw8SUAQeklGAYYD/fK7tlVK/EfUr9Hsb4LSYTlA=",
+    "scripts/dot_bridge/src/dot_bridge/compute_keys.py environment": "XsFj0yIjc565/nwc0MN+TYlLaEeXtZSccCQnth/5+FA=",
+    "scripts/dot_bridge/src/dot_bridge/compute_keys.py state": "0htqQbHyMetfeWQUsAWcIohI+NjI1F3Y+445U2ZT5ZY=",
     "scripts/dot_bridge/src/dot_bridge/compute_lifecycle.py errors": "ddtWzw8SUAQeklGAYYD/fK7tlVK/EfUr9Hsb4LSYTlA=",
     "scripts/dot_bridge/src/dot_bridge/compute_lifecycle.py routes": "NHrHPRxpoCmEfGGOg18Kd6pQ/w45i/j/sn95WFgOjH4=",
+    "scripts/dot_bridge/src/dot_bridge/compute_maintenance.py state": "ip07xed/gSx7fUJPrQ6xtcFjLVCmNKTOUTtWYo+bB0g=",
+    "scripts/dot_bridge/src/dot_bridge/compute_session.py errors": "QYsXtFIrtxJlKxSBpTZ5Uievplit90LAinXaxH8+8no=",
+    "scripts/dot_bridge/src/dot_bridge/compute_session.py names": "xvLweAiMbZmUqku0g4BH6hOh8ueVvm+RPi/7GvhzVoM=",
+    "scripts/dot_bridge/src/dot_bridge/compute_session.py routes": "l4xPMItNdHxtXq5l/HvfDRq73Qk8AhGn+4fNaSlv2LI=",
     "scripts/dot_bridge/src/dot_bridge/container_lock.py errors": "/8weOYfuHMBxiy6BfUwTwKp8rXoGqaZAPe71+W2KfRY=",
     "scripts/dot_bridge/src/dot_bridge/container_lock.py state": "nGY+DXg2l1qWZ1CB9fnVynFLnJemG06+Jz61D3L6f4E=",
     "scripts/dot_bridge/src/dot_bridge/contract.py environment": "VJ69bpVJKcxzuDh74VPvJGBwlyJp0G3fgP6IT7xzEjs=",

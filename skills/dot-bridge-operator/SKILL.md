@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=be3fb68e8af2ef5c602d408eaaa091b43ee1dc933d09c55eb7f2afa69b9a263c -->
+<!-- bridge-sha256: PinnedSha256=e947d7aabab72bddeaf3f5633079237fbe4cb4cdd85889e520370eed1687cd0a -->
 
 # dot-bridge-operator
 
@@ -1988,6 +1988,7 @@ An unsupported path returns 404. Reinitialize an expired MCP session. Honor retr
 | `EnvironmentConfigService/ReadOnboardingDraft` |
 | `EnvironmentConfigService/UpdateConfigDraft` |
 | `EnvironmentService/ExecuteCommand` |
+| `EnvironmentService/ListPortals` |
 | `EnvironmentService/ListSkills` |
 | `EnvironmentService/ReadDirectory` |
 | `EnvironmentService/ReadEnvironmentInfo` |

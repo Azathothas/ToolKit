@@ -2514,6 +2514,60 @@ dot_bridge stats
 dot_bridge compute ls --offline
 ```
 
+### compute up
+
+`Allocate an owned draft and verify its SSH routes.`
+
+```sh
+dot_bridge compute up --ttl 2h --json
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `--config, --config-name CONFIG_NAME` | `optional` | `Exact owned configuration name.` |
+| `--ttl TTL` | `optional, default 2h` | `Maximum lifetime from allocation, for example 90m.` |
+| `--output OUTPUT` | `optional, repeatable` | `Workspace-relative checkpoint output. Repeat for multiple paths.` |
+| `--route {auto,portal}` | `optional, default auto` | `Preferred SSH route.` |
+| `--resume HANDLE` | `optional` | `Verify an existing compute allocation again.` |
+
+### compute ssh
+
+`Open SSH or run the command after --.`
+
+```sh
+dot_bridge compute ssh HANDLE -- id -un
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `HANDLE` | `required` | `The compute lease handle.` |
+| `--route {auto,portal}` | `optional, default auto` | `Select a verified SSH route.` |
+
+### compute attach
+
+`Attach to tmux main.`
+
+```sh
+dot_bridge compute attach HANDLE
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `HANDLE` | `required` | `The compute lease handle.` |
+| `--route {auto,portal}` | `optional, default auto` | `Select a verified SSH route.` |
+
+### compute proxy
+
+`OpenSSH ProxyCommand used by compute ssh: copy stdio over the lease's owner portal.`
+
+```sh
+dot_bridge compute proxy HANDLE
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `HANDLE` | `required` | `The compute lease handle.` |
+
 ### compute ls
 
 `List profile resources, reservations and their management commands.`
@@ -5288,6 +5342,17 @@ rotations.
 
 ## Standalone compute and checkpoints
 
+Start a private draft with `dot_bridge compute up --ttl 2h --json`. It allocates the default draft on the
+verified configuration, starts the lease's own key-only SSH daemon and the bundled relay, and runs the
+R1 to R8 readiness checks over the owner portal. The result includes the handle, the checks and a
+profile-qualified `next_argv`. Without --json a ready lease prints one READY line.
+Open a shell or run a command with `dot_bridge compute ssh HANDLE -- id -un`, or attach to tmux `main`
+with `dot_bridge compute attach HANDLE`. Each call starts a fresh OpenSSH process whose ProxyCommand is
+`dot_bridge compute proxy HANDLE`. It opens one owner-portal WebSocket with the per-lease token.
+The relay accepts at most four connections at once. A scoped retry uses `dot_bridge compute up --resume HANDLE --json`.
+This release offers the portal route only. The tailnet and exec-tunnel routes report `route_not_enabled`.
+The platform's own sshd is never used.
+
 The lease SSH policy requires a fresh client key for portal and exec connections. Its private half stays
 on the operator's PC. The client pins the lease daemon's host key through the exec channel before READY.
 The tailnet control route uses Tailscale SSH. Tailnet identity and the tailnet SSH policy authorize the
@@ -5511,6 +5576,7 @@ worker_lost.
 | `EnvironmentConfigService/ReadOnboardingDraft` |
 | `EnvironmentConfigService/UpdateConfigDraft` |
 | `EnvironmentService/ExecuteCommand` |
+| `EnvironmentService/ListPortals` |
 | `EnvironmentService/ListSkills` |
 | `EnvironmentService/ReadDirectory` |
 | `EnvironmentService/ReadEnvironmentInfo` |

@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Manage cloud workers and snapshots. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check slot lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=4bb1685a6f6207037657bf19137e4c7debf9fccdbf7462a8b3d3e1afd0ba095d -->
+<!-- bridge-sha256: PinnedSha256=d840353e049f58d99bc33d8273ea6b35c7b2c5c6f5103c135ea7a001ed93ad7e -->
 
 # dot-bridge-cloud
 
@@ -394,6 +394,60 @@ dot_bridge computer status
 ```sh
 dot_bridge compute ls --offline
 ```
+
+### compute up
+
+`Allocate an owned draft and verify its SSH routes.`
+
+```sh
+dot_bridge compute up --ttl 2h --json
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `--config, --config-name CONFIG_NAME` | `optional` | `Exact owned configuration name.` |
+| `--ttl TTL` | `optional, default 2h` | `Maximum lifetime from allocation, for example 90m.` |
+| `--output OUTPUT` | `optional, repeatable` | `Workspace-relative checkpoint output. Repeat for multiple paths.` |
+| `--route {auto,portal}` | `optional, default auto` | `Preferred SSH route.` |
+| `--resume HANDLE` | `optional` | `Verify an existing compute allocation again.` |
+
+### compute ssh
+
+`Open SSH or run the command after --.`
+
+```sh
+dot_bridge compute ssh HANDLE -- id -un
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `HANDLE` | `required` | `The compute lease handle.` |
+| `--route {auto,portal}` | `optional, default auto` | `Select a verified SSH route.` |
+
+### compute attach
+
+`Attach to tmux main.`
+
+```sh
+dot_bridge compute attach HANDLE
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `HANDLE` | `required` | `The compute lease handle.` |
+| `--route {auto,portal}` | `optional, default auto` | `Select a verified SSH route.` |
+
+### compute proxy
+
+`OpenSSH ProxyCommand used by compute ssh: copy stdio over the lease's owner portal.`
+
+```sh
+dot_bridge compute proxy HANDLE
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `HANDLE` | `required` | `The compute lease handle.` |
 
 ### compute ls
 
