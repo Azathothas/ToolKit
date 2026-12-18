@@ -576,3 +576,25 @@ def test_concurrent_live_proof_prefers_a_refusal_over_an_outage(lease, monkeypat
     monkeypatch.setattr(admission, "proof", Mock())
     monkeypatch.setattr(compute_lifecycle, "grant_deadline", Mock(return_value=123.0))
     assert admission.live_proof(lease.m, HANDLE, lease.m.record(HANDLE)) == ({"boot_id": "boot-1"}, 123.0)
+
+
+def test_unavailable_classification():
+    from dot_bridge.errors import AsbRpcError
+
+    def rpc(code, status=200):
+        exc = AsbRpcError.__new__(AsbRpcError)
+        exc.rpc_code, exc.status_code = code, status
+        return exc
+
+    assert admission.unavailable(httpx.ConnectError("x"))
+    assert admission.unavailable(rpc("UNAVAILABLE")) and admission.unavailable(rpc(14))
+    assert admission.unavailable(rpc("INTERNAL", 503))
+    for definitive in (rpc("PERMISSION_DENIED"), rpc("NOT_FOUND", 404), BridgeError("x")):
+        assert not admission.unavailable(definitive)
+
+
+def test_connect_refusal_names_the_handle(lease, monkeypatch):  # noqa: F811
+    admitted_row(lease)
+    monkeypatch.setattr(admission, "live_proof", Mock(side_effect=BridgeError("x", code="asb_rpc_error")))
+    out, code = admission.connect(lease.m, args_for())
+    assert code == 1 and out["handle"] == HANDLE and out["reason"] == "asb_rpc_error"

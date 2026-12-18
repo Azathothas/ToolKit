@@ -321,10 +321,14 @@ def recent(member, worker, now, monotonic):
 
 
 def unavailable(exc):
-    """Only a transport failure or a 502/503/504 from the authority counts as unavailable."""
-    return isinstance(exc, (httpx.TransportError, ConnectionError, TimeoutError)) or getattr(
-        exc, "status_code", None
-    ) in (502, 503, 504)
+    """Only a transport failure, a 502/503/504, or an UNAVAILABLE/DEADLINE_EXCEEDED RPC status from the
+    authority counts as unavailable. Every other refusal is definitive."""
+    rpc = str(getattr(exc, "rpc_code", "") or "").upper()
+    return (
+        isinstance(exc, (httpx.TransportError, ConnectionError, TimeoutError))
+        or getattr(exc, "status_code", None) in (502, 503, 504)
+        or rpc in ("14", "UNAVAILABLE", "4", "DEADLINE_EXCEEDED")
+    )
 
 
 def live_proof(manager, worker, row):
@@ -547,7 +551,7 @@ def launch(manager, args):
 
 def connect(manager, args):
     worker = args.handle
-    out = compute_lifecycle.result(manager.home, state="refused", reason="unverified_lease")
+    out = compute_lifecycle.result(manager.home, worker, state="refused", reason="unverified_lease")
     try:
         with operation(manager, worker):
             row = manager.record(worker)
