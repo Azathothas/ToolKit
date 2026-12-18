@@ -335,3 +335,21 @@ def test_guest_scripts_parse_as_posix_shell(name):
     assert subprocess.run([shell, "-n", "-c", script], capture_output=True).returncode == 0
     if name == "RELAY":
         compile(script.split("-c '", 1)[1].rsplit("'", 1)[0], "relay-wait", "exec")
+
+
+def test_proxy_admits_a_lease_under_certification(lease, monkeypatch):  # noqa: F811
+    row = lease.row
+    row["compute"].update(admission="allocating", ssh={"origin": "https://lease.chatgpt.site"})
+    lease.m._store(HANDLE, row)
+    with pytest.raises(BridgeError):
+        session.proxy(lease.m, HANDLE)
+    row["compute"]["admission"] = "certifying"
+    lease.m._store(HANDLE, row)
+    monkeypatch.setattr(session, "portal_token", lambda directory: "a" * 64)
+    monkeypatch.setattr(session.compute_keys, "directory", lambda *a, **k: __import__("contextlib").nullcontext())
+    opened = Mock()
+    monkeypatch.setattr(session.compute_transport, "portal_socket", opened)
+    monkeypatch.setattr(session.compute_transport, "pump", Mock())
+    monkeypatch.setattr(session.compute_transport, "stdio", lambda: (None, None))
+    session.proxy(lease.m, HANDLE)
+    assert opened.call_args.args[1:] == ("https://lease.chatgpt.site", "a" * 64)

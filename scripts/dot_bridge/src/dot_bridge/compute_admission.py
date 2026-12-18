@@ -225,6 +225,10 @@ def admit(manager, worker, row):
         manager._store(worker, row)
         return derive(manager, worker, row)
     compute_session.setup(manager, worker, row)
+    # compute proxy (started by each certification SSH process) admits "certifying" and "observed" leases.
+    if member.get("admission") != "observed":
+        member["admission"] = "certifying"
+        manager._store(worker, row)
     checks = {"R1": observe(lambda: proof(manager, worker, row, running=True))}
     require(checks["R1"]["ok"], "Draft identity changed during setup.")
 
