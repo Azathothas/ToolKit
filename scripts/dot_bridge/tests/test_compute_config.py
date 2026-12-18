@@ -185,7 +185,7 @@ def test_compute_update_honours_a_supplied_digest(tmp_path, monkeypatch):
         cwe.cloudenv_command(
             service, tmp_path, "update", config_name=cwe.COMPUTE_CONFIG_NAME, expected_upgrade="b" * 64
         )
-    assert caught.value.code == "consent_mismatch"
+    assert "changed since cloudenv verify offered" in str(caught.value)
     assert "UpdateConfigDraft" not in service.names() and not published.called
     cwe.cloudenv_command(service, tmp_path, "update", config_name=cwe.COMPUTE_CONFIG_NAME, expected_upgrade=offered)
     assert "UpdateConfigDraft" in service.names() and published.called
@@ -195,7 +195,7 @@ def test_create_never_converges_an_existing_compute_configuration(tmp_path, monk
     service, published = converge(monkeypatch, compute_config(install_script="echo older compute recipe"))
     with pytest.raises(cwe.CloudEnvConfigError) as caught:
         cwe.cloudenv_command(service, tmp_path, "create", config_name=cwe.COMPUTE_CONFIG_NAME)
-    assert caught.value.code == "config_exists"
+    assert "exists with other content" in str(caught.value)
     assert "UpdateConfigDraft" not in service.names() and not published.called
 
 

@@ -2078,8 +2078,7 @@ def _create_compute(asb, service, home, spec, wait, timeout_s, show_ids, *, expe
         checks = verify(cfg, spec)["checks"]
         if expected is not None and expected != _upgrade_revision(cfg, spec, rebake=not published):
             raise CloudEnvConfigError(
-                "The compute configuration changed since cloudenv verify offered this update. Run verify again.",
-                code="consent_mismatch",
+                "The compute configuration changed since cloudenv verify offered this update. Run verify again."
             )
         if not published or not verify(cfg, spec)["ok"]:
             if not all(checks[k] for k in ("owned", "private", "provider_caas", "no_secrets")):
@@ -2087,8 +2086,7 @@ def _create_compute(asb, service, home, spec, wait, timeout_s, show_ids, *, expe
             if not created and verb == "create" and not (checks["content_current"] and checks["portal_current"]):
                 raise CloudEnvConfigError(
                     "The compute configuration exists with other content. Run cloudenv verify --config-name, then "
-                    "the update it offers.",
-                    code="config_exists",
+                    "the update it offers."
                 )
             if not (checks["content_current"] and checks["portal_current"]):
                 cfg = service.update(config_id, spec, expected_upgrade=expected)
@@ -2744,7 +2742,9 @@ def _snapshot_lease(asb, config_id, name=CONFIG_NAME):
                     raise CloudEnvBusyError("The selected configuration has a draft.", retry_after=120)
                 if cfg.get("id") != config_id or cfg.get("name") != name or not verify(cfg, build_spec())["ok"]:
                     raise CloudEnvConfigError("Cannot verify the selected snapshot configuration.")
-                _check_bake_source(_pending_record(_snapshot_pending(home, name)), cfg, replace(build_spec(), name=name))
+                _check_bake_source(
+                    _pending_record(_snapshot_pending(home, name)), cfg, replace(build_spec(), name=name)
+                )
                 row["config_name"] = cfg["name"]
                 try:
                     manager._create(None, row, lambda: manager._store(worker, row))
