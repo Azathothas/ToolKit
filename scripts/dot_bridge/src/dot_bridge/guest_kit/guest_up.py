@@ -25,6 +25,10 @@ CONTROL = "guest.sock"
 ACTIONS = ("up", "stop", "restart", "kill", "status", "ident")
 
 
+class PodnetUnavailable(RuntimeError):
+    """The optional router could not start or provide verified HTTPS egress."""
+
+
 def run(*argv, **kwargs):
     return subprocess.run(argv, check=True, **kwargs)
 
@@ -58,9 +62,15 @@ def identity():
 def boot(network, config):
     verify.verify_kit(INBOX, podnet=network == "podnet")
     allocation = json.loads((LEASE / "allocation.json").read_bytes())
-    aff = sorted(os.sched_getaffinity(0))
-    if len(aff) < allocation["cpus"]:
-        raise ValueError("container affinity fell below the recorded guest size")
+    import sizing
+
+    minimum_disk = int(Path("/releases/image-size").read_text())
+    if minimum_disk <= 0 or allocation["disk_bytes"] < minimum_disk:
+        raise ValueError("requested disk is smaller than the pinned guest image")
+    limits, affinity = sizing.measure(LEASE)
+    aff = sorted(affinity)
+    if limits[0] < allocation["cpus"] or limits[1] < allocation["mem_mib"] * sizing.MIB:
+        raise ValueError("container limits fell below the recorded guest size")
     cmd = [
         "taskset",
         "-c",
@@ -104,7 +114,12 @@ def boot(network, config):
         podnet.atomic_data(kit, "SHA256SUMS", ("\n".join(rows) + "\n").encode())
         cmd.extend(["--kit", str(kit)])
     with (LEASE / "installer.log").open("ab") as log:
-        run(*cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, timeout=900)
+        try:
+            run(*cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, timeout=900)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+            if network == "podnet":
+                raise PodnetUnavailable("guest did not start with podnet") from exc
+            raise
     observed = identity()
     if network == "passt":
         from urllib.parse import urlsplit
@@ -141,9 +156,23 @@ def check_guest(network, config, observed=None):
     import shlex
 
     program = (HERE / "trust.py").read_text()
-    ssh(shlex.join(["python3", "-I", "-c", program, config["ca_sha256"], network]), input=cert, timeout=120)
+    import base64
+    import hashlib
+
+    allowed = []
+    for path in (INBOX / "authorized_keys", VM / "key.pub"):
+        fields = path.read_text().strip().split()
+        if len(fields) < 2 or fields[0] != "ssh-ed25519":
+            raise ValueError("invalid guest login key")
+        allowed.append(hashlib.sha256(base64.b64decode(fields[1], validate=True)).hexdigest())
+    ssh(shlex.join(["python3", "-I", "-c", program, config["ca_sha256"], network, *allowed]), input=cert, timeout=120)
     ssh("sync", timeout=30)
-    ssh("curl -fsSL --max-time 20 -o /dev/null https://pypi.org/simple/pip/", timeout=30)
+    try:
+        ssh("curl -fsSL --max-time 20 -o /dev/null https://pypi.org/simple/pip/", timeout=30)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+        if network == "podnet":
+            raise PodnetUnavailable("podnet egress unavailable") from exc
+        raise
     return {**observed, "network": network}
 
 
@@ -166,8 +195,12 @@ def supervisor():
                     if action in ("passt", "podnet"):
                         reply = boot(action, settings)
                         active = action
-                    elif action == "check" and active:
-                        reply = check_guest(active, settings)
+                    elif action == "check":
+                        if active:
+                            verify.verify_kit(INBOX, podnet=active == "podnet")
+                            reply = check_guest(active, settings)
+                        else:
+                            reply = {"state": "idle"}
                     elif action in ("status", "ident"):
                         reply = identity()
                     elif action == "stop":
@@ -214,6 +247,8 @@ def call(root, action):
                 raise TimeoutError("guest supervisor did not exit")
         finally:
             os.close(fd)
+    if result.get("error") == "PodnetUnavailable":
+        raise PodnetUnavailable("podnet egress or startup failed")
     if "error" in result:
         raise RuntimeError("guest operation failed: " + result["error"])
     return result
@@ -227,8 +262,9 @@ def spawn(root):
         (root / sub).mkdir(mode=0o700, exist_ok=True)
         podnet.private_directory(root / sub)
     # Mount the package read-only. The private installer only sees this lease's PID table and writable files.
+    baked_helper = root.parent / "compute-guest-in/bwrap"
     argv = [
-        "bwrap",
+        str(baked_helper) if baked_helper.is_file() else "bwrap",
         "--unshare-user",
         "--uid",
         str(os.getuid()),
@@ -289,6 +325,14 @@ def spawn(root):
         for key in ("PATH", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "SSL_CERT_FILE")
         if key in os.environ
     }
+    cache = root.parent / "compute-guest-in/releases"
+    podnet.private_directory(cache)
+    argv.extend(["--ro-bind", str(cache), "/releases", "--ro-bind", str(HERE / "release_cache.py"), "/tools/curl"])
+    if env.get("SSL_CERT_FILE"):
+        bundle = Path(env["SSL_CERT_FILE"]).resolve(strict=True)
+        if not bundle.is_file():
+            raise ValueError("invalid container certificate bundle")
+        argv.extend(["--ro-bind", str(bundle), "/tls/bundle.pem", "--setenv", "SSL_CERT_FILE", "/tls/bundle.pem"])
     argv.extend(["/usr/bin/python3", "-IB", "/kit/guest_up.py", "_serve"])
     (root / CONTROL).unlink(missing_ok=True)
     log_fd = os.open(root / "namespace.log", os.O_APPEND | os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
@@ -298,13 +342,13 @@ def spawn(root):
         if proc.poll() is not None:
             raise RuntimeError("guest namespace failed to start")
         if (root / CONTROL).exists():
-            return
+            return proc
         time.sleep(0.1)
     proc.terminate()
     raise TimeoutError("guest namespace did not start")
 
 
-def main():
+def main(*, receipt=False):
     import fcntl
 
     if sys.argv[1:] == ["_serve"]:
@@ -325,11 +369,25 @@ def main():
     os.umask(0o077)
     with os.fdopen(os.open(root / "guest.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "r+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        print(json.dumps(lifecycle(root, args)))
+        result = lifecycle(root, args)
+        if "host_key" in result:
+            import endpoint
+
+            result.update(endpoint.router(root, verify.read_pins()))
+            if not receipt:
+                import base64
+                import hashlib
+
+                wire = base64.b64decode(result.pop("host_key").split()[1], validate=True)
+                result["host_fingerprint"] = "SHA256:" + base64.b64encode(
+                    hashlib.sha256(wire).digest()
+                ).decode().rstrip("=")
+        print(json.dumps(result))
 
 
 def lifecycle(root, args):
     action = args.action
+    fallback = False
     try:
         # A listening supervisor with an unresponsive guest still owns the namespace.
         if action != "up":
@@ -343,7 +401,15 @@ def lifecycle(root, args):
                 for key in ("net", "size", "ram_percent", "ca_sha256"):
                     if getattr(args, key) is not None and getattr(args, key) != config[key]:
                         raise ValueError("guest settings differ from the existing lease")
-            return call(root, "check")
+            result = call(root, "check")
+            if result.get("state") != "idle":
+                return result
+            call(root, "kill")
+    except PodnetUnavailable:
+        if action != "up":
+            raise
+        call(root, "stop")
+        fallback = True
     except (FileNotFoundError, ConnectionRefusedError):
         if action in ("kill", "stop", "status"):
             return {"state": "stopped"}
@@ -361,7 +427,11 @@ def lifecycle(root, args):
         config = dict(
             net=args.net or "passt", size=args.size, ram_percent=args.ram_percent or 80, ca_sha256=args.ca_sha256
         )
-        podnet.atomic_data(root, settings_path.name, json.dumps(config).encode())
+        if (root / "vm/root.ext4").exists():
+            raise ValueError("existing guest disk lost its settings")
+        import trust
+
+        trust.anchor((root / "in/proxy-ca.pem").read_bytes(), config["ca_sha256"])
     plan = root / "allocation.json"
     if not plan.exists():
         argv = [sys.executable, "-IB", str(HERE / "sizing.py"), "--ram-percent", str(config["ram_percent"])]
@@ -369,7 +439,9 @@ def lifecycle(root, args):
             argv += ["--size", config["size"]]
         data = run(*argv, capture_output=True).stdout
         podnet.atomic_data(root, plan.name, data)
-    networks = ["podnet", "passt"] if config["net"] == "podnet" else ["passt"]
+    if not settings_path.exists():
+        podnet.atomic_data(root, settings_path.name, json.dumps(config).encode())
+    networks = ["podnet", "passt"] if config["net"] == "podnet" and not fallback else ["passt"]
     for net in networks:
         try:
             verify.verify_kit(root / "in", podnet=net == "podnet")
@@ -380,10 +452,13 @@ def lifecycle(root, args):
         spawn(root)
         try:
             return call(root, net)
-        except Exception:
+        except PodnetUnavailable:
             call(root, "kill")
             if net != "podnet":
                 raise
+        except Exception:
+            call(root, "kill")
+            raise
     raise RuntimeError("guest failed on all configured networks")
 
 

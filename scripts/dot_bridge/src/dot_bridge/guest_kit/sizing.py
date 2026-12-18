@@ -68,6 +68,21 @@ def plan(available, affinity, *, ram_percent=80, size=None, payer="dots", kind="
     return dict(name=name, cpus=cpus, cpu_list=sorted(affinity)[:cpus], mem_mib=mem_mib, disk_bytes=disk_gb * GB)
 
 
+def measure(workspace):
+    affinity = os.sched_getaffinity(0)
+    total = re.search(r"^MemTotal:\s+([0-9]+) kB$", Path("/proc/meminfo").read_text(), re.M)
+    membership = re.search(r"^0::(/.*)$", Path("/proc/self/cgroup").read_text(), re.M)
+    if total is None or membership is None:
+        raise ValueError("cannot read MemTotal or unified cgroup membership")
+    limits = envelope(
+        affinity,
+        int(total[1]) * 1024,
+        shutil.disk_usage(workspace).free,
+        groups(Path("/sys/fs/cgroup"), membership[1]),
+    )
+    return limits, affinity
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ram-percent", type=int, choices=(80, 90), default=80)
@@ -75,17 +90,7 @@ def main():
     parser.add_argument("--kind", choices=("draft", "fork", "cloud", "wsl"), default="draft")
     parser.add_argument("--payer", choices=("dots", "codex"), default="dots")
     args = parser.parse_args()
-    affinity = os.sched_getaffinity(0)
-    total = re.search(r"^MemTotal:\s+([0-9]+) kB$", Path("/proc/meminfo").read_text(), re.M)
-    membership = re.search(r"^0::(/.*)$", Path("/proc/self/cgroup").read_text(), re.M)
-    if total is None or membership is None:
-        parser.error("cannot read MemTotal or unified cgroup membership")
-    limits = envelope(
-        affinity,
-        int(total[1]) * 1024,
-        shutil.disk_usage("/workspace").free,
-        groups(Path("/sys/fs/cgroup"), membership[1]),
-    )
+    limits, affinity = measure("/workspace")
     print(json.dumps(plan(limits, affinity, **vars(args))))
 
 

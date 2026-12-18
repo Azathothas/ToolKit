@@ -70,9 +70,33 @@ def install(path, data):
 def main():
     if os.getuid() != 0 or not Path("/sys/block/ubda").is_dir():
         raise ValueError("guest trust setup requires the UML guest")
-    fingerprint, net = sys.argv[1:]
+    fingerprint, net, *authorized = sys.argv[1:]
     if net not in {"podnet", "passt"}:
         raise ValueError("invalid guest network")
+    if authorized:
+        # Check effective login keys through the pinned session. Never return their contents.
+        import base64
+
+        allowed = set(authorized)
+        for home in (Path("/root"), Path("/home/agent")):
+            seen = set()
+            for line in (home / ".ssh/authorized_keys").read_text().splitlines():
+                if not line.strip() or line.lstrip().startswith("#"):
+                    continue
+                fields = line.split()
+                if len(fields) < 2 or fields[0] != "ssh-ed25519":
+                    raise ValueError("unexpected guest login key")
+                seen.add(hashlib.sha256(base64.b64decode(fields[1], validate=True)).hexdigest())
+            if not seen or not seen <= allowed or (home.name == "agent" and authorized[0] not in seen):
+                raise ValueError("guest login keys changed")
+    ssh_cfg = Path("/etc/ssh/sshd_config.d/00-compute-guest.conf")
+    install(
+        ssh_cfg,
+        b"AuthenticationMethods publickey\nPubkeyAuthentication yes\nPasswordAuthentication no\n"
+        b"KbdInteractiveAuthentication no\nGatewayPorts no\n",
+    )
+    subprocess.run(["/usr/sbin/sshd", "-t"], check=True)
+    subprocess.run(["systemctl", "reload", "ssh"], check=True)
     pem = anchor(sys.stdin.buffer.read(), fingerprint)
     target = Path("/usr/local/share/ca-certificates/compute-proxy.crt")
     install(target, pem)
@@ -80,24 +104,43 @@ def main():
     # Check presence and validity in the actual trust store, including after an interrupted install.
     anchor(Path(BUNDLE).read_bytes(), fingerprint)
     subprocess.run(["openssl", "verify", "-CAfile", BUNDLE, str(target)], check=True)
-    registry = Path("/etc/docker/certs.d/registry-1.docker.io/ca.crt")
+    registry = Path("/etc/docker/certs.d/registry-1.docker.io/compute-proxy.crt")
     install(registry, pem)
     cfg = Path("/etc/environment")
     settings = VARIABLES.copy()
+    proxy = "http://127.0.0.1:3128"
+    apt_path = Path("/etc/apt/apt.conf.d/91compute-guest-proxy")
+    docker_path = Path("/etc/systemd/system/docker.service.d/compute-guest-proxy.conf")
+    before = cfg.read_text() if cfg.exists() else ""
     if net == "passt":
-        proxy = "http://127.0.0.1:3128"
+        settings["NODE_USE_ENV_PROXY"] = "1"
         install(
-            Path("/etc/apt/apt.conf.d/91compute-guest-proxy"),
+            apt_path,
             f'Acquire::http::Proxy "{proxy}";\nAcquire::https::Proxy "{proxy}";\n'.encode(),
         )
         docker_env = f"[Service]\nEnvironment=HTTP_PROXY={proxy} HTTPS_PROXY={proxy} NO_PROXY=localhost,127.0.0.1\n"
-        if install(Path("/etc/systemd/system/docker.service.d/compute-guest-proxy.conf"), docker_env.encode()):
+        changed = install(docker_path, docker_env.encode())
+        loaded = subprocess.run(
+            ["systemctl", "show", "docker", "--property=Environment", "--value"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        if changed or f"HTTPS_PROXY={proxy}" not in loaded.stdout.split():
             subprocess.run(["systemctl", "daemon-reload"], check=True)
             subprocess.run(["systemctl", "restart", "docker"], check=True, timeout=60)
         settings.update(
             dict.fromkeys(("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"), "http://127.0.0.1:3128")
         )
-    install(cfg, environment(cfg.read_text() if cfg.exists() else "", settings).encode())
+    else:
+        managed = {f"{key}={proxy}" for key in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy")}
+        before = "\n".join(line for line in before.splitlines() if line not in managed)
+        apt_path.unlink(missing_ok=True)
+        if docker_path.exists():
+            docker_path.unlink()
+            subprocess.run(["systemctl", "daemon-reload"], check=True)
+            subprocess.run(["systemctl", "restart", "docker"], check=True, timeout=60)
+    install(cfg, environment(before, settings).encode())
     os.sync()
 
 

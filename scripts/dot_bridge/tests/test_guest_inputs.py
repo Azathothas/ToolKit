@@ -97,7 +97,7 @@ def test_router_failure_restarts_under_passt(tmp_path, monkeypatch):
         if action == "check":
             raise ConnectionRefusedError
         if action == "podnet":
-            raise RuntimeError("egress")
+            raise guest_up.PodnetUnavailable("egress")
         return {"network": action}
 
     monkeypatch.setattr(guest_up, "call", call)
