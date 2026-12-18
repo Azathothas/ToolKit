@@ -1,0 +1,426 @@
+"""Control a lease's UML kit using the authenticated environment service."""
+
+import base64
+import hashlib
+import json
+import re
+from pathlib import Path
+
+from . import compute_keys
+from .cloud_worker_env import require_compute_config
+from .compute_draft import local, operation, require
+from .compute_session import handle_of
+
+KIT = Path(__file__).with_name("guest_kit")
+FILES = (
+    "release_cache.py",
+    "endpoint.py",
+    "guest-up",
+    "guest_up.py",
+    "sizing.py",
+    "verify.py",
+    "ssh_client.py",
+    "trust.py",
+    "podnet.py",
+    "pins.env",
+    "tls_drill.sh",
+)
+
+
+def payload():
+    return {name: (KIT / name).read_bytes().replace(b"\r\n", b"\n") for name in FILES}
+
+
+def execute(manager, row, argv, timeout):
+    reply = manager.service.execute(
+        row["environment_id"], argv, cwd="/workspace", output_bytes_cap=8192, timeout_ms=timeout * 1000
+    )
+    require(reply.get("exit_code") == 0, "Guest kit operation failed. Check the lease inbox and private installer log.")
+    return reply["stdout"].strip()
+
+
+def prepare(manager, worker, row, net):
+    local(manager, worker, row)
+    spec = row["compute"]["publication"]["manifest"]
+    manifest_check = """
+import hashlib,json,sys
+from pathlib import Path
+raw=(Path.home()/".local/share/dot-bridge-cloud-worker/compute-manifest.json").read_bytes()
+if hashlib.sha256(raw).hexdigest()!=sys.argv[1]: raise ValueError("publication changed")
+files=json.loads(raw)["files"]
+required=("setup.sh","kit.pin","debugfs","resize2fs","e2fsck","proxy-ca.pem","proxy-ca.sha256","bwrap","releases")
+if not all("uml/"+n in files for n in required):
+    raise ValueError("guest inbox is not part of the approved publication")
+"""
+    execute(manager, row, ["python3", "-IB", "-c", manifest_check, spec], 30)
+    public = compute_keys.identity(manager.home, worker)
+    data = {name: base64.b64encode(body).decode("ascii") for name, body in payload().items()}
+    fingerprint = execute(
+        manager,
+        row,
+        ["python3", "-IB", "-c", (KIT / "stage.py").read_text(encoding="utf8"), worker, public, json.dumps(data), net],
+        180,
+    )
+    require(re.fullmatch("[a-f0-9]{64}", fingerprint), "Guest CA fingerprint unavailable.")
+    return fingerprint
+
+
+VERIFY = """
+import hashlib,json,os,stat,sys
+from pathlib import Path
+root = Path("/workspace") / sys.argv[1] / "kit"
+if root != root.resolve(strict=True): raise ValueError("unexpected kit directory")
+for name,digest in json.loads(sys.argv[2]).items():
+    path=root/name
+    info=path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o022 or info.st_uid != os.getuid():
+        raise ValueError("invalid guest kit file")
+    if hashlib.sha256(path.read_bytes()).hexdigest()!=digest: raise ValueError("guest kit changed")
+import runpy
+sys.argv=[str(root/"guest_up.py"),*sys.argv[3:],"--lease",sys.argv[1]]
+runpy.run_path(str(root/"guest_up.py"))["main"](receipt=True)
+"""
+
+
+def control(manager, worker, row, action, *options):
+    require(
+        handle_of(worker) == worker and action in {"up", "stop", "restart", "kill", "ident", "status"},
+        "Invalid guest operation.",
+    )
+    local(manager, worker, row)
+    hashes = {name: hashlib.sha256(data).hexdigest() for name, data in payload().items()}
+    argv = ["python3", "-IB", "-c", VERIFY, worker, json.dumps(hashes), action, *options]
+    data = json.loads(execute(manager, row, argv, 2100 if action in {"up", "restart"} else 180))
+    require(isinstance(data, dict), "Invalid guest kit response.")
+    local(manager, worker, row)
+    return data
+
+
+def command(manager, args):
+    from .compute_session import resolve_handle
+
+    worker = resolve_handle(manager, args.handle)
+    with operation(manager, worker):
+        row = manager.record(worker)
+        require(row and row.get("state") == "running", "Compute lease is unavailable.")
+        member = row["compute"]
+        require_compute_config((member.get("publication") or {}).get("name"))
+        require("guest_options" in member, "This lease runs in plain container mode.")
+        from .compute_draft import access
+
+        access(manager, worker, row)
+        opts = []
+        if args.guest_action in ("stop", "kill", "restart"):
+            member["admission"] = "incomplete"
+            member["admission_revision"] = member.get("admission_revision", 0) + 1
+            for key in ("proof", "tickets", "routes", "checks"):
+                member.pop(key, None)
+            manager._store(worker, row)
+        if args.guest_action == "up":
+            requested_net = args.net or member["guest_options"]["net"]
+            fingerprint = prepare(manager, worker, row, requested_net)
+            reserve_allocation(manager, worker, row, requested_net, args.ram_percent or 80, args.size)
+            opts += ["--ca-sha256", fingerprint]
+        for key, flag in (("net", "--net"), ("ram_percent", "--ram-percent"), ("size", "--size")):
+            if (value := getattr(args, key)) is not None:
+                opts += [flag, str(value)]
+        data = control(manager, worker, row, args.guest_action, *opts)
+        if "host_key" in data:
+            observed = {k: data[k] for k in ("name", "machine_id", "host_key")}
+            compute_keys.fingerprint(observed["host_key"])
+            require(re.fullmatch("[a-f0-9]{32}", observed["machine_id"]), "Invalid guest machine identity.")
+            require(re.fullmatch("[a-z0-9][a-z0-9-]{0,62}", observed["name"]), "Invalid guest name.")
+            previous = member.get("uml_identity")
+            require(previous in (None, observed), "The recorded UML identity changed.")
+            member["uml_identity"] = observed
+            if args.net:
+                member["guest_net"] = args.net
+            manager._store(worker, row)
+            data = {k: v for k, v in data.items() if k not in {"machine_id", "host_key"}}
+            data["host_fingerprint"] = compute_keys.fingerprint(observed["host_key"])
+        out = {"handle": worker, **data}
+        if args.guest_action in ("up", "restart"):
+            from .compute_admission import prefix
+
+            out["next_argv"] = prefix(manager) + ["up", "--resume", worker]
+        return out, 0
+
+
+DIRECT = """
+import os,shlex,sys
+from pathlib import Path
+root=Path("/workspace")/sys.argv[1]
+known=root/"known_hosts"
+key=root/"vm/key"
+if any(p!=p.resolve(strict=True) for p in (known,key)): raise ValueError("unexpected guest key path")
+if known.read_text()!="[127.0.0.1]:2022 "+sys.argv[2]+"\\n": raise ValueError("guest host key changed")
+os.execv("/usr/bin/ssh",["ssh","-F","/dev/null","-T","-o","StrictHostKeyChecking=yes",
+    "-o","UserKnownHostsFile="+str(known),"-o","GlobalKnownHostsFile=/dev/null","-o","UpdateHostKeys=no",
+    "-o","IdentitiesOnly=yes","-o","IdentityAgent=none","-o","BatchMode=yes","-o","ConnectTimeout=5",
+    "-o","ClearAllForwardings=yes","-i",str(key),"-p","2022","agent@127.0.0.1",shlex.join(sys.argv[3:])])
+"""
+
+
+def direct(manager, row, argv, **kwargs):
+    worker = row["compute"]["generation"]
+    local(manager, worker, row)
+    host = row["compute"]["uml_identity"]["host_key"]
+    compute_keys.fingerprint(host)
+    return manager.service.execute(
+        row["environment_id"], ["python3", "-IB", "-c", DIRECT, worker, host, *argv], **kwargs
+    )
+
+
+def seen(manager, worker, row, action="ident", *options):
+    from .compute_session import Replaced
+
+    data = control(manager, worker, row, action, *options)
+    observed = {k: data[k] for k in ("host_key", "machine_id", "name")}
+    fingerprint = compute_keys.fingerprint(observed["host_key"])
+    require(
+        re.fullmatch("[0-9a-f]{32}", observed["machine_id"])
+        and re.fullmatch("[a-z0-9][a-z0-9-]{0,62}", observed["name"]),
+        "Invalid guest identity.",
+    )
+    previous = row["compute"].get("uml_identity")
+    if previous is not None and observed != previous:
+        raise Replaced(
+            "The UML guest identity changed.",
+            code="environment_replaced",
+            details={"reason": "replaced", "changed": [k for k in observed if previous.get(k) != observed[k]]},
+        )
+    require(
+        data["port"] == 2022 and type(data["pid"]) is int and data["pid"] > 0 and re.fullmatch("[0-9]+", data["birth"]),
+        "Guest listener unverified.",
+    )
+    node = row["compute"].get("guest_node") or {}
+    if node.get("node_sha"):
+        from .tailnet_worker import _self_facts, sha
+
+        response = direct(manager, row, ["sh", "-c", '"$HOME/.dtn/bin/tailscale" status --json --peers=false'])
+        require(response.get("exit_code") == 0, "Guest tailnet identity is unavailable.")
+        facts = _self_facts(json.loads(response["stdout"]))
+        require(facts["backend"] == "Running" and facts["node_id"], "Guest tailnet is not ready.")
+        if sha(facts["node_id"]) != node["node_sha"] or facts["tags"] != [node["tag"]]:
+            raise Replaced(
+                "The UML guest tailnet identity changed.",
+                code="environment_replaced",
+                details={"reason": "replaced", "changed": ["tailnet_node"]},
+            )
+    return {**data, "host_fingerprint": fingerprint, "boot_id": observed["machine_id"]}
+
+
+def setup(manager, worker, row, platform_key):
+    member = row["compute"]
+    cfg = member["guest_options"]
+    cert = prepare(manager, worker, row, cfg["net"])
+    reserve_allocation(manager, worker, row, cfg["net"], cfg["ram_percent"], cfg.get("size"))
+    opts = ["--net", cfg["net"], "--ram-percent", str(cfg["ram_percent"]), "--ca-sha256", cert]
+    if cfg.get("size"):
+        opts += ["--size", cfg["size"]]
+    data = seen(manager, worker, row, "up", *opts)
+    require(data["host_fingerprint"] != platform_key, "Guest host key matches the container.")
+    check = seen(manager, worker, row)
+    require(
+        all(data[k] == check[k] for k in ("name", "host_key", "machine_id", "pid", "birth", "port")),
+        "Guest identity changed during admission.",
+    )
+    member["uml_identity"] = {k: data[k] for k in ("name", "machine_id", "host_key")}
+    compute_keys.pin(manager.home, worker, worker, data["host_key"])
+    listener = {k: data[k] for k in ("port", "pid", "birth", "boot_id", "host_key")}
+    listener["client_pin"] = compute_keys.fingerprint(compute_keys.identity(manager.home, worker))
+    previous = member.get("ssh") or {}
+    if all(previous.get(k) == v for k, v in listener.items()) and "origin" in previous:
+        listener["origin"] = previous["origin"]
+    elif previous:
+        member["admission"] = "certifying"
+        member.pop("proof", None)
+        member.pop("tickets", None)
+        member.pop("checks", None)
+        member.pop("routes", None)
+        member["admission_revision"] = member.get("admission_revision", 0) + 1
+    member["ssh"] = listener
+    member["guest_net"] = data["network"]
+    member["portal_host_key"] = platform_key
+    manager._store(worker, row)
+
+
+def reserve_allocation(manager, worker, row, net, ram_percent, size):
+    """Fix the allocation and name once, under the profile's lease lock."""
+    from datetime import UTC, datetime, timedelta
+
+    from .compute_guest_tailnet import workers
+    from .tailnet_worker import TailnetUnavailable
+
+    member = row["compute"]
+    plan = member.get("guest_allocation")
+    if plan is None:
+        argv = [
+            "python3",
+            "-IB",
+            "-c",
+            (KIT / "sizing.py").read_text(encoding="utf8"),
+            "--ram-percent",
+            str(ram_percent),
+        ]
+        if size:
+            argv += ["--size", size]
+        plan = json.loads(execute(manager, row, argv, 30))
+        require(
+            type(plan["cpus"]) is int
+            and type(plan["mem_mib"]) is int
+            and type(plan["disk_bytes"]) is int
+            and min(plan["cpus"], plan["mem_mib"], plan["disk_bytes"]) > 0,
+            "Invalid measured allocation.",
+        )
+        prefix = f"{plan['cpus']}v{plan['mem_mib'] // 1024}g{plan['disk_bytes'] // 10**9}d-dots-draft-"
+        require(re.fullmatch(re.escape(prefix) + "[0-9]{17}", plan["name"]), "Invalid measured guest name.")
+        service = workers(manager)
+        try:
+            taken = {d.get("hostname") for d in service.require_api().tagged_devices(service.config.tag)}
+        except TailnetUnavailable:
+            if member.get("guest_options", {}).get("persistent"):
+                raise
+            taken = set()
+        with manager.lock:
+            local(manager, worker, row)
+            taken.update(
+                (r.get("compute", {}).get("guest_allocation") or {}).get("name") for r in manager.records().values()
+            )
+            stamp = datetime.now(UTC)
+            while True:
+                plan["name"] = prefix + stamp.strftime("%Y%m%d%H%M%S%f")[:-3]
+                if plan["name"] not in taken:
+                    break
+                stamp += timedelta(milliseconds=1)
+            require(len(plan["name"]) <= 63, "Guest name exceeds the DNS label limit.")
+            member["guest_allocation"] = plan
+            manager._store(worker, row)
+    # The control-plane copy is authoritative across container replacement. Never change the
+    # identity on an existing disk when its workspace allocation record has disappeared.
+    script = """
+import json,os,sys,tempfile
+from pathlib import Path
+root=Path("/workspace")/sys.argv[1]
+if root.resolve()!=root or root.stat().st_uid!=os.getuid(): raise ValueError("invalid allocation path")
+path=root/"allocation.json"
+if path.is_symlink(): raise ValueError("invalid allocation file")
+if path.exists():
+    if json.loads(path.read_bytes())!=json.loads(sys.argv[2]): raise ValueError("allocation changed")
+elif (root/"vm/root.ext4").exists(): raise ValueError("existing disk lost its allocation record")
+else:
+    with tempfile.NamedTemporaryFile(dir=root,delete=False) as f:
+        tmp=Path(f.name)
+        f.write(sys.argv[2].encode()); f.flush(); os.fsync(f.fileno())
+    try: os.link(tmp,path)
+    finally: tmp.unlink()
+    os.sync()
+"""
+    execute(manager, row, ["python3", "-IB", "-c", script, worker, json.dumps(plan)], 30)
+    return plan
+
+
+def tool_inventory(manager, worker, row, route, names):
+    """Compare the actual UML binaries to the operator's publication, independent of guest state."""
+    from .compute_admission import remote
+
+    manifest_sha = row["compute"]["publication"]["manifest"]
+    read = """
+import hashlib,json,sys
+from pathlib import Path
+raw=(Path.home()/".local/share/dot-bridge-cloud-worker/compute-manifest.json").read_bytes()
+if hashlib.sha256(raw).hexdigest()!=sys.argv[1]: raise ValueError("publication changed")
+manifest=json.loads(raw)
+if "uml/guest-tools.json" in manifest["files"]:
+    raw=Path("/workspace/compute-guest-in/guest-tools.json").read_bytes()
+    if hashlib.sha256(raw).hexdigest()!=manifest["files"]["uml/guest-tools.json"][1]:
+        raise ValueError("inventory changed")
+    print(raw.decode())
+else:
+    print(json.dumps({n:dict(sha256=manifest["files"][n][1],version=manifest["versions"][n]) for n in sys.argv[2:]}))
+"""
+    expected = json.loads(execute(manager, row, ["python3", "-IB", "-c", read, manifest_sha, *names], 30))
+    probe = """
+import hashlib,json,shutil,subprocess,sys
+flags={"tmux":"-V","nc":"-h"}
+tools={}
+for name in sys.argv[1:]:
+    path=shutil.which(name)
+    if not path:
+        tools[name]={}; continue
+    with open(path,"rb") as f: digest=hashlib.file_digest(f,"sha256").hexdigest()
+    cmd=subprocess.run([path,flags.get(name,"--version")],capture_output=True,text=True,timeout=30)
+    ran=cmd.returncode==0
+    if name=="nc": ran=subprocess.run([path,"-z","-w","5","127.0.0.1","22"]).returncode==0
+    tools[name]=dict(sha256=digest,ran=ran,version=((cmd.stdout+cmd.stderr).strip().splitlines() or [""])[0][:160])
+print(json.dumps(tools))
+"""
+    actual = json.loads(remote(manager, worker, row, route, ["python3", "-IB", "-c", probe, *names]))
+    return {
+        "manifest": True,
+        "tools": {
+            n: dict(
+                attested=expected[n]["sha256"] == actual[n].get("sha256"),
+                ran=actual[n].get("ran") is True,
+                version=expected[n]["version"] == actual[n].get("version"),
+            )
+            for n in names
+        },
+    }
+
+
+def portal_token_file(manager, worker, row, token):
+    import secrets
+
+    local(manager, worker, row)
+    temp = ".portal-token-" + secrets.token_hex(16)
+    root = "/workspace/" + handle_of(worker)
+    flags = """
+import os,sys
+from pathlib import Path
+root=Path(sys.argv[1])
+if root.resolve(strict=True)!=root or root.stat().st_uid!=os.getuid() or root.stat().st_mode & 0o077:
+    raise ValueError("invalid portal lease directory")
+"""
+    execute(
+        manager,
+        row,
+        [
+            "python3",
+            "-IB",
+            "-c",
+            flags + "\nos.close(os.open(root/sys.argv[2],os.O_WRONLY|os.O_NOFOLLOW|os.O_CREAT|os.O_EXCL,0o600))",
+            root,
+            temp,
+        ],
+        15,
+    )
+    verify = """
+import hashlib,stat
+part=root/sys.argv[2]
+try:
+    with os.fdopen(os.open(part,os.O_RDONLY|os.O_NOFOLLOW),"rb") as f:
+        info=os.fstat(f.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1: raise ValueError("unsafe token file")
+        os.fchmod(f.fileno(),0o600)
+        if hashlib.sha256(f.read(65)).hexdigest()!=sys.argv[3] or info.st_size!=64: raise ValueError("invalid token")
+        os.fsync(f.fileno())
+    os.replace(part,root/"portal-token")
+    os.sync()
+finally: part.unlink(missing_ok=True)
+"""
+    try:
+        manager.service.write_file(row["environment_id"], root + "/" + temp, token.encode("ascii"))
+        execute(
+            manager,
+            row,
+            ["python3", "-IB", "-c", flags + verify, root, temp, hashlib.sha256(token.encode()).hexdigest()],
+            30,
+        )
+    finally:
+        execute(
+            manager,
+            row,
+            ["python3", "-IB", "-c", flags + "\n(root/sys.argv[2]).unlink(missing_ok=True)", root, temp],
+            15,
+        )

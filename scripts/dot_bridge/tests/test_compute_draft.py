@@ -930,3 +930,39 @@ def test_compute_publication_uses_named_journal(lease, at_allocation):
     cloud._snapshot_pending(lease.m.home, cfg["name"]).write_text(json.dumps({"config": cfg["id"]}))
     with pytest.raises(BridgeError, match="unfinished"):
         verify()
+
+
+def test_guest_discard_retries_original_id_and_requires_by_id_absence(lease):
+    from dot_bridge.errors import AsbRpcError
+
+    f = lease
+    f.row["compute"]["guest_options"] = {"net": "passt"}
+    f.row["state"] = "cleanup_pending"
+    f.m._store(HANDLE, f.row)
+    revisions = []
+    deleted = False
+    absent = False
+
+    def rpc(method, body):
+        nonlocal deleted
+        if method == "READ_ONBOARDING":
+            if absent:
+                raise AsbRpcError("absent", rpc_code="NOT_FOUND", status_code=404)
+            return f.reply
+        assert method == "DISCARD_ONBOARDING" and body["draft_id"] == "draft"
+        revisions.append(body["expected_revision"])
+        if len(revisions) == 1:
+            f.live["draft"]["revision"] = "2"
+            raise AsbRpcError("conflict", rpc_code="ABORTED", status_code=409)
+        deleted = True
+        return {}
+
+    f.service._call.side_effect = rpc
+    f.m.service.status.side_effect = lambda env: {"phase": "deleted" if deleted else "running", "status": "connected"}
+    f.m._wait = Mock(return_value={"phase": "deleted"})
+    assert f.m.gc(recheck=HANDLE)["pending"] == [HANDLE]
+    assert f.m.gc(recheck=HANDLE)["pending"] == [HANDLE]
+    assert f.m.record(HANDLE)["discard_ack"] and revisions == [1, 2]
+    absent = True
+    assert f.m.gc(recheck=HANDLE)["released"] == [HANDLE]
+    assert f.m.record(HANDLE) is None and revisions == [1, 2]

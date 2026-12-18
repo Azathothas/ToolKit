@@ -148,7 +148,9 @@ def renew_if_due(manager, worker, row, grant, now):
     local(manager, worker, row)
     member["renewal"] = dict(attempt_at=now, observed_grant=grant)
     manager._store(worker, row)
-    manager.asb.unary("EnvironmentService/ResumeManagedEnvironment", {"environment_id": row["environment_id"]}, timeout=20)
+    manager.asb.unary(
+        "EnvironmentService/ResumeManagedEnvironment", {"environment_id": row["environment_id"]}, timeout=20
+    )
     observed = grant_deadline(manager, row)
     local(manager, worker, row)
     member["renewal"]["verified_grant"] = observed
@@ -204,7 +206,7 @@ def maintain(manager, worker, row, *, now=None):
         except FAILURES as exc:
             if "admission" in member:
                 record_failure(manager, worker, row, exc)
-            if "ttl_seconds" in member:
+            if "guest_options" in member:
                 renew_if_due(manager, worker, row, grant, now)
             raise
     else:
@@ -212,10 +214,18 @@ def maintain(manager, worker, row, *, now=None):
     if checkpoint:
         member["checkpoint"] = checkpoint
         manager._store(worker, row)
-    if "ttl_seconds" in member:
+    if "guest_options" in member:
         grant = renew_if_due(manager, worker, row, grant, now)
         deadline = min(grant, row["create_at"] + member["ttl_seconds"])
         member["grant"] = grant
+        if member.get("uml_identity") and 0 < deadline - now <= 600 and member.get("warned_deadline") != deadline:
+            from .compute_guest import direct
+
+            manager._store(worker, row)
+            message = f"Compute lease ends at {utc(deadline)}. Save declared outputs now."
+            warning = direct(manager, row, ["sudo", "-n", "wall", message], timeout_ms=10000)
+            if warning.get("exit_code") == 0:
+                member["warned_deadline"] = deadline
     tick = time.time()
     next_copy = checkpoint["verified_at"] + 300 if checkpoint else tick
     margin_at = deadline - checkpoint_margin(row)
@@ -256,6 +266,10 @@ def projection(home, worker, row):
     out.update({"class": "dot_draft", "backend": "cloud", "observed_at": utc(time.time())})
     prefix = out["next_argv"][:-1]
     member = row["compute"]
+    if "guest_options" in member:
+        out["execution_target"] = "uml"
+        out["guest_name"] = (member.get("uml_identity") or {}).get("name")
+        out["guest_network"] = member.get("guest_net")
     if "ttl_seconds" in member and isinstance(member.get("grant"), (int, float)):
         deadline = min(member["grant"], row["create_at"] + member["ttl_seconds"])
         if 0 < deadline - time.time() <= 600:

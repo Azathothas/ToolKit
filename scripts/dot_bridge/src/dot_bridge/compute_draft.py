@@ -240,14 +240,14 @@ def proof(manager, worker, row, *, running=False):
     return int(rev), status
 
 
-def access(manager, worker, row):
+def access(manager, worker, row, *, refresh_guest=False):
     from .compute_portal import host_key_pin
 
     proof(manager, worker, row, running=True)
     guest_manifest(manager.service, row["environment_id"], expected=row["compute"]["publication"]["manifest"])
     local(manager, worker, row)
     pin = host_key_pin(manager.service, row["environment_id"])
-    if row["state"] == "running":
+    if row["state"] == "running" and not (refresh_guest and "guest_options" in row["compute"]):
         require(row["compute"].get("portal_host_key") == pin, "Portal SSH host key changed.")
     local(manager, worker, row)
     return pin
@@ -290,6 +290,10 @@ def stop(manager, worker, row):
             manager._store(worker, row)
 
     rev, status = proof(manager, worker, row)
+    if row["compute"].get("guest_node"):
+        from .compute_guest_tailnet import retire
+
+        retire(manager, worker, row)
     row["draft_id"], row["environment_id"] = identities(row)
     row["state"] = "cleanup_pending"
     manager._store(worker, row)
@@ -311,6 +315,12 @@ def stop(manager, worker, row):
             manager._store(worker, row)
         status = manager._wait(row["environment_id"], starting=False)
     require(status.get("phase") == "deleted", "Original draft deletion is unconfirmed.")
+    if "guest_options" in row["compute"]:
+        absent_revision, terminal = proof(manager, worker, row)
+        require(
+            absent_revision is None and terminal.get("phase") == "deleted",
+            "Waiting for by-ID absence of the original guest draft.",
+        )
     if "admission" in row["compute"]:
         from .compute_keys import erase
 

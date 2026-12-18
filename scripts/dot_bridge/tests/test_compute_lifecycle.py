@@ -227,6 +227,7 @@ def test_grant_requires_the_installed_recipe(lease):  # noqa: F811
 
 def test_checkpoint_can_stream_verified_ranges_after_transient_read_error(lease):  # noqa: F811
     import base64
+
     from dot_bridge.errors import AsbRpcError
 
     row = lease.row
@@ -237,7 +238,7 @@ def test_checkpoint_can_stream_verified_ranges_after_transient_read_error(lease)
         assert argv[-4] == "/workspace/part"
         offset, length, total = map(int, argv[-3:])
         assert total == len(source) and length <= 192 * 1024
-        return {"exit_code": 0, "stdout": base64.b64encode(source[offset:offset + length]).decode()}
+        return {"exit_code": 0, "stdout": base64.b64encode(source[offset : offset + length]).decode()}
 
     lease.m.service.execute.side_effect = execute
     assert checkpoint.read_part(lease.m, HANDLE, row, "/workspace/part", len(source)) == source

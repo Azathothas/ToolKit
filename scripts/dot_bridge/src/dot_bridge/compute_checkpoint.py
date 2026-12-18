@@ -92,22 +92,33 @@ with os.fdopen(fd,"rb") as source:
 """
 
 
+def run_in_target(manager, row, argv, **kwargs):
+    if "guest_options" in row["compute"]:
+        from .compute_guest import direct
+
+        return direct(manager, row, argv, **kwargs)
+    return manager.service.execute(row["environment_id"], argv, **kwargs)
+
+
 def read_part(manager, worker, row, path, size):
-    env = row["environment_id"]
-    try:
-        return manager.service.read_file(env, path)
-    except AsbRpcError as exc:
-        if str(exc.rpc_code).upper() not in {"13", "14", "INTERNAL", "UNAVAILABLE", "4", "DEADLINE_EXCEEDED"}:
-            raise
+    if "guest_options" not in row["compute"]:
+        try:
+            return manager.service.read_file(row["environment_id"], path)
+        except AsbRpcError as exc:
+            if str(exc.rpc_code).upper() not in {"13", "14", "INTERNAL", "UNAVAILABLE", "4", "DEADLINE_EXCEEDED"}:
+                raise
     # Revalidate the lease before trying the independent exec transport. Its output cap
     # covers one base64 range. The original inventory and archive SHA-256 still govern publication.
     proof(manager, worker, row, running=True)
     result = bytearray()
     while len(result) < size:
         length = min(192 * 1024, size - len(result))
-        reply = manager.service.execute(
-            env, ["python3", "-IB", "-c", READ_RANGE, path, str(len(result)), str(length), str(size)],
-            output_bytes_cap=4 * ((length + 2) // 3) + 256, timeout_ms=45_000,
+        reply = run_in_target(
+            manager,
+            row,
+            ["python3", "-IB", "-c", READ_RANGE, path, str(len(result)), str(length), str(size)],
+            output_bytes_cap=4 * ((length + 2) // 3) + 256,
+            timeout_ms=45_000,
         )
         require(reply.get("exit_code") == 0, "Checkpoint range read failed.")
         chunk = base64.b64decode(reply["stdout"], validate=True)
@@ -120,11 +131,19 @@ def copy_outputs(manager, worker, row):
     compute = row["compute"]
     declared = paths(compute.get("outputs", ["outputs"]))
     proof(manager, worker, row, running=True)
-    env = row["environment_id"]
     token = secrets.token_hex(16)
     from .compute_session import LEASE_DIR, guest_home, require_no_platform_state
 
-    remote = f"{guest_home(manager, row)}/{LEASE_DIR}/{worker}/checkpoint-{token}"
+    if "guest_options" in compute:
+        observed = run_in_target(manager, row, ["sh", "-c", 'printf %s "$HOME"'])
+        home = observed["stdout"]
+        require(
+            observed.get("exit_code") == 0 and re.fullmatch(r"/home/[a-z_][a-z0-9_-]*", home),
+            "Guest home directory unverified.",
+        )
+    else:
+        home = guest_home(manager, row)
+    remote = f"{home}/{LEASE_DIR}/{worker}/checkpoint-{token}"
     require_no_platform_state(remote)
     script = Path(compute_checkpoint_guest.__file__).read_text(encoding="utf8")
     started = time.monotonic()
@@ -134,8 +153,8 @@ def copy_outputs(manager, worker, row):
         dest.verify()
         require(restrict_to_owner(dest.path), "Cannot protect checkpoint directory.")
         require_no_platform_state(script, token, worker)
-        reply = manager.service.execute(
-            env, ["python3", "-I", "-c", script, token, json.dumps(declared), worker], timeout_ms=180_000
+        reply = run_in_target(
+            manager, row, ["python3", "-I", "-c", script, token, json.dumps(declared), worker], timeout_ms=180_000
         )
         require(reply.get("exit_code") == 0, "Guest checkpoint collection failed.")
         try:
@@ -179,4 +198,4 @@ def copy_outputs(manager, worker, row):
             raise BridgeError("Invalid checkpoint payload.", code="environment_unverified") from exc
         finally:
             # This directory is created exclusively by the successful guest call above.
-            manager.service.execute(env, ["rm", "-rf", "--", remote], timeout_ms=20_000)
+            run_in_target(manager, row, ["rm", "-rf", "--", remote], timeout_ms=20_000)
