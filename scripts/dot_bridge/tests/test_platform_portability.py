@@ -329,6 +329,12 @@ def test_git_bash_launcher_passes_a_converted_home(tmp_path):
     posix = "/" + dest.drive[0].lower() + dest.as_posix()[2:]
     res = subprocess.run(
         [bash, str(ROOT / "dot_bridge"), "--json", "install", "--dest", posix, "--dry-run"],
+        env=dict(
+            os.environ,
+            UV_PROJECT_ENVIRONMENT=str(tmp_path / "launcher-env"),
+            UV_OFFLINE="1",
+            UV_PYTHON=sys._base_executable,
+        ),
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -428,3 +434,21 @@ def test_slot_release_during_windows_reader(tmp_path, monkeypatch, persistent):
     else:
         assert lock.release(session="synthetic", worker="ci", stopped=True) == "released"
         assert len(calls) == 2 and lock.holder() is None
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Git Bash drive path")
+def test_launcher_preview_selects_scratch_environment(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    calls = []
+
+    def run(argv, **options):
+        if argv[-1] == "uname -s":
+            return SimpleNamespace(stdout="MSYS")
+        calls.append(options.get("env", {}))
+        dest = str(tmp_path / "shims").replace("\\", "\\\\")
+        return SimpleNamespace(returncode=0, stdout=f'{{"dest_dir":"{dest}"}}')
+
+    monkeypatch.setattr(subprocess, "run", run)
+    test_git_bash_launcher_passes_a_converted_home(tmp_path)
+    assert Path(calls[0]["UV_PROJECT_ENVIRONMENT"]).parent == tmp_path

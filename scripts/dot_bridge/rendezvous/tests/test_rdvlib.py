@@ -22,6 +22,13 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from dot_bridge.rendezvous import rdvlib as R  # noqa: E402
 
 
+def setUpModule():
+    from unittest.mock import patch
+
+    clean = {k: v for k, v in os.environ.items() if not k.startswith("RDV_")}
+    unittest.enterModuleContext(patch.dict(os.environ, clean, clear=True))
+
+
 class FakeConn:
     def __init__(self, relay, role):
         self.relay, self.role = relay, role

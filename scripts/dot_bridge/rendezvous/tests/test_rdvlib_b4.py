@@ -17,6 +17,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_rdvlib import RELAYS, FakeConn, FakeRelay, drain  # noqa: E402
+from test_rdvlib import setUpModule as setUpModule
 
 from dot_bridge.rendezvous import rdvlib as R  # noqa: E402
 
