@@ -151,20 +151,29 @@ def guest_checks(manager, worker, row, route):
     def tmux():
         command(["sh", "-lc", "tmux has-session -t =main 2>/dev/null || tmux new-session -d -s main"])
         command(["tmux", "set-environment", "-t", "=main", "C4_NONCE", nonce])
-        # A real client attaches with a PTY and detaches, twice, against the same workload identity.
+        # A real client attaches with a PTY and detaches, twice, against the same workload identity. The
+        # terminal type is fixed so the result does not depend on the PC's TERM; a lost probe is retried once.
+        argv = ["env", "TERM=xterm-256color", "tmux", "attach-session", "-t", "=main", ";", "detach-client"]
         for _ in range(2):
-            attached = compute_session.ssh(
-                manager,
-                worker,
-                row,
-                route,
-                ["tmux", "attach-session", "-t", "=main", ";", "detach-client"],
-                tty=True,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                timeout=60,
+            for _attempt in range(2):
+                attached = compute_session.ssh(
+                    manager,
+                    worker,
+                    row,
+                    route,
+                    argv,
+                    tty=True,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    timeout=60,
+                )
+                if attached.returncode == 0 and b"detached" in attached.stdout:
+                    break
+            tail = (attached.stdout + attached.stderr)[-120:].decode(errors="replace").strip()
+            require(
+                attached.returncode == 0 and b"detached" in attached.stdout,
+                f"tmux attach and detach failed (rc {attached.returncode}: {tail!r}).",
             )
-            require(attached.returncode == 0 and b"detached" in attached.stdout, "tmux attach and detach failed.")
             require(
                 command(["tmux", "show-environment", "-t", "=main", "C4_NONCE"]) == "C4_NONCE=" + nonce,
                 "tmux identity changed.",
