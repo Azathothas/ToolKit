@@ -50,6 +50,35 @@ def write(path, value):
         Path(temp).unlink(missing_ok=True)
 
 
+PROXY_NAMES = ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "NO_PROXY", "no_proxy")
+CA_NAMES = ("SSL_CERT_FILE", "CODEX_PROXY_CERT", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS", "PIP_CERT")
+PROXY_URL = re.compile(r"https?://[A-Za-z0-9.\-]+(?::[0-9]{1,5})?/?")
+NO_PROXY = re.compile(r"[A-Za-z0-9.,*:/\-\[\]]{1,4096}")
+
+
+def session_environment():
+    """The platform's proxy and CA settings for lease sessions, as validated data for sshd SetEnv.
+
+    The daemon passes them to every session; nothing is sourced or evaluated as shell code."""
+    found = {}
+    for entry in Path("/proc/1/environ").read_bytes().split(b"\0"):
+        name, _, value = entry.partition(b"=")
+        name, value = name.decode("ascii", "replace"), value.decode("ascii", "replace")
+        if name in PROXY_NAMES + CA_NAMES and value and name not in found:
+            found[name] = value
+    out = {}
+    for name, value in found.items():
+        if name.lower() in ("http_proxy", "https_proxy"):
+            ok = PROXY_URL.fullmatch(value) is not None
+        elif name.lower() == "no_proxy":
+            ok = NO_PROXY.fullmatch(value) is not None
+        else:
+            ok = value.startswith("/") and re.fullmatch(r"/[A-Za-z0-9._/\-]+", value) and Path(value).is_file()
+        if ok:
+            out[name] = value
+    return out
+
+
 def probe(port, key):
     result = subprocess.run(
         [KEYSCAN, "-4", "-T", "1", "-t", "ed25519", "-p", str(port), "127.0.0.1"],
@@ -89,10 +118,12 @@ def start(handle, client):
                 candidate.bind(("127.0.0.1", 0))
                 port = candidate.getsockname()[1]
             template = Path(__file__).with_name("lease-sshd.conf").read_text()
+            environment = session_environment()
+            setenv = (" ".join(f"{k}={v}" for k, v in sorted(environment.items())) + "\n") if environment else ""
             write(
                 config,
                 f'Port {port}\nHostKey "{host}"\nAuthorizedKeysFile "{authorized}"\n'
-                f'PidFile "{work / "sshd.pid"}"\n' + template,
+                f'PidFile "{work / "sshd.pid"}"\n' + (f"SetEnv {setenv}" if setenv else "") + template,
             )
         port = int(config.read_text().splitlines()[0].removeprefix("Port "))
         if not 1024 <= port <= 65535:
@@ -134,6 +165,7 @@ def start(handle, client):
             port=port,
             host_key=pub,
             fingerprint="SHA256:" + base64.b64encode(digest).decode().rstrip("="),
+            boot_id=Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
         )
 
 

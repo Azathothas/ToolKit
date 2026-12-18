@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -17,7 +18,7 @@ func TestLeaseAndOrigin(t *testing.T) {
 	const origin = "https://lease.chatgpt.site"
 	token := strings.Repeat("ab", 32)
 	if listen := os.Getenv("DBRELAY_TEST_LISTEN"); listen != "" {
-		wsServe([]string{"-listen", listen, "-origin", origin, "-lease", "env-" + strings.Repeat("a", 32)})
+		wsServe([]string{"-listen", listen, "-origin", origin, "-lease", "env-" + strings.Repeat("a", 32), "-port", "20480"})
 		return
 	}
 	addr, err := net.Listen("tcp", "127.0.0.1:0")
@@ -93,7 +94,7 @@ func TestFourConcurrentConnections(t *testing.T) {
 		return
 	}
 	const origin = "https://lease.chatgpt.site"
-	go wsServe([]string{"-listen", "127.0.0.1:0", "-origin", origin, "-lease", "env-" + strings.Repeat("a", 32)})
+	go wsServe([]string{"-listen", "127.0.0.1:0", "-origin", origin, "-lease", "env-" + strings.Repeat("a", 32), "-port", "20480"})
 	request := func() *http.Request {
 		req := httptest.NewRequest("GET", "/ws", nil)
 		req.Header.Set("Origin", origin)
@@ -153,5 +154,44 @@ func TestRefuseUnsafePort(t *testing.T) {
 		if err == nil || !(strings.Contains(string(output), "requires a lease handle") || strings.Contains(string(output), "flag provided but not defined")) {
 			t.Fatalf("unsafe port %s: %s", port, output)
 		}
+	}
+}
+
+func TestListenerOwnership(t *testing.T) {
+	dir := t.TempDir()
+	netDir, fdDir := filepath.Join(dir, "net"), filepath.Join(dir, "fd")
+	os.Mkdir(netDir, 0o700)
+	os.Mkdir(fdDir, 0o700)
+	if err := os.Symlink("socket:[4242]", filepath.Join(fdDir, "3")); err != nil {
+		t.Skip("symlinks unavailable")
+	}
+	header := "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+	row := func(addr, inode string) string {
+		return "   0: " + addr + ":4F50 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 " + inode + "\n"
+	}
+	write := func(v4, v6 string) {
+		os.WriteFile(filepath.Join(netDir, "tcp"), []byte(header+v4), 0o600)
+		os.WriteFile(filepath.Join(netDir, "tcp6"), []byte(header+v6), 0o600)
+	}
+	write(row("0100007F", "4242"), "")
+	if err := ownsListenerAt(netDir, fdDir, 0x4F50); err != nil {
+		t.Fatalf("owned loopback listener refused: %v", err)
+	}
+	write(row("0100007F", "9999"), "")
+	if ownsListenerAt(netDir, fdDir, 0x4F50) == nil {
+		t.Fatal("a listener held by another process was accepted")
+	}
+	write(row("00000000", "4242"), "")
+	if ownsListenerAt(netDir, fdDir, 0x4F50) == nil {
+		t.Fatal("a wildcard listener was accepted")
+	}
+	write("", "")
+	if ownsListenerAt(netDir, fdDir, 0x4F50) == nil {
+		t.Fatal("no listener was accepted")
+	}
+	os.Remove(filepath.Join(netDir, "tcp6"))
+	os.WriteFile(filepath.Join(netDir, "tcp"), []byte(header+row("0100007F", "4242")), 0o600)
+	if ownsListenerAt(netDir, fdDir, 0x4F50) == nil {
+		t.Fatal("an incomplete socket table was accepted")
 	}
 }

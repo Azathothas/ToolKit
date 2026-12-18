@@ -36,10 +36,14 @@ func main() {
 	case "version":
 		fmt.Println(version)
 	case "stream":
-		if len(os.Args) != 3 {
-			log.Fatal("stream requires one lease")
+		if len(os.Args) != 4 {
+			log.Fatal("stream requires one lease and its certified port")
 		}
-		conn, err := dialLease(os.Args[2])
+		port, perr := strconv.Atoi(os.Args[3])
+		if perr != nil {
+			log.Fatal("invalid certified port")
+		}
+		conn, err := dialLease(os.Args[2], port)
 		if err != nil {
 			log.Fatal("lease listener unavailable")
 		}
@@ -66,8 +70,10 @@ const wsGUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 var leaseName = regexp.MustCompile(`^env-[a-f0-9]{32}$`)
 
 // Read the guest-generated binding on every connection. Neither transport accepts a dial address.
-func dialLease(lease string) (net.Conn, error) {
-	if !leaseName.MatchString(lease) {
+// The recorded port must equal the port the PC certified, and every listening socket on it must be an
+// open descriptor of the recorded sshd process, bound to loopback only.
+func dialLease(lease string, certified int) (net.Conn, error) {
+	if !leaseName.MatchString(lease) || certified < 1024 || certified > 65535 {
 		return nil, errors.New("invalid lease")
 	}
 	home, err := os.UserHomeDir()
@@ -100,17 +106,86 @@ func dialLease(lease string) (net.Conn, error) {
 	if !ok || len(values) < 20 || values[19] != record.Birth {
 		return nil, errors.New("listener changed")
 	}
+	if record.Port != certified {
+		return nil, errors.New("listener port differs from the certified port")
+	}
+	if err := ownsListener(proc, record.Port); err != nil {
+		return nil, err
+	}
 	return net.DialTimeout("tcp4", fmt.Sprintf("127.0.0.1:%d", record.Port), 5*time.Second)
+}
+
+// ownsListener requires complete IPv4 and IPv6 listening tables and that each listening socket on port is
+// loopback-bound and held by an open descriptor of the process at proc.
+func ownsListener(proc string, port int) error {
+	return ownsListenerAt("/proc/net", filepath.Join(proc, "fd"), port)
+}
+
+func ownsListenerAt(netDir, fdDir string, port int) error {
+	held := map[string]bool{}
+	fds, err := os.ReadDir(fdDir)
+	if err != nil {
+		return errors.New("listener descriptors unreadable")
+	}
+	for _, fd := range fds {
+		if target, err := os.Readlink(filepath.Join(fdDir, fd.Name())); err == nil &&
+			strings.HasPrefix(target, "socket:[") && strings.HasSuffix(target, "]") {
+			held[target[8:len(target)-1]] = true
+		}
+	}
+	listening := 0
+	for _, table := range []string{"tcp", "tcp6"} {
+		raw, err := os.ReadFile(filepath.Join(netDir, table))
+		if err != nil {
+			return errors.New("incomplete socket tables")
+		}
+		for _, line := range strings.Split(string(raw), "\n")[1:] {
+			f := strings.Fields(line)
+			if len(f) < 10 || f[3] != "0A" {
+				continue
+			}
+			addr, hexport, found := strings.Cut(f[1], ":")
+			p, perr := strconv.ParseUint(hexport, 16, 32)
+			if !found || perr != nil || int(p) != port {
+				continue
+			}
+			if !held[f[9]] {
+				return errors.New("listening socket not owned by the lease daemon")
+			}
+			if !loopbackHex(addr) {
+				return errors.New("lease daemon listens beyond loopback")
+			}
+			listening++
+		}
+	}
+	if listening == 0 {
+		return errors.New("lease daemon is not listening")
+	}
+	return nil
+}
+
+func loopbackHex(addr string) bool {
+	b, err := hex.DecodeString(addr)
+	if err != nil {
+		return false
+	}
+	// /proc/net stores each 32-bit word in host order (little-endian on amd64).
+	for i := 0; i+4 <= len(b); i += 4 {
+		b[i], b[i+1], b[i+2], b[i+3] = b[i+3], b[i+2], b[i+1], b[i]
+	}
+	ip := net.IP(b)
+	return len(b) == 4 && ip.To4() != nil && ip.IsLoopback() || len(b) == 16 && ip.IsLoopback()
 }
 
 func wsServe(args []string) {
 	fs := flag.NewFlagSet("ws-serve", flag.ExitOnError)
 	listen := fs.String("listen", "0.0.0.0:8080", "listen address")
 	lease := fs.String("lease", "", "lease handle (required)")
+	certified := fs.Int("port", 0, "lease daemon port certified by the PC (required)")
 	origin := fs.String("origin", "", "exact owner portal origin")
 	fs.Parse(args)
-	if !leaseName.MatchString(*lease) || fs.NArg() != 0 {
-		log.Fatal("ws-serve requires a lease handle")
+	if !leaseName.MatchString(*lease) || *certified < 1024 || *certified > 65535 || fs.NArg() != 0 {
+		log.Fatal("ws-serve requires a lease handle and its certified port")
 	}
 	token, err := hex.DecodeString(strings.TrimSpace(os.Getenv("DBRELAY_LEASE_TOKEN")))
 	os.Unsetenv("DBRELAY_LEASE_TOKEN")
@@ -151,7 +226,7 @@ func wsServe(args []string) {
 			http.Error(w, "hijack", http.StatusInternalServerError)
 			return
 		}
-		up, err := dialLease(*lease)
+		up, err := dialLease(*lease, *certified)
 		if err != nil {
 			http.Error(w, "target", http.StatusBadGateway)
 			return
