@@ -1116,3 +1116,61 @@ def test_shortened_grant_fences_stock_read(lease, monkeypatch):  # noqa: F811
     with pytest.raises(BridgeError):
         admission.authorize(lease.m, HANDLE, purpose="proxy")
     assert lease.m.record(HANDLE)["compute"]["grant"] == shorter
+
+
+@pytest.mark.parametrize("status", [408, 409, 425, 429, 500, 502, 503, 504, *range(520, 527), 530])
+def test_stock_explicit_outage_uses_recent_bound_proof(lease, monkeypatch, status):  # noqa: F811
+    from dot_bridge.errors import AsbRpcError
+
+    row = admitted_row(lease)
+    admission.stamp(row["compute"], HANDLE, {"boot_id": "boot-1"})
+    lease.m._store(HANDLE, row)
+    monkeypatch.setattr(admission, "live_proof", Mock(side_effect=AsbRpcError("busy", status_code=status)))
+    assert admission.authorize(lease.m, HANDLE, purpose="proxy")[1]["compute"]["proof"] == row["compute"]["proof"]
+
+
+@pytest.mark.parametrize(
+    "burst,denied,calls,ok",
+    [
+        (1, False, 2, True),
+        (2, False, 3, True),
+        (3, False, 4, True),
+        (4, False, 4, False),
+        (0, True, 1, False),
+        (3, True, 4, False),
+        (3, "revoked_during_pause", 4, False),
+    ],
+)
+def test_stock_confirms_only_ambiguous_read(lease, monkeypatch, burst, denied, calls, ok):  # noqa: F811
+    from dot_bridge import compute_draft, compute_portal
+    from dot_bridge.errors import AsbRpcError
+
+    row = admitted_row(lease)
+    pin = row["compute"]["portal_host_key"]
+    admission.stamp(row["compute"], HANDLE, {"boot_id": "boot-1"})
+    lease.m._store(HANDLE, row)
+    tail = AsbRpcError("denied", rpc_code="PERMISSION_DENIED", status_code=200) if denied is True else pin
+    read = Mock(side_effect=[AsbRpcError("ambiguous", status_code=200) for _ in range(burst)] + [tail])
+    grant = Mock(return_value=row["compute"]["grant"])
+    revoke = denied == "revoked_during_pause"
+
+    def backoff(attempt, retry_after=None):
+        if revoke and attempt == 2:
+            admission.invalidate(lease.m, HANDLE, BridgeError("refused"))
+        return 0.001
+
+    monkeypatch.setattr("dot_bridge.asb.backoff", backoff)
+    monkeypatch.setattr(admission, "proof", Mock())
+    monkeypatch.setattr(compute_draft, "guest_manifest", Mock())
+    monkeypatch.setattr(compute_portal, "host_key_pin", read)
+    monkeypatch.setattr(session, "origin", lambda *a: ORIGIN)
+    monkeypatch.setattr(session, "identity", lambda *a: {"boot_id": "boot-1"})
+    monkeypatch.setattr(admission.compute_lifecycle, "grant_deadline", grant)
+    if ok:
+        admission.authorize(lease.m, HANDLE, purpose="proxy")
+    else:
+        with pytest.raises(BridgeError if revoke else AsbRpcError):
+            admission.authorize(lease.m, HANDLE, purpose="proxy")
+    assert read.call_count == calls
+    grant.assert_called_once()
+    assert ("proof" in lease.m.record(HANDLE)["compute"]) == ok

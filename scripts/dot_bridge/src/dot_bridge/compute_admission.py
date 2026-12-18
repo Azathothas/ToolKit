@@ -585,10 +585,14 @@ def unavailable(exc):
     semantic refusal (NOT_FOUND, PERMISSION_DENIED, changed identity) is definitive."""
     # Explicit statuses and codes only: a code-less error is not assumed transient for an authority read
     # (the live reads are still retried by the RPC layer before they are classified here).
+    from .asb import RETRYABLE_ASB_STATUS, definitive_rpc_refusal
+
     rpc = str(getattr(exc, "rpc_code", "") or "").upper()
+    if definitive_rpc_refusal(exc):
+        return False
     return (
         isinstance(exc, (httpx.TransportError, ConnectionError, TimeoutError))
-        or getattr(exc, "status_code", None) in (408, 409, 429, 500, 502, 503, 504)
+        or getattr(exc, "status_code", None) in RETRYABLE_ASB_STATUS | {409, 429}
         or rpc in {"4", "DEADLINE_EXCEEDED", "10", "ABORTED", "13", "INTERNAL", "14", "UNAVAILABLE"}
     )
 
@@ -616,9 +620,15 @@ def live_proof(manager, worker, row):
         tasks["origin"] = lambda: compute_session.origin(manager, row)
     from .asb import retry_rpc
 
+    deadline = min(current_deadline() or float("inf"), time.monotonic() + 60)
+
+    def read(task):
+        with request_deadline(deadline):
+            return retry_rpc(task, confirm_ambiguous_read=True)
+
     with ThreadPoolExecutor(len(tasks)) as pool:
         # Each read is retried on a transient service error (with the RPC layer's bounded backoff).
-        futures = {name: pool.submit(retry_rpc, task) for name, task in tasks.items()}
+        futures = {name: pool.submit(read, task) for name, task in tasks.items()}
     results, errors = {}, []
     for name, future in futures.items():
         try:

@@ -267,13 +267,35 @@ def rejected_before_commit(exc: BaseException) -> bool:
     return submission_evidence(exc) == "rejected"
 
 
-def retry_rpc(call, *, mutation=False, admission=False):
+def definitive_rpc_refusal(exc):
+    code = str(getattr(exc, "rpc_code", "") or "").upper()
+    return code in {
+        "3",
+        "INVALID_ARGUMENT",
+        "5",
+        "NOT_FOUND",
+        "6",
+        "ALREADY_EXISTS",
+        "7",
+        "PERMISSION_DENIED",
+        "9",
+        "FAILED_PRECONDITION",
+        "11",
+        "OUT_OF_RANGE",
+        "12",
+        "UNIMPLEMENTED",
+        "16",
+        "UNAUTHENTICATED",
+    }
+
+
+def retry_rpc(call, *, mutation=False, admission=False, confirm_ambiguous_read=False):
     """Retry a read, idempotent submission, or definitively uncommitted mutation."""
     startup = worker_startup.get()
     if _retry_owner.get():
         return call()
     with upstream.retry_operation():
-        for attempt in range(1, 4):
+        for attempt in range(1, 5 if confirm_ambiguous_read and not mutation else 4):
             if startup:
                 startup.remaining(90)
             try:
@@ -284,7 +306,21 @@ def retry_rpc(call, *, mutation=False, admission=False):
                         raise
                     if startup.turn_created is None and not rejected_before_commit(exc):
                         raise
-                if attempt == 3 or not transient_rpc(exc) or (mutation and not rejected_before_commit(exc)):
+                confirm = (
+                    confirm_ambiguous_read
+                    and not mutation
+                    and attempt == 3
+                    and isinstance(exc, (AsbRpcError, BackendError))
+                    and not getattr(exc, "rpc_code", None)
+                    and exc.status_code == 200
+                )
+                if confirm_ambiguous_read and definitive_rpc_refusal(exc):
+                    raise
+                if (
+                    (attempt >= 3 and not confirm)
+                    or not transient_rpc(exc)
+                    or (mutation and not rejected_before_commit(exc))
+                ):
                     raise
                 delay = backoff(attempt - 1, getattr(exc, "retry_after", None))
                 deadline = min(current_deadline() or float("inf"), startup.deadline if startup else float("inf"))
@@ -296,6 +332,8 @@ def retry_rpc(call, *, mutation=False, admission=False):
                         raise CancelledError from exc
                 else:
                     time.sleep(delay)
+                if confirm_ambiguous_read and time.monotonic() >= deadline:
+                    raise
 
 
 def is_idempotent_method(method: str) -> bool:
