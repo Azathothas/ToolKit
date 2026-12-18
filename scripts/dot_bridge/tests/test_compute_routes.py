@@ -903,3 +903,22 @@ def test_erase_removes_both_key_layouts_and_spares_siblings(tmp_path):
     assert not any(legacy.iterdir())
     assert not any((tmp_path / ".dot_bridge/compute-ssh" / (HANDLE + ".dbr")).iterdir())
     assert (tmp_path / ".dot_bridge/compute-ssh" / (sibling + ".dbr") / "client").is_file()
+
+
+@pytest.mark.parametrize("offset,ok", [(7.0, True), (-6.0, False), (14.0, False)])
+def test_clock_bracket_allows_slow_connections_but_not_skew(monkeypatch, offset, ok):
+    tools = {n: {"attested": True, "ran": True, "version": True} for n in admission.R4_TOOLS + admission.R5_TOOLS}
+    remote = guest_remote({"inventory": json.dumps({"manifest": True, "tools": tools})}, {})
+    clock = {"now": 1000.0}
+
+    def timed(manager, worker, row, route, argv, **kw):
+        if argv[0] == "date":
+            clock["now"] += 8.0  # an 8 s connection; the guest answers `offset` s after the call started
+            return str(1000.0 + offset if clock["now"] < 1010 else clock["now"] - 8.0 + offset)
+        return remote(manager, worker, row, route, argv, **kw)
+
+    monkeypatch.setattr(admission.time, "time", lambda: clock["now"])
+    monkeypatch.setattr(admission, "remote", timed)
+    monkeypatch.setattr(session, "ssh", lambda *a, **k: subprocess.CompletedProcess([], 0, b"[detached]", b""))
+    row = {"compute": {"publication": {"manifest": "1" * 64}, "ssh": {"port": 20480}}}
+    assert admission.guest_checks(None, HANDLE, row, "portal")["R6"]["ok"] is ok

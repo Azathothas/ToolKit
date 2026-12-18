@@ -41,6 +41,7 @@ FAILURES = (
 PROOF_WINDOW_S = 300
 TIMER_FRESH_S = 60
 R8_WAIT_S = 75
+CLOCK_SKEW_S = 5
 
 
 def seconds(value):
@@ -215,7 +216,9 @@ def guest_checks(manager, worker, row, route):
             start = time.time()
             stamp_ = float(command(["date", "+%s.%N"]))
             end = time.time()
-            if max(abs(end - stamp_), abs(stamp_ - start)) < 5:
+            # The guest's clock must fall inside the PC's bracket around the call, widened by the allowed skew.
+            # The bracket's width is connection setup, not skew, so it is bounded separately.
+            if start - CLOCK_SKEW_S <= stamp_ <= end + CLOCK_SKEW_S and end - start <= 60:
                 break
         else:
             raise BridgeError("Guest clock bracket inconclusive.", code="environment_unverified")
