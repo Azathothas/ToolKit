@@ -5288,6 +5288,12 @@ rotations.
 
 ## Standalone compute and checkpoints
 
+The lease SSH policy requires a fresh client key for portal and exec connections. Its private half stays
+on the operator's PC. The client pins the lease daemon's host key through the exec channel before READY.
+The tailnet control route uses Tailscale SSH. Tailnet identity and the tailnet SSH policy authorize the
+login. Port 22 on each tailnet address must present the enrolled node's Tailscale SSH identity. The
+lease daemon listens on loopback and its port must be unreachable through either tailnet address.
+
 List profile-owned resources with `dot_bridge compute ls --offline`. For a compute draft, inspect
 its receipt and service deadline with `dot_bridge compute status HANDLE --json`.
 Copy regular files under /workspace/outputs with `dot_bridge compute checkpoint HANDLE --json`.
