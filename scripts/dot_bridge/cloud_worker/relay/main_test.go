@@ -4,9 +4,11 @@ import (
 	"context"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -63,5 +65,72 @@ func TestLeaseAndOrigin(t *testing.T) {
 			}
 			break
 		}
+	}
+}
+
+// Hold four authenticated handlers immediately after admission. No SSH session or upstream dial is needed.
+type heldResponse struct {
+	*httptest.ResponseRecorder
+	acquired chan<- struct{}
+	finish   <-chan struct{}
+}
+
+func (w heldResponse) WriteHeader(status int) {
+	w.acquired <- struct{}{}
+	<-w.finish
+	w.ResponseRecorder.WriteHeader(status)
+}
+
+func TestFourConcurrentConnections(t *testing.T) {
+	if os.Getenv("DBRELAY_TEST_CAPACITY") == "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestFourConcurrentConnections$")
+		cmd.Env = append(os.Environ(), "DBRELAY_TEST_CAPACITY=1", "DBRELAY_LEASE_TOKEN="+strings.Repeat("ab", 32))
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("capacity: %v: %s", err, output)
+		}
+		return
+	}
+	const origin = "https://lease.chatgpt.site"
+	go wsServe([]string{"-listen", "127.0.0.1:0", "-origin", origin})
+	request := func() *http.Request {
+		req := httptest.NewRequest("GET", "/ws", nil)
+		req.Header.Set("Origin", origin)
+		req.Header.Set("X-Dot-Lease-Token", strings.Repeat("ab", 32))
+		req.Header.Set("Sec-WebSocket-Version", "13")
+		return req
+	}
+	for {
+		_, pattern := http.DefaultServeMux.Handler(request())
+		if pattern == "/ws" {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	acquired := make(chan struct{}, 4)
+	finish := make(chan struct{})
+	var group sync.WaitGroup
+	for range 4 {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			http.DefaultServeMux.ServeHTTP(heldResponse{httptest.NewRecorder(), acquired, finish}, request())
+		}()
+	}
+	for range 4 {
+		<-acquired
+	}
+	fifth := httptest.NewRecorder()
+	http.DefaultServeMux.ServeHTTP(fifth, request())
+	close(finish)
+	group.Wait()
+	if fifth.Code != http.StatusTooManyRequests {
+		t.Fatalf("fifth connection returned %d", fifth.Code)
+	}
+	next := httptest.NewRecorder()
+	http.DefaultServeMux.ServeHTTP(next, request())
+	if next.Code != http.StatusBadRequest {
+		t.Fatalf("capacity was not restored: %d", next.Code)
 	}
 }
