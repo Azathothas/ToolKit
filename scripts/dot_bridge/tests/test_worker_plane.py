@@ -727,7 +727,7 @@ def test_registry_adoption_reconcile_gc_and_version_guard(tmp_path):
         second.release("conv", archive=False)
         clock[0] += 3600
         assert second.gc(older_than_s=60)["archived"] == 1 and session.thread_id in asb.archived
-        assert second.list_registry()[0]["status"] == "archived"
+        assert [row["status"] for row in second.list_registry()] == ["archived"]
         assert second.release("conv") == {"remote_archive": "not_needed"}
     finally:
         second.close()
@@ -744,6 +744,9 @@ def test_release_archives_and_reports_failure(fakes):
     asb.archive_thread = Mock(side_effect=AsbRpcError("offline"))
     assert pool.release("k") == {"remote_archive": "failed"}
     assert pool.list_registry()[0]["status"] == "archive_failed"
+    assert pool.gc(older_than_s=0)["retry_deferred"] == 1
+    retry_time = pool.clock() + 60
+    pool.clock = lambda: retry_time
     asb.archive_thread = Mock(return_value={})
     assert pool.gc(older_than_s=0)["archived"] == 1
     asb.archive_thread.assert_called_once_with(session.thread_id)
@@ -1024,7 +1027,7 @@ def test_subagent_limit_rejection_falls_back_to_preamble_and_worker_policy_is_op
         assert s.confirmed["subagents"]["mechanism"] == "preamble"
     finally:
         pool.close()
-    worker = make_pool(tmp_path / "b", backend, FakeAsb(), source_originators=("orbit_cca",), subagents="worker")
+    worker = make_pool(tmp_path / "b", backend, asb, source_originators=("orbit_cca",), subagents="worker")
     try:
         s = worker.acquire("k", model="m", effort=None, context_window=None, tools=[], developer_instructions=None)
         assert s.confirmed["subagents"] == {"policy": "worker", "mechanism": "cloud_delegation_on"}

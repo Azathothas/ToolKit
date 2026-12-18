@@ -74,7 +74,8 @@ def test_gateway(tmp_path, clock, form, wire, late, monkeypatch):
         response = send()
         assert response.status_code == 400, response.text
         assert response.headers["x-should-retry"] == "false"
-        assert response.headers["retry-after"] == "12739"
+        # The bridge rechecks within an hour instead of trusting the zone-less service clock (0.1.13).
+        assert response.headers["retry-after"] == "3600"
         error = response.json()["error"]
         assert error["service_code"] == "USAGE_LIMIT_EXCEEDED"
         assert error["rpc_method"] == error["reset_source"] == ("ListTurns" if form == "history" else "Attach")
@@ -345,3 +346,18 @@ def test_fleet_pass(tmp_path, clock):
     value = limits.fleet_force(home)
     limits.remember_worker(home, typed(), turn="next")
     assert not limits.fleet_force(home, value)
+
+
+def test_h8c_untyped_failures_and_local_replays_are_not_refusals(tmp_path, clock):
+    error = ConnectionError("USAGE_LIMIT_EXCEEDED")
+    limits.remember_worker(tmp_path, error)
+    assert not (tmp_path / ".dot_bridge" / "dot_worker_limit.json").exists()
+    write_auth_json(tmp_path)
+    limits.remember_worker(tmp_path, typed(), turn="original")
+    original = limits.health(tmp_path)
+    replay = limits.refusal(original)
+    clock.return_value += 30
+    for failure in (error, replay):
+        limits.remember_worker(tmp_path, failure)
+        current = limits.health(tmp_path)
+        assert current["count"] == 1 and current["observed_at"] == original["observed_at"]

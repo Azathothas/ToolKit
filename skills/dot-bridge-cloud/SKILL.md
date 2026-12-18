@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Manage cloud workers and snapshots. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check slot lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=d8bf8c6d4b0985ea6f1bd3a50591ce208399a8c6eee7bbccc7641c61f2f43271 -->
+<!-- bridge-sha256: PinnedSha256=62d96d9c4298d6ef35b3b9078479d794a51427d693b54cc81675a26322d66311 -->
 
 # dot-bridge-cloud
 
@@ -11,7 +11,7 @@ Use dot-bridge for agent_spawn. Choose dot-bridge-operator for gateways. Choose 
 
 Before delegation, check tools/list and agent_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. Workers use their own shell.
 
-Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.12#subdirectory=scripts/dot_bridge"`. For an upgrade, add `--force` after `install`. For a checkout, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the ToolKit root.
+Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.13#subdirectory=scripts/dot_bridge"`. For an upgrade, add `--force` after `install`. For a checkout, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the ToolKit root.
 
 Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Run `dot_bridge post-install --dry-run` for each CLI home. Review the plan. Run `dot_bridge post-install`. Restart running gateways and affected clients.
 
@@ -623,12 +623,15 @@ dot_bridge workers list
 | `--model MODEL` | `optional, default gpt-6.2-sol` | `probe: requested model.` |
 | `--effort EFFORT` | `optional, default low` | `probe: requested reasoning effort.` |
 | `--context-window CONTEXT_WINDOW` | `optional` | `Room delegation uses the room-managed window. ASB overrides range from 32000 to 872000. Dot workers: 56000 to the model-specific maximum (models --workers). Use default for the standard window.` |
-| `--older-than N` | `optional, default 86400.0` | `gc: idle seconds before archiving.` |
+| `--dry-run` | `optional` | `gc: preview cleanup without applying it.` |
+| `--older-than N` | `optional` | `gc: idle seconds before archiving.` |
 | `--refresh` | `optional` | `list: rescan Dot threads instead of the cache.` |
 | `--show-ids` | `optional` | `Print raw thread ids and key hashes.` |
 | `--worker-strategy {prewarm_orbit,fork,fork_full,direct_source,worker_tool_create}` | `optional, repeatable` | `Worker creation strategy, repeatable, tried in order (default: bounded forks). Both forks require empty history or one verified seed turn. prewarm_orbit is opt-in only: its Dot quota admission rests on a client-supplied service label, recorded per worker as billing_basis=client_service_label. Also DOT_BRIDGE_WORKER_STRATEGIES (comma list).` |
 
-Use `dot_bridge workers probe` to test a fork. Review idle entries before `dot_bridge workers gc`. Use `dot_bridge workers close KEY` for one worker.
+Use `dot_bridge workers probe` to test a fork. Review idle entries with `dot_bridge workers gc --dry-run`. Apply with `dot_bridge workers gc`.
+
+Direct forks expire after an idle hour. Managed forks expire after 30 minutes. Live owners clear their own idle forks and retain configured spares. Failed archives retry with backoff. Use `dot_bridge workers close KEY` for one worker.
 
 ### tailnet
 

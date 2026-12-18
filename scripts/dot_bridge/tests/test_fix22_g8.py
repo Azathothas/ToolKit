@@ -87,7 +87,7 @@ def test_summary_and_full_details(dispatcher, tmp_path, monkeypatch):
         ),
     )
     summary = tool(server, "capabilities")["structuredContent"]
-    assert len(json.dumps(summary["freshness"])) <= 550
+    assert "freshness" not in summary
     raw = json.dumps({k: v for k, v in summary.items() if k != "freshness"})
     extra_models = [m for m in summary["models"] if m["model"] != spec.DEFAULT_MODEL]
     assert len(raw) - sum(len(json.dumps(m)) + 2 for m in extra_models) < 4000
@@ -101,6 +101,7 @@ def test_summary_and_full_details(dispatcher, tmp_path, monkeypatch):
     assert names == summary.get("model_names", [m["model"] for m in summary["models"]])
     full = tool(server, "capabilities", refresh=True)["structuredContent"]
     assert [m["model"] for m in full["models"]] == names
+    assert len(json.dumps(full["freshness"])) <= 550
     assert full["models"] == summary["models"]
     assert full["defaults"] == summary["defaults"]
     for k in (

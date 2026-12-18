@@ -62,7 +62,9 @@ FENCE_COLON = re.compile(
     re.IGNORECASE,
 )
 FENCE_OPEN = re.compile(r"^(?P<fence>`{3,}+|~{3,}+)(?P<info>.*)$")
-FENCE_LABEL = re.compile(r"(?:^|\s)(?:path|file|filename)\s*=")
+FENCE_LABEL = re.compile(r"(?:^|\s)(?:path|file|filename)\s*=", re.I)
+FENCE_COLON_LABEL = re.compile(r"^(?:[\w+.#-]+[ \t]+)?(?:file|path|filename)\s*:\s*", re.I)
+FENCE_PLAIN_LABEL = re.compile(r"^file[ \t]+", re.I)
 FENCE_PATH = re.compile(
     r"""(?:(?P<tag>[^\s='"`]+)\s+)?(?:path|file|filename)\s*=\s*"""
     r"""(?:"([^"]+)"|'([^']+)'|((?!(?:path|file|filename)=)[^\s'"`]+))"""
@@ -618,7 +620,11 @@ def _marker_path(value: str) -> str:
     if value and value[0] in "`'\"":
         if len(value) < 2 or value[-1] != value[0]:
             raise ResultFileError("Unmatched quote in FILE path.")
+        if value[0] in value[1:-1]:
+            raise ResultFileError("Unmatched quote in FILE path.")
         return value[1:-1]
+    if value and value[-1] in "`'\"":
+        raise ResultFileError("Unmatched quote in FILE path.")
     return value
 
 
@@ -731,85 +737,174 @@ def _literal_help(path: str | None) -> str:
     return f"For literal examples, call agent_send to request base64 under '=== FILE: {path or 'x'} (base64) ==='."
 
 
-def file_blocks(text: str, *, input_image=None, attachment=None) -> list[FileBlock]:
-    """Parse complete blocks, slicing the original answer between delimiter lines.
+def _fence_path(info):
+    """Return the path, encoding and diagnostic for a labelled fence."""
+    info = FENCE_FILE_NAME.sub(r"\1filename=", info.strip(), count=1)
+    if colon := FENCE_COLON.fullmatch(info):
+        info = f"{colon['tag'] or ''} path={colon['path']}".strip()
+    elif FENCE_COLON_LABEL.fullmatch(info):
+        return info, False, "A file fence needs a nonempty path after the colon."
+    elif plain := FENCE_PLAIN.fullmatch(info):
+        info = "path=" + plain[1]
+    elif re.fullmatch(r"""file[ \t]+[^\s=:'"`]+(?:[ \t]+[^\s=:'"`]+)+""", info, re.I):
+        # The legacy shorthand consumes exactly one word. Extra plain words mark an ordinary fence.
+        return None, False, None
+    label = FENCE_LABEL.search(info) or FENCE_COLON_LABEL.match(info) or FENCE_PLAIN_LABEL.match(info)
+    if not label:
+        return None, False, None
+    found = FENCE_PATH.fullmatch(info)
+    if found:
+        path = next(g for g in found.groups()[1:] if g)
+        if path.strip():
+            return path, (found["tag"] or "").casefold() == "base64", None
+    name = info[label.end() :].strip().strip("`'\"") or None
+    return name, False, "A file fence needs exactly one complete, nonempty path label."
 
-    Path-labelled fences treat FILE markers as content. FILE blocks treat fences
-    as content. Only an explicit base64 tag enables decoding. Only LF ends a line.
-    """
+
+def file_block_spans(text: str, *, incomplete=None, diagnostics=None):
+    """Yield clean top-level blocks. Once damaged, a frame cannot publish a span."""
+
+    def issue(path, message):
+        if incomplete is None:
+            raise ResultFileError(message)
+        incomplete.append(path)
+        if diagnostics is not None and not diagnostics:
+            diagnostics.append(message)
+
+    # A plain Markdown wrapper can enclose the whole answer, including literal fences in FILE bodies.
+    trimmed_end = len(text.rstrip(" \t\r\n"))
+    final_start = text.rfind("\n", 0, trimmed_end) + 1
+    final_fence = _bare(text[final_start:trimmed_end])
+    if not re.fullmatch(r"`{3,}|~{3,}", final_fence):
+        final_fence = ""
+    parse_end = len(text)
+    frames = []
+    fence = path = None
+    binary = publish = False
+    start = pos = lineno = 0
+    while pos < parse_end:
+        line_start = pos
+        end = text.find("\n", pos)
+        pos = len(text) if end < 0 else end + 1
+        bare = _bare(text[line_start:pos].removesuffix("\n"))
+        lineno += 1
+        if fence:
+            if _closes(bare, fence):
+                if not frames and publish:
+                    yield path, binary, start, line_start
+                fence = None
+                if not frames:
+                    path = None
+                    publish = False
+            elif frames and publish:
+                marker = _marker_body(bare)
+                if marker and marker.startswith(("FILE:", "FILE (base64):")):
+                    issue(
+                        frames[0],
+                        f"Missing END FILE for {frames[0]!r} before a literal FILE marker. " + _literal_help(frames[0]),
+                    )
+                    publish = False
+            continue
+        if opened := FENCE_OPEN.match(bare):
+            fence = opened["fence"]
+            if not frames:
+                path, binary, error = _fence_path(opened["info"])
+                publish = path is not None and not error
+                if (
+                    not path
+                    and not error
+                    and re.fullmatch(r"[\w+.#-]*", opened["info"].strip())
+                    and final_fence.startswith(fence)
+                    and line_start < final_start
+                    and re.match(r"[ \t\r\n]*={2,}\s*file\b", text[pos : pos + MAX_MARKER_CHARS], re.I)
+                ):
+                    parse_end = final_start
+                    fence = None
+                if error:
+                    issue(path, error)
+                start = pos
+            continue
+
+        marker = _marker_body(bare)
+        if marker is not None and marker.startswith(("FILE:", "FILE (base64):")):
+            label = marker.split(":", 1)[1].strip()
+            if frames and publish:
+                issue(
+                    frames[0],
+                    f"Missing END FILE for {frames[0]!r} before the next FILE marker. " + _literal_help(frames[0]),
+                )
+            publish = not frames
+            try:
+                path = _marker_path(label)
+                binary = marker.startswith("FILE (base64):")
+                if path.endswith(" (base64)"):
+                    if binary:
+                        raise ResultFileError("Duplicate base64 tag. Call agent_send to request one tag.")
+                    path = path.removesuffix(" (base64)")
+                    binary = True
+                if not path:
+                    raise ResultFileError("A FILE marker needs a path.")
+            except ResultFileError as error:
+                path = label.strip("`'\"").removesuffix(" (base64)") or None
+                issue(path, str(error))
+                publish = False
+            else:
+                if not publish:
+                    issue(path, f"Nested FILE marker for {path!r}.")
+            frames.append(path)
+            start = pos
+            continue
+
+        closing = None if marker is None else _end_parts(marker)
+        if closing is not None:
+            if not frames:
+                issue(closing[0], "Unexpected END FILE without a FILE marker. " + _literal_help(None))
+                continue
+            named, no_eol = closing
+            try:
+                matches = named is None or _marker_path(named) == frames[-1]
+                if not matches and no_eol and _marker_path(marker.split(":", 1)[1]) == frames[-1]:
+                    matches, no_eol = True, False
+            except ResultFileError:
+                matches = False
+            if not matches:
+                issue(frames[-1], f"END FILE does not match {frames[-1]!r}. " + _literal_help(frames[-1]))
+                publish = False
+                continue
+            path = frames.pop()
+            if not frames and publish:
+                stop = line_start - int(no_eol and line_start > start)
+                yield path, binary, start, stop
+            path = None
+            publish = False
+            continue
+
+        if re.match(r"^={2,}\s*(?:file\b|end\s*file\b|end\s*=)", bare, re.I):
+            message = f"Malformed or overlong FILE marker on line {lineno}: {bare[:80]!r}. " + _literal_help(path)
+            if frames and publish:
+                issue(frames[0], message)
+            publish = False
+            opener = re.match(r"^=+\s*file\b(?:\s*:\s*(.*?)\s*=*$)?", bare, re.I)
+            if opener:
+                name = (opener[1] or "").strip("`'\"") or None
+                issue(name, message)
+                frames.append(name)
+            elif not frames:
+                issue(None, message)
+    if frames:
+        issue(frames[0], f"Missing END FILE for {frames[0]!r}. Extraction requires complete blocks.")
+    elif fence and publish:
+        issue(path, f"Unterminated file fence for {path!r}. Extraction requires complete blocks.")
+
+
+def file_blocks(text: str, *, input_image=None, attachment=None, incomplete=None) -> list[FileBlock]:
+    """Extract and validate the bytes within the parser's complete spans."""
     if len(text) > MAX_PARSE_CHARS:
         raise ResultFileError(f"The answer is over {MAX_PARSE_CHARS} characters. Request a smaller answer or page it.")
     blocks = []
-    path = fence = None
-    binary = False
-    no_eol = False
-    start = pos = lineno = 0
-    while pos < len(text):
-        end = text.find("\n", pos)
-        lineno += 1
-        line_start = pos
-        pos = len(text) if end == -1 else end + 1
-        line = text[line_start:pos].removesuffix("\n")
-        if fence:
-            if not _closes(line, fence):
-                continue
-        else:
-            marker = _marker_body(line)
-            if marker is not None and marker.startswith(("FILE:", "FILE (base64):")):
-                if path is not None:
-                    raise ResultFileError(
-                        f"Missing END FILE for {path!r} before the next FILE marker. " + _literal_help(path)
-                    )
-                path = file_marker(line)
-                binary = marker.startswith("FILE (base64):")
-                if path and path.endswith(" (base64)"):
-                    if binary:
-                        raise ResultFileError("Duplicate base64 tag. Call agent_send to request one tag.")
-                    binary = True
-                    path = path.removesuffix(" (base64)")
-                if not path:
-                    raise ResultFileError("A FILE marker needs a path.")
-                start = pos
-                continue
-            closing = None if marker is None else _end_parts(marker)
-            if closing is not None:
-                if path is None:
-                    raise ResultFileError("Unexpected END FILE without a FILE marker. " + _literal_help(None))
-                named, no_eol = closing
-                if named is not None and _marker_path(named) != path:
-                    # A path that itself ends with the suffix keeps its plain meaning.
-                    if not no_eol or _marker_path(marker.split(":", 1)[1]) != path:
-                        raise ResultFileError(f"END FILE does not match {path!r}. " + _literal_help(path))
-                    no_eol = False
-            else:
-                bare = _bare(line)
-                if re.match(r"^={2,}\s*(?:file\b|end\s*file\b|end\s*=)", bare, re.IGNORECASE):
-                    raise ResultFileError(
-                        f"Malformed or overlong FILE marker on line {lineno}: {line[:80]!r}. "
-                        "Use '=== FILE: relative/path ===' and '=== END FILE ===' on separate lines. "
-                        + _literal_help(path)
-                    )
-                if path is None and (opened := FENCE_OPEN.match(bare)):
-                    info = opened.group("info").strip()
-                    info = FENCE_FILE_NAME.sub(r"\1filename=", info, count=1)
-                    if plain := FENCE_PLAIN.fullmatch(info):
-                        info = "path=" + plain[1]
-                    if colon := FENCE_COLON.fullmatch(info):
-                        info = f"{colon['tag'] or ''} path={colon['path']}".strip()
-                    if FENCE_LABEL.search(info):
-                        found = FENCE_PATH.fullmatch(info)
-                        if not found:
-                            raise ResultFileError("A file fence needs exactly one complete, nonempty path label.")
-                        binary = (found["tag"] or "").casefold() == "base64"
-                        path = next(g for g in found.groups()[1:] if g)
-                        if not path.strip():
-                            raise ResultFileError("A file fence needs a non-blank path.")
-                        fence = opened.group("fence")
-                        start = pos
-                continue
+    for path, binary, start, stop in file_block_spans(text, incomplete=incomplete):
         if len(blocks) >= MAX_FILES:
             raise ResultFileError(f"At most {MAX_FILES} files per call.")
-        stop = line_start - 1 if no_eol and text[start:line_start].endswith("\n") else line_start
         body = text[start:stop]
         source_turn = None
         if attachment and (copy := re.fullmatch(r"@input ([^\r\n]+)(?:\r?\n)?", body)):
@@ -830,14 +925,6 @@ def file_blocks(text: str, *, input_image=None, attachment=None) -> list[FileBlo
             binary = False
         _check_signature(path, body)
         blocks.append(FileBlock(path, body, start, stop, source_turn))
-        path = fence = None
-        no_eol = False
-    if path is not None:
-        reason = "Unterminated file fence" if fence else "Missing END FILE"
-        raise ResultFileError(
-            f"{reason} for {path!r}. Extraction requires complete blocks. "
-            "Call agent_result with save_to alone to inspect the answer."
-        )
     return blocks
 
 

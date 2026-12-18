@@ -50,15 +50,34 @@ def retry_hint(structured, text):
     return match[0] if match else None
 
 
+# A zone-less service clock is never trusted to block for longer than this without a real re-probe.
+MAX_LOCAL_BLOCK_SECONDS = 3600
+
+
+def _local_zone():
+    """Local policy interprets a zone-less clock in the PC time zone."""
+    return datetime.now().astimezone().tzinfo
+
+
+def _zone_label(observed):
+    offset = datetime.fromtimestamp(observed, _local_zone()).strftime("%z") or "+0000"
+    return f"UTC{offset[:3]}:{offset[3:]}"
+
+
 def _retry_at(hint, observed):
-    # Resolve the date once against the UTC observation, never against the reader's local clock.
+    # Resolve the date against the original observation, including on replay.
     clock, _, period = hint.removeprefix("Try again at ").partition(" ")
     hour, minute = map(int, clock.split(":"))
     if period:
         hour = hour % 12 + (12 if period == "PM" else 0)
-    seen = datetime.fromtimestamp(observed, UTC)
+    seen = datetime.fromtimestamp(observed, _local_zone())
     target = seen.replace(hour=hour, minute=minute, second=0, microsecond=0)
     return (target if target > seen else target + timedelta(days=1)).timestamp()
+
+
+def _recheck_at(target, observed):
+    """Block locally until the service clock or one hour after the observation, whichever is earlier."""
+    return min(target, observed + MAX_LOCAL_BLOCK_SECONDS)
 
 
 def attach_retry(error, structured, message, *, source="ListTurns"):
@@ -67,23 +86,24 @@ def attach_retry(error, structured, message, *, source="ListTurns"):
     hint = retry_hint(structured, message)
     if hint:
         error.retry_hint = hint
-        error.retry_after = _retry_at(hint, error.retry_observed) - error.retry_observed
+        target = _retry_at(hint, error.retry_observed)
+        error.retry_after = _recheck_at(target, error.retry_observed) - error.retry_observed
 
 
 def _retry_fields(hint, observed, now, source="ListTurns"):
     target = _retry_at(hint, observed)
-    if target <= now:
-        return {}
+    recheck = _recheck_at(target, observed)
     return dict(
-        retry_after=_stamp(target),
-        retry_after_source=source,
+        retry_after=_stamp(recheck),
+        retry_after_source=source if recheck == target else "bridge recheck",
         reset_at=_stamp(target),
         reset_source=source,
         reset_precision="minute",
-        reset_basis="service clock without zone, read as UTC",
+        reset_basis=f"service clock without zone, read in this PC's zone ({_zone_label(observed)})",
         retry_hint=hint,
         observed_at=_stamp(observed),
         age_s=max(0, int(now - observed)),
+        probe_due=recheck <= now,
     )
 
 
@@ -106,8 +126,13 @@ def refresh_age(data):
     """Recompute freshness when a client reads a saved refusal."""
     if data.get("retry_after") and data.get("observed_at"):
         now = time.time()
-        data["age_s"] = max(0, int(now - datetime.fromisoformat(data["observed_at"]).timestamp()))
-        data["retry_after_ms"] = max(0, int((datetime.fromisoformat(data["retry_after"]).timestamp() - now) * 1000))
+        observed = datetime.fromisoformat(data["observed_at"]).timestamp()
+        deadline = datetime.fromisoformat(data["retry_after"]).timestamp()
+        if data.get("reset_at") and data.get("retry_after_source") != "probe reservation":
+            deadline = _recheck_at(deadline, observed)
+            data["retry_after"] = _stamp(deadline)
+        data["age_s"] = max(0, int(now - observed))
+        data["retry_after_ms"] = max(0, int((deadline - now) * 1000))
     return data
 
 
@@ -140,7 +165,10 @@ def refusal_text(data, *, option="force=true", pooled=False, routed=None):
         message += " (" + "; ".join(facts) + ")"
     message += ". "
     if reset := data.get("reset_at"):
-        message += f"Resets at {reset[11:16]} UTC (service clock without zone, read as UTC). "
+        clock = (data.get("retry_hint") or "").removeprefix("Try again at ") or reset[11:16]
+        message += f"The service's reset time {clock} is read as {reset[11:16]} UTC. "
+        if data.get("retry_after") and data["retry_after"] < reset:
+            message += "The bridge rechecks within an hour of the refusal instead of waiting for that time. "
     else:
         message += "The service gave no reset time. "
     if routed:
@@ -202,7 +230,57 @@ def _read(path, *, strict=False):
 
 
 def _path(home, code):
+    if code == WORKER:
+        return Path.home() / ".dot_bridge" / "accounts" / f"{code}.json"
     return home / ".dot_bridge" / f"{code}.json"
+
+
+def _merge_legacy(home, code, key, shared):
+    if code != WORKER:
+        return shared
+    from .errors import ValidationError
+    from .profiles import discover_profiles
+    from .worker_plane import _known_registries, _registry_directory
+
+    homes = {home}
+    try:
+        homes.update(profile.codex_home for profile in discover_profiles())
+    except (ValidationError, OSError):
+        pass
+    homes.update(root.parent.parent for root in _known_registries(_registry_directory()))
+    newest = shared
+    now = time.time()
+    reservation = shared if shared.get("probe_until", 0) > now else None
+    for candidate in sorted(homes):
+        legacy = _read(candidate / ".dot_bridge" / f"{code}.json").get(key, {})
+        if legacy and (not newest or legacy["at"] > newest["at"]):
+            newest = legacy
+        until = legacy.get("probe_until", 0)
+        if (
+            reservation is not shared
+            and until > now
+            and until > (reservation or {}).get("probe_until", 0)
+            and not (shared.get("probe_finished") and shared.get("probe") == legacy.get("probe"))
+        ):
+            reservation = legacy
+    if not newest.get("count") or not reservation or reservation is newest:
+        return newest
+    # A legacy reservation can be newer than the refusal that made its probe due.
+    # A later observed event settles that legacy probe. Keep a current shared dispatch
+    # until its callback, even when a newly discovered home supplies newer evidence.
+    if reservation is not shared and reservation["probe_until"] - PROBE_SECONDS < newest["at"]:
+        return newest
+    merged = {k: v for k, v in newest.items() if k != "probe_finished"}
+    for field in ("probe", "probe_until", "probe_pid", "probe_dispatch"):
+        merged[field] = reservation.get(field)
+    return merged
+
+
+def _account(home, code, key):
+    row = _read(_path(home, code)).get(key, {})
+    if _merge_legacy(home, code, key, row) is row:
+        return row
+    return _update(home, code, key, lambda existing: existing)
 
 
 def _store_lock(path):
@@ -217,14 +295,14 @@ def _update(home, code, key, change):
     try:
         with _store_lock(path):
             accounts = _read(path)
-            old = accounts.get(key, {})
-            new = change(old)
-            if new != old:
+            shared = accounts.get(key, {})
+            new = change(_merge_legacy(home, code, key, shared))
+            if new != shared:
                 accounts[key] = new
                 atomic_write_text(path, json.dumps(dict(version=1, accounts=accounts)), private=True)
             return new
     except (OSError, Timeout):
-        return _read(path).get(key, {})
+        return _merge_legacy(home, code, key, _read(path).get(key, {}))
 
 
 def _record(home, code, key, at, *, success=False, source=None, hint=None, turn=None):
@@ -304,18 +382,25 @@ def _probe_dead(row):
 
 def _retire_probe(row, now):
     until = row.get("probe_until", 0)
-    if until and (until <= now or (now >= until - PROBE_SECONDS + PROBE_GRACE_SECONDS and _probe_dead(row))):
-        return {k: v for k, v in row.items() if k not in ("probe", "probe_pid", "probe_until")}
+    expired = until <= now
+    if until and (expired or (now >= until - PROBE_SECONDS + PROBE_GRACE_SECONDS and _probe_dead(row))):
+        cleared = {k: v for k, v in row.items() if k not in ("probe", "probe_pid", "probe_until", "probe_dispatch")}
+        if expired and row.get("probe_dispatch"):
+            cleared["probe_finished"] = True
+        return cleared
     return row
 
 
-def _state(home, key, code, now):
-    row = _read(_path(home, code)).get(key, {})
+def _state(home, key, code, now, *, row=None):
+    if row is None:
+        row = _account(home, code, key)
     if not row:
         return {}
     at = row["at"]
     count = row["count"]
     state = "unknown" if not 0 <= now - at <= 86400 else "refused" if count else "served"
+    if code == WORKER and count and now >= at + MAX_LOCAL_BLOCK_SECONDS:
+        state = "unknown"
     result = dict(
         state=state,
         member=key[:16],
@@ -328,21 +413,25 @@ def _state(home, key, code, now):
         limit_type=code if count else None,
         reset_at=None,
     )
-    if state != "refused" or code != WORKER:
+    if not count or code != WORKER or now < at:
+        return result
+    if row.get("probe_finished") or (row.get("probe_dispatch") and row.get("probe_until", 0) <= now):
+        result.update(state="unknown", probe_due=False)
         return result
     result.update(service_code=SERVICE_CODE, daily=_state(home, key, DAILY, now).get("state") == "refused")
     if hint := retry_hint(WORKER, row.get("hint")):
-        retry = _retry_fields(hint, at, now, row["source"])
-        if not retry:
-            result["state"] = "unknown"
-        result.update(retry)
+        result.update(_retry_fields(hint, at, now, row["source"]))
     else:
-        if row.get("probe_until", 0) > now:
-            result.update(
-                probe_owner="recorded" if row.get("probe_pid") else "legacy", probe_until=_stamp(row["probe_until"])
-            )
-        deadline = max(at + min(3600, 600 * 2 ** min(3, count - 1)), _retire_probe(row, now).get("probe_until", 0))
+        deadline = at + min(3600, 600 * 2 ** min(3, count - 1))
         result.update(retry_after=_stamp(deadline), retry_after_source="bridge backoff", probe_due=deadline <= now)
+    if until := _retire_probe(row, now).get("probe_until"):
+        result.update(
+            probe_owner="recorded" if row.get("probe_pid") else "legacy",
+            probe_until=_stamp(until),
+            probe_due=False,
+            retry_after=_stamp(max(until, now + 1)),
+            retry_after_source="probe reservation",
+        )
     return result
 
 
@@ -355,7 +444,7 @@ def fleet_force(home, token=None):
     """A fleet CLI invocation can emit many HTTP requests. Bind its pass to this refusal only."""
     key = scope(home)
     now = time.time()
-    observed = _read(_path(home, WORKER)).get(key, {}) if key else {}
+    observed = _account(home, WORKER, key) if key else {}
     if not key or not blocked(_state(home, key, WORKER, now)):
         return None
     issued = token is None
@@ -382,7 +471,9 @@ def fleet_force(home, token=None):
 
 
 def blocked(data):
-    return data.get("state") == "refused" and not data.get("probe_due") and not forced()
+    return (
+        bool(data.get("probe_owner") or (data.get("state") == "refused" and not data.get("probe_due"))) and not forced()
+    )
 
 
 def refusal(data):
@@ -400,40 +491,58 @@ def refusal(data):
     return exc
 
 
-def admit(home, *, claim=False):
-    """Only a due, clockless refusal needs a single-flight reservation."""
+def admit(home, *, claim=False, dispatch=False):
+    """Reserve a due probe on acquisition and consume it once at turn dispatch."""
     key = scope(home)
     if not key or forced():
         return
     now = time.time()
-    observed = _read(_path(home, WORKER)).get(key, {})
-    data = _state(home, key, WORKER, now)
-    if data.get("state") != "refused":
+    observed = _account(home, WORKER, key)
+    data = _state(home, key, WORKER, now, row=observed)
+    if not blocked(data) and not data.get("probe_due"):
         return
-    if data.get("reset_at"):
-        raise refusal(data)
     token = (_REQUEST.get() or (False, None))[1]
+    dispatch_id = secrets.token_hex(16) if dispatch else None
+    if dispatch and not token:
+        token = dispatch_id
 
     def reserve(row):
-        if row != observed:
+        state = _state(home, key, WORKER, now, row=row)
+        if not blocked(state) and not state.get("probe_due"):
             return row
         row = _retire_probe(row, now)
-        if (
-            data.get("probe_due")
-            and claim
-            and row.get("probe_until", 0) <= now
-            and _stamp(row.get("at")) == data["observed_at"]
-        ):
-            return dict(row, probe=token, probe_pid=os.getpid(), probe_until=now + PROBE_SECONDS)
+        if row.get("probe_until"):
+            if dispatch and token == row.get("probe") and not row.get("probe_dispatch"):
+                return dict(row, probe_dispatch=dispatch_id)
+        elif state.get("probe_due"):
+            return dict(
+                row, probe=token, probe_pid=os.getpid(), probe_until=now + PROBE_SECONDS, probe_dispatch=dispatch_id
+            )
         return row
 
-    row = _update(home, WORKER, key, reserve) if claim else _read(_path(home, WORKER)).get(key, {})
-    if token and row.get("probe") == token and now < row.get("probe_until", 0):
+    if token and (claim or dispatch):
+        row = _update(home, WORKER, key, reserve)
+        if dispatch:
+            if row.get("probe_dispatch") == dispatch_id:
+                return dispatch_id
+        elif row.get("probe") == token and not row.get("probe_dispatch"):
+            return
+    elif data.get("probe_due") or (token and token == observed.get("probe") and not observed.get("probe_dispatch")):
         return
-    if blocked(data) or claim:
-        current = _state(home, key, WORKER, now)
-        if current.get("state") == "refused":
-            raise refusal(current)
+    current = _state(home, key, WORKER, now)
+    if blocked(current) or current.get("probe_due"):
+        raise refusal(current)
+
+
+def finish_probe(home, key, dispatch_id):
+    if key and dispatch_id:
+
+        def finish(row):
+            if row.get("probe_dispatch") != dispatch_id:
+                return row
+            return {**row, "probe_finished": True, "probe_until": 0}
+
+        _update(home, WORKER, key, finish)
 
 
 def remember_worker(home, error, *, turn=None, key=None):
@@ -442,10 +551,12 @@ def remember_worker(home, error, *, turn=None, key=None):
     hint = getattr(error, "retry_hint", None)
     at = getattr(error, "retry_observed", None) or time.time()
     key = key or scope(home)
+    reason = str(getattr(error, "codex_error_info", None) or getattr(error, "rpc_code", None) or "").upper()
+    if reason not in (SERVICE_CODE, "CODEX_ERROR_INFO_STRING_USAGE_LIMIT_EXCEEDED", "DOT_WORKER_LIMIT"):
+        return
+    if getattr(error, "before_dispatch", False):
+        return
     if key:
-        reason = str(getattr(error, "codex_error_info", None) or getattr(error, "rpc_code", None) or "").upper()
-        if reason not in (SERVICE_CODE, "CODEX_ERROR_INFO_STRING_USAGE_LIMIT_EXCEEDED", "DOT_WORKER_LIMIT"):
-            return
         from .asb import RPC_METHODS
 
         source = getattr(error, "limit_source", None) or str(getattr(error, "method", "")).rsplit("/", 1)[-1]
@@ -477,7 +588,7 @@ def remember(home, code, text, *, structured=None, observed=None, source=None):
     else:
         return
     # An unreadable login cannot replace verified evidence from any login.
-    if _read(_path(home, code)):
+    if _read(home / ".dot_bridge" / f"{code}.json"):
         return
     try:
         atomic_write_text(
@@ -539,6 +650,8 @@ def _plane(home, rows, plane, code, now):
         pass
     observed = max(success, last)
     state = "unknown" if not observed or now - observed > 86400 else "refused" if last > success else "served"
+    if code == WORKER and state == "refused" and now - last >= MAX_LOCAL_BLOCK_SECONDS:
+        state = "unknown"
     # Only consider tightly bracketed recoveries on separate days. Never parse notice text.
     mids = [(a + b) / 2 for a, b in recoveries if b - a <= 900]
     intervals = [b - a for a, b in zip(mids, mids[1:], strict=False) if abs(b - a - 86400) < 1800]
@@ -599,6 +712,9 @@ def quota(home):
             )
             if key in plane
         }
+        if item.get("probe_due"):
+            item.pop("retry_after", None)
+            item.pop("retry_after_source", None)
         if item.get("member"):
             result["reason"] = "Based on observed Dot turns."
         item["age_s"] = int(now - datetime.fromisoformat(item["observed_at"]).timestamp())

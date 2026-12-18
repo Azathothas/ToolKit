@@ -774,7 +774,8 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     p_work.add_argument("--model", default="gpt-6.2-sol", help="probe: requested model.")
     p_work.add_argument("--effort", default="low", help="probe: requested reasoning effort.")
     p_work.add_argument("--context-window", type=cli_window, help=window_help + " Use default for the standard window.")
-    p_work.add_argument("--older-than", type=float, default=86400.0, help="gc: idle seconds before archiving.")
+    p_work.add_argument("--dry-run", action="store_true", help="gc: preview cleanup without applying it.")
+    p_work.add_argument("--older-than", type=float, default=None, help="gc: idle seconds before archiving.")
     p_work.add_argument("--refresh", action="store_true", help="list: rescan Dot threads instead of the cache.")
     p_work.add_argument("--show-ids", action="store_true", help="Print raw thread ids and key hashes.")
     p_work.add_argument(
@@ -2823,7 +2824,15 @@ def main(argv: list[str] | None = None) -> int:
                 _emit(payload, as_json=args.as_json)
                 return code
             if args.command == "workers":
-                from .worker_plane import ORBIT_ORIGINATORS, WorkerPool, pool_options_from_env, workers_command
+                from .worker_plane import (
+                    ORBIT_ORIGINATORS,
+                    WorkerPool,
+                    pool_options_from_env,
+                    workers_command,
+                )
+
+                if args.dry_run and args.workers_action != "gc":
+                    raise ValidationError("Use --dry-run with workers gc.")
 
                 # Only an explicit --context-window (an integer or "default") is validated and resolved here.
                 # A plain probe keeps its released behaviour: no window is sent and model and effort pass through.
@@ -2860,6 +2869,7 @@ def main(argv: list[str] | None = None) -> int:
                     backend,
                     asb,
                     source_originators=ORBIT_ORIGINATORS,
+                    diagnostics_only=args.dry_run,
                     **pool_options_from_env(strategies=args.worker_strategy, spares=0),
                 )
                 try:
@@ -2879,6 +2889,7 @@ def main(argv: list[str] | None = None) -> int:
                                 effort=args.effort,
                                 context_window=args.context_window,
                                 older_than_s=args.older_than,
+                                dry_run=args.dry_run,
                                 key=args.key,
                             ),
                             as_json=args.as_json,

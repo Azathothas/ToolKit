@@ -25,7 +25,7 @@ On the client, pass `effort` to `agent_spawn` or a single assignment.
 The gateway operator sets the default with `--default-effort` or `DOT_BRIDGE_DEFAULT_EFFORT`. The flag takes priority.
 
 For delegation, call `agent_capabilities()`. Check enabled backends, models, efforts, context windows and limits.
-Check `status` for pending, stale or partial results. Check `models_age_s` for catalog age. For a large catalog, check `model_names` for other models.
+Check `status` for pending, stale or partial results. The default catalog is in `models`. Use `refresh=true` for `models_age_s` and the other catalog views.
 
 Call `agent_capabilities(refresh=true)` for full model rows, overhead, examples, cloud checks and the managed container slot. Use `agent_capabilities(slot_only=true)` to check just the managed fork slot. Check `retry_after_s` during cooldown.
 
@@ -285,6 +285,8 @@ Check `status` on short receipts. Detailed failures give `error_code`. Refusals 
 
 <!-- agent_spec:begin stamp -->
 <!-- agent_spec:end stamp -->
+
+By default, `agent_wait` includes answer pages, which can consume thousands of characters of context. Pass `include_text=false` for a short preview and read the answer with `agent_result`. If a receipt lists `files_incomplete`, use `allow_partial=true` with `extract_files` to recover files that open and close cleanly at the top level. Content inside a malformed or incomplete block is skipped. Execute `repair_call` to request the rest.
 
 ## Permissions and privacy
 

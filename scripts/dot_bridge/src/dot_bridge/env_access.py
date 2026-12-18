@@ -1185,7 +1185,10 @@ class Environments:
     """Direct EnvironmentService leases. Never acquire a worker or submit a model turn."""
 
     def __init__(self, home, backend, asb):
+        from .worker_plane import _registry_directory
+
         self.home, self.backend, self.asb = home, backend, asb
+        self.registry_directory = _registry_directory()
         self.path = home / ".dot_bridge" / "env" / "leases.json"
         self.lock = FileLock(str(self.path) + ".lock", timeout=15)
         self.legacy_slot = ContainerLock(home)
@@ -1238,7 +1241,13 @@ class Environments:
 
     def _store(self, worker, row):
         # Only the operation lock spans RPCs. Merge concurrent updates to unrelated handles.
-        with self.lock:
+        from .worker_plane import _check_fork_publication, registry_publication
+
+        root = self.home / ".dot_bridge" / "workers"
+        tid = (row or {}).get("thread_id")
+        with self.lock, registry_publication(root, self.registry_directory) if tid else nullcontext():
+            if tid:
+                _check_fork_publication(self.registry_directory, {tid})
             rows = self.records()
             if row is None:
                 rows.pop(worker, None)
@@ -1271,7 +1280,7 @@ class Environments:
 
     def _create(self, pool, row, save):
         from .cloud_worker_env import ConfigService, _field
-        from .worker_plane import ORBIT_ORIGINATORS, _fork_identity
+        from .worker_plane import ORBIT_ORIGINATORS, ForkArchiving, _fork_identity
 
         if row["mode"] == "draft":
             service = ConfigService(self.asb)
@@ -1306,45 +1315,53 @@ class Environments:
             if not all(isinstance(v, str) and v.strip() == v and v for v in (row["draft_id"], row["environment_id"])):
                 raise BridgeError("Incomplete draft receipt.", code="environment_unverified")
         else:
-            source = next(
-                (
-                    s
-                    for s in pool.discover_sources()
-                    if s.originator in ORBIT_ORIGINATORS and s.first_turn_id and not s.archived
-                ),
-                None,
-            )
-            if not source:
+            sources = [
+                s
+                for s in pool.discover_sources()
+                if s.originator in ORBIT_ORIGINATORS and s.first_turn_id and not s.archived
+            ]
+            if not sources:
                 raise BridgeError("No Orbit source. Try --draft.", code="worker_unavailable")
             envs, config = pool.resolve_environment_config()
             row["configuration"] = {k: config[k] for k in ("source", "fallback", "detail") if k in config}
             from .asb import rejected_before_commit
 
-            with pool._source_gate(source.thread_id):
-                ref = pool._begin_fork(source.thread_id)
-                row.update(create_intent=True, fork_ref=ref, fork_source=source.thread_id, create_at=time.time())
-                try:
-                    save()
-                except BaseException:
-                    row["create_intent"] = False
-                    pool._finish_dispatch(ref)
-                    raise
-                try:
-                    result = self.asb.fork_thread(
-                        source.thread_id, last_turn_id=source.first_turn_id, ephemeral=False, environments=envs
-                    )
-                    tid = _fork_identity(result, source.thread_id)
-                    if not tid:
-                        raise BridgeError(
-                            "Unverified fork identity. Run dot_bridge env gc.", code="environment_unverified"
+            for source in sources:
+                with pool._source_gate(source.thread_id):
+                    ref = pool._begin_fork(source.thread_id)
+                    row.update(create_intent=True, fork_ref=ref, fork_source=source.thread_id, create_at=time.time())
+                    try:
+                        save()
+                    except BaseException:
+                        row["create_intent"] = False
+                        pool._finish_dispatch(ref)
+                        raise
+                    try:
+                        result = self.asb.fork_thread(
+                            source.thread_id, last_turn_id=source.first_turn_id, ephemeral=False, environments=envs
                         )
-                except BaseException as exc:
-                    row["create_intent"] = not rejected_before_commit(exc)
-                    pool._finish_dispatch(ref, uncertain=row["create_intent"])
-                    raise
-                row["thread_id"] = tid
-                save()
-                pool._finish_dispatch(ref, made=tid)
+                        tid = _fork_identity(result, source.thread_id)
+                        if not tid:
+                            raise BridgeError(
+                                "Unverified fork identity. Run dot_bridge env gc.", code="environment_unverified"
+                            )
+                    except BaseException as exc:
+                        row["create_intent"] = not rejected_before_commit(exc)
+                        pool._finish_dispatch(ref, uncertain=row["create_intent"])
+                        raise
+                    row["thread_id"] = tid
+                    try:
+                        save()
+                    except ForkArchiving:
+                        row.pop("thread_id")
+                        row.update(create_intent=False)
+                        pool._finish_dispatch(ref)
+                        save()
+                        continue
+                    pool._finish_dispatch(ref, made=tid)
+                    break
+            else:
+                raise ForkArchiving()
         attachment = _Attachment(self.home)
         row["environment_id"] = _check_attachment(row, self.backend, self.asb, attachment)
         save()

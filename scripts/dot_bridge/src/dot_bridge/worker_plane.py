@@ -26,6 +26,7 @@ import secrets
 import subprocess
 import threading
 import time
+import weakref
 from collections.abc import Callable, Iterator
 from concurrent.futures import CancelledError, ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, nullcontext
@@ -200,7 +201,7 @@ UPDATE_CONFIG_BACKOFF_S = 0.5
 HARD_CAP_FACTOR = 2
 # Janitor: rows of dead owners unused this long are archived; a managed row sooner (it holds the
 # account's managed fork slot). At most JANITOR_MAX_ARCHIVES archive RPCs per pass.
-JANITOR_IDLE_S = 86400.0
+JANITOR_IDLE_S = 3600.0
 JANITOR_MANAGED_IDLE_S = 1800.0
 JANITOR_INTERVAL_S = 600.0
 JANITOR_MAX_ARCHIVES = 8
@@ -403,6 +404,15 @@ def managed_setup_note() -> str:
         + ", ".join(MANAGED_SKILL_PATHS)
         + ". Machine notes: /workspace/AGENTS.md."
     )
+
+
+def _archive_retry(row, status, now):
+    if status == "archive_failed":
+        attempts = row.get("archive_attempts", 0) + 1
+        row.update(archive_attempts=attempts, archive_retry_at=_iso(now + min(3600, 30 * 2 ** min(attempts - 1, 7))))
+    else:
+        row.pop("archive_retry_at", None)
+        row.pop("archive_attempts", None)
 
 
 def _parse_iso(value: Any) -> float | None:
@@ -627,6 +637,61 @@ def _parse_registry(text: str) -> dict[str, dict[str, Any]]:
     return rows
 
 
+class ForkArchiving(BridgeError):
+    def __init__(self):
+        super().__init__("The fork is being archived. Choose another fork.", code="busy")
+
+
+def _retry_fork_publication(acquire):
+    """A fresh acquisition may choose another fork if GC wins at publication."""
+
+    @functools.wraps(acquire)
+    def retry(pool, key, **options):
+        try:
+            return acquire(pool, key, **options)
+        except ForkArchiving:
+            if options.get("binding") is not None or options.get("_spare_for") is not None:
+                raise
+        return acquire(pool, key, **options)
+
+    return retry
+
+
+def _registry_directory():
+    return Path.home() / ".dot_bridge" / "registries"
+
+
+def _known_registries(directory):
+    return {Path(path.read_text(encoding="utf8")) for path in directory.glob("*.root")}
+
+
+@contextmanager
+def registry_publication(root, directory):
+    """Serialize physical fork claims and publications across this user's profile homes."""
+    _ensure_private_dir(directory)
+    lock = FileLock(str(directory / "publication.lock"), timeout=10, is_singleton=True)
+    with lock:
+        resolved = root.resolve()
+        pointer = directory / (key_hash(os.path.normcase(str(resolved))) + ".root")
+        if not pointer.exists():
+            from .fileio import atomic_write_text
+
+            atomic_write_text(pointer, str(resolved), private=True)
+        yield
+
+
+def _check_fork_publication(directory, threads, *, local=None, rows=None):
+    if not threads:
+        return
+    for root in _known_registries(directory):
+        current = rows if root == local else WorkerRegistry(root).load(repair=False)
+        if any(
+            row.get("status") in ("archiving", "archived") and row.get("thread_id") in threads
+            for row in current.values()
+        ):
+            raise ForkArchiving()
+
+
 class WorkerRegistry:
     """`registry.json` with a schema version, written atomically under a file lock.
 
@@ -637,13 +702,14 @@ class WorkerRegistry:
 
     def __init__(self, root: Path) -> None:
         self.root = root
+        self.directory = _registry_directory()
         self.path = root / "registry.json"
         self.backup = root / "registry.json.bak"
         self.lock = FileLock(str(root / "registry.lock"), timeout=10)
         self.recovered: list[dict[str, Any]] = []
 
-    def load(self) -> dict[str, dict[str, Any]]:
-        """Callers hold `lock` (recovery rewrites the file)."""
+    def load(self, *, repair=True) -> dict[str, dict[str, Any]]:
+        """Callers hold `lock`. Preview mode reads the backup without restoring it."""
         try:
             try:
                 text = self.path.read_text(encoding="utf-8")
@@ -660,9 +726,9 @@ class WorkerRegistry:
         except OSError as exc:
             raise BridgeError("Unreadable worker registry. Preserve it for recovery.", code="invalid_registry") from exc
         except _CorruptRegistry as exc:
-            return self._recover(str(exc))
+            return self._recover(str(exc), repair=repair)
 
-    def _recover(self, reason: str) -> dict[str, dict[str, Any]]:
+    def _recover(self, reason: str, *, repair=True) -> dict[str, dict[str, Any]]:
         try:
             rows = _parse_registry(self.backup.read_text(encoding="utf-8"))
         except (OSError, _CorruptRegistry, BridgeError) as exc:
@@ -670,6 +736,8 @@ class WorkerRegistry:
                 f"Worker registry is damaged ({reason}) and has no usable backup. Preserve it for recovery.",
                 code="invalid_registry",
             ) from exc
+        if not repair:
+            return rows
         stamp = dt.datetime.now(dt.UTC).strftime("%Y%m%dT%H%M%S%fZ")
         quarantine = self.root / f"registry.corrupt-{stamp}.json"
         atomic_replace(self.path, quarantine)
@@ -684,7 +752,39 @@ class WorkerRegistry:
         )
         return rows
 
-    def save(self, rows: dict[str, dict[str, Any]]) -> None:
+    def save(self, rows: dict[str, dict[str, Any]], *, undo_claim=None) -> None:
+        with registry_publication(self.root, self.directory):
+            previous = self.load(repair=False)
+            live = (*ACTIVE_STATES, "spare")
+            threads = set()
+            for key, row in rows.items():
+                old = previous.get(key, {})
+                if row.get("status") not in live or not row.get("thread_id"):
+                    continue
+                if old != row:
+                    threads.add(row["thread_id"])
+            if any(
+                old.get("thread_id") in threads
+                and (
+                    old.get("status") == "archived"
+                    or (old.get("status") == "archiving" and (not undo_claim or old.get("archive_claim") != undo_claim))
+                )
+                for old in previous.values()
+            ):
+                raise ForkArchiving()
+            _check_fork_publication(self.directory, threads, local=self.root.resolve(), rows=rows)
+            # A worker name can be reused before its previous physical fork ages out.
+            for key, old in previous.items():
+                if (
+                    old.get("status") == "archived"
+                    and old.get("archive_claim")
+                    and key in rows
+                    and rows[key].get("thread_id") != old.get("thread_id")
+                ):
+                    rows[key_hash("retired:" + old["archive_claim"])] = old
+            self._save(rows)
+
+    def _save(self, rows):
         payload = {"schema_version": REGISTRY_SCHEMA_VERSION, "workers": rows}
         _atomic_write_json(self.path, payload)
         # The primary is the commit point. Never compensate a committed fork or spare transfer.
@@ -1370,6 +1470,8 @@ class WorkerSession:
             if self._usage_baseline is not None:
                 driver.meter.baseline = dict(self._usage_baseline)
                 driver.meter.baseline_gap = self._usage_gap
+            if self.route != ROUTE_CODEX_PREWARM:
+                driver.probe_dispatch = dot_limits.admit(self.pool.home, dispatch=True)
             self._turn = handle
             self._starting_spare = False
         self.requested.update(model=model.strip(), effort=norm_effort)
@@ -1384,8 +1486,9 @@ class WorkerSession:
                 "mode": "start_if_idle",
             }
         try:
-            first_dispatch = self.environment.mode == "managed" and self._mark_provisioning(True)
+            first_dispatch = False
             try:
+                first_dispatch = self.environment.mode == "managed" and self._mark_provisioning(True)
                 with _spare_budget(deadline, cancel_event):
                     driver.start(
                         text,
@@ -1398,6 +1501,9 @@ class WorkerSession:
                         **redundancy,
                     )
             except BaseException as exc:
+                dot_limits.finish_probe(
+                    self.pool.home, getattr(driver, "limit_scope", None), getattr(driver, "probe_dispatch", None)
+                )
                 startup = worker_startup.get()
                 if first_dispatch and isinstance(exc, CloudEnvBusyError):
                     slot = ContainerLock.compute(compute_root(self.pool.home, self.pool.asb))
@@ -1449,6 +1555,10 @@ class WorkerSession:
             )
         elif self.route != ROUTE_CODEX_PREWARM and driver.status == TURN_COMPLETED:
             dot_limits.remember_success(self.pool.home, getattr(driver, "limit_scope", None), turn=driver.turn_id)
+        if driver.status != TURN_COMPLETED:
+            dot_limits.finish_probe(
+                self.pool.home, getattr(driver, "limit_scope", None), getattr(driver, "probe_dispatch", None)
+            )
         confirmed: dict[str, Any] = {
             "route": self.route,
             "isolation": self.isolation,
@@ -2307,11 +2417,13 @@ class WorkerPool:
             client, path, use_cache=False
         )
         self.registry = WorkerRegistry(self.root)
+        self.registry_directory = self.registry.directory
         self._managed_lock = FileLock(str(self.root / "managed.lock"), timeout=0)
         self.forks = ForkLedger(self.root, clock, lock_budget=_journal_budget)
         self.owner = secrets.token_hex(16)
         self._lock = threading.RLock()
         self._key_locks: dict[str, threading.Lock] = {}
+        self._acquisition_gates = weakref.WeakValueDictionary()
         self.pending_outputs: set[str] = set()
         self._sessions: dict[str, WorkerSession] = {}
         self._reserved = 0
@@ -2322,13 +2434,13 @@ class WorkerPool:
         self.last_janitor: dict[str, Any] = {}
         self._janitor_stop = threading.Event()
         self._janitor: threading.Thread | None = None
-        _ensure_private_dir(self.root)
         self._lease = FileLock(str(self.root / (self.owner + ".owner")), thread_local=False)
         self._diagnostics_only = diagnostics_only
         if diagnostics_only:
             return
+        _ensure_private_dir(self.root)
         self._lease.acquire(timeout=0)
-        self.reconcile()
+        self.startup_reconciliation = self.reconcile()
         if janitor_interval_s is not None:
             self.start_janitor(float(janitor_interval_s))
 
@@ -2382,7 +2494,7 @@ class WorkerPool:
                     counts[result] += 1
         if self._lease.is_locked:
             self._lease.release()
-        (self.root / (self.owner + ".owner")).unlink(missing_ok=True)
+            (self.root / (self.owner + ".owner")).unlink(missing_ok=True)
         return counts
 
     # --- janitor ---
@@ -2425,12 +2537,6 @@ class WorkerPool:
             out = self.gc(older_than_s=JANITOR_IDLE_S, managed_older_than_s=JANITOR_MANAGED_IDLE_S, limit=limit)
             if pruned:
                 out["pruned"] = pruned
-            remaining = limit - sum(out.get(k, 0) for k in ("archived", "failed", "released"))
-            settled = self.reconcile_forks(limit=max(0, remaining))
-            for ref in self.forks.due(self.clock())[: max(0, remaining - len(settled))]:
-                settled[ref] = self._settle_fork(ref, cleanup=True)
-            if settled:
-                out["uncertain_forks"] = settled
         except Exception as exc:  # noqa: BLE001 - the janitor must outlive one failed pass
             out = {"error": exc.code if isinstance(exc, BridgeError) else type(exc).__name__}
             _log.warning("worker janitor pass failed: %s", out["error"])
@@ -2446,35 +2552,51 @@ class WorkerPool:
         if owner == self.owner:
             return True
         path = self.root / (owner + ".owner")
-        if not path.exists():
-            return False
+        # FileLock can create, truncate or unlink the lease file. A shared lock
+        # on its existing first byte detects the exclusive owner without writing.
         try:
-            with FileLock(str(path), timeout=0):
-                return False
-        except Timeout:
-            return True
+            with path.open("rb") as lease:
+                if os.name == "nt":
+                    import msvcrt
 
-    def reconcile(self) -> dict[str, int]:
-        """Release rows whose owner process is gone; prune archived rows past retention."""
+                    msvcrt.locking(lease.fileno(), msvcrt.LK_NBRLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(lease.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return True
+        return False
+
+    def _reconcile_rows(self, rows):
         now = self.clock()
         counts = {"orphaned": 0, "pruned": 0}
+        for khash in list(rows):
+            row = rows[khash]
+            if row.get("status") in ("archived", "released"):
+                archived_at = _parse_iso(row.get("archived_at") or row.get("last_used_at")) or 0.0
+                if row.get("compute_owner") and not row.get("compute_released"):
+                    continue
+                if now - archived_at >= ARCHIVED_ROW_RETENTION_S:
+                    rows.pop(khash)
+                    counts["pruned"] += 1
+                continue
+            if row.get("owner") and not self._owner_alive(row.get("owner")):
+                row.update(owner=None, owner_pid=None)
+                if row.get("status") == "active":
+                    row["status"] = "idle"
+                counts["orphaned"] += 1
+        return counts
+
+    def reconcile(self, *, dry_run=False) -> dict[str, int]:
+        """Release rows whose owner process is gone and prune expired archived rows."""
+        if dry_run:
+            return self._reconcile_rows(self.registry.load(repair=False))
         with self.registry.lock:
             rows = self.registry.load()
-            for khash in list(rows):
-                row = rows[khash]
-                if row.get("status") in ("archived", "released"):
-                    archived_at = _parse_iso(row.get("archived_at") or row.get("last_used_at")) or 0.0
-                    if row.get("compute_owner") and not row.get("compute_released"):
-                        continue
-                    if now - archived_at >= ARCHIVED_ROW_RETENTION_S:
-                        rows.pop(khash)
-                        counts["pruned"] += 1
-                    continue
-                if row.get("owner") and not self._owner_alive(row.get("owner")):
-                    row.update(owner=None, owner_pid=None)
-                    if row.get("status") == "active":
-                        row["status"] = "idle"
-                    counts["orphaned"] += 1
+            counts = self._reconcile_rows(rows)
             self.registry.save(rows)
         for path in self.root.glob("*.owner"):
             if len(path.stem) == 32 and path.stem != self.owner and not self._owner_alive(path.stem):
@@ -3289,7 +3411,14 @@ class WorkerPool:
                                     ) from exc
                             raise
                         else:
-                            self._finish_dispatch(ref, made=made)
+                            with registry_publication(self.root, self.registry_directory):
+                                try:
+                                    _check_fork_publication(self.registry_directory, {made})
+                                except ForkArchiving:
+                                    self._finish_dispatch(ref)
+                                    reasons.append(f"{label}:archiving")
+                                    break
+                                self._finish_dispatch(ref, made=made)
                         finally:
                             _record_span("fork_ms", began, startup=startup)
                 except Timeout as exc:
@@ -3511,8 +3640,11 @@ class WorkerPool:
             return None
         own = os.path.normcase(str(self.root.resolve()))
         ids: set[str] = set()
-        for profile in profiles:
-            root = (profile.codex_home / ".dot_bridge" / "workers").resolve()
+        roots = {p.codex_home / ".dot_bridge" / "workers" for p in profiles} | _known_registries(
+            self.registry_directory
+        )
+        for root in roots:
+            root = root.resolve()
             if os.path.normcase(str(root)) == own:
                 continue
             found = None
@@ -3586,12 +3718,33 @@ class WorkerPool:
                     out["incomplete"] = True
                     continue
                 created = epoch_of(thread.get("createdAt", thread.get("created_at")))
-                if created is None:
-                    out["incomplete"] = True
-                    continue
                 parent = thread.get("forkedFromId", thread.get("forked_from_id"))
                 if tid == source or tid in known:
                     out["seen"] |= parent == source
+                    continue
+                if entry["state"] == "ambiguous":
+                    if created is not None and not low <= created <= high:
+                        continue
+                    try:
+                        response = self.asb.read_thread(tid)
+                    except ThreadNotFoundError:
+                        continue
+                    detail = response.get("thread", response)
+                    if detail.get("id", detail.get("threadId")) != tid:
+                        out["incomplete"] = True
+                        continue
+                    if (
+                        any(response.get(key) is True for key in ("isArchived", "is_archived", "archived"))
+                        or detail.get("archived") is True
+                    ):
+                        continue
+                    if created is None:
+                        created = epoch_of(detail.get("createdAt", detail.get("created_at")))
+                    parent = detail.get("forkedFromId", detail.get("forked_from_id", parent))
+                if created is None:
+                    out["incomplete"] = True
+                    continue
+                if entry["state"] == "ambiguous" and not low <= created <= high:
                     continue
                 if not isinstance(parent, str) or not parent or parent.strip() != parent:
                     out["incomplete"] = True
@@ -3613,12 +3766,18 @@ class WorkerPool:
         try:
             startup_timeout(1)
             entry = self.forks.entry(ref)
-            if not entry or (entry["state"] in FINAL_STATES and not (cleanup and entry.get("cleanup"))):
+            if not entry or (
+                entry["state"] in FINAL_STATES
+                and not (cleanup and (entry.get("cleanup") or entry["state"] == "ambiguous"))
+            ):
                 return entry["state"] if entry else "unknown"
             gate = nullcontext() if gated else self._source_gate(entry["source"]).acquire(timeout=startup_timeout(0.25))
             with gate:
                 entry = self.forks.entry(ref)
-                if not entry or (entry["state"] in FINAL_STATES and not (cleanup and entry.get("cleanup"))):
+                if not entry or (
+                    entry["state"] in FINAL_STATES
+                    and not (cleanup and (entry.get("cleanup") or entry["state"] == "ambiguous"))
+                ):
                     return entry["state"] if entry else "unknown"
                 if job := entry.get("cleanup"):
                     now = self.clock()
@@ -3628,8 +3787,8 @@ class WorkerPool:
                     if now < job["next"]:
                         return "pending"
                     if tid := job.get("receipt"):
-                        if self._archive_quietly(tid) == "confirmed":
-                            self.forks.record(ref, [tid], state="confirmed")
+                        outcome = self._archive_journal_receipt(ref, tid)
+                        if outcome == "confirmed":
                             return "confirmed"
                         self.forks.record(ref, [])
                         return "pending"
@@ -3666,7 +3825,7 @@ class WorkerPool:
                         return "clear"
                 if state and (claim := entry.get("reservation")) and not self._release_fork_claim(claim):
                     state = None
-                self.forks.record(ref, [], state=state, reason=reason)
+                self.forks.record(ref, [], state=state, reason=reason, recheck=cleanup)
                 return state or "pending"
         except Timeout:
             # A long Fork can occupy the gate for an entire janitor pass.
@@ -3797,6 +3956,11 @@ class WorkerPool:
             used = {s.thread_id for s in self._sessions.values()}
         used |= {r.get("thread_id") for r in rows.values() if r.get("status") in ACTIVE_STATES}
         for source in self._sources_or_fail(request.model):
+            with registry_publication(self.root, self.registry_directory):
+                try:
+                    _check_fork_publication(self.registry_directory, {source.thread_id})
+                except ForkArchiving:
+                    continue
             if source.thread_id not in used:
                 return Created(
                     thread_id=source.thread_id,
@@ -4166,6 +4330,7 @@ class WorkerPool:
             "environment": environment.to_dict(),
             "last_used_at": _iso(self.clock()),
         }
+        _archive_retry(row, "archive_failed", self.clock())
         try:
             # Keep a failed, unregistered MCP fork reachable by agent_close.
             if startup and startup.registry_key:
@@ -4221,9 +4386,17 @@ class WorkerPool:
         with self._lock:
             return self._key_locks.setdefault(key, threading.Lock())
 
+    def _acquisition_gate(self, khash):
+        # A replacement may retire a detached row inside its own acquisition.
+        # Reuse that lock within this pool, while other pools contend on its file.
+        with self._lock:
+            gate = self._acquisition_gates.get(khash)
+            if gate is None:
+                gate = self._acquisition_gates[khash] = FileLock(str(self.root / f"{khash}.acquire.lock"))
+            return gate
+
     def _acquisition_lock(self, khash: str):
-        # Hold only this key across remote creation. Other keys can still start in parallel.
-        lock = FileLock(str(self.root / f"{khash}.acquire.lock"))
+        lock = self._acquisition_gate(khash)
         try:
             return lock.acquire(timeout=0)
         except Timeout as exc:
@@ -4281,6 +4454,7 @@ class WorkerPool:
             victim_lock.release()
 
     @_measure("acquire_ms")
+    @_retry_fork_publication
     def acquire(
         self,
         key: str,
@@ -4579,6 +4753,10 @@ class WorkerPool:
                 # held forever: archive it, give the slot back, and fail typed.
                 with self._lock:
                     self._reserved -= 1
+                if isinstance(exc, ForkArchiving):
+                    if claim:
+                        claim.release()
+                    raise
                 if spare and spare[0].thread_id == created.thread_id:
                     # The registry still owns cleanup, even if the write outcome is uncertain.
                     raise RegistryUnavailableError("Could not commit the spare transfer.") from exc
@@ -4866,14 +5044,13 @@ class WorkerPool:
             return None
         self._reserve_slot(key)
         try:
-            with self.registry.lock:
+            with self._lock, self.registry.lock:
                 rows = self.registry.load()
                 row = rows.get(khash)
                 if binding is not None:
                     self._check_binding(row, binding)
                 if row is None or row.get("status") not in ACTIVE_STATES or row.get("origin") != origin:
-                    with self._lock:
-                        self._reserved -= 1
+                    self._reserved -= 1
                     return None
                 if row.get("owner") and row.get("owner") != self.owner and self._owner_alive(row.get("owner")):
                     raise BridgeError("This worker key is held by another live process.", code="busy")
@@ -4996,9 +5173,127 @@ class WorkerPool:
             return True
         return False
 
+    def _archive_protected(self, khash, row, rows):
+        tid = row["thread_id"]
+        return self._capture_held(khash, row) or any(
+            key != khash
+            and other.get("thread_id") == tid
+            and (
+                other.get("status") in (*ACTIVE_STATES, "spare")
+                or self._owner_alive(other.get("owner"))
+                or self._capture_held(key, other)
+            )
+            for key, other in rows.items()
+        )
+
+    def _thread_bound(self, tid, *, exclude=None):
+        """Caller holds the pool lock while checking this process's bindings."""
+        return any(s is not exclude and s.thread_id == tid for s in self._sessions.values()) or any(
+            spare.thread_id == tid for spares in self._spares.values() for spare, _ in spares
+        )
+
+    def _thread_leased_elsewhere(self, tid):
+        peers = self._peer_forks()
+        leases = self._leased_threads(self.root)
+        return peers is None or leases is None or tid in peers or tid in leases
+
+    def _archive_claimed(self, key, snapshot, claim):
+        """The persistent token excludes publishers while the archive RPC runs unlocked."""
+        tid = snapshot["thread_id"]
+        with self._lock, self.registry.lock:
+            rows = self.registry.load()
+            row = rows.get(key)
+            if (
+                not row
+                or row.get("archive_claim") != claim
+                or row.get("thread_id") != tid
+                or row.get("generation") != snapshot.get("generation")
+                or row.get("status") != "archiving"
+                or row.get("owner") != self.owner
+            ):
+                return "kept"
+            protected = self._thread_bound(tid) or self._archive_protected(key, row, rows)
+            if protected or self._thread_leased_elsewhere(tid):
+                row.pop("archive_claim")
+                row.update({field: snapshot.get(field) for field in ("status", "owner", "owner_pid")})
+                if "archive_claim" in snapshot:
+                    row["archive_claim"] = snapshot["archive_claim"]
+                self.registry.save(rows, undo_claim=claim)
+                return "kept"
+        if snapshot.get("status") == "archiving":
+            # The previous collector may have died on either side of the RPC.
+            try:
+                reply = self.asb.read_thread(tid)
+                detail = reply.get("thread", reply)
+                ids = [obj[k] for obj in (reply, detail) for k in ("id", "threadId", "thread_id") if k in obj]
+                if not ids or any(value != tid for value in ids):
+                    return "unverified"
+                archived = [
+                    obj[k] for obj in (reply, detail) for k in ("isArchived", "is_archived", "archived") if k in obj
+                ]
+                if any(type(flag) is not bool for flag in archived) or (True in archived and False in archived):
+                    return "unverified"
+                if True in archived:
+                    return "confirmed"
+            except ThreadNotFoundError:
+                return "confirmed"
+            except (BridgeError, OSError, AttributeError):
+                return "unverified"
+        return self._archive_quietly(tid)
+
+    def _archive_journal_receipt(self, ref, tid):
+        key = key_hash("journal:" + ref)
+        with self._lock, self.registry.lock, registry_publication(self.root, self.registry_directory):
+            rows = self.registry.load()
+            if (
+                self._thread_bound(tid)
+                or key in rows
+                or any(r.get("thread_id") == tid for r in rows.values())
+                or self._thread_leased_elsewhere(tid)
+            ):
+                return "kept"
+            claim = secrets.token_hex(16)
+            rows[key] = dict(
+                thread_id=tid,
+                origin="fork",
+                status="archiving",
+                archive_journal=ref,
+                archive_claim=claim,
+                owner=self.owner,
+                owner_pid=os.getpid(),
+                last_used_at=_iso(self.clock()),
+            )
+            self.registry.save(rows)
+        outcome = self._archive_quietly(tid)
+        if outcome == "confirmed":
+            self.forks.record(ref, [tid], state="confirmed")
+        self.registry.update(
+            key,
+            lambda row: (
+                (None if outcome == "confirmed" else dict(row, owner=None, owner_pid=None))
+                if row and row.get("archive_claim") == claim
+                else row
+            ),
+        )
+        return outcome
+
+    def _forget_collected_compute(self, key, snapshot):
+        def remove(row):
+            if (
+                row
+                and row.get("status") == "archived"
+                and row.get("thread_id") == snapshot.get("thread_id")
+                and row.get("generation") == snapshot.get("generation")
+                and (not row.get("compute_owner") or row.get("compute_released"))
+            ):
+                return None
+            return row
+
+        self.registry.update(key, remove)
+
     def _claim_archive(self, khash, snapshot, *, owned=False):
         """Exclude adoption or new admission before touching the worker or its tailnet."""
-        with self.registry.lock:
+        with self.registry.lock, registry_publication(self.root, self.registry_directory):
             rows = self.registry.load()
             current = rows.get(khash)
             if not current or current != snapshot:
@@ -5008,12 +5303,7 @@ class WorkerPool:
                     return None
             elif self._owner_alive(current.get("owner")):
                 return None
-            if self._capture_held(khash, current):
-                return None
-            if current.get("status") == "spare" and any(
-                other.get("thread_id") == current["thread_id"] and other.get("status") in ACTIVE_STATES
-                for other in rows.values()
-            ):
+            if self._archive_protected(khash, current, rows) or self._thread_leased_elsewhere(current["thread_id"]):
                 return None
             claim = secrets.token_hex(16)
             current.update(status="archiving", owner=self.owner, owner_pid=os.getpid(), archive_claim=claim)
@@ -5060,7 +5350,18 @@ class WorkerPool:
 
             leave_before_archive(self, session.key_hash, env_id)
         if session.archive_on_release:
-            outcome = self._archive_quietly(session.thread_id)
+            outcome = (
+                self._archive_claimed(session.key_hash, detached, claim)
+                if detached is not None
+                else self._archive_quietly(session.thread_id)
+            )
+            if outcome == "unverified":
+                self.registry.update(
+                    session.key_hash,
+                    lambda r: dict(r, owner=None, owner_pid=None) if r and r.get("archive_claim") == claim else r,
+                )
+            if outcome in ("kept", "unverified"):
+                raise BridgeError("Worker ownership changed before archive.", code="not_owner")
             status = "archived" if outcome == "confirmed" else "archive_failed"
         else:
             outcome, status = "not_needed", "released"
@@ -5084,6 +5385,7 @@ class WorkerPool:
                 if row.get("status") != "archiving" or row.get("archive_claim") != claim:
                     return row
                 row.pop("archive_claim")
+            _archive_retry(row, status, self.clock())
             row.update(status=status, owner=None, owner_pid=None, last_used_at=now)
             if status == "archived":
                 row["archived_at"] = now
@@ -5122,7 +5424,7 @@ class WorkerPool:
 
     def _return_spare(self, window: int | None, spare: tuple[Created, str]) -> None:
         with self._lock:
-            if not self._closing:
+            if not self._closing and self._spare_total() < self.spares_target:
                 self._spares.setdefault(window, []).insert(0, spare)
                 return
         self._discard_spare(spare)
@@ -5136,6 +5438,7 @@ class WorkerPool:
         def apply(row: dict[str, Any] | None) -> dict[str, Any] | None:
             if row is None or row.get("thread_id") != created.thread_id:
                 return row
+            _archive_retry(row, final, self.clock())
             row.update(status=final, owner=None, owner_pid=None, archived_at=stamp)
             return row
 
@@ -5190,6 +5493,11 @@ class WorkerPool:
     ) -> Created | None:
         """Re-check a spare and bind tools/instructions to it. None (spare archived) when it is unusable."""
         created, khash = spare
+        with registry_publication(self.root, self.registry_directory):
+            try:
+                _check_fork_publication(self.registry_directory, {created.thread_id})
+            except ForkArchiving:
+                return None
         try:
             res = self.asb.read_thread(created.thread_id)
             if res.get("archived"):
@@ -5208,7 +5516,7 @@ class WorkerPool:
         if self.spares_target <= 0:
             return
         with self._lock:
-            if self._closing or window in self._refilling:
+            if self._closing or self._refilling or self._spare_total() >= self.spares_target:
                 return
             self._refilling.add(window)
             t = threading.Thread(target=self._refill, args=(window, model), name="worker-spare", daemon=True)
@@ -5219,9 +5527,8 @@ class WorkerPool:
         try:
             while True:
                 with self._lock:
-                    # Spares sit outside max_workers; MAX_SPARES bounds them across every window.
-                    full = self._spare_total() >= MAX_SPARES
-                    if self._closing or full or len(self._spares.get(window, [])) >= self.spares_target:
+                    # One target covers all context windows.
+                    if self._closing or self._spare_total() >= self.spares_target:
                         return
                     self._reserved += 1
                 try:
@@ -5259,11 +5566,13 @@ class WorkerPool:
                 }
                 try:
                     self.registry.update(khash, lambda _old, row=row: row)
+                except ForkArchiving:
+                    return
                 except (BridgeError, Timeout, OSError):
                     self._archive_quietly(created.thread_id)
                     return
                 with self._lock:
-                    if not self._closing:
+                    if not self._closing and self._spare_total() < self.spares_target:
                         self._spares.setdefault(window, []).append((created, khash))
                         continue
                 self._discard_spare((created, khash))
@@ -5361,8 +5670,43 @@ class WorkerPool:
                 out["container"] = container
             return out
 
+    def _detach_idle(self, session, snapshot, threshold, *, dry_run):
+        """Release an expired local binding without racing a turn start, key acquisition or capture."""
+        key_lock = self._key_lock(session.key)
+        if not key_lock.acquire(blocking=False):
+            return None
+        try:
+            with self._lock, session._lock:
+                if (
+                    self._sessions.get(session.key) is not session
+                    or self.monotonic() - session.last_used < threshold
+                    or session._starting_spare
+                    or session.key in self.pending_outputs
+                    or (session._turn and session._turn.status not in TERMINAL_TURN_STATES)
+                ):
+                    return None
+                with nullcontext() if dry_run else self.registry.lock:
+                    rows = self.registry.load(repair=False) if dry_run else self.registry.load()
+                    if rows.get(session.key_hash) != snapshot or self._archive_protected(
+                        session.key_hash, snapshot, rows
+                    ):
+                        return None
+                    detached = dict(snapshot, owner=None, owner_pid=None)
+                    if not dry_run:
+                        rows[session.key_hash] = detached
+                        self.registry.save(rows)
+                        self._sessions.pop(session.key)
+                    return detached
+        finally:
+            key_lock.release()
+
     def gc(
-        self, *, older_than_s: float, managed_older_than_s: float | None = None, limit: int | None = None
+        self,
+        *,
+        older_than_s: float,
+        managed_older_than_s: float | None = None,
+        limit: int | None = None,
+        dry_run: bool = False,
     ) -> dict[str, Any]:
         """Archive idle forks unused for `older_than_s` (managed: `managed_older_than_s`) whose owner is
         gone; retry failed archives. At most `limit` archive RPCs (the rest wait for the next pass).
@@ -5370,11 +5714,24 @@ class WorkerPool:
         Ages come from stored UTC stamps. A stamp in the future (the clock stepped back, or another
         host's clock) never ages a row: it is kept and counted as `clock_skew`."""
         now = self.clock()
-        with self.registry.lock:
-            rows = self.registry.load()
+        if dry_run:
+            rows = self.registry.load(repair=False)
+            reconciliation = self._reconcile_rows(rows)
+        else:
+            with self.registry.lock:
+                rows = self.registry.load()
         with self._lock:
-            live = {s.key_hash for s in self._sessions.values()}
+            live = {s.key_hash: s for s in self._sessions.values()}
         out: dict[str, Any] = {"archived": 0, "failed": 0, "kept": 0, "released": 0}
+        if dry_run:
+            out.update(
+                registry_reconciliation=reconciliation,
+                dry_run=True,
+                profile_root=str(self.home),
+                would_archive=[],
+                would_release=[],
+                would_recheck=[],
+            )
         budget = limit
         for khash, row in rows.items():
             status = row.get("status")
@@ -5384,11 +5741,16 @@ class WorkerPool:
                         out["deferred"] = out.get("deferred", 0) + 1
                         continue
                     budget -= 1
+                if dry_run:
+                    out["would_recheck"].append(khash[:12])
+                    continue
                 try:
                     state = self._recheck_stop(khash, row, 0)["container"]
                 except BridgeError:
                     state = "unverified"
-                if state not in ("stopped", "not_provisioned"):
+                if state in ("stopped", "not_provisioned"):
+                    self._forget_collected_compute(khash, row)
+                else:
                     out["containers_stopping"] = out.get("containers_stopping", 0) + 1
                 continue
             if status not in ("idle", "active", "archive_failed", "lost", "spare", "archiving") or not row.get(
@@ -5412,11 +5774,56 @@ class WorkerPool:
                 out["kept"] += 1
                 out["clock_skew"] = out.get("clock_skew", 0) + 1
                 continue
-            if not orphan_spare and (khash in live or owner_alive or age < threshold):
+            if status == "archive_failed" and now < (_parse_iso(row.get("archive_retry_at")) or 0):
+                out["retry_deferred"] = out.get("retry_deferred", 0) + 1
+                continue
+            if not orphan_spare and (
+                owner_alive or (status not in ("archive_failed", "archiving") and age < threshold)
+            ):
                 out["kept"] += 1
                 continue
+            session = live.get(khash)
+            shared = row.get("isolation") == "shared" or row.get("archive_on_release") is False
+            if not shared:
+                with self._lock:
+                    bound = self._thread_bound(row["thread_id"], exclude=session)
+                if bound or self._thread_leased_elsewhere(row["thread_id"]):
+                    out["kept"] += 1
+                    continue
+            if session:
+                if status != "idle" or row.get("owner") != self.owner or row.get("origin") != "fork" or age < threshold:
+                    out["kept"] += 1
+                    continue
+                row = self._detach_idle(session, row, threshold, dry_run=dry_run)
+                if row is None:
+                    out["kept"] += 1
+                    continue
             # Adoption preserves the thread id. Recheck the entire snapshot and
             # claim the row under the same lock used by _adopt, before any RPC.
+            if dry_run:
+                if managed:
+                    try:
+                        self._check_compute_owner(khash, row)
+                    except BridgeError:
+                        out["kept"] += 1
+                        continue
+                if self._owner_alive(row.get("owner")) or self._archive_protected(khash, row, rows):
+                    out["kept"] += 1
+                    continue
+                out["would_release" if shared else "would_archive"].append(
+                    dict(
+                        key=khash[:12],
+                        thread=short_hash(row["thread_id"]),
+                        status=status,
+                        origin=row.get("origin"),
+                        isolation=row.get("isolation"),
+                        idle_s=int(age),
+                        managed=managed,
+                    )
+                )
+                if budget is not None:
+                    budget -= 1
+                continue
             if managed:
                 if self._capture_held(khash, row):
                     out["kept"] += 1
@@ -5432,8 +5839,11 @@ class WorkerPool:
                     continue
                 if budget is not None:
                     budget -= 1
-                if outcome == "confirmed" and container not in ("not_provisioned", "stopped"):
-                    out["containers_stopping"] = out.get("containers_stopping", 0) + 1
+                if outcome == "confirmed":
+                    if container in ("not_provisioned", "stopped"):
+                        self._forget_collected_compute(khash, row)
+                    else:
+                        out["containers_stopping"] = out.get("containers_stopping", 0) + 1
                 out["archived" if outcome == "confirmed" else "failed"] += 1
                 continue
             claim = self._claim_archive(khash, row)
@@ -5442,22 +5852,45 @@ class WorkerPool:
                 continue
             if budget is not None:
                 budget -= 1
-            shared = row.get("isolation") == "shared"
-            outcome = "not_needed" if shared else self._archive_quietly(row["thread_id"])
+            outcome = "not_needed" if shared else self._archive_claimed(khash, row, claim)
+            if outcome == "unverified":
+                self.registry.update(
+                    khash,
+                    lambda r, claim=claim: (
+                        dict(r, owner=None, owner_pid=None) if r and r.get("archive_claim") == claim else r
+                    ),
+                )
+                out["kept"] += 1
+                continue
+            if outcome == "kept":
+                out["kept"] += 1
+                if budget is not None:
+                    budget += 1
+                continue
             stamp = _iso(self.clock())
             final = "released" if shared else "archived" if outcome == "confirmed" else "archive_failed"
+            if final == "archived" and row.get("archive_journal"):
+                self.forks.record(row["archive_journal"], [row["thread_id"]], state="confirmed")
 
             def apply(current, *, claim=claim, final=final, stamp=stamp):
                 if current is None or current.get("archive_claim") != claim or current.get("status") != "archiving":
                     return current
-                current.pop("archive_claim")
-                current.update(status=final, owner=None, owner_pid=None)
                 if final == "archived":
                     current["archived_at"] = stamp
+                else:
+                    current.pop("archive_claim")
+                _archive_retry(current, final, self.clock())
+                current.update(status=final, owner=None, owner_pid=None)
                 return current
 
             self.registry.update(khash, apply)
             out["released" if shared else "archived" if outcome == "confirmed" else "failed"] += 1
+        attempts = self.forks.gc_attempts(now, manual=limit is None, recheck_interval=JANITOR_INTERVAL_S)
+        refs = list(attempts)[:budget]
+        if dry_run:
+            out["would_reconcile"] = {ref: attempts[ref] for ref in refs}
+        elif refs:
+            out["uncertain_forks"] = {ref: self._settle_fork(ref, cleanup=True) for ref in refs}
         return out
 
     def list_registry(self, *, show_ids: bool = False) -> list[dict[str, Any]]:
@@ -5477,6 +5910,7 @@ class WorkerPool:
                     "isolation": row.get("isolation"),
                     "source_originator": row.get("source_originator"),
                     "status": row.get("status"),
+                    **{k: row[k] for k in ("archive_retry_at", "archive_attempts") if k in row},
                     "owner_live": self._owner_alive(row.get("owner")),
                     "created_at": row.get("created_at"),
                     "last_used_at": row.get("last_used_at"),
@@ -5687,7 +6121,8 @@ def workers_command(
     model: str = "gpt-6.2-sol",
     effort: str | None = "low",
     context_window: int | None = None,
-    older_than_s: float = 86400.0,
+    older_than_s: float | None = None,
+    dry_run: bool = False,
     key: str | None = None,
 ) -> dict[str, Any]:
     if action == "list":
@@ -5712,7 +6147,14 @@ def workers_command(
     if action == "probe":
         return probe_worker(pool, model=model, effort=effort, context_window=context_window).to_dict()
     if action == "gc":
-        return pool.gc(older_than_s=older_than_s)
+        receipt = pool.gc(
+            older_than_s=JANITOR_IDLE_S if older_than_s is None else older_than_s,
+            managed_older_than_s=JANITOR_MANAGED_IDLE_S if older_than_s is None else older_than_s,
+            dry_run=dry_run,
+        )
+        if not dry_run:
+            receipt["registry_reconciliation"] = pool.startup_reconciliation
+        return receipt
     if action == "close":
         if not key:
             raise ValidationError("A worker key or key-hash prefix is required.")

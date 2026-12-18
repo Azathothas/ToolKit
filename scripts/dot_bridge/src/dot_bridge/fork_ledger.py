@@ -267,12 +267,37 @@ class ForkLedger:
             key=lambda k: (entries[k].get("checked_at", 0), entries[k].get("checks", 0)),
         )
 
+    def gc_attempts(self, now, *, manual=False, recheck_interval=600):
+        """Return eligible attempts oldest-check first, using one consistent journal snapshot."""
+        attempts = self._load()["uncertain"]
+        due = {}
+        for ref, entry in sorted(attempts.items(), key=lambda pair: pair[1].get("checked_at", 0)):
+            if job := entry.get("cleanup"):
+                eligible = now >= job["next"]
+            elif not manual and entry.get("reason") in ("lookup_cleared", "lookup_expired", "lookup_exhausted"):
+                eligible = False
+            else:
+                eligible = entry["state"] == "open" or (
+                    entry["state"] == "ambiguous" and (manual or now - entry.get("checked_at", 0) >= recheck_interval)
+                )
+            if eligible:
+                due[ref] = entry["state"]
+        return due
+
     def archived(self) -> set[str]:
         """Every fork id a settled lookup archived: never a live worker of anyone's."""
         entries = self._load()["uncertain"].values()
         return {tid for v in entries for tid in v["archived"]}
 
-    def record(self, ref: str, archived: list[str], *, state: str | None = None, reason: str | None = None) -> None:
+    def record(
+        self,
+        ref: str,
+        archived: list[str],
+        *,
+        state: str | None = None,
+        reason: str | None = None,
+        recheck: bool = False,
+    ) -> None:
         with self._edit() as data:
             value = data["uncertain"].get(ref)
             if value is None:
@@ -291,13 +316,15 @@ class ForkLedger:
                             reason = "lookup_exhausted"
                 else:
                     job["next"] = self.clock() + 60 * job["attempts"]
-            elif value["state"] in FINAL_STATES:
+            elif value["state"] in FINAL_STATES and not (recheck and value["state"] == "ambiguous"):
                 return
             value["archived"] = sorted({*value.get("archived", []), *archived})
             value["checked_at"] = self.clock()
             value["checks"] = value.get("checks", 0) + 1
             if state:
                 value.update(state=state, settled_at=self.clock())
+                if state != "ambiguous":
+                    value.pop("reason", None)
             if reason:
                 value["reason"] = reason
 

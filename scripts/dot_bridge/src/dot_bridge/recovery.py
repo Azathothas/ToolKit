@@ -198,6 +198,8 @@ def _inspect(home, path, lock):
                     yield item("invalid_project", "invalid binding", "preserve binding", "project lookup", pid)
         elif name == "dot_worker_limit.json":
             for key, row in data["accounts"].items():
+                if path == dot_limits._path(home, dot_limits.WORKER) and key != dot_limits.scope(home):
+                    continue
                 if not isinstance(row, dict) or not row.get("count"):
                     continue
                 state = dot_limits._state(home, key, dot_limits.WORKER, now)
@@ -214,7 +216,12 @@ def _inspect(home, path, lock):
                     yield item("fleet_pass", "single use", "300 seconds", "next pass check", key)
                 if state.get("state") == "refused" and not state.get("probe_due"):
                     yield item(
-                        "worker_refusal", "refusal recorded", "24 hours", state.get("retry_after"), key, row["at"]
+                        "worker_refusal",
+                        "refusal recorded",
+                        "one hour from refusal",
+                        state.get("retry_after"),
+                        key,
+                        row["at"],
                     )
         elif path.parent.name == "delegations":
             result = data["result"]
@@ -242,6 +249,8 @@ def _inspect(home, path, lock):
 def _items(home):
     root = home / ".dot_bridge"
     paths = {root / name: root / lock for name, lock in _FILES.items()}
+    shared = dot_limits._path(home, dot_limits.WORKER)
+    paths[shared] = Path(str(shared) + ".lock")
     for glob, lock in (
         ("stop-*", "gateway.lock"),
         ("gateway-update-*", "gateway.lock"),
@@ -397,7 +406,8 @@ def sweep(home, names=_SWEEP_FILES):
     root = home / ".dot_bridge"
     for name in names:
         try:
-            for item in _inspect(home, root / name, root / _FILES[name]):
+            path = dot_limits._path(home, dot_limits.WORKER) if name == "dot_worker_limit.json" else root / name
+            for item in _inspect(home, path, path.parent / _FILES[name]):
                 if (
                     item.kind in ("invalid_record", "probe", "fleet_pass")
                     and _recheck(home, item)["status"] == "cleared"

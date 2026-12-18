@@ -199,8 +199,12 @@ def test_audio_input_alternatives():
 @pytest.mark.parametrize("tail", ["=== FILE: broken.txt ===\nopen", "```path=broken.txt\nopen"])
 def test_incomplete_manifest(dispatcher, tmp_path, partial, tail):
     out = result(dispatcher, GOOD + tail, expected_files=["first.txt"], allow_partial=partial)
-    assert all(s in out["error"] for s in ("broken.txt", "agent_result", "save_to"))
-    assert not (tmp_path / "first.txt").exists()
+    assert out["files_incomplete"] == ["broken.txt"]
+    if partial:
+        assert (tmp_path / "first.txt").read_bytes() == b"safe\n"
+    else:
+        assert out["written"] == [] and not (tmp_path / "first.txt").exists()
+        assert out["repair_call"]["tool"] == "agent_send"
 
 
 @pytest.mark.parametrize("marker", ["=== END FILE ===", "=== END FILE: sample.txt ===", "=== FILE typo ==="])

@@ -91,6 +91,16 @@ def write_auth_json(
 
 
 @pytest.fixture(autouse=True)
+def service_clock_zone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Read zone-less service clocks in UTC so results do not depend on the host's zone."""
+    from datetime import UTC
+
+    from dot_bridge import dot_limits
+
+    monkeypatch.setattr(dot_limits, "_local_zone", lambda: UTC)
+
+
+@pytest.fixture(autouse=True)
 def no_network(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fail loudly if any test attempts a real DNS lookup or non-loopback connection."""
     for (owner, name), fn in db_offline_guard.replacements().items():

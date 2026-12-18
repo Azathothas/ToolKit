@@ -32,14 +32,14 @@ def test_capabilities_does_not_wait_for_remote_probes(tmp_path, monkeypatch):
         cap = tool(dispatcher, "capabilities")["structuredContent"]
         assert time.monotonic() - start < 1, "AgentTeam.capabilities must use capability_cache.capability_snapshot"
         assert entered.wait(1)
-        assert cap["capability_cache"]["refreshing"]
+        assert "capability_cache" not in cap
         assert cap["fork_sources"] is None
         assert cap["status"] == "pending" and "cloud_configs" not in cap
         assert cap["backends"]["codex"]["enabled"] is False
         assert cap["result_root"] == str(tmp_path)
         release.set()
         deadline = time.monotonic() + 3
-        while cap["capability_cache"]["refreshing"] and time.monotonic() < deadline:
+        while "quota" not in cap["backends"]["codex"] and time.monotonic() < deadline:
             time.sleep(0.01)
             cap = tool(dispatcher, "capabilities")["structuredContent"]
         cached = capability_snapshot(bundle, dispatcher.team._pool, tmp_path / "home", refresh=False)

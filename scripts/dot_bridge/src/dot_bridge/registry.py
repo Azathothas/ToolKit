@@ -397,11 +397,35 @@ FILES = {
     "D/worker-model-health.json.lock": FileFamily(
         "D/worker-model-health.json.lock", "Setup and client", "model_health", "Serializes model observation updates"
     ),
+    "~/.dot_bridge/accounts/dot_worker_limit.json": FileFamily(
+        "~/.dot_bridge/accounts/dot_worker_limit.json",
+        "Setup and client",
+        "dot_limits",
+        "Worker evidence and probe reservations shared by profile homes, keyed by account and user digest",
+    ),
+    "~/.dot_bridge/accounts/dot_worker_limit.json.lock": FileFamily(
+        "~/.dot_bridge/accounts/dot_worker_limit.json.lock",
+        "Setup and client",
+        "dot_limits",
+        "Serializes per-user worker evidence and probe reservations",
+    ),
+    "~/.dot_bridge/registries/*.root": FileFamily(
+        "~/.dot_bridge/registries/*.root",
+        "Workers",
+        "worker_plane",
+        "Locates local worker registries for physical thread ownership checks",
+    ),
+    "~/.dot_bridge/registries/publication.lock": FileFamily(
+        "~/.dot_bridge/registries/publication.lock",
+        "Workers",
+        "worker_plane",
+        "Serializes fork publication and archive claims across profile homes",
+    ),
     "D/dot_worker_limit.json": FileFamily(
         "D/dot_worker_limit.json",
         "Setup and client",
         "dot_limits",
-        "Per-account worker outcomes and optional retry time",
+        "Legacy scoped worker outcomes and profile-local unscoped evidence",
     ),
     "D/dot_worker_limit.json.lock": FileFamily(
         "D/dot_worker_limit.json.lock", "Setup and client", "dot_limits", "Serializes worker outcome updates"

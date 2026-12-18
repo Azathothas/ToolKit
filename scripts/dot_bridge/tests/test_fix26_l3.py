@@ -78,13 +78,11 @@ def test_capabilities(dispatcher, tmp_path):
     listing = d.handle_message({"id": 2, "method": "tools/list"})["result"]
     print("cap", len(json.dumps(cap)), "tools", len(json.dumps(listing).encode()))
     assert len(json.dumps(listing).encode()) <= 8192
-    assert cap["models_age_s"] >= 0
-    assert len(cap["model_names"]) == 9 and "high" in cap["model_efforts"]["*"]
+    assert len(cap["models"]) == 9 and "high" in cap["models"][0]["efforts"]
     extra_models = [m for m in cap["models"] if m["model"] != agent_spec.DEFAULT_MODEL]
     # Preserve the existing discovery budget, plus the requested receipt paths and default-selection metadata.
     assert len(json.dumps(cap["settings_paths"])) < 500 + len(', "verbose_requested": "ready[].settings.requested"')
-    freshness = cap.pop("freshness")
-    assert len(json.dumps(freshness)) <= 550
+    assert "freshness" not in cap
     assert len(json.dumps(cap)) - sum(len(json.dumps(m)) + 2 for m in extra_models) <= 3303 + 650
     assert extract_files(cap["file_example"])
     assert "batch" in agent_spec.SEND_DESCRIPTION and "turn" in agent_spec.SEND_DESCRIPTION
@@ -98,8 +96,7 @@ def test_effort_exceptions(dispatcher, tmp_path):
     rows = [dict(slug=f"gpt-6.{i}-astra", supported_reasoning_levels=["low", "high"]) for i in range(12)]
     rows[1]["supported_reasoning_levels"] = ["low"]
     write_catalog(tmp_path / "home", rows)
-    cap = call(d, "capabilities")
-    efforts = cap["model_efforts"]
+    efforts = call(d, "capabilities", refresh=True)["model_efforts"]
     assert efforts[rows[1]["slug"]] == ["low"]
     assert efforts["*"] == ["low", "high"]
 

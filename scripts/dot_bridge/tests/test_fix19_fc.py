@@ -353,23 +353,25 @@ def limit_clock(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("fields", "message", "expected", "delay"),
+    ("fields", "message", "expected", "delay", "source"),
     [
-        ({"code": "dot_worker_limit"}, "Try again at 00:01", "2026-12-17T00:01:00+00:00", 90),
-        ({"code": "USAGE_LIMIT_EXCEEDED"}, "Try again at 12:00 AM.", "2026-12-17T00:00:00+00:00", 30),
+        ({"code": "dot_worker_limit"}, "Try again at 00:01", "2026-12-17T00:01:00+00:00", 90, "ListTurns"),
+        ({"code": "USAGE_LIMIT_EXCEEDED"}, "Try again at 12:00 AM.", "2026-12-17T00:00:00+00:00", 30, "ListTurns"),
+        # A zone-less clock more than an hour away is rechecked after one hour (0.1.13).
         (
             {"codexErrorInfo": {"string": "CODEX_ERROR_INFO_STRING_USAGE_LIMIT_EXCEEDED"}},
             "Limit reached. Try again at 12:13 PM.",
-            "2026-12-17T12:13:00+00:00",
-            44010,
+            "2026-12-17T00:59:30+00:00",
+            3600,
+            "bridge recheck",
         ),
     ],
 )
-def test_listturns_retry(limit_clock, fields, message, expected, delay):
+def test_listturns_retry(limit_clock, fields, message, expected, delay, source):
     exc = _unwrap_asb_error(RPC_METHODS["LIST_TURNS"], None, {**fields, "message": message})
     assert exc.retry_after == delay
     page = tool_error("agent_spawn", exc)
-    assert page["retry_after"] == expected and page["retry_after_source"] == "ListTurns"
+    assert page["retry_after"] == expected and page["retry_after_source"] == source
     assert page["observed_at"] == "2026-12-16T23:59:30+00:00" and page["age_s"] == 0
 
 
@@ -450,7 +452,8 @@ def test_worker_quota_delivery(dispatcher, tmp_path, limit_clock):
     assert "Private" not in str(worker)
     assert tool(d, "result", name="limited")["structuredContent"]["age_s"] == 9
     limit_clock.return_value += 90
-    assert "retry_after" not in dot_limits.quota(tmp_path / "home")["limits"]["worker"]
+    due = dot_limits.quota(tmp_path / "home")["limits"]["worker"]
+    assert due["probe_due"] is True and "retry_after" not in due and "retry_after_source" not in due
 
 
 @pytest.mark.parametrize("late", [False, True])

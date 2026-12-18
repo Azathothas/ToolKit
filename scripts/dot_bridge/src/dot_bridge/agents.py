@@ -2899,6 +2899,9 @@ class AgentTeam:
                 info = ((turn.get("settings") or {}).get("confirmed") or {}).get(name)
                 if info:
                     state.update(_routing(turn, info), turn=turn["turn"])
+                    # Each member's own one-line confirmation, as agent_capabilities.settings_paths advertises.
+                    if line := _compact_one(info):
+                        state["confirmed"] = line
                     diag = info.get("diagnostics") or {}
                     state.update({k: diag[k] for k in ("staging_ms", "turn_deadline") if k in diag})
                     break
@@ -4927,6 +4930,7 @@ class AgentTeam:
                         **({"prompt": kept_prompt[:PROMPT_KEEP_CHARS]} if kept_prompt else {}),
                     )
                 )
+                delivery_files.inspect_completed(current["turns"][-1], name)
                 # A reservation covers the whole submission. Never unlock a mixed or uncertain broadcast.
                 if status == "failed" and error_code == "not_submitted" and len(members) == 1:
                     self._release_unsent(current, current["turns"][-1])
@@ -5543,6 +5547,10 @@ class AgentTeam:
                 status = cls._assignment_status(turn, name)
                 if status != "no_success":
                     states[name] = {"turn": turn["turn"], "status": status}
+                    # Each member's own one-line confirmation (agent_capabilities.settings_paths.wait).
+                    info = ((turn.get("settings") or {}).get("confirmed") or {}).get(name)
+                    if info and (line := _compact_one(info)):
+                        states[name]["confirmed"] = line
             if len(states) == len(row["helpers"]):
                 break
         return {h: states.get(h, {"status": "no_success"}) for h in row["helpers"]}
@@ -6347,6 +6355,7 @@ class AgentTeam:
         else:
             row.get("inflight", {}).pop(key, None)
             row.get("recovering", {}).pop(key, None)
+            delivery_files.inspect_completed(record, row["name"])
             row["turns"].append(record)
             row["turns"].sort(key=lambda t: t["turn"])
             if record.get("error_code") == "not_submitted":
@@ -6631,13 +6640,15 @@ class AgentTeam:
             )
         if out.get("outputs_incomplete") and (
             not args.get("allow_partial")
-            or args.get("expected_files")
+            or (args.get("expected_files") and not (out.get("files_incomplete") and args.get("extract_files")))
             or (args.get("export_artifacts") and not out.get("artifacts"))
         ):
             fields = (
                 "status",
                 "phase",
                 "outputs_incomplete",
+                "files_incomplete",
+                "repair_call",
                 "available",
                 "missing_outputs",
                 "capture",
@@ -6651,6 +6662,10 @@ class AgentTeam:
             fields += ("owner_lost",)
             details = {k: out[k] for k in fields if k in out}
             message = out["error"]
+            if out.get("repair_call"):
+                details.update(
+                    next_call=out["repair_call"], suggested_action="Request complete blocks with repair_call."
+                )
             if out.get("recovered_paths"):
                 details["recovered_paths"] = out["recovered_paths"]
             if args.get("expected_files"):
@@ -7301,6 +7316,7 @@ class AgentTeam:
             if page.get("outputs_incomplete"):
                 self._check_publication(row, t.get("assignment"), args, page)
         parsed, spans = [], []
+        omitted_paths = []
         failure = _failure_fields(t)
 
         confirmed = (t.get("settings") or {}).get("confirmed") or {}
@@ -7313,13 +7329,21 @@ class AgentTeam:
                 if failure and args.get("allow_partial"):
                     continue
                 raise ResultFileError(f"Assignment {helper!r} did not complete. Extract successful helpers by name.")
+            incomplete = [] if args.get("allow_partial") else None
             try:
                 blocks = delivery_files.blocks(
-                    self.artifacts, row, helper, t.get("member_turns", {}).get(helper, t["turn"]), body
+                    self.artifacts,
+                    row,
+                    helper,
+                    t.get("member_turns", {}).get(helper, t["turn"]),
+                    body,
+                    incomplete=incomplete,
                 )
             except ResultFileError as exc:
                 raise ResultFileError(f"Assignment {helper!r}: {exc}", code=exc.code) from exc
-            if not blocks and len(answers) > 1:
+            if incomplete:
+                omitted_paths.extend(path for path in incomplete if path is not None)
+            if not blocks and len(answers) > 1 and not incomplete:
                 raise ResultFileError(
                     f"Assignment {helper!r} supplied no files in a supported block. "
                     "Read that answer with agent_result by member name. "
@@ -7335,6 +7359,8 @@ class AgentTeam:
                 if t.get("parts"):
                     span["turn"] = t.get("member_turns", {}).get(helper, t["turn"])
                 spans.append(span)
+        if omitted_paths and page is not None:
+            page.update(partial=True, files_incomplete=list(dict.fromkeys(omitted_paths)))
         if not parsed:
             return parsed, spans
         if args.get("strip_prefix") is not None:
@@ -7405,12 +7431,14 @@ class AgentTeam:
             return "incomplete_answer"
         number = answer["turn"]
         capture = self._capture_view(row, number, member)
-        if (
-            capture.get("status")
-            or info.get("missing_outputs")
-            or delivery_files.incomplete(self.artifacts, row, answer)
-        ):
+        if capture.get("status") or info.get("missing_outputs"):
             return "outputs_incomplete"
+        manifest = delivery_files.incomplete(self.artifacts, row, answer)
+        if manifest.get("outputs_incomplete"):
+            if "files_incomplete" not in manifest:
+                return "outputs_incomplete"
+            if args.get("extract_files") and not args.get("allow_partial"):
+                return "invalid_files"
         artifacts = info.get("artifacts") or []
         if any(not self.artifacts.available(row["id"], number, item) for item in artifacts):
             return "artifact_unavailable"
@@ -7431,13 +7459,13 @@ class AgentTeam:
                 return "manifest_mismatch"
         elif args.get("extract_files") and not batch:
             # Batch FILE paths share one namespace. Validate the manifest once after assembly.
-            validation = self._artifact_validation(row, answer, {})
+            validation = self._artifact_validation(row, answer, {"allow_partial": args.get("allow_partial")})
             if validation == "invalid":
                 return "invalid_files"
             if validation == "no_files":
                 return "no_files"
             # A local path conflict must fail the write, never switch to different content.
-            manifest = {k: args[k] for k in ("expected_files", "strip_prefix") if k in args}
+            manifest = {k: args[k] for k in ("expected_files", "strip_prefix", "allow_partial") if k in args}
             if manifest and self._artifact_validation(row, answer, manifest) == "invalid":
                 return "manifest_mismatch"
         return None
@@ -7665,6 +7693,15 @@ class AgentTeam:
         if args.get("extract_files"):
             parsed, spans = self._parse_files(row, t, args, page=page)
             if not parsed:
+                if page.get("files_incomplete"):
+                    raise ResultFileError(
+                        page["error"],
+                        details={
+                            "files_incomplete": page["files_incomplete"],
+                            "repair_call": page["repair_call"],
+                            "written": [],
+                        },
+                    )
                 raise ResultFileError("No files found in the answer. Ask the worker to emit FILE blocks.")
             page["artifact_validation"] = validation_scope(parsed)
             if checks := args.get("expected_sha256"):
@@ -9204,6 +9241,7 @@ class AgentTeam:
         if not refresh:
             return spec_mod.capability_summary(report)
 
+        spec_mod.catalog_views(report)
         return {
             **report,
             "managed_slot": {

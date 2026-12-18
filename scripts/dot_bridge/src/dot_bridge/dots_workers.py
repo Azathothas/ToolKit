@@ -223,11 +223,14 @@ def _one_setting(model, effort, window, home, catalog=None):
             # profile catalog must use the same fallback as agent_capabilities.
             maximum = max_context_window()
         if type(window) is int and not minimum <= window <= maximum:
+            # Also name the limit agent_capabilities advertises (the bridge's Dot ceiling, when one applies).
+            advertised = dot_window(model, row) if row is not None or home is not None else maximum
+            capped = f" Requests above {advertised} run at {advertised}." if advertised < maximum else ""
             raise ValidationError(
-                f"Dot workers require a context window of {minimum} to {maximum} tokens for {model}. "
+                f"Dot workers require a context window of {minimum} to {maximum} tokens for {model}.{capped} "
                 "Call agent_spawn with context_window in range.",
                 code="context_window_too_small" if window < minimum else "context_window_too_large",
-                details={"minimum": minimum, "maximum": maximum},
+                details={"minimum": minimum, "maximum": maximum, "effective_maximum": advertised},
             )
         window = _validate_context_window(window)
     if model in DOT_WINDOW_CEILINGS:

@@ -214,7 +214,10 @@ class Affinity:
                 # 0-20% positive jitter, with server Retry-After as a hard floor.
                 exponent = max(0, old.failures - int(limits >= 2))
                 delay = min(3600, base * 2 ** min(exponent, 8)) * (1 + secrets.randbelow(201) / 1000)
-                new = Health(old.success, max(old.until, now + max(delay, retry_after)), limits, old.failures + 1)
+                until = max(old.until, now + max(delay, retry_after))
+                if code == "dot_worker_limit":
+                    until = min(until, now + 3600)
+                new = Health(old.success, until, limits, old.failures + 1)
             db.execute("INSERT OR REPLACE INTO health VALUES (?,?)", (account, json.dumps(asdict(new))))
 
     def _resolve(

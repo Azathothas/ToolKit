@@ -7917,3 +7917,58 @@ Bridge coverage 100%: 123 commands, 254 options, 25 profile verbs, 54 tools, 70 
 - MEASURED locally on 2026-12-18 with `doc_spec.listings()` and UTF-8 JSON. Eight stdio results measured 8,023 bytes. Eight HTTP results measured 7,990 to 8,041 bytes.
 - MEASURED locally on 2026-12-18 with the three integration shards: 206 files, 5,486 passed, seven skipped and zero failures.
 - The integration manifests, failure decisions and pytest counts are in `.tmp/t57/fix36/INT112-result.md`.
+
+## TOOL-101. Integrate the 0.1.12 scorer findings for 0.1.13: zone-less reset backoff with a single probe, bounded idle forks with a safe GC, broken file answers caught at completion, smaller capabilities
+
+**Source** The operator, QA26, QA27, the orchestrator's live probe and the 0.1.13 reviews.
+**Category** tooling, **Priority** P1, **Effort** L, **Status** done
+
+---
+
+## Problem
+
+A refusal saying "Try again at 12:45 PM" was read as UTC, so an account
+stayed locked out locally for hours after the service had reset. Idle
+forks piled up with no bounded cleanup. A truncated file answer reported
+completed until extraction failed.
+
+## Premise
+
+MEASURED on 2026-12-18 UTC. The ajam account's refusal reset at 07:00Z
+while the bridge refused until 12:45Z; a forced probe succeeded at 07:17Z.
+The polaris profile held 66 idle forks and 10 ambiguous fork attempts.
+
+## Approach
+
+Read zone-less clocks in the local zone and cap local blocks at one hour
+with one account-wide probe in `dot_limits.py`. Mark forks `archiving`,
+keep tombstones and check ownership under the registry lock in
+`worker_plane.py`. Share one file-block tokenizer between completion and
+extraction in `result_files.py` and `delivery_files.py`.
+
+## Consumers
+
+The tagged CLI, Codex and Claude Code MCP clients, and the generated profile
+guides consume these contracts. Clients executing recovery advice must handle
+both literal calls and templates. See [Bridge installation](../docs/consumers.md).
+
+## Prove
+
+Run from `scripts/dot_bridge` in the project environment.
+
+```powershell
+.venv/Scripts/python.exe -m dot_bridge.docs --check
+.venv/Scripts/python.exe -m pytest -o addopts= -q tests/test_fix37_backoff.py tests/test_fix37_h8.py
+```
+
+Require exit zero, complete documentation coverage and passing backoff,
+probe, garbage collection and file-block regressions.
+
+## Closing
+
+**Closed 2026-12-18T11:20:00Z.** Assembled the 0.1.13 checkout for release and rescoring.
+
+- MEASURED locally on 2026-12-18 (Kathmandu) with the documentation check: coverage 100%.
+- MEASURED locally on 2026-12-18 with `doc_spec.listings()` and UTF-8 JSON. Eight stdio results measured 8,022 bytes. Eight HTTP results measured 7,989 to 8,040 bytes.
+- MEASURED locally on 2026-12-18 with the three integration shards: 5,541 passed, seven skipped and zero failures.
+- The manifests, failure decisions and counts are in `.tmp/t57/fix37/INT113-result.md`.

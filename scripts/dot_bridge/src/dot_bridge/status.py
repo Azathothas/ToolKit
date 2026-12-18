@@ -157,7 +157,9 @@ def _codex_summary(home):
 
 def _dot_summary(home):
     root = home / ".dot_bridge"
-    if not any(
+    from . import dot_limits
+
+    if not dot_limits.health(home) and not any(
         (root / name).exists() for name in ("analytics.jsonl", "dot_worker_limit.json", "orbit_daily_limit.json")
     ):
         return {"state": "unknown", "remaining": None, "worker_turns_24h": None}

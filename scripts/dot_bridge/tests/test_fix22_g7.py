@@ -742,8 +742,7 @@ def test_q7_default_client_reads_last_known_while_probe_pending(tmp_path, monkey
         reply = tool(two, "capabilities")["structuredContent"]
         assert started.wait(2) and reply["status"] == "pending"
         assert "cloud_configs" in reply["unknown"]
-        known = reply["capability_cache"]["cloud_config_last_known"]["offline"]
-        assert known["state"] == "ready" and known["age_s"] >= 0
+        assert "capability_cache" not in reply
         release.set()
         action = reply["next_call"]
         assert action["tool"] == "agent_capabilities"

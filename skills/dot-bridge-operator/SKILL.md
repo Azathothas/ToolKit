@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=be3fb68e8af2ef5c602d408eaaa091b43ee1dc933d09c55eb7f2afa69b9a263c -->
+<!-- bridge-sha256: PinnedSha256=60508e0b588c2f149e4b61b0c36da65d70d9bf4044e1c37b3a65185572a4edfe -->
 
 # dot-bridge-operator
 
@@ -11,7 +11,7 @@ Use dot-bridge for agent_spawn. Choose dot-bridge-operator for gateways. Choose 
 
 Before delegation, check tools/list and agent_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. Workers use their own shell.
 
-Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.12#subdirectory=scripts/dot_bridge"`. For an upgrade, add `--force` after `install`. For a checkout, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the ToolKit root.
+Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.13#subdirectory=scripts/dot_bridge"`. For an upgrade, add `--force` after `install`. For a checkout, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the ToolKit root.
 
 Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Run `dot_bridge post-install --dry-run` for each CLI home. Review the plan. Run `dot_bridge post-install`. Restart running gateways and affected clients.
 
@@ -140,12 +140,15 @@ The bridge checks the stream and `ListTurns` for structured `USAGE_LIMIT_EXCEEDE
 Tool output alone cannot trigger a refusal. Before streaming, `dot_worker_limit` gives HTTP 400.
 During streaming, check the error event. Codex quota refusals use `insufficient_quota`.
 
-The bridge reads a clock without a zone as UTC (ASSUMED).
-Check `reset_at`, `reset_source` and `reset_precision`. The bridge blocks new work until reset.
+A zone-less clock is read in this PC time zone.
+Check `reset_at`, `reset_source` and `reset_precision`.
+A probe becomes eligible at that time or after one hour.
 Eligible pool requests can move to another member.
 
-Without a clock, the delay starts at 10 minutes. Repeated refusals double it to 60 minutes (ASSUMED policy values).
-Check `retry_after` and `probe_due`. One request can probe when the delay expires.
+Without a clock, the delay starts at 10 minutes. Repeated typed refusals double the local delay to 60 minutes.
+Check `retry_after` and `probe_due`. Homes with the same account and user share one probe.
+A refusal expires after one hour without fresh evidence.
+A pending probe has a separate ten-minute reservation.
 
 To try once, set `force=true` on `agent_spawn` or `agent_send`.
 For the gateway, send `x-dot-bridge-force: 1`.
@@ -2402,7 +2405,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/delegations/{id}.cancel` | `Sessions and reporting` | `delegate` | `Stop request` |
 | `D/delegations/{id}.json` | `Sessions and reporting` | `cli delegate` | `Background result` |
 | `D/dot-pools.json` | `Gateway` | `profiles` | `Optional pool membership and consent` |
-| `D/dot_worker_limit.json` | `Setup and client` | `dot_limits` | `Per-account worker outcomes and optional retry time` |
+| `D/dot_worker_limit.json` | `Setup and client` | `dot_limits` | `Legacy scoped worker outcomes and profile-local unscoped evidence` |
 | `D/dot_worker_limit.json.lock` | `Setup and client` | `dot_limits` | `Serializes worker outcome updates` |
 | `D/env/attachment.json` | `Workers and cloud` | `env_access` | `Short-lived inventory verification digests` |
 | `D/env/audit.jsonl` | `Workers and cloud` | `env_access` | `Direct access ledger` |
@@ -2583,10 +2586,14 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `~/.claude.json or {explicit config dir}/.claude.json` | `Setup and client` | `hosts` | `Claude Code config. Also probe ~/claude-profiles/*/.claude (hosts:294)` |
 | `~/.config/dot_bridge/control-relay` | `Tailnet` | `tailnet_worker` | `Relay fallback` |
 | `~/.dot-bridge-proxy.sh` | `Workers and cloud` | `env_access` | `Guest shell proxy setup` |
+| `~/.dot_bridge/accounts/dot_worker_limit.json` | `Setup and client` | `dot_limits` | `Worker evidence and probe reservations shared by profile homes, keyed by account and user digest` |
+| `~/.dot_bridge/accounts/dot_worker_limit.json.lock` | `Setup and client` | `dot_limits` | `Serializes per-user worker evidence and probe reservations` |
 | `~/.dot_bridge/compute/{account}/draft.lock` | `Workers and cloud` | `container_lock` | `Owned draft selection lock` |
 | `~/.dot_bridge/compute/{account}/fork-{hash}.lock` | `Workers and cloud` | `worker_plane` | `Per-source lock shared across profiles on the account` |
 | `~/.dot_bridge/compute/{account}/{slot}/cloud-cooldown.json` | `Workers and cloud` | `container_lock` | `Per-account fork and per-configuration draft slots, mutexes and cooldowns` |
 | `~/.dot_bridge/compute/{account}/{slot}/managed-container.json[.mutex]` | `Workers and cloud` | `container_lock` | `Per-account fork and per-configuration draft slots and mutexes` |
+| `~/.dot_bridge/registries/*.root` | `Workers` | `worker_plane` | `Locates local worker registries for physical thread ownership checks` |
+| `~/.dot_bridge/registries/publication.lock` | `Workers` | `worker_plane` | `Serializes fork publication and archive claims across profile homes` |
 | `~/.local/share/dot-bridge/tools/codex` | `Install` | `runtime_env` | `Private Unix CLI` |
 
 ## Failure reference
