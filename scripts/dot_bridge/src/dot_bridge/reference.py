@@ -1752,14 +1752,23 @@ rotations.
 COMPUTE = (
     """## Standalone compute and checkpoints
 
-Start a private draft with `dot_bridge compute up --ttl 2h --json`. It allocates the default draft on the
-verified configuration, starts the lease's own key-only SSH daemon and the bundled relay, and runs the
-R1 to R8 readiness checks over the owner portal. The result includes the handle, the checks and a
+compute uses its own private configuration, `dot-bridge compute`, and never the shared worker
+configuration that managed workers and released bridges use. Create and publish it once with
+`dot_bridge cloudenv create --config-name "dot-bridge compute"`.
+Start a private draft with `dot_bridge compute up --ttl 2h --json`. It allocates a draft on that
+configuration, starts the lease's own key-only SSH daemon and the bundled relay, and runs the R1 to R8
+readiness checks over the owner portal. SSH is offered only after one pass in which all eight checks
+passed. R8 needs a current tick of the profile timer. The result includes the handle, the checks and a
 profile-qualified `next_argv`. Without --json a ready lease prints one READY line.
 Open a shell or run a command with `dot_bridge compute ssh HANDLE -- id -un`, or attach to tmux `main`
-with `dot_bridge compute attach HANDLE`. Each call starts a fresh OpenSSH process whose ProxyCommand is
-`dot_bridge compute proxy HANDLE`. It opens one owner-portal WebSocket with the per-lease token.
-The relay accepts at most four connections at once. A scoped retry uses `dot_bridge compute up --resume HANDLE --json`.
+with `dot_bridge compute attach HANDLE`. Each call proves the lease live first. A recent proof is used only
+when the service cannot be reached. Each call then starts a fresh OpenSSH process whose ProxyCommand is
+`dot_bridge compute proxy HANDLE.dbr`. It opens one owner-portal WebSocket with the per-lease token, and
+the relay accepts at most four connections at once. A changed guest boot id or lease host key marks the
+lease `replaced`: it is held, never reconnected, and `next_argv` offers `compute down`.
+`dot_bridge compute ssh-config` prints a `Host *.dbr` stanza for ssh_config. Its KnownHostsCommand,
+`dot_bridge compute known-host HANDLE.dbr`, prints the pinned key, so stock ssh, scp and rsync reach a
+lease as HANDLE.dbr without a known_hosts file. A scoped retry uses `dot_bridge compute up --resume HANDLE --json`.
 This release offers the portal route only. The tailnet and exec-tunnel routes report `route_not_enabled`.
 The platform's own sshd is never used.
 

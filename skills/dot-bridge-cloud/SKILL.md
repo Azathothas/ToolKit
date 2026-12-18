@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Manage cloud workers and snapshots. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check slot lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=d840353e049f58d99bc33d8273ea6b35c7b2c5c6f5103c135ea7a001ed93ad7e -->
+<!-- bridge-sha256: PinnedSha256=a7fab5e074dc04b07a52ac4c1d6788bf4ad33d0ec26164f8a5a6c18b08e0d26e -->
 
 # dot-bridge-cloud
 
@@ -442,12 +442,32 @@ dot_bridge compute attach HANDLE
 `OpenSSH ProxyCommand used by compute ssh: copy stdio over the lease's owner portal.`
 
 ```sh
-dot_bridge compute proxy HANDLE
+dot_bridge compute proxy HANDLE.dbr
 ```
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `HANDLE` | `required` | `The compute lease handle.` |
+| `HANDLE` | `required` | `The compute lease handle, or HANDLE.dbr.` |
+
+### compute known-host
+
+`OpenSSH KnownHostsCommand: print the lease's pinned host key, or nothing.`
+
+```sh
+dot_bridge compute known-host HANDLE.dbr
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `HANDLE` | `required` | `The compute lease handle, or HANDLE.dbr.` |
+
+### compute ssh-config
+
+`Print an ssh_config stanza so ssh, scp and rsync reach a lease as HANDLE.dbr.`
+
+```sh
+dot_bridge compute ssh-config
+```
 
 ### compute ls
 
@@ -901,6 +921,7 @@ dot_bridge cloudenv create
 | `--timeout TIMEOUT` | `optional, default 1800.0` | `Maximum seconds for configuration and publication.` |
 | `--no-wait` | `optional` | `Return before the new version is ready.` |
 | `--show-ids` | `optional` | `Print raw config and version ids.` |
+| `--config-name CONFIG_NAME` | `optional` | `Create and publish compute's own configuration ('dot-bridge compute'); never the shared one.` |
 
 ### cloudenv update
 
