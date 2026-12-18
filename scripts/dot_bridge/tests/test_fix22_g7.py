@@ -1023,3 +1023,22 @@ def test_cli_busy_fork_suggests_draft_only_for_fork(tmp_path, monkeypatch, capsy
     assert refusal["code"] == "cloud_env_busy"
     assert ("dot_bridge env start --draft" in refusal["error"]) is not draft
     assert ("may be free" in refusal["error"]) is not draft
+
+
+def test_snapshot_version_drift_while_waiting_skips_bootstrap(snapshot, monkeypatch):
+    asb = snapshot.asb
+    raw = asb.unary
+
+    def change_during_start(method, request=None, **kw):
+        result = raw(method, request, **kw)
+        if method.endswith("ReadEnvironmentStatuses"):
+            asb.configs[0].update(version_id="replacement", latest_ready_version_id="replacement", version_revision=12)
+        return result
+
+    monkeypatch.setattr(asb, "unary", change_during_start)
+    install = Mock()
+    monkeypatch.setattr(cloud, "bootstrap", install)
+    with pytest.raises(BridgeError, match="base changed"):
+        cloud.cloudenv_command(asb, snapshot.home, "update")
+    install.assert_not_called()
+    assert "BeginOnboardingDraftApproval" not in asb.names()

@@ -1368,7 +1368,7 @@ def ensure_config(
                     _bind_pending(pending, spec, None)
                 cfg = service.create(spec)
                 if not offline:
-                    _bind_pending(pending, spec, str(cfg["id"]))
+                    _bind_pending(pending, spec, str(cfg["id"]), source=_publication_source(cfg))
             if error := _identity_error(cfg):
                 raise CloudEnvConfigError(f"Cannot use this config ({error}). Run dot_bridge cloudenv verify.")
             config_id = str(cfg["id"])
@@ -1549,7 +1549,7 @@ def _finish_approval(service, pending, record, timeout_s, *, lease=None):
                 lease.update(approval_failed=True, approval_operation=operation)
                 _store_snapshot(service.asb, lease)
             if before:
-                _atomic_write_json(pending, {"config": config_id, "fingerprint": spec.fingerprint})
+                _atomic_write_json(pending, _preparation_record(record))
                 raise CloudEnvConfigError(
                     "Approval failed before the snapshot. Run dot_bridge cloudenv update."
                 ) from exc
@@ -1851,13 +1851,23 @@ def _publication_source(cfg):
 
 
 def _resume_base(record, cfg, spec):
+    source = record.get("authorized_source")
+    base = record.get("bake_source")
     return (
         record.get("config") == cfg.get("id")
         and record.get("name") == spec.name
         and record.get("fingerprint") == spec.fingerprint
-        and record.get("authorized_source")
-        and record.get("bake_source") is not None
-        and record["bake_source"] == _publication_source(cfg)
+        and isinstance(source, dict)
+        and source.get("config") == record["config"]
+        and isinstance(source.get("version"), str)
+        and bool(source["version"])
+        and type(source.get("revision")) is int
+        and source["revision"] >= 0
+        and isinstance(source.get("fingerprint"), str)
+        and bool(re.fullmatch("[a-f0-9]{16}", source["fingerprint"]))
+        and isinstance(base, dict)
+        and base == _publication_source(cfg)
+        and (base == source or (base["revision"] == source["revision"] + 1 and base["version"] != source["version"]))
     )
 
 
@@ -1884,8 +1894,14 @@ def _update_snapshot(asb, service, spec, pending, wait, timeout_s, show_ids, exp
     current = verify(cfg, spec)
     journal = _pending_record(pending)
     source = _publication_source(cfg)
-    bound = named or expected_upgrade is not None or "authorized_source" in journal
-    if bound and source is None:
+    legacy_marker = journal.get("config") == config_id and "fingerprint" in journal and not journal.get("generation")
+    bound = (
+        named
+        or expected_upgrade is not None
+        or "authorized_source" in journal
+        or (legacy_marker and (source is not None or hasattr(asb, "auth")))
+    )
+    if (bound or hasattr(asb, "auth")) and source is None:
         raise CloudEnvConfigError("Missing publication source version or revision.")
     if bound and expected_upgrade is None:
         if not journal.get("generation"):
@@ -1992,7 +2008,7 @@ def _update_snapshot(asb, service, spec, pending, wait, timeout_s, show_ids, exp
     return out
 
 
-def _bind_pending(pending: Path, spec: ConfigSpec, config_id: str | None) -> None:
+def _bind_pending(pending: Path, spec: ConfigSpec, config_id: str | None, *, source=None) -> None:
     """Record intent before create. Bind an interrupted create only after a verified read."""
     from .sessions import _atomic_write_json
 
@@ -2012,6 +2028,8 @@ def _bind_pending(pending: Path, spec: ConfigSpec, config_id: str | None) -> Non
             return
         if record not in (intended, bound):
             raise CloudEnvConfigError("Pending snapshot differs from the live config. Retry cloudenv update.")
+    if source is not None:
+        bound.update(name=spec.name, authorized_source=source, bake_source=source)
     _atomic_write_json(pending, bound)
     clear_resolution_cache()
 
@@ -2037,8 +2055,18 @@ def _publish(service, config_id, spec, pending, timeout_s):
         held = ContainerLock.compute(root, config_id).holder()
         if held and not Environments(home, None, service.asb).retiring(held, config_id, root):
             raise CloudEnvBusyError("The draft slot is occupied. Run dot_bridge env gc.", retry_after=120)
-    checked()
-    _bind_pending(pending, spec, config_id)
+    cfg = checked()
+    source = _publication_source(cfg)
+    journal = _pending_record(pending)
+    if (
+        journal.get("config")
+        and "authorized_source" not in journal
+        and (source is not None or hasattr(service.asb, "auth"))
+    ):
+        raise CloudEnvConfigError("The pending publication lacks its base revision. Verify for a fresh --if-release.")
+    if hasattr(service.asb, "auth") and source is None:
+        raise CloudEnvConfigError("Missing publication source version or revision.")
+    _bind_pending(pending, spec, config_id, source=source)
     _check_cancelled()
     if hasattr(service.asb, "auth"):
         return _run_snapshot(service.asb, config_id, timeout_s, service.sleep, service.clock, name=spec.name)
@@ -2282,8 +2310,7 @@ def cloudenv_command(
                 if not checks["network_unrestricted"]:
                     report["differences"].append("network policy")
                 needs_consent = (
-                    config_name is not None
-                    and pending_receipt.get("config") == config_id
+                    pending_receipt.get("config") == config_id
                     and not pending_receipt.get("generation")
                     and not _resume_base(pending_receipt, cfg, spec)
                 )
@@ -2291,6 +2318,9 @@ def cloudenv_command(
                     revision := _upgrade_revision(cfg, spec, rebake=rebake or needs_consent)
                 ):
                     report.update(upgrade_available=True, upgrade_revision=revision)
+                    if needs_consent:
+                        report["action"] = "The publication base needs fresh consent."
+                        report["next_call"] = f"dot_bridge cloudenv update --if-release {revision}"
                 elif report["differences"] and not report["publication_pending"]:
                     report["action"] = (
                         "Review changed "
@@ -2681,7 +2711,7 @@ def _build_snapshot(
     uses a dedicated onboarding thread. The bridge installs in its environment and approves the snapshot.
     Settlement completes approval with that thread, archives it and verifies deletion independently."""
     service = ConfigService(asb, sleep=sleep, clock=clock)
-    before = dict(service.read(config_id))
+    before = dict(service.read(config_id)) if lease is None else None
     res = lease or service._call(
         "CREATE_ONBOARDING", {"environment_config_id": config_id, "start_thread": False}, timeout=180.0
     )
@@ -2711,7 +2741,14 @@ def _build_snapshot(
         spec = replace(build_spec(), name=(lease or {}).get("config_name", CONFIG_NAME))
         if lease:
             marker = _pending_record(_snapshot_pending(asb.auth.codex_home))
+            onboarding = service._call("READ_ONBOARDING", {"environment_config_id": config_id, "draft_id": draft_id})
+            _check_onboarding(lease, onboarding)
+            _check_thread(asb, lease, before_approval=True)
+            before = dict(service.read(config_id))
             _check_bake_source(marker, before, spec)
+            specific_base = _field(_field(_field(onboarding, "config"), "draft"), "base_version_id")
+            if "authorized_source" in marker and specific_base != _field(before, "version_id"):
+                raise CloudEnvConfigError("The onboarding draft belongs to a different publication base.")
             if (
                 marker.get("config") != config_id
                 or marker.get("fingerprint") != spec.fingerprint
@@ -2719,10 +2756,6 @@ def _build_snapshot(
                 or not verify(before, spec)["ok"]
             ):
                 raise CloudEnvConfigError("Snapshot content changed. Check dot_bridge cloudenv verify.")
-            _check_onboarding(
-                lease, service._call("READ_ONBOARDING", {"environment_config_id": config_id, "draft_id": draft_id})
-            )
-            _check_thread(asb, lease, before_approval=True)
         boot = bootstrap(
             asb,
             env_id,

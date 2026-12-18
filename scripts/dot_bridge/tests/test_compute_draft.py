@@ -810,6 +810,8 @@ def test_resumed_named_update_requires_fresh_consent_after_version_change(lease,
     monkeypatch.setattr(cloud, "_publish", publish)
     with pytest.raises(BridgeError, match="if-release"):
         cloud.cloudenv_command(f.m.asb, f.m.home, "update", config_name=name)
+    with pytest.raises(BridgeError, match="if-release"):
+        cloud.cloudenv_command(f.m.asb, f.m.home, "update")
     publish.assert_not_called()
     offer = cloud.cloudenv_command(f.m.asb, f.m.home, "verify", config_name=name)[0]["upgrade_revision"]
     cloud.cloudenv_command(f.m.asb, f.m.home, "update", config_name=name, expected_upgrade=offer)
