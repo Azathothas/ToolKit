@@ -172,13 +172,25 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
             self.issue = None
             self._tokens = list(sys.argv[1:] if args is None else args)
             if self.prog in (
+                "dot_bridge compute up",
+                "dot_bridge compute ssh",
+                "dot_bridge compute proxy",
+                "dot_bridge compute attach",
                 "dot_bridge compute status",
                 "dot_bridge compute reap",
                 "dot_bridge compute down",
                 "dot_bridge compute checkpoint",
             ):
                 parser.compute_request = True
+            remote = None
+            if self.prog == "dot_bridge compute ssh":
+                remote = []
+                if "--" in self._tokens:
+                    split = self._tokens.index("--")
+                    args, remote = self._tokens[:split], self._tokens[split + 1 :]
             parsed, extra = super().parse_known_args(args, namespace)
+            if remote is not None:
+                parsed.remote_command = remote
             if self is parser:
                 if extra:
                     self._extra(extra[0])
@@ -499,6 +511,33 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
 
     compute = _add("compute", "Inspect compute owned by this profile.")
     compute_actions = compute.add_subparsers(dest="compute_action", required=True)
+    from copy import deepcopy
+
+    # The tailnet and exec-tunnel routes are reserved for a later increment (compute_transport.ROUTES).
+    routes = ("auto", "portal")
+    up = compute_actions.add_parser(
+        "up",
+        parents=[deepcopy(sub_globals)],
+        conflict_handler="resolve",
+        help="Allocate an owned draft and verify its SSH routes.",
+    )
+    up.add_argument("--config", "--config-name", dest="config_name", help="Exact owned configuration name.")
+    up.add_argument("--ttl", default="2h", help="Maximum lifetime from allocation, for example 90m.")
+    up.add_argument(
+        "--output", action="append", help="Workspace-relative checkpoint output. Repeat for multiple paths."
+    )
+    up.add_argument("--route", choices=routes, default="auto", help="Preferred SSH route.")
+    up.add_argument("--resume", metavar="HANDLE", help="Verify an existing compute allocation again.")
+    for verb, description in (("ssh", "Open SSH or run the command after --."), ("attach", "Attach to tmux main.")):
+        session = compute_actions.add_parser(verb, parents=[sub_globals], help=description)
+        session.add_argument("handle", help="The compute lease handle.")
+        session.add_argument("--route", choices=routes, default="auto", help="Select a verified SSH route.")
+    proxy = compute_actions.add_parser(
+        "proxy",
+        parents=[sub_globals],
+        help="OpenSSH ProxyCommand used by compute ssh: copy stdio over the lease's owner portal.",
+    )
+    proxy.add_argument("handle", help="The compute lease handle.")
     inventory_parser = compute_actions.add_parser(
         "ls", parents=[sub_globals], help="List profile resources, reservations and their management commands."
     )
@@ -2817,13 +2856,37 @@ def main(argv: list[str] | None = None) -> int:
                 from .compute_lifecycle import command
                 from .env_access import Environments
 
-                report, code = command(
-                    Environments(pctx.codex_home, backend, asb),
-                    args.compute_action,
-                    args.handle,
-                    dry_run=getattr(args, "dry_run", False),
-                )
-                _emit(report, as_json=args.as_json)
+                manager = Environments(pctx.codex_home, backend, asb)
+                if args.compute_action == "up":
+                    from .compute_admission import launch
+
+                    report, code = launch(manager, args)
+                    if not args.as_json and report.get("state") == "ready":
+                        from .compute_admission import ready_line
+
+                        sys.stdout.write(ready_line(report) + "\n")
+                        sys.stdout.flush()
+                        report = None
+                elif args.compute_action == "proxy":
+                    from .compute_session import proxy
+
+                    # stdout carries the SSH stream: report failures on stderr only.
+                    try:
+                        proxy(manager, args.handle)
+                        report, code = None, 0
+                    except Exception as exc:
+                        sys.stderr.write(f"dot_bridge compute proxy: {getattr(exc, 'code', type(exc).__name__)}\n")
+                        report, code = None, 255
+                elif args.compute_action in ("ssh", "attach"):
+                    from .compute_admission import connect
+
+                    report, code = connect(manager, args)
+                else:
+                    report, code = command(
+                        manager, args.compute_action, args.handle, dry_run=getattr(args, "dry_run", False)
+                    )
+                if report is not None:
+                    _emit(report, as_json=args.as_json)
                 return code
             if args.command == "compute" or (args.command == "cloudenv" and args.cloudenv_verb == "list"):
                 from .owned_compute import inventory

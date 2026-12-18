@@ -1,6 +1,7 @@
 """Read and reconcile one profile-owned draft at a time."""
 
 import argparse
+import hashlib
 import math
 import re
 import time
@@ -117,12 +118,13 @@ def grant_deadline(manager, row):
     reply = manager.asb.unary("EnvironmentService/ReadEnvironmentSpec", {"environment_id": env}, timeout=20)
     spec = field(reply, "spec")
     require(field(spec, "environment_id", env) == env, "Lease changed.")
+    # A draft's spec names its own source config and version ids (a different id space from the owned
+    # configuration, MEASURED 2026-12-18), so bind the installed recipe instead of comparing ids.
+    script = field(spec, "install_script")
     require(
-        field(spec, "source_config_id", row["environment_config_id"]) == row["environment_config_id"],
+        script is None or hashlib.sha256(script.encode()).hexdigest() == row["compute"]["publication"]["recipe"],
         "Lease configuration changed.",
     )
-    version = row["compute"]["publication"]["version"]
-    require(field(spec, "source_config_version_id", version) == version, "Lease configuration version changed.")
     return timestamp(field(spec, "lease_expires_at"))
 
 
@@ -150,9 +152,32 @@ def maintain(manager, worker, row, *, now=None):
     previous = (member.get("checkpoint") or {}).get("verified_at", 0)
     due = min(previous + 300, deadline - checkpoint_margin(row))
     if due <= now and (previous < deadline - checkpoint_margin(row) or previous + 300 <= now):
-        member["checkpoint"] = copy_outputs(manager, worker, row)
+        checkpoint = copy_outputs(manager, worker, row)
+    else:
+        checkpoint = member.get("checkpoint")
     tick = time.time()
-    next_copy = member["checkpoint"]["verified_at"] + 300 if member.get("checkpoint") else tick
+    next_copy = checkpoint["verified_at"] + 300 if checkpoint else tick
+    if "admission" in member:
+        if tick - member.get("verified_wall", 0) >= 120 and member.get("admission") == "observed":
+            from . import compute_session
+
+            # Refresh the saved interval only after full ownership, isolation and host checks.
+            compute_session.access(manager, worker, row)
+            compute_session.isolation(manager, row)
+            live_key = compute_session.shell(manager, row, ["sh", "-c", compute_session.HOST, "_", worker]).split()
+            from .compute_keys import fingerprint
+
+            require(
+                len(live_key) >= 2 and live_key[1] == fingerprint(member["ssh"]["host_key"]),
+                "Lease host changed during reconnect refresh.",
+            )
+            if member.get("routes", {}).get("portal", {}).get("ok"):
+                require(compute_session.origin(manager, row) == member["ssh"].get("origin"), "Portal origin changed.")
+
+            member.update(verified_wall=time.time(), verified_mono=time.monotonic())
+        member["grant"] = grant
+    if checkpoint:
+        member["checkpoint"] = checkpoint
     member["timer"] = dict(last_tick=tick, next_due=min(deadline, next_copy, tick + RECHECK_S))
     manager._store(worker, row)
     return False
@@ -247,13 +272,15 @@ def command(manager, action, worker, *, dry_run=False):
                     return out, 0
                 if row.get("state") == "running":
                     local(manager, worker, row)
-                    row["compute"]["checkpoint_required"] = True
+                    if "admission" not in row["compute"]:
+                        row["compute"]["checkpoint_required"] = True
                     row["state"] = "cleanup_pending"
                     manager._store(worker, row)
                 out = projection(manager.home, worker, row)
-                manager._stop(worker, row)
+                retired = manager._stop(worker, row)
                 out = result(manager.home, worker, state="released", reason="lease_reconciled")
                 out["checkpoint"] = row["compute"].get("checkpoint")
+                out["retirement"] = {"phase": retired.get("phase"), "lease_absent": manager.record(worker) is None}
                 return out, 0
         if action == "reap":
             if row.get("state") != "cleanup_pending" and not undispatched(row):
@@ -284,6 +311,12 @@ def command(manager, action, worker, *, dry_run=False):
         proof(manager, worker, row, running=True)
         grant = grant_deadline(manager, row)
         local(manager, worker, row)
+        if row["compute"].get("admission") == "observed":
+            from .compute_admission import derive
+
+            snapshot = {**row, "compute": {**row["compute"], "grant": grant}}
+            out = derive(manager, worker, snapshot)
+            return out, int(out["state"] != "ready")
         out["service_expires_at"] = utc(grant)
         if "ttl_seconds" in row["compute"]:
             out.update(lifetime(row.get("create_at"), row["compute"]["ttl_seconds"], grant, time.time()))
