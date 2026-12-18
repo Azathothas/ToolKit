@@ -2744,7 +2744,7 @@ def _snapshot_lease(asb, config_id, name=CONFIG_NAME):
                     raise CloudEnvBusyError("The selected configuration has a draft.", retry_after=120)
                 if cfg.get("id") != config_id or cfg.get("name") != name or not verify(cfg, build_spec())["ok"]:
                     raise CloudEnvConfigError("Cannot verify the selected snapshot configuration.")
-                _check_bake_source(_pending_record(_snapshot_pending(home)), cfg, replace(build_spec(), name=name))
+                _check_bake_source(_pending_record(_snapshot_pending(home, name)), cfg, replace(build_spec(), name=name))
                 row["config_name"] = cfg["name"]
                 try:
                     manager._create(None, row, lambda: manager._store(worker, row))
@@ -2849,7 +2849,7 @@ def _build_snapshot(
         _check_cancelled()
         spec = replace(build_spec(), name=(lease or {}).get("config_name", CONFIG_NAME))
         if lease:
-            marker = _pending_record(_snapshot_pending(asb.auth.codex_home))
+            marker = _pending_record(_snapshot_pending(asb.auth.codex_home, spec.name))
             onboarding = service._call("READ_ONBOARDING", {"environment_config_id": config_id, "draft_id": draft_id})
             _check_onboarding(lease, onboarding)
             _check_thread(asb, lease, before_approval=True)
@@ -2886,7 +2886,7 @@ def _build_snapshot(
         if revision is not None:
             req["expected_revision"] = revision
         if lease is not None:
-            pending = _snapshot_pending(asb.auth.codex_home)
+            pending = _snapshot_pending(asb.auth.codex_home, spec.name)
             _check_onboarding(lease, draft)
             _check_thread(asb, lease, before_approval=True)
             base = _field(before, "version_id")
