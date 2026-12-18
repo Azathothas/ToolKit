@@ -51,6 +51,7 @@ class ResourceHook(BuildHookInterface):
             "relay/go.mod",
             "compute-packages.tsv",
             "compute-manifest.py",
+            "isolate.sh",
             "system-files.py",
             "userland.sh",
         ):
