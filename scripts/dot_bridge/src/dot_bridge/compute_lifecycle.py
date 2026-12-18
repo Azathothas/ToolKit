@@ -265,15 +265,16 @@ def admission_status(manager, worker, row):
         proof(manager, worker, row, running=True)
     except FAILURES as exc:
         failures.append(exc)
-    try:
-        grant = grant_deadline(manager, row)
-    except FAILURES as exc:
-        failures.append(exc)
-    if member.get("ssh"):
+    else:
         try:
-            compute_session.same_machine(member, compute_session.identity(manager, row))
+            grant = grant_deadline(manager, row)
         except FAILURES as exc:
             failures.append(exc)
+        if member.get("ssh"):
+            try:
+                compute_session.same_machine(member, compute_session.identity(manager, row))
+            except FAILURES as exc:
+                failures.append(exc)
     failure = observation_failure(failures)
     replaced = isinstance(failure, compute_session.Replaced)
     with operation(manager, worker):

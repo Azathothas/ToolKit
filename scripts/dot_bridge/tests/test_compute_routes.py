@@ -1501,3 +1501,15 @@ def test_status_discards_evidence_from_different_machine(lease, monkeypatch):  #
     assert lifecycle.command(lease.m, "status", HANDLE)[1] == 1
     current = lease.m.record(HANDLE)["compute"]
     assert not current.get("replaced") and current["grant"] == row["compute"]["grant"]
+
+
+def test_status_refused_ownership_keeps_guest_untouched(lease, monkeypatch):  # noqa: F811
+    from dot_bridge import compute_lifecycle as lifecycle
+
+    admitted_row(lease)
+    monkeypatch.setattr(lifecycle, "proof", Mock(side_effect=BridgeError("ownership changed")))
+    read = Mock(side_effect=AssertionError("guest access after ownership refusal"))
+    monkeypatch.setattr(session, "identity", read)
+    assert lifecycle.command(lease.m, "status", HANDLE)[1] == 1
+    read.assert_not_called()
+    assert lease.m.record(HANDLE)["compute"]["admission_revision"] == 1
