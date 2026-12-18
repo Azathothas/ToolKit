@@ -21,7 +21,7 @@ import httpx
 from websockets.exceptions import WebSocketException
 
 from . import compute_checkpoint, compute_keys, compute_lifecycle, compute_session, compute_transport
-from .cloud_worker_env import COMPUTE_CONFIG_NAME, CloudEnvConfigError, require_compute_config
+from .cloud_worker_env import COMPUTE_CONFIG_NAME, CloudEnvConfigError, compute_config_name, require_compute_config
 from .compute_draft import check_row, local, operation, proof, require
 from .errors import BridgeError
 
@@ -498,6 +498,13 @@ def authorize(manager, host, *, purpose):
         and recent(member, worker, time.time(), time.monotonic())
     ):
         return worker, row
+    # The live proof runs outside the handle lock, so parallel stock connections (scp, rsync, several
+    # channels) do not queue behind each other; only the stored outcome is fenced.
+    failure = None
+    try:
+        seen, grant = live_proof(manager, worker, row)
+    except FAILURES as exc:
+        failure = exc
     with operation(manager, worker):
         current = manager.record(worker)
         require(
@@ -509,9 +516,20 @@ def authorize(manager, host, *, purpose):
             "Compute lease changed.",
         )
         local(manager, worker, current)
-        grant = prove(manager, worker, current)
+        live = current["compute"]
+        if failure is not None:
+            if not (unavailable(failure) and recent(live, worker, time.time(), time.monotonic())):
+                record_failure(manager, worker, current, failure)
+                raise failure
+            partial = getattr(failure, "partial", {})
+            grant = min(live["grant"], partial.get("grant", live["grant"]))
+        else:
+            live["grant"] = grant
+            stamp(live, worker, seen)
+            live["proof"]["live"] = True
+            manager._store(worker, current)
         require(
-            min(grant, current["create_at"] + current["compute"]["ttl_seconds"])
+            min(grant, current["create_at"] + live["ttl_seconds"])
             > time.time() + compute_lifecycle.checkpoint_margin(current),
             "Lease is nearing expiry.",
         )
@@ -540,14 +558,13 @@ def unavailable(exc):
     """The authority did not answer: a transport failure, or a service error the bridge's RPC layer classifies
     as transient (5xx, 409/429, UNAVAILABLE, DEADLINE_EXCEEDED, INTERNAL, ABORTED). A failed check or a
     semantic refusal (NOT_FOUND, PERMISSION_DENIED, changed identity) is definitive."""
-    from .asb import transient_rpc
-
+    # Explicit statuses and codes only: a code-less error is not assumed transient for an authority read
+    # (the live reads are still retried by the RPC layer before they are classified here).
     rpc = str(getattr(exc, "rpc_code", "") or "").upper()
     return (
         isinstance(exc, (httpx.TransportError, ConnectionError, TimeoutError))
-        or getattr(exc, "status_code", None) in (502, 503, 504)
-        or rpc in ("14", "UNAVAILABLE", "4", "DEADLINE_EXCEEDED")
-        or (isinstance(getattr(exc, "code", None), str) and transient_rpc(exc))
+        or getattr(exc, "status_code", None) in (408, 409, 429, 500, 502, 503, 504)
+        or rpc in {"4", "DEADLINE_EXCEEDED", "10", "ABORTED", "13", "INTERNAL", "14", "UNAVAILABLE"}
     )
 
 
@@ -761,6 +778,7 @@ def launch(manager, args):
     worker = args.resume
     out = compute_lifecycle.result(manager.home, state="refused", reason="allocation_refused")
     name = None
+    foreign = False
     try:
         if worker is None:
             name = selection(manager, args.config_name)
@@ -781,6 +799,7 @@ def launch(manager, args):
             if args.resume is not None:
                 # Resume continues only a lease on compute's own configuration (legacy rows: down/reap only).
                 bound = (row["compute"].get("publication") or {}).get("name")
+                foreign = not compute_config_name(bound)
                 require_compute_config(bound)
                 require(args.config_name in (None, bound), "--config differs from the lease's configuration.")
             require(not row["compute"].get("replaced"), "The lease machine was replaced.")
@@ -805,7 +824,10 @@ def launch(manager, args):
         if worker:
             end_certification(manager, worker)
         out.update(reason=reason, ssh_argv=None, attach_argv=None)
-        if worker:
+        if worker and foreign:
+            # A lease on another configuration cannot be resumed; its cleanup stays available.
+            out.update(handle=worker, next_argv=prefix(manager) + ["down", worker])
+        elif worker:
             out.update(handle=worker, next_argv=recovery(manager, worker, reason))
         elif name is not None:
             out.update(next_argv=allocation_recovery(manager, name))

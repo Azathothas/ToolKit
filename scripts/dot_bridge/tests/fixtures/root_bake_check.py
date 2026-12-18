@@ -85,6 +85,7 @@ writes = {k: v for k, v in after.items() if before.get(k) != v}
 logs = {
     str(home / ".local/state/dot-bridge-cloud-worker/install.log"),
     str(home / ".local/state/dot-bridge-cloud-worker/setup.log"),
+    str(home / ".local/state/dot-bridge-cloud-worker/bake-started"),  # marks the bake start (empty)
     "/var/log/dot-bridge-cloud-worker.log",
     "/run/sudo/ts/1000",  # sudo timestamp from the rootless capability probe
 }

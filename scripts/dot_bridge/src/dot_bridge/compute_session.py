@@ -115,7 +115,10 @@ raise SystemExit(1)'
 # (FACTS.md, 2026-12-18), so compute never writes to, cleans or even names these paths in its own remote
 # commands and scripts. Compute state lives in /workspace or the lease's own directory (LEASE_DIR/HANDLE).
 PLATFORM_STATE = re.compile(
-    r"(?:~|\$HOME|\$\{HOME\}|/home/[A-Za-z0-9_.-]+|/root)?/\.(?:codex|config|docker)(?![A-Za-z0-9_-])|/tmp/codex-"
+    r"(?:~|\$HOME|\$\{HOME\}|/home/[A-Za-z0-9_.-]+|/root)?/\.(?:codex|config|docker)(?![A-Za-z0-9_-])"
+    # Relative to the SSH session's home or the exec channel's /tmp working directory.
+    r"|(?:^|[\s\"'=;:(])(?:\./)?\.(?:codex|config|docker)(?![A-Za-z0-9_-])"
+    r"|/tmp/codex-|(?:^|[\s\"'=;:(])(?:\./)?codex-[A-Za-z0-9]"
 )
 
 
@@ -149,7 +152,7 @@ EXEMPT = {"127.0.0.1/32", "::1/128"}
 
 def exempt_exactly(values):
     """sshd -T shows the effective exemption of the lease config; both loopback ranges must be listed."""
-    return isinstance(values, list) and len(values) == 1 and set(values[0].split(",")) >= EXEMPT
+    return isinstance(values, list) and len(values) == 1 and set(values[0].split(",")) == EXEMPT
 
 
 def identity(manager, row, worker=None):
@@ -390,6 +393,8 @@ def ssh_config(home):
             "    ProxyCommand " + command_text([*base, "compute", "proxy"]).replace("%", "%%") + " %n",
             "    ClearAllForwardings yes",
             "    ControlMaster no",
+            # A user ControlPath with a live master would otherwise skip this connection's proof.
+            "    ControlPath none",
             "",
         ]
     )
@@ -464,6 +469,7 @@ def transfer_probe(manager, worker, row, route):
     payload = secrets.token_bytes(256 * 1024)
     # In the lease's own directory (relative to the login's home), never in /tmp or platform state.
     path = f"{LEASE_DIR}/{worker}/probe-{secrets.token_hex(16)}"
+    require_no_platform_state(path)
     try:
         put = ssh(
             manager,

@@ -30,6 +30,8 @@ mkdir -p "$BIN" "$OPT" "$SHARE/installed" "$STATE" "$CACHE" || exit 1
 # Every tool this setup runs keeps its own config, caches and data in compute's state directory, never in
 # the platform's dot directories (Go writes telemetry on every invocation otherwise).
 . "$CW_DIR/isolate.sh" && cw_isolate "$STATE/xdg" || exit 1
+# Marks the start of this bake, so a check can list anything written since in the platform's directories.
+: > "$STATE/bake-started"
 PATH=$BIN:$HOME/.cargo/bin:$PATH
 export PATH
 failed=''
@@ -154,7 +156,10 @@ git_defaults() { # only where the account has no value; never a name or an email
     k=${kv%%=*} v=${kv#*=}
     # Written to ~/.gitconfig explicitly: --global would otherwise edit the platform's XDG git config when
     # only that file exists. Git reads both.
-    git config --global --get "$k" >/dev/null 2>&1 || git config --file "$HOME/.gitconfig" "$k" "$v"
+    git config --global --get "$k" >/dev/null 2>&1 && continue
+    # A symlinked ~/.gitconfig may point into the platform's XDG config; Git writes through the link.
+    [ -L "$HOME/.gitconfig" ] && continue
+    git config --file "$HOME/.gitconfig" "$k" "$v"
   done
 }
 

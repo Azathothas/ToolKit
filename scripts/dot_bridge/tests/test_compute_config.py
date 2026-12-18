@@ -304,3 +304,18 @@ def test_legacy_env_sh_stays_documented_and_attested_read_only():
     optional = manifest[manifest.index('".profile",') : manifest.index("if path.is_file():")]
     assert '".config/dot-bridge-cloud-worker/env.sh"' in optional  # hashed only when present, never written
     assert "~/.config/dot-bridge-cloud-worker/env.sh" in (cwe.SOURCE_DIR / "AGENTS.md").read_text()
+
+
+def test_rendered_installer_and_embedded_programs_never_name_platform_state():
+    from dot_bridge import compute_session
+
+    spec = replace(cwe.build_spec(), name=cwe.COMPUTE_CONFIG_NAME)
+    texts = {
+        "installer": spec.install_script,
+        "start skill": spec.start_skill,
+        "bootstrap start": cwe.BOOTSTRAP_START,
+        "bootstrap poll": cwe.BOOTSTRAP_POLL,
+        "skill dirs": " ".join(cwe.SKILL_DIRS),
+    }
+    for name, text in texts.items():
+        assert not compute_session.PLATFORM_STATE.search(text), name

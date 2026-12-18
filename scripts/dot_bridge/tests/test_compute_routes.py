@@ -84,8 +84,8 @@ def test_local_keys_removed_only_for_original_lease(tmp_path):
     keys.erase(tmp_path, HANDLE)
     keys.erase(tmp_path, HANDLE)
     assert keys.identity(tmp_path, other) == host
-    with keys.directory(tmp_path, HANDLE) as directory:
-        assert not list(directory.path.iterdir())
+    # Minor 13 (rev-c8): the emptied directory is removed too.
+    assert not (tmp_path / ".dot_bridge/compute-ssh" / (HANDLE + ".dbr")).exists()
 
 
 @pytest.mark.parametrize(
@@ -907,8 +907,8 @@ def test_erase_removes_both_key_layouts_and_spares_siblings(tmp_path):
     for name in ("client", "client.pub", "portal-token"):
         (legacy / name).write_text("legacy")
     keys.erase(tmp_path, HANDLE)
-    assert not any(legacy.iterdir())
-    assert not any((tmp_path / ".dot_bridge/compute-ssh" / (HANDLE + ".dbr")).iterdir())
+    assert not legacy.exists()
+    assert not (tmp_path / ".dot_bridge/compute-ssh" / (HANDLE + ".dbr")).exists()
     assert (tmp_path / ".dot_bridge/compute-ssh" / (sibling + ".dbr") / "client").is_file()
 
 
@@ -1002,3 +1002,62 @@ def test_clock_sample_brackets_only_the_request_and_response(monkeypatch):
     monkeypatch.setattr(admission.subprocess, "Popen", Proc)
     t1, stamp, t2 = REAL_CLOCK_SAMPLE(None, HANDLE, {}, "portal")
     assert stamp == 1000.5 and 0 <= t2 - t1 < 1
+
+
+def test_erase_keeps_a_directory_that_still_holds_other_data(tmp_path):
+    keys.identity(tmp_path, HANDLE)
+    keep = tmp_path / ".dot_bridge/compute-ssh" / (HANDLE + ".dbr") / "operator-note"
+    keep.write_text("not ours")
+    keys.erase(tmp_path, HANDLE)
+    assert keep.read_text() == "not ours"
+
+
+def test_minors_resume_exemption_guard_and_stanza(lease, monkeypatch, tmp_path):  # noqa: F811
+    from dot_bridge import cloud_worker_env as cwe
+
+    # Minor 5: a refused resume of a lease on another configuration recovers by down, not the same resume.
+    row = admitted_row(lease)
+    row["compute"]["publication"]["name"] = cwe.CONFIG_NAME
+    lease.m._store(HANDLE, row)
+    monkeypatch.setattr("dot_bridge.compute_maintenance.spawn", Mock())
+    out, _ = admission.launch(
+        lease.m, SimpleNamespace(resume=HANDLE, ttl="2h", route="auto", output=None, config_name=None)
+    )
+    assert parse(out["next_argv"]).compute_action == "down"
+    # Minor 7: a superset of the loopback exemption is refused.
+    assert not session.exempt_exactly(["127.0.0.1/32,::1/128,0.0.0.0/0"])
+    assert session.exempt_exactly(["::1/128,127.0.0.1/32"])
+    # Minor 8: relative platform paths from the SSH home or the exec /tmp directory are refused.
+    for text in ("cd; rm -rf .config/x", "rm -rf ./.codex", "rm -rf codex-1", "x=.docker/config.json"):
+        with pytest.raises(BridgeError):
+            session.require_no_platform_state(text)
+    session.require_no_platform_state("/run/codex-ssh/host.pub", "codex --version", ".local/state/x")
+    # Minor 12: the stanza disables connection sharing so each connection is proven.
+    assert "    ControlPath none" in session.ssh_config(tmp_path)
+
+
+def test_outage_classification_needs_an_explicit_transient_status():
+    from dot_bridge.errors import AsbRpcError
+
+    codeless = AsbRpcError.__new__(AsbRpcError)
+    codeless.rpc_code, codeless.status_code, codeless.code = None, 200, "asb_rpc_error"
+    assert not admission.unavailable(codeless)  # Minor 11: no longer treated as an outage
+
+
+def test_stock_proof_runs_outside_the_handle_lock(lease, monkeypatch):  # noqa: F811
+    from dot_bridge.compute_draft import operation
+
+    row = admitted_row(lease)
+    admission.stamp(row["compute"], HANDLE, {"boot_id": "boot-1"})
+    lease.m._store(HANDLE, row)
+    stub_portal(monkeypatch)
+    monkeypatch.delenv(session.TICKET_ENV, raising=False)
+
+    def live(manager, worker, current):
+        with operation(manager, worker, wait=0):  # Minor 10: a parallel connection is not blocked by this proof
+            pass
+        return {"boot_id": "boot-1"}, time.time() + 9000
+
+    monkeypatch.setattr(admission, "live_proof", live)
+    session.proxy(lease.m, HANDLE + ".dbr")
+    assert lease.m.record(HANDLE)["compute"]["proof"]["live"]

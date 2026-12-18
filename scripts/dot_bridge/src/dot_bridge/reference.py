@@ -1772,7 +1772,9 @@ lease `replaced`: it is held, never reconnected, and `next_argv` offers `compute
 `dot_bridge compute ssh-config` prints a `Host *.dbr` stanza for ssh_config. Its KnownHostsCommand,
 `dot_bridge compute known-host HANDLE.dbr`, prints the pinned key, so stock ssh, scp and rsync reach a
 lease as HANDLE.dbr without a known_hosts file. They get the same decision as `compute ssh`: nothing before
-the first full admission or after the proof is dropped, and a live proof for each connection.
+the first full admission or after the proof is dropped. Each connection's ProxyCommand makes a live proof,
+and its KnownHostsCommand accepts that proof for 60 s. While the service cannot be reached, a proof up to
+300 s old is used, but only if it matches this lease, portal, host key and boot.
 A scoped retry uses `dot_bridge compute up --resume HANDLE --json`.
 This release offers the portal route only. The tailnet and exec-tunnel routes report `route_not_enabled`.
 The platform's own sshd is never used.

@@ -131,4 +131,9 @@ def erase(home, worker):
                     except FileNotFoundError:
                         pass
         except FileNotFoundError:
+            continue
+        # The emptied directory goes too, only if nothing else (another file, a sibling's data) is in it.
+        try:
+            (home.absolute() / ".dot_bridge" / "compute-ssh" / (worker + suffix)).rmdir()
+        except OSError:
             pass

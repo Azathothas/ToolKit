@@ -95,6 +95,7 @@ def copy_outputs(manager, worker, row):
     with pinned_parent(home, dirs, home.lstat(), create=True) as dest:
         dest.verify()
         require(restrict_to_owner(dest.path), "Cannot protect checkpoint directory.")
+        require_no_platform_state(script, token, worker)
         reply = manager.service.execute(
             env, ["python3", "-I", "-c", script, token, json.dumps(declared), worker], timeout_ms=180_000
         )

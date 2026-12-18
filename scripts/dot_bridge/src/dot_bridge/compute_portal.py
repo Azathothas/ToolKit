@@ -35,6 +35,9 @@ def session_cookie(asb, origin, *, transport=None):
 
 
 def host_key_pin(service, environment):
+    from .compute_session import require_no_platform_state
+
+    require_no_platform_state(HOST_KEY_PATH)  # a read of the platform's published key, never its state dirs
     result = service.execute(environment, ["/bin/cat", HOST_KEY_PATH], cwd="/tmp", output_bytes_cap=4096)
     parts = result.get("stdout", "").strip().split()
     if result.get("exit_code") != 0 or len(parts) < 2 or parts[0] != "ssh-ed25519":
