@@ -382,18 +382,7 @@ def aggregate(
     total = Group(key="total", label="Total")
     unpriced: set[str] = set()
     for rec in records:
-        cost = book.cost(
-            rec.model,
-            input_tokens=rec.input,
-            cache_read=rec.cached_input,
-            cache_write=rec.cache_write,
-            cache_write_1h=rec.cache_write_1h,
-            output=rec.output,
-            ctx_tier=rec.ctx_tier or 0,
-        )
-        # A total alone cannot be priced at different input and output rates.
-        if rec.total != rec.input + rec.output + rec.cache_write + rec.cached_input:
-            cost = None
+        cost = rec.cost(book)
         if cost is None:
             unpriced.add(rec.model)
         key, label = group_key(rec, by, tz)

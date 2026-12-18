@@ -273,6 +273,8 @@ def run_status(args):
 def status_screen(home, *, live=False):
     """Return allowlisted observations only. Never open credentials, acquire leases or run a repair."""
 
+    from .diagnostic_state import gateway_log_path, last_sample, log_path, reported_log_path
+
     def pending_paths(root):
         if (root / "replay").is_dir():
             from .replay import _pending_paths
@@ -319,6 +321,10 @@ def status_screen(home, *, live=False):
         return result
 
     return {
+        "log_file": str(reported_log_path(home)),
+        "gateway_log_file": str(gateway_log_path(home)),
+        "mcp_log_file": str(log_path(home)),
+        **last_sample(home),
         # Account-wide slots and gateway ownership require authenticated checks outside this command.
         "status": "partial",
         "scope": "local records",
@@ -369,12 +375,13 @@ def status_text(screen):
         turns = f"{turns}+"
     return "\n".join(
         [
-            "Partial local snapshot. Gateway health and account capacity remain unverified.",
+            "Partial local snapshot. Gateway health and account capacity remain unverified. "
+            f"Diagnostic log {screen.get('log_file')}",
             f"Provider       {screen['provider'].get('summary', 'unknown')}  [use status]",
             f"Claude Code    {screen['claude_code']['state']}  [use claude --status]",
             f"Gateway        {gateway['state']}  port {gateway.get('port', '?')}"
             + (f" listening {gateway['listening']}" if "listening" in gateway else "")
-            + "  [gateway status]",
+            + f"  upstream {screen.get('upstream_reachable')}, TCP ms {screen.get('connect_ms', {})}  [gateway status]",
             f"Dot quota      {dot['state']}, {turns if turns is not None else '?'}"
             " worker completions in 24h, balance unknown  [quota]",
             f"Codex quota    {codex['state']}{age}, 5h {window('five_hour')}, weekly {window('weekly')}  [quota]",

@@ -48,6 +48,8 @@ STATE_FILE = "contract.json"
 MAX_DEPTH = 4
 # A list is sampled from its first elements only; element shapes are merged.
 LIST_SAMPLE = 3
+SLOW_LIMIT_MS = 10_000
+SLOW_FAILURE_COUNT = 3
 
 
 @dataclass(frozen=True)
@@ -94,9 +96,18 @@ class CheckResult:
     error: str | None = None
     wall_ms: int = 0
     fingerprint: str | None = None
+    timings: list = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {"name": self.name, "plane": self.plane, "status": self.status, "wall_ms": self.wall_ms}
+        if self.status == "slow":
+            out["functional_status"] = "ok"
+        out["slow_limit_ms"] = SLOW_LIMIT_MS
+        connects = [r["connect_ms"] for r in self.timings if r.get("connect_ms") is not None]
+        out["connect_ms"] = round(sum(connects), 2) if connects else None
+        # Response-header wait is observable from the client (includes network transit).
+        waits = [r["headers_ms"] for r in self.timings if r.get("headers_ms") is not None]
+        out["server_ms"] = round(sum(waits), 2) if waits else None
         for key in ("missing", "added_keys", "removed_keys"):
             value = getattr(self, key)
             if value:
@@ -629,66 +640,80 @@ def run_checks(
     *,
     checks: list[Check] | None = None,
     persist: bool = True,
+    slow_limit: int = SLOW_FAILURE_COUNT,
     clock: Callable[[], float] = time.monotonic,
 ) -> dict[str, Any]:
     """Run every check; never raise for a backend failure. Returns a JSON-safe report."""
+    if slow_limit < 0:
+        from .errors import ValidationError
+
+        raise ValidationError("Use a nonnegative --slow-limit.")
     state = load_state(home)
     known: dict[str, Any] = state["checks"]
     clients = _WithHome(clients, home)
     results: list[CheckResult] = []
+    from .rpc_log import contract_timings
+
     for check in checks if checks is not None else default_checks():
-        started = clock()
-        if check.judge is not None:
-            results.append(_run_judged(check, clients, known, clock, started))
-            continue
+        timings = []
+        token = contract_timings.set(timings)
         try:
-            response = check.call(clients)
-        except _Skip as exc:
-            results.append(CheckResult(check.name, check.plane, "skipped", error=str(exc)))
-            continue
-        except BridgeError as exc:
-            results.append(
-                CheckResult(
-                    check.name,
-                    check.plane,
-                    "error",
-                    error_code=exc.code,
-                    error=type(exc).__name__,
-                    wall_ms=int((clock() - started) * 1000),
+            started = clock()
+            if check.judge is not None:
+                results.append(_run_judged(check, clients, known, clock, started))
+                continue
+            try:
+                response = check.call(clients)
+            except _Skip as exc:
+                results.append(CheckResult(check.name, check.plane, "skipped", error=str(exc)))
+                continue
+            except BridgeError as exc:
+                results.append(
+                    CheckResult(
+                        check.name,
+                        check.plane,
+                        "error",
+                        error_code=exc.code,
+                        error=type(exc).__name__,
+                        wall_ms=int((clock() - started) * 1000),
+                    )
                 )
-            )
-            continue
-        except Exception as exc:  # noqa: BLE001 - a canary reports every failure class instead of aborting the run
-            results.append(
-                CheckResult(
-                    check.name,
-                    check.plane,
-                    "error",
-                    error_code="unexpected",
-                    error=type(exc).__name__,
-                    wall_ms=int((clock() - started) * 1000),
+                continue
+            except Exception as exc:  # noqa: BLE001 - a canary reports every failure class instead of aborting the run
+                results.append(
+                    CheckResult(
+                        check.name,
+                        check.plane,
+                        "error",
+                        error_code="unexpected",
+                        error=type(exc).__name__,
+                        wall_ms=int((clock() - started) * 1000),
+                    )
                 )
+                continue
+            wall = int((clock() - started) * 1000)
+            paths = key_paths(response)
+            missing = evaluate(response, check.requires)
+            result = CheckResult(
+                check.name,
+                check.plane,
+                "drift" if missing else "ok",
+                missing=missing,
+                wall_ms=wall,
+                fingerprint=fingerprint(paths),
             )
-            continue
-        wall = int((clock() - started) * 1000)
-        paths = key_paths(response)
-        missing = evaluate(response, check.requires)
-        result = CheckResult(
-            check.name,
-            check.plane,
-            "drift" if missing else "ok",
-            missing=missing,
-            wall_ms=wall,
-            fingerprint=fingerprint(paths),
-        )
-        previous = known.get(check.name)
-        if isinstance(previous, dict) and isinstance(previous.get("paths"), list):
-            before = set(previous["paths"])
-            result.added_keys = sorted(paths - before)[:40]
-            result.removed_keys = sorted(before - paths)[:40]
-        if not missing:
-            known[check.name] = {"fingerprint": result.fingerprint, "paths": sorted(paths)}
-        results.append(result)
+            previous = known.get(check.name)
+            if isinstance(previous, dict) and isinstance(previous.get("paths"), list):
+                before = set(previous["paths"])
+                result.added_keys = sorted(paths - before)[:40]
+                result.removed_keys = sorted(before - paths)[:40]
+            if not missing:
+                known[check.name] = {"fingerprint": result.fingerprint, "paths": sorted(paths)}
+            results.append(result)
+        finally:
+            contract_timings.reset(token)
+            if results:
+                results[-1].timings = timings
     if persist:
         try:
             save_state(home, state)
@@ -696,10 +721,14 @@ def run_checks(
             log.warning("contract state not saved")
     counts: dict[str, int] = {}
     for res in results:
+        if res.status == "ok" and res.wall_ms > SLOW_LIMIT_MS:
+            res.status = "slow"
         counts[res.status] = counts.get(res.status, 0) + 1
+    functional_ok = not any(r.status in ("drift", "error") for r in results)
     return {
         "schema_version": SCHEMA_VERSION,
-        "ok": not any(r.status in ("drift", "error") for r in results),
+        "ok": functional_ok and (slow_limit == 0 or counts.get("slow", 0) < slow_limit),
+        "functional_ok": functional_ok,
         "counts": counts,
         "checks": [r.to_dict() for r in results],
     }

@@ -146,6 +146,8 @@ def facts(spec):
         "provider.usage": (
             f'The default provider display name is "{DEFAULT_MODEL_PROVIDER_NAME}". '
             "Monthly estimates use the API list price for the same tokens. "
+            "Each measured prompt is priced at its context tier. "
+            "`DOT_BRIDGE_PRICING_BASIS=base` restores the original Desktop rate basis. "
             "This estimate is for display only. Dot credits pay for Dot work. The estimate gives no remaining balance."
         ),
         "post_install.needs_confirmation": NEEDS_CONFIRMATION,
@@ -1017,13 +1019,19 @@ def release_install(known):
     tag = known["bridge.tag"]
     return (
         f'Install the release with `uv tool install --python 3.13 "{url}"`. '
-        "Preview an upgrade with `dot_bridge update --dry-run`, then run `dot_bridge update`. "
+        "Preview the upgrade and repairs with `dot_bridge update --dry-run`. "
+        "Run `dot_bridge update` to upgrade and repair managed profiles. "
+        "This includes Codex and Claude profiles. "
+        "Forwarding PATH wrappers identify their launcher with `version --json`.\n\n"
         f"Older Windows installs upgrade with the release's `install.ps1 -Ref {tag}`. "
-        "For a checkout, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the ToolKit root.\n\n"
+        "For a checkout, start at the ToolKit root. Run `uv tool install --python 3.13 ./scripts/dot_bridge`.\n\n"
+        "Upgrading from 0.1.15? Run `dot_bridge update` again for profile repairs. "
+        "Register older custom Claude profiles again with `install-mcp`.\n\n"
         "On Windows, stop gateways and close Codex and Claude Code first. "
-        "A deferred update says which programs to close; then rerun it. "
-        "`dot_bridge version --json` reports any mixed launchers during rollback. "
-        "After a failed forced install, close clients and reinstall with "
+        "Close the programs named by a deferred update. Rerun it. "
+        "`dot_bridge version --json` reports any mixed launchers during rollback.\n\n"
+        "Failed forced installs can report `ModuleNotFoundError` or `Connection closed`. "
+        "Close clients. Reinstall with "
         f'`uv tool install --force --python 3.13 "{url}"`.'
     )
 

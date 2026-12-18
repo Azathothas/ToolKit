@@ -416,6 +416,8 @@ Check for local edits before replacement. Reconnect and compare tools/list.
 Run `dot_bridge remote-mcp operator@host` to print a plan. Review the host and port.
 Follow its preparation, loopback server, transfer and reverse SSH tunnel steps on the operator PC.
 
+Updates keep Claude tool sets and refresh shared skills once.
+Unattended updates stop for edited skills.
 Use `dot_bridge update --unattended --json` for scheduled updates. To register the pinned gateway for a profile,
 run `dot_bridge gateway autostart enable`. Inspect it with `dot_bridge gateway autostart status` and remove it
 with `dot_bridge gateway autostart disable`.

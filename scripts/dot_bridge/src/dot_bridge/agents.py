@@ -164,6 +164,11 @@ def _batch_usage(samples):
             totals["cache_input_tokens"] = totals.get("cache_input_tokens", 0) + inputs
     if any(not sample or sample.get("reasoning_tokens") is None or sample.get("usage_unknown") for sample in samples):
         totals.pop("reasoning_tokens", None)
+    from .pricing import merge_buckets
+
+    merge_buckets(totals, [s for s in samples if s and not s.get("usage_unknown")])
+    if peaks := [s["peak_input_tokens"] for s in samples if s and "peak_input_tokens" in s]:
+        totals["peak_input_tokens"] = max(peaks)
     if not known:
         totals["usage_unknown"] = True
     elif partial or known < len(samples):
@@ -571,6 +576,10 @@ RECOVERY_NOTE = (
     "Turn history lacks usage and may omit settings. "
     "Only saved confirmations appear here. Check agent_result with verbose=true for details."
 )
+
+
+# Pricing inputs that the compact agent views omit; records and the ledger keep them.
+_PRICING_DETAIL = frozenset({"tier_tokens", "peak_input_tokens"})
 
 
 def _compact_receipt(page):
@@ -2434,6 +2443,12 @@ class AgentTeam:
                 and not (k == "preview" and row[k] == row.get("last_message_preview"))
                 and not (k == "phase" and row[k] == "completed" and row["status"] == "completed")
             },
+            # The roster keeps the 0.1.15 usage counters; the per-tier pricing detail stays in the record (#150).
+            **(
+                {"usage": {k: v for k, v in row["usage"].items() if k not in _PRICING_DETAIL}}
+                if isinstance(row.get("usage"), dict)
+                else {}
+            ),
             **({"confirmed": compact_settings(row.get("settings"))} if compact_settings(row.get("settings")) else {}),
             **({"released": row["released"]} if row.get("released") else {}),
             **(
@@ -9216,6 +9231,10 @@ class AgentTeam:
             and not (refresh and model_source == "local_cache"),
             sources_ok=source_count is not None and not stale_sources and not scan.get("degraded"),
         )
+        from .analytics import start_failure_advisory
+
+        if failure := start_failure_advisory(home):
+            report["start_failures"] = failure
         if not refresh and models and not (source_count == 0 and seed["state"] in ("off", "failed")):
             # Optional checks continue independently. Keep their age and missing evidence visible.
             report["status"] = "ready"

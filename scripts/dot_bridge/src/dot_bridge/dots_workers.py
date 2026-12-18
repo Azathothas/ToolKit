@@ -639,6 +639,7 @@ RETRYABLE_START_CODES = frozenset(
         "turn_timeout",
         "cloud_env_connecting",
         # A circuit that stayed open past the start's budget (Circuit._wait_open); retry_after_ms says when.
+        "upstream_unreachable",
         "upstream_unavailable",
     }
 )
@@ -1265,6 +1266,7 @@ def run_dot_workers(
     uploads: dict[str, dict] = {}
     confirmations: dict[str, dict] = {}
     turn_usage: dict[str, dict] = {}
+    active_handles = {}
     fresh: dict[str, dict] = {}
 
     def model_clock(name, ready_at):
@@ -1373,6 +1375,7 @@ def run_dot_workers(
             ):
                 outcomes[name]["refused_before_execution"] = True
             return
+        active_handles[name] = handle
         started = marks[name]["admitted"] = startup.admitted_at if startup.admitted_at is not None else time.monotonic()
         marks[name]["deadline"] = started + startup.staging_s + startup.turn_timeout_s
         startup.timings["start_ms"] = max(0, int((started - marks[name]["drive"]) * 1000))
@@ -1647,7 +1650,18 @@ def run_dot_workers(
                     "diagnostics": diagnostics[name],
                 }
                 evidence = fresh.get(name, {})
-                turn_usage[name] = (evidence.get("context") or {}).get("cumulative") or evidence.get("usage") or {}
+                context = evidence.get("context") or {}
+                sample = (
+                    getattr(active_handles.get(name), "usage", None)
+                    or context.get("cumulative")
+                    or evidence.get("usage")
+                    or {}
+                )
+                turn_usage[name] = dict(sample)
+                if sample and outcomes[name]["status"] != "completed":
+                    turn_usage[name]["usage_partial"] = True
+                if sample and context.get("peak_input_tokens") is not None:
+                    turn_usage[name]["peak_input_tokens"] = context["peak_input_tokens"]
                 if activity and outcomes[name]["status"] != "completed":
                     activity(name, "status", outcomes[name]["status"])
                 report(name, outcomes[name]["status"], startups[name].attempts)
@@ -1716,6 +1730,11 @@ def run_dot_workers(
     usage = {k: sum(int(usage.get(k) or 0) for usage in turn_usage.values()) for k in TOKEN_KEYS}
     if any(u.get("cached_input_tokens") is None for u in turn_usage.values()):
         usage["cached_input_tokens"] = None
+    from .pricing import merge_buckets
+
+    merge_buckets(usage, turn_usage.values())
+    if peaks := [u["peak_input_tokens"] for u in turn_usage.values() if "peak_input_tokens" in u]:
+        usage["peak_input_tokens"] = max(peaks)
     row["_member_usage"] = turn_usage
     if any(turn_usage.get(name, {}).get("reasoning_tokens") is None for name in helpers):
         usage.pop("reasoning_tokens", None)
@@ -1723,8 +1742,10 @@ def run_dot_workers(
         # Preserve the named-worker sum of observed counters for existing clients.
         # The ledger stores null for every unobserved counter.
         usage["usage_unknown"] = True
-    elif not all(turn_usage.values()) or any(
-        (c.get("context") or {}).get("usage_partial") for c in confirmations.values()
+    elif (
+        any(u.get("usage_partial") for u in turn_usage.values())
+        or not all(turn_usage.values())
+        or any((c.get("context") or {}).get("usage_partial") for c in confirmations.values())
     ):
         usage["usage_partial"] = True
     # Only terminal evidence from this invocation. Preserve it if cancellation or failure raises below.

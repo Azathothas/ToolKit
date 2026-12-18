@@ -638,6 +638,12 @@ class DotsBackendClient:
     ) -> Any:
         url = self.base_url + path
         budget = RetryBudget(timeout or self.timeout, deadline)
+        import uuid
+
+        from . import rpc_log
+
+        correlation = uuid.uuid4().hex[:16]
+        retry_reason = None
         shown = safe_path(path)
         clean_params = {k: v for k, v in (params or {}).items() if v is not None}
         refreshed_after_401 = False
@@ -655,17 +661,19 @@ class DotsBackendClient:
             with request_deadline(budget.deadline):
                 headers, used_token = self._headers(content_type=content_type, extra=extra_headers)
             try:
-                resp = self._client.request(
-                    method,
-                    url,
-                    params=clean_params or None,
-                    json=json_body if files is None else None,
-                    files=files,
-                    headers=headers,
-                    timeout=budget.remaining(),
-                    **({"follow_redirects": False} if (starting_thread or room_send or files is not None) else {}),
-                )
+                with rpc_log.rpc(None, attempt + 1 + int(refreshed_after_401), retry_reason, correlation):
+                    resp = self._client.request(
+                        method,
+                        url,
+                        params=clean_params or None,
+                        json=json_body if files is None else None,
+                        files=files,
+                        headers=headers,
+                        timeout=budget.remaining(),
+                        **({"follow_redirects": False} if (starting_thread or room_send or files is not None) else {}),
+                    )
             except httpx.HTTPError as exc:
+                retry_reason = type(exc).__name__
                 if starting_thread:
                     raise BackendError(_THREAD_INDETERMINATE) from exc
                 if room_send:
@@ -684,6 +692,7 @@ class DotsBackendClient:
                 budget.retry(error, self._backoff_delay(attempt), self._sleep)
                 attempt += 1
                 continue
+            retry_reason = f"HTTP {resp.status_code}"
 
             self._capture_codex_headers(resp.headers)
 

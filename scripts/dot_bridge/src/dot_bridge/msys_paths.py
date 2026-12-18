@@ -48,6 +48,7 @@ LOCAL_PATH_DESTS = frozenset(
         "fleet_file",
         "log_dir",
         "log_file",
+        "diagnostic_log_file",
         "out",
         "output",
         "result_root",

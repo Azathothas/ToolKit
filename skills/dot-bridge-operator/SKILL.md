@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=07937d36fb9fc1a6a087a80d844b451978cdb8f85f26ce1f8a788e7a440fc0ac -->
+<!-- bridge-sha256: PinnedSha256=7e89fbb9f5af33763d2bdef9f3bf14062777b2a4bc1b45c81b3cfe2ffb8195b0 -->
 
 # dot-bridge-operator
 
@@ -11,9 +11,15 @@ Use dot-bridge for agent_spawn. Choose dot-bridge-operator for gateways. Choose 
 
 Before delegation, check tools/list and agent_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. Workers use their own shell.
 
-Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.15#subdirectory=scripts/dot_bridge"`. Preview an upgrade with `dot_bridge update --dry-run`, then run `dot_bridge update`. Older Windows installs upgrade with the release's `install.ps1 -Ref dot-bridge-v0.1.15`. For a checkout, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the ToolKit root.
+Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.16#subdirectory=scripts/dot_bridge"`. Preview the upgrade and repairs with `dot_bridge update --dry-run`. Run `dot_bridge update` to upgrade and repair managed profiles. This includes Codex and Claude profiles. Forwarding PATH wrappers identify their launcher with `version --json`.
 
-On Windows, stop gateways and close Codex and Claude Code first. A deferred update says which programs to close; then rerun it. `dot_bridge version --json` reports any mixed launchers during rollback. After a failed forced install, close clients and reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.15#subdirectory=scripts/dot_bridge"`.
+Older Windows installs upgrade with the release's `install.ps1 -Ref dot-bridge-v0.1.16`. For a checkout, start at the ToolKit root. Run `uv tool install --python 3.13 ./scripts/dot_bridge`.
+
+Upgrading from 0.1.15? Run `dot_bridge update` again for profile repairs. Register older custom Claude profiles again with `install-mcp`.
+
+On Windows, stop gateways and close Codex and Claude Code first. Close the programs named by a deferred update. Rerun it. `dot_bridge version --json` reports any mixed launchers during rollback.
+
+Failed forced installs can report `ModuleNotFoundError` or `Connection closed`. Close clients. Reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.16#subdirectory=scripts/dot_bridge"`.
 
 Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Run `dot_bridge post-install --dry-run` for each CLI home. Review the plan. Run `dot_bridge post-install`. Restart running gateways and affected clients.
 
@@ -28,7 +34,7 @@ dot_bridge needs Codex CLI 0.177.4 or newer. Check with `codex --version`. Packa
 
 Setup downloads Codex CLI 0.177.4 from GitHub (`openai/codex`). It verifies the SHA-256 digest. Windows uses `%LOCALAPPDATA%/DotBridge/tools/codex.exe`. Unix uses `~/.local/share/dot-bridge/tools/codex` by default. If you set `XDG_DATA_HOME`, Unix uses `$XDG_DATA_HOME/dot-bridge/tools/codex`.
 
-The default provider display name is "Dot Bridge". Monthly estimates use the API list price for the same tokens. This estimate is for display only. Dot credits pay for Dot work. The estimate gives no remaining balance.
+The default provider display name is "Dot Bridge". Monthly estimates use the API list price for the same tokens. Each measured prompt is priced at its context tier. `DOT_BRIDGE_PRICING_BASIS=base` restores the original Desktop rate basis. This estimate is for display only. Dot credits pay for Dot work. The estimate gives no remaining balance.
 
 ## Gateway host
 
@@ -120,6 +126,20 @@ Expect route echo and billing none. Never register an executable fixture action.
 Run `dot_bridge status` for provider and gateway details. Check quotas, MCP entries, Fleet and compute there.
 Use `dot_bridge status --json` for scripts. Inspect partial or stale data before acting.
 Use `dot_bridge status --live` to check the recorded loopback listener only. This check gives no remaining balance.
+
+Run `dot_bridge doctor --network` for fresh DNS, TCP and TLS timings.
+Samples follow proxy settings. Authenticated proxies skip the credential-free sample.
+Use `--address-family 4` or `--address-family 6` to compare families.
+Live doctor treats sample failures as advisories.
+
+Gateway status and /readyz report cached timings by family.
+Sample failures never change readiness.
+
+Use `--log-level debug` for RPC timings. Warnings also reach stderr.
+MCP and gateway diagnostics rotate under .dot_bridge/logs.
+Doctor and status report MCP and gateway log paths.
+Contract reports response-header wait as server_ms.
+Use `dot_bridge contract --slow-limit 0` for functional checks alone.
 
 A local snapshot gives partial results. It cannot confirm authenticated health or account capacity.
 Cached Codex windows become stale after reset or one hour.
@@ -314,6 +334,9 @@ dot_bridge --help
 | `--config CG_CONFIG` | `optional` | `Override ~/.cg_profiles.json path.` |
 | `--allow-cross-profile` | `optional` | `Permit per-call cross-profile access.` |
 | `--allow-direct-refresh` | `optional` | `Allow auth.lock direct OAuth refresh.` |
+| `--address-family {auto,4,6,system}` | `optional` | `Select the TCP address family.` |
+| `--log-level {error,warning,info,debug,trace}` | `optional` | `Diagnostic verbosity.` |
+| `--log-file DIAGNOSTIC_LOG_FILE` | `optional` | `Rotating diagnostic log path.` |
 | `--base-url BASE_URL` | `optional` | `Override Plane 1 ChatGPT backend-api URL.` |
 | `--asb-url ASB_URL` | `optional` | `Override Plane 2 Codex Cloud ASB gRPC URL.` |
 | `-V, --version` | `optional` | `Print dot_bridge version and exit.` |
@@ -1175,6 +1198,7 @@ dot_bridge doctor
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--local-only` | `optional` | `Report pending environments without running remote cleanup.` |
+| `--network` | `optional` | `Sample fresh TCP and TLS connections per address family.` |
 | `--wire-test` | `optional` | `Exercise installed clients on offline loopback echo.` |
 | `--probe-mcp` | `optional` | `Probe the pinned bridge with initialize and tools/list.` |
 | `--claude-config-dir CLAUDE_CONFIG_DIR` | `optional, repeatable` | `Claude Code folder to inspect (repeatable).` |
@@ -1194,6 +1218,10 @@ dot_bridge doctor
 ```sh
 dot_bridge contract
 ```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `--slow-limit N` | `optional` | `Fail after this many slow checks. Zero disables this limit.` |
 
 ### acceptance
 
@@ -2168,7 +2196,7 @@ These names include process inputs and child handoffs. Never print credential va
 
 The gateway translates `{'DOT_BRIDGE_MODEL': 'default_model', 'DOT_BRIDGE_CONTEXT_WINDOW': 'default_context_window', 'DOT_BRIDGE_CODEX_BIN': 'codex_bin'}`.
 
-The gateway passes selected settings through `{'codex_cli_version': 'DOT_BRIDGE_CODEX_CLI_VERSION', 'desktop_version': 'DOT_BRIDGE_CODEX_DESKTOP_VERSION', 'client_version': 'DOT_BRIDGE_OAI_CLIENT_VERSION', 'base_url': 'DOT_BRIDGE_BASE_URL', 'asb_url': 'DOT_BRIDGE_ASB_URL', 'worker_spares': 'DOT_BRIDGE_WORKER_SPARES', 'worker_subagents': 'DOT_BRIDGE_WORKER_SUBAGENTS'}`.
+The gateway passes selected settings through `{'codex_cli_version': 'DOT_BRIDGE_CODEX_CLI_VERSION', 'desktop_version': 'DOT_BRIDGE_CODEX_DESKTOP_VERSION', 'client_version': 'DOT_BRIDGE_OAI_CLIENT_VERSION', 'base_url': 'DOT_BRIDGE_BASE_URL', 'asb_url': 'DOT_BRIDGE_ASB_URL', 'address_family': 'DOT_BRIDGE_ADDRESS_FAMILY', 'log_level': 'DOT_BRIDGE_LOG_LEVEL', 'diagnostic_log_file': 'DOT_BRIDGE_LOG_FILE', 'worker_spares': 'DOT_BRIDGE_WORKER_SPARES', 'worker_subagents': 'DOT_BRIDGE_WORKER_SUBAGENTS'}`.
 
 It removes other bridge variables before setting the managed instance. The child receives the selected home.
 
@@ -2241,6 +2269,7 @@ It removes other bridge variables before setting the managed instance. The child
 | `CW_V_TMUX` | `userland.sh` | `Export for setup facts` | `False` |
 | `CW_V_UV` | `userland.sh` | `Export for setup facts` | `False` |
 | `CW_V_YQ` | `userland.sh` | `Export for setup facts` | `False` |
+| `DOT_BRIDGE_ADDRESS_FAMILY` | `network` | `TCP address family: auto races IPv6 and IPv4, pin 4 or 6, or use system for native sequential connections` | `False` |
 | `DOT_BRIDGE_ASB_URL` | `asb, gateway` | `ASB base override` | `False` |
 | `DOT_BRIDGE_BASE_URL` | `backend, gateway` | `Room backend base` | `False` |
 | `DOT_BRIDGE_CLOUD_ENV_CONFIG` | `cloud_worker_env` | `Online selection before saved choice, wire and named config` | `False` |
@@ -2258,6 +2287,8 @@ It removes other bridge variables before setting the managed instance. The child
 | `DOT_BRIDGE_FORK_SEED` | `worker_plane` | `Missing source policy, auto then explicit alternatives` | `False` |
 | `DOT_BRIDGE_HTTP_TOKEN` | `cli, acceptance` | `Gateway or probe credential input. Remote helper reads its private file instead` | `True` |
 | `DOT_BRIDGE_LEAD_EFFORT` | `supervise` | `Lead override before general effort` | `False` |
+| `DOT_BRIDGE_LOG_FILE` | `rpc_log` | `Rotating log path, - for stderr or inherit for the existing Python logging configuration` | `False` |
+| `DOT_BRIDGE_LOG_LEVEL` | `rpc_log` | `Diagnostic level: error, warning (default), info, debug, trace` | `False` |
 | `DOT_BRIDGE_MANAGED_INSTANCE` | `gateway, http_server` | `Internal child identity` | `False` |
 | `DOT_BRIDGE_MAX_CONCURRENT` | `delegate` | `Active delegation cap, 8, clamp 1..32` | `False` |
 | `DOT_BRIDGE_MODEL` | `analytics, asb, supervise, gateway` | `Model override for these routes` | `False` |
@@ -2268,6 +2299,7 @@ It removes other bridge variables before setting the managed instance. The child
 | `DOT_BRIDGE_PODMAN_DISTRO` | `workspace_exec` | `Windows distribution, podman-machine-default` | `False` |
 | `DOT_BRIDGE_PODMAN_IMAGE` | `workspace_exec` | `Image, localhost/dot-python:1` | `False` |
 | `DOT_BRIDGE_PODMAN_PYTHONPATH` | `workspace_exec` | `Sandbox Python path, /work/src` | `False` |
+| `DOT_BRIDGE_PRICING_BASIS` | `usage_sources` | `Bridge pricing: per-call (default), cumulative (legacy report), or base (legacy Desktop rate basis only)` | `False` |
 | `DOT_BRIDGE_ROOM_BACKGROUND_LOCK_TIMEOUT` | `delegate` | `Room lock, 2 s, clamp 0..30` | `False` |
 | `DOT_BRIDGE_ROOM_PREPARE` | `backend` | `Opt-in prepare request` | `False` |
 | `DOT_BRIDGE_ROOM_QUIET_SECONDS` | `delegate, ws` | `Quiet period, 6 s, clamp 0..120` | `False` |
@@ -2398,6 +2430,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/bindings/{hash40}.json` | `Workers and cloud` | `provider_bridge` | `Conversation mapping` |
 | `D/catalog.json or config model_catalog_json path` | `Setup and client` | `catalog install_mcp` | `Picker catalog` |
 | `D/circuit-*.json` | `Setup and client` | `upstream` | `Open circuit expiry` |
+| `D/claude-profiles/{root-hash}.json` | `Setup and client` | `hosts` | `Claude Code user config directory` |
 | `D/claude-settings-{digest}.json` | `Setup and client` | `claude` | `Original Claude settings and managed fields` |
 | `D/cloud-config.lock` | `Workers and cloud` | `cloud_worker_env` | `Publication lock` |
 | `D/cloud-cooldown.json` | `Workers and cloud` | `container_lock` | `Wait estimate` |
@@ -2436,10 +2469,13 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/gateway.owner` | `Managed gateway, remote plan and logs` | `gateway` | `Child lease` |
 | `D/hedge-cleanup/*.json` | `Workers and cloud` | `hedge` | `Private archive receipts` |
 | `D/locks/{key}.lock` | `Sessions and reporting` | `sessions` | `Project serialization` |
+| `D/logs/bridge.log` | `Diagnostics` | `rpc_log` | `Rotating diagnostic log` |
+| `D/logs/bridge.log.lock` | `Diagnostics` | `rpc_log` | `Log rotation lock` |
 | `D/managed-container.json[.mutex]` | `Workers and cloud` | `container_lock` | `Slot and mutex` |
 | `D/managed-token.txt` | `Managed gateway, remote plan and logs` | `gateway` | `Private provider credential` |
 | `D/managed.json` | `Managed gateway, remote plan and logs` | `gateway` | `Active record` |
 | `D/model-aliases.json` | `Setup and client` | `model_aliases` | `Optional alias definitions` |
+| `D/network-health.json` | `Gateway` | `network_health` | `Latest credential-free TCP/TLS sample` |
 | `D/orbit_daily_limit.json` | `Setup and client` | `dot_limits` | `Per-account room outcomes and daily notices` |
 | `D/orbit_daily_limit.json.lock` | `Setup and client` | `dot_limits` | `Serializes room outcome updates` |
 | `D/pools/*/*.lock` | `Gateway` | `pool` | `Conversation, retry and probe locks` |
@@ -2827,6 +2863,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `unsupported_transfer_encoding` | `http_server` | `Correct the input or enable the required server feature.` |
 | `update_config_unavailable` | `agent_spec` | `The server refused the worker configuration (UpdateConfig). Retry; report it if it repeats.` |
 | `upstream_unavailable` | `agent_spec` | `The service was unavailable. If remote_turn_created is true, check agent_result first. Follow next_call. If retry_after_ms applies, wait that long before retrying. For an unknown provider submission, wait reconcile_after seconds and check dot_bridge replay status.` |
+| `upstream_unreachable` | `agent_spec` | `Attach fault_code beside error_code. Run dot_bridge doctor --network.` |
 | `usage_limit_exceeded` | `agent_spec` | `The Codex quota refused the turn. Use backend=dots or wait for the reset.` |
 | `validation_error` | `agent_spec` | `An argument or combination is invalid. Check the named fields and retry.` |
 | `wait_deadline` | `async_cli` | `Inspect the redacted cause and operation status before retrying.` |

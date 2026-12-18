@@ -94,8 +94,9 @@ def update(tmp_path, monkeypatch):
     root = tmp_path / "tool"
     root.mkdir()
     (root / "uv-receipt.toml").touch()
-    launcher = tmp_path / "dot_bridge.exe"
-    launcher.touch()
+    launcher = tmp_path / ("dot_bridge.exe" if os.name == "nt" else "dot_bridge")
+    launcher.touch(mode=0o755)
+    monkeypatch.setenv("PATH", str(launcher.parent) + os.pathsep + os.environ["PATH"])
     home = tmp_path / "profile"
     home.mkdir()
     tag = "dot-bridge-v2.0.0"
@@ -185,7 +186,8 @@ def test_public_update_refuses_locked_package_before_install(update, monkeypatch
     assert held.read_text() == "original"
 
 
-def test_refresh_then_keep_or_back_up_a_local_edit(tmp_path):
+def test_refresh_then_keep_or_back_up_a_local_edit(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / ".claude"))
     import sys
 
     from dot_bridge.install_mcp import launcher_command

@@ -8079,3 +8079,46 @@ Require exit zero. The test runs the installer's own pipe block under
 - MEASURED locally on 2026-12-18 with the pipe-block regression: the 0.1.14 block delivered a changed source under UTF-8 with a mark, and the fixed block delivered the exact helper in both cases.
 - MEASURED on 2026-12-18 in scratch uv directories: the fixed installer run by `powershell.exe` upgraded a scratch 0.1.13 install to 0.1.14 code and moved nothing aside.
 - MEASURED locally on 2026-12-18 with `doc_spec.listings()` and UTF-8 JSON. Eight stdio results measured 8,022 bytes. Eight HTTP results measured 7,989 to 8,040 bytes.
+
+## TOOL-104. Address-family racing, diagnostics with levels, honest network health and wire drift (issues #145 to #148); token accounting that matches the ledger (issues #149 to #151); and update repairs for client profiles (rest of issue #142)
+
+**Source** External issues #145 to #151 and #142, and the H9 and H10 reviews.
+**Category** tooling, **Priority** P1, **Effort** L, **Status** done
+
+---
+
+## Problem
+
+One reporter's outage, an IPv6 path that black-holed connections, showed four gaps. Connections stalled until the TCP timeout. There was no way to raise diagnostics. Health checks reported success while turns failed, and the wire-drift counter dropped useful names. The same reporter found that the Dot activity block counted no MCP worker tokens, that long multi-call turns were priced at the long-context tier from their cumulative input, and three smaller reporting gaps. `dot_bridge update` still did not repair Claude Code profiles.
+
+## Premise
+
+MEASURED on 2026-12-18 on this PC with a simulated IPv6 black hole. Before the change a request waited for the connect timeout; after it, the first call took 252.6 ms and the next new client 2.1 ms. The reporter's ledger example (87 calls, 17,439,758 cumulative input, peak 231,801) was priced at the 272k tier.
+
+## Approach
+
+Race resolved addresses by family in one shared connector (`network.py`) and remember the winner per host. Add log levels and a rotating log with redaction (`rpc_log.py`), a credential-free network sample (`network_health.py`), and bounded drift labels. Key the activity block on the logical request, price each call by its own prompt tier, and report turn usage from the meter. Let `update` repair managed Claude Code profiles bound to its Codex homes (`update_clients.py`) and accept PATH wrappers that run the same install.
+
+## Consumers
+
+The CLI, the MCP server, the gateway, Codex and Claude Code clients, and the generated profile guides consume these contracts. See [Bridge installation](../docs/consumers.md).
+
+## Prove
+
+Run from `scripts/dot_bridge` in the project environment, with no `CLAUDE*` variable set.
+
+```powershell
+.venv/Scripts/python.exe -m dot_bridge.docs --check
+.venv/Scripts/python.exe -m pytest -o addopts= -q tests/test_fix38_h9.py tests/test_fix38_h9c.py tests/test_fix38_h9d.py tests/test_h10.py tests/test_h10c.py tests/test_h10d.py
+```
+
+Require exit zero, complete documentation coverage and passing network, logging, health, drift, accounting and client-repair regressions.
+
+## Closing
+
+**Closed 2026-12-19T00:20:00Z.** Assembled the 0.1.16 checkout for release.
+
+- MEASURED locally on 2026-12-19 (Kathmandu) with the documentation check: coverage 100%.
+- MEASURED locally on 2026-12-19 with `doc_spec.listings()` and UTF-8 JSON. Eight stdio results measured 8,022 bytes. Eight HTTP results measured 7,989 to 8,040 bytes.
+- MEASURED locally on 2026-12-18 with three serial shards of the full suite: 6,140 passed and 26 skipped, with two failures that were regressions of the merge. Both are fixed: the compact agent view again omits the per-tier pricing detail, and the provider usage sentence is restored beside the new tier sentence.
+- The reviews and results are in `.tmp/t57/fix36/review/rev-h9.md`, `rev-h10.md`, `.tmp/t57/fix38/` and `.tmp/t57/fix39/`.

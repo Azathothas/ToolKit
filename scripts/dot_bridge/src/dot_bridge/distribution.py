@@ -86,4 +86,9 @@ def version_info() -> dict[str, str]:
     source = CHECKOUT.get("root") or vcs.get("requested_revision") or vcs.get("commit_id")
     if not source:
         source = url2pathname(url.path) if url.scheme == "file" else str(DIST.locate_file(""))
-    return {"version": __version__, "source": source, "install": "checkout" if CHECKOUT else "tool"}
+    return {
+        "version": __version__,
+        "source": source,
+        "install": "checkout" if CHECKOUT else "tool",
+        "launcher": str(installed_command().resolve()),
+    }

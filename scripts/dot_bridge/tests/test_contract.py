@@ -162,6 +162,9 @@ def test_unexpected_exception_class_is_contained(tmp_path):
 
     report = run_checks(SimpleNamespace(), tmp_path, checks=[Check("z", "asb", bad, ())])
     assert report["checks"][0] == {
+        "slow_limit_ms": 10000,
+        "connect_ms": None,
+        "server_ms": None,
         "name": "z",
         "plane": "asb",
         "status": "error",

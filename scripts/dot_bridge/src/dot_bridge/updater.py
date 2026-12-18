@@ -142,8 +142,49 @@ def clients(python, homes, launcher, args, apply=False, documents=None):
     return json.loads(result.stdout)
 
 
+def _path_program(names):
+    cwd = Path.cwd().resolve()
+    for entry in os.get_exec_path():
+        directory = Path(entry)
+        if not directory.is_absolute():
+            continue
+        directory = directory.resolve()
+        if directory == cwd:
+            continue
+        for name in names:
+            candidate = directory / name
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                target = candidate.resolve()
+                if target.parent != cwd:
+                    return str(candidate)
+    return None
+
+
+def path_launcher():
+    names = ["dot_bridge"]
+    if os.name == "nt":
+        suffixes = [s.lower() for s in bridge_env.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(";")]
+        names = ["dot_bridge" + s for s in suffixes if s in (".com", ".exe", ".bat", ".cmd")]
+        names.append("dot_bridge.ps1")
+    return _path_program(names)
+
+
+def launcher_info(launcher, timeout=30):
+    argv = [launcher, "version", "--json"]
+    if os.name == "nt" and Path(launcher).suffix.lower() == ".ps1":
+        shell = _path_program(["pwsh.exe", "powershell.exe"])
+        if not shell:
+            raise ValueError("PowerShell is required to verify the PATH wrapper.")
+        argv = [shell, "-NoProfile", "-NonInteractive", "-File", *argv]
+    # 30 s as in 0.1.15: a fresh launcher can take seconds on a cold start (rev-h10 Minor 1).
+    info = json.loads(subprocess.check_output(argv, text=True, timeout=timeout, shell=False))
+    if not isinstance(info, dict):
+        raise ValueError(f"{launcher} returned an invalid version report.")
+    return info
+
+
 def verify(launcher, tag):
-    row = json.loads(subprocess.check_output([launcher, "version", "--json"], text=True, timeout=30))
+    row = launcher_info(launcher)
     if row["version"] != TAG.fullmatch(tag)[1]:
         raise ValueError(f"{launcher} reports {row['version']}, expected {tag}.")
 
@@ -388,9 +429,14 @@ def update_release(args):
         root = install_root()
         launcher = public_launcher(root)
         base_tag = "dot-bridge-v" + base_version(root, launcher)
-        on_path = shutil.which("dot_bridge")
-        if not on_path or not os.path.samefile(on_path, launcher):
+        on_path = path_launcher()
+        if not on_path:
             raise ValueError(f"Put {launcher.parent} first on PATH and retry.")
+        if not os.path.samefile(on_path, launcher):
+            identity = launcher_info(on_path).get("launcher")
+            if not identity or Path(identity).resolve() != launcher.resolve():
+                raise ValueError(f"Put {launcher.parent} first on PATH and retry.")
+            report["path_wrapper"] = str(on_path)
         ctx = resolve_profile(
             codex_home=args.codex_home,
             profile=args.profile,
@@ -428,6 +474,12 @@ def update_release(args):
                 if p.name not in {"current", active}
             ]
 
+        def summarize_profiles():
+            count = sum("error" in row for row in report["profiles"].values())
+            report["profile_errors"] = count
+            if count:
+                report["error"] = f"{count} client profile(s) require repair. See profiles for commands."
+
         def preflight(python, documents=None):
             gateways = {str(h): gateway_info(h, launcher) for h in homes}
             report["gateways"] = gateways
@@ -453,6 +505,7 @@ def update_release(args):
                 row["then"] = command_line([*prefix, "start"])
         if args.dry_run:
             report["verify"] = ["installed launcher version", "PATH version", "managed client hashes", "gateway health"]
+            summarize_profiles()
             return report
         with writer(root):
             versions.mkdir(exist_ok=True)
@@ -494,6 +547,7 @@ def update_release(args):
                     report["restart_pending"] = pending
                 if not any(versions.iterdir()):
                     versions.rmdir()
+        summarize_profiles()
         return report
     except (OSError, ValueError, KeyError, subprocess.SubprocessError, BridgeError) as exc:
         return dict(report, error=str(exc))

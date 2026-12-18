@@ -33,7 +33,6 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from websockets.exceptions import ConnectionClosed, WebSocketException
-from websockets.sync.client import connect as ws_connect
 
 from . import faults, wire
 from .auth import AccountPin
@@ -48,6 +47,7 @@ from .backend import (
 )
 from .errors import BackendError, BridgeError, ValidationError, redact_text
 from .messages import is_from_dot, normalize_message
+from .network import websocket as ws_connect
 
 log = logging.getLogger("dot_bridge.room")
 

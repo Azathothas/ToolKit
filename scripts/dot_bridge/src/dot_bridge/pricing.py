@@ -159,6 +159,43 @@ def context_tier(prompt_tokens: int) -> int:
     return tier
 
 
+BUCKET_FIELDS = ("input_tokens", "cache_read", "cache_write", "output")
+
+
+def call_bucket(usage):
+    """Normalize one observed prompt to the disjoint counters PriceBook accepts."""
+    inp = max(0, int(usage.get("input_tokens") or 0))
+    cached = min(inp, max(0, int(usage.get("cached_input_tokens") or 0)))
+    write = min(inp - cached, max(0, int(usage.get("cache_write_tokens") or 0)))
+    counts = dict(
+        input_tokens=inp - cached - write,
+        cache_read=cached,
+        cache_write=write,
+        output=int(usage.get("output_tokens") or 0),
+    )
+    return {str(context_tier(inp)): counts}
+
+
+def merge_buckets(target, samples):
+    """Copy numeric counters only. Keep snapshots independent of future events."""
+    merged = {}
+    for sample in samples:
+        buckets = sample.get("tier_tokens")
+        if not isinstance(buckets, dict):
+            return
+        for key, counts in buckets.items():
+            if key not in {str(n) for n in (0, *CONTEXT_TIER_THRESHOLDS)} or not isinstance(counts, dict):
+                return
+            row = merged.setdefault(key, dict.fromkeys(BUCKET_FIELDS, 0))
+            for counter in BUCKET_FIELDS:
+                value = counts.get(counter)
+                if type(value) is not int or value < 0:
+                    return
+                row[counter] += value
+    if merged:
+        target["tier_tokens"] = merged
+
+
 def normalize_model(name: str) -> str:
     """Canonical lookup form: no provider prefix, region prefix, date, version or `-latest` suffix."""
     n = (name or "").strip().lower()

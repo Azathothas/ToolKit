@@ -39,7 +39,7 @@ from typing import Any
 import httpx
 from websockets.exceptions import WebSocketException
 
-from . import dot_limits, faults, replay, upstream, wire
+from . import dot_limits, faults, network, replay, rpc_log, upstream, wire
 from .agent_spec import CONTEXT_WINDOW_FALLBACK
 from .analytics import estimate_tokens
 from .artifacts import FileScope
@@ -1421,6 +1421,26 @@ def archive_after_turn(client, thread_id):
         _log.warning("Turn archive failed (%s). Check agent_list.", type(exc).__name__)
 
 
+def _attach_start_error(errors, observation, timeout_message):
+    if errors:
+        exc = errors[0]
+        if not isinstance(exc, (httpx.TransportError, TimeoutError, ConnectionError)):
+            return exc
+    else:
+        exc = AsbRpcError(timeout_message, method=RPC_METHODS["ATTACH"])
+    measured = observation.copy()
+    if measured["phase"] == "connect" and measured.get("tcp_started") is not None:
+        measured["connect_ms"] = network.elapsed(measured["tcp_started"])
+    exc.details = dict(
+        getattr(exc, "details", {}),
+        fault_code="upstream_unreachable",
+        upstream="network",
+        remote_turn_created=False,
+        **{k: measured[k] for k in ("phase", "address_family", "connect_ms")},
+    )
+    return exc
+
+
 def _wait_reader(ready, end, cancel=None):
     while not ready.is_set():
         if cancel is not None and cancel.is_set():
@@ -1507,6 +1527,9 @@ class AsbClient:
         payload = {"method": full_method, "request": request or {}}
         refreshed = False
         attempt = 0
+        correlation = uuid.uuid4().hex[:16]
+        retry_reason = None
+        logged_method = full_method if full_method in RPC_METHODS.values() else "asb"
         outer_retry = _retry_owner.get() or full_method in (RPC_METHODS["FORK"], RPC_METHODS["UPDATE_CONFIG"])
         max_retries = 0 if outer_retry else 2
         startup = worker_startup.get()
@@ -1522,9 +1545,12 @@ class AsbClient:
             try:
                 if startup:
                     startup.remaining(self.timeout)
-                with self._client.stream(
-                    "POST", self.asb_url, json=payload, headers=headers, timeout=budget.remaining()
-                ) as resp:
+                with (
+                    rpc_log.rpc(logged_method, attempt + 1 + int(refreshed), retry_reason, correlation),
+                    self._client.stream(
+                        "POST", self.asb_url, json=payload, headers=headers, timeout=budget.remaining()
+                    ) as resp,
+                ):
                     upstream.require_identity(resp)
                     check_status(self.auth, resp)
                     if resp.status_code >= 400:
@@ -1539,6 +1565,7 @@ class AsbClient:
                     else:
                         resp.read()
             except httpx.TimeoutException as exc:
+                retry_reason = "timeout"
                 record_failure(self.auth, "timeout")
                 if safe and budget.first:
                     raise budget.first from exc
@@ -1556,6 +1583,7 @@ class AsbClient:
                     status_code=504,
                 ) from exc
             except httpx.HTTPError as exc:
+                retry_reason = "transport_error"
                 record_failure(self.auth, "transport_error")
                 if safe and attempt < max_retries:
                     budget.retry(
@@ -1565,6 +1593,7 @@ class AsbClient:
                     continue
                 raise AsbRpcError(f"ASB {full_method} transport error: {exc}", method=full_method) from exc
 
+            retry_reason = f"HTTP {resp.status_code}"
             if resp.status_code == 401 and not refreshed:
                 refreshed = True
                 with request_deadline(budget.deadline):
@@ -1988,6 +2017,7 @@ class AsbClient:
         on_response: Callable[[Any], None] | None,
         refreshed: bool,
     ) -> Iterator[dict[str, Any]]:
+        correlation = uuid.uuid4().hex[:16]
         while True:
             if cancel_event is not None and cancel_event.is_set():
                 raise upstream.LocalCancel()
@@ -1996,7 +2026,10 @@ class AsbClient:
                 headers, used_token = self._headers(accept="application/x-ndjson")
             if cancel_event is not None and cancel_event.is_set():
                 raise upstream.LocalCancel()
-            with client.stream("POST", self.asb_url, json=payload, headers=headers, timeout=budget.remaining()) as resp:
+            with (
+                rpc_log.rpc(full_method, 2 if refreshed else 1, "HTTP 401" if refreshed else None, correlation),
+                client.stream("POST", self.asb_url, json=payload, headers=headers, timeout=budget.remaining()) as resp,
+            ):
                 upstream.require_identity(resp)
                 check_status(self.auth, resp)
                 if resp.status_code == 401 and not refreshed:
@@ -2058,6 +2091,7 @@ class AsbClient:
                         if event.get("error"):
                             raise _unwrap_asb_error(full_method, resp.status_code, event)
                         if not healthy:
+                            rpc_log.first_event()
                             upstream.stream_established(healthy=True)
                             healthy = True
                         yield event
@@ -2223,6 +2257,8 @@ class AsbClient:
                     return
             AsbTurnDriver._close_one(response)
 
+        attach_observation = {"phase": "connect", "address_family": None, "connect_ms": None}
+
         def _spawn_reader(
             ready_ev: threading.Event,
             connected_ev: threading.Event,
@@ -2238,6 +2274,8 @@ class AsbClient:
             admit_by = min(deadline, current_deadline() or deadline, time.monotonic() + startup_timeout(15.0))
 
             def _reader() -> None:
+                if err_box is not None:
+                    network.attach_phase.set(attach_observation)
                 try:
                     with upstream.stream_admission(admit_by, cancel=cancel_ev):
                         for ev in self.attach(
@@ -2338,13 +2376,12 @@ class AsbClient:
                 stream_cancel.set()
                 return cancelled(active_thread_id)
 
-            if attach_errors:
-                raise attach_errors[0]
-            if not attach_connected.is_set():
+            if attach_errors or not attach_connected.is_set():
                 stream_cancel.set()
-                raise AsbRpcError(
+                raise _attach_start_error(
+                    attach_errors,
+                    attach_observation,
                     "Timed out waiting for ThreadService/Attach connection before sending message.",
-                    method=RPC_METHODS["ATTACH"],
                 )
 
             # Drain any pre-turn replay events already received on a resumed thread so a missing
@@ -2926,8 +2963,16 @@ def _extract_usage(body: dict[str, Any]) -> dict[str, Any]:
 
 def add_usage(target: dict, usage: dict) -> None:
     """Accumulate disjoint calls and preserve absent cache evidence."""
+    has_previous_call = bool(target.get("total_tokens"))
+    if "tier_tokens" not in usage:
+        target.pop("tier_tokens", None)
     for key, value in usage.items():
-        if key.endswith("_tokens"):
+        if key == "tier_tokens":
+            from .pricing import merge_buckets
+
+            if not has_previous_call or key in target:
+                merge_buckets(target, [target, usage] if has_previous_call else [usage])
+        elif key.endswith("_tokens"):
             if value is None or (key in target and target[key] is None):
                 target[key] = None
             else:
@@ -2943,6 +2988,7 @@ class TurnUsage:
     def __init__(self, baseline: dict | None = None):
         self.baseline = None if baseline is None else dict(baseline)
         self.calls = 0
+        self.peak_input = 0
         self.cumulative = {}
         self.seen = set()
         self.incomplete = False
@@ -3005,13 +3051,22 @@ class TurnUsage:
         if not usage.get("total_tokens"):
             return {}
         self.calls += 1
+        self.peak_input = max(self.peak_input, int(usage.get("input_tokens") or 0))
+        from .pricing import call_bucket
+
+        usage["tier_tokens"] = call_bucket(usage)
         add_usage(self.cumulative, usage)
         return usage
 
     def report(self):
         if not self.calls:
             return {}
-        return {**self.cumulative, "model_calls": self.calls, "usage_partial": self.incomplete}
+        return {
+            **self.cumulative,
+            "model_calls": self.calls,
+            "usage_partial": self.incomplete,
+            "peak_input_tokens": self.peak_input,
+        }
 
 
 # --- Resumable turn driver ---------------------------------------------------------------------
@@ -3078,28 +3133,45 @@ def _is_model_output(family: str, key: str, body: dict[str, Any]) -> bool:
 # Server requests this client never answers. A turn blocked on one is failed rather than left to hang.
 UNSUPPORTED_SERVER_REQUESTS: wire.WireSet = wire.WireSet("asb.unsupported_server_requests")
 
+
+class DriftBatch(Counter):
+    def __init__(self):
+        super().__init__()
+        self.times = {}
+
+
 _drift_lock = threading.Lock()
 _drift_counts: dict[Path | None, Counter[str]] = {}
-_drift_pending: dict[Path, Counter[str]] = {}
+_drift_pending: dict[Path, DriftBatch] = {}
 
 
 def note_drift(kind: str, names: list[str] | tuple[str, ...], *, home: Path | None = None) -> None:
     """Count an unknown wire shape. Logs key names only, never values, on first sight."""
     # Unknown status values and arbitrary map keys can contain credentials.
     category = "unknown"
-    if kind == "notification" and len(names) == 1:
+    if kind in ("notification", "serverRequest") and len(names) == 1:
         name = redact_text(str(names[0]))
-        if re.fullmatch(r"[a-z][a-zA-Z]{0,48}Notification", name):
+        if (
+            re.fullmatch(r"[A-Za-z][A-Za-z0-9_./-]{0,63}", name)
+            and name == names[0]
+            and not re.match(r"(?i)(sk-|sess-|gh[pousr]_|github_pat_|xox[baprs]-|eyJ|AKIA|ASIA)", name)
+        ):
             category = name
     label = f"{kind}:{category}"
     with _drift_lock:
         counts = _drift_counts.setdefault(home, Counter())
+        from .drift import bounded_label
+
+        label = bounded_label(label, counts)
         first = label not in counts
         counts[label] += 1
         if home is not None:
-            _drift_pending.setdefault(home, Counter())[label] += 1
+            batch = _drift_pending.setdefault(home, DriftBatch())
+            batch[label] += 1
+            now = time.time()
+            batch.times[label] = (batch.times.get(label, (now, now))[0], now)
     if first:
-        _log.warning("ASB wire drift: unrecognised %s", label)
+        _log.warning("ASB wire drift: unrecognised %s", label, extra={"bridge_safe": True})
 
 
 def drift_counters(home: Path | None = None) -> dict[str, int]:
@@ -3116,12 +3188,16 @@ def drift_counters(home: Path | None = None) -> dict[str, int]:
 def take_drift(home: Path) -> dict[str, int]:
     """Each profile shares one pending batch across all its worker pools."""
     with _drift_lock:
-        return dict(_drift_pending.pop(home, {}))
+        return _drift_pending.pop(home, {})
 
 
 def restore_drift(home: Path, delta: dict[str, int]) -> None:
     with _drift_lock:
-        _drift_pending.setdefault(home, Counter()).update(delta)
+        batch = _drift_pending.setdefault(home, DriftBatch())
+        batch.update(delta)
+        for key, (first, last) in getattr(delta, "times", {}).items():
+            other = batch.times.get(key, (first, last))
+            batch.times[key] = (min(first, other[0]), max(last, other[1]))
 
 
 @dataclass(frozen=True)
@@ -3469,16 +3545,16 @@ class AsbTurnDriver:
                     raise BridgeError(
                         "Resume exhausted the connection deadline. Retry agent_send.", code="turn_timeout"
                     )
+                self._attach_observation = {"phase": "connect", "address_family": None, "connect_ms": None}
                 ready, connected, errors = self._spawn_reader(startup_timeout(left))
                 _wait_reader(ready, admission_end, cancel)
                 if cancel is not None and cancel.is_set():
                     raise CancelledError
-                if errors:
-                    raise errors[0]
-                if not connected.is_set():
-                    raise AsbRpcError(
+                if errors or not connected.is_set():
+                    raise _attach_start_error(
+                        errors,
+                        self._attach_observation,
                         "Timed out waiting for ThreadService/Attach before sending the message.",
-                        method=RPC_METHODS["ATTACH"],
                     )
                 if self._drain_replay() and self.retained_instructions is not None:
                     developer_instructions = self.retained_instructions
@@ -3726,7 +3802,10 @@ class AsbTurnDriver:
             connected.set()
             ready.set()
 
+        observation = getattr(self, "_attach_observation", None)
+
         def reader() -> None:
+            network.attach_phase.set(observation)
             try:
                 with upstream.stream_admission(admit_by, cancel=cancel):
                     for ev in self.asb.attach(

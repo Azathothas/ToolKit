@@ -55,6 +55,8 @@ def reconcile(
     detach=False,
     strict=False,
     no_agents_md=False,
+    preserve_other_receipts=False,
+    keep_removed_claude_hint=False,
 ):
     """Use only the standard library here. remote-mcp sends this function to the operator."""
     import hashlib
@@ -187,6 +189,8 @@ def reconcile(
                         expected=expected,
                     )
                     return row, path, before, raw
+                if keep_removed_claude_hint and key == "CLAUDE.md" and key in receipts[0]:
+                    conflict = "Previously installed guidance was removed. Run install-mcp to restore it."
         normalized = current.replace("\r\n", "\n")
         actual, intact = content(normalized)
         raw_hash = digest(current.encode()) if hint else digest(raw)
@@ -302,7 +306,9 @@ def reconcile(
         receipts = [json.loads(snapshot(p) or b"{}") for p in (manifest, pending)]
         if any(not isinstance(r, dict) or any(not isinstance(v, dict) for v in r.values()) for r in receipts):
             raise ValueError("Invalid documentation manifest")
-        next_manifest = {}
+        # A profile can own the physical skills used by another host. A skills-only
+        # update must keep the owner's receipts for unrelated managed documents.
+        next_manifest = {k: v for k, v in receipts[0].items() if k not in documents} if preserve_other_receipts else {}
         omit = no_agents_md or any(r.get("AGENTS.md", {}).get("disabled") for r in receipts)
         plans = {key: plan(key, value, remove or (omit and key == "AGENTS.md")) for key, value in documents.items()}
         if omit and not remove:

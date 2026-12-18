@@ -68,6 +68,11 @@ DIAGNOSTICS = frozenset(
     {
         "error_stage",
         "error_detail",
+        "fault_code",
+        "legacy_upstream",
+        "phase",
+        "address_family",
+        "connect_ms",
         "upstream",
         "retryable",
         "attempts",
@@ -102,6 +107,8 @@ ALLOWED_LEDGER_FIELDS = DIAGNOSTICS | frozenset(
         "usage_known",
         "usage_partial",
         "submission_digest",
+        "tier_tokens",
+        "peak_input_tokens",
         "helper_diagnostics",
         "member_usage",
         "route",
@@ -411,7 +418,11 @@ def worker_label(name: object) -> str:
 
 def diagnosis(exc, stage, code, *, attempts=1, retry_after=None):
     """Extract the originating typed error through strategy and batch wrappers."""
+    fault = {}
     for _ in range(8):
+        details = getattr(exc, "details", {})
+        if details.get("fault_code") == "upstream_unreachable":
+            fault = {k: details.get(k) for k in ("fault_code", "phase", "address_family", "connect_ms")}
         if isinstance(exc, (AsbRpcError, BackendError)) or not getattr(exc, "__cause__", None):
             break
         exc = exc.__cause__
@@ -444,6 +455,8 @@ def diagnosis(exc, stage, code, *, attempts=1, retry_after=None):
     retry = retry_after if retry_after is not None else getattr(exc, "retry_after", None)
     if isinstance(retry, (int, float)) and math.isfinite(retry) and retry >= 0:
         data["retry_after_ms"] = int(min(retry, 86400) * 1000)
+    if fault:
+        data.update(fault, upstream="network", legacy_upstream=upstream)
     return data
 
 
@@ -465,6 +478,10 @@ def action_for(data):
         return "Check profile access and connectivity."
     if code == "cloud_env_busy":
         return "Wait for the managed slot and observe the retry delay."
+    if data.get("fault_code") == "upstream_unreachable" or (
+        code == "turn_timeout" and data.get("remote_turn_created") is False
+    ):
+        return "Worker start failed before admission. Check both families with dot_bridge doctor --network."
     if code == "turn_timeout":
         return "Call agent_result to check for a draft. Follow next_call before sending more work."
     if data.get("error_stage") == "validation":
@@ -481,6 +498,34 @@ def action_for(data):
     if data.get("error_stage") in ("acquire", "fork", "verify"):
         return "Check fork sources with agent_capabilities and verify cleanup."
     return "Inspect agent_result before sending more work."
+
+
+def start_failure_advisory(home):
+    """Count the most recent consecutive worker starts that failed at the same network phase."""
+    records = AnalyticsLedger(home).read_records(max_bytes=1 << 20, max_records=512)
+    phase = first = None
+    count = 0
+    for record in reversed(records):
+        if (
+            record.get("plane") not in ("agent", "dot_worker")
+            or record.get("probe")
+            or record.get("status") == "started"
+        ):
+            continue
+        for item in reversed(record.get("helper_diagnostics") or [record]):
+            if not isinstance(item, dict):
+                continue
+            current = item.get("phase")
+            if (
+                item.get("remote_turn_created") is not False
+                or item.get("upstream") != "network"
+                or current not in ("connect", "tls", "headers", "first_event")
+                or phase not in (None, current)
+            ):
+                return dict(phase=phase, count=count, first_seen=first) if count >= 3 else None
+            count += 1
+            phase, first = current, record.get("ts")
+    return dict(phase=phase, count=count, first_seen=first) if count >= 3 else None
 
 
 def failure_summary(records):
@@ -520,7 +565,10 @@ def failure_summary(records):
             detail = item.get("error_detail")
             cause = safe_detail(detail) if detail and detail != code else code
             stages[stage] += 1
-            causes[(stage, code, upstream, cause, ERROR_CODES.get(code))] += 1
+            action = ERROR_CODES.get(code)
+            if code == "turn_timeout" and item.get("remote_turn_created") is False:
+                action = action_for(item)
+            causes[(stage, code, upstream, cause, action)] += 1
     return {
         "by_stage": dict(stages),
         "top_causes": [
@@ -886,6 +934,12 @@ class AnalyticsLedger:
             "context_utilization_pct": util,
             "estimated_tokens": bool(estimated_tokens),
         }
+        from .pricing import merge_buckets
+
+        if type(peak := u.get("peak_input_tokens")) is int and peak >= 0:
+            raw_entry["peak_input_tokens"] = peak
+        if raw_entry["usage_known"]:
+            merge_buckets(raw_entry, [u])
         if route in ("dot_worker", "dot_worker_shared", "dot_coordinator", "codex_subagent"):
             raw_entry["route"] = route
         if raw_input is not None and out == 0:

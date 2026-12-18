@@ -95,13 +95,21 @@ def readiness(home: Path, *, catalog_age: int | None, dot_limited: bool, codex_c
         auth = "valid" if not expired else "refreshable" if creds.refresh_token else "expired"
     except (BridgeError, ValueError, OSError):
         auth = "unavailable"
+    from .network_health import last_sample
+
+    sample = last_sample(home)
     if auth in ("expired", "unavailable"):
         reasons.append("auth_" + auth)
     if dot_limited:
         reasons.append("dot_limited")
+    local_ready = not reasons
+    upstream_reasons = ["upstream_unreachable"] if sample["upstream_reachable"] is False else []
     report = load_refresh_report(home) or {}
     status = report.get("status")
     return {
+        **sample,
+        "local_ready": local_ready,
+        "upstream_reasons": upstream_reasons,
         "ready": not reasons,
         "reasons": reasons,
         "auth": auth,

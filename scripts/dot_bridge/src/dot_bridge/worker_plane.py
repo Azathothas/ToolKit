@@ -84,6 +84,7 @@ from .cloud_env import (
 )
 from .container_lock import COOLDOWN_MAX_S, ContainerLock, _hash, compute_root
 from .credits import require_codex_credits
+from .drift import add_drift, read_drift
 from .errors import (
     CLOUD_ENV_BUSY_RETRY_S,
     AsbRpcError,
@@ -937,7 +938,15 @@ class TurnHandle:
 
     @property
     def usage(self) -> dict[str, Any]:
+        return self._driver.meter.report()
+
+    @property
+    def last_call_usage(self) -> dict[str, Any]:
         return dict(self._driver.usage)
+
+    @property
+    def thread_total(self) -> dict[str, Any]:
+        return {k: v for k, v in (self._driver.meter.baseline or {}).items() if k.endswith("_tokens")}
 
     @property
     def signals(self) -> dict[str, Any]:
@@ -1641,7 +1650,10 @@ class WorkerSession:
                 self.pool.home, getattr(driver, "limit_scope", None), confirmed.get("model"), accepted=True
             )
         if driver.usage:
-            confirmed["usage"] = dict(driver.usage)
+            confirmed["usage"] = driver.meter.report()
+            confirmed["last_call_usage"] = dict(driver.usage)
+            if driver.meter.baseline is not None:
+                confirmed["thread_total"] = {k: v for k, v in driver.meter.baseline.items() if k.endswith("_tokens")}
         context = driver.context_report() if hasattr(driver, "context_report") else {}
         if context:
             previous = self.last_context or {}
@@ -5970,9 +5982,12 @@ class ProbeReport:
     error_code: str | None = None
     error: str | None = None
     source_originator: str | None = None
+    network_failure: dict | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return dataclasses.asdict(self)
+        result = dataclasses.asdict(self)
+        result.update(result.pop("network_failure") or {})
+        return result
 
 
 def probe_worker(
@@ -6031,12 +6046,19 @@ def probe_worker(
         if handle.status != TURN_COMPLETED:
             report.error_code, report.error = handle.error_code, handle.error_message
         report.ok = all(report.checks.values())
-    except BridgeError as exc:
-        report.error_code, report.error = exc.code, str(exc)
+    except Exception as exc:
+        if isinstance(exc, BridgeError):
+            report.error_code, report.error = exc.code, str(exc)
+        else:
+            report.error_code, report.error = classify_turn_error(exc)
         if isinstance(exc, WorkerUnavailable):
             report.confirmed = {"reasons": exc.reasons}
-    except Exception as exc:
-        report.error_code, report.error = classify_turn_error(exc)
+        details = getattr(exc, "details", {})
+        if details.get("fault_code") == "upstream_unreachable":
+            report.network_failure = {
+                k: details.get(k)
+                for k in ("fault_code", "upstream", "phase", "address_family", "connect_ms", "remote_turn_created")
+            }
     finally:
         try:
             report.remote_archive = pool.release(key)["remote_archive"]
@@ -6060,26 +6082,6 @@ def _status_counts(rows: list[dict[str, Any]]) -> dict[str, int]:
     for row in rows:
         counts[str(row.get("status"))] = counts.get(str(row.get("status")), 0) + 1
     return counts
-
-
-def add_drift(root: Path, delta: dict[str, int]) -> None:
-    """Merge category counts across room and worker processes under the same lock."""
-    root.mkdir(parents=True, exist_ok=True)
-    with WorkerRegistry(root).lock.acquire(timeout=0.05, poll_interval=0.01):
-        stored = read_drift(root)
-        for kind, count in delta.items():
-            stored[kind] = stored.get(kind, 0) + count
-        _atomic_write_json(root / "drift.json", {"schema_version": REGISTRY_SCHEMA_VERSION, "counts": stored})
-
-
-def read_drift(root: Path) -> dict[str, int]:
-    """Drift counters flushed by every process that ran worker turns, plus this process's unflushed ones."""
-    try:
-        data = json.loads((root / "drift.json").read_text(encoding="utf-8"))
-        stored = data.get("counts") if data.get("schema_version") == REGISTRY_SCHEMA_VERSION else {}
-    except (OSError, ValueError, AttributeError):
-        stored = {}
-    return {k: int(v) for k, v in (stored if isinstance(stored, dict) else {}).items() if isinstance(v, int)}
 
 
 def _agent_recovery(pool, keys):

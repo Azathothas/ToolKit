@@ -16,16 +16,16 @@ entries. An open item with entry references must name at least one unfinished en
 ## Counts
 
 ```text
-total 349  open 23  blocked 0  done 326
+total 350  open 23  blocked 0  done 327
 ```
 
 | priority | open | blocked | done | total |
 | --- | --- | --- | --- | --- |
 | P0 | 0 | 0 | 12 | 12 |
-| P1 | 5 | 0 | 122 | 127 |
+| P1 | 5 | 0 | 123 | 128 |
 | P2 | 11 | 0 | 153 | 164 |
 | P3 | 7 | 0 | 39 | 46 |
-| **all** | **23** | **0** | **326** | **349** |
+| **all** | **23** | **0** | **327** | **350** |
 
 ---
 
@@ -175,6 +175,7 @@ total 349  open 23  blocked 0  done 326
 | TOOL-101 | P1 | L | done | Integrate the 0.1.12 scorer findings for 0.1.13: zone-less reset backoff with a single probe, bounded idle forks with a safe GC, broken file answers caught at completion, smaller capabilities | [`tooling.md`](tooling.md) |
 | TOOL-102 | P1 | L | done | Safe Windows update and repair (issue #144), gateway autostart with a self-disabling health check, and the shared-skill warning naming its source (issue #142) | [`tooling.md`](tooling.md) |
 | TOOL-103 | P1 | S | done | Windows installer under Windows PowerShell 5.1: deliver the upgrade helper intact | [`tooling.md`](tooling.md) |
+| TOOL-104 | P1 | L | done | Address-family racing, diagnostics with levels, honest network health and wire drift (issues #145 to #148); token accounting that matches the ledger (issues #149 to #151); and update repairs for client profiles (rest of issue #142) | [`tooling.md`](tooling.md) |
 | WSL-01 | P0 | S | done | `New -Command` must propagate the inner exit code | [`wsl-ephemeral.md`](wsl-ephemeral.md) |
 | WSL-02 | P1 | M | done | Carry the image's OCI configuration into the distro | [`wsl-ephemeral.md`](wsl-ephemeral.md) |
 | WSL-03 | P1 | S | done | Pass `--platform` to pull and create | [`wsl-ephemeral.md`](wsl-ephemeral.md) |

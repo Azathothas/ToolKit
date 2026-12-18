@@ -86,7 +86,7 @@ from .watch import watch_events
 from .ws import DotsWsClient, wait_for_dot_reply
 
 
-def _make_global_parent(*, suppress_defaults: bool) -> argparse.ArgumentParser:
+def _make_global_parent(*, suppress_defaults: bool, diagnostic_file=True) -> argparse.ArgumentParser:
     parent = argparse.ArgumentParser(add_help=False)
     d_bool = argparse.SUPPRESS if suppress_defaults else False
     d_val = argparse.SUPPRESS if suppress_defaults else None
@@ -103,6 +103,19 @@ def _make_global_parent(*, suppress_defaults: bool) -> argparse.ArgumentParser:
         default=d_bool,
         help="Allow auth.lock direct OAuth refresh.",
     )
+    parent.add_argument(
+        "--address-family", choices=("auto", "4", "6", "system"), default=d_val, help="Select the TCP address family."
+    )
+    parent.add_argument(
+        "--log-level",
+        choices=("error", "warning", "info", "debug", "trace"),
+        default=d_val,
+        help="Diagnostic verbosity.",
+    )
+    if diagnostic_file:
+        parent.add_argument(
+            "--log-file", dest="diagnostic_log_file", default=d_val, help="Rotating diagnostic log path."
+        )
     parent.add_argument("--base-url", default=d_val, help="Override Plane 1 ChatGPT backend-api URL.")
     parent.add_argument("--asb-url", default=d_val, help="Override Plane 2 Codex Cloud ASB gRPC URL.")
     return parent
@@ -273,7 +286,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     sub = parser.add_subparsers(dest="command")
 
     def _add(name: str, help_text: str, *, aliases: list[str] | None = None) -> argparse.ArgumentParser:
-        return sub.add_parser(name, aliases=aliases or [], help=help_text, parents=[sub_globals])
+        # 'serve --log-file' predates the global option and selects the access log.
+        parent = _make_global_parent(suppress_defaults=True, diagnostic_file=False) if name == "serve" else sub_globals
+        return sub.add_parser(name, aliases=aliases or [], help=help_text, parents=[parent])
 
     from . import fleet
 
@@ -661,6 +676,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     p_doc.add_argument(
         "--local-only", action="store_true", help="Report pending environments without running remote cleanup."
     )
+    p_doc.add_argument(
+        "--network", action="store_true", help="Sample fresh TCP and TLS connections per address family."
+    )
     p_doc.add_argument("--wire-test", action="store_true", help="Exercise installed clients on offline loopback echo.")
     p_doc.add_argument(
         "--probe-mcp", action="store_true", help="Probe the pinned bridge with initialize and tools/list."
@@ -701,7 +719,8 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         action="store_true",
         help="Also run the live backend contract canary (same report as `dot_bridge contract`).",
     )
-    _add("contract", "Live canary: check the shapes of the undocumented backends (keys only, read-only).")
+    contract = _add("contract", "Live canary: check the shapes of the undocumented backends (keys only, read-only).")
+    contract.add_argument("--slow-limit", type=int, help="Fail after this many slow checks. Zero disables this limit.")
 
     p_envd = _add(
         "env",
@@ -1367,6 +1386,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     )
     p_serve.add_argument(
         "--log-file",
+        "--access-log-file",
         help="Append zero-PII JSONL logs here (default: CODEX_HOME/.dot_bridge/gateway-access.jsonl).",
     )
 
@@ -1751,39 +1771,64 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
     from .quota_cache import load_preflight, reset_passed, store_preflight
 
     checks["instruction_canaries"] = {"mcp": "not run", "gateway": "not run"}
+    if getattr(args, "network", False) or args.live:
+        from .network_health import endpoints, sample
+
+        network = sample(
+            endpoints(args.base_url, args.asb_url, include_scheme=True),
+            timeout=3 if getattr(args, "network", False) else 1.5,
+        )
+        checks["network"] = network
+        (advisories if args.live else issues).extend(network["issues"])
+        advisories.extend(network["advisories"])
     if args.live:
-        auth = AuthManager(pctx.codex_home, allow_direct_refresh=args.allow_direct_refresh)
-        with DotsBackendClient(auth, base_url=args.base_url) as backend:
-            dots = backend.list_dots(use_cache=False)
-            with AsbClient(auth, asb_url=args.asb_url) as asb:
-                preflight = QuotaInspector(backend, asb, AnalyticsLedger(pctx.codex_home)).preflight()
-                checks["codex_quota"] = dict(preflight, cached=False)
-                if preflight.get("source") != "none":
-                    store_preflight(pctx.codex_home, preflight)
-                from .worker_plane import ORBIT_ORIGINATORS, WorkerPool, doctor_section, pool_options_from_env
+        try:
+            auth = AuthManager(pctx.codex_home, allow_direct_refresh=args.allow_direct_refresh)
+            with DotsBackendClient(auth, base_url=args.base_url) as backend:
+                dots = backend.list_dots(use_cache=False)
+                with AsbClient(auth, asb_url=args.asb_url) as asb:
+                    preflight = QuotaInspector(backend, asb, AnalyticsLedger(pctx.codex_home)).preflight()
+                    checks["codex_quota"] = dict(preflight, cached=False)
+                    if preflight.get("source") != "none":
+                        store_preflight(pctx.codex_home, preflight)
+                    from .worker_plane import ORBIT_ORIGINATORS, WorkerPool, doctor_section, pool_options_from_env
 
-                try:
-                    pool = WorkerPool(
-                        pctx.codex_home,
-                        backend,
-                        asb,
-                        source_originators=ORBIT_ORIGINATORS,
-                        **pool_options_from_env(strategies=args.worker_strategy, spares=0),
-                    )
                     try:
-                        with dot_limits.request(force=getattr(args, "force", False)):
-                            checks["worker_plane"], worker_advice = doctor_section(pool, probe=args.probe_worker)
-                        advisories.extend(worker_advice)
-                    finally:
-                        pool.close()
-                except BridgeError as exc:
-                    checks["worker_plane"] = {"error": exc.code}
+                        pool = WorkerPool(
+                            pctx.codex_home,
+                            backend,
+                            asb,
+                            source_originators=ORBIT_ORIGINATORS,
+                            **pool_options_from_env(strategies=args.worker_strategy, spares=0),
+                        )
+                        try:
+                            with dot_limits.request(force=getattr(args, "force", False)):
+                                checks["worker_plane"], worker_advice = doctor_section(pool, probe=args.probe_worker)
+                            advisories.extend(worker_advice)
+                        finally:
+                            pool.close()
+                    except BridgeError as exc:
+                        checks["worker_plane"] = {"error": exc.code}
 
+                checks["live_ping"] = {
+                    "ok": True,
+                    "dot_count": len(dots),
+                    "dots": [d.get("display_name") for d in dots],
+                }
+        except (BridgeError, OSError) as exc:
+            from .errors import classify_upstream, redact_text
+
+            failure = classify_upstream(exc, vars(args)) if isinstance(exc, BridgeError) else exc
+            code = getattr(failure, "code", type(failure).__name__)
+            checks.update(code=code, error=redact_text(str(failure)))
             checks["live_ping"] = {
-                "ok": True,
-                "dot_count": len(dots),
-                "dots": [d.get("display_name") for d in dots],
+                "ok": False,
+                "error": getattr(exc, "code", code),
+                "code": code,
+                "message": checks["error"],
             }
+            checks.setdefault("worker_plane", {"error": code})
+            issues.append(f"Live upstream check failed ({code}). {checks['error']}")
         if "error" not in checks["worker_plane"]:
             from .acceptance import run_acceptance
 
@@ -1842,7 +1887,10 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
             issues.append(stale)
     except (BridgeError, OSError, ValueError) as exc:
         issues.append(f"Could not verify the managed gateway: {exc}")
-    from .worker_plane import read_drift
+    from .drift import drift_details, read_drift
+
+    if labels := drift_details(pctx.codex_home / ".dot_bridge" / "workers"):
+        checks.setdefault("worker_plane", {})["drift_labels"] = labels
 
     if "drift" not in checks.get("worker_plane", {}):
         drift = read_drift(pctx.codex_home / ".dot_bridge" / "workers")
@@ -1864,6 +1912,17 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
         issues.append(f"Managed fork owner status is {fork['owner_liveness']}. Run {fork['recovery']}.")
     elif checks["environments"].get("pending"):
         issues.append(checks["environments"].get("recovery", "Environment cleanup pending. Retry dot_bridge env gc."))
+    from .analytics import start_failure_advisory
+    from .diagnostic_state import gateway_log_path, log_path, reported_log_path
+
+    if failure := start_failure_advisory(pctx.codex_home):
+        checks["start_failures"] = failure
+        advisories.append(
+            f"Worker starts failed before admission during {failure['phase']} ({failure['count']} starts)."
+        )
+    checks["log_file"] = str(reported_log_path(pctx.codex_home))
+    checks["gateway_log_file"] = str(gateway_log_path(pctx.codex_home))
+    checks["mcp_log_file"] = str(log_path(pctx.codex_home))
     _requested_checks(args, checks, issues)
     checks["ok"] = len(issues) == 0
     checks["issues"] = issues
@@ -2036,8 +2095,22 @@ def main(argv: list[str] | None = None) -> int:
     from .install_mcp import DEFAULT_KEEP_BACKUPS, keep_backups
 
     resources = vars(args)
+    previous_env = {}
+    restore_log = None
     policy = keep_backups.set(getattr(args, "keep_backups", DEFAULT_KEEP_BACKUPS))
     try:
+        from . import rpc_log
+
+        for value, key in (
+            (args.address_family, "DOT_BRIDGE_ADDRESS_FAMILY"),
+            (args.log_level, "DOT_BRIDGE_LOG_LEVEL"),
+            (args.diagnostic_log_file, "DOT_BRIDGE_LOG_FILE"),
+        ):
+            if value is not None:
+                previous_env[key] = bridge_env.get(key)
+                bridge_env.set(key, value)
+        if args.command not in ("serve", "mcp", "gateway"):
+            restore_log = rpc_log.configure(args.log_level, bridge_env.get("DOT_BRIDGE_LOG_FILE"))
         if keep_backups.get() < 0:
             raise ValidationError("Negative backup count. Retry with --keep-backups 0 for unlimited copies.")
         if args.command == "status":
@@ -2104,16 +2177,16 @@ def main(argv: list[str] | None = None) -> int:
         if (
             args.command == "doctor"
             and args.local_only
-            and (args.live or args.contract or args.probe_worker or args.probe_mcp or args.wire_test)
+            and (args.network or args.live or args.contract or args.probe_worker or args.probe_mcp or args.wire_test)
         ):
             raise ValidationError("Remote probes conflict with --local-only. Run dot_bridge doctor --local-only alone.")
         if args.command == "doctor":
-            if args.docs_only and (args.live or args.contract or args.probe_worker or args.probe_mcp):
+            if args.docs_only and (args.network or args.live or args.contract or args.probe_worker or args.probe_mcp):
                 raise ValidationError("Documentation mode skips probes. Run dot_bridge doctor --docs-only alone.")
             if args.probe_worker and not args.live:
                 raise ValidationError("Worker probes need --live. Run dot_bridge doctor --live --probe-worker.")
         if args.command == "doctor" and args.wire_test:
-            if args.live or args.contract or args.probe_worker or args.probe_mcp or args.docs_only:
+            if args.network or args.live or args.contract or args.probe_worker or args.probe_mcp or args.docs_only:
                 raise ValidationError("Use --wire-test independently of other doctor modes.")
             from .acceptance import run_wire_test
 
@@ -2364,6 +2437,8 @@ def main(argv: list[str] | None = None) -> int:
             strict_profile_mode=strict_mode,
             config_path=args.cg_config,
         )
+        if args.command in ("serve", "mcp", "gateway"):
+            restore_log = rpc_log.configure(args.log_level, rpc_log.log_path(pctx.codex_home))
         if args.command == "models" and args.model_action == "defaults":
             from .install_mcp import set_profile_defaults
 
@@ -2442,6 +2517,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.command == "logs":
+            wire.bind_home(pctx.codex_home)
             from .log_review import review
 
             _emit(review(pctx.codex_home, args.since), as_json=args.as_json)
@@ -2757,6 +2833,11 @@ def main(argv: list[str] | None = None) -> int:
                                 activity=None if pool else server.gateway_activity,
                             )
                         )
+                from .network_health import endpoints, monitor
+
+                pool = server.state.dot_pool if cfg.dot_pool else None
+                homes = [m.profile.codex_home for m in pool.config.members] if pool else [pctx.codex_home]
+                stack.callback(monitor(homes, endpoints(args.base_url, args.asb_url, include_scheme=True)))
                 server.prime_local_catalog()
                 sys.stderr.write(f"dot_bridge HTTP gateway listening on http://{cfg.host}:{server.server_port}\n")
                 sys.stderr.flush()
@@ -2813,7 +2894,8 @@ def main(argv: list[str] | None = None) -> int:
             if args.command == "contract":
                 from .contract import run_checks
 
-                report = run_checks(SimpleNamespace(backend=backend, asb=asb), pctx.codex_home)
+                options = {"slow_limit": args.slow_limit} if args.slow_limit is not None else {}
+                report = run_checks(SimpleNamespace(backend=backend, asb=asb), pctx.codex_home, **options)
                 _emit(report, as_json=args.as_json)
                 return 0 if report["ok"] else 1
             if args.command == "env":
@@ -3101,8 +3183,10 @@ def main(argv: list[str] | None = None) -> int:
                     include_flags=args.flags,
                 )
                 from .model_cli import cost_evidence
+                from .usage_sources import monthly_dot_estimate
 
                 snap["cost"] = cost_evidence(pctx.codex_home, balance=(snap.get("dot") or {}).get("remaining"))
+                snap["cost"]["historical_estimate"].update(monthly_dot_estimate(pctx.codex_home))
                 _emit(snap, as_json=args.as_json)
                 return 0
 
@@ -3333,4 +3417,11 @@ def main(argv: list[str] | None = None) -> int:
             sys.stderr.flush()
         return 2
     finally:
+        if restore_log:
+            restore_log()
+        for key, value in previous_env.items():
+            if value is None:
+                bridge_env.pop(key, None)
+            else:
+                bridge_env.set(key, value)
         keep_backups.reset(policy)
