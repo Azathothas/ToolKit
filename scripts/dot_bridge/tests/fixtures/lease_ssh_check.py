@@ -3,6 +3,7 @@
 import json
 import os
 import pwd
+import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -18,6 +19,11 @@ lines.append(f"agent:x:1000:1000:Fixture:{home}:/bin/sh")
 passwd.write_text("\n".join(lines) + "\n")
 subprocess.run(["mount", "--bind", str(passwd), "/etc/passwd"], check=True)
 subprocess.run(["ip", "link", "set", "lo", "up"], check=True)
+# These addresses exist only inside the fixture's private network namespace.
+tail_v4 = "100.64.0.2"
+tail_v6 = "fd7a:115c:a1e0::2"
+subprocess.run(["ip", "address", "add", tail_v4 + "/32", "dev", "lo"], check=True)
+subprocess.run(["ip", "-6", "address", "add", tail_v6 + "/128", "dev", "lo", "nodad"], check=True)
 # Ensure locked-account policy on the host does not affect the isolated test account.
 shadow = root / "shadow"
 shadow.write_text("agent:*:19000:0:99999:7:::\n")
@@ -54,6 +60,15 @@ except subprocess.CalledProcessError:
     raise
 assert receipt == json.loads(subprocess.check_output(argv))
 assert receipt["port"] > 1023 and receipt["handle"] == handle
+# Prove the daemon is alive on loopback while the same port refuses both addresses.
+for address in (tail_v4, tail_v6):
+    try:
+        with socket.create_connection((address, receipt["port"]), timeout=2):
+            raise AssertionError(f"lease daemon reachable at {address}")
+    except ConnectionRefusedError:
+        pass
+with socket.create_connection(("127.0.0.1", receipt["port"]), timeout=2) as listener:
+    assert listener.makefile("rb").readline(256).startswith(b"SSH-2.0-OpenSSH")
 known = home / "known_hosts"
 known.write_text(handle + " " + receipt["host_key"] + "\n")
 
