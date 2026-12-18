@@ -668,7 +668,8 @@ def test_named_verify_ignores_other_pending_config(lease, monkeypatch):
     assert json.loads(marker.read_text())["generation"] == "other"
 
 
-def test_release_recipe_still_eligible_for_ordinary_env_and_pool(tmp_path):
+@pytest.mark.parametrize("portals", [{"ssh": True}, {"ssh": True, "http_ports": {"values": [8080]}}, {"ssh": False}])
+def test_release_recipe_still_eligible_for_ordinary_env_and_pool(tmp_path, portals):
     import io
     import subprocess
     import sys
@@ -688,7 +689,7 @@ spec=build_spec(Path('cloud_worker'))
 print(json.dumps([spec.install_script,spec.start_skill]))"""
     script, skill = json.loads(subprocess.check_output([sys.executable, "-IB", "-c", command], cwd=tmp_path))
     service = cloud.ConfigService(Mock())
-    cfg = ready_config(install_script=script, start_skill=skill, portals={"ssh": True})
+    cfg = ready_config(install_script=script, start_skill=skill, portals=portals)
     pool = {**cfg, "id": "asenvcfg_pool", "name": "dot-bridge vm-pool 2"}
     service.list = lambda: [cfg, pool]
     assert service.draft_candidates() == [cfg["id"], pool["id"]]

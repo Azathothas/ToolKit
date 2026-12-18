@@ -954,8 +954,7 @@ def _worker_checks(cfg, spec):
     report = verify(cfg, spec)
     checks = report["checks"]
     recipe = report["config"]["fingerprint"]
-    portals = cfg.get("portals")
-    if recipe == RELEASE_WORKER and portals in (None, {}, {"ssh": True}):
+    if recipe == RELEASE_WORKER:
         checks.update(content_current=True, portal_current=True)
     elif recipe == C3_WORKER and checks["portal_current"]:
         checks["content_current"] = True
