@@ -257,7 +257,8 @@ def test_portal_bearer_only():
     assert compute_portal.lease_token() != compute_portal.lease_token()
 
 
-def test_changed_executable_with_unchanged_manifest(tmp_path, monkeypatch):
+@pytest.fixture
+def baked_home(tmp_path, monkeypatch):
     import os
     import runpy
     import subprocess
@@ -292,10 +293,89 @@ def test_changed_executable_with_unchanged_manifest(tmp_path, monkeypatch):
         "uv",
         "gh",
         "rootbox",
+        "cw-session-start",
+        "docker",
+        "sh",
+        "awk",
+        "sed",
+        "setsid",
+        "fd",
+        "yq",
+        "shellcheck",
+        "ninja",
+        "cmake",
+        "soar",
+        "go",
+        "rustc",
+        "cargo",
     ]:
         (tmp_path / name).write_bytes(b"verified")
+    # A populated installation, including both tailbridge helper variants,
+    # tree packages, Rust tools, the shell startup files and a runtime CA.
+    for key in (
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "CURL_CA_BUNDLE",
+        "REQUESTS_CA_BUNDLE",
+        "GIT_SSL_CAINFO",
+        "NODE_EXTRA_CA_CERTS",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    installed = {
+        ".dtn/active",
+        ".dtn-tailbridge",
+        ".dtn/environment.sh",
+        ".dtn/config.sh",
+        ".dtn/bridge.sh",
+        ".dtn/bridge.py",
+        ".dtn/installation",
+        ".dtn/transport.yaml",
+        ".dtn/bin/cloud-agent",
+        ".dtn/ssh-user-bin/id",
+        ".dtn/ssh-user-bin/getent",
+        ".local/bin/rootbox",
+        ".local/bin/cw-session-start",
+        ".local/share/dot-bridge-cloud-worker/pins.tsv",
+        ".local/share/dot-bridge-cloud-worker/tailbridge.pin",
+        ".local/share/dot-bridge-cloud-worker/installed/go",
+        ".config/dot-bridge-cloud-worker/env.sh",
+        ".local/opt/compute-packages/usr/lib/fixture.so",
+        ".local/opt/go-1/lib/tool",
+        ".cargo/bin/cargo",
+        ".rustup/toolchains/stable/bin/rustc",
+        ".rustup/settings.toml",
+        ".cargo/env",
+        ".profile",
+        ".bashrc",
+        ".gitconfig",
+        ".agents/skills/cloud-worker-ops/SKILL.md",
+        ".agents/skills/tailbridge/SKILL.md",
+        "work/AGENTS.md",
+        "runtime/ca.pem",
+    }
+    for pin in cloud.load_sources().pins:
+        if pin["kind"] in {"bin", "tgz", "txz", "zip", "tree"}:
+            members = pin["member"].split(",") if pin["kind"] == "tree" else [pin["name"]]
+            installed.update(".local/bin/" + Path(m).name for m in members)
+    for name in ("claude", "tmux", "rsync", "nc", "dbrelay"):
+        installed.add(".local/bin/" + name)
+    for rel in installed:
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if not path.exists():
+            path.write_bytes(b"fixture")
+    facts = tmp_path / ".local/state/dot-bridge-cloud-worker/setup.json"
+    facts.parent.mkdir(parents=True)
+    facts.write_text(
+        json.dumps(
+            {
+                "setup": {"instructions_path": str(tmp_path / "work/AGENTS.md")},
+                "skills": [str(tmp_path / ".agents/skills")],
+            }
+        )
+    )
+    monkeypatch.setenv("SSL_CERT_FILE", str(tmp_path / "runtime/ca.pem"))
     marker = tmp_path / ".local/share/dot-bridge-cloud-worker/compute-manifest.json"
-    marker.parent.mkdir(parents=True)
     digest = hashlib.sha256(b"verified").hexdigest()
     argv = ["compute-manifest.py", "bake", digest]
     monkeypatch.setattr(sys, "argv", argv)
@@ -307,12 +387,54 @@ def test_changed_executable_with_unchanged_manifest(tmp_path, monkeypatch):
     argv[1] = "verify"
     argv.append(hashlib.sha256(initial).hexdigest())
     runner.reset_mock()
-    runpy.run_path(script)
-    (tmp_path / "tmux").write_bytes(b"changed")
+    return SimpleNamespace(
+        home=tmp_path, marker=marker, initial=initial, runner=runner, verify=lambda: runpy.run_path(script)
+    )
+
+
+def test_changed_executable_with_unchanged_manifest(baked_home):
+    g = baked_home
+    g.verify()
+    (g.home / "tmux").write_bytes(b"changed")
     with pytest.raises(SystemExit, match="manifest mismatch"):
-        runpy.run_path(script)
-    runner.assert_not_called()
-    assert marker.read_bytes() == initial
+        g.verify()
+    g.runner.assert_not_called()
+    assert g.marker.read_bytes() == g.initial
+
+
+def test_manifest_covers_installed_userland(baked_home):
+    g = baked_home
+    expected = {str(p.resolve()) for p in g.home.rglob("*") if p.is_file() and p != g.marker}
+    covered = {entry[0] for entry in json.loads(g.initial)["files"].values()}
+    assert not expected - covered
+
+
+@pytest.mark.parametrize(
+    "tampered",
+    [".dtn/ssh-user-bin/id", ".dtn/environment.sh", ".local/share/dot-bridge-cloud-worker/pins.tsv", "runtime/ca.pem"],
+)
+def test_access_refuses_changed_baked_trust(lease, baked_home, tampered):
+    g = baked_home
+
+    # Execute only the production read-only verifier, refusing any other guest call.
+    def execute(environment, argv, **kw):
+        assert argv[-3] == "verify"
+        try:
+            g.verify()
+        except SystemExit:
+            return {"stdout": "", "exit_code": 1}
+        return {"stdout": argv[-1], "exit_code": 0}
+
+    lease.row["compute"]["publication"]["manifest"] = hashlib.sha256(g.initial).hexdigest()
+    lease.m._store(HANDLE, lease.row)
+    lease.m.service.execute.side_effect = execute
+    (g.home / tampered).write_bytes(b"changed")
+    with pytest.raises(BridgeError, match="manifest verification failed"):
+        lease.m.target(HANDLE)
+    assert lease.m.service.execute.call_count == 1
+    lease.m.service.write_file.assert_not_called()
+    g.runner.assert_not_called()
+    assert g.marker.read_bytes() == g.initial
 
 
 def test_changed_host_key(lease):
@@ -567,149 +689,160 @@ print(json.dumps([spec.install_script,spec.start_skill]))"""
     script, skill = json.loads(subprocess.check_output([sys.executable, "-IB", "-c", command], cwd=tmp_path))
     service = cloud.ConfigService(Mock())
     cfg = ready_config(install_script=script, start_skill=skill, portals={"ssh": True})
-    pool = {**cfg, "id":"asenvcfg_pool", "name":"dot-bridge vm-pool 2"}
-    service.list = lambda: [cfg,pool]
-    assert service.draft_candidates() == [cfg["id"],pool["id"]]
-    assert not cloud.verify(cfg,cloud.build_spec())["ok"]
+    pool = {**cfg, "id": "asenvcfg_pool", "name": "dot-bridge vm-pool 2"}
+    service.list = lambda: [cfg, pool]
+    assert service.draft_candidates() == [cfg["id"], pool["id"]]
+    assert not cloud.verify(cfg, cloud.build_spec())["ok"]
     pool["is_owner"] = False
     assert service.draft_candidates() == [cfg["id"]]
 
 
 def pre_create(f):
-    row=f.row
-    row.update(create_intent=False,state="starting")
-    for k in ("draft_id","environment_id"):
+    row = f.row
+    row.update(create_intent=False, state="starting")
+    for k in ("draft_id", "environment_id"):
         row.pop(k)
-    for k in ("request","response","reservation"):
+    for k in ("request", "response", "reservation"):
         row["compute"].pop(k)
-    f.m._store(HANDLE,row)
+    f.m._store(HANDLE, row)
     return row
 
 
 @pytest.mark.parametrize("verb", ["gc", "gc_handle", "stop"])
 @pytest.mark.parametrize("stage", ["unacquired", "acquired", "journaled", "released"])
-def test_precreate_crash_recovery(lease,monkeypatch,verb,stage):
-    f=lease
-    row=pre_create(f)
-    root=f.m.home/row["account"]
-    monkeypatch.setattr(env,"compute_root",lambda *args:root)
-    monkeypatch.delattr(f.m,"_reservation")
-    slot=f.m._reservation(row)
-    if stage!="unacquired":
-        held=slot.acquire(client="env",session=HANDLE,worker=HANDLE)
-        if stage!="acquired":
-            row["compute"]["reservation"]=held
-            f.m._store(HANDLE,row)
-        if stage=="released":
-            assert slot.release(session=HANDLE,worker=HANDLE,stopped=True,provisioned=False)=="released"
-    if verb=="gc":
-        ref=env._recovery_ref("lease",HANDLE,row)
-        assert f.m.gc(recheck=ref)["released"]==[ref]
-    elif verb=="gc_handle":
-        assert f.m.gc(recheck=HANDLE)["released"]==[HANDLE]
+def test_precreate_crash_recovery(lease, monkeypatch, verb, stage):
+    f = lease
+    row = pre_create(f)
+    root = f.m.home / row["account"]
+    monkeypatch.setattr(env, "compute_root", lambda *args: root)
+    monkeypatch.delattr(f.m, "_reservation")
+    slot = f.m._reservation(row)
+    if stage != "unacquired":
+        held = slot.acquire(client="env", session=HANDLE, worker=HANDLE)
+        if stage != "acquired":
+            row["compute"]["reservation"] = held
+            f.m._store(HANDLE, row)
+        if stage == "released":
+            assert slot.release(session=HANDLE, worker=HANDLE, stopped=True, provisioned=False) == "released"
+    if verb == "gc":
+        ref = env._recovery_ref("lease", HANDLE, row)
+        assert f.m.gc(recheck=ref)["released"] == [ref]
+    elif verb == "gc_handle":
+        assert f.m.gc(recheck=HANDLE)["released"] == [HANDLE]
     else:
-        assert f.m.stop(HANDLE)["lifecycle"]["state"]=="released"
+        assert f.m.stop(HANDLE)["lifecycle"]["state"] == "released"
     assert not f.m.records() and not slot.holder()
     f.service._call.assert_not_called()
     f.m.service.execute.assert_not_called()
 
 
-def test_undispatched_residue_allows_new_claim(lease,monkeypatch):
-    f=lease
-    row=pre_create(f)
-    root=f.m.home/row["account"]
-    monkeypatch.setattr(env,"compute_root",lambda *args:root)
-    monkeypatch.delattr(f.m,"_reservation")
-    successor="env-"+"b"*32
-    next_row=deepcopy(row)
-    next_row["compute"]["generation"]=successor
-    slot=f.m._claim(None,successor,next_row,root,[f.cfg["id"]])
+def test_undispatched_residue_allows_new_claim(lease, monkeypatch):
+    f = lease
+    row = pre_create(f)
+    root = f.m.home / row["account"]
+    monkeypatch.setattr(env, "compute_root", lambda *args: root)
+    monkeypatch.delattr(f.m, "_reservation")
+    successor = "env-" + "b" * 32
+    next_row = deepcopy(row)
+    next_row["compute"]["generation"] = successor
+    slot = f.m._claim(None, successor, next_row, root, [f.cfg["id"]])
     f.m.stop(HANDLE)
     assert slot.owns(successor) and successor in f.m.records()
 
 
 @pytest.mark.parametrize("when", ["during_read", "after_intent"])
 @pytest.mark.parametrize("changed", ["principal", "row", "holder"])
-def test_create_rechecks_authority_and_preserves_evidence(lease,monkeypatch,when,changed):
-    f=lease
-    row=pre_create(f)
-    row["compute"]["reservation"]=dict(f.slot.holder.return_value)
-    f.m._store(HANDLE,row)
-    monkeypatch.setattr(cloud,"ConfigService",lambda _:f.service)
-    evidence=[]
+def test_create_rechecks_authority_and_preserves_evidence(lease, monkeypatch, when, changed):
+    f = lease
+    row = pre_create(f)
+    row["compute"]["reservation"] = dict(f.slot.holder.return_value)
+    f.m._store(HANDLE, row)
+    monkeypatch.setattr(cloud, "ConfigService", lambda _: f.service)
+    evidence = []
+
     def change():
-        replacement=f.m.records()[HANDLE]
-        if changed=="principal":
-            f.credentials.claims.chatgpt_user_id="new-owner"
-        elif changed=="row":
-            replacement["compute"]["generation"]="replacement"
-            f.m._store(HANDLE,replacement)
+        replacement = f.m.records()[HANDLE]
+        if changed == "principal":
+            f.credentials.claims.chatgpt_user_id = "new-owner"
+        elif changed == "row":
+            replacement["compute"]["generation"] = "replacement"
+            f.m._store(HANDLE, replacement)
         else:
-            f.slot.holder.return_value={"worker":"other","session":"other"}
+            f.slot.holder.return_value = {"worker": "other", "session": "other"}
         evidence.append(replacement)
+
     def read(config):
-        if when=="during_read":
+        if when == "during_read":
             change()
         return f.cfg
+
     def save():
-        f.m._store(HANDLE,row)
-        if when=="after_intent":
+        f.m._store(HANDLE, row)
+        if when == "after_intent":
             change()
-    f.service.read.side_effect=read
+
+    f.service.read.side_effect = read
     with pytest.raises(BridgeError) as exc:
-        f.m._create(None,row,save)
-    f.m.settle(HANDLE,row,exc.value)
-    assert f.m.records()[HANDLE]==evidence[0]
+        f.m._create(None, row, save)
+    f.m.settle(HANDLE, row, exc.value)
+    assert f.m.records()[HANDLE] == evidence[0]
     f.service._call.assert_not_called()
     f.slot.release.assert_not_called()
 
 
 @pytest.mark.parametrize("old_marker", [False, True])
-def test_resumed_named_update_requires_fresh_consent_after_version_change(lease,monkeypatch,old_marker):
-    f=lease
-    name=f.cfg["name"]
-    svc=f.service
-    svc.named_id.return_value=f.cfg["id"]
-    monkeypatch.setattr(cloud,"ConfigService",lambda _:svc)
-    marker=cloud._snapshot_pending(f.m.home)
-    (f.m.home/".dot_bridge/cloud-readiness.json").unlink()
-    spec=cloud.build_spec()
+def test_resumed_named_update_requires_fresh_consent_after_version_change(lease, monkeypatch, old_marker):
+    f = lease
+    name = f.cfg["name"]
+    svc = f.service
+    svc.named_id.return_value = f.cfg["id"]
+    monkeypatch.setattr(cloud, "ConfigService", lambda _: svc)
+    marker = cloud._snapshot_pending(f.m.home)
+    (f.m.home / ".dot_bridge/cloud-readiness.json").unlink()
+    spec = cloud.build_spec()
     if old_marker:
-        marker.write_text(json.dumps({"config":f.cfg["id"],"fingerprint":spec.fingerprint}))
+        marker.write_text(json.dumps({"config": f.cfg["id"], "fingerprint": spec.fingerprint}))
     else:
-        offer=cloud.cloudenv_command(f.m.asb,f.m.home,"verify",config_name=name)[0]["upgrade_revision"]
-        cloud.cloudenv_command(f.m.asb,f.m.home,"update",config_name=name,wait=False,expected_upgrade=offer)
-    f.cfg.update(version_id="other",latest_ready_version_id="other",version_revision="12")
-    publish=Mock(return_value=(f.cfg,{}))
-    monkeypatch.setattr(cloud,"_publish",publish)
-    with pytest.raises(BridgeError,match="if-release"):
-        cloud.cloudenv_command(f.m.asb,f.m.home,"update",config_name=name)
+        offer = cloud.cloudenv_command(f.m.asb, f.m.home, "verify", config_name=name)[0]["upgrade_revision"]
+        cloud.cloudenv_command(f.m.asb, f.m.home, "update", config_name=name, wait=False, expected_upgrade=offer)
+    f.cfg.update(version_id="other", latest_ready_version_id="other", version_revision="12")
+    publish = Mock(return_value=(f.cfg, {}))
+    monkeypatch.setattr(cloud, "_publish", publish)
+    with pytest.raises(BridgeError, match="if-release"):
+        cloud.cloudenv_command(f.m.asb, f.m.home, "update", config_name=name)
     publish.assert_not_called()
-    offer=cloud.cloudenv_command(f.m.asb,f.m.home,"verify",config_name=name)[0]["upgrade_revision"]
-    cloud.cloudenv_command(f.m.asb,f.m.home,"update",config_name=name,expected_upgrade=offer)
-    assert publish.call_count==1
-    source=json.loads(marker.read_text())["bake_source"]
-    assert source["revision"]==12 and source["version"]=="other"
+    offer = cloud.cloudenv_command(f.m.asb, f.m.home, "verify", config_name=name)[0]["upgrade_revision"]
+    cloud.cloudenv_command(f.m.asb, f.m.home, "update", config_name=name, expected_upgrade=offer)
+    assert publish.call_count == 1
+    source = json.loads(marker.read_text())["bake_source"]
+    assert source["revision"] == 12 and source["version"] == "other"
 
 
-def test_journal_binds_approved_update_result(lease,monkeypatch):
-    f=lease
-    svc=f.service
-    svc.named_id.return_value=f.cfg["id"]
-    monkeypatch.setattr(cloud,"ConfigService",lambda _:svc)
-    marker=cloud._snapshot_pending(f.m.home)
-    f.cfg["start_skill"]="prior"
-    monkeypatch.setitem(cloud.RELEASE_FINGERPRINTS,"test",cloud.config_view(f.cfg)["fingerprint"])
-    offer=cloud.cloudenv_command(f.m.asb,f.m.home,"verify",config_name=f.cfg["name"])[0]["upgrade_revision"]
-    def update(ident,spec,*,before_write,expected_upgrade):
+def test_journal_binds_approved_update_result(lease, monkeypatch):
+    f = lease
+    svc = f.service
+    svc.named_id.return_value = f.cfg["id"]
+    monkeypatch.setattr(cloud, "ConfigService", lambda _: svc)
+    marker = cloud._snapshot_pending(f.m.home)
+    f.cfg["start_skill"] = "prior"
+    monkeypatch.setitem(cloud.RELEASE_FINGERPRINTS, "test", cloud.config_view(f.cfg)["fingerprint"])
+    offer = cloud.cloudenv_command(f.m.asb, f.m.home, "verify", config_name=f.cfg["name"])[0]["upgrade_revision"]
+
+    def update(ident, spec, *, before_write, expected_upgrade):
         before_write()
-        assert json.loads(marker.read_text())["authorized_source"]["revision"]==10
-        f.cfg.update(start_skill=spec.start_skill,version_id="approved",latest_ready_version_id="approved",version_revision="11")
+        assert json.loads(marker.read_text())["authorized_source"]["revision"] == 10
+        f.cfg.update(
+            start_skill=spec.start_skill,
+            version_id="approved",
+            latest_ready_version_id="approved",
+            version_revision="11",
+        )
         return dict(f.cfg)
-    svc.update.side_effect=update
-    cloud.cloudenv_command(f.m.asb,f.m.home,"update",config_name=f.cfg["name"],wait=False,expected_upgrade=offer)
-    saved=json.loads(marker.read_text())
-    assert saved["bake_source"]["version"]=="approved" and saved["authorized_source"]["version"]!="approved"
-    monkeypatch.setattr(cloud,"_publish",Mock(return_value=(f.cfg,{})))
-    cloud.cloudenv_command(f.m.asb,f.m.home,"update",config_name=f.cfg["name"])
-    assert svc.update.call_count==1
+
+    svc.update.side_effect = update
+    cloud.cloudenv_command(f.m.asb, f.m.home, "update", config_name=f.cfg["name"], wait=False, expected_upgrade=offer)
+    saved = json.loads(marker.read_text())
+    assert saved["bake_source"]["version"] == "approved" and saved["authorized_source"]["version"] != "approved"
+    monkeypatch.setattr(cloud, "_publish", Mock(return_value=(f.cfg, {})))
+    cloud.cloudenv_command(f.m.asb, f.m.home, "update", config_name=f.cfg["name"])
+    assert svc.update.call_count == 1
