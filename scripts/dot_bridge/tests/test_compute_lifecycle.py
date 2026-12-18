@@ -225,6 +225,23 @@ def test_grant_requires_the_installed_recipe(lease):  # noqa: F811
             lifecycle.grant_deadline(lease.m, row)
 
 
+def test_renew_rechecks_grant_and_throttles_an_unchanged_grant(lease):  # noqa: F811
+    row = lease.row
+    row.update(create_at=1000)
+    row["compute"]["ttl_seconds"] = 7200
+    lease.m._store(HANDLE, row)
+    lease.m.asb.unary.return_value = spec(row, 2000)
+    assert lifecycle.renew_if_due(lease.m, HANDLE, row, 2000, 1300) == 2000
+    lease.m.asb.unary.assert_not_called()
+    assert lifecycle.renew_if_due(lease.m, HANDLE, row, 2000, 1500) == 2000
+    methods = [c.args[0] for c in lease.m.asb.unary.call_args_list]
+    assert methods[-2:] == ["EnvironmentService/ResumeManagedEnvironment", "EnvironmentService/ReadEnvironmentSpec"]
+    lease.m.asb.unary.reset_mock()
+    assert lifecycle.renew_if_due(lease.m, HANDLE, row, 2000, 1510) == 2000
+    assert lifecycle.renew_if_due(lease.m, HANDLE, row, 2000, 2001) == 2000
+    lease.m.asb.unary.assert_not_called()
+
+
 def test_timer_invalidates_the_proof_on_a_definitive_refusal(lease):  # noqa: F811
     import httpx
 

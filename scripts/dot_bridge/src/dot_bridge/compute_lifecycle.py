@@ -135,6 +135,27 @@ def checkpoint_margin(row):
     return max(60, 2 * receipt.get("duration_seconds", 0))
 
 
+def renew_if_due(manager, worker, row, grant, now):
+    """Renew a short service grant only within the user's requested lifetime."""
+    member = row["compute"]
+    requested = row["create_at"] + member["ttl_seconds"]
+    if grant >= requested or not 0 < grant - now <= 600:
+        return grant
+    previous = member.get("renewal", {})
+    if previous.get("observed_grant") == grant and 0 <= now - previous["attempt_at"] < 60:
+        return grant
+    proof(manager, worker, row, running=True)
+    local(manager, worker, row)
+    member["renewal"] = dict(attempt_at=now, observed_grant=grant)
+    manager._store(worker, row)
+    manager.asb.unary("EnvironmentService/ResumeManagedEnvironment", {"environment_id": row["environment_id"]}, timeout=20)
+    observed = grant_deadline(manager, row)
+    local(manager, worker, row)
+    member["renewal"]["verified_grant"] = observed
+    manager._store(worker, row)
+    return observed
+
+
 def maintain(manager, worker, row, *, now=None):
     """Run under this lease's operation lock after fresh ownership checks."""
     from .compute_checkpoint import copy_outputs
@@ -183,13 +204,20 @@ def maintain(manager, worker, row, *, now=None):
         except FAILURES as exc:
             if "admission" in member:
                 record_failure(manager, worker, row, exc)
+            if "ttl_seconds" in member:
+                renew_if_due(manager, worker, row, grant, now)
             raise
     else:
         checkpoint = member.get("checkpoint")
-    tick = time.time()
-    next_copy = checkpoint["verified_at"] + 300 if checkpoint else tick
     if checkpoint:
         member["checkpoint"] = checkpoint
+        manager._store(worker, row)
+    if "ttl_seconds" in member:
+        grant = renew_if_due(manager, worker, row, grant, now)
+        deadline = min(grant, row["create_at"] + member["ttl_seconds"])
+        member["grant"] = grant
+    tick = time.time()
+    next_copy = checkpoint["verified_at"] + 300 if checkpoint else tick
     margin_at = deadline - checkpoint_margin(row)
     next_due = min(deadline, next_copy, tick + RECHECK_S)
     if checkpoint and checkpoint["verified_at"] < margin_at:
@@ -227,7 +255,12 @@ def projection(home, worker, row):
     out = result(home, worker)
     out.update({"class": "dot_draft", "backend": "cloud", "observed_at": utc(time.time())})
     prefix = out["next_argv"][:-1]
-    out["checkpoint"] = row["compute"].get("checkpoint")
+    member = row["compute"]
+    if "ttl_seconds" in member and isinstance(member.get("grant"), (int, float)):
+        deadline = min(member["grant"], row["create_at"] + member["ttl_seconds"])
+        if 0 < deadline - time.time() <= 600:
+            out["warning"] = f"Compute lease ends at {utc(deadline)}. Save declared outputs now."
+    out["checkpoint"] = member.get("checkpoint")
     timer = row["compute"].get("timer")
     if isinstance(timer, dict) and type(timer.get("last_tick")) in (int, float):
         out["timer"] = {**timer, "live": 0 <= time.time() - timer["last_tick"] <= RECHECK_S * 2}
