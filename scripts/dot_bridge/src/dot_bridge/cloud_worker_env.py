@@ -68,6 +68,19 @@ RELEASE_FINGERPRINTS = {
 # Last released worker payload (0.1.12) and the preceding compute increment.
 RELEASE_WORKER = RELEASE_FINGERPRINTS["dot-bridge-v0.1.6"]
 PREVIOUS_COMPUTE_RECIPES = {"0e710a0dc3fe2c79", "5ab53c9723a4f562", "db0e0c3a10a48da0"}
+# Full install-script hash, release fingerprint and executable digest for bound leases.
+# Both releases use the current manifest verifier and system-files inventory.
+BOUND_RECIPES = {
+    "c2675f21eb0b158666ef42e9158e0c62e3fc44a82bbc8b02cab72e28f61770d7": (
+        "e761c460f83a9dc8",
+        "e14256189186b3350cd1f1130d78e510c4524ecd34d572053d3dbd857cfdc474",
+    ),
+    "439ae5ed642379ac1934184060fc118d07f144b316759f94a4a5a4774e3087ce": (
+        "a0baf7ad9107bba3",
+        "16d141457243208c1b5fbda008f2c9548a2d97c6ca7114fbfd2e145909a7cc5a",
+    ),
+}
+PREVIOUS_COMPUTE_RECIPES.update(fingerprint for fingerprint, _ in BOUND_RECIPES.values())
 POOL_PREFIX = "dot-bridge vm-pool"
 
 
@@ -1279,8 +1292,8 @@ def local_summary(spec: ConfigSpec, sources: Sources | None = None) -> dict[str,
     }
 
 
-def guest_manifest(env, environment_id, *, expected=None):
-    digest = _read_text(SOURCE_DIR / "relay/dbrelay.sha256").split()[0]
+def guest_manifest(env, environment_id, *, expected=None, relay_digest=None):
+    digest = relay_digest or _read_text(SOURCE_DIR / "relay/dbrelay.sha256").split()[0]
     argv = [
         "/bin/sh",
         "-c",
@@ -1322,16 +1335,21 @@ def name_update_calls(value, name, home=None):
             argv = ["dot_bridge", "--codex-home", str(home.resolve()), "cloudenv", verb, "--config-name", name]
             return _display_command(argv)["action"]
 
+        if home is not None:
+            # Cleanup may already have supplied the name before it learned the profile.
+            named = re.compile(r'dot_bridge cloudenv (update|verify) --config-name "' + re.escape(name) + r'"')
+            value = named.sub(command, value)
         return _UPDATE_CALL.sub(command, value)
     if isinstance(value, list):
         if (
             all(isinstance(v, str) for v in value)
             and "cloudenv" in value
             and value[value.index("cloudenv") + 1 : value.index("cloudenv") + 2] in (["update"], ["verify"])
-            and "--config-name" not in value
         ):
             at = value.index("cloudenv") + 2
-            argv = [*value[:at], "--config-name", name, *value[at:]]
+            argv = list(value)
+            if "--config-name" not in argv:
+                argv[at:at] = ["--config-name", name]
             if home is not None and "--codex-home" not in argv and argv[0] == "dot_bridge":
                 argv[1:1] = ["--codex-home", str(home.resolve())]
             return argv

@@ -2,8 +2,10 @@
 
 import hashlib
 import re
+from dataclasses import replace
 
 from .cloud_worker_env import (
+    BOUND_RECIPES,
     SHARE_PRIVATE,
     ConfigService,
     build_spec,
@@ -175,7 +177,16 @@ def proof(manager, worker, row, *, running=False):
     )
     service = ConfigService(manager.asb)
     cfg = service.read(config)
-    approved = verify_publication(manager, config, cfg, receipt.get("publication"), build_spec())
+    spec = build_spec()
+    published = receipt.get("publication")
+    require(isinstance(published, dict) and isinstance(published.get("recipe"), str), "Invalid compute publication.")
+    previous = BOUND_RECIPES.get(published["recipe"])
+    if previous:
+        script = field(cfg, "install_script")
+        require(isinstance(script, str), "Missing bound install script.")
+        spec = replace(spec, install_script=script)
+        require(spec.fingerprint == previous[0], "Stale or foreign compute publication.")
+    approved = verify_publication(manager, config, cfg, published, spec)
     require(env not in _verified_computers(manager.backend), "Draft matches an account computer.")
     status = manager.service.status(env)
     if running:
@@ -240,11 +251,17 @@ def proof(manager, worker, row, *, running=False):
     return int(rev), status
 
 
+def bound_manifest(service, env, publication):
+    previous = BOUND_RECIPES.get(publication.get("recipe"))
+    options = {"relay_digest": previous[1]} if previous else {}
+    return guest_manifest(service, env, expected=publication["manifest"], **options)
+
+
 def access(manager, worker, row):
     from .compute_portal import host_key_pin
 
     proof(manager, worker, row, running=True)
-    guest_manifest(manager.service, row["environment_id"], expected=row["compute"]["publication"]["manifest"])
+    bound_manifest(manager.service, row["environment_id"], row["compute"]["publication"])
     local(manager, worker, row)
     pin = host_key_pin(manager.service, row["environment_id"])
     if row["state"] == "running":

@@ -930,3 +930,41 @@ def test_compute_publication_uses_named_journal(lease, at_allocation):
     cloud._snapshot_pending(lease.m.home, cfg["name"]).write_text(json.dumps({"config": cfg["id"]}))
     with pytest.raises(BridgeError, match="unfinished"):
         verify()
+
+
+@pytest.mark.parametrize("revision", ["9cdc862", "fbac9fc"])
+def test_bound_recipe_survives_install(lease, monkeypatch, tmp_path, revision):
+    import io
+    import subprocess
+    import sys
+    import zipfile
+
+    # Render with both the sources and payload list actually shipped at the revision.
+    project = "scripts/dot_bridge"
+    archive = subprocess.check_output(
+        ["git", "archive", "--format=zip", revision, project + "/cloud_worker", project + "/src"]
+    )
+    zipfile.ZipFile(io.BytesIO(archive)).extractall(tmp_path)
+    previous = tmp_path / project
+    script = (
+        "import sys,json; from pathlib import Path; sys.path.insert(0,sys.argv[1]); "
+        "from dot_bridge.cloud_worker_env import build_spec; s=build_spec(Path(sys.argv[2])); "
+        "print(json.dumps([s.install_script,s.start_skill]))"
+    )
+    install, start = json.loads(
+        subprocess.check_output([sys.executable, "-IB", "-c", script, previous / "src", previous / "cloud_worker"])
+    )
+    recipe = hashlib.sha256(install.encode()).hexdigest()
+    lease.cfg.update(install_script=install, start_skill=start)
+    lease.row["compute"]["publication"]["recipe"] = recipe
+    lease.m._store(HANDLE, lease.row)
+    assert lease.m.target(HANDLE).env_id == "env-id"
+    digest = (previous / "cloud_worker/relay/dbrelay.sha256").read_text().split()[0]
+    assert any(digest in call.args[1] for call in lease.m.service.execute.call_args_list)
+    configs = [dict(lease.cfg, name=name, draft=None) for name in (cloud.CONFIG_NAME, "dot-bridge vm-pool 2")]
+    configs[1]["id"] = "asenvcfg_pool"
+    selector = cloud.ConfigService(Mock())
+    monkeypatch.setattr(selector, "list", lambda: configs)
+    assert selector.draft_candidates() == [cfg["id"] for cfg in configs]
+    monkeypatch.setattr(lease.m, "_wait", lambda *a, **kw: {"phase": "deleted"})
+    assert lease.m.stop(HANDLE)["phase"] == "deleted"

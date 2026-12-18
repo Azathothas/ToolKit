@@ -681,14 +681,14 @@ def live_proof(manager, worker, row):
     rejection, which outranks an unavailable authority, so a cached proof is never used over a refusal."""
     from concurrent.futures import ThreadPoolExecutor
 
-    from .compute_draft import guest_manifest
+    from .compute_draft import bound_manifest
     from .compute_portal import host_key_pin
 
     member = row["compute"]
     env = row["environment_id"]
     tasks = {
         "proof": lambda: proof(manager, worker, row, running=True),
-        "manifest": lambda: guest_manifest(manager.service, env, expected=member["publication"]["manifest"]),
+        "manifest": lambda: bound_manifest(manager.service, env, member["publication"]),
         "pin": lambda: host_key_pin(manager.service, env),
         "identity": lambda: compute_session.identity(manager, row),
         "grant": lambda: compute_lifecycle.grant_deadline(manager, row),
