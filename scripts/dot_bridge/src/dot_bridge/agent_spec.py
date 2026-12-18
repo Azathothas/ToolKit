@@ -338,8 +338,8 @@ SPAWN_RULE = (
 
 def spawn_description() -> str:
     return (
-        f"Start on Dot credits with {'+'.join(SOLO_INPUTS)} or {BATCH_INPUT} (<first assignment>-batch). "
-        f"{MAX_ASSIGNMENTS} assignments per spawn, {MAX_RUNNING_WORKERS} running workers total. "
+        f"Start {'+'.join(SOLO_INPUTS)} or {BATCH_INPUT} (<first assignment>-batch). Dot credits. "
+        f"{MAX_ASSIGNMENTS} assignments per spawn, {MAX_RUNNING_WORKERS} running workers total (fork_capacity). "
         "Lost reply? Reuse request_key."
     )
 
@@ -355,7 +355,7 @@ def client_platform() -> str:
 
 
 TURN_RULE = "Turn numbers count across the batch."
-SEND_DESCRIPTION = "Send a batch/worker turn (request_key)."
+SEND_DESCRIPTION = "Send batch turn. Optional request_key."
 LIST_DESCRIPTION = "List workers and unread turns."
 
 
@@ -364,22 +364,72 @@ WAIT_TEXT_DESCRIPTION = "false: UTF-8 total_bytes."
 
 
 def wait_description() -> str:
-    return "Collect pending results. total_bytes is UTF-8."
+    return "Collect pending. total_bytes in UTF-8."
+
+
+# These decisions must survive both structured and text-only compact projections.
+COMPACT_STATE_FIELDS = (
+    "partial",
+    "historical",
+    "pending_operations",
+    "outstanding_ranges",
+    "generation_state",
+    "recovery_wait",
+    "detail_call",
+    "status",
+    "question",
+    "question_current",
+    "release_warning",
+    "released",
+    "missing_outputs",
+    "next_call",
+    "next_call_template",
+    "read_cursor",
+    "ack_gap",
+    "outcome",
+    "require_fresh",
+    "allowed_unchanged",
+    "superseded_by",
+    "unchanged_since_turn",
+    "stale_outputs",
+    "freshness_unknown",
+    "error_code",
+)
+COMPACT_DECISION_FIELDS = (
+    *COMPACT_STATE_FIELDS,
+    "next_call_ref",
+    "error",
+    "settings_mismatch",
+    "settings_warning",
+    "suggested_action",
+    "retryable",
+    "retry_safe",
+    "request_key_reusable",
+    "terminal_state",
+    "retry_after_s",
+    "retry_after_ms",
+    "permitted_actions",
+    "outputs_incomplete",
+)
+
+
+def compact_decisions(entry):
+    return {key: entry[key] for key in COMPACT_DECISION_FIELDS if key in entry}
 
 
 def wait_receipt(page, generation=None):
     """Keep identity, decision flags and a safe continuation for each completion."""
     generation = page.get("generation_id", generation)
     keys = (
+        *COMPACT_STATE_FIELDS,
         "name",
         "generation_id",
         "completion_id",
         "fallback",
-        "partial",
         "batch",
         "turn",
         "member_turn",
-        "status",
+        "batch_turn",
         "confirmed",
         "total_bytes",
         "delivery",
@@ -391,23 +441,10 @@ def wait_receipt(page, generation=None):
         "turn_deadline",
         "time_left_s",
         "text_omitted",
-        "question",
-        "question_current",
-        "missing_outputs",
-        "next_call",
-        "next_call_template",
-        "read_cursor",
-        "ack_gap",
-        "outcome",
-        "require_fresh",
-        "allowed_unchanged",
-        "superseded_by",
-        "unchanged_since_turn",
-        "stale_outputs",
-        "freshness_unknown",
-        "error_code",
     )
     receipt = {k: page[k] for k in keys if page.get(k) is not None}
+    if page.get("terminal_state") or page.get("error_code") or page.get("status") in ("recovering", "needs_input"):
+        receipt.update(compact_decisions(page))
     settings = page.get("settings") or {}
     if settings.get("default_substituted_from") or settings.get("substitutions"):
         receipt["settings"] = {
@@ -429,21 +466,9 @@ def wait_receipt(page, generation=None):
         receipt["settings_mismatch"] = (
             {name: sorted(fields) for name, fields in mismatch.items()} if page.get("assignments") else sorted(mismatch)
         )
-    if page.get("error_code") == "model_unavailable":
-        receipt.update(error=page["error"], suggested_action=page.get("suggested_action"))
     if receipt.get("confirmed"):
         confirmation = receipt["confirmed"].partition(" window ")[0]
         receipt["confirmed"] = confirmation.replace("/? ? effort unverified", "/effort unverified")
-    if page.get("error_code") and (page.get("submission") in ("unknown", "rejected") or page.get("retry_safe")):
-        fields = (
-            "retry_safe",
-            "retryable",
-            "request_key_reusable",
-            "suggested_action",
-            "terminal_state",
-            "retry_after_ms",
-        )
-        receipt.update({k: page[k] for k in fields if k in page})
     if not receipt.get("next_call") and page.get("suggested_action"):
         receipt["suggested_action"] = page["suggested_action"]
     if receipt.get("status") == "outputs_incomplete":
@@ -477,13 +502,13 @@ QUESTION_RULE = (
     + "\n"
     + client_platform()
 )
-_RESULT_OPTIONS = "Read batch/member turn: last_completed=finished last_successful all ack=delivery. "
-RESULT_DESCRIPTION = _RESULT_OPTIONS + "Save full_answer/page_only. Check eof, hashes."
+_RESULT_OPTIONS = "Read batch turn/member_turn. last_completed=finished last_successful all ack=delivery. "
+RESULT_DESCRIPTION = _RESULT_OPTIONS + "Save full_answer/page_only. Check eof/hashes."
 REMOTE_RESULT_DESCRIPTION = (
-    _RESULT_OPTIONS + "file_output_disabled? extract_files returns content. Save full_answer or page_only."
+    _RESULT_OPTIONS + "file_output_disabled? Get extract_files content. Save full_answer/page_only."
 )
 ADOPT_DESCRIPTION = "Take ownership of an orphan."
-CLOSE_DESCRIPTION = "Close and archive a worker."
+CLOSE_DESCRIPTION = "Close and archive by name."
 CAPABILITIES_DESCRIPTION = "Check models and roots. refresh=true."
 
 

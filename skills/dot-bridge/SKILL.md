@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close named MCP workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=1a3011ab3bd5cfe91ddcc4fa97d1f72c39ac22af7bbbd4acc8bd6ba5bf792e85 -->
+<!-- bridge-sha256: PinnedSha256=bec3b4506734a1efb7a0b82008a01bdce23972963ec5d076160fd9c2e8cd1d7c -->
 
 # dot-bridge
 
@@ -11,7 +11,7 @@ Use dot-bridge for agent_spawn. Choose dot-bridge-operator for gateways. Choose 
 
 Before delegation, check tools/list and agent_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. Workers use their own shell.
 
-Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.11#subdirectory=scripts/dot_bridge"`. For an upgrade, add `--force` after `install`. For a checkout, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the ToolKit root.
+Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.12#subdirectory=scripts/dot_bridge"`. For an upgrade, add `--force` after `install`. For a checkout, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the ToolKit root.
 
 Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Run `dot_bridge post-install --dry-run` for each CLI home. Review the plan. Run `dot_bridge post-install`. Restart running gateways and affected clients.
 
@@ -490,7 +490,7 @@ Check `status` on short receipts. Detailed failures give `error_code`. Refusals 
 ## Version
 
 <!-- agent_spec:begin stamp -->
-Tool spec `7bbe9daec55a`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
+Tool spec `6193df8c0761`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
 <!-- agent_spec:end stamp -->
 
 ## Permissions and privacy
@@ -557,7 +557,7 @@ Check availability for `expected_generation_id, name`.
 
 The default reply covers direct workers. Check `status`, `unknown` and `stale` for incomplete checks.
 
-Check `defaults.model_status` and `defaults.model_observed_at`. `defaults.accepted_alternative` identifies a recently accepted catalog model. An omitted model can retry once. Named models stay pinned.
+Check `defaults.model_status` and `defaults.model_observed_at`. `defaults.accepted_alternative` identifies a recently accepted catalog model. After a definite rejection, fallback tries the latest accepted model first. Remaining compatible models follow in catalog order. Refused and unsuitable models are skipped. An uncertain submission stops fallback. Named models stay pinned.
 
 Account observations stay fresh for one hour. A refusal can affect default selection for six hours. Run `dot_bridge recovery reconcile REF` with `defaults.clear_ref` to clear that refusal. A later acceptance also clears it.
 
@@ -583,7 +583,7 @@ Check availability for `refresh, slot_only`.
 
 ### agent_close
 
-`Close and archive a worker.`
+`Close and archive by name.`
 
 Adopt by batch name. Close a direct member by name. Its peers keep running. Wait for a queued broadcast first. Close managed or shared room work by batch name. After a member leaves, send to the remaining members individually.
 
@@ -613,7 +613,9 @@ inputs_ready covers file staging only. It can be true before startup when you se
 
 For managed work, `exec_ready` marks the run phase. Release clears readiness. Check `env_status` for a connection before `env_exec`.
 
-Filter `agent_list` by `name` and `generation_id`. A mismatched generation returns no rows. Use `current=true` for compact rows from this session and orphans outside cleanup. Set `mine=true` to restrict results to this session. Check `queue_reason`, `queue_position` and `queued_s` for the cause, place and elapsed seconds.
+Filter `agent_list` by `name` and `generation_id`. A mismatched generation returns no rows. Use `current=true` for compact rows from this session and orphans outside cleanup. Set `mine=true` to restrict results to this session.
+
+Managed rows give a pinned list call for age and activity. Compact text preserves the recovery decision. Use `detail_call` for a pinned inspection. Check `queue_reason`, `queue_position` and `queued_s` for the cause, place and elapsed seconds.
 
 Check `assignment_status` for each worker's phase and `queue_estimate_s`. Check `limits.fork_concurrency` and `limits.fork_scope` in `agent_capabilities`. Processes share two fork slots per profile by default. Set `DOT_BRIDGE_FORK_CONCURRENCY` from 1 through 8.
 
@@ -635,7 +637,7 @@ Check availability for `compact, current, expected_generation_id, generation_id,
 
 ### agent_result
 
-Read batch/member turn: last_completed=finished last_successful all ack=delivery. Save full_answer/page_only. Check eof, hashes.
+Read batch turn/member_turn. last_completed=finished last_successful all ack=delivery. Save full_answer/page_only. Check eof/hashes.
 
     === FILE: hello.py ===
     print(1)
@@ -647,9 +649,11 @@ Read batch/member turn: last_completed=finished last_successful all ack=delivery
 
 Settle pending work and dropped submissions. Alternatively, pin a finished turn before export. Neither `allow_partial` nor `overwrite` bypasses this check.
 
-Batch reads combine the latest finished turns. Use `all=true` with the batch name. Use one assignment name with `member_turn`. Start at 1. Omit `turn` and `snapshot`. Check `omitted_from_earlier_turns` for separate file reads.
+Batch reads combine the latest finished turns. Use `all=true` with the batch name. The `turn` argument uses the batch turn, also labelled `batch_turn` on member receipts.
 
-Check `assignments[].turn`, `member_turns` and `source_span.turn`. Pin each member separately to claim results from different turns.
+Use one assignment name with `member_turn` to select by its own sequence. Start at 1. Omit `turn` and `snapshot`. Check `omitted_from_earlier_turns` for separate file reads.
+
+The values in `member_turns`, `assignments[].turn` and `source_span.turn` are batch turns. During recovery, `generation_state` and `recovery_wait` accompany available historical results. After export, follow the pinned acknowledgement call. For sparse reads, follow `outstanding_ranges` in order. Pin each member separately to claim results from different turns.
 
 Absent members show `not_in_this_turn` and the other turn number. A wrong member pin returns `available_turns`. Use `last_completed=true` for the latest finish. This includes failures even during newer work. Use `last_successful=true` for each member's latest completed turn. Members share the page limit.
 
@@ -725,7 +729,7 @@ Check availability for `ack, all, allow_partial, dest, expected_completion_id, e
 
 ### agent_send
 
-`Send a batch/worker turn (request_key).`
+`Send batch turn. Optional request_key.`
 
 Suppose helpers `edge` and `copy` finished their first turn together. Each send returns a batch turn number (`turn_scope=batch`). Keep each helper name with the returned `turn`.
 
@@ -733,6 +737,8 @@ Suppose helpers `edge` and `copy` finished their first turn together. Each send 
 - Send `agent_send(name="copy", message="Check the wording")`. If it returns turn 3, read `agent_result(name="copy", turn=3)` after completion.
 
 For `submission=unknown`, check `agent_list`. Never resend unconfirmed work. For a started turn, call `agent_wait`. After rejection, wait for the retry delay. Repeat the same send with the same key only when `request_key_reusable=true`.
+
+An unkeyed accepted spawn or send gets its own recovery key. A fresh unkeyed call starts an independent operation.
 
 A dropped send never ran. Execute its `next_call` as given. If it has `next_call_template` instead, supply the listed original arguments. Check `request_key_reusable`.
 
@@ -750,11 +756,13 @@ Check availability for `expected_generation_id, files, force, interrupt, message
 
 ### agent_spawn
 
-`Start on Dot credits with name+prompt or assignments (<first assignment>-batch). 4 assignments per spawn, 8 running workers total. Lost reply? Reuse request_key.`
+`Start name+prompt or assignments (<first assignment>-batch). Dot credits. 4 assignments per spawn, 8 running workers total (fork_capacity). Lost reply? Reuse request_key.`
 
 Use paths or inline objects for `files`. Worker network access is proxied unless disabled.
 
-Dot workers accept `context_window` from 56000 to the model maximum. Check `model_refusals` for account evidence on explicit models. For `context_window_too_small` or `context_window_too_large`, use the reported bounds. The timeout starts at admission or after staging, whichever comes later. It sets an approximate limit on model time. Cancellation and cleanup can take longer.
+Dot workers accept `context_window` from 56000 to the model maximum. Spawn and wait report `fork_capacity`. Its limit applies during fork acquisition. Before queue events, counts use selected acquisitions and that limit. Workers that already hold a fork keep running.
+
+After a default refusal, omitted models use a compatible alternative. Check `model_refusals` for account evidence on explicit models. For `context_window_too_small` or `context_window_too_large`, use the reported bounds. The timeout starts at admission or after staging, whichever comes later. It sets an approximate limit on model time. Cancellation and cleanup can take longer.
 
 Acquisition and fork use a separate startup budget. First-turn input staging has its own budget.
 
@@ -786,7 +794,7 @@ Check availability for `allow_writes, assignments, backend, context_window, effo
 
 ### agent_wait
 
-`Collect pending results. total_bytes is UTF-8.`
+`Collect pending. total_bytes in UTF-8.`
 
 After 60 seconds without a worker event following admission, `stream_status=no_events` flags silence. The turn can still finish. Its execution deadline stays in force. Check `counts` for completed, failed and cancelled members. `failed` includes `outputs_incomplete`. Count `needs_input` separately. Ignore questions with `question_current=false`.
 
@@ -800,7 +808,7 @@ Pending or interrupted receipts can show `delivery=redelivered` in the same sess
 
 Check `undelivered` and `unread_turn_count` across all turns. Resume `first_read` with `ack=true`. If a name fails validation, check `valid_names` before retrying.
 
-Use `include_text=false` for short receipts with status and UTF-8 `total_bytes`. Add `verbose=true` for `total_chars`, `first_line`, delivery details and `timing_scope`. Follow the member's `next_call` to read long questions or repair files.
+Use `include_text=false` for short receipts with status and UTF-8 `total_bytes`. Add `verbose=true` for `total_chars`, `first_line`, delivery details and `timing_scope`. Compact text keeps decision fields and a pinned `detail_call`. Compact ready waits omit empty `agents`, `closed` and `unknown` lists. Incomplete outputs keep their error and retry guidance. Follow the member's `next_call` to read long questions or repair files.
 
 `run_ms` measures admission through the terminal event. First-turn uploads can overlap execution. `member_ready_ms` measures queue entry to the member's collectible result. `batch_collection_ms` measures that same start to collection of the whole batch.
 

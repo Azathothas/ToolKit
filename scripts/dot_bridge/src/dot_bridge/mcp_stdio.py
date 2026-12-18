@@ -157,7 +157,9 @@ def _check_agent_fields(tool, args):
                 )
     if isinstance(assignments, list):
         if not 1 <= len(assignments) <= agent_spec.MAX_ASSIGNMENTS:
-            raise ValidationError(f"Provide 1 to {agent_spec.MAX_ASSIGNMENTS} assignments.")
+            raise ValidationError(
+                f"Provide 1 to {agent_spec.MAX_ASSIGNMENTS} assignments. Split larger groups across spawns."
+            )
         items.extend((f"assignments[{i}]", a) for i, a in enumerate(assignments) if isinstance(a, dict))
     names = args.get("names")
     if isinstance(names, list) and len(names) <= 32:
@@ -1107,6 +1109,19 @@ class McpDispatcher:
             text_view = (
                 _project_retries(structured, self._tools, seen_retries, text_only=True) if seen_retries else structured
             )
+            if (name == "agent_wait" and arguments.get("include_text") is False and not arguments.get("verbose")) or (
+                name == "agent_list" and arguments.get("compact") and not arguments.get("name")
+            ):
+                # Text-only consumers need the next action and its pin. Detailed
+                # measurements and member confirmations are available on targeted reads.
+                text_view = dict(text_view)
+                if name == "agent_wait" and text_view.get("ready"):
+                    for group in ("unknown", "closed", "agents"):
+                        if text_view.get(group) == []:
+                            del text_view[group]
+                for group in ("ready", "agents"):
+                    if group in text_view:
+                        text_view[group] = [_compact_text_entry(entry, group) for entry in text_view[group]]
             content = _answer_content(name, text_view) + inline
             return {"content": content, "structuredContent": structured, "isError": failed}
         except BridgeError as exc:
@@ -2655,6 +2670,7 @@ _META_KEYS = (
     "save_scope",
     "inline_incomplete",
     "inline_hint",
+    "batch_turn",
     "member_turn",
     "member_turns",
     "member_ready_ms",
@@ -2833,10 +2849,13 @@ def _reports_failure(name: str, structured: dict[str, Any]) -> bool:
             page["outcome"] = agent_spec.CANCELLED_BY_REQUEST
         else:
             page["outcome"] = "usable_draft" if usable else "worker_failure"
-        outcomes.add(page["outcome"])
+        if name != "agent_wait" or not page.get("historical"):
+            outcomes.add(page["outcome"])
     if name == "agent_wait" and pages:
         counts = dict(completed=0, failed=0, cancelled=0)
         for page in pages:
+            if page.get("historical") and not structured.get("batch_counts"):
+                continue
             for member in page.get("assignments") or [page]:
                 status = member.get("status")
                 if member.get("outputs_incomplete") or status == "outputs_incomplete":
@@ -2855,6 +2874,9 @@ def _reports_failure(name: str, structured: dict[str, Any]) -> bool:
             if counts["failed"]:
                 structured["status"] = "partial_failure" if counts["completed"] else "failed"
         structured["counts"] = counts
+        if (totals or any(p.get("historical") for p in pages)) and counts["completed"] == sum(counts.values()) > 0:
+            structured.update(status="completed", outcome="completed")
+            return False
         if structured.get("question") or counts.get("needs_input"):
             structured["status"] = "needs_input"
         elif counts.get("outputs_incomplete"):
@@ -2903,7 +2925,7 @@ def _project_retries(page, tools, seen, path="#", *, text_only=False):
                 page["next_call_template"]["unsupported_here"] = unsupported
         elif field == "next_call" and "request_key" in args:
             identity = json.dumps(call, sort_keys=True)
-            if identity in seen:
+            if identity in seen and (text_only or not page.get("pending_operations")):
                 page["next_call"] = None
                 page["next_call_ref"] = seen[identity]
                 if text_only:
@@ -2937,6 +2959,36 @@ def _project_retries(page, tools, seen, path="#", *, text_only=False):
 
 def _wire_json(obj: dict[str, Any]) -> str:
     return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+
+
+def _compact_text_entry(entry, group):
+    """Keep the decision executable for clients that display only MCP text."""
+    fields = ("name", "turn", "batch_turn", "member_turn", "phase", "unread", "generation_id", "fork_capacity")
+    short = {k: entry[k] for k in fields if k in entry}
+    short.update(agent_spec.compact_decisions(entry))
+    # A batch can have a safe result alongside an uncertain sibling. Keep that
+    # sibling's decision in text even when its ordinary status details are elided.
+    for group_name in ("assignments", "assignment_status"):
+        parts = entry.get(group_name) or ()
+        members = parts.items() if isinstance(parts, dict) else ((part["name"], part) for part in parts)
+        for name, part in members:
+            member = agent_spec.compact_decisions(part)
+            for key in ("batch_turn", "member_turn"):
+                if key in part:
+                    member[key] = part[key]
+            if member:
+                short.setdefault("assignment_status", {})[name] = member
+    if "detail_call" not in short and (pin := entry.get("generation_id")) and entry.keys() - short.keys():
+        args = dict(name=entry["name"], expected_generation_id=pin)
+        if group == "ready" and entry.get("turn"):
+            short["detail_call"] = dict(tool="agent_result", arguments=dict(args, turn=entry["turn"], verbose=True))
+        else:
+            short["detail_call"] = dict(tool="agent_list", arguments=args)
+    if (short.get("detail_call") or {}).get("arguments", {}).get("expected_generation_id") == entry.get(
+        "generation_id"
+    ):
+        short.pop("generation_id", None)  # The executable detail call already carries this pin.
+    return short
 
 
 def _answer_content(name: str, structured: dict[str, Any]) -> list[dict[str, str]]:

@@ -7858,3 +7858,62 @@ Bridge coverage 100%: 123 commands, 254 options, 25 profile verbs, 54 tools, 70 
 ```
 
 - The integration manifests, pytest counts and release disposition are in `.tmp/t57/fix35/INT111-result.md`.
+
+## TOOL-100. Integrate the 0.1.11 scorer findings for 0.1.12: ordered replay of every accepted request, queue-time model selection, effective outcomes, recovery reads, compact replies with decision fields, fork capacity, export acknowledgement and batch labels
+
+**Source** The operator, QA24, QA25, Polaris round 13 and the H7 reviews.
+**Category** tooling, **Priority** P1, **Effort** L, **Status** done
+
+---
+
+## Problem
+
+When an owner exited before admission, recovery could replay the spawn and
+report delivery complete while an accepted send never ran. An omitted-model
+turn could change its substitute between queueing and admission. Compact
+replies used most of a client's context for four workers.
+
+## Premise
+
+MEASURED on the 0.1.11 install on 2026-12-18 UTC. Polaris round 13 lost a
+queued follow-up after an owner kill. The blind Opus round measured an
+18.5k-character compact listing for four workers.
+
+## Approach
+
+Persist every accepted operation with a durable identity in `agents.py` and
+carry the ordered set through adoption in `rescue.py`. Pin the selection at
+queue time and recheck refusals at admission. Build compact text from an
+explicit list of decision fields in `mcp_stdio.py`.
+
+## Consumers
+
+The tagged CLI, Codex and Claude Code MCP clients, and the generated profile
+guides consume these contracts. Clients executing recovery advice must handle
+both literal calls and templates. See [Bridge installation](../docs/consumers.md).
+
+## Prove
+
+Run from `scripts/dot_bridge` in the project environment.
+
+```powershell
+.venv/Scripts/python.exe -m dot_bridge.docs --check
+.venv/Scripts/python.exe -m pytest -o addopts= -q tests/test_fix36_h5.py tests/test_fix36_h7.py
+```
+
+Require exit zero, complete documentation coverage and passing replay,
+selection, outcome and compact-reply regressions.
+
+## Closing
+
+**Closed 2026-12-18T04:57:00Z.** Assembled the 0.1.12 checkout for release and rescoring.
+
+- MEASURED locally on 2026-12-18 (Kathmandu) with the documentation check.
+
+```text
+Bridge coverage 100%: 123 commands, 254 options, 25 profile verbs, 54 tools, 70 variants, 25 routes, 171 inputs, 239 files, 223 codes, 976 examples
+```
+
+- MEASURED locally on 2026-12-18 with `doc_spec.listings()` and UTF-8 JSON. Eight stdio results measured 8,023 bytes. Eight HTTP results measured 7,990 to 8,041 bytes.
+- MEASURED locally on 2026-12-18 with the three integration shards: 206 files, 5,486 passed, seven skipped and zero failures.
+- The integration manifests, failure decisions and pytest counts are in `.tmp/t57/fix36/INT112-result.md`.

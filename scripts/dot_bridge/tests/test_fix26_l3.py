@@ -32,11 +32,27 @@ def test_four_finished(dispatcher):
     assert len(out["ready"]) == 4
     # Measure both copies with the server's JSON encoding, including the pinned calls.
     wire = mcp_stdio._wire_json(out)
-    assert wire == result["content"][0]["text"] and json.loads(wire) == out
+    short_wire = result["content"][0]["text"]
+    assert len(short_wire.encode()) <= len(wire.encode())
+    for short, page in zip(json.loads(short_wire)["ready"], out["ready"], strict=True):
+        assert short["name"] == page["name"] and short["status"] == page["status"]
+        assert short["next_call"] == page["next_call"]
+        detail = short["detail_call"]
+        assert detail == dict(
+            tool="agent_result",
+            arguments=dict(
+                name=page["name"], turn=page["turn"], expected_generation_id=page["generation_id"], verbose=True
+            ),
+        )
+        assert call(d, "result", **detail["arguments"])["completion_id"] == page["completion_id"]
     # Each ready item now explicitly identifies its file delivery modes.
     assert all(page["delivery_modes"] == [] for page in out["ready"])
     timing_bytes = sum(len(f',"{key}":{page[key]}') for page in out["ready"] for key in ("queued_ms", "duration_ms"))
-    assert len(wire.encode()) - timing_bytes <= 1800 + 4 * (len(',"delivery_modes":[]') + len("preview") - len("first"))
+    capacity = ',"fork_capacity":{"limit":2,"running_now":0,"queued":0}'
+    assert capacity in wire
+    assert len(wire.encode()) - timing_bytes - len(capacity) <= 1800 + 4 * (
+        len(',"delivery_modes":[]') + len("preview") - len("first")
+    )
     for page in out["ready"]:
         assert page["next_call"]["arguments"]["expected_generation_id"] == page["generation_id"]
         assert {"name", "turn", "confirmed", "status", "total_bytes", "delivery"} <= page.keys()
@@ -237,7 +253,17 @@ def test_compact_missing(dispatcher):
     call(d, "spawn", name="job", prompt="work", outputs=["missing"])
     page = tool(d, "wait", include_text=False, timeout=2)["structuredContent"]["ready"][0]
     timing = sum(len(f', "{key}": {page[key]}') for key in ("queued_ms", "duration_ms") if key in page)
-    assert len(json.dumps(page)) - timing <= 500
+    # H7c carries the failure decision in both representations. Bound its exact
+    # contents and keep the original budget for the rest of the receipt.
+    decision = dict(
+        error="Declared FILE blocks missing.",
+        suggested_action="Read 'job' turn 1 with agent_result.",
+        retryable=False,
+        retry_safe=False,
+        outputs_incomplete=True,
+    )
+    assert {key: page[key] for key in decision} == decision
+    assert len(json.dumps({k: v for k, v in page.items() if k not in decision})) - timing <= 500
     assert page["missing_outputs"] == ["missing"] and page["status"] == "outputs_incomplete"
     assert page["next_call"]["tool"] == "agent_result" and page["next_call"]["arguments"]["ack"]
     read = tool(d, "result", **page["next_call"]["arguments"])["structuredContent"]
@@ -551,6 +577,8 @@ def test_submission_argument_names(dispatcher, keyed):
     call(d, "spawn", **args)
     finish_batch(d, "job")
     saved = snapshot(d)["original_calls"]["1"]
+    if not keyed:
+        assert len(bytes.fromhex(saved.pop("replay_key"))) == 16
     assert saved == dict(
         tool="spawn",
         required=sorted(args),
@@ -560,7 +588,9 @@ def test_submission_argument_names(dispatcher, keyed):
     send = dict(name="right", message="more", files=[], outputs=["hello.txt"], root_index=0)
     call(d, "send", **send)
     finish_batch(d, "job", 2)
-    assert snapshot(d)["original_calls"]["2"] == dict(tool="send", required=sorted(send))
+    follow = snapshot(d)["original_calls"]["2"]
+    assert len(bytes.fromhex(follow.pop("replay_key"))) == 16
+    assert follow == dict(tool="send", required=sorted(send))
 
 
 def test_arguments_before_dispatch_and_in_queue(dispatcher, monkeypatch):
@@ -587,9 +617,11 @@ def test_arguments_before_dispatch_and_in_queue(dispatcher, monkeypatch):
         assert pending["submissions"]["1"]["job"]["state"] == "prepared"
         for number, args in [("1", first), ("2", second)]:
             assert pending["original_calls"][number].pop("arguments") == {k: v for k, v in args.items() if k != "files"}
+        first_key, second_key = (pending["original_calls"][n]["replay_key"] for n in ("1", "2"))
+        assert first_key != second_key and all(len(bytes.fromhex(k)) == 16 for k in (first_key, second_key))
         assert pending["original_calls"] == {
-            "1": dict(tool="spawn", required=sorted(first), model_inputs={"job": {}}),
-            "2": dict(tool="send", required=sorted(second)),
+            "1": dict(tool="spawn", required=sorted(first), model_inputs={"job": {}}, replay_key=first_key),
+            "2": dict(tool="send", required=sorted(second), replay_key=second_key),
         }
     finally:
         release.set()

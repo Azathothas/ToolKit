@@ -186,13 +186,18 @@ def scope(home):
         return None
 
 
-def _read(path):
+def _read(path, *, strict=False):
     try:
         data = json.loads(path.read_text(encoding="utf8"))
         if isinstance(data, dict) and data.get("version") == 1 and isinstance(data.get("accounts"), dict):
             return data["accounts"]
-    except (OSError, ValueError):
+        if strict:
+            raise ValueError("Invalid account store.")
+    except FileNotFoundError:
         pass
+    except (OSError, ValueError):
+        if strict:
+            raise
     return {}
 
 
@@ -200,13 +205,17 @@ def _path(home, code):
     return home / ".dot_bridge" / f"{code}.json"
 
 
-def _update(home, code, key, change):
+def _store_lock(path):
     from .analytics import _ensure_private_dir
 
+    _ensure_private_dir(path.parent)
+    return FileLock(str(path) + ".lock", timeout=3)
+
+
+def _update(home, code, key, change):
     path = _path(home, code)
     try:
-        _ensure_private_dir(path.parent)
-        with FileLock(str(path) + ".lock", timeout=3):
+        with _store_lock(path):
             accounts = _read(path)
             old = accounts.get(key, {})
             new = change(old)

@@ -240,7 +240,15 @@ def _one_setting(model, effort, window, home, catalog=None):
     return model, effort.strip().lower(), window
 
 
-def validate_dots(args: dict, home: Path | None = None, catalog=None) -> tuple[str, str, int | None, dict[str, dict]]:
+def validate_dots(
+    args: dict,
+    home: Path | None = None,
+    catalog=None,
+    *,
+    alternatives=None,
+    refused_model=DEFAULT_MODEL,
+    rejection_reasons=None,
+) -> tuple[str, str, int | None, dict[str, dict]]:
     """(model, effort, window, per-assignment settings). Without `effort` the model's catalog default
     is used (else medium). An assignment may carry its own model, effort and context_window; the
     spawn-level values are the defaults. The per-assignment dict is empty when no assignment overrides.
@@ -262,8 +270,7 @@ def validate_dots(args: dict, home: Path | None = None, catalog=None) -> tuple[s
         raise ValidationError("No visible model is available.")
     slugs = {r["slug"] for r in rows}
 
-    def setting(item):
-        requested = item.get("model", args.get("model", DEFAULT_MODEL))
+    def resolve(item, requested):
         resolved, level, size, mapping = resolve_model(
             aliases,
             requested,
@@ -277,7 +284,45 @@ def validate_dots(args: dict, home: Path | None = None, catalog=None) -> tuple[s
             raise ValidationError("The alias target is unavailable.")
         return (*checked, mapping)
 
-    model, effort, window, alias = setting({})
+    def setting(item):
+        requested = item.get("model", args.get("model"))
+        if requested is not None or alternatives is None:
+            return resolve(item, DEFAULT_MODEL if requested is None else requested)
+        failures = []
+        for candidate in alternatives:
+            try:
+                selected = resolve(item, candidate)
+                requested_window = item.get("context_window", args.get("context_window"))
+                if type(requested_window) is int and selected[2] != requested_window:
+                    raise ValidationError(
+                        f"The requested context_window of {requested_window} exceeds the {selected[2]} tokens "
+                        f"available on {candidate}.",
+                        code="context_window_too_large",
+                        details={"minimum": spec.DOTS_CONTEXT_WINDOW_MIN, "maximum": selected[2]},
+                    )
+                return selected
+            except ValidationError as exc:
+                failures.append(exc)
+        reasons = [f"{model}: {error}" for model, error in zip(alternatives, failures, strict=True)]
+        reasons.extend(f"{model}: {reason}" for model, reason in (rejection_reasons or {}).items())
+        first = failures[0] if failures else None
+        raise ValidationError(
+            f"Alternatives considered: {' '.join(reasons) or 'none in this profile.'} "
+            f"The selected model {refused_model} was refused.",
+            code=first.code if first else "model_unavailable",
+            details=first.details if first else None,
+        ) from first
+
+    # Every assignment with settings of its own can override an otherwise invalid
+    # inherited effort or window. Use a real member as the baseline in that case.
+    if (
+        alternatives
+        and assignments
+        and all(any(k in a for k in ("model", "effort", "context_window")) for a in assignments)
+    ):
+        model, effort, window, alias = assignment_setting(0, assignments[0], setting)
+    else:
+        model, effort, window, alias = setting({})
     per: dict[str, dict] = {}
     for index, a in enumerate(assignments or [{"name": args.get("name")}]):
         if a.get("ephemeral") is False:
@@ -1061,6 +1106,7 @@ def run_dot_workers(
         for name in helpers
     }
 
+    sessions = {}
     if checkpoint := row.get("_checkpoint"):
         for member, startup in startups.items():
             startup.checkpoint = lambda state, thread, turn, h=member: checkpoint(h, state, thread, turn)
@@ -1107,8 +1153,10 @@ def run_dot_workers(
             activity(name, "status", "starting")
         if row["turn"] > 1 and not known.get(name) and not _can_replace(row, name):
             raise BridgeError("Missing worker history. Close and respawn.", code="worker_lost")
-        if (substitute := row.get("_substitute")) and (
-            settings := substitute(name, per[name]["model"], refusal_time=None)
+        if (
+            not known.get(name)
+            and (substitute := row.get("_substitute"))
+            and (settings := substitute(name, per[name]["model"], refusal=None))
         ):
             per[name] = settings
         return pool.acquire(
@@ -1127,7 +1175,7 @@ def run_dot_workers(
     # Creation is the slow step (a fork takes seconds), so helpers are acquired concurrently.
     with ThreadPoolExecutor(max_workers=len(helpers)) as executor:
         futures = {name: executor.submit(acquire, name) for name in helpers}
-    sessions, failures = {}, {}
+    failures = {}
     for name, future in futures.items():
         try:
             sessions[name] = future.result()
@@ -1316,6 +1364,7 @@ def run_dot_workers(
             outcomes[name] = {"status": "failed", "error_code": exc.code, "text": ""}
             if (
                 exc.code == "model_unavailable"
+                and not isinstance(exc, ValidationError)
                 and startup.turn_created is False
                 and (getattr(exc, "before_dispatch", False) or rejected_before_commit(exc))
             ):
@@ -1526,24 +1575,24 @@ def run_dot_workers(
         uploaders = []
         try:
             substitute = row.get("_substitute")
-            refusal_time = None
-            for attempt in range(2):
-                alternative = substitute(name, per[name]["model"], refusal_time=refusal_time) if substitute else None
-                if attempt and not alternative:
+            refusal = None
+            while True:
+                alternative = substitute(name, per[name]["model"], refusal=refusal) if substitute else None
+                if refusal is not None and not alternative:
                     break
                 if alternative:
                     per[name] = alternative
                     sessions[name].requested.update(alternative)
                     fresh.pop(name, None)
                     startups[name].cause = None
-                    if attempt:
+                    if refusal is not None:
                         startups[name].admitted_at = None
                         startups[name].turn_created = False
                         uploads.pop(name, None)
                 drive(name, cancel_upload, uploaders)
-                if not outcomes[name].get("refused_before_execution") or startups[name].stop.is_set() or attempt:
+                if not outcomes[name].get("refused_before_execution") or startups[name].stop.is_set():
                     break
-                refusal_time = _utc_now_iso()
+                refusal = startups[name].cause
                 cancel_upload.set()
                 for uploader in uploaders:
                     uploader.join()
@@ -1619,6 +1668,7 @@ def run_dot_workers(
             "status": stages[name],
             "error_code": diagnostics[name]["error_code"],
             "completed_at": outcomes[name]["completed_at"],
+            **({"model_error": str(isolated[name])} if diagnostics[name]["error_code"] == "model_unavailable" else {}),
             "diagnostics": diagnostics[name],
         }
         if on_part and len(helpers) > 1:

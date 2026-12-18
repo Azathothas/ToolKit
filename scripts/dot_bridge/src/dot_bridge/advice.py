@@ -11,6 +11,11 @@ DELIVERED = "Delivery complete."
 UNCERTAIN_START = "The bridge failed with no tokens recorded, and the turn may or may not have started."
 
 
+def ordered_retries(items):
+    """A replacement keeps its original queue position across another owner exit."""
+    return sorted((i for i in items if i.get("unsent")), key=lambda i: i.get("accepted_turn", i["turn"]))
+
+
 def decide(facts):
     """Return (tool call or None, reason). Each pass checks *all* members before the next rule."""
     name = facts["name"]
@@ -124,26 +129,26 @@ def decide(facts):
             return dict(tool="agent_send", arguments=args), cause
     if facts.get("cleanup_pending") and not facts.get("member"):
         return dict(tool="agent_close", arguments=target), "Repeat close to reconcile this generation."
-    for item in items:  # 10
-        if retry := item.get("unsent"):
-            if item.get("send_blocked"):
-                return None, item["send_blocked"]
-            if retry.get("repeated"):
-                if (
-                    retry.get("tool") == "agent_spawn"
-                    and not facts.get("member")
-                    and not any(i.get("uncertain") for i in items)
-                    and facts.get("retire")
-                ):
-                    return dict(
-                        tool="agent_close", arguments=target
-                    ), "Startup failed again. Close this generation before a new spawn."
-                return None, "The retry was not submitted. Review the original arguments before trying again."
-            args = dict(retry.get("arguments", {}))
-            args.update(pin)
-            call = dict(tool=retry["tool"], arguments=args, template=True, required=list(retry["required"]))
-            key = "the same request_key" if retry.get("reusable") else "the supplied fresh request_key"
-            return call, f"Call {retry['tool']} with the original arguments and {key}. Only unsent work will run."
+    for item in ordered_retries(items):  # 10
+        retry = item["unsent"]
+        if item.get("send_blocked"):
+            return None, item["send_blocked"]
+        if retry.get("repeated"):
+            if (
+                retry.get("tool") == "agent_spawn"
+                and not facts.get("member")
+                and not any(i.get("uncertain") for i in items)
+                and facts.get("retire")
+            ):
+                return dict(
+                    tool="agent_close", arguments=target
+                ), "Startup failed again. Close this generation before a new spawn."
+            return None, "The retry was not submitted. Review the original arguments before trying again."
+        args = dict(retry.get("arguments", {}))
+        args.update(pin)
+        call = dict(tool=retry["tool"], arguments=args, template=True, required=list(retry["required"]))
+        key = "the same request_key" if retry.get("reusable") else "the supplied fresh request_key"
+        return call, f"Call {retry['tool']} with the original arguments and {key}. Only unsent work will run."
     uncertain = [i for i in items if i.get("uncertain")]
     # Count each outstanding declaration. If two members owe the same path and one
     # arrives during close, the next close must cover only the remaining occurrence.
@@ -181,6 +186,19 @@ def guidance(facts):
     if call is None and reason == DELIVERED and not facts.get("batch_counts"):
         return dict(next_call=None, suggested_action=reason)
     out = dict(next_call=call, suggested_action=reason, retryable=False, retry_safe=False)
+    if call is None:
+        blocked = next((i for i in facts.get("items", ()) if i.get("uncertain") or i.get("unsent")), None)
+        if blocked:
+            out["detail_call"] = read_call(facts, blocked["name"], blocked["turn"], verbose=True)
+    if facts.get("pending_operations"):
+        out["pending_operations"] = facts["pending_operations"]
+    if facts.get("recovering"):
+        out.update(
+            generation_state="recovering",
+            recovery_wait=dict(
+                tool="agent_wait", arguments=dict(names=[facts["name"]], expected_generation_id=facts["id"])
+            ),
+        )
     if counts := facts.get("batch_counts"):
         out["batch_counts"] = counts
     if outstanding := facts.get("outstanding"):
@@ -192,7 +210,9 @@ def guidance(facts):
                 and item["turn"] == call["arguments"]["turn"]
                 and item["name"] == call["arguments"]["name"]
             ):
-                out.update(ack_gap=item["ack_gap"], read_cursor=item["cursor"])
+                out.update(
+                    ack_gap=item["ack_gap"], read_cursor=item["cursor"], outstanding_ranges=item["outstanding_ranges"]
+                )
                 break
     if facts.get("lost") and call:
         out["terminal_state"] = "owner_lost"
@@ -201,7 +221,7 @@ def guidance(facts):
         if question:
             out["question"] = question
         else:
-            retry = next((i["unsent"] for i in facts["items"] if i.get("unsent")), {})
+            retry = next((i["unsent"] for i in ordered_retries(facts["items"])), {})
             out.update(retryable=True, retry_safe=True, request_key_reusable=bool(retry.get("reusable")))
     if call and call.get("template"):
         out.update(call_fields(call))

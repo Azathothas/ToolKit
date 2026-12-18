@@ -105,7 +105,7 @@ def test_unconfirmed_cancel():
         agents._compact_one(
             dict(status="cancelled", model_accepted=False, context_window=258400, context_window_mismatch=True)
         )
-        == "unconfirmed"
+        == "Settings unconfirmed because the turn was cancelled."
     )
 
 

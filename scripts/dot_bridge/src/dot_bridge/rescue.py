@@ -185,34 +185,75 @@ def rejected(turn, member):
     )
 
 
+def replacement_turn(row, t, member):
+    """Only a verified reservation links two submissions. Later text is never proof."""
+    for number, call in row.get("original_calls", {}).items():
+        if call.get("retry_of") == t["turn"] and member in call.get("retry_members", [call.get("member")]):
+            return int(number)
+    evidence = t.get("submission_evidence") or {}
+    key = (evidence.get(member) or {}).get("request_key")
+    if not key and member == row["name"] and evidence:
+        key = next(iter(evidence.values())).get("request_key")
+    if not key:
+        key = row.get("original_calls", {}).get(str(t["turn"]), {}).get("replay_key")
+    if not key:
+        return None
+    number = (row.get("send_receipts", {}).get(key) or {}).get("turn")
+    if number and number > t["turn"]:
+        return number
+    return next(
+        (
+            other["turn"]
+            for other in reversed(row.get("turns", ()))
+            if other["turn"] > t["turn"]
+            and any(entry.get("request_key") == key for entry in other.get("submission_evidence", {}).values())
+        ),
+        None,
+    )
+
+
 def prune_replay_arguments(row):
     """Keep replay payloads only for the current retriable work of each member."""
     calls = row.get("original_calls", {})
     if not any("arguments" in call for call in calls.values()):
         return
-    targets = row.get("inflight", {}).copy()
-    finished = set()
-    for turn in row.get("turns", ()):
-        key = str(turn["turn"])
-        targets[key] = turn.get("helpers") or turn.get("parts") or row.get("helpers") or [row["name"]]
-        if turn.get("status") in ("completed", "needs_input") or turn.get("follow_up") == "superseded":
-            finished.add(key)
-    latest = {}
-    for key, names in targets.items():
-        for name in names:
-            latest[name] = max(latest.get(name, 0), int(key))
+    records = {str(t["turn"]): t for t in row.get("turns", ())}
     for key, call in calls.items():
         if "arguments" not in call:
             continue
-        if (
-            row.get("closing")
-            or key in finished
-            or targets.get(key)
-            and all(latest[h] > int(key) or h in row.get("released_names", ()) for h in targets[key])
-        ):
+        record = records.get(key, {})
+        finished = (
+            record.get("status") in ("completed", "needs_input") or record.get("outcome") == "cancelled_by_request"
+        )
+        replaced = bool(record) and all(replacement_turn(row, record, h) for h in members(row, record))
+        if row.get("closing") or finished or replaced:
             call.pop("arguments")
         else:
             call["arguments"] = advice.bounded_arguments(call["arguments"])
+
+
+def _ambiguous_legacy_retry(row, turn, member, turns):
+    calls = row.get("original_calls", {})
+    original = calls.get(str(turn["turn"]), {})
+    if original.get("replay_key"):
+        return False
+    for later in turns:
+        if later["turn"] <= turn["turn"] or later.get("follow_up") == "dropped" or member not in members(row, later):
+            continue
+        call = calls.get(str(later["turn"]), {})
+        if call.get("retry_of") or call.get("replay_key"):
+            continue
+        if call.get("tool") and original.get("tool") and call["tool"] != original["tool"]:
+            continue
+        return True
+    return False
+
+
+def _accepted_turn(row, number):
+    calls = row.get("original_calls", {})
+    while (prior := calls.get(str(number), {}).get("retry_of")) and 0 < prior < number:
+        number = prior
+    return number
 
 
 def retry_fields(row, turn, member):
@@ -240,13 +281,24 @@ def retry_fields(row, turn, member):
     if reusable and receipt.get("request_key"):
         args["request_key"] = receipt["request_key"]
     elif not reusable:
-        args["request_key"] = retry_key(row, member, turn["turn"], "spawn" if spawn else "send")
+        target = args["name"]
+        original_target = saved.get("arguments", {}).get("name", row["name"])
+        # Selective member retries have different arguments from the batch reservation.
+        stored_key = saved.get("replay_key") if target == original_target else None
+        if spawn and row.get("held_workspace") and len(row["helpers"]) > 1:
+            stored_key = None
+        retry_target = target if turn.get("follow_up") == "dropped" else member
+        args["request_key"] = stored_key or retry_key(row, retry_target, turn["turn"], "spawn" if spawn else "send")
     return dict(
         tool="agent_spawn" if spawn else "agent_send",
         arguments=args,
         required=list(dict.fromkeys(required)),
         reusable=reusable,
-        repeated=saved.get("retry", False),
+        repeated=bool(
+            saved.get("retry")
+            and not (turn.get("status") == "interrupted" and turn.get("error_code") == "not_submitted")
+            and not (turn.get("follow_up") == "dropped" and turn.get("error_code") == "cancelled")
+        ),
     )
 
 
@@ -290,7 +342,22 @@ def observations(row, store):
                 unsent = False
                 item.update(uncertain=True, inspected=h in row.get("inspected", {}).get(key, ()))
             if unsent and not cancelled and receipt.get("state") not in ("admitted", "dispatching"):
-                if latest.get(h, number) <= number and (h, number) not in repairs:
+                replacement = replacement_turn(row, t, h)
+                if (
+                    not replacement
+                    and not receipt.get("request_key")
+                    and latest.get(h, number) > number
+                    and _ambiguous_legacy_retry(row, t, h, turns)
+                ):
+                    # Legacy records can prove non-admission of the first attempt
+                    # without identifying a subsequent manual retry.
+                    item.update(
+                        uncertain=True, legacy_submission=True, inspected=h in row.get("inspected", {}).get(key, ())
+                    )
+                    yield item
+                    continue
+                if not replacement and (h, number) not in repairs:
+                    item["accepted_turn"] = _accepted_turn(row, number)
                     retry = item["unsent"] = retry_fields(row, t, h)
                     if (
                         retry["tool"] == "agent_spawn"
@@ -364,6 +431,17 @@ def observations(row, store):
                     if cursor > offset:
                         item["ack_gap"] = dict(offset=offset, end=spans[0][0] if spans else cursor)
                         item["cursor"] = cursor
+                        ranges = []
+                        if cursor < len(body):
+                            ranges.append(dict(action="read", offset=cursor, end=len(body)))
+                        gap = offset
+                        for start, stop in spans:
+                            if gap < start:
+                                ranges.append(dict(action="acknowledge", offset=gap, end=start))
+                            gap = max(gap, stop)
+                        if gap < cursor:
+                            ranges.append(dict(action="acknowledge", offset=gap, end=cursor))
+                        item["outstanding_ranges"] = ranges
                         if cursor < len(body):
                             item["offset"] = cursor
                         else:

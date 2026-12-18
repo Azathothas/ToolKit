@@ -98,9 +98,10 @@ def test_account_default(dispatcher, tmp_path, monkeypatch):
     spawn("refusal")
     assert call(d, "result", name="refusal")["error_code"] == "model_unavailable"
     assert caps()["model_status"] == "refused"
-    unchanged = spawn("no-alt")["structuredContent"]
-    assert unchanged["model"] == MODEL
-    assert call(d, "result", name="no-alt")["error_code"] == "model_unavailable"
+    # Sol is in the catalog even though the fixture has no prior successful alternative.
+    candidate = spawn("catalog-alt")["structuredContent"]
+    assert candidate["model"] == ALT and candidate["settings"]["default_substituted_from"] == MODEL
+    assert call(d, "result", name="catalog-alt")["error_code"] == "model_unavailable"
     bundle.asb.script = respond("ok")
     spawn("alternative", model=ALT)
     assert caps()["accepted_alternative"] == ALT

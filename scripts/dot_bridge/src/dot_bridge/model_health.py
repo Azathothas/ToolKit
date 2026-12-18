@@ -6,11 +6,12 @@ from __future__ import annotations
 import hashlib
 import re
 import time
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
 from . import dot_limits
-from .errors import ModelUnavailableError
+from .errors import BridgeError, ModelUnavailableError
 
 STORE = "worker-model-health"
 TTL_S = 3600
@@ -82,6 +83,52 @@ def _recent_catalog(row, now):
     return []
 
 
+class RecordedModelRefusal(BridgeError):
+    code = "model_unavailable"
+
+    def __init__(self, model, observed_at):
+        super().__init__(f"{model}: previously refused by the account.")
+        self.observed_at = observed_at
+
+
+@contextmanager
+def dispatch_guard(home, model, catalog):
+    """Order a durable dispatch marker against all writers of account model health."""
+    path = dot_limits._path(home, STORE)
+    with dot_limits._store_lock(path):
+        key = dot_limits.scope(home)
+        try:
+            account = dot_limits._read(path, strict=True).get(key, {})
+        except ValueError as exc:
+            raise BridgeError("Unreadable model health at admission.", code="invalid_registry") from exc
+        health = _default_health(account, time.time(), model, catalog, key)
+        if health["model_status"] == "refused" or health["effective_reason"] == "model_unavailable":
+            raise RecordedModelRefusal(model, health["selection_observed_at"])
+        yield
+
+
+def rejection_reason(refusal):
+    if isinstance(refusal, RecordedModelRefusal):
+        return "previously refused by the account."
+    codes = [refusal.code]
+    for label, field in (("RPC", "rpc_code"), ("HTTP", "status_code"), ("service", "codex_error_info")):
+        value = getattr(refusal, field, None)
+        if value is not None and re.fullmatch(r"[A-Za-z0-9_.-]{1,128}", str(value)):
+            codes.append(f"{label} {value}")
+    return f"rejected at admission ({', '.join(codes)})."
+
+
+def alternatives(health, rejected):
+    """Prefer the last accepted alternative, then use visible catalog order."""
+    reasons = dict.fromkeys(health["refused_alternatives"], "previously refused by the account.")
+    reasons.update(rejected)
+    # The first rejection starts fallback. Later rejections advance in catalog
+    # order even if another catalog entry also has an old successful observation.
+    preferred = health.get("accepted_alternative") if len(rejected) <= 1 else None
+    order = dict.fromkeys([preferred, *health["catalog_alternatives"]])
+    return [model for model in order if model and model not in reasons], reasons
+
+
 def default_health(home, model, rows, *, on_refusal=False):
     key = dot_limits.scope(home)
     return _default_health(_row(home, key), time.time(), model, rows, key, on_refusal)
@@ -103,6 +150,7 @@ def _default_health(row, now, model, rows, key, on_refusal=False):
         "model_observed_at": datetime.fromtimestamp(observation["at"], UTC).isoformat() if observation else None,
     }
     if on_refusal or "since" in observation:
+        result["refused_alternatives"] = [m for m in catalog if m != model and "since" in history.get(m, {})]
         result["catalog_alternatives"] = [m for m in catalog if m != model and "since" not in history.get(m, {})]
     effective = model
     if accepted:

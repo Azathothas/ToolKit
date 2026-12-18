@@ -14,7 +14,7 @@ import time
 import uuid
 from collections import Counter, deque
 from concurrent.futures import CancelledError
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar, copy_context
 from datetime import UTC, datetime
 from pathlib import Path
@@ -24,7 +24,7 @@ from filelock import FileLock, Timeout
 
 from . import advice as decisions
 from . import agent_spec as spec_mod
-from . import delivery_files, delivery_ledger, dot_limits, rescue, retained_inputs
+from . import delivery_files, delivery_ledger, dot_limits, model_health, rescue, retained_inputs
 from .activity import Changes, LiveActivity, Steering
 from .analytics import _ensure_private_dir
 from .arguments import check_assignment_names, codex_settings
@@ -573,6 +573,71 @@ RECOVERY_NOTE = (
 )
 
 
+def _compact_receipt(page):
+    """Leave full member evidence on the pinned result and targeted roster."""
+    for key in ("member_actions", "windows", "lifecycle", "guarantees", "usage", "timing"):
+        page.pop(key, None)
+    settings = page.pop("settings", None) or {}
+    changes = {
+        k: v
+        for k, v in settings.items()
+        if k
+        in (
+            "default_substituted_from",
+            "default_substituted_to",
+            "reason",
+            "refused_at",
+            "refused_model",
+            "substitutions",
+        )
+    }
+    if changes:
+        page["settings"] = changes
+    if page.get("suggested_action") == "Work or file collection is pending. Wait for completion.":
+        page.pop("suggested_action")
+    fields = (
+        "name",
+        "status",
+        "phase",
+        "turn",
+        "member_turn",
+        "batch_turn",
+        "queue_reason",
+        "queue_position",
+        "confirmed",
+        "error_code",
+        "completion_id",
+        "fallback",
+        "question_current",
+        "outputs_incomplete",
+        "unread",
+        "first_line",
+        "delivery",
+        "delivery_modes",
+    )
+    for part in [*(page.get("assignment_status") or {}).values(), *(page.get("assignments") or [])]:
+        if isinstance(part, dict):
+            keep = set(fields).union(spec_mod.COMPACT_DECISION_FIELDS)
+            call = part.get("next_call") or {}
+            args = call.get("arguments") or {}
+            ordinary = {
+                "agent_wait": "Work or file collection is pending. Wait for completion.",
+                "agent_result": f"Read {args.get('name')!r} turn {args.get('turn')} with agent_result.",
+            }
+            if (
+                part.get("status") in ("running", "completed")
+                and not part.get("error_code")
+                and not part.get("terminal_state")
+                and call.get("tool") in ordinary
+                and part.get("suggested_action") == ordinary[call["tool"]]
+            ):
+                keep.difference_update(("suggested_action", "next_call"))
+                if part.get("retryable") == page.get("retryable"):
+                    keep.discard("retryable")
+            for key in part.keys() - keep:
+                del part[key]
+
+
 def _compact_one(c: dict) -> str:
     if not isinstance(c, dict):
         return "?"
@@ -580,6 +645,8 @@ def _compact_one(c: dict) -> str:
         return "Recovered without model or effort confirmation." + (
             " Instructions unverified." if c.get("instructions") == "unverified" else ""
         )
+    if c.get("status") == "cancelled" and (not c.get("model") or c.get("model_accepted") is False):
+        return "Settings unconfirmed because the turn was cancelled."
     verified = turn_confirmation(c)
     if verified is not c and not any(verified.get(k) for k in ("model", "effort", "context_window")):
         return "unconfirmed"
@@ -627,6 +694,24 @@ def compact_settings(settings) -> str | None:
     if len(confirmed) == 1:
         return _compact_one(next(iter(confirmed.values())))
     return "; ".join(f"{name}: {_compact_one(c)}" for name, c in confirmed.items())
+
+
+# Turn kinds that carry a user message to a worker. Each goes through omitted-model selection and its guard.
+ADMITTED_KINDS = ("spawn", "send", "interrupt")
+
+
+def _strip_hint(found, expected):
+    """The shared leading folder whose removal makes the extracted paths equal expected_files, if any."""
+    parts = [path.split("/") for path in found]
+    if not parts or not expected:
+        return None
+    depth = 0
+    while all(len(p) > depth + 1 for p in parts) and len({p[depth] for p in parts}) == 1:
+        depth += 1
+    for cut in range(depth, 0, -1):
+        if {"/".join(p[cut:]) for p in parts} == set(expected):
+            return "/".join(parts[0][:cut])
+    return None
 
 
 def _routing(record, assignment=None):
@@ -1072,37 +1157,12 @@ def _dropped_advice(row, member=None):
             and (not row.get("closing") or turn["turn"] in row.get("dropped_turns", ()))
             and (member is None or member in turn.get("helpers", ()))
             and turn.get("outcome") != spec_mod.CANCELLED_BY_REQUEST
-            and not _retry_turn(row, turn, row["name"])
+            and not rescue.replacement_turn(row, turn, row["name"])
         ):
             return dict(
                 status="partial_failure", error_code=turn["error_code"], error="A follow-up never reached admission."
             )
     return {}
-
-
-def _retry_turn(row, t, member):
-    """Only a verified reservation links two submissions. Later text is never proof."""
-    for number, call in row.get("original_calls", {}).items():
-        if call.get("retry_of") == t["turn"] and member in call.get("retry_members", [call.get("member")]):
-            return int(number)
-    evidence = t.get("submission_evidence") or {}
-    key = (evidence.get(member) or {}).get("request_key")
-    if not key and member == row["name"] and evidence:
-        key = next(iter(evidence.values())).get("request_key")
-    if not key:
-        return None
-    number = (row.get("send_receipts", {}).get(key) or {}).get("turn")
-    if number and number > t["turn"]:
-        return number
-    return next(
-        (
-            other["turn"]
-            for other in reversed(row.get("turns", ()))
-            if other["turn"] > t["turn"]
-            and any(entry.get("request_key") == key for entry in other.get("submission_evidence", {}).values())
-        ),
-        None,
-    )
 
 
 def _terminal_state(row, t, member, info, waited, code, decision):
@@ -1111,14 +1171,14 @@ def _terminal_state(row, t, member, info, waited, code, decision):
         return None
     if info.get("outcome") == spec_mod.CANCELLED_BY_REQUEST or t.get("outcome") == spec_mod.CANCELLED_BY_REQUEST:
         return spec_mod.CANCELLED_BY_REQUEST
-    if t.get("follow_up") == "dropped" and _retry_turn(row, t, member):
+    if t.get("follow_up") == "dropped" and rescue.replacement_turn(row, t, member):
         return "superseded"
     if t.get("follow_up") == "dropped":
         return "queue_expired" if code == "queue_timeout" else "dropped"
     if code == "cancelled" and not (info.get("recovered") or t.get("recovered")):
         return spec_mod.CANCELLED_BY_REQUEST
     rejected = code in ("not_submitted", "queue_timeout") or decision == "retry"
-    if rejected and _retry_turn(row, t, member):
+    if rejected and rescue.replacement_turn(row, t, member):
         return "superseded"
     if code == "not_submitted":
         return "not_submitted"
@@ -1383,6 +1443,11 @@ class AgentTeam:
             ):
                 self._validate_record(row, scheduling=scheduling)
                 if not scheduling:
+                    if "timeout" not in row:
+                        managed = (row.get("environment") or {}).get("mode") == "managed"
+                        row["timeout"] = (
+                            spec_mod.MANAGED_TIMEOUT_DEFAULT_S if managed else spec_mod.SPAWN_TIMEOUT_DEFAULT_S
+                        )
                     retained_inputs.scrub_retry_inputs(row)
                 if scheduling:
                     # Cross-owner FIFO and name checks only need admission metadata.
@@ -1511,7 +1576,10 @@ class AgentTeam:
                     action="spawn" if receipt.get("retry_spawn") else "send", turn=receipt["turn"], name=receipt["name"]
                 ),
             )
-        _atomic_write_json(self._path(row["name"]), row)
+        # Only a new dispatch marker carries this guard. Acquire it at the write,
+        # after obtaining the registry lock, and release it before any RPC.
+        with row.pop("_dispatch_guard", nullcontext()):
+            _atomic_write_json(self._path(row["name"]), row)
         self._changes.wake()
         if row.get("helpers") and row["helpers"] != [row["name"]]:
             self.batch_members[row["name"]] = tuple(row["helpers"])
@@ -1728,6 +1796,17 @@ class AgentTeam:
             if i.get("rejection_proof")
             and not any(i["name"] in members and n > i["turn"] for n, members in pending.items())
         ]
+        # An accepted queued operation survives unrelated later turns. Keep the
+        # ordered identities visible even when the next action is to wait or read.
+        pending_operations = {}
+        if row.get("dropped_turns"):
+            for item in decisions.ordered_retries(items):
+                retry = item["unsent"]
+                if key := retry["arguments"].get("request_key"):
+                    pending_operations.setdefault(
+                        (item["turn"], key),
+                        dict(turn=item["turn"], tool=retry["tool"], name=retry["arguments"]["name"], request_key=key),
+                    )
         if member:
             outstanding = [entry for entry in outstanding if entry["name"] == member]
             items = [i for i in items if i["name"] == member]
@@ -1748,7 +1827,7 @@ class AgentTeam:
             if (
                 not rescue.answer(t, h)
                 and not item.get("unsent")
-                and not item.get("uncertain")
+                and (not item.get("uncertain") or item.get("legacy_submission"))
                 and not delivery_ledger.confirmed(row, t, h)
                 and delivery_ledger.cursor(row, t, h) not in collected
             ):
@@ -1794,6 +1873,7 @@ class AgentTeam:
             transfer=self._transfer_advice(row["id"], progress)
             if (lost or peer) and (progress := self._transfer_progress(row, recovery_only=not lost))
             else None,
+            recovering=bool(row.get("recovering") or adopting),
             pending=bool(pending or adopting or batch_retry_pending or (not member and row.get("status") in ACTIVE)),
             discard=discard or row.get("id") in self._discard_closes,
             items=items,
@@ -1811,6 +1891,7 @@ class AgentTeam:
                 or row.get("status") == "cleanup_pending"
             ),
             cleanup_pending=row.get("status") == "cleanup_pending",
+            pending_operations=list(pending_operations.values()),
             batch_retry_pending=batch_retry_pending,
             outstanding=outstanding if row.get("owner") == self.session else [],
             batch_counts=self._retry_batch_counts(retry_states) if retry_states else None,
@@ -1860,7 +1941,10 @@ class AgentTeam:
         }
 
     def _guidance(self, row, member=None, *, discard=False, collected=()):
-        return decisions.guidance(self._facts(row, member, discard=discard, collected=collected))
+        facts = self._facts(row, member, discard=discard, collected=collected)
+        if member and facts["pending_operations"]:
+            facts = self._facts(row, discard=discard, collected=collected)
+        return decisions.guidance(facts)
 
     @staticmethod
     def _substitution_receipt(row, number=None, member=None, member_turns=None):
@@ -1879,7 +1963,9 @@ class AgentTeam:
                 if "model" not in original.get("members", {}).get(helper, ()):
                     per = {helper: row["default_substitution"]}
             receipt = (per or {}).get(helper)
-            if receipt and receipt.get("default_substituted_from") != receipt.get("default_substituted_to"):
+            if receipt and receipt.get("refused_model", receipt.get("default_substituted_from")) != receipt.get(
+                "default_substituted_to"
+            ):
                 receipts[helper] = receipt
         if not receipts:
             return {}
@@ -1893,11 +1979,17 @@ class AgentTeam:
         if provenance := self._substitution_receipt(row, page.get("turn"), member, page.get("member_turns")):
             page["settings"] = {**(page.get("settings") or {}), **provenance}
         facts = self._facts(row, member, collected=collected)
+        if row.get("helpers") != [row["name"]] and page.get("turn"):
+            page["batch_turn"] = page["turn"]
         page.pop("first_read", None)
         page.update(self._delivery_state(row, member, items=facts["items"], collected=collected))
         facts["cancelled_turn"] = page.get("status") == "cancelled"
         displayed_member = member or (page.get("name") if page.get("name") in row.get("helpers", ()) else None)
-        if page.get("follow_up") == "superseded" and (replacement := page.get("superseded_by")):
+        if (
+            not facts["pending_operations"]
+            and page.get("follow_up") == "superseded"
+            and (replacement := page.get("superseded_by"))
+        ):
             decision = dict(
                 retryable=False,
                 retry_safe=False,
@@ -1908,6 +2000,8 @@ class AgentTeam:
                 ),
                 suggested_action=f"Read the replacement result for turn {replacement}.",
             )
+        elif member and facts["pending_operations"]:
+            decision = self._guidance(row, collected=collected)
         else:
             decision = decisions.guidance(facts)
         self._apply_rescue(
@@ -1920,6 +2014,9 @@ class AgentTeam:
         states = page.get("assignment_status") or {}
         parts = page.get("assignments") or []
         for h, part in [(p["name"], p) for p in parts if isinstance(p, dict)] + list(states.items()):
+            if h != row["name"] and (number := part.get("turn")):
+                part["batch_turn"] = number
+                part["member_turn"] = self._send_identity(row, h, number)["member_turn"]
             if provenance := self._substitution_receipt(row, part.get("turn"), h):
                 part["settings"] = {**(part.get("settings") or {}), **provenance}
             if h in row.get("released_names", ()):
@@ -1941,7 +2038,7 @@ class AgentTeam:
             )
             part.pop("first_read", None)
             part.update(self._delivery_state(row, h, items=own["items"], collected=collected))
-            guidance = decisions.guidance(own)
+            guidance = decision if facts["pending_operations"] else decisions.guidance(own)
             guidance = self._apply_rescue(part, guidance, number=part.get("turn"), member=h)
             if not states and guidance["suggested_action"] != decisions.DELIVERED:
                 kind = "answer" if guidance.get("question") else "retry" if guidance.get("retry_safe") else "inspect"
@@ -1953,6 +2050,24 @@ class AgentTeam:
         if row.get("recovering") and page.get("phase") == "recovering":
             page.update(self._recovery_controls(row))
         return page
+
+    @classmethod
+    def _queued_selection(cls, row, number, member):
+        helpers = [member] if member else row["helpers"]
+        if "model" not in row or "effort" not in row:
+            # Older records can lack the spawn settings needed for a selection receipt.
+            return {}
+        requested = {h: helper_settings(row, h) for h in helpers}
+        models = {s["model"] for s in requested.values()}
+        windows = {s["context_window"] for s in requested.values()}
+        return dict(
+            effective_model=models.pop() if len(models) == 1 else "mixed",
+            resolved_context_window=windows.pop() if len(windows) == 1 else "mixed",
+            settings=dict(
+                requested=requested[helpers[0]] if len(helpers) == 1 else requested,
+                **cls._substitution_receipt(row, number, member),
+            ),
+        )
 
     def _capture_view(self, row, number=None, helper=None, *, assignments=None):
         state = self._capture_state(row, number, helper, assignments=assignments)
@@ -2162,6 +2277,9 @@ class AgentTeam:
             "question",
             "ack_gap",
             "read_cursor",
+            "detail_call",
+            "outstanding_ranges",
+            "pending_operations",
             "unsent_members",
         ):
             page.pop(field, None)
@@ -2805,6 +2923,45 @@ class AgentTeam:
                     state["queue_timeout_s"] = row.get("turn_queue_timeout_s", QUEUE_TIMEOUT_S)
                     self._queue_estimate(state, managed=True)
         return self._batch_progress(row, states)
+
+    def _fork_capacity(self, rows, selected):
+        """Count selected members, accounting for other forks already occupying this profile."""
+        limit = self._fork_limit()
+        running = waiting = occupied = 0
+        acquiring = []
+        for row in rows:
+            if (
+                row.get("backend") != "dots"
+                or row.get("route") == ROUTE_COORDINATOR
+                or (row.get("environment") or {}).get("mode") == "managed"
+                or row.get("status") not in ACTIVE
+                or (row.get("owner") != self.session and self._absent(row))
+            ):
+                continue
+            for number, members in row.get("inflight", {}).items():
+                for member in self._waiting(row, number, members):
+                    state = self._worker_state(row, member)
+                    stage = state.get("stage")
+                    included = member in selected.get(row["id"], ())
+                    if state.get("status") in MEMBER_DONE:
+                        continue
+                    if stage == "queue" or state.get("queue_reason") == "fork":
+                        waiting += included
+                    elif stage == "acquire" and member not in row.get("workers", {}):
+                        # Before the first queue event, use reservation order and available slots.
+                        acquiring.append(
+                            (row.get("turn_started_s", 0), row["id"], row["helpers"].index(member), included)
+                        )
+                    else:
+                        occupied += stage == "fork"
+                        running += included
+        free = max(0, limit - occupied)
+        for rank, (_, _, _, included) in enumerate(sorted(acquiring)):
+            if rank < free:
+                running += included
+            else:
+                waiting += included
+        return dict(limit=limit, running_now=running, queued=waiting)
 
     @staticmethod
     def _batch_progress(row, states):
@@ -3664,7 +3821,7 @@ class AgentTeam:
     def _send_identity(cls, row, helper, number=None):
         identity = {"name": helper, "batch": row["name"]} if helper else {"name": row["name"]}
         if row["helpers"] != [row["name"]]:
-            identity["turn_scope"] = "batch"
+            identity.update(turn_scope="batch", batch_turn=number or row["turn"])
             if helper:
                 identity["member_turn"] = 1 + sum(
                     n < (number or row["turn"]) for n in cls._member_sequence(row, helper)
@@ -3736,6 +3893,7 @@ class AgentTeam:
     def _recovery_controls(row):
         return dict(
             status="recovering",
+            generation_state="recovering",
             permitted_actions=["observe"],
             retryable=True,
             retry_safe=False,
@@ -3892,7 +4050,8 @@ class AgentTeam:
             if not requested and not row.get("closing"):
                 row["dropped_turns"] = sorted(set(row.get("dropped_turns", [])) | {number})
                 retry.update(
-                    retry_target=helpers[0] if len(helpers) == 1 else row["name"],
+                    retry_target=row.get("original_calls", {}).get(str(number), {}).get("arguments", {}).get("name")
+                    or (helpers[0] if len(helpers) == 1 else row["name"]),
                     retry_arguments=(info or {}).get("arguments", {}),
                     retry_required=(info or {}).get("required", []),
                 )
@@ -4116,6 +4275,13 @@ class AgentTeam:
             )
             if row["turn"] == 1 and row["requests"]:
                 reserved = row["requests"][0]
+            if (
+                reserved
+                and (queued_receipt := row.get("send_receipts", {}).get(reserved))
+                and "settings" in queued_receipt
+            ):
+                member = only[0] if only and len(only) == 1 else None
+                queued_receipt.update(self._queued_selection(row, row["turn"], member))
             if assignments and files:
                 paths = {h: [f.path for f in member_files(files, h)] for h in sorted(targets)}
                 identity["assignment_files"] = paths
@@ -4149,12 +4315,18 @@ class AgentTeam:
 
         def checkpoint(helper, state, thread_id, turn_id):
             message_id = str(uuid.uuid4()) if state == "dispatching" else None
+            guard_args = None
+            # Every user turn kind (a queued interrupt included) goes through the same refusal guard.
+            if message_id and row.get("_kind") in ADMITTED_KINDS and helper in row.get("omitted_models", {}):
+                guard_args = self.root.parent.parent, helper_settings(row, helper)["model"], self._catalog(bundle)
 
             def publish():
                 current = self._load(self._path(name))
                 if current["id"] != row["id"] or current["owner"] != self.session:
                     raise BridgeError("Worker ownership changed. Call agent_list.", code="not_owner")
                 evidence = current.get("submissions", {}).get(number_key, {}).get(helper)
+                if guard_args and evidence is None:
+                    raise BridgeError("Missing submission reservation at dispatch.", code="invalid_registry")
                 if evidence is not None:
                     evidence.update(state=state, thread_id=thread_id, turn_id=turn_id)
                     # After an owner exit during staging, allow the whole handoff budget.
@@ -4172,83 +4344,76 @@ class AgentTeam:
                         if state == "dispatching" and not recover:
                             plan["started_s"] = time.time()
                         plan.update(last_remote_observation=_utc_now_iso(), remote_status=state)
+                    if guard_args:
+                        current["_dispatch_guard"] = model_health.dispatch_guard(*guard_args)
                     self._save(current)
 
             self._persist(job, publish)
             return message_id
 
-        def substitute(helper, selected, refusal_time):
+        def substitute(helper, selected, refusal):
             options = row.get("omitted_models", {}).get(helper)
-            if row.get("_kind") != "spawn" or options is None:
+            if row.get("_kind") not in ADMITTED_KINDS or options is None:
                 return None
-            from .model_health import default_health
 
             home = self.root.parent.parent
             catalog = self._catalog(bundle)
-            default = spec_mod.DEFAULT_MODEL
-            refused = selected if refusal_time else default
-            health = default_health(home, refused, catalog, on_refusal=bool(refusal_time))
-            receipt = None
-            if refusal_time or health["effective_reason"] == "model_unavailable" or health["model_status"] == "refused":
-                choices = [health.get("accepted_alternative"), *health.get("catalog_alternatives", ())]
-            elif not refusal_time and selected != default:
-                choices = [default]
-            else:
+            health = model_health.default_health(home, selected, catalog, on_refusal=True)
+            if (
+                refusal is None
+                and health["effective_reason"] != "model_unavailable"
+                and health["model_status"] != "refused"
+            ):
                 return None
-            for model in dict.fromkeys(choices):
-                if not model:
-                    continue
+            with self.lock:
+                current = self._reload(self._path(name), row["id"])
+                evidence = current["submissions"][number_key][helper]
+                attempts = evidence.setdefault("rejected_models", {})
+                if refusal is not None:
+                    if (
+                        evidence.get("state") not in ("prepared", "rejected")
+                        or "refused_attempt" in evidence  # Legacy marker without a model identity.
+                        or selected in attempts
+                        or any(evidence.get(k) for k in ("admitted_at", "turn_id", "confirmed"))
+                    ):
+                        return None
+                    attempts[selected] = {"reason": model_health.rejection_reason(refusal)}
+                    if message_id := evidence.get("client_message_id"):
+                        attempts[selected]["client_message_id"] = message_id
+                candidates, reasons = model_health.alternatives(health, {m: a["reason"] for m, a in attempts.items()})
                 try:
-                    _, effort, window, _ = validate_dots(dict(options, model=model), home, lambda: catalog)
-                except ValidationError:
-                    continue
-                if selected == model:
-                    return None
+                    model, effort, window, _ = validate_dots(
+                        options,
+                        home,
+                        lambda: catalog,
+                        alternatives=candidates,
+                        refused_model=selected,
+                        rejection_reasons=reasons,
+                    )
+                except ValidationError as exc:
+                    if refusal is not None:
+                        self._save(current)
+                    raise ValidationError(str(exc), code="model_unavailable", details=exc.details) from exc
                 settings = dict(model=model, effort=effort, context_window=window)
-                if model != default and (
-                    refusal_time
-                    or health["effective_reason"] == "model_unavailable"
-                    or health["model_status"] == "refused"
-                ):
-                    receipt = dict(
-                        default_substituted_from=default,
-                        default_substituted_to=model,
-                        reason="model_unavailable",
-                        refused_model=refused,
-                        refused_at=refusal_time or health["selection_observed_at"],
-                    )
-                with self.lock:
-                    current = self._reload(self._path(name), row["id"])
-                    if refusal_time:
-                        evidence = current["submissions"][number_key][helper]
-                        if (
-                            evidence.get("state") not in ("prepared", "rejected")
-                            or "refused_attempt" in evidence
-                            or any(evidence.get(k) for k in ("admitted_at", "turn_id", "confirmed"))
-                        ):
-                            return None
-                    per_member = current.setdefault("substitutions", {}).setdefault(number_key, {})
-                    generation = current.setdefault("generation_substitutions", per_member.copy())
-                    if receipt:
-                        generation[helper] = per_member[helper] = receipt
-                    else:
-                        per_member.pop(helper, None)
-                        generation.pop(helper, None)
-                    if refusal_time:
-                        evidence["refused_attempt"] = {
-                            k: evidence.pop(k)
-                            for k in ("admitted_at", "client_message_id", "turn_id", "confirmed")
-                            if k in evidence
-                        }
-                        evidence["state"] = "prepared"
-                    current.setdefault("helper_settings", {})[helper] = settings
-                    current.setdefault("windows", {}).update(
-                        _window_receipts(current, dict(options, name=helper), catalog)
-                    )
-                    self._save(current)
-                row.setdefault("helper_settings", {})[helper] = settings
-                return settings
-            return None
+                observed = getattr(refusal, "observed_at", None)
+                receipt = dict(
+                    default_substituted_from=spec_mod.DEFAULT_MODEL,
+                    default_substituted_to=model,
+                    reason="model_unavailable",
+                    refused_model=selected,
+                    refused_at=observed or (_utc_now_iso() if refusal is not None else health["selection_observed_at"]),
+                )
+                per_member = current.setdefault("substitutions", {}).setdefault(number_key, {})
+                generation = current.setdefault("generation_substitutions", per_member.copy())
+                generation[helper] = per_member[helper] = receipt
+                if refusal is not None:
+                    evidence.pop("client_message_id", None)
+                    evidence["state"] = "prepared"
+                current.setdefault("helper_settings", {})[helper] = settings
+                current.setdefault("windows", {}).update(_window_receipts(current, dict(options, name=helper), catalog))
+                self._save(current)
+            row.setdefault("helper_settings", {})[helper] = settings
+            return settings
 
         row["_substitute"] = substitute
         row["_checkpoint"] = checkpoint
@@ -4935,6 +5100,8 @@ class AgentTeam:
         view = self._view(row, member=member)
         for field in ("unread_turn_count", "unread_turns", "first_read"):
             view.pop(field, None)
+        if dots and not managed and (row["turn"] == 1 or kind == "spawn"):
+            view["fork_capacity"] = self._fork_capacity(self._rows(), {row["id"]: targets})
         if assignments and len(assignments) > 1 and dots:
             if managed:
                 view["cancellation"] = "Whole batch only."
@@ -5010,7 +5177,11 @@ class AgentTeam:
             data.update(submission="rejected", remote_turn_created=False)
         if state == "superseded":
             data.update(
-                superseded_by=_retry_turn(row, t, member), retryable=False, retry_safe=False, request_key_reusable=False
+                historical=True,
+                superseded_by=rescue.replacement_turn(row, t, member),
+                retryable=False,
+                retry_safe=False,
+                request_key_reusable=False,
             )
         if t.get("unresolved") or info.get("unresolved"):
             data["terminal_state"] = "unresolved"
@@ -5147,6 +5318,7 @@ class AgentTeam:
                 if part["status"] in ("no_success", "not_in_this_turn") or part["status"] in ACTIVE:
                     continue
                 part["turn"] = t.get("member_turns", {}).get(part["name"], t["turn"])
+                part["batch_turn"] = part["turn"]
                 part["member_turn"] = self._send_identity(row, part["name"], part["turn"])["member_turn"]
                 part["completion_id"] = self._completion_id(row, part, part["name"])
                 part["generation_id"] = row["id"]
@@ -5312,10 +5484,15 @@ class AgentTeam:
     def _requested_line(row, t):
         """What was asked for this turn (an assignment's own model and effort when it set them)."""
         req = (t.get("settings") or {}).get("requested")
+        if isinstance(req, dict) and len(req) == 1 and isinstance(next(iter(req.values())), dict):
+            req = next(iter(req.values()))
         if t.get("parts") and row.get("helper_settings"):
             helpers = list(t["parts"])
             lines = {
-                AgentTeam._requested_line(row, {"assignment": h, "settings": {"requested": helper_settings(row, h)}})
+                AgentTeam._requested_line(
+                    row,
+                    {"assignment": h, "settings": {"requested": (req or {}).get(h, req) or helper_settings(row, h)}},
+                )
                 for h in helpers
             }
             return next(iter(lines)) if len(lines) == 1 else "mixed (see assignments)"
@@ -5871,6 +6048,9 @@ class AgentTeam:
     def _release_unsent(row, record):
         number = record["turn"]
         record["retry_spawn"] = number == 1 and row["helpers"] != [row["name"]]
+        origin = row.get("original_calls", {}).get(str(number), {})
+        if origin.get("tool") == "send" and (target := origin.get("arguments", {}).get("name")):
+            record["retry_target"] = target
         evidence = next(iter(record["submission_evidence"].values()))
         reserved = evidence.get("request_key")
         if reserved and reserved in row["requests"]:
@@ -6635,6 +6815,8 @@ class AgentTeam:
             raise ValidationError("Use the batch name for all=true.")
         row, queued = self._result_snapshot(name, helper, args)
         selection["generation_id"] = row["id"]
+        if row.get("recovering") or self._adoption_pending(row):
+            selection.update(generation_state="recovering", recovery_wait=self._recovery_controls(row)["next_call"])
         pinned = self._result_number(row, helper, args)
         if self._adoption_pending(row):
             progress = self._adoption_poll(row, member=helper, number=pinned)
@@ -7068,7 +7250,7 @@ class AgentTeam:
                 unrelated = options.get("turn") != t["turn"] or (selected != name and options.get("name") != selected)
             elif step and t["turn"] < row["turn"] and step["tool"] in ("agent_wait", "agent_close"):
                 unrelated = True
-            if unrelated:
+            if unrelated and not (out.get("pending_operations") and step["tool"] in ("agent_spawn", "agent_send")):
                 out.update(
                     background_call=step, next_call=None, retryable=False, retry_safe=False, request_key_reusable=False
                 )
@@ -7083,6 +7265,28 @@ class AgentTeam:
                 and code not in out.get("suggested_action", "")
             ):
                 out["suggested_action"] = f"Turn {t['turn']} ended with {code}. " + out.get("suggested_action", "")
+        published = (
+            out.get("written") or out.get("files") or out.get("already_published") or out.get("verified_existing")
+        )
+        if published and not args.get("ack") and not out.get("outputs_incomplete"):
+            step = out.get("next_call") or {}
+            target = step.get("arguments", {})
+            if step.get("tool") == "agent_result" and target.get("ack") and not out.get("ack_gap"):
+                saved = rescue.file_reads(t, deliveries, out, args)
+                for source, members, _ in deliveries:
+                    if target.get("turn") != source["turn"] or target.get("name") not in members:
+                        continue
+                    if args.get("export_artifacts") or any(
+                        n == source["turn"]
+                        and h == target["name"]
+                        and start == 0
+                        and end == len(rescue.answer(source, h))
+                        for n, h, end, _, start in saved
+                    ):
+                        out["suggested_action"] = (
+                            f"Export complete. Acknowledge {target['name']!r} turn {source['turn']} with agent_result."
+                        )
+                    break
         if not args.get("save_to") and (out.get("written") or out.get("files")):
             # File receipts already report what was delivered and the next outstanding action.
             for field in ("unread", "undelivered", "unread_turns", "unread_turn_count", "first_read", "delivery_modes"):
@@ -7147,9 +7351,12 @@ class AgentTeam:
             found = {path for path, _ in parsed}
             missing = sorted(set(expected) - found)[:20]
             extra = sorted(found - set(expected))[:20]
+            hint = "Check expected_files and repeat agent_result."
+            if args.get("strip_prefix") is None and (folder := _strip_hint(found, expected)):
+                hint = f'Every path starts with {folder + "/"!r}. Repeat agent_result with strip_prefix="{folder}".'
             raise ResultFileError(
-                f"Extracted paths do not match expected_files (missing: {missing}, extra: {extra}"
-                "). No files written. Check expected_files and repeat agent_result."
+                f"Extracted paths do not match expected_files (missing: {missing}, extra: {extra}). No files written. "
+                + hint
             )
         if args.get("unpublished_only") and args.get("extract_files"):
             # The full manifest above must still match. Select only earlier blocks
@@ -7638,8 +7845,8 @@ class AgentTeam:
 
     def _delivery_state(self, row, member=None, *, items=None, collected=()):
         """Combine terminal receipts, acknowledged answer ranges and outstanding exports."""
-        if items is None:
-            items = rescue.observations(row, self.artifacts)
+        # The items are walked twice (receipts, then member order).
+        items = list(rescue.observations(row, self.artifacts) if items is None else items)
         pending = set()
         reads = {}
         for item in items:
@@ -7669,7 +7876,11 @@ class AgentTeam:
             unread_turn_count=len(pending),
         )
         if reads:
-            number, name = min(reads)
+            # Earliest turn first, then member order, matching the read that next_call advises.
+            rank = {}
+            for name in [i["name"] for i in items] + list(row.get("helpers") or ()):
+                rank.setdefault(name, len(rank))
+            number, name = min(reads, key=lambda key: (key[0], rank.get(key[1], len(rank)), key[1]))
             state["first_read"] = dict(name=name, turn=number, offset=reads[number, name])
         return state
 
@@ -7761,6 +7972,7 @@ class AgentTeam:
                     else {}
                 )
                 rows.sort(key=lambda r: r["created_at"])
+                profile_rows = rows
                 queue = self._queue_from_rows(rows)
                 if args.get("mine"):
                     rows = [r for r in rows if r["owner"] == self.session]
@@ -7813,6 +8025,7 @@ class AgentTeam:
                         fields = (
                             "name",
                             "turn",
+                            "batch_turn",
                             "status",
                             "phase",
                             "inputs_ready",
@@ -7884,7 +8097,7 @@ class AgentTeam:
                         )
                         out["agents"] = []
                         for row, view in zip(rows, roster, strict=True):
-                            short = {k: view[k] for k in fields if k in view}
+                            short = {k: view[k] for k in (*fields, *spec_mod.COMPACT_DECISION_FIELDS) if k in view}
                             if view.get("settings") and (row.get("substitutions") or row.get("default_substitution")):
                                 short["settings"] = view["settings"]
                             if args.get("compact") and not target and short.get("status") == "completed":
@@ -7899,6 +8112,13 @@ class AgentTeam:
                                 short["elapsed_s"] = max(0, int(time.time() - row["turn_started_s"]))
                             elif row.get("turns") and not view.get("member_turns"):
                                 short["duration_ms"] = row["turns"][-1].get("duration_ms")
+                            if args.get("compact") and not target:
+                                if short.get("lifecycle") and "detail_call" not in short:
+                                    short["detail_call"] = dict(
+                                        tool="agent_list",
+                                        arguments=dict(name=row["name"], expected_generation_id=row["id"]),
+                                    )
+                                _compact_receipt(short)
                             out["agents"].append(short)
                     # Recovery actions belong on targeted reads, including compact ones.
                     targeted = target or any(
@@ -8079,6 +8299,7 @@ class AgentTeam:
                                 "settings",
                                 "phase",
                                 "turn",
+                                "batch_turn",
                                 "mine",
                                 "helpers",
                                 "window_policy",
@@ -8180,8 +8401,10 @@ class AgentTeam:
                             for _, e in updates
                         ]
                         out["next_cursor"] = updates[-1][1]["cursor"] if updates else args.get("cursor", observed)
-                    for row, _, _, page in pages:
+                    for row, source, _, page in pages:
                         self._project(row, page, page["name"] if page.get("batch") else None, collected=collected)
+                        if successor := self._completed_replacement(row, source):
+                            page.update(historical=True, superseded_by=successor)
                     if len(selected) == 1:
                         row = selected[0]
                         targets = wanted_helpers.get(row["name"], ())
@@ -8199,6 +8422,20 @@ class AgentTeam:
                                 "next_call"
                             ):
                                 out["suggested_action"] = page["suggested_action"]
+                    if any(r.get("backend") == "dots" for r in selected):
+                        out["fork_capacity"] = self._fork_capacity(
+                            profile_rows,
+                            {
+                                r["id"]: r["helpers"] if not names or r["name"] in names else wanted_helpers[r["name"]]
+                                for r in selected
+                            },
+                        )
+                    if not args.get("include_text", True) and not verbose:
+                        for page in out["agents"]:
+                            _compact_receipt(page)
+                        for page in ready:
+                            if page.get("status") == "completed" and not page.get("partial"):
+                                _compact_receipt(page)
                     if ready:
                         # Keep the legacy envelope for fresh waits. Each page has its own receipt.
                         delivery_ledger.summarize(out, [page["delivery"] for page in ready], fresh="collected")
@@ -9096,7 +9333,7 @@ class AgentTeam:
                 and not (result.get("settings") or {}).get("substitutions")
             ):
                 settings = result.get("settings") or {}
-                result["effective_model"] = settings.get("default_substituted_to", spec_mod.DEFAULT_MODEL)
+                result["effective_model"] = settings.get("default_substituted_to", result["model"])
                 result["effective_reason"] = settings.get("reason", "configured_default")
             self.advise_spawn(result)
         if action == "close" and result.get("already_closed") and result.get("remote_archive") == "not_needed":
@@ -9122,7 +9359,7 @@ class AgentTeam:
     @staticmethod
     def _completed_replacement(row, turn):
         target = turn.get("retry_target") or row["name"]
-        replacement = _retry_turn(row, turn, target)
+        replacement = rescue.replacement_turn(row, turn, target)
         successor = next((record for record in row["turns"] if record["turn"] == replacement), None)
         if not successor or successor.get("status") in ACTIVE:
             return None
@@ -9198,7 +9435,7 @@ class AgentTeam:
                 if member in pending.get(number, ()) or not self._includes(row, turn, member):
                     continue
                 entry = dict(name=member, turn=number)
-                if replacement := _retry_turn(row, turn, member):
+                if replacement := rescue.replacement_turn(row, turn, member):
                     summary["superseded"].append(dict(entry, replaced_by=replacement))
                     continue
                 answer = turn if row["helpers"] == [row["name"]] else self._member_answer(turn, member)
@@ -9461,7 +9698,12 @@ class AgentTeam:
                 retry_inputs["files"] = [i.summary() for i in files]
             if "assignments" in args:
                 retry_inputs["assignments"] = tasks
-            fingerprint, fields = self._request_hash(action, args, files, current) if key else (None, None)
+            # A caller can omit request_key on independent submissions. Each acceptance
+            # still needs its own key and original argument proof for crash recovery.
+            replay_key = key or secrets.token_hex(16)
+            fingerprint, fields = self._request_hash(action, dict(args, request_key=replay_key), files, current)
+            if not key:
+                original_call["replay_key"] = replay_key
             if key and not replay:
                 self._check_retired_key(name, key, fields)
             if replay:
@@ -9527,30 +9769,26 @@ class AgentTeam:
                     def catalog():
                         return rows
 
-                    # validate_dots applies both bounds from each selected model in this profile.
-                    settings_args = args
+                    alternatives = None
+                    rejection_reasons = {}
                     if "model" not in args and (not tasks or any("model" not in task for task in tasks)):
-                        from .model_health import default_health
-
-                        health = default_health(home, spec_mod.DEFAULT_MODEL, rows)
-                        if health["effective_model"] != spec_mod.DEFAULT_MODEL:
-                            alt = health["effective_model"]
-                            settings_args = dict(args, model=alt)
-                            substitution = dict(
+                        health = model_health.default_health(home, spec_mod.DEFAULT_MODEL, rows, on_refusal=True)
+                        if health["effective_reason"] == "model_unavailable" or health["model_status"] == "refused":
+                            alternatives, rejection_reasons = model_health.alternatives(health, {})
+                    model, effort, window, per_helper = validate_dots(
+                        args, home, catalog, alternatives=alternatives, rejection_reasons=rejection_reasons
+                    )
+                    if alternatives:
+                        substitution = {
+                            item["name"]: dict(
                                 default_substituted_from=spec_mod.DEFAULT_MODEL,
-                                default_substituted_to=alt,
+                                default_substituted_to=per_helper.get(item["name"], {}).get("model", model),
                                 reason="model_unavailable",
                                 refused_at=health["selection_observed_at"],
                             )
-                    try:
-                        model, effort, window, per_helper = validate_dots(settings_args, home, catalog)
-                    except ValidationError:
-                        if not substitution:
-                            raise
-                        # An accepted alternative can have different effort and window bounds.
-                        # Preserve caller constraints and check compatible alternatives per member at dispatch.
-                        model, effort, window, per_helper = validate_dots(args, home, catalog)
-                        substitution = {}
+                            for item in tasks or [args]
+                            if "model" not in item
+                        }
                     from .model_health import explicit_refusals
 
                     named_models = [
@@ -9715,15 +9953,14 @@ class AgentTeam:
                         and not item["unsent"]["repeated"]
                         and item["unsent"]["tool"] == "agent_" + action
                         and item["unsent"]["arguments"]["name"] == args["name"]
-                        and (
-                            item["unsent"]["arguments"].get("request_key") == key
-                            or (item["unsent"]["reusable"] and key in row.get("request_hashes", {}))
-                        )
+                        and item["unsent"]["arguments"].get("request_key") == key
                     ),
                     None,
                 )
                 if retry:
                     original_call.update(retry=True, retry_of=retry["turn"], member=retry["name"])
+                    if action == "send" and not helper:
+                        original_call["retry_members"] = list(row["helpers"])
             if action == "send":
                 next_number = max(row["turn"], row.get("last_issued_turn", 0)) + 1
                 row.setdefault("original_calls", {})[str(next_number)] = original_call
@@ -9756,7 +9993,6 @@ class AgentTeam:
                         held["absence"] = {
                             p: count for (n, h, p), count in fresh.items() if n == held["turn"] and h == held["name"]
                         }
-                    row.setdefault("original_calls", {})[str(next_number)] = dict(original_call, retry=True)
                     if retry:
                         origin = row["original_calls"].get(str(retry["turn"]), {})
                         members = original_call.get("members", {})
@@ -9835,12 +10071,15 @@ class AgentTeam:
                                     retry_inputs,
                                     assignments=[a for a in retry_inputs["assignments"] if a["name"] in only],
                                 )
-                            row["original_calls"][str(next_number)]["retry_members"] = only
+                            if not only:
+                                raise ValidationError("No unsent assignments match this retry.")
+                            original_call["retry_members"] = only
                             if set(only) == set(row["helpers"]):
                                 only = None
                         row.setdefault("request_hashes", {})[key] = fingerprint
                         row.setdefault("request_fields", {})[key] = fields
                     self._room_for(len(only or row["helpers"]))
+                    row.setdefault("original_calls", {})[str(next_number)] = dict(original_call, retry=True)
                     row.pop("retry_spawn", None)
                     row["requests"].append(key)
                     row.setdefault("send_receipts", {})[key] = {
@@ -9892,8 +10131,8 @@ class AgentTeam:
                         else spec_mod.SPAWN_TIMEOUT_DEFAULT_S
                     ),
                     requests=[key] if key else [],
-                    request_hashes={key: fingerprint} if key else {},
-                    request_fields={key: fields} if key else {},
+                    request_hashes={replay_key: fingerprint},
+                    request_fields={replay_key: fields},
                     original_calls={"1": original_call},
                     request_origins={key: dict(action="spawn", turn=1, name=name)} if key else {},
                     spawn_defaults={"effort": self.default_effort},
@@ -9909,9 +10148,10 @@ class AgentTeam:
                         if "model" not in task
                     }
                 if substitution:
-                    row["substitutions"] = {"1": {h: substitution for h in row.get("omitted_models", {})}}
-                    row["generation_substitutions"] = row["substitutions"]["1"].copy()
-                    row["default_substitution"] = substitution
+                    row["substitutions"] = {"1": substitution}
+                    row["generation_substitutions"] = substitution.copy()
+                    if len({receipt["default_substituted_to"] for receipt in substitution.values()}) == 1:
+                        row["default_substitution"] = next(iter(substitution.values()))
                 if per_helper:
                     row["helper_settings"] = per_helper
                 if backend == "dots":
@@ -10172,9 +10412,9 @@ class AgentTeam:
                 if row.get("recovering"):
                     raise BridgeError("Recovery is in progress.", code="busy", details=self._guidance(row))
                 self._check_history(row, helper)
+                row.setdefault("request_hashes", {})[replay_key] = fingerprint
+                row.setdefault("request_fields", {})[replay_key] = fields
                 if key:
-                    row.setdefault("request_hashes", {})[key] = fingerprint
-                    row.setdefault("request_fields", {})[key] = fields
                     row["requests"].append(key)
             if row["status"] in ACTIVE:
                 if action == "close":
@@ -10338,6 +10578,7 @@ class AgentTeam:
                     # Retain the queue receipt separately from the sanitized original call.
                     row.setdefault("pending_turns", {})[str(number)] = [helper] if helper else row["helpers"]
                     receipt = {**self._send_identity(row, helper, number), "turn": number, "generation_id": row["id"]}
+                    receipt.update(self._queued_selection(row, number, helper))
                     if args.get("steer"):
                         receipt["mode"] = (
                             "queued_tool_boundary"

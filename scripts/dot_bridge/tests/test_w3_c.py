@@ -291,11 +291,20 @@ def test_warning_and_released_send(tmp_path, managed, monkeypatch):
                 break
             time.sleep(0.05)
         assert row["release_warning"] and not row.get("released")
-        assert row["lifecycle"]["age_s"] >= 0
-        assert set(row["lifecycle"]["last_activity"]) >= {"turn", "write", "status"}
+
+        def lifecycle(row):
+            detail = row["detail_call"]
+            assert detail == dict(
+                tool="agent_list", arguments=dict(name="one", expected_generation_id=row["generation_id"])
+            )
+            return tool(first, "list", **detail["arguments"])["structuredContent"]["agents"][0]["lifecycle"]
+
+        held = lifecycle(row)
+        assert held["age_s"] >= 0
+        assert set(held["last_activity"]) >= {"turn", "write", "status"}
         wait_ready(second, ["two"])
         row = tool(first, "list", compact=True)["structuredContent"]["agents"][0]
-        assert row["released"] and row["lifecycle"]["state"] == "released"
+        assert row["released"] and lifecycle(row)["state"] == "released"
         for client in first, second:
             assert tool(client, "send", name="one", message="again")["structuredContent"]["code"] == "worker_lost"
         assert tool(first, "result", name="one")["structuredContent"]["status"] == "completed"
