@@ -94,12 +94,13 @@ def test_relay_build_keeps_go_state_in_its_build_directory(tmp_path):
     assert (build / ".isolate").is_dir()
 
 
-def test_git_defaults_preserve_existing_xdg_preference(tmp_path):
+@pytest.mark.parametrize("explicit_xdg", [True, False])
+def test_git_defaults_preserve_existing_xdg_preference(tmp_path, explicit_xdg):
     home = tmp_path / "home"
-    xdg = tmp_path / "account-config"
+    home.mkdir()
+    xdg = tmp_path / "account-config" if explicit_xdg else home / ".config"
     config = xdg / "git/config"
     config.parent.mkdir(parents=True)
-    home.mkdir()
     config.write_bytes(b"[init]\n\tdefaultBranch = stable\n")
     before = config.read_bytes()
     source = (cwe.SOURCE_DIR / "userland.sh").read_text()
@@ -112,6 +113,8 @@ def test_git_defaults_preserve_existing_xdg_preference(tmp_path):
         "STATE": posix(tmp_path / "state"),
         "GIT_CONFIG_NOSYSTEM": "1",
     }
+    if not explicit_xdg:
+        env.pop("XDG_CONFIG_HOME")
     repo = tmp_path / "repo"
     subprocess.run(["git", "init", "-q", repo], env=env, check=True)
     subprocess.run(["git", "config", "--local", "pull.ff", "false"], env=env, cwd=repo, check=True)
