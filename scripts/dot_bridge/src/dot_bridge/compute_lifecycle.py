@@ -11,7 +11,7 @@ from pathlib import Path
 
 from filelock import Timeout
 
-from .compute_draft import check_row, field, local, proof, require, undispatched
+from .compute_draft import check_row, field, local, operation, proof, require, undispatched
 from .env_access import _HANDLE, RECHECK_S
 from .errors import BridgeError
 
@@ -185,7 +185,7 @@ def maintain(manager, worker, row, *, now=None):
 
 def reap_running(manager, worker, *, dry_run):
     """Check the original grant under the handle lock before requesting retirement."""
-    with nullcontext() if dry_run else manager._operation(worker):
+    with nullcontext() if dry_run else operation(manager, worker):
         row = manager.record(worker)
         if row is None:
             return False
@@ -255,7 +255,7 @@ def command(manager, action, worker, *, dry_run=False):
         check_row(manager, worker, row)
         out = projection(manager.home, worker, row)
         if action in ("checkpoint", "down"):
-            with manager._operation(worker):
+            with operation(manager, worker):
                 row = manager.record(worker)
                 if row is None:
                     out.update(state="refused" if action == "checkpoint" else "released", reason="no_active_record")
