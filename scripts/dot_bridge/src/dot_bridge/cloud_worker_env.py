@@ -67,7 +67,7 @@ RELEASE_FINGERPRINTS = {
 }
 # Last released worker payload (0.1.12) and the preceding compute increment.
 RELEASE_WORKER = RELEASE_FINGERPRINTS["dot-bridge-v0.1.6"]
-PREVIOUS_COMPUTE_RECIPES = {"0e710a0dc3fe2c79", "5ab53c9723a4f562", "db0e0c3a10a48da0"}
+PREVIOUS_COMPUTE_RECIPES = {"0e710a0dc3fe2c79", "1ab0657247dd4864", "5ab53c9723a4f562", "db0e0c3a10a48da0"}
 POOL_PREFIX = "dot-bridge vm-pool"
 
 
