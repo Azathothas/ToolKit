@@ -112,7 +112,13 @@ def test_git_defaults_preserve_existing_xdg_preference(tmp_path):
         "STATE": posix(tmp_path / "state"),
         "GIT_CONFIG_NOSYSTEM": "1",
     }
-    subprocess.run([SH, "-ec", head + defaults + "\ngit_defaults"], env=env, cwd=home, check=True)
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", repo], env=env, check=True)
+    subprocess.run(["git", "config", "--local", "pull.ff", "false"], env=env, cwd=repo, check=True)
+    subprocess.run([SH, "-ec", head + defaults + "\ngit_defaults"], env=env, cwd=repo, check=True)
+    assert (
+        subprocess.check_output(["git", "config", "--get", "pull.ff"], env=env, cwd=home, text=True).strip() == "only"
+    )
     pref = subprocess.check_output(["git", "config", "--get", "init.defaultBranch"], env=env, cwd=home, text=True)
     assert pref.strip() == "stable" and config.read_bytes() == before
 
