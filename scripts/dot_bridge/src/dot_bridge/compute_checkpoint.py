@@ -1,0 +1,113 @@
+"""Verified output checkpoints for one receipt-bound draft."""
+
+import hashlib
+import json
+import math
+import re
+import secrets
+import tempfile
+import time
+import zipfile
+from pathlib import Path
+
+from . import compute_checkpoint_guest
+from .compute_draft import local, proof, require
+from .errors import BridgeError
+from .fileio import restrict_to_owner
+from .result_files import _check_conflicts, check_relative, pinned_parent
+
+
+def paths(values):
+    require(isinstance(values, list) and values, "Declare at least one output path.")
+    result = []
+    spellings = {}
+    for name in values:
+        normalized = "/".join(check_relative(name))
+        require(normalized == name, "Use workspace-relative POSIX output paths.")
+        components = normalized.split("/")
+        for index in range(1, len(components) + 1):
+            spelling = "/".join(components[:index])
+            require(spellings.setdefault(spelling.casefold(), spelling) == spelling, "Aliased output names.")
+        result.append(normalized)
+    _check_conflicts([(name, "output") for name in result])
+    return result
+
+
+def verify_archive(source, declared, count):
+    source.seek(0)
+    with zipfile.ZipFile(source) as archive:
+        names = archive.namelist()
+        require(len(names) == count, "Incomplete checkpoint inventory.")
+        if names:
+            paths(names)
+        for item in archive.infolist():
+            require(
+                item.orig_filename == item.filename
+                and item.compress_type == zipfile.ZIP_STORED
+                and item.compress_size == item.file_size
+                and any(item.filename == p or item.filename.startswith(p + "/") for p in declared),
+                "Invalid checkpoint archive member.",
+            )
+        require(archive.testzip() is None, "Damaged checkpoint archive.")
+    source.seek(0)
+
+
+def copy_outputs(manager, worker, row):
+    compute = row["compute"]
+    declared = paths(compute.get("outputs", ["outputs"]))
+    proof(manager, worker, row, running=True)
+    env = row["environment_id"]
+    token = secrets.token_hex(16)
+    remote = "/tmp/db-checkpoint-" + token
+    script = Path(compute_checkpoint_guest.__file__).read_text(encoding="utf8")
+    started = time.monotonic()
+    home = manager.home.absolute()
+    dirs = [".dot_bridge", "compute-output", worker, compute["generation"]]
+    with pinned_parent(home, dirs, home.lstat(), create=True) as dest:
+        dest.verify()
+        require(restrict_to_owner(dest.path), "Cannot protect checkpoint directory.")
+        reply = manager.service.execute(
+            env, ["python3", "-I", "-c", script, token, json.dumps(declared)], timeout_ms=180_000
+        )
+        require(reply.get("exit_code") == 0, "Guest checkpoint collection failed.")
+        try:
+            info = json.loads(reply["stdout"])
+            size = info["bytes"]
+            require(
+                type(size) is int
+                and size >= 22
+                and type(info["files"]) is int
+                and info["files"] >= 0
+                and re.fullmatch("[0-9a-f]{64}", info["sha256"]),
+                "Invalid checkpoint receipt.",
+            )
+            previous = (compute.get("checkpoint") or {}).get("path")
+            leaf = "checkpoint-1.zip" if previous == str(dest.path / "checkpoint-0.zip") else "checkpoint-0.zip"
+            digest = hashlib.sha256()
+            part = compute_checkpoint_guest.PART
+            with tempfile.TemporaryFile(dir=dest.path) as stage:
+                for index in range(math.ceil(size / part)):
+                    block = manager.service.read_file(env, remote + "/" + str(index))
+                    require(len(block) == min(part, size - part * index), "Incomplete checkpoint transfer.")
+                    stage.write(block)
+                    digest.update(block)
+                require(digest.hexdigest() == info["sha256"], "Checkpoint SHA-256 mismatch.")
+                verify_archive(stage, declared, info["files"])
+                proof(manager, worker, row, running=True)
+                with dest.stage(leaf, stage, overwrite=True) as (publish, _):
+                    local(manager, worker, row)
+                    publish()
+            return dict(
+                sha256=info["sha256"],
+                files=info["files"],
+                bytes=size,
+                path=str(dest.path / leaf),
+                outputs=declared,
+                verified_at=time.time(),
+                duration_seconds=time.monotonic() - started,
+            )
+        except (ValueError, KeyError, TypeError, zipfile.BadZipFile) as exc:
+            raise BridgeError("Invalid checkpoint payload.", code="environment_unverified") from exc
+        finally:
+            # This directory is created exclusively by the successful guest call above.
+            manager.service.execute(env, ["rm", "-rf", "--", remote], timeout_ms=20_000)

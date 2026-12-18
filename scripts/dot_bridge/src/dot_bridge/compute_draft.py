@@ -269,6 +269,15 @@ def stop(manager, worker, row):
                 require(not slot.owns(worker), "The original reservation is still held.")
                 manager._store(worker, None)
         return {"worker": worker, "lifecycle": lifecycle(row["created"], "released", "draft")}
+    if row["compute"].get("checkpoint_required") and not row["compute"].get("final_copy"):
+        from .compute_checkpoint import copy_outputs
+
+        local(manager, worker, row)
+        row.update(state="cleanup_pending")
+        manager._store(worker, row)
+        receipt = copy_outputs(manager, worker, row)
+        row["compute"].update(checkpoint=receipt, final_copy=True)
+        manager._store(worker, row)
     rev, status = proof(manager, worker, row)
     row["draft_id"], row["environment_id"] = identities(row)
     row["state"] = "cleanup_pending"

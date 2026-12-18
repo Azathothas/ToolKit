@@ -33,6 +33,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import stat
 import sys
 import threading
@@ -41,7 +42,7 @@ from contextlib import ExitStack, contextmanager, suppress
 from copy import copy
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from .agent_spec import MAX_RESULT_FILE_BYTES
 from .errors import ValidationError
@@ -365,7 +366,7 @@ class _PinnedParent:
         self.verify()
 
     @contextmanager
-    def stage(self, leaf: str, data: bytes, overwrite: bool):
+    def stage(self, leaf: str, data: bytes | BinaryIO, overwrite: bool):
         """Keep the temporary file and its directory pinned until commit or cleanup."""
         try:
             previous = self.inspect(leaf)
@@ -379,7 +380,12 @@ class _PinnedParent:
         try:
             created = os.fstat(fd)
             with os.fdopen(fd, "wb", closefd=False) as stream:
-                stream.write(data)
+                if hasattr(data, "read"):
+                    shutil.copyfileobj(data, stream)
+                else:
+                    stream.write(data)
+                stream.flush()
+                os.fsync(fd)
             if sys.platform != "win32":
                 os.fchmod(fd, stat.S_IMODE(previous.st_mode) if previous else NEW_FILE_MODE)
 
