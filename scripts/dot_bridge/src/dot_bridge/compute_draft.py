@@ -127,9 +127,11 @@ def check_dispatch(manager, worker, row):
 def undispatched(row):
     receipt = row.get("compute")
     return (
-        isinstance(receipt, dict) and row.get("create_intent") is False
+        isinstance(receipt, dict)
+        and row.get("create_intent") is False
         and not any(row.get(k) for k in ("draft_id", "environment_id", "thread_id", "approval"))
-        and "response" not in receipt and ("request" not in receipt or receipt.get("rejected") is True)
+        and "response" not in receipt
+        and ("request" not in receipt or receipt.get("rejected") is True)
     )
 
 
@@ -254,8 +256,10 @@ def stop(manager, worker, row):
             held = slot.holder() or {}
             if held.get("worker") == worker or held.get("session") == worker:
                 local(manager, worker, row, slot=slot)
-                require(slot.release(session=worker, worker=worker, stopped=True, provisioned=False) == "released",
-                        "Pre-create reservation release unconfirmed.")
+                require(
+                    slot.release(session=worker, worker=worker, stopped=True, provisioned=False) == "released",
+                    "Pre-create reservation release unconfirmed.",
+                )
             elif "reservation" in receipt:
                 require(slot.released(worker, worker), "Original reservation release unconfirmed.")
             manager._remove_released(slot, worker)
