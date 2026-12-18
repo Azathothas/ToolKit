@@ -93,6 +93,8 @@ assets = {
     for k, v in writes.items()
     if k not in logs and not k.startswith(str(home / ".cache/dot-bridge-cloud-worker") + "/")
 }
+for name in ("lease-sshd.py", "lease-sshd.conf"):
+    assert str(home / ".local/share/dot-bridge-cloud-worker" / name) in assets
 rule = Path("/etc/sudoers.d/90-dot-bridge-agent")
 alias = Path("/usr/local/bin/dbrelay")
 if as_root:

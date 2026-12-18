@@ -67,7 +67,7 @@ RELEASE_FINGERPRINTS = {
 }
 # Last released worker payload (0.1.12) and the preceding compute increment.
 RELEASE_WORKER = RELEASE_FINGERPRINTS["dot-bridge-v0.1.6"]
-PREVIOUS_COMPUTE_RECIPES = {"0e710a0dc3fe2c79", "5ab53c9723a4f562"}
+PREVIOUS_COMPUTE_RECIPES = {"0e710a0dc3fe2c79", "5ab53c9723a4f562", "db0e0c3a10a48da0"}
 POOL_PREFIX = "dot-bridge vm-pool"
 
 
@@ -121,6 +121,8 @@ CONFIG_METHODS: dict[str, str] = {
 # Payload: (file in cloud_worker/, name in the payload directory, mode). The id helper comes from
 # tailnet_worker.ID_HELPER (one source for the bridge and the install).
 PAYLOAD_FILES: tuple[tuple[str, str, str], ...] = (
+    ("lease-sshd.py", "lease-sshd.py", "644"),
+    ("lease-sshd.conf", "lease-sshd.conf", "644"),
     ("relay/main.go", "main.go", "644"),
     ("relay/go.mod", "go.mod", "644"),
     ("relay/build.sh", "build-relay.sh", "644"),

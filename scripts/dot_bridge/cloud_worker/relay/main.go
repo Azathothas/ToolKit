@@ -22,7 +22,7 @@ import (
 	"time"
 )
 
-const version = "dbrelay 1.0.0"
+const version = "dbrelay 1.1.0"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -47,9 +47,13 @@ const wsGUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 func wsServe(args []string) {
 	fs := flag.NewFlagSet("ws-serve", flag.ExitOnError)
 	listen := fs.String("listen", "0.0.0.0:8080", "listen address")
-	const target = "127.0.0.1:22"
+	port := fs.Uint("ssh-port", 0, "lease SSH daemon loopback port (required)")
 	origin := fs.String("origin", "", "exact owner portal origin")
 	fs.Parse(args)
+	if *port < 1024 || *port > 65535 || fs.NArg() != 0 {
+		log.Fatal("ws-serve requires an unprivileged lease SSH port")
+	}
+	target := fmt.Sprintf("127.0.0.1:%d", *port)
 	token, err := hex.DecodeString(strings.TrimSpace(os.Getenv("DBRELAY_LEASE_TOKEN")))
 	os.Unsetenv("DBRELAY_LEASE_TOKEN")
 	if err != nil || len(token) != 32 || !regexp.MustCompile(`^https://[a-z0-9-]+\.chatgpt\.site$`).MatchString(*origin) {

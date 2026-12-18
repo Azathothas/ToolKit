@@ -17,7 +17,7 @@ func TestLeaseAndOrigin(t *testing.T) {
 	const origin = "https://lease.chatgpt.site"
 	token := strings.Repeat("ab", 32)
 	if listen := os.Getenv("DBRELAY_TEST_LISTEN"); listen != "" {
-		wsServe([]string{"-listen", listen, "-origin", origin})
+		wsServe([]string{"-listen", listen, "-origin", origin, "-ssh-port", "20480"})
 		return
 	}
 	addr, err := net.Listen("tcp", "127.0.0.1:0")
@@ -93,7 +93,7 @@ func TestFourConcurrentConnections(t *testing.T) {
 		return
 	}
 	const origin = "https://lease.chatgpt.site"
-	go wsServe([]string{"-listen", "127.0.0.1:0", "-origin", origin})
+	go wsServe([]string{"-listen", "127.0.0.1:0", "-origin", origin, "-ssh-port", "20480"})
 	request := func() *http.Request {
 		req := httptest.NewRequest("GET", "/ws", nil)
 		req.Header.Set("Origin", origin)
@@ -132,5 +132,26 @@ func TestFourConcurrentConnections(t *testing.T) {
 	http.DefaultServeMux.ServeHTTP(next, request())
 	if next.Code != http.StatusBadRequest {
 		t.Fatalf("capacity was not restored: %d", next.Code)
+	}
+}
+
+func TestRefuseUnsafePort(t *testing.T) {
+	if value := os.Getenv("DBRELAY_TEST_PORT"); value != "" {
+		args := []string{"-origin", "https://lease.chatgpt.site"}
+		if value != "absent" {
+			args = append(args, "-ssh-port", value)
+		}
+		wsServe(args)
+		return
+	}
+	for _, port := range []string{"absent", "0", "22", "65536"} {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestRefuseUnsafePort$")
+		cmd.Env = append(os.Environ(), "DBRELAY_TEST_PORT="+port, "DBRELAY_LEASE_TOKEN="+strings.Repeat("ab", 32))
+		output, err := cmd.CombinedOutput()
+		cancel()
+		if err == nil || !strings.Contains(string(output), "requires an unprivileged") {
+			t.Fatalf("unsafe port %s: %s", port, output)
+		}
 	}
 }

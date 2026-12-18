@@ -74,6 +74,8 @@ def inventory(expected_files):
     )
     paths = {name: Path(shutil.which(name) or "") for name in tools}
     paths["tailbridge"] = home / ".dtn-tailbridge"
+    for name in ("lease-sshd.conf", "lease-sshd.py"):
+        paths[name] = home / ".local/share/dot-bridge-cloud-worker" / name
     active = (home / ".dtn/active").read_text().strip()
     if len(active) != 64 or any(c not in "0123456789abcdef" for c in active):
         sys.exit("invalid tailbridge release")
@@ -145,6 +147,8 @@ def inventory(expected_files):
     ):
         tree(home / relative)
     for relative in (
+        ".local/share/dot-bridge-cloud-worker/lease-sshd.conf",
+        ".local/share/dot-bridge-cloud-worker/lease-sshd.py",
         ".local/share/dot-bridge-cloud-worker/pins.tsv",
         ".config/dot-bridge-cloud-worker/env.sh",
         ".dtn/environment.sh",

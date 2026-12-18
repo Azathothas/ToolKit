@@ -158,6 +158,7 @@ compute_tools() {
   cp "$CW_DIR"/main.go "$CW_DIR"/go.mod "$CW_DIR"/dbrelay.sha256 "$build/"
   (cd "$build" && sh "$CW_DIR/build-relay.sh")
   install -m 755 "$build/dbrelay" "$BIN/dbrelay"
+  install -m 644 "$CW_DIR/lease-sshd.conf" "$CW_DIR/lease-sshd.py" "$SHARE/"
   prefix=$OPT/compute-packages
   mkdir -p "$prefix"
   while read -r name url sum; do

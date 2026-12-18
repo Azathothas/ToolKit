@@ -43,6 +43,8 @@ class ResourceHook(BuildHookInterface):
             "session-start.sh",
             "skills/cloud-worker-ops/SKILL.md",
             "start-skill.md",
+            "lease-sshd.py",
+            "lease-sshd.conf",
             "relay/main.go",
             "relay/build.sh",
             "relay/dbrelay.sha256",

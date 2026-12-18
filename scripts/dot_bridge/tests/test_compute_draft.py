@@ -270,6 +270,8 @@ def baked_home(tmp_path, monkeypatch):
     monkeypatch.setattr("shutil.which", lambda name: str(tmp_path / name))
     active = "a" * 64
     for relative in (
+        ".local/share/dot-bridge-cloud-worker/lease-sshd.conf",
+        ".local/share/dot-bridge-cloud-worker/lease-sshd.py",
         ".dtn/active",
         ".dtn-tailbridge",
         *(".dtn/releases/" + active + "/bin/" + tool for tool in ("tailscale", "tailscaled", "podnet")),
