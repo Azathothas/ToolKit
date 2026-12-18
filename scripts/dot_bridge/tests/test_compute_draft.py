@@ -709,7 +709,7 @@ def pre_create(f):
 
 
 @pytest.mark.parametrize("verb", ["gc", "gc_handle", "stop"])
-@pytest.mark.parametrize("stage", ["unacquired", "acquired", "journaled", "released"])
+@pytest.mark.parametrize("stage", ["unacquired", "acquired", "journaled", "released", "superseded_release"])
 def test_precreate_crash_recovery(lease, monkeypatch, verb, stage):
     f = lease
     row = pre_create(f)
@@ -722,8 +722,12 @@ def test_precreate_crash_recovery(lease, monkeypatch, verb, stage):
         if stage != "acquired":
             row["compute"]["reservation"] = held
             f.m._store(HANDLE, row)
-        if stage == "released":
+        if stage in ("released", "superseded_release"):
             assert slot.release(session=HANDLE, worker=HANDLE, stopped=True, provisioned=False) == "released"
+        if stage == "superseded_release":
+            successor = "env-" + "b" * 32
+            slot.acquire(client="env", session=successor, worker=successor)
+            assert slot.release(session=successor, worker=successor, stopped=True, provisioned=False) == "released"
     if verb == "gc":
         ref = env._recovery_ref("lease", HANDLE, row)
         assert f.m.gc(recheck=ref)["released"] == [ref]
@@ -736,17 +740,22 @@ def test_precreate_crash_recovery(lease, monkeypatch, verb, stage):
     f.m.service.execute.assert_not_called()
 
 
-def test_undispatched_residue_allows_new_claim(lease, monkeypatch):
+@pytest.mark.parametrize("acquired", [False, True])
+def test_undispatched_residue_allows_new_claim(lease, monkeypatch, acquired):
     f = lease
     row = pre_create(f)
     root = f.m.home / row["account"]
     monkeypatch.setattr(env, "compute_root", lambda *args: root)
     monkeypatch.delattr(f.m, "_reservation")
+    if acquired:
+        row["compute"]["reservation"] = f.m._reservation(row).acquire(client="env", session=HANDLE, worker=HANDLE)
+        f.m._store(HANDLE, row)
     successor = "env-" + "b" * 32
     next_row = deepcopy(row)
     next_row["compute"]["generation"] = successor
     slot = f.m._claim(None, successor, next_row, root, [f.cfg["id"]])
-    f.m.stop(HANDLE)
+    if HANDLE in f.m.records():
+        f.m.stop(HANDLE)
     assert slot.owns(successor) and successor in f.m.records()
 
 
@@ -848,3 +857,18 @@ def test_journal_binds_approved_update_result(lease, monkeypatch):
     monkeypatch.setattr(cloud, "_publish", Mock(return_value=(f.cfg, {})))
     cloud.cloudenv_command(f.m.asb, f.m.home, "update", config_name=f.cfg["name"])
     assert svc.update.call_count == 1
+
+
+def test_claim_never_reaps_live_undispatched_creator(lease, monkeypatch):
+    f = lease
+    row = pre_create(f)
+    root = f.m.home / row["account"]
+    monkeypatch.setattr(env, "compute_root", lambda *args: root)
+    monkeypatch.delattr(f.m, "_reservation")
+    slot = f.m._reservation(row)
+    with f.m._operation(HANDLE):
+        row["compute"]["reservation"] = slot.acquire(client="env", session=HANDLE, worker=HANDLE)
+        f.m._store(HANDLE, row)
+        with pytest.raises(BridgeError, match="free compute slot"):
+            f.m._claim(None, "env-" + "b" * 32, deepcopy(row), root, [f.cfg["id"]])
+    assert slot.owns(HANDLE) and f.m.records()[HANDLE] == row

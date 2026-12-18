@@ -1483,6 +1483,24 @@ class Environments:
 
         if row["mode"] == "fork" and (busy := pool.managed_slot_busy()):
             raise CloudEnvBusyError("Managed fork slot busy.", retry_after=busy["retry_after_s"])
+        if row["mode"] == "draft":
+            for handle, prior in self.records().items():
+                config = prior.get("environment_config_id")
+                if (
+                    handle == worker
+                    or prior.get("account") != root.name
+                    or config not in candidates
+                    or not undispatched(prior)
+                    or not ContainerLock.compute(root, config).owns(handle)
+                ):
+                    continue
+                # A live creator holds the operation lock across claim and dispatch.
+                try:
+                    with self._operation(handle):
+                        if self.records().get(handle) == prior:
+                            self._stop(handle, prior)
+                except (Timeout, BridgeError):
+                    pass
         with self.lock:
             rows = {w: r for w, r in self.records().items() if not r.get("reservation_released")}
             legacy = self.legacy_slot.holder()

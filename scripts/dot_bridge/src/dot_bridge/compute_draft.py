@@ -260,9 +260,14 @@ def stop(manager, worker, row):
                     slot.release(session=worker, worker=worker, stopped=True, provisioned=False) == "released",
                     "Pre-create reservation release unconfirmed.",
                 )
-            elif "reservation" in receipt:
-                require(slot.released(worker, worker), "Original reservation release unconfirmed.")
-            manager._remove_released(slot, worker)
+                manager._remove_released(slot, worker)
+            elif slot.released(worker, worker):
+                manager._remove_released(slot, worker)
+            else:
+                # A later release can replace last_release. No create was sent and
+                # no current or retiring entry may still name this handle.
+                require(not slot.owns(worker), "The original reservation is still held.")
+                manager._store(worker, None)
         return {"worker": worker, "lifecycle": lifecycle(row["created"], "released", "draft")}
     rev, status = proof(manager, worker, row)
     row["draft_id"], row["environment_id"] = identities(row)
