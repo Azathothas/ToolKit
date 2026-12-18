@@ -1174,3 +1174,30 @@ def test_stock_confirms_only_ambiguous_read(lease, monkeypatch, burst, denied, c
     assert read.call_count == calls
     grant.assert_called_once()
     assert ("proof" in lease.m.record(HANDLE)["compute"]) == ok
+
+
+def test_cleanup_leaves_replacement_empty_directory(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+
+    keys.identity(tmp_path, HANDLE)
+    original = keys.directory
+    directory_replaced = []
+
+    @contextmanager
+    def replaced(*args, **kwargs):
+        with original(*args, **kwargs) as pinned:
+            path = pinned.path
+            yield pinned
+        try:
+            path.parent.rename(path.parent.with_name("moved"))
+        except PermissionError:
+            # Windows denies renaming the open parent until its handle is released.
+            directory_replaced.append(False)
+        else:
+            path.mkdir(parents=True)
+            directory_replaced.append(True)
+
+    monkeypatch.setattr(keys, "directory", replaced)
+    keys.erase(tmp_path, HANDLE)
+    assert len(directory_replaced) == 1
+    assert (tmp_path / ".dot_bridge/compute-ssh" / (HANDLE + ".dbr")).is_dir() == directory_replaced[0]

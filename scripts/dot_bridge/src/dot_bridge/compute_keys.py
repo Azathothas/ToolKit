@@ -14,7 +14,7 @@ from .compute_draft import require
 from .env_access import _HANDLE
 from .fileio import restrict_to_owner
 from .registry import process as bridge_env
-from .result_files import pinned_parent
+from .result_files import ResultFileError, pinned_parent
 
 
 def fingerprint(public):
@@ -116,24 +116,37 @@ def read_pins(parent):
 def erase(home, worker):
     """Remove this lease's own key files in both layouts (each directory is pinned and checked as owned);
     sibling leases' directories are never visited."""
+    root = home.absolute()
     for suffix in LAYOUTS:
         try:
-            with directory(home, worker, suffix=suffix) as parent:
-                for name in ("client", "client.pub", "known_hosts", "portal-token"):
-                    parent.verify()
-                    try:
-                        info = parent.inspect(name)
-                        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "Invalid SSH state.")
-                        if os.name == "nt":
-                            (parent.path / name).unlink()
-                        else:
-                            os.unlink(name, dir_fd=parent.fd)
-                    except FileNotFoundError:
-                        pass
+            with pinned_parent(root, [".dot_bridge", "compute-ssh"], root.lstat()) as base:
+                _erase_directory(home, worker, suffix, base)
         except FileNotFoundError:
             continue
-        # The emptied directory goes too, only if nothing else (another file, a sibling's data) is in it.
-        try:
-            (home.absolute() / ".dot_bridge" / "compute-ssh" / (worker + suffix)).rmdir()
-        except OSError:
-            pass
+
+
+def _erase_directory(home, worker, suffix, base):
+    with directory(home, worker, suffix=suffix) as parent:
+        for name in ("client", "client.pub", "known_hosts", "portal-token"):
+            parent.verify()
+            try:
+                info = parent.inspect(name)
+                require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "Invalid SSH state.")
+                if os.name == "nt":
+                    (parent.path / name).unlink()
+                else:
+                    os.unlink(name, dir_fd=parent.fd)
+            except FileNotFoundError:
+                pass
+        expected = os.fstat(parent.fd)
+    leaf = worker + suffix
+    try:
+        base.verify()
+        current = base.inspect(leaf)
+        if expected.st_ino and stat.S_ISDIR(current.st_mode) and os.path.samestat(expected, current):
+            if os.name == "nt":
+                (base.path / leaf).rmdir()
+            else:
+                os.rmdir(leaf, dir_fd=base.fd)
+    except (OSError, ResultFileError):
+        pass  # Preserve directories that changed or still contain other entries.
