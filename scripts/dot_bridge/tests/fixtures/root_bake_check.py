@@ -1,0 +1,137 @@
+"""Independent comparison of a root install's persistent writes inside its disposable filesystem."""
+
+import hashlib
+import json
+import os
+import subprocess
+from pathlib import Path
+
+fixture = Path("/fixture")
+home = Path("/home/agent")
+
+
+def put(path, contents):
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(contents)
+
+
+def snapshot():
+    # /usr is the fixture's read-only tool provider. /usr/local is a separate
+    # writable mount. All other persistent fixture destinations are discoverable.
+    result = {}
+    for root in ("/", "/usr/local"):
+        for parent, dirs, files in os.walk(root):
+            parent = Path(parent)
+            if parent == Path("/"):
+                dirs[:] = [
+                    d for d in dirs if d not in {"usr", "fixture", "proc", "dev", "tmp", "bin", "sbin", "lib", "lib64"}
+                ]
+            for name in files + [d for d in dirs if (parent / d).is_symlink()]:
+                p = parent / name
+                if p.is_symlink():
+                    result[str(p)] = ["link", os.readlink(p)]
+                elif p.is_file():
+                    result[str(p)] = ["file", hashlib.sha256(p.read_bytes()).hexdigest(), p.stat().st_mode]
+    return result
+
+
+def user(*args, **kwargs):
+    env = {**os.environ, "HOME": str(home), "USER": "agent", "LOGNAME": "agent"}
+    return subprocess.run(
+        ["/usr/bin/setpriv", "--reuid=1000", "--regid=1000", "--clear-groups", *args], env=env, **kwargs
+    )
+
+
+put("/etc/passwd", "root:x:0:0:root:/root:/bin/sh\nagent:x:1000:1000:agent:/home/agent:/bin/sh\n")
+put("/etc/group", "root:x:0:\nagent:x:1000:\n")
+put("/etc/nsswitch.conf", "passwd: files\ngroup: files\nhosts: files\n")
+put("/etc/hosts", "127.0.0.1 localhost " + os.uname().nodename + "\n")
+put(
+    "/etc/pam.d/sudo",
+    "auth sufficient pam_permit.so\naccount sufficient pam_permit.so\nsession sufficient pam_permit.so\n",
+)
+put("/etc/sudoers", "root ALL=(ALL:ALL) ALL\n@includedir /etc/sudoers.d\n")
+os.chmod("/etc/sudoers", 0o440)
+put("/etc/apt/sources.list", "deb http://deb.debian.org/debian stable main\n")
+put("/etc/apt/sources.list.d/debian.sources", "URIs: http://security.debian.org/debian-security\n")
+put("/etc/test-ca.pem", "fixture proxy CA\n")
+for d in ["/etc/sudoers.d", "/etc/profile.d", "/etc/apt/apt.conf.d", "/workspace", "/var/log", "/root", home]:
+    Path(d).mkdir(exist_ok=True, parents=True)
+os.chown(home, 1000, 1000)
+os.chown("/workspace", 1000, 1000)
+# The external toolchains are preinstalled. Run the real installer and userland
+# functions with pinned offline inputs and a package manager fixture.
+for row in (fixture / "pins.tsv").read_text().splitlines():
+    if row and not row.startswith("#"):
+        name, version, *_ = row.split("\t")
+        p = home / ".local/share/dot-bridge-cloud-worker/installed" / name
+        user("mkdir", "-p", str(p.parent), check=True)
+        user("sh", "-c", 'printf "%s\\n" "$1" > "$2"', "_", version, str(p), check=True)
+user("mkdir", "-p", str(home / ".cargo/bin"), check=True)
+user("cp", "/fixture/program", str(home / ".cargo/bin/cargo"), check=True)
+user("chmod", "+x", str(home / ".cargo/bin/cargo"), check=True)
+before = snapshot()
+as_root = (fixture / "install-mode").read_text() == "root"
+if as_root:
+    subprocess.run(["sh", "/fixture/installer"], check=True)
+else:
+    user("sh", "/fixture/installer", check=True)
+facts = json.loads((home / ".local/state/dot-bridge-cloud-worker/setup.json").read_bytes())
+assert facts["setup"]["as_root"] == as_root and not facts["setup"]["steps_failed"], facts["setup"]
+after = snapshot()
+writes = {k: v for k, v in after.items() if before.get(k) != v}
+# These are the only non-installation outputs of the offline fixture.
+logs = {
+    str(home / ".local/state/dot-bridge-cloud-worker/install.log"),
+    str(home / ".local/state/dot-bridge-cloud-worker/setup.log"),
+    "/var/log/dot-bridge-cloud-worker.log",
+    "/run/sudo/ts/1000",  # sudo timestamp from the rootless capability probe
+}
+assets = {
+    k: v
+    for k, v in writes.items()
+    if k not in logs and not k.startswith(str(home / ".cache/dot-bridge-cloud-worker") + "/")
+}
+rule = Path("/etc/sudoers.d/90-dot-bridge-agent")
+alias = Path("/usr/local/bin/dbrelay")
+if as_root:
+    assert str(rule) in assets and assets[str(alias)] == ["link", str(home / ".local/bin/dbrelay")]
+    assert user("test", "-r", str(rule)).returncode != 0
+argv = json.loads((fixture / "argv.json").read_bytes())
+bake = user(*argv, text=True, capture_output=True)
+assert bake.returncode == 0, bake.stderr
+marker = home / ".local/share/dot-bridge-cloud-worker/compute-manifest.json"
+data = json.loads(marker.read_bytes())["files"]
+entries = {v[2]: v for v in data.values() if len(v) >= 3}
+missing = assets.keys() - entries.keys()
+assert not missing, "installer outputs missing from manifest: " + str(sorted(missing))
+for name, value in assets.items():
+    if value[0] == "link":
+        assert len(entries[name]) > 3 and entries[name][3] == value[1], f"missing or incorrect link target: {name}"
+    elif value[0] == "file":
+        assert entries[name][1] == value[1], name
+        assert len(entries[name]) > 4 and entries[name][4] == value[2], f"missing or incorrect mode: {name}"
+argv[-2] = "verify"
+argv.append(bake.stdout.strip())
+assert user(*argv).returncode == 0
+print(f"verified {len(assets)} installer outputs")
+if not as_root:
+    raise SystemExit(0)
+original = rule.read_bytes()
+rule.write_bytes(original + b"# changed policy\n")
+assert user(*argv, capture_output=True).returncode != 0
+rule.write_bytes(original)
+rule.chmod(0o444)
+assert user(*argv, capture_output=True).returncode != 0
+rule.chmod(0o440)
+assert user(*argv).returncode == 0
+destination = os.readlink(alias)
+alias.unlink()
+assert user(*argv, capture_output=True).returncode != 0
+# A chain to the original inode must also invalidate the entry.
+relay = Path("/usr/local/bin/second-link")
+relay.symlink_to(destination)
+alias.symlink_to(relay)
+assert user(*argv, capture_output=True).returncode != 0
+print(f"verified {len(assets)} installer outputs, sudo policy and alias refusals")
