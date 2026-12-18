@@ -1,0 +1,45 @@
+// dbr-rendezvous-next: the STAGING Worker for dbr-rendezvous 0.10.1 (protocol 3: resumable legs).
+// Its own script name and Durable Object namespace; production `dbr-rendezvous` (wrangler.jsonc) is untouched.
+// Deploy only with `python scripts/rdv.py deploy --next`.
+// Secret (set by scripts/rdv.py deploy, never in this file): MINT_KEY.
+{
+  "name": "dbr-rendezvous-next",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  // Nothing is logged: no invocation logs, no console output, no tail consumers.
+  "observability": { "enabled": false },
+  "limits": { "cpu_ms": 300000 },
+  "durable_objects": {
+    "bindings": [{ "name": "LEASE", "class_name": "Lease" }],
+    // Explicit (build 2): a deploy resets busy objects onto the new code at once. Protocol-3 sessions resume through
+    // the reset (self-authenticating sids); hibernated objects keep their sockets. The default would be "deferred"
+    // with max_delay 300 s: a busy object keeps the old code up to 300 s, then resets anyway. Production keeps its
+    // own setting until protocol-2 clients are gone (RENDEZVOUS.md, 0.10.1 promotion).
+    "code_update_strategy": { "mode": "immediate" }
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Lease"] }],
+  "vars": {
+    "MAX_TTL_S": "43200",
+    "DEFAULT_TTL_S": "1800",
+    "MAX_LEGS": "32",
+    "DEFAULT_LEGS": "16",
+    "DEFAULT_PAIR_IDLE_S": "900",
+    "DEFAULT_LEASE_IDLE_S": "3600",
+    "CLIENT_WAIT_MS": "30000",
+    "CHECK_MS": "120000",
+    "PC_DEAD_MS": "90000",
+    "CREDIT_WINDOW_BYTES": "4194304",
+    "EOF_GRACE_MS": "3000",
+    "MAX_LEG_BUFFERED_BYTES": "25165824",
+    "MAX_BUFFERED_BYTES": "50331648",
+    "WINDOW_BYTES": "8388608",
+    "PARK_MS": "45000",
+    "STALL_MS": "4000",
+    "HEALTHY_MS": "2000",
+    "READY_MS": "3000",
+    "READY_TRIES": "3",
+    "PAUSE": "0"
+  }
+}
