@@ -92,3 +92,26 @@ def test_relay_build_keeps_go_state_in_its_build_directory(tmp_path):
     assert (build / "dbrelay").exists() or (build / ".isolate" / "cache").exists()
     assert platform_entries(home) == []
     assert (build / ".isolate").is_dir()
+
+
+def test_git_defaults_preserve_existing_xdg_preference(tmp_path):
+    home = tmp_path / "home"
+    xdg = tmp_path / "account-config"
+    config = xdg / "git/config"
+    config.parent.mkdir(parents=True)
+    home.mkdir()
+    config.write_bytes(b"[init]\n\tdefaultBranch = stable\n")
+    before = config.read_bytes()
+    source = (cwe.SOURCE_DIR / "userland.sh").read_text()
+    head = source[source.index("# Every tool this setup") : source.index("# Marks the start")]
+    defaults = source[source.index("git_defaults()") : source.index("compute_tools()")]
+    env = {
+        **environment(home),
+        "XDG_CONFIG_HOME": posix(xdg),
+        "CW_DIR": posix(cwe.SOURCE_DIR),
+        "STATE": posix(tmp_path / "state"),
+        "GIT_CONFIG_NOSYSTEM": "1",
+    }
+    subprocess.run([SH, "-ec", head + defaults + "\ngit_defaults"], env=env, cwd=home, check=True)
+    pref = subprocess.check_output(["git", "config", "--get", "init.defaultBranch"], env=env, cwd=home, text=True)
+    assert pref.strip() == "stable" and config.read_bytes() == before
