@@ -15,6 +15,8 @@ import secrets
 import subprocess
 import tempfile
 import time
+from contextlib import nullcontext
+from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
@@ -414,6 +416,7 @@ def stamp(member, worker, seen):
         host_key=info.get("host_key"),
         boot_id=seen.get("boot_id"),
         nonce=secrets.token_hex(8),
+        admission_revision=member.get("admission_revision", 0),
     )
 
 
@@ -464,49 +467,92 @@ def replaced_error(member):
     )
 
 
+@dataclass(frozen=True)
+class AdmissionEvidence:
+    revision: int
+    previous_grant: float | None
+    identity: dict | None = None
+    grant: float | None = None
+    failure: Exception | None = None
+
+    @classmethod
+    def failed(cls, member, exc):
+        return cls(
+            member.get("admission_revision", 0),
+            member.get("grant"),
+            grant=getattr(exc, "partial", {}).get("grant"),
+            failure=exc,
+        )
+
+    @classmethod
+    def read(cls, manager, worker, row):
+        member = row["compute"]
+        revision, previous = member.get("admission_revision", 0), member.get("grant")
+        try:
+            seen, grant = live_proof(manager, worker, row)
+        except FAILURES as exc:
+            return cls(revision, previous, grant=getattr(exc, "partial", {}).get("grant"), failure=exc)
+        return cls(revision, previous, seen, grant)
+
+    def apply(self, manager, worker, row, *, grant_cap=None):
+        """Commit under the generation lock. Replacement sticks. Refusal advances the revision;
+        only a complete proof sampled at the current revision can renew it. Partial observations
+        can shorten a grant, never restore a proof. A timer tick or proof nonce has no precedence."""
+        local(manager, worker, row)
+        member = row["compute"]
+        exc = self.failure
+        if member.get("replaced"):
+            raise replaced_error(member)
+        replacement = isinstance(exc, compute_session.Replaced)
+        revision = member.get("admission_revision", 0)
+        require(replacement or revision == self.revision, "Compute admission changed.")
+        previous = member.get("grant")
+        limits = [grant for grant in (self.grant, grant_cap) if grant is not None]
+        if previous is not None and (exc is not None or previous != self.previous_grant):
+            limits.append(previous)
+        grant = min(limits) if limits else previous
+        changed = grant is not None and grant != previous
+        if changed:
+            member["grant"] = grant
+        if exc is None:
+            stamp(member, worker, self.identity)
+            member["proof"]["live"] = True
+            changed = True
+        elif replacement or not (unavailable(exc) or isinstance(exc, LeaseRowChanged)):
+            if replacement:
+                member["replaced"] = {"at": time.time(), **exc.details}
+            member["admission_revision"] = revision + 1
+            member.pop("proof", None)
+            member.pop("tickets", None)
+            changed = True
+        if changed:
+            manager._store(worker, row)
+        if exc is not None:
+            exc.admission_recorded_for = worker
+        return grant
+
+    def for_session(self, manager, worker, row):
+        grant = self.apply(manager, worker, row)
+        if self.failure is not None and not (
+            unavailable(self.failure) and recent(row["compute"], worker, time.time(), time.monotonic())
+        ):
+            raise self.failure
+        return grant
+
+
 def record_failure(manager, worker, row, exc):
-    """Store what a failed live proof established: replaced, or (on a definitive refusal) no valid proof."""
-    if unavailable(exc) or isinstance(exc, LeaseRowChanged):
-        return
-    local(manager, worker, row)
-    member = row["compute"]
-    if isinstance(exc, compute_session.Replaced):
-        member["replaced"] = {"at": time.time(), **exc.details}
-    member["admission_revision"] = member.get("admission_revision", 0) + 1
-    member.pop("proof", None)
-    member.pop("tickets", None)
-    manager._store(worker, row)
+    """Commit a failed observation under its original operation lock."""
+    AdmissionEvidence.failed(row["compute"], exc).apply(manager, worker, row)
 
 
 def prove(manager, worker, row):
-    """The admission decision for one session: a live proof, or, only while the authority is unavailable, a
-    recent proof bound to this generation, portal, host key and boot. Returns the effective grant."""
-    member = row["compute"]
-    try:
-        seen, grant = live_proof(manager, worker, row)
-    except FAILURES as exc:
-        if unavailable(exc) and recent(member, worker, time.time(), time.monotonic()):
-            partial = getattr(exc, "partial", {})
-            # A grant read that did complete still counts: never extend beyond the shorter of the two.
-            grant = min(member["grant"], partial.get("grant", member["grant"]))
-            if grant < member["grant"]:
-                local(manager, worker, row)
-                member["grant"] = grant
-                manager._store(worker, row)
-            return grant
-        record_failure(manager, worker, row, exc)
-        raise
-    local(manager, worker, row)
-    member["grant"] = grant
-    stamp(member, worker, seen)
-    member["proof"]["live"] = True
-    manager._store(worker, row)
-    return grant
+    """Compute SSH already holds the operation lock while it reads and commits its proof."""
+    return AdmissionEvidence.read(manager, worker, row).for_session(manager, worker, row)
 
 
 def invalidate(manager, worker, exc):
-    """Timer entry point: a definitive refusal (or replacement) from any lease check drops the proof."""
-    if unavailable(exc):
+    """Record a newly reported refusal, ignoring repeat delivery of an already committed observation."""
+    if unavailable(exc) or getattr(exc, "admission_recorded_for", None) == worker:
         return
     try:
         with operation(manager, worker):
@@ -525,18 +571,28 @@ def authorize(manager, host, *, purpose):
     - A wrapper session ticket stands for the live proof `compute ssh` just made, until that proof changes.
     - known-host also accepts the live proof its own connection's ProxyCommand made within FRESH_LIVE_S.
     - Otherwise a live proof now; a cached proof only while the authority is unavailable."""
-    with request_deadline(time.monotonic() + 60):
+    retry_until = min(current_deadline() or float("inf"), time.monotonic() + 60)
+    try:
+        return _authorize(manager, host, purpose)
+    except LeaseRowChanged:
+        if time.monotonic() >= retry_until:
+            raise
+    with request_deadline(retry_until):
         while True:
             try:
                 return _authorize(manager, host, purpose)
             except LeaseRowChanged:
-                if time.monotonic() >= current_deadline():
+                if time.monotonic() >= retry_until:
                     raise
 
 
 def _authority(row):
     # A change outside the timer/checkpoint and independently issued proof/tickets requires a fresh decision.
-    member = {k: v for k, v in row["compute"].items() if k not in ("timer", "checkpoint", "proof", "tickets")}
+    member = {
+        k: v
+        for k, v in row["compute"].items()
+        if k not in ("timer", "checkpoint", "proof", "tickets", "grant", "replaced", "admission_revision")
+    }
     return {**row, "compute": member}
 
 
@@ -555,51 +611,33 @@ def _authorize(manager, host, purpose):
     if entry and entry["kind"] == "certify" and member.get("admission") in ("certifying", "admitted"):
         return worker, row
     require(member.get("admission") == "admitted", "Lease admission incomplete.")
-    if entry and entry["kind"] == "session":
-        return worker, row
     proof_ = member.get("proof") or {}
-    if (
+    if (entry and entry["kind"] == "session") or (
         purpose == "known-host"
         and proof_.get("live")
         and 0 <= time.time() - proof_.get("wall", 0) <= FRESH_LIVE_S
         and recent(member, worker, time.time(), time.monotonic())
     ):
+        require(
+            min(member["grant"], row["create_at"] + member["ttl_seconds"])
+            > time.time() + compute_lifecycle.checkpoint_margin(row),
+            "Lease is nearing expiry.",
+        )
         return worker, row
     # The live proof runs outside the handle lock, so parallel stock connections (scp, rsync, several
     # channels) do not queue behind each other; only the stored outcome is fenced.
-    failure = None
-    try:
-        seen, grant = live_proof(manager, worker, row)
-    except FAILURES as exc:
-        failure = exc
+    evidence = AdmissionEvidence.read(manager, worker, row)
     with operation(manager, worker):
         current = manager.record(worker)
         require(
             current
             and current.get("state") == "running"
             and _authority(current) == _authority(row)
-            and current["compute"].get("admission") == "admitted"
-            and not current["compute"].get("replaced"),
+            and current["compute"].get("admission") == "admitted",
             "Compute lease changed.",
         )
-        local(manager, worker, current)
         live = current["compute"]
-        if failure is not None:
-            if isinstance(failure, LeaseRowChanged) or live.get("proof") != member.get("proof"):
-                raise LeaseRowChanged("Refresh overlapping compute observations.", code="environment_unverified")
-            if not (unavailable(failure) and recent(live, worker, time.time(), time.monotonic())):
-                record_failure(manager, worker, current, failure)
-                raise failure
-            partial = getattr(failure, "partial", {})
-            grant = min(live["grant"], partial.get("grant", live["grant"]))
-            if grant < live["grant"]:
-                live["grant"] = grant
-                manager._store(worker, current)
-        else:
-            live["grant"] = grant
-            stamp(live, worker, seen)
-            live["proof"]["live"] = True
-            manager._store(worker, current)
+        grant = evidence.for_session(manager, worker, current)
         require(
             min(grant, current["create_at"] + live["ttl_seconds"])
             > time.time() + compute_lifecycle.checkpoint_margin(current),
@@ -616,6 +654,7 @@ def recent(member, worker, now, monotonic):
     elapsed = monotonic - proof_.get("mono", 0)
     return (
         member.get("admission") == "admitted"
+        and proof_.get("admission_revision", member.get("admission_revision", 0)) == member.get("admission_revision", 0)
         and proof_.get("generation") == worker
         and proof_.get("origin") == info.get("origin")
         and proof_.get("host_key") == info.get("host_key")
@@ -630,18 +669,9 @@ def unavailable(exc):
     """The authority did not answer: a transport failure, or a service error the bridge's RPC layer classifies
     as transient (5xx, 409/429, UNAVAILABLE, DEADLINE_EXCEEDED, INTERNAL, ABORTED). A failed check or a
     semantic refusal (NOT_FOUND, PERMISSION_DENIED, changed identity) is definitive."""
-    # Explicit statuses and codes only: a code-less error is not assumed transient for an authority read
-    # (the live reads are still retried by the RPC layer before they are classified here).
-    from .asb import RETRYABLE_ASB_STATUS, definitive_rpc_refusal
+    from .asb import authority_unavailable
 
-    rpc = str(getattr(exc, "rpc_code", "") or "").upper()
-    if definitive_rpc_refusal(exc):
-        return False
-    return (
-        isinstance(exc, (httpx.TransportError, ConnectionError, TimeoutError))
-        or getattr(exc, "status_code", None) in RETRYABLE_ASB_STATUS | {409, 429}
-        or rpc in {"4", "DEADLINE_EXCEEDED", "10", "ABORTED", "13", "INTERNAL", "14", "UNAVAILABLE"}
-    )
+    return authority_unavailable(exc)
 
 
 def live_proof(manager, worker, row):
@@ -667,10 +697,10 @@ def live_proof(manager, worker, row):
         tasks["origin"] = lambda: compute_session.origin(manager, row)
     from .asb import retry_rpc
 
-    deadline = min(current_deadline() or float("inf"), time.monotonic() + 60)
+    deadline = current_deadline()
 
     def read(task):
-        with request_deadline(deadline):
+        with request_deadline(deadline) if deadline is not None else nullcontext():
             return retry_rpc(task, confirm_ambiguous_read=True)
 
     with ThreadPoolExecutor(len(tasks)) as pool:
@@ -684,21 +714,24 @@ def live_proof(manager, worker, row):
             errors.append(exc)
     # Every completed observation is compared before any failure is classified, so an outage elsewhere never
     # masks a replacement, a changed portal pin or origin, or a definitive refusal.
-    replaced = next((e for e in errors if isinstance(e, compute_session.Replaced)), None)
-    if replaced is not None:
-        raise replaced
-    if "identity" in results:
-        compute_session.same_machine(member, results["identity"])
-    if "pin" in results:
-        require(member.get("portal_host_key") == results["pin"], "Portal SSH host key changed.")
-    if "origin" in results:
-        require(results["origin"] == (member.get("ssh") or {}).get("origin"), "Portal changed.")
-    definitive = next((e for e in errors if not unavailable(e)), None)
-    if definitive is not None:
-        raise definitive
-    if errors:
-        errors[0].partial = results
-        raise errors[0]
+    try:
+        replaced = next((e for e in errors if isinstance(e, compute_session.Replaced)), None)
+        if replaced is not None:
+            raise replaced
+        if "identity" in results:
+            compute_session.same_machine(member, results["identity"])
+        if "pin" in results:
+            require(member.get("portal_host_key") == results["pin"], "Portal SSH host key changed.")
+        if "origin" in results:
+            require(results["origin"] == (member.get("ssh") or {}).get("origin"), "Portal changed.")
+        definitive = next((e for e in errors if not isinstance(e, LeaseRowChanged) and not unavailable(e)), None)
+        if definitive is not None:
+            raise definitive
+        if errors:
+            raise next((e for e in errors if isinstance(e, LeaseRowChanged)), errors[0])
+    except FAILURES as exc:
+        exc.partial = results
+        raise
     # Callers fence the row (local) before storing anything derived from this proof.
     return results["identity"], results["grant"]
 
@@ -795,10 +828,10 @@ def commit(manager, worker, before):
     passed = all(checks.get(f"R{i}", {}).get("ok") for i in range(1, 8)) and r8["ok"]
     if passed:
         # The live proof fences the stored row, so nothing is changed in memory before it returns.
-        seen, grant = live_proof(manager, worker, row)
-        member["grant"] = grant
-        stamp(member, worker, seen)
-        member["proof"]["live"] = True
+        evidence = AdmissionEvidence.read(manager, worker, row)
+        evidence.apply(manager, worker, row)
+        if evidence.failure is not None:
+            raise evidence.failure
         member["admission"] = "admitted"
         member.setdefault("admitted_at", time.time())
     elif member.get("admission") != "admitted":
