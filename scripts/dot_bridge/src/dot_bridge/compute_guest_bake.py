@@ -1,0 +1,161 @@
+"""Inject pinned guest inputs only into a named, owned compute snapshot during its guarded update."""
+
+import hashlib
+import json
+import re
+import secrets
+import ssl
+from contextlib import contextmanager
+from contextvars import ContextVar
+from pathlib import Path
+
+from .compute_draft import require
+from .guest_kit.verify import read_pins
+
+_active = ContextVar("compute_guest_bake", default=None)
+
+
+def inputs(folder):
+    pins = read_pins()
+    required = {
+        "setup.sh": "SETUP_SH",
+        "kit.pin": "KIT_PIN",
+        "resize2fs": "RESIZE2FS",
+        "debugfs": "DEBUGFS",
+        "e2fsck": "E2FSCK",
+    }
+    if (folder / "podnet").exists():
+        required["podnet"] = "PODNET"
+    contents = {}
+    for name, key in required.items():
+        data = (folder / name).read_bytes()
+        require(hashlib.sha256(data).hexdigest() == pins["PIN_" + key], "Guest bake digest mismatch: " + name)
+        contents[name] = data
+    expected = (folder / "proxy-ca.sha256").read_text(encoding="ascii").strip()
+    pem = (folder / "proxy-ca.pem").read_text(encoding="ascii").strip()
+    require(
+        re.fullmatch(r"-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----", pem)
+        and hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest() == expected,
+        "Expected exactly the operator-pinned public proxy CA.",
+    )
+    contents["proxy-ca.pem"] = (pem + "\n").encode("ascii")
+    contents["proxy-ca.sha256"] = (expected + "\n").encode("ascii")
+    if (folder / "guest-tools.json").exists():
+        from .compute_admission import R4_TOOLS, R5_TOOLS
+
+        tools = json.loads((folder / "guest-tools.json").read_bytes())
+        require(set(tools) == set(R4_TOOLS + R5_TOOLS), "Invalid guest tool inventory.")
+        for name, item in tools.items():
+            require(
+                isinstance(item, dict)
+                and set(item) == {"sha256", "version"}
+                and re.fullmatch("[0-9a-f]{64}", item["sha256"])
+                and isinstance(item["version"], str)
+                and 0 < len(item["version"]) <= 160
+                and item["version"].isprintable(),
+                "Invalid guest tool attestation: " + name,
+            )
+        contents["guest-tools.json"] = json.dumps(tools, sort_keys=True).encode()
+    return contents
+
+
+@contextmanager
+def requested(args):
+    folder = getattr(args, "guest_inbox", None)
+    if folder is None:
+        yield
+        return
+    require(
+        args.cloudenv_verb == "update" and args.config_name == "dot-bridge compute" and not args.no_wait,
+        "A guest inbox requires a waited update of the dedicated dot-bridge compute configuration.",
+    )
+    token = _active.set(inputs(Path(folder)))
+    try:
+        yield
+    finally:
+        _active.reset(token)
+
+
+FINISH = """
+import hashlib,json,os,sys
+from pathlib import Path
+stage=Path(sys.argv[1])
+target=stage.parent/"compute-guest-in"
+def verified(path,expected):
+    if path.resolve(strict=True)!=path or not path.is_file(): raise ValueError("unsafe guest input")
+    with path.open("rb") as f:
+        if hashlib.file_digest(f,"sha256").hexdigest()!=expected: raise ValueError("damaged guest input")
+for name,(digest,count) in json.loads(sys.argv[2]).items():
+    with (stage/name).open("xb") as dest:
+        os.fchmod(dest.fileno(),0o700)
+        for index in range(count):
+            part=stage/(name+"."+str(index))
+            with part.open("rb") as src: dest.write(src.read())
+            part.unlink()
+        dest.flush(); os.fsync(dest.fileno())
+    verified(stage/name,digest)
+import io,shutil,subprocess,tarfile
+binary=shutil.which("bwrap")
+if binary:
+    shutil.copyfile(binary,stage/"bwrap")
+else:
+    # Use the configured distro's signed package metadata during bake, without installing on the host.
+    listing=subprocess.check_output(["apt-cache","show","--no-all-versions","bubblewrap"],text=True)
+    stanza=dict(line.split(": ",1) for line in listing.splitlines() if ": " in line and not line.startswith(" "))
+    subprocess.run(["apt-get","download","bubblewrap="+stanza["Version"]],cwd=stage,check=True)
+    packages=list(stage.glob("bubblewrap_*.deb"))
+    if len(packages)!=1: raise ValueError("unexpected package set")
+    verified(packages[0],stanza["SHA256"])
+    archive=subprocess.check_output(["dpkg-deb","--fsys-tarfile",str(packages[0])])
+    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+        entry=tar.getmember("./usr/bin/bwrap")
+        if not entry.isfile() or entry.size>8*1024*1024: raise ValueError("invalid namespace helper")
+        with (stage/"bwrap").open("xb") as out: shutil.copyfileobj(tar.extractfile(entry),out)
+    packages[0].unlink()
+(stage/"bwrap").chmod(0o700)
+subprocess.run([str(stage/"bwrap"),"--unshare-user","--unshare-pid","--ro-bind","/","/","--proc","/proc",
+                "--dev","/dev","--","/usr/bin/true"],check=True)
+subprocess.run([sys.executable,"-IB","-c",sys.argv[3],"--bake",str(stage)],check=True)
+if target.exists():
+    for name,(digest,_) in json.loads(sys.argv[2]).items(): verified(target/name,digest)
+    for name in ("bwrap","releases/index.json","releases/image-size"):
+        verified(target/name,hashlib.sha256((stage/name).read_bytes()).hexdigest())
+    for digest in json.loads((stage/"releases/index.json").read_bytes()).values():
+        verified(target/"releases"/digest,digest)
+else: stage.rename(target)
+os.sync()
+"""
+
+
+def inject(service, lease, config_id):
+    contents = _active.get()
+    if contents is None:
+        return
+    require(
+        lease
+        and lease.get("config_name") == "dot-bridge compute"
+        and lease.get("environment_config_id") == config_id
+        and lease.get("snapshot") is True,
+        "Guest bake lost its dedicated snapshot binding.",
+    )
+    env = lease["environment_id"]
+    stage = "/workspace/.compute-guest-bake-" + secrets.token_hex(16)
+
+    def exec_checked(argv, timeout=120):
+        result = service.execute(env, argv, cwd="/workspace", timeout_ms=timeout * 1000)
+        require(result.get("exit_code") == 0, "Guest snapshot input staging failed.")
+
+    exec_checked(["mkdir", "-m", "700", "--", stage])
+    try:
+        manifest = {}
+        for name, data in contents.items():
+            count = 0
+            for offset in range(0, len(data), 512 * 1024):
+                service.write_file(env, f"{stage}/{name}.{count}", data[offset : offset + 512 * 1024])
+                count += 1
+            manifest[name] = [hashlib.sha256(data).hexdigest(), count]
+        cache_program = Path(__file__).with_name("guest_kit").joinpath("release_cache.py").read_text(encoding="utf8")
+        exec_checked(["python3", "-IB", "-c", FINISH, stage, json.dumps(manifest), cache_program], timeout=1800)
+    finally:
+        # The only eligible path is the fresh directory whose exclusive creation succeeded above.
+        exec_checked(["rm", "-rf", "--", stage])

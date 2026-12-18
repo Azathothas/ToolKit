@@ -2998,6 +2998,9 @@ def _build_snapshot(
             clock=clock,
         )
         _require_setup(boot)
+        from .compute_guest_bake import inject
+
+        inject(environments, lease, config_id)
         manifest = guest_manifest(environments, env_id) if lease is not None else None
         draft = service._call("READ_ONBOARDING", {"environment_config_id": config_id, "draft_id": draft_id})
         cfg = _field(draft, "config") if isinstance(_field(draft, "config"), dict) else {}

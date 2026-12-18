@@ -238,6 +238,22 @@ def inventory(expected_files):
     default_ca = Path("/etc/ssl/certs/ca-certificates.crt")
     if default_ca.is_file():
         add("system-ca", default_ca)
+    guest_inputs = Path("/workspace/compute-guest-in")
+    if guest_inputs.is_dir():
+        if guest_inputs != guest_inputs.resolve(strict=True):
+            sys.exit("guest input directory changed")
+        for name in ("setup.sh", "kit.pin", "e2fsck", "resize2fs", "debugfs", "proxy-ca.pem", "proxy-ca.sha256"):
+            path = guest_inputs / name
+            if path != path.resolve(strict=True):
+                sys.exit("guest input is a link")
+            add("uml/" + name, path)
+        if (guest_inputs / "guest-tools.json").is_file():
+            add("uml/guest-tools.json", guest_inputs / "guest-tools.json")
+        if (guest_inputs / "podnet").is_file():
+            add("uml/podnet", guest_inputs / "podnet")
+        add("uml/releases", guest_inputs / "releases/index.json")
+        add("uml/image-size", guest_inputs / "releases/image-size")
+        add("uml/bwrap", guest_inputs / "bwrap")
     return inventory
 
 
