@@ -219,16 +219,7 @@ def guest_checks(manager, worker, row, route):
         require(not bad, "Agent CLI versions differ from the release manifest: " + ",".join(bad))
 
     def network():
-        for _ in range(2):
-            start = time.time()
-            stamp_ = float(command(["date", "+%s.%N"]))
-            end = time.time()
-            # The guest's clock must fall inside the PC's bracket around the call, widened by the allowed skew.
-            # The bracket's width is connection setup, not skew, so it is bounded separately.
-            if start - CLOCK_SKEW_S <= stamp_ <= end + CLOCK_SKEW_S and end - start <= 60:
-                break
-        else:
-            raise BridgeError("Guest clock bracket inconclusive.", code="environment_unverified")
+        clock_check(lambda: clock_sample(manager, worker, row, route))
         # Traversal of the platform proxy, measured: the CONNECT reply through the session's proxy setting.
         reply = command(
             [
@@ -248,6 +239,57 @@ def guest_checks(manager, worker, row, route):
     checks["R6"] = observe(network)
     checks["R7"] = observe(lambda: command(["sh", "-lc", 'test "$(id -un)" = agent && test "$(rootbox id -u)" = 0']))
     return checks
+
+
+CLOCK_TRIES = 3
+# The guest announces it is ready, then reads one byte and prints its clock. Connection setup is outside the
+# bracket, so the bracket is one request and one response over the established session.
+CLOCK_PROGRAM = "printf 'ready\\n'; read x; date +%s.%N"
+
+
+def clock_sample(manager, worker, row, route, timeout=60):
+    """One NTP-style sample: (t1 sent, guest time, t2 received), PC wall clock in seconds."""
+    import threading
+
+    argv, env = compute_session.ssh_invocation(manager, worker, row, route, ["sh", "-c", CLOCK_PROGRAM])
+    proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env)
+    timer = threading.Timer(timeout, proc.kill)
+    timer.start()
+    try:
+        require(proc.stdout.readline().strip() == b"ready", "Guest clock session did not start.")
+        t1 = time.time()
+        proc.stdin.write(b"x\n")
+        proc.stdin.flush()
+        line = proc.stdout.readline()
+        t2 = time.time()
+        proc.stdin.close()
+        proc.wait(timeout=10)
+        return t1, float(line), t2
+    finally:
+        timer.cancel()
+        if proc.poll() is None:
+            proc.kill()
+
+
+def clock_check(sample, tries=CLOCK_TRIES):
+    """Accept only when |offset| + RTT/2 < CLOCK_SKEW_S, the bound on the true skew. A sample whose RTT alone
+    could hide the skew is retried up to `tries` times; then the check fails closed."""
+    for _ in range(tries):
+        t1, stamp, t2 = sample()
+        rtt = t2 - t1
+        offset = stamp - (t1 + t2) / 2
+        if rtt >= 0 and abs(offset) + rtt / 2 < CLOCK_SKEW_S:
+            return offset, rtt
+        if 0 <= rtt / 2 < CLOCK_SKEW_S and abs(offset) >= CLOCK_SKEW_S - rtt / 2:
+            raise BridgeError(
+                f"Guest clock differs from this PC by {offset:+.1f} s (limit {CLOCK_SKEW_S} s).",
+                code="environment_unverified",
+            )
+    raise BridgeError(
+        f"Guest clock unverified: every one of {tries} samples took too long to bound the skew below "
+        f"{CLOCK_SKEW_S} s. Retry admission on a faster link.",
+        code="environment_unverified",
+    )
 
 
 def timer_check(member, row, now=None):

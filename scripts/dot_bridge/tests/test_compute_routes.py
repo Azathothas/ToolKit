@@ -17,6 +17,7 @@ from dot_bridge import compute_transport as transport
 from dot_bridge.errors import BridgeError
 
 ORIGIN = "https://lease.chatgpt.site"
+REAL_CLOCK_SAMPLE = admission.clock_sample
 HOST_KEY = None
 
 
@@ -392,6 +393,12 @@ def test_r8_is_never_inherited_from_saved_checks(lease):  # noqa: F811
     assert admission.derive(lease.m, HANDLE, row)["checks"]["R8"]["reason"] == "timer_stale"
     row["compute"]["timer"] = {"last_tick": time.time()}
     assert admission.derive(lease.m, HANDLE, row)["state"] == "ready"
+
+
+@pytest.fixture(autouse=True)
+def synced_clock(monkeypatch):
+    """Guest checks sample a guest clock in step with this PC unless a test says otherwise."""
+    monkeypatch.setattr(admission, "clock_sample", lambda *a, **k: (time.time(), time.time() + 0.05, time.time() + 0.1))
 
 
 def guest_remote(replies, nonce):
@@ -913,25 +920,6 @@ def test_erase_removes_both_key_layouts_and_spares_siblings(tmp_path):
     assert (tmp_path / ".dot_bridge/compute-ssh" / (sibling + ".dbr") / "client").is_file()
 
 
-@pytest.mark.parametrize("offset,ok", [(7.0, True), (-6.0, False), (14.0, False)])
-def test_clock_bracket_allows_slow_connections_but_not_skew(monkeypatch, offset, ok):
-    tools = {n: {"attested": True, "ran": True, "version": True} for n in admission.R4_TOOLS + admission.R5_TOOLS}
-    remote = guest_remote({"inventory": json.dumps({"manifest": True, "tools": tools})}, {})
-    clock = {"now": 1000.0}
-
-    def timed(manager, worker, row, route, argv, **kw):
-        if argv[0] == "date":
-            clock["now"] += 8.0  # an 8 s connection; the guest answers `offset` s after the call started
-            return str(1000.0 + offset if clock["now"] < 1010 else clock["now"] - 8.0 + offset)
-        return remote(manager, worker, row, route, argv, **kw)
-
-    monkeypatch.setattr(admission.time, "time", lambda: clock["now"])
-    monkeypatch.setattr(admission, "remote", timed)
-    monkeypatch.setattr(session, "ssh", lambda *a, **k: subprocess.CompletedProcess([], 0, b"[detached]", b""))
-    row = {"compute": {"publication": {"manifest": "1" * 64}, "ssh": {"port": 20480}}}
-    assert admission.guest_checks(None, HANDLE, row, "portal")["R6"]["ok"] is ok
-
-
 def test_commit_proves_against_the_stored_row_then_withdraws_certification(lease, monkeypatch):  # noqa: F811
     from dot_bridge.compute_draft import check_row
 
@@ -947,3 +935,78 @@ def test_commit_proves_against_the_stored_row_then_withdraws_certification(lease
     committed = admission.commit(lease.m, HANDLE, lease.m.record(HANDLE))
     assert committed["compute"]["admission"] == "admitted"
     assert not any(v["kind"] == "certify" for v in committed["compute"]["tickets"].values())
+
+
+# --- Major 3 (rev-c8): R6 bounds the true skew below 5 s, whatever the connection setup costs -------------------
+
+
+def samples(*values):
+    it = iter(values)
+    return lambda: next(it)
+
+
+def test_reviewer_case_guest_40_s_behind_after_a_50_s_connection_fails():
+    # Setup (50 s) is outside the bracket; the request/response itself is 0.4 s.
+    with pytest.raises(BridgeError, match="differs from this PC by -40"):
+        admission.clock_check(samples((1050.0, 1010.2, 1050.4)))
+
+
+@pytest.mark.parametrize(
+    "t1,stamp,t2,ok",
+    [
+        (1000.0, 1004.0, 1000.6, True),  # |3.7| + 0.3 < 5
+        (1000.0, 1005.1, 1000.6, False),  # |4.8| + 0.3 >= 5
+        (1000.0, 996.0, 1000.2, True),
+        (1000.0, 995.0, 1000.2, False),
+    ],
+)
+def test_offset_plus_half_rtt_must_stay_below_5_s(t1, stamp, t2, ok):
+    if ok:
+        offset, rtt = admission.clock_check(samples((t1, stamp, t2)))
+        assert abs(offset) + rtt / 2 < 5
+    else:
+        with pytest.raises(BridgeError):
+            admission.clock_check(samples((t1, stamp, t2)))
+
+
+def test_slow_samples_are_retried_then_fail_closed():
+    slow = (1000.0, 1006.0, 1012.0)  # offset 0, but RTT/2 = 6 s cannot bound the skew
+    assert admission.clock_check(samples(slow, (1013.0, 1013.1, 1013.2)))[0] == pytest.approx(0.0)
+    with pytest.raises(BridgeError, match="every one of 3 samples took too long"):
+        admission.clock_check(samples(slow, slow, slow))
+
+
+def test_r6_reports_the_clock_failure(monkeypatch):
+    tools = {n: {"attested": True, "ran": True, "version": True} for n in admission.R4_TOOLS + admission.R5_TOOLS}
+    monkeypatch.setattr(
+        admission, "remote", guest_remote({"inventory": json.dumps({"manifest": True, "tools": tools})}, {})
+    )
+    monkeypatch.setattr(session, "ssh", lambda *a, **k: subprocess.CompletedProcess([], 0, b"[detached]", b""))
+    monkeypatch.setattr(admission, "clock_sample", lambda *a, **k: (1050.0, 1010.2, 1050.4))
+    row = {"compute": {"publication": {"manifest": "1" * 64}, "ssh": {"port": 20480}}}
+    checks = admission.guest_checks(None, HANDLE, row, "portal")
+    assert not checks["R6"]["ok"] and "-40" in checks["R6"]["detail"]
+
+
+def test_clock_sample_brackets_only_the_request_and_response(monkeypatch):
+    import io
+
+    class Proc:
+        def __init__(self, argv, **kw):
+            assert argv[-1] == session.shlex.join(["sh", "-c", admission.CLOCK_PROGRAM])
+            self.stdout = io.BytesIO(b"ready\n1000.5\n")
+            self.stdin = io.BytesIO()
+
+        def wait(self, timeout=None):
+            return 0
+
+        def poll(self):
+            return 0
+
+        def kill(self):
+            pass
+
+    monkeypatch.setattr(session, "ssh_invocation", lambda *a, **k: (["ssh", session.shlex.join(a[4])], None))
+    monkeypatch.setattr(admission.subprocess, "Popen", Proc)
+    t1, stamp, t2 = REAL_CLOCK_SAMPLE(None, HANDLE, {}, "portal")
+    assert stamp == 1000.5 and 0 <= t2 - t1 < 1

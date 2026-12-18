@@ -397,6 +397,14 @@ def ssh_config(home):
 
 def ssh(manager, worker, row, route, command, *, tty=False, identity=None, **kwargs):
     """Run one fresh OpenSSH process. Caller verifies admission and handles a failed preflight separately."""
+    argv, env = ssh_invocation(manager, worker, row, route, command, tty=tty, identity=identity)
+    if env is not None:
+        kwargs["env"] = env
+    return subprocess.run(argv, **kwargs)
+
+
+def ssh_invocation(manager, worker, row, route, command, *, tty=False, identity=None):
+    """The OpenSSH argv and environment (None: inherit) for one compute session."""
     require(route in compute_transport.ROUTES, "Unverified compute SSH route.")
     if route not in compute_transport.ENABLED:
         raise BridgeError(
@@ -441,12 +449,12 @@ def ssh(manager, worker, row, route, command, *, tty=False, identity=None, **kwa
         # The proxy settings arrive as sshd SetEnv data. Nothing is sourced before the command.
         argv.append(shlex.join(command))
     token = _TICKET.get()
-    if token is not None:
-        # The ticket reaches only this OpenSSH process and its ProxyCommand and KnownHostsCommand children.
-        from .registry import process as bridge_env
+    if token is None:
+        return argv, None
+    from .registry import process as bridge_env
 
-        kwargs["env"] = {**bridge_env.copy(), TICKET_ENV: token}
-    return subprocess.run(argv, **kwargs)
+    # The ticket reaches only this OpenSSH process and its ProxyCommand and KnownHostsCommand children.
+    return argv, {**bridge_env.copy(), TICKET_ENV: token}
 
 
 def transfer_probe(manager, worker, row, route):
