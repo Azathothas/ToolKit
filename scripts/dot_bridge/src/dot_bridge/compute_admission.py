@@ -319,15 +319,43 @@ def unavailable(exc):
 
 
 def live_proof(manager, worker, row):
-    """Ownership, attested snapshot, platform pin, lease listener, boot and host identity, portal and grant."""
+    """Ownership, attested snapshot, platform pin, lease listener, boot and host identity, portal and grant.
+
+    The independent reads run concurrently; every one must pass. A replaced machine outranks a definitive
+    rejection, which outranks an unavailable authority, so a cached proof is never used over a refusal."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from .compute_draft import guest_manifest
+    from .compute_portal import host_key_pin
+
     member = row["compute"]
-    compute_session.access(manager, worker, row)
-    seen = compute_session.identity(manager, row)
-    compute_session.same_machine(member, seen)
+    env = row["environment_id"]
+    tasks = {
+        "proof": lambda: proof(manager, worker, row, running=True),
+        "manifest": lambda: guest_manifest(manager.service, env, expected=member["publication"]["manifest"]),
+        "pin": lambda: host_key_pin(manager.service, env),
+        "identity": lambda: compute_session.identity(manager, row),
+        "grant": lambda: compute_lifecycle.grant_deadline(manager, row),
+    }
     if member.get("routes", {}).get("portal", {}).get("ok"):
-        require(compute_session.origin(manager, row) == (member.get("ssh") or {}).get("origin"), "Portal changed.")
-    grant = compute_lifecycle.grant_deadline(manager, row)
-    return seen, grant
+        tasks["origin"] = lambda: compute_session.origin(manager, row)
+    with ThreadPoolExecutor(len(tasks)) as pool:
+        futures = {name: pool.submit(task) for name, task in tasks.items()}
+    results, errors = {}, []
+    for name, future in futures.items():
+        try:
+            results[name] = future.result()
+        except FAILURES as exc:
+            errors.append(exc)
+    if "identity" in results:
+        compute_session.same_machine(member, results["identity"])
+    if errors:
+        raise next((e for e in errors if not unavailable(e)), errors[0])
+    local(manager, worker, row)
+    require(member.get("portal_host_key") == results["pin"], "Portal SSH host key changed.")
+    if "origin" in results:
+        require(results["origin"] == (member.get("ssh") or {}).get("origin"), "Portal changed.")
+    return results["identity"], results["grant"]
 
 
 def admit(manager, worker, row):

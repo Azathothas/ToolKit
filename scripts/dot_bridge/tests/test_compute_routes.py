@@ -550,3 +550,29 @@ def test_short_grant_degrades_to_checkpoint(lease):  # noqa: F811
     out = admission.derive(lease.m, HANDLE, row)
     assert out["short_grant"] and out["state"] == "degraded" and out["ssh_argv"] is None
     assert parse(out["next_argv"]).compute_action == "checkpoint"
+
+
+def test_concurrent_live_proof_prefers_a_refusal_over_an_outage(lease, monkeypatch):  # noqa: F811
+    from dot_bridge import compute_draft, compute_lifecycle, compute_portal
+
+    row = admitted_row(lease, portal_host_key="pin")
+    admission.stamp(row["compute"], HANDLE, {"boot_id": "boot-1"})
+    lease.m._store(HANDLE, row)
+    monkeypatch.setattr(admission, "proof", Mock(side_effect=httpx.ConnectError("down")))
+    monkeypatch.setattr(compute_draft, "guest_manifest", Mock())
+    monkeypatch.setattr(compute_portal, "host_key_pin", Mock(return_value="pin"))
+    monkeypatch.setattr(session, "identity", lambda *a, **k: {"boot_id": "boot-1"})
+    monkeypatch.setattr(session, "origin", lambda *a: ORIGIN)
+    monkeypatch.setattr(
+        compute_lifecycle, "grant_deadline", Mock(side_effect=BridgeError("gone", code="environment_unverified"))
+    )
+    with pytest.raises(BridgeError):
+        admission.live_proof(lease.m, HANDLE, lease.m.record(HANDLE))
+    run = Mock()
+    monkeypatch.setattr(session, "ssh", run)
+    assert admission.connect(lease.m, args_for())[1] == 1
+    run.assert_not_called()
+    # With every check passing, the proof is the identity and live grant.
+    monkeypatch.setattr(admission, "proof", Mock())
+    monkeypatch.setattr(compute_lifecycle, "grant_deadline", Mock(return_value=123.0))
+    assert admission.live_proof(lease.m, HANDLE, lease.m.record(HANDLE)) == ({"boot_id": "boot-1"}, 123.0)
