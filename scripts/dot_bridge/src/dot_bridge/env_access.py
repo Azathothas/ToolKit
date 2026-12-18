@@ -2454,7 +2454,14 @@ class Environments:
                 if undispatched(row):
                     self._stop(worker, row)
                     return True
-                _, status = proof(self, worker, row)
+                from .compute_admission import FAILURES, record_failure
+
+                try:
+                    _, status = proof(self, worker, row)
+                except FAILURES as exc:
+                    if "admission" in row["compute"]:
+                        record_failure(self, worker, row, exc)
+                    raise
                 if row.get("state") != "running" or status.get("phase") == "deleted":
                     self._stop(worker, row)
                     return True
@@ -2462,7 +2469,12 @@ class Environments:
                 if "admission" in member and not member.get("checkpoint_required"):
                     from .compute_lifecycle import grant_deadline
 
-                    if time.time() >= min(grant_deadline(self, row), row["create_at"] + member["ttl_seconds"]):
+                    try:
+                        grant = grant_deadline(self, row)
+                    except FAILURES as exc:
+                        record_failure(self, worker, row, exc)
+                        raise
+                    if time.time() >= min(grant, row["create_at"] + member["ttl_seconds"]):
                         self._stop(worker, row)
                         return True
                 if member.get("checkpoint_required"):

@@ -11,8 +11,8 @@ from filelock import FileLock, Timeout
 from .asb import AsbClient
 from .auth import AuthManager
 from .backend import DotsBackendClient
+from .compute_admission import FAILURES
 from .env_access import Environments
-from .errors import BridgeError
 
 
 def spawn(home):
@@ -58,12 +58,9 @@ def run(home):
                         continue
                     try:
                         manager._check_lease(worker, row)
-                    except (BridgeError, OSError, Timeout) as exc:
-                        # The ownership proof runs before maintain: a definitive refusal there must also drop
-                        # the last proof (an outage keeps it).
-                        from .compute_admission import invalidate
-
-                        invalidate(manager, worker, exc)
+                    except (*FAILURES, Timeout):
+                        # Authority failures have already been committed under the lease lock.
+                        continue
                 time.sleep(5)
     finally:
         lock.release()

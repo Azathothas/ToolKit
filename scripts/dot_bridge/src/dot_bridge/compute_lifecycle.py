@@ -139,9 +139,10 @@ def maintain(manager, worker, row, *, now=None):
     """Run under this lease's operation lock after fresh ownership checks."""
     from .compute_checkpoint import copy_outputs
 
+    clock_override = now
     now = time.time() if now is None else now
     member = row["compute"]
-    from .compute_admission import FAILURES, record_failure
+    from .compute_admission import FAILURES, AdmissionEvidence, record_failure
 
     try:
         grant = grant_deadline(manager, row)
@@ -149,10 +150,26 @@ def maintain(manager, worker, row, *, now=None):
         # A definitive refusal of the lease invalidates the last proof; an outage (typed or transport) keeps it.
         record_failure(manager, worker, row, exc)
         raise
+    local(manager, worker, row)
+    if "admission" in member:
+        initial_deadline = min(grant, row["create_at"] + member["ttl_seconds"])
+        proof_wall = (member.get("proof") or {}).get("wall", 0)
+        if (
+            now < initial_deadline
+            and member["admission"] == "admitted"
+            and not member.get("replaced")
+            and now - proof_wall >= 120
+        ):
+            evidence = AdmissionEvidence.read(manager, worker, row)
+            grant = evidence.apply(manager, worker, row, grant_cap=grant)
+        elif grant != member.get("grant"):
+            member["grant"] = grant
+            manager._store(worker, row)
     deadline = grant
     if "ttl_seconds" in member:
         deadline = min(grant, row["create_at"] + member["ttl_seconds"])
     local(manager, worker, row)
+    now = time.time() if clock_override is None else clock_override
     if now >= deadline:
         row["state"] = "cleanup_pending"
         manager._store(worker, row)
@@ -161,28 +178,23 @@ def maintain(manager, worker, row, *, now=None):
     previous = (member.get("checkpoint") or {}).get("verified_at", 0)
     due = min(previous + 300, deadline - checkpoint_margin(row))
     if due <= now and (previous < deadline - checkpoint_margin(row) or previous + 300 <= now):
-        checkpoint = copy_outputs(manager, worker, row)
+        try:
+            checkpoint = copy_outputs(manager, worker, row)
+        except FAILURES as exc:
+            if "admission" in member:
+                record_failure(manager, worker, row, exc)
+            raise
     else:
         checkpoint = member.get("checkpoint")
     tick = time.time()
     next_copy = checkpoint["verified_at"] + 300 if checkpoint else tick
-    if "admission" in member:
-        proof_wall = (member.get("proof") or {}).get("wall", 0)
-        if member.get("admission") == "admitted" and not member.get("replaced") and tick - proof_wall >= 120:
-            from .compute_admission import live_proof, stamp
-
-            # Renew the proof only after full ownership, isolation, host and boot checks. A definitive
-            # rejection invalidates the last proof; a replaced machine is held, never reconnected silently.
-            try:
-                seen, _ = live_proof(manager, worker, row)
-                stamp(member, worker, seen)
-                member["proof"]["live"] = True
-            except FAILURES as exc:
-                record_failure(manager, worker, row, exc)
-        member["grant"] = grant
     if checkpoint:
         member["checkpoint"] = checkpoint
-    member["timer"] = dict(last_tick=tick, next_due=min(deadline, next_copy, tick + RECHECK_S))
+    margin_at = deadline - checkpoint_margin(row)
+    next_due = min(deadline, next_copy, tick + RECHECK_S)
+    if checkpoint and checkpoint["verified_at"] < margin_at:
+        next_due = min(next_due, margin_at)
+    member["timer"] = dict(last_tick=tick, next_due=next_due)
     manager._store(worker, row)
     return False
 
