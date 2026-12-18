@@ -624,3 +624,39 @@ def test_undispatched_residue_allows_new_claim(lease,monkeypatch):
     slot=f.m._claim(None,successor,next_row,root,[f.cfg["id"]])
     f.m.stop(HANDLE)
     assert slot.owns(successor) and successor in f.m.records()
+
+
+@pytest.mark.parametrize("when", ["during_read", "after_intent"])
+@pytest.mark.parametrize("changed", ["principal", "row", "holder"])
+def test_create_rechecks_authority_and_preserves_evidence(lease,monkeypatch,when,changed):
+    f=lease
+    row=pre_create(f)
+    row["compute"]["reservation"]=dict(f.slot.holder.return_value)
+    f.m._store(HANDLE,row)
+    monkeypatch.setattr(cloud,"ConfigService",lambda _:f.service)
+    evidence=[]
+    def change():
+        replacement=f.m.records()[HANDLE]
+        if changed=="principal":
+            f.credentials.claims.chatgpt_user_id="new-owner"
+        elif changed=="row":
+            replacement["compute"]["generation"]="replacement"
+            f.m._store(HANDLE,replacement)
+        else:
+            f.slot.holder.return_value={"worker":"other","session":"other"}
+        evidence.append(replacement)
+    def read(config):
+        if when=="during_read":
+            change()
+        return f.cfg
+    def save():
+        f.m._store(HANDLE,row)
+        if when=="after_intent":
+            change()
+    f.service.read.side_effect=read
+    with pytest.raises(BridgeError) as exc:
+        f.m._create(None,row,save)
+    f.m.settle(HANDLE,row,exc.value)
+    assert f.m.records()[HANDLE]==evidence[0]
+    f.service._call.assert_not_called()
+    f.slot.release.assert_not_called()

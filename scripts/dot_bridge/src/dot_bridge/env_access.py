@@ -1286,20 +1286,25 @@ class Environments:
             service = ConfigService(self.asb)
             request = {"environment_config_id": row["environment_config_id"], "start_thread": bool(row.get("snapshot"))}
             if "compute" in row:
-                from .compute_draft import identities, local, publication, require
+                from .compute_draft import check_dispatch, identities, publication, require
 
                 compute = row["compute"]
-                local(self, compute["generation"], row)
+                check_dispatch(self, compute["generation"], row)
                 cfg = service.read(row["environment_config_id"])
                 require(cfg.get("draft") is None, "Compute config has a current draft.")
                 require(
                     publication(self, row["environment_config_id"], cfg) == compute["publication"],
                     "Compute configuration changed before dispatch.",
                 )
-                compute["request"] = request
-            row["create_intent"] = True
-            row["create_at"] = time.time()
-            save()
+            with self.lock if "compute" in row else nullcontext():
+                if "compute" in row:
+                    check_dispatch(self, compute["generation"], row)
+                    compute["request"] = request
+                row["create_intent"] = True
+                row["create_at"] = time.time()
+                save()
+            if "compute" in row:
+                check_dispatch(self, compute["generation"], row)
             # The durable reservation pins this configuration throughout creation.
             try:
                 res = service._call(
@@ -1721,6 +1726,10 @@ class Environments:
             if worker not in self.records():
                 return None
             if "compute" in row and failure is not None:
+                from .compute_draft import DispatchAuthorityChanged
+
+                if isinstance(failure, DispatchAuthorityChanged):
+                    return None
                 # Recover from the durable row only. A response write may have failed.
                 row = self.records()[worker]
                 row["state"] = "cleanup_pending"

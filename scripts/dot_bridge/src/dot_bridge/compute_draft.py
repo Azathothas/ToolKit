@@ -113,6 +113,17 @@ def local(manager, worker, row, *, retiring=False, slot=None):
     return receipt
 
 
+class DispatchAuthorityChanged(BridgeError):
+    """The caller may no longer dispatch or settle the row it started with."""
+
+
+def check_dispatch(manager, worker, row):
+    try:
+        local(manager, worker, row)
+    except BridgeError as exc:
+        raise DispatchAuthorityChanged(str(exc), code="environment_unverified") from exc
+
+
 def undispatched(row):
     receipt = row.get("compute")
     return (
