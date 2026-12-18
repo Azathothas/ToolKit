@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close named MCP workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=8e6246935552cb7d93118188187fece471f3575504411d0391b07ee283c2def0 -->
+<!-- bridge-sha256: PinnedSha256=0f7604c4f9a700c928c7e55729b5bfb49872b20c8c50bbb34a3dc4ff7325dd97 -->
 
 # dot-bridge
 
@@ -11,7 +11,9 @@ Use dot-bridge for agent_spawn. Choose dot-bridge-operator for gateways. Choose 
 
 Before delegation, check tools/list and agent_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. Workers use their own shell.
 
-Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.13#subdirectory=scripts/dot_bridge"`. For an upgrade, add `--force` after `install`. For a checkout, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the ToolKit root.
+Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.14#subdirectory=scripts/dot_bridge"`. Preview an upgrade with `dot_bridge update --dry-run`, then run `dot_bridge update`. Older Windows installs upgrade with the release's `install.ps1 -Ref dot-bridge-v0.1.14`. For a checkout, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the ToolKit root.
+
+On Windows, stop gateways and close Codex and Claude Code first. A deferred update says which programs to close; then rerun it. `dot_bridge version --json` reports any mixed launchers during rollback. After a failed forced install, close clients and reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.14#subdirectory=scripts/dot_bridge"`.
 
 Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Run `dot_bridge post-install --dry-run` for each CLI home. Review the plan. Run `dot_bridge post-install`. Restart running gateways and affected clients.
 

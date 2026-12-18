@@ -1,0 +1,499 @@
+# SPDX-License-Identifier: 0BSD
+"""Install a release beside the active uv tool and publish it through the stable entry points."""
+
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from pathlib import Path
+
+from . import __version__
+from .distribution import verify_tool
+from .errors import BridgeError
+from .fileio import atomic_write_text
+from .profiles import resolve_profile
+from .registry import process as bridge_env
+from .release_layout import TAG, VERSIONS, install_root, public_launcher, selected
+from .status import gateway_lease_active, lease_active
+from .upgrade_install import check_handles, process_users, remove_environment, retirement_due
+
+REPO = "https://github.com/Azathothas/ToolKit"
+API = "https://api.github.com/repos/Azathothas/ToolKit/releases"
+
+
+def release(pin):
+    if pin and not TAG.fullmatch(pin):
+        raise ValueError("--to requires a stable dot-bridge-vX.Y.Z tag")
+    page = 1
+    tags = []
+    while True:
+        url = f"{API}/tags/{pin}" if pin else f"{API}?per_page=100&page={page}"
+        with urllib.request.urlopen(url, timeout=20) as response:
+            rows = json.load(response)
+        for row in [rows] if pin else rows:
+            tag = row["tag_name"]
+            if TAG.fullmatch(tag) and not row["draft"] and not row["prerelease"] and (not pin or tag == pin):
+                tags.append(tag)
+        if pin or len(rows) < 100:
+            break
+        page += 1
+    if not tags:
+        raise ValueError("No matching published stable bridge release.")
+    return max(tags, key=lambda t: tuple(map(int, TAG.fullmatch(t)[1].split("."))))
+
+
+def release_documents(tag):
+    """Preview tagged client assets in memory, including skills newly added by the release."""
+    tree_url = f"https://api.github.com/repos/Azathothas/ToolKit/git/trees/{tag}?recursive=1"
+    with urllib.request.urlopen(tree_url, timeout=20) as response:
+        tree = json.load(response)
+    if tree.get("truncated"):
+        raise ValueError("Incomplete release file listing. Retry the preview.")
+    keys = [
+        r["path"]
+        for r in tree["tree"]
+        if r["type"] == "blob"
+        and (
+            r["path"] == "skills/AGENTS.md"
+            or re.fullmatch(r"skills/(dot-bridge(?:-[a-z-]+)?|cg-profile)/SKILL.md", r["path"])
+        )
+    ]
+    if "skills/AGENTS.md" not in keys or "skills/dot-bridge/SKILL.md" not in keys:
+        raise ValueError("The release does not contain a complete managed document bundle.")
+
+    def read(key):
+        url = f"https://raw.githubusercontent.com/Azathothas/ToolKit/{tag}/{key}"
+        with urllib.request.urlopen(url, timeout=20) as response:
+            body = response.read().decode().replace("\r\n", "\n")
+        return ("AGENTS.md" if key == "skills/AGENTS.md" else key), body
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        return dict(pool.map(read, keys))
+
+
+def command_line(args):
+    words = list(map(str, args))
+    if os.name == "nt":
+        return "& " + " ".join("'" + word.replace("'", "''") + "'" for word in words)
+    return shlex.join(words)
+
+
+def gateway_info(home, launcher):
+    from .gateway import _activity, _probe, _read_record, _reusable_token
+
+    root = home / ".dot_bridge"
+    if not gateway_lease_active(root):
+        return {"running": False}
+    row = _read_record(root / "managed.json")
+    owned = row.get("install_launcher") == str(launcher)
+    proof = _probe(row["port"], _reusable_token(root / "managed-token.txt"), row["instance"])
+    return dict(
+        running=True,
+        owned=owned,
+        healthy=bool(proof),
+        instance=row["instance"],
+        running_version=row.get("code_version"),
+        **_activity(proof),
+    )
+
+
+def busy_workers(home):
+    root = home / ".dot_bridge"
+    for path in (root / "agents").glob("*.json"):
+        row = json.loads(path.read_bytes())
+        if row.get("status") in ("queued", "running", "stopping"):
+            owner = row.get("owner", "")
+            if not re.fullmatch("[a-f0-9]{32}", owner) or lease_active(path.parent / (owner + ".owner")):
+                return True
+    from .worker_plane import WorkerRegistry
+
+    directory = root / "workers"
+    for row in WorkerRegistry(directory).load(repair=False).values():
+        if row.get("status") in ("starting", "running", "active"):
+            owner = row.get("owner") or ""
+            if not re.fullmatch("[a-f0-9]{32}", owner) or lease_active(directory / (owner + ".owner")):
+                return True
+    return False
+
+
+def python_for(root):
+    return root / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+
+
+def clients(python, homes, launcher, args, apply=False, documents=None):
+    params = dict(
+        homes=list(map(str, homes)), launcher=str(launcher), apply=apply, force=args.force, unattended=args.unattended
+    )
+    result = subprocess.run(
+        [python, "-IB", Path(__file__).with_name("update_clients.py")],
+        input=json.dumps(dict(params, documents=documents)),
+        text=True,
+        capture_output=True,
+    )
+    if result.returncode:
+        raise ValueError(result.stderr.strip().splitlines()[-1] if result.stderr.strip() else "Client repair failed.")
+    return json.loads(result.stdout)
+
+
+def verify(launcher, tag):
+    row = json.loads(subprocess.check_output([launcher, "version", "--json"], text=True, timeout=30))
+    if row["version"] != TAG.fullmatch(tag)[1]:
+        raise ValueError(f"{launcher} reports {row['version']}, expected {tag}.")
+
+
+@contextmanager
+def writer(root):
+    # An OS lock on an existing file survives neither a crash nor normal process exit.
+    with (root / "uv-receipt.toml").open("rb") as receipt:
+        if os.name == "nt":
+            import msvcrt
+
+            receipt.seek(0x40000000)
+            msvcrt.locking(receipt.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(receipt, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+
+
+def clean(versions):
+    if versions.resolve() != versions.parent.resolve() / VERSIONS:
+        raise ValueError(f"Refusing linked version directory {versions}")
+    active = selected(versions)
+    for path in versions.iterdir():
+        if re.fullmatch(r"\.(current|previous)\.[\w-]+\.tmp", path.name):
+            path.unlink(missing_ok=True)
+            continue
+        if path.name == active or not TAG.fullmatch(path.name.removesuffix(".retired")):
+            continue
+        if path.resolve().parent != versions.resolve() or path.is_symlink():
+            raise ValueError(f"Unexpected linked release directory {path}")
+        if not path.name.endswith(".retired") and not (path / "lease").is_file():
+            path.rmdir()  # Only an empty directory can predate creation of the release lease.
+            continue
+        retired = path.with_suffix(path.suffix + ".retired") if not path.name.endswith(".retired") else path
+        try:
+            if path == retired or (path / "installing").exists() or retirement_due(path / "inactive-since"):
+                if process_users(path):
+                    continue
+                check_handles(path)
+            else:
+                continue
+            if os.name == "nt":
+                original = retired.with_name(retired.name.removesuffix(".retired"))
+                if original.name == active or (path == retired and original.exists()):
+                    continue
+                if retired.exists() and process_users(retired):
+                    continue
+                remove_environment(original, retired)
+                continue
+            if path != retired:
+                if os.name == "posix" and (path / "lease").exists():
+                    import fcntl
+
+                    with (path / "lease").open("rb") as lease:
+                        fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        path.rename(retired)
+                else:
+                    path.rename(retired)
+            for child in retired.iterdir():
+                if child.name == "lease":
+                    continue
+                if child.is_dir() and not child.is_symlink():
+                    shutil.rmtree(child)
+                else:
+                    child.unlink()
+            (retired / "lease").unlink()
+            retired.rmdir()
+        except OSError:
+            continue  # A reader still uses this version. Retry at the next update.
+
+
+def point(versions, tag):
+    if tag:
+        if not TAG.fullmatch(tag):
+            raise ValueError("Invalid rollback tag.")
+        (versions / tag / "inactive-since").unlink(missing_ok=True)
+        atomic_write_text(versions / "current", tag)
+    else:
+        (versions / "current").unlink(missing_ok=True)
+
+
+def recover(versions):
+    journal = versions / "previous"
+    pending = {}
+    if journal.exists():
+        raw = journal.read_text()
+        record = json.loads(raw) if raw.startswith("{") else {"selection": raw or None, "stops": {}}
+        tag = record["selection"]
+        point(versions, tag)
+        root = versions.parent
+        for name, instance in list(record["stops"].items()):
+            home = Path(name)
+            launcher = public_launcher(root)
+            prefix = [launcher, "--codex-home", home, "gateway"]
+            try:
+                status = gateway_info(home, launcher)
+                if not status["running"]:
+                    python = python_for(versions / tag / "tools/dot-bridge" if tag else root)
+                    if not home.is_dir() or busy_workers(home) or not guarded_start_available(python):
+                        raise ValueError("Review the profile before restarting its gateway.")
+                    start_checked(python, home)
+                    status = gateway_info(home, launcher)
+                if not status.get("owned") or not status.get("healthy"):
+                    raise ValueError("Gateway ownership or health could not be verified.")
+                if status.get("instance") != instance and status.get("running_version") != record.get("version"):
+                    raise ValueError("A different gateway is running.")
+            except (BridgeError, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+                pending[name] = dict(
+                    restart_pending=True,
+                    reason=str(exc),
+                    command=command_line([*prefix, "stop", "--if-idle", "5"]),
+                    then=command_line([*prefix, "start"]),
+                )
+            else:
+                del record["stops"][name]
+                atomic_write_text(journal, json.dumps(record))
+        if not pending:
+            journal.unlink()
+    clean(versions)
+    return pending
+
+
+def check_windows_locks(prefix):
+    """Check sharing without renaming any live package. A later opener still uses the old version safely."""
+    if os.name != "nt":
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    create = kernel.CreateFileW
+    create.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    create.restype = wintypes.HANDLE
+    for directory in ("Lib", "Scripts"):
+        for path in (prefix / directory).rglob("*"):
+            handle = create(str(path), 0x10000, 7, None, 3, 0x02000000, None)
+            if handle == wintypes.HANDLE(-1).value:
+                code = ctypes.get_last_error()
+                if code in (2, 3):
+                    continue
+                raise OSError(code, "Close clients using this installation before updating", str(path))
+            kernel.CloseHandle(wintypes.HANDLE(handle))
+
+
+def install_version(folder, command):
+    folder.mkdir()
+    (folder / "lease").touch()
+    (folder / "installing").touch()
+    subprocess.run(
+        command,
+        check=True,
+        stdout=sys.stderr,
+        env={**bridge_env.copy(), "UV_TOOL_DIR": str(folder / "tools"), "UV_TOOL_BIN_DIR": str(folder / "bin")},
+    )
+    # Detached gateway interpreters also retain their version after the public launcher exits.
+    python = python_for(folder / "tools/dot-bridge")
+    site = Path(
+        subprocess.check_output(
+            [python, "-I", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"], text=True
+        ).strip()
+    )
+    (site / "_dot_bridge_version_lease.pth").write_text(
+        f"import sys; sys._dot_bridge_lease=open({str(folder / 'lease')!r},'rb')"
+        + ("; import fcntl; fcntl.flock(sys._dot_bridge_lease,fcntl.LOCK_SH)" if os.name == "posix" else "")
+        + "\n"
+    )
+    (folder / "installing").unlink()
+
+
+def guarded_start_available(python):
+    probe = (
+        "import inspect; from dot_bridge.gateway import manage; "
+        "print('maintenance' in inspect.signature(manage).parameters)"
+    )
+    return subprocess.check_output([python, "-IB", "-c", probe], text=True, timeout=30).strip() == "True"
+
+
+def start_checked(python, home):
+    script = (
+        "import sys; from pathlib import Path; from dot_bridge.gateway import manage; "
+        "r=manage(Path(sys.argv[1]),'start',maintenance='start',environ={}); sys.exit(0 if r.get('healthy') else 1)"
+    )
+    subprocess.run([python, "-IB", "-c", script, home], check=True, capture_output=True, timeout=90)
+
+
+def maintenance(home, launcher, previous, tag, *, python=None, stopped=None):
+    from .gateway import manage
+
+    prefix = [str(launcher), "--codex-home", str(home)]
+    start = command_line([*prefix, "gateway", "start"])
+    command = command_line([*prefix, "gateway", "stop", "--if-idle", "5"])
+    if not previous["running"]:
+        return previous
+    if not previous["owned"]:
+        return dict(previous, restart_pending=True, command=command, then=start, reason="unverified installation owner")
+    if (previous.get("running_version") or "").partition("+")[0] == TAG.fullmatch(tag)[1] and previous["healthy"]:
+        return previous
+    if python and not guarded_start_available(python):
+        return dict(previous, restart_pending=True, command=command, then=start, reason="target requires manual start")
+    if stopped is not None:
+        stopped(home, previous["instance"])  # Durable intent before the external stop.
+    stop = manage(home, "stop", if_idle=5, maintenance="stop", expected_instance=previous["instance"])
+    if not stop.get("stopped"):
+        return dict(stop, restart_pending=True, command=command, then=start)
+    start_checked(python or sys.executable, home)
+    health = gateway_info(home, launcher)
+    if not health.get("healthy") or not health.get("owned"):
+        raise ValueError(f"Gateway health verification failed. Retry {start}")
+    return health
+
+
+def base_version(root, launcher):
+    if root == Path(sys.prefix):
+        try:
+            verify_tool(str(root), str(launcher.parent))
+        except SystemExit as exc:
+            raise ValueError(str(exc)) from exc
+        return __version__
+    # A newer selected release can drive the update. Verify the permanent public launchers
+    # with the original environment's interpreter, even when switching back to that version.
+    code = (
+        "import sys; from dot_bridge import __version__; from dot_bridge.distribution import verify_tool; "
+        "verify_tool(*sys.argv[1:]); print(__version__)"
+    )
+    return subprocess.check_output([python_for(root), "-IB", "-c", code, root, launcher.parent], text=True).strip()
+
+
+def update_release(args):
+    report = {"retry": "dot_bridge update" + (f" --to {args.to}" if args.to and TAG.fullmatch(args.to) else "")}
+    try:
+        tag = release(args.to)
+        root = install_root()
+        launcher = public_launcher(root)
+        base_tag = "dot-bridge-v" + base_version(root, launcher)
+        on_path = shutil.which("dot_bridge")
+        if not on_path or not os.path.samefile(on_path, launcher):
+            raise ValueError(f"Put {launcher.parent} first on PATH and retry.")
+        ctx = resolve_profile(
+            codex_home=args.codex_home,
+            profile=args.profile,
+            config_path=args.cg_config,
+            require_existing_codex_home=False,
+        )
+        homes = sorted({p for p in [ctx.codex_home, *(r.codex_home for r in ctx.discovered)] if p.is_dir()})
+        versions = root / VERSIONS
+        if versions.resolve() != root.resolve() / VERSIONS:
+            raise ValueError(f"Refusing linked version directory {versions}")
+        active = selected(versions)
+        target = None if tag == base_tag else tag
+        folder = versions / tag
+        uv = shutil.which("uv") or str(Path(bridge_env.get("LOCALAPPDATA", "")) / "DotBridge/tools/uv.exe")
+        command = [uv, "tool", "install", "--python", "3.13", f"git+{REPO}@{tag}#subdirectory=scripts/dot_bridge"]
+        report.update(
+            tag=tag,
+            launcher=str(launcher),
+            install=command,
+            install_required=target != active,
+            tool_dir=str(folder / "tools" if target else root.parent),
+            bin_dir=str(folder / "bin" if target else launcher.parent),
+            previous_version=active or base_tag,
+            mode="dry_run" if args.dry_run else "apply",
+        )
+
+        if versions.is_dir():
+            report["cleanup_at_start"] = [
+                {
+                    "path": str(p),
+                    "age_seconds": max(0, int(time.time() - p.stat().st_mtime)),
+                    "reason": "interrupted switch" if p.name == "previous" else "inactive release or staging file",
+                }
+                for p in versions.iterdir()
+                if p.name not in {"current", active}
+            ]
+
+        def preflight(python, documents=None):
+            gateways = {str(h): gateway_info(h, launcher) for h in homes}
+            report["gateways"] = gateways
+            if args.unattended and any(
+                busy_workers(h) or (gateways[str(h)].get("owned") and gateways[str(h)]["in_flight"] != 0) for h in homes
+            ):
+                raise ValueError("Worker or gateway activity prevents unattended update.")
+            report["profiles"] = clients(python, homes, launcher, args, documents=documents)
+            return gateways
+
+        old_python = python_for(versions / active / "tools/dot-bridge" if active else root)
+        preview_assets = None
+        if args.dry_run and target != active:
+            if target and not folder.exists():
+                preview_assets = release_documents(tag)
+            else:
+                old_python = python_for(folder / "tools/dot-bridge" if target else root)
+        planned_gateways = preflight(old_python, preview_assets)
+        for name, row in planned_gateways.items():
+            if row["running"]:
+                prefix = [str(launcher), "--codex-home", name, "gateway"]
+                row["if_idle"] = command_line([*prefix, "stop", "--if-idle", "5"])
+                row["then"] = command_line([*prefix, "start"])
+        if args.dry_run:
+            report["verify"] = ["installed launcher version", "PATH version", "managed client hashes", "gateway health"]
+            return report
+        with writer(root):
+            versions.mkdir(exist_ok=True)
+            pending = recover(versions)
+            if pending:
+                return dict(report, restart_pending=pending, error="Gateway recovery requires attention.")
+            active = selected(versions)
+            candidate_python = python_for(folder / "tools/dot-bridge" if target else root)
+            journal = versions / "previous"
+            record = {"selection": active, "stops": {}, "version": TAG.fullmatch(active or base_tag)[1]}
+
+            def stopped(home, instance):
+                record["stops"][str(home)] = instance
+                atomic_write_text(journal, json.dumps(record))
+
+            try:
+                if target and target != active and not folder.exists():
+                    check_windows_locks(versions / active / "tools/dot-bridge" if active else root)
+                    install_version(folder, command)
+                if target:
+                    verify(folder / "bin" / launcher.name, tag)
+                gateways = preflight(candidate_python)
+                atomic_write_text(journal, json.dumps(record))
+                point(versions, target)
+                verify(on_path, tag)
+                report["path_version"] = TAG.fullmatch(tag)[1]
+                report["profiles"] = clients(candidate_python, homes, launcher, args, apply=True)
+                report["gateways"] = {
+                    str(h): maintenance(h, launcher, gateways[str(h)], tag, python=candidate_python, stopped=stopped)
+                    for h in homes
+                }
+                journal.unlink()
+            except Exception:
+                report.pop("path_version", None)
+                raise
+            finally:
+                pending = recover(versions)
+                if pending:
+                    report["restart_pending"] = pending
+                if not any(versions.iterdir()):
+                    versions.rmdir()
+        return report
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError, BridgeError) as exc:
+        return dict(report, error=str(exc))

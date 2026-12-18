@@ -2,7 +2,7 @@
 name: dot-bridge-remote
 description: "Install, update or distribute the bridge. Connect Codex or Claude Code, wire a provider or remote HTTP MCP tunnel and verify client copies."
 ---
-<!-- bridge-sha256: PinnedSha256=3bcfc3e4663a625bfb21ade102513529c187486a5c5b81d7a49db9f3295f24eb -->
+<!-- bridge-sha256: PinnedSha256=a1f533daaa680201485fdc6921c2bad1c671895ec6be39b9ee238e8544c83f8d -->
 
 # dot-bridge-remote
 
@@ -11,7 +11,9 @@ Use dot-bridge for agent_spawn. Choose dot-bridge-operator for gateways. Choose 
 
 Before delegation, check tools/list and agent_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. Workers use their own shell.
 
-Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.13#subdirectory=scripts/dot_bridge"`. For an upgrade, add `--force` after `install`. For a checkout, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the ToolKit root.
+Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.14#subdirectory=scripts/dot_bridge"`. Preview an upgrade with `dot_bridge update --dry-run`, then run `dot_bridge update`. Older Windows installs upgrade with the release's `install.ps1 -Ref dot-bridge-v0.1.14`. For a checkout, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the ToolKit root.
+
+On Windows, stop gateways and close Codex and Claude Code first. A deferred update says which programs to close; then rerun it. `dot_bridge version --json` reports any mixed launchers during rollback. After a failed forced install, close clients and reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.14#subdirectory=scripts/dot_bridge"`.
 
 Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Run `dot_bridge post-install --dry-run` for each CLI home. Review the plan. Run `dot_bridge post-install`. Restart running gateways and affected clients.
 
@@ -54,6 +56,10 @@ Check for local edits before replacement. Reconnect and compare tools/list.
 
 Run `dot_bridge remote-mcp operator@host` to print a plan. Review the host and port.
 Follow its preparation, loopback server, transfer and reverse SSH tunnel steps on the operator PC.
+
+Use `dot_bridge update --unattended --json` for scheduled updates. To register the pinned gateway for a profile,
+run `dot_bridge gateway autostart enable`. Inspect it with `dot_bridge gateway autostart status` and remove it
+with `dot_bridge gateway autostart disable`.
 
 Use a trusted host with Python and OpenSSL 1.1.1 or later. Rebuild older forwards for HTTPS.
 Set CODEX_CA_CERTIFICATE and SSL_CERT_FILE in the remote client shell to the staged public CA.
@@ -158,6 +164,21 @@ dot_bridge --help
 | `--base-url BASE_URL` | `optional` | `Override Plane 1 ChatGPT backend-api URL.` |
 | `--asb-url ASB_URL` | `optional` | `Override Plane 2 Codex Cloud ASB gRPC URL.` |
 | `-V, --version` | `optional` | `Print dot_bridge version and exit.` |
+
+### update
+
+`Install a verified bridge release and refresh profile setup.`
+
+```sh
+dot_bridge update --dry-run
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `--to TAG` | `optional` | `Pin a stable dot-bridge-vX.Y.Z release.` |
+| `--dry-run` | `optional` | `Show the install and repair plan.` |
+| `--unattended` | `optional` | `Require idle workers, gateways and unedited skills.` |
+| `--force` | `optional` | `Back up and refresh edited documents.` |
 
 ### post-install
 

@@ -311,6 +311,11 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         action="store_true",
         help="Require verified non-admission. This flag cannot override uncertain evidence.",
     )
+    update = _add("update", "Install a verified bridge release and refresh profile setup.")
+    update.add_argument("--to", metavar="TAG", help="Pin a stable dot-bridge-vX.Y.Z release.")
+    update.add_argument("--dry-run", action="store_true", help="Show the install and repair plan.")
+    update.add_argument("--unattended", action="store_true", help="Require idle workers, gateways and unedited skills.")
+    update.add_argument("--force", action="store_true", help="Back up and refresh edited documents.")
     post = _add("post-install", "Set up MCP for one CLI home, then run local doctor.")
     post.add_argument(
         "--yes",
@@ -2125,6 +2130,13 @@ def main(argv: list[str] | None = None) -> int:
             _emit(info if args.as_json else "{version} ({install}, {source})".format(**info), as_json=args.as_json)
             return 0
 
+        if args.command == "update":
+            from .updater import update_release
+
+            result = update_release(args)
+            _emit(result, as_json=args.as_json)
+            return int("error" in result)
+
         if args.command == "post-install":
             from .post_install import post_install
 
@@ -2342,7 +2354,7 @@ def main(argv: list[str] | None = None) -> int:
 
         strict_mode = args.command in ("mcp", "serve", "acp")
         require_exists = args.command not in ("doctor", "exec", "exec-recorder") and not (
-            args.command == "gateway" and args.action == "configure"
+            args.command == "gateway" and args.action in ("configure", "autostart")
         )
         pctx = resolve_profile(
             codex_home=args.codex_home,

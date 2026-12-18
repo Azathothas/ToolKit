@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=60508e0b588c2f149e4b61b0c36da65d70d9bf4044e1c37b3a65185572a4edfe -->
+<!-- bridge-sha256: PinnedSha256=809bde399662f17e78914288ef9c070bef1e956810b77e703d098d0333127f73 -->
 
 # dot-bridge-operator
 
@@ -11,7 +11,9 @@ Use dot-bridge for agent_spawn. Choose dot-bridge-operator for gateways. Choose 
 
 Before delegation, check tools/list and agent_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. Workers use their own shell.
 
-Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.13#subdirectory=scripts/dot_bridge"`. For an upgrade, add `--force` after `install`. For a checkout, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the ToolKit root.
+Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.14#subdirectory=scripts/dot_bridge"`. Preview an upgrade with `dot_bridge update --dry-run`, then run `dot_bridge update`. Older Windows installs upgrade with the release's `install.ps1 -Ref dot-bridge-v0.1.14`. For a checkout, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the ToolKit root.
+
+On Windows, stop gateways and close Codex and Claude Code first. A deferred update says which programs to close; then rerun it. `dot_bridge version --json` reports any mixed launchers during rollback. After a failed forced install, close clients and reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.14#subdirectory=scripts/dot_bridge"`.
 
 Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Run `dot_bridge post-install --dry-run` for each CLI home. Review the plan. Run `dot_bridge post-install`. Restart running gateways and affected clients.
 
@@ -1221,7 +1223,9 @@ dot_bridge gateway status --owner-only
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `{start,status,stop,token,configure}` | `required` | `action` |
+| `{start,status,stop,token,configure,autostart}` | `required` | `action` |
+| `[{enable,disable,status,check}]` | `optional` | `registration` |
+| `--dry-run` | `optional` | `Preview autostart registration changes.` |
 | `--if-unused` | `at most one in group 1` | `Stop only an unused, unchanged managed gateway.` |
 | `--if-idle SECONDS` | `at most one in group 1` | `Stop only after this many idle seconds and zero requests in flight. Exit 1 on refusal.` |
 | `--owner-only` | `optional` | `For status, check only the managed child lease.` |
@@ -2333,9 +2337,12 @@ It removes other bridge variables before setting the managed instance. The child
 | `UV_OFFLINE` | `install_mcp` | `Forward to Codex MCP when nonempty` | `False` |
 | `UV_PROJECT_ENVIRONMENT` | `dot_bridge` | `Shared checkout UV environment` | `False` |
 | `UV_PYTHON_INSTALL_DIR` | `install_mcp` | `Forward to Codex MCP when nonempty` | `False` |
+| `UV_TOOL_BIN_DIR` | `updater` | `Version-specific uv launchers` | `False` |
+| `UV_TOOL_DIR` | `updater` | `Version-specific uv tool environment` | `False` |
 | `VISUAL` | `PS` | `Preferred editor` | `False` |
 | `WINDIR` | `gateway, PS` | `Windows child fallback / Clean mode session copy as windir` | `False` |
 | `XDG_BIN_HOME` | `dot_bridge, dot_bridge.ps1, dot_bridge.cmd` | `uv lookup` | `False` |
+| `XDG_CONFIG_HOME` | `user_scheduler` | `systemd user unit directory` | `False` |
 | `XDG_DATA_HOME` | `runtime_env` | `Private Codex installation on Unix` | `False` |
 | `XDG_RUNTIME_DIR` | `workspace_exec` | `Podman pass-through` | `False` |
 | `http_proxy` | `rootbox` | `Proxy pass-through, literal case` | `False` |
@@ -2558,6 +2565,10 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `scripts/dot_bridge/uv.lock` | `Package` | `distribution` | `Checkout source` |
 | `skills/dot-bridge/SKILL.md in checkout` | `Setup and client` | `agent_spec hosts` | `Source skill` |
 | `uv tool dir/dot-bridge/uv-receipt.toml` | `Tool installation` | `distribution` | `Verify public launchers against the selected installation before setup or removal` |
+| `uv/.dot-bridge-active` | `Install` | `upgrade_install` | `Current Windows bootstrap generation` |
+| `uv/.dot-bridge-install-*/` | `Install` | `upgrade_install` | `Verified Windows bootstrap generations` |
+| `uv/.dot-bridge-rollback/` | `Install` | `upgrade_install` | `Windows bootstrap transaction owner and launcher rollback plan` |
+| `uv/dot-bridge/.bridge-versions/` | `Install` | `updater` | `Verified release directories, selection and interrupted-update recovery` |
 | `{Claude config}.bridge.lock` | `Setup and client` | `hosts` | `Installer lock` |
 | `{Claude config}.dot_bridge-install.json` | `Setup and client` | `hosts` | `Installer record` |
 | `{H,A}/.dot_bridge/backups/skill-link-*` | `Setup and client` | `hosts` | `Detached directory link under the chosen host root` |
@@ -2595,6 +2606,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `~/.dot_bridge/registries/*.root` | `Workers` | `worker_plane` | `Locates local worker registries for physical thread ownership checks` |
 | `~/.dot_bridge/registries/publication.lock` | `Workers` | `worker_plane` | `Serializes fork publication and archive claims across profile homes` |
 | `~/.local/share/dot-bridge/tools/codex` | `Install` | `runtime_env` | `Private Unix CLI` |
+| `~/.local/state/dot_bridge/autostart/` | `Profile` | `user_scheduler` | `Scheduled health check and registration receipt` |
 
 ## Failure reference
 

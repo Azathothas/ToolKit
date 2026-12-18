@@ -7972,3 +7972,59 @@ probe, garbage collection and file-block regressions.
 - MEASURED locally on 2026-12-18 with `doc_spec.listings()` and UTF-8 JSON. Eight stdio results measured 8,022 bytes. Eight HTTP results measured 7,989 to 8,040 bytes.
 - MEASURED locally on 2026-12-18 with the three integration shards: 5,541 passed, seven skipped and zero failures.
 - The manifests, failure decisions and counts are in `.tmp/t57/fix37/INT113-result.md`.
+
+## TOOL-102. Safe Windows update and repair (issue #144), gateway autostart with a self-disabling health check, and the shared-skill warning naming its source (issue #142)
+
+**Source** External issues #144 and #142, and the H6 reviews.
+**Category** tooling, **Priority** P1, **Effort** L, **Status** done
+
+---
+
+## Problem
+
+On Windows, `uv tool install --force` deletes the old tool environment in
+place. A dot_bridge process holding a file stopped the delete half way and
+left no working version. There was no single command to update and repair
+every client copy, and no way to start a gateway at logon.
+
+## Premise
+
+MEASURED on 2026-12-18 in isolated uv directories. With one file in the
+package held open, a forced install failed with os error 32 after deleting
+most of the package, and the launcher failed with `ModuleNotFoundError`.
+
+## Approach
+
+Install each release side by side and switch a version pointer only after
+the new launcher runs in `release_layout.py` and `updater.py`. Upgrade from
+0.1.13 through the installer without moving the old environment, swapping
+only the launchers in `upgrade_install.py`. Register autostart per profile
+in `autostart.py` and `user_scheduler.py`.
+
+## Consumers
+
+The tagged CLI, the Windows installer, Codex and Claude Code MCP clients, and
+the generated profile guides consume these contracts. See
+[Bridge installation](../docs/consumers.md).
+
+## Prove
+
+Run from `scripts/dot_bridge` in the project environment.
+
+```powershell
+.venv/Scripts/python.exe -m dot_bridge.docs --check
+.venv/Scripts/python.exe -m pytest -o addopts= -q tests/test_h6_update.py tests/test_h6b.py tests/test_h6c.py tests/test_h6d.py tests/test_h6_autostart.py
+```
+
+Require exit zero, complete documentation coverage and passing update,
+upgrade, recovery, autostart and junction regressions.
+
+## Closing
+
+**Closed 2026-12-18T13:50:00Z.** Assembled the 0.1.14 checkout for release.
+
+- MEASURED locally on 2026-12-18 (Kathmandu) with the documentation check: coverage 100%.
+- MEASURED locally on 2026-12-18 with `doc_spec.listings()` and UTF-8 JSON. Eight stdio results measured 8,022 bytes. Eight HTTP results measured 7,989 to 8,040 bytes.
+- MEASURED locally on 2026-12-18 with the three integration shards: 5,595 passed, seven skipped. Two shard-0 failures were explained: an installer embed check that ran during an edit and passes now, and a timing test that passes alone four times out of four.
+- MEASURED on 2026-12-18 in scratch uv directories: with a file held open, the upgrade from published 0.1.13 stopped before changing anything and 0.1.13 kept working. After release, the upgrade completed with 24 overlapping launches.
+- The results and reviews are in `.tmp/t57/fix36/H6-result.md` and `.tmp/t57/fix36/review/`.

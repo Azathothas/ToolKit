@@ -30,6 +30,9 @@ class Failure:
 
 
 ENVIRONMENT = {
+    "XDG_CONFIG_HOME": Environment("user_scheduler", "systemd user unit directory"),
+    "UV_TOOL_DIR": Environment("updater", "Version-specific uv tool environment"),
+    "UV_TOOL_BIN_DIR": Environment("updater", "Version-specific uv launchers"),
     "PROCESSOR_ARCHITECTURE": Environment("install.ps1", "Windows architecture"),
     "PROCESSOR_ARCHITEW6432": Environment("install.ps1", "Native Windows architecture under emulation"),
     "ALLUSERSPROFILE": Environment("PS", "Clean mode session copy as ALLUSERSPROFILE", False),
@@ -267,6 +270,30 @@ ENVIRONMENT = {
     "no_proxy": Environment("rootbox", "Proxy pass-through, literal case", False),
 }
 FILES = {
+    "uv/dot-bridge/.bridge-versions/": FileFamily(
+        "uv/dot-bridge/.bridge-versions/",
+        "Install",
+        "updater",
+        "Verified release directories, selection and interrupted-update recovery",
+    ),
+    "~/.local/state/dot_bridge/autostart/": FileFamily(
+        "~/.local/state/dot_bridge/autostart/",
+        "Profile",
+        "user_scheduler",
+        "Scheduled health check and registration receipt",
+    ),
+    "uv/.dot-bridge-install-*/": FileFamily(
+        "uv/.dot-bridge-install-*/", "Install", "upgrade_install", "Verified Windows bootstrap generations"
+    ),
+    "uv/.dot-bridge-active": FileFamily(
+        "uv/.dot-bridge-active", "Install", "upgrade_install", "Current Windows bootstrap generation"
+    ),
+    "uv/.dot-bridge-rollback/": FileFamily(
+        "uv/.dot-bridge-rollback/",
+        "Install",
+        "upgrade_install",
+        "Windows bootstrap transaction owner and launcher rollback plan",
+    ),
     "~/.cg_profiles.json": FileFamily(
         "~/.cg_profiles.json",
         "Profile",

@@ -101,12 +101,26 @@ $toolDir = & $uv tool dir
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $bridge = Join-Path $bin 'dot_bridge.exe'
 $script:Receipt = $null
+function Get-BridgeRoot {
+    $pointer = Join-Path $toolDir '.dot-bridge-active'
+    if (Test-Path -LiteralPath $pointer) {
+        $generation = [IO.File]::ReadAllText($pointer)
+        if ($generation -cnotmatch '^[0-9a-f]{32}$') { throw 'Invalid bootstrap generation.' }
+        return Join-Path $toolDir ".dot-bridge-install-$generation/tools/dot-bridge"
+    }
+    return Join-Path $toolDir 'dot-bridge'
+}
 function Assert-BridgeTool {
     $selected = & $uv tool dir
     if ($LASTEXITCODE -ne 0 -or $selected -ne $toolDir) { throw 'The uv tool directory changed.' }
     $selectedBin = & $uv tool dir --bin
     if ($LASTEXITCODE -ne 0 -or $selectedBin -ne $bin) { throw 'The uv bin directory changed.' }
-    $root = Join-Path $toolDir 'dot-bridge'
+    $root = Get-BridgeRoot
+    if (!(Test-Path -LiteralPath (Join-Path $root 'Lib/site-packages/dot_bridge/__init__.py'))) {
+        Write-Output 'reinstall dot_bridge: stop the gateway and close Codex and Claude Code, then run:'
+        Write-Output 'uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.14#subdirectory=scripts/dot_bridge"'
+        exit 5
+    }
     $python = Join-Path $root 'Scripts/python.exe'
     $check = 'import sys; from dot_bridge.distribution import verify_tool; print(verify_tool(*sys.argv[1:]))'
     $current = & $python -IB -c $check $root $bin
@@ -118,7 +132,7 @@ function Assert-BridgeTool {
 }
 # Windows cannot replace files in use. uv removes half of the tool then and leaves a broken command.
 function Assert-BridgeIdle {
-    $root = (Join-Path $toolDir 'dot-bridge').TrimEnd('\') + '\'
+    $root = (Get-BridgeRoot).TrimEnd('\') + '\'
     $inUse = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
             Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($root, [StringComparison]::OrdinalIgnoreCase) })
     if ($inUse.Count) {
@@ -127,8 +141,663 @@ function Assert-BridgeIdle {
         exit 12
     }
 }
+$rollbackDir = Join-Path $toolDir '.dot-bridge-rollback'
+function Invoke-BridgeReplacement([string]$InstallSource) {
+    $externalPython = & $uv python find --system 3.13
+    if ($LASTEXITCODE -ne 0) {
+        throw 'Run install.ps1 from the release checkout with a managed Python 3.13.'
+    }
+    # Standalone copy of upgrade_install.py, checked by the installer regression.
+    @'
+# SPDX-License-Identifier: 0BSD
+"""Windows bootstrap transaction. Runs with a Python outside the tool being replaced."""
+
+import filecmp
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import time
+import tomllib
+import uuid
+from contextlib import contextmanager
+from pathlib import Path
+
+NAMES = {"dot_bridge.exe", "dot-bridge.exe", "cg_profile.exe"}
+
+
+@contextmanager
+def install_lock(root):
+    # On Windows O_TEMPORARY releases the lock and removes the file even after a crash.
+    import msvcrt
+
+    fd = os.open(root.parent / ".dot-bridge-update.lock", os.O_CREAT | os.O_RDWR | os.O_TEMPORARY)
+    try:
+        msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        yield
+    finally:
+        os.close(fd)
+
+
+def check_stage(stage, root, bins):
+    if stage.resolve() != stage.absolute():
+        raise ValueError(f"Refusing linked rollback directory {stage}")
+    if not any(stage.iterdir()):
+        stage.rmdir()
+        return False
+    stamp = stage / "owner.json"
+    try:
+        owner = json.loads(stamp.read_bytes())
+        if not isinstance(owner, list) or len(owner) != 2 or not all(isinstance(p, str) for p in owner):
+            raise ValueError("Incomplete owner stamp")
+    except (FileNotFoundError, ValueError):
+        if all(p.name in {"owner.json", "owner.json.tmp"} for p in stage.iterdir()):
+            for path in stage.iterdir():
+                path.unlink()
+            stage.rmdir()
+            return False
+        raise ValueError(f"Cannot establish ownership of rollback data in {stage}") from None
+    if owner != [str(root), str(bins)]:
+        raise ValueError(f"Check UV_TOOL_DIR and UV_TOOL_BIN_DIR before recovering {stage}")
+    return True
+
+
+def discard(stage):
+    # Keep the owner stamp until all other entries are gone, even if cleanup is interrupted.
+    for path in stage.iterdir():
+        if path.name == "owner.json":
+            continue
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+        else:
+            path.unlink()
+    (stage / "owner.json").unlink()
+    stage.rmdir()
+
+
+def recover_legacy(root, bins):
+    stage = root.with_name(".dot-bridge-rollback")
+    committed = stage.with_suffix(".verified")
+    if committed.exists() and check_stage(committed, root, bins):
+        discard(committed)
+    if not stage.exists() or not check_stage(stage, root, bins):
+        return
+    saved = stage / "environment"
+    manifest = stage / "launchers.json"
+    restoring = stage / "restoring"
+    if saved.exists() or restoring.exists():
+        names = json.loads(manifest.read_text())
+        if not set(names) <= NAMES:
+            raise ValueError("Invalid rollback launcher receipt")
+        restoring.touch()
+        if saved.exists():
+            if root.exists():
+                root.rename(stage / "failed")
+            saved.rename(root)
+        for name in NAMES:
+            target = bins / name
+            if name in names:
+                backup = stage / name
+                if not target.is_file() or not filecmp.cmp(backup, target, shallow=False):
+                    shutil.copy2(backup, target, follow_symlinks=False)
+            elif (stage / ("absent-" + name)).exists():
+                target.unlink(missing_ok=True)
+        restoring.unlink()
+    discard(stage)
+
+
+def atomic_text(path, value):
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    with tmp.open("w", encoding="utf-8") as stream:
+        stream.write(value)
+        stream.flush()
+        os.fsync(stream.fileno())
+    tmp.replace(path)
+
+
+def generation(tools, name):
+    if not re.fullmatch(r"[0-9a-f]{32}", name):
+        raise ValueError("Invalid bootstrap generation")
+    path = tools / (".dot-bridge-install-" + name)
+    if path.absolute() != path.resolve():
+        raise ValueError(f"Refusing linked generation {path}")
+    return path
+
+
+def current(root):
+    try:
+        name = (root.parent / ".dot-bridge-active").read_text().strip()
+    except FileNotFoundError:
+        return "", root
+    return name, generation(root.parent, name) / "tools/dot-bridge"
+
+
+def check_handles(folder, *, packages_only=False):
+    if os.name != "nt":
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    create = kernel.CreateFileW
+    create.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    create.restype = wintypes.HANDLE
+    for path in folder.rglob("*"):
+        directory = path.is_dir()
+        if directory and packages_only:
+            continue
+        # DELETE access detects package handles opened without FILE_SHARE_DELETE.
+        # A write handle additionally detects executable image sections during retirement.
+        access = 0x10000 if packages_only or path.suffix.lower() != ".exe" else 0x40000000
+        handle = create(str(path), access, 7, None, 3, 0x02000000 if directory else 0, None)
+        if handle == wintypes.HANDLE(-1).value:
+            code = ctypes.get_last_error()
+            if code in (2, 3):
+                continue
+            raise PermissionError(code, "Close clients using this installation before updating", str(path))
+        kernel.CloseHandle(wintypes.HANDLE(handle))
+
+
+def publish(source, target, timeout=30):
+    # Keep the public name continuously bound, including when the destination image
+    # is running. Windows FileRenameInfoEx supports POSIX replacement semantics.
+    if os.name != "nt":
+        os.replace(source, target)
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    class Rename(ctypes.Structure):
+        _fields_ = [
+            ("Flags", wintypes.DWORD),
+            ("RootDirectory", wintypes.HANDLE),
+            ("FileNameLength", wintypes.DWORD),
+            ("FileName", wintypes.WCHAR * 1),
+        ]
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    create = kernel.CreateFileW
+    create.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    create.restype = wintypes.HANDLE
+    handle = create(str(source), 0x10000, 7, None, 3, 0, None)
+    if handle == wintypes.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        encoded = str(target).encode("utf-16le")
+        size = Rename.FileName.offset + len(encoded)
+        buf = ctypes.create_string_buffer(max(ctypes.sizeof(Rename), size + 2))
+        info = Rename.from_buffer(buf)
+        info.Flags = 3  # FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS
+        info.FileNameLength = len(encoded)
+        ctypes.memmove(ctypes.addressof(buf) + Rename.FileName.offset, encoded, len(encoded))
+        # uv trampolines can hold their own image without delete sharing. Wait
+        # with the original public name still bound while those readers finish.
+        deadline = time.monotonic() + timeout
+        while not kernel.SetFileInformationByHandle(wintypes.HANDLE(handle), 22, buf, len(buf)):
+            code = ctypes.get_last_error()
+            if code not in (5, 32) or time.monotonic() >= deadline:
+                raise ctypes.WinError(code)
+            time.sleep(0.015)
+    finally:
+        kernel.CloseHandle(wintypes.HANDLE(handle))
+
+
+def aside_dir(bins, name):
+    path = bins / (".dot-bridge-aside-" + name)
+    if path.absolute() != path.resolve():
+        raise ValueError(f"Refusing linked launcher backup {path}")
+    return path
+
+
+GRACE_SECONDS = 24 * 60 * 60
+RETRY_MESSAGE = "close the programs using dot_bridge, then rerun the installer or dot_bridge update"
+
+
+def process_users(folder):
+    import psutil
+
+    users = []
+    for proc in psutil.process_iter(["pid", "exe", "cwd"], ad_value=None):
+        for key in ("exe", "cwd"):
+            path = proc.info[key]
+            if path and Path(path).is_relative_to(folder):
+                users.append(proc.pid)
+                break
+    return users
+
+
+def folder_busy(folder, inspector):
+    try:
+        return bool(process_users(folder))
+    except ImportError:
+        # The standalone installer uses a system interpreter. The selected tool
+        # supplies psutil. Keep the environment if inventory cannot be obtained.
+        probe = (
+            "from dot_bridge.upgrade_install import process_users; import sys; from pathlib import Path; "
+            "sys.exit(bool(process_users(Path(sys.argv[1]))))"
+        )
+        return subprocess.run([inspector, "-IB", "-c", probe, folder], capture_output=True, timeout=30).returncode != 0
+
+
+def retirement_due(marker):
+    try:
+        since = float(marker.read_text())
+    except FileNotFoundError:
+        atomic_text(marker, str(time.time()))
+        return False
+    return time.time() - since >= GRACE_SECONDS
+
+
+def remove_environment(path, tomb):
+    """Preserve a complete tree until Windows has released the last original file."""
+    if path.absolute() != path.resolve() or tomb.absolute() != tomb.resolve():
+        raise ValueError("Refusing a linked retirement path.")
+    if not path.exists() and not tomb.exists():
+        return
+    archive = tomb / "snapshot.tar"
+    deleting = tomb / "deleting"
+    if path.exists():
+        if tomb.exists():
+            shutil.rmtree(tomb)  # Leftovers from a previous, already restored attempt.
+        tomb.mkdir()
+
+        # A single backup file can be unlinked atomically. Even an error on
+        # the last file of a large environment leaves a complete restore source.
+        def validate_link(member):
+            if member.issym() or member.islnk():
+                try:
+                    tarfile.data_filter(member, path)
+                except tarfile.FilterError as exc:
+                    raise OSError("Cannot safely restore a link in this environment") from exc
+            return member
+
+        with archive.open("xb") as stream:
+            with tarfile.open(fileobj=stream, mode="w") as backup:
+                backup.add(path, arcname=".", filter=validate_link)
+            stream.flush()
+            os.fsync(stream.fileno())
+        path.rename(deleting)
+    if archive.is_file():
+        try:
+            if deleting.exists():
+                shutil.rmtree(deleting)
+            archive.unlink()
+        except OSError:
+            restoring = tomb / "restoring"
+            restoring.mkdir(exist_ok=True)
+            with tarfile.open(archive, "r:") as backup:
+                backup.extractall(restoring, filter="data")
+            restoring.rename(path)
+            raise
+    shutil.rmtree(tomb)  # Also finishes a tombstone predating the snapshot format.
+
+
+def retire(root, bins):
+    for done in root.parent.glob(".dot-bridge-discard-*"):
+        if check_stage(done, root, bins):
+            discard(done)
+    for stage in root.parent.glob(".dot-bridge-retire-*"):
+        if not check_stage(stage, root, bins):
+            continue
+        plan = json.loads((stage / "plan.json").read_bytes())
+        candidate = generation(root.parent, plan["new"])
+        aside = aside_dir(bins, plan["new"])
+        obsolete = plan["old"] if (stage / "committed").exists() else plan["new"]
+        if current(root)[0] == obsolete:
+            raise ValueError("Refusing to retire the current installation.")
+        folder = generation(root.parent, obsolete) if obsolete else root
+        if not retirement_due(stage / "inactive-since"):
+            continue
+        try:
+            inspector = current(root)[1] / "Scripts/python.exe"
+            if folder.exists() and folder_busy(folder, inspector):
+                continue
+            check_handles(aside)
+            check_handles(folder)
+            # Rename first. If Windows denies it, nothing inside has been removed.
+            for path in (aside, folder):
+                tomb = path.with_name(path.name + ".retired-" + candidate.name[-32:])
+                if tomb.exists() and folder_busy(tomb, inspector):
+                    raise BlockingIOError(f"Retired directory still in use: {tomb}")
+                remove_environment(path, tomb)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        # Removing the plan is the last operation before deleting the receipt.
+        done = root.with_name(".dot-bridge-discard-" + plan["new"])
+        stage.rename(done)
+        discard(done)
+
+
+def holders(target):
+    if os.name != "nt":
+        return []
+    # Restart Manager can also identify a process with an ordinary file handle.
+    import ctypes
+    from ctypes import wintypes
+
+    class UniqueProcess(ctypes.Structure):
+        _fields_ = [("pid", wintypes.DWORD), ("started", wintypes.FILETIME)]
+
+    class ProcessInfo(ctypes.Structure):
+        _fields_ = [
+            ("process", UniqueProcess),
+            ("app", wintypes.WCHAR * 256),
+            ("service", wintypes.WCHAR * 64),
+            ("type", wintypes.DWORD),
+            ("status", wintypes.DWORD),
+            ("session", wintypes.DWORD),
+            ("restartable", wintypes.BOOL),
+        ]
+
+    found = set()
+    rm = ctypes.WinDLL("rstrtmgr")
+    session = wintypes.DWORD()
+    if rm.RmStartSession(ctypes.byref(session), 0, ctypes.create_unicode_buffer(33)) == 0:
+        try:
+            resources = (wintypes.LPCWSTR * 1)(str(target))
+            if rm.RmRegisterResources(session, 1, resources, 0, None, 0, None) == 0:
+                needed, count, reason = wintypes.UINT(), wintypes.UINT(), wintypes.DWORD()
+                rows = None
+                for _ in range(3):
+                    rc = rm.RmGetList(session, ctypes.byref(needed), ctypes.byref(count), rows, ctypes.byref(reason))
+                    if rc == 0 and rows is not None:
+                        found.update(row.process.pid for row in rows[: count.value])
+                    if rc != 234:  # ERROR_MORE_DATA
+                        break
+                    count.value = needed.value
+                    rows = (ProcessInfo * count.value)()
+        finally:
+            rm.RmEndSession(session)
+    # Include the long-lived uv trampoline itself for each public alias.
+    cmd = (
+        "$image = [Console]::ReadLine(); Get-CimInstance Win32_Process | "
+        "Where-Object { $_.ExecutablePath -eq $image } | ForEach-Object { $_.ProcessId }"
+    )
+    try:
+        result = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-Command", cmd],
+            input=str(target) + "\n",
+            capture_output=True,
+            text=True,
+            timeout=8,
+        )
+        found.update(int(pid) for pid in result.stdout.split() if pid.isdecimal())
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return sorted(found)
+
+
+class PublicationDeferred(OSError):
+    def __init__(self, blocked):
+        self.blocked = blocked
+        super().__init__(json.dumps(dict(status="publication_deferred", message=RETRY_MESSAGE, blocked=blocked)))
+
+
+def publication_guard(anchor, bins):
+    # Called by a .pth file for public uv scripts only, including versions
+    # published before the selection protocol existed. site may run it twice.
+    import dot_bridge.__main__ as entry
+
+    def launch():
+        stage = anchor.with_name(".dot-bridge-rollback")
+        exe = Path(sys.argv[0]).with_suffix(".exe").name
+        args = sys.argv[1:]
+        try:
+            plan = json.loads((stage / "plan.json").read_bytes())
+            pending = (stage / "pending.json").exists()
+            if "--dry-run" not in args:
+                try:
+                    with install_lock(anchor):
+                        recover(anchor, bins, immediate=True)
+                except OSError:
+                    pass
+            aside = aside_dir(bins, plan["new"])
+            changed = []
+            for name in NAMES:
+                target, backup = bins / name, aside / name
+                replaced = backup.exists() and (not target.exists() or not target.samefile(backup))
+                added = (aside / ("absent-" + name)).exists() and target.exists()
+                if replaced or added:
+                    changed.append(name)
+            mixed = bool(changed) and (len(changed) < len(NAMES) or current(anchor)[0] != plan["new"])
+        except FileNotFoundError:
+            mixed = pending = False
+        selected = current(anchor)[1]
+        command = [selected / "Scripts" / exe, *args]
+        if pending or mixed:
+            state = "mixed" if mixed else "publication_deferred"
+            print(f"dot_bridge: {state}: {RETRY_MESSAGE}", file=sys.stderr)
+            if args[:1] == ["version"] and exe != "cg_profile.exe":
+                result = subprocess.run(command, capture_output=True, text=True)
+                if result.returncode:
+                    sys.stderr.write(result.stderr)
+                elif "--json" in args:
+                    print(json.dumps(dict(json.loads(result.stdout), publication_state=state)))
+                else:
+                    print(f"{result.stdout.rstrip()} [{state}]")
+                return result.returncode
+            if args[:1] == ["update"] and exe != "cg_profile.exe" and pending:
+                deferred = (stage / "pending.json").exists()
+                print(
+                    json.dumps(
+                        dict(
+                            status="publication_deferred" if deferred else "rolled_back",
+                            message=RETRY_MESSAGE if deferred else "Previous launchers restored.",
+                        )
+                    )
+                )
+                return int(deferred)
+        return subprocess.call(command)
+
+    entry.run = entry.cg_profile = launch
+
+
+def install_guard(prefix, anchor, bins):
+    site = prefix / "Lib/site-packages"
+    source = globals().get("STANDALONE_SOURCE")
+    if source is None:
+        source = Path(__file__).read_text(encoding="utf-8")
+    atomic_text(site / "_dot_bridge_publication.py", source)
+    # Scope the hook to these three exact public paths. Private launchers and
+    # unrelated Python processes retain their normal startup behavior.
+    # Compare resolved paths so a junction or symlink to the public bin directory is the same launcher.
+    paths = tuple(os.path.normcase(os.path.realpath(str(bins / name))) for name in sorted(NAMES))
+    marker = str(anchor.with_name(".dot-bridge-rollback") / "publishing")
+    hook = (
+        f"import os, sys; sys.argv and os.path.normcase(os.path.realpath(sys.argv[0])) in {paths!r} and "
+        f"os.path.isfile({marker!r}) and "
+        f"__import__('_dot_bridge_publication').publication_guard("
+        f"__import__('pathlib').Path({str(anchor)!r}), __import__('pathlib').Path({str(bins)!r}))\n"
+    )
+    atomic_text(site / "_dot_bridge_publication.pth", hook)
+
+
+def recover(root, bins, immediate=False):
+    stage = root.with_name(".dot-bridge-rollback")
+    if not stage.exists() or not (stage / "plan.json").exists():
+        recover_legacy(root, bins)
+        return
+    check_stage(stage, root, bins)
+    plan = json.loads((stage / "plan.json").read_bytes())
+    generation(root.parent, plan["new"])
+    if plan["old"]:
+        generation(root.parent, plan["old"])
+    aside = aside_dir(bins, plan["new"])
+    if current(root)[0] == plan["new"]:
+        (stage / "committed").touch()
+    else:
+        pending_file = stage / "pending.json"
+        blocked = json.loads(pending_file.read_bytes())["blocked"] if pending_file.exists() else {}
+        remaining = {}
+        for name in sorted(NAMES):
+            backup = aside / name
+            target = bins / name
+            if backup.exists() and (not target.exists() or not os.path.samefile(backup, target)):
+                candidate_link = aside / ("candidate-" + name)
+                if target.exists() and not candidate_link.exists():
+                    os.link(target, candidate_link)
+                try:
+                    if immediate:
+                        publish(backup, target, timeout=0)
+                    else:
+                        publish(backup, target)
+                except PermissionError:
+                    remaining[name] = blocked[name] if immediate and name in blocked else holders(target)
+            elif (aside / ("absent-" + name)).exists():
+                try:
+                    target.unlink(missing_ok=True)
+                except PermissionError:
+                    remaining[name] = blocked[name] if immediate and name in blocked else holders(target)
+        if remaining:
+            blocked.update(remaining)
+            error = PublicationDeferred(blocked)
+            atomic_text(pending_file, str(error))
+            raise error
+    atomic_text(stage / "inactive-since", str(time.time()))
+    stage.rename(root.with_name(".dot-bridge-retire-" + plan["new"]))
+
+
+def replace(root, bins, install, verify):
+    recover(root, bins)
+    retire(root, bins)
+    old, active = current(root)
+    if active.absolute() != active.resolve():
+        raise ValueError(f"Refusing linked tool environment {active}")
+    receipt = tomllib.loads((active / "uv-receipt.toml").read_text(encoding="utf-8"))
+    paths = [Path(row["install-path"]) for row in receipt["tool"]["entrypoints"]]
+    if not paths or any(p.parent != bins or p.name not in NAMES for p in paths):
+        raise ValueError("Cannot verify the uv receipt's launcher paths.")
+    check_handles(active / "Lib", packages_only=True)
+    name = uuid.uuid4().hex
+    folder = generation(root.parent, name)
+    candidate = folder / "tools/dot-bridge"
+    private_bin = folder / "bin"
+    aside = aside_dir(bins, name)
+    stage = root.with_name(".dot-bridge-rollback")
+    stage.mkdir()
+    atomic_text(stage / "owner.json", json.dumps([str(root), str(bins)]))
+    try:
+        atomic_text(stage / "plan.json", json.dumps({"old": old, "new": name}))
+        folder.mkdir()
+        install(candidate, private_bin)
+        verify(candidate, private_bin)
+        aside.mkdir()
+        for entry in sorted(NAMES):
+            target = bins / entry
+            if target in paths:
+                os.link(target, aside / entry)
+            elif target.exists():
+                raise ValueError(f"Refusing to replace unowned launcher {target}")
+            else:
+                (aside / ("absent-" + entry)).touch()
+            shutil.copy2(private_bin / entry, aside / ("new-" + entry))
+        (stage / "publishing").touch()
+        for entry in sorted(NAMES):
+            try:
+                publish(aside / ("new-" + entry), bins / entry)
+            except PermissionError as exc:
+                error = PublicationDeferred({entry: holders(bins / entry)})
+                atomic_text(stage / "pending.json", str(error))
+                raise error from exc
+        atomic_text(root.parent / ".dot-bridge-active", name)
+    finally:
+        recover(root, bins)
+
+
+def main(uv, tools, bin_dir, source):
+    root, bins = Path(tools).resolve() / "dot-bridge", Path(bin_dir).resolve()
+    with install_lock(root):
+        # Upgrade a journal left by an earlier installer before trying its
+        # blocked rollback. Both generations may predate startup diagnostics.
+        stage = root.with_name(".dot-bridge-rollback")
+        if (stage / "plan.json").is_file() and not (stage / "publishing").exists():
+            check_stage(stage, root, bins)
+            plan = json.loads((stage / "plan.json").read_bytes())
+            if aside_dir(bins, plan["new"]).is_dir():
+                candidate = generation(root.parent, plan["new"]) / "tools/dot-bridge"
+                for prefix in (current(root)[1], candidate):
+                    install_guard(prefix, root, bins)
+                (stage / "publishing").touch()
+        recover(root, bins)
+        if source == "--recover":
+            retire(root, bins)
+            return
+
+        def install(candidate, private_bin):
+            # main runs in a dedicated external interpreter. Its child inherits all
+            # operator settings, with only the two uv destinations overridden.
+            os.putenv("UV_TOOL_DIR", str(candidate.parent))
+            os.putenv("UV_TOOL_BIN_DIR", str(private_bin))
+            subprocess.run([uv, "tool", "install", "--python", "3.13", source], check=True)
+
+        def verify(candidate, private_bin):
+            result = subprocess.check_output([private_bin / "dot_bridge.exe", "version", "--json"], text=True)
+            version = json.loads(result)["version"]
+            if "@dot-bridge-v" in source and version != source.split("@dot-bridge-v")[1].split("#")[0]:
+                raise ValueError("Installed version differs from the requested tag.")
+            # uv's receipt is also the public identity used by older package versions.
+            # Verify the original private receipt before assigning the final public names.
+            code = """import sys
+import tomllib
+import tomli_w
+from pathlib import Path
+from dot_bridge.distribution import verify_tool
+
+root, private, public = map(Path, sys.argv[1:])
+verify_tool(str(root), str(private))
+receipt = root / "uv-receipt.toml"
+data = tomllib.loads(receipt.read_text(encoding="utf-8"))
+entries = data["tool"]["entrypoints"]
+if {entry["name"] for entry in entries} != {"dot_bridge", "dot-bridge", "cg_profile"}:
+    raise ValueError("The candidate receipt does not contain all three public launchers.")
+for entry in entries:
+    entry["install-path"] = str(public / Path(entry["install-path"]).name)
+receipt.write_bytes(tomli_w.dumps(data).encode())
+"""
+            subprocess.run(
+                [candidate / "Scripts/python.exe", "-IB", "-c", code, candidate, private_bin, bins], check=True
+            )
+
+            for prefix in (current(root)[1], candidate):
+                install_guard(prefix, root, bins)
+
+        replace(root, bins, install, verify)
+
+
+if __name__ == "__main__":
+    try:
+        main(*sys.argv[1:])
+    except PublicationDeferred as exc:
+        raise SystemExit(str(exc)) from None
+'@ | & $externalPython -IB -c 'import sys; STANDALONE_SOURCE=sys.stdin.read(); exec(STANDALONE_SOURCE)' $uv $toolDir $bin $InstallSource
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
+if ((Test-Path -LiteralPath $rollbackDir) -or (Test-Path -LiteralPath "$rollbackDir.verified")) {
+    if ($DryRun) { Write-Output 'Interrupted update: the next install restores or cleans its rollback directory.'; exit 0 }
+    Invoke-BridgeReplacement '--recover'
+}
+$replaced = $false
 $flags = @()
-if (Test-Path -LiteralPath "$toolDir/dot-bridge/uv-receipt.toml") {
+if (Test-Path -LiteralPath (Join-Path (Get-BridgeRoot) 'uv-receipt.toml')) {
     if ($Uninstall) {
         Assert-BridgeTool
         & $bridge post-install --uninstall --dry-run
@@ -139,8 +808,31 @@ if (Test-Path -LiteralPath "$toolDir/dot-bridge/uv-receipt.toml") {
         & $bridge post-install --uninstall
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         Assert-BridgeTool
+        if ((Test-Path -LiteralPath (Join-Path $toolDir '.dot-bridge-active')) -or
+            (Get-ChildItem -LiteralPath $toolDir -Filter '.dot-bridge-retire-*')) {
+            Invoke-BridgeReplacement '--recover'
+        }
+        if (Get-ChildItem -LiteralPath $toolDir -Filter '.dot-bridge-retire-*') {
+            throw 'An earlier installation is within its 24-hour grace period or still in use. Retry uninstall after the grace period and close any remaining clients.'
+        }
+        $activeRoot = Get-BridgeRoot
+        $env:UV_TOOL_DIR = Split-Path -Parent $activeRoot
         & $uv tool uninstall dot-bridge
-        exit $LASTEXITCODE
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        $pointer = Join-Path $toolDir '.dot-bridge-active'
+        if (Test-Path -LiteralPath $pointer) {
+            $folder = Split-Path -Parent $env:UV_TOOL_DIR
+            [IO.File]::Delete($pointer)
+            foreach ($entry in 'dot_bridge.exe','dot-bridge.exe','cg_profile.exe') {
+                [IO.File]::Delete((Join-Path $folder "bin/$entry"))
+            }
+            foreach ($dir in (Join-Path $folder 'bin'), $env:UV_TOOL_DIR, $folder) {
+                if ((Test-Path -LiteralPath $dir) -and !(Get-ChildItem -LiteralPath $dir -Force)) {
+                    [IO.Directory]::Delete($dir)
+                }
+            }
+        }
+        exit 0
     }
     if ($DryRun) {
         Assert-BridgeTool
@@ -148,16 +840,20 @@ if (Test-Path -LiteralPath "$toolDir/dot-bridge/uv-receipt.toml") {
         if ($Yes) { & $bridge post-install --dry-run --yes } else { & $bridge post-install --dry-run }
         exit $LASTEXITCODE
     }
-    Assert-BridgeIdle
+    Assert-BridgeTool
     Confirm-BridgeAction "Replace the installed dot-bridge tool with ${Source}?"
-    $flags += '--reinstall'
+    Invoke-BridgeReplacement $Source
+    $script:Receipt = $null
+    $replaced = $true
 } elseif ($Uninstall -or $DryRun) {
     if ($Uninstall) { Write-Output 'No installed tool to remove.' }
     else { Write-Output 'Initial install planned. Setup preview requires an installed tool.' }
     exit 0
 }
-& $uv tool install --python 3.13 @flags $Source
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+if (!$replaced) {
+    & $uv tool install --python 3.13 @flags $Source
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
 Assert-BridgeTool
 Write-Output "Tool directory: $bin"
 if ($Yes) { & $bridge post-install --yes } else { & $bridge post-install }

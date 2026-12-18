@@ -1,0 +1,150 @@
+# SPDX-License-Identifier: 0BSD
+"""Version selection for the three public uv entry points. Standard library only."""
+
+import os
+import re
+import subprocess
+import sys
+import tomllib
+from contextlib import contextmanager
+from pathlib import Path
+
+TAG = re.compile(r"dot-bridge-v([0-9]+\.[0-9]+\.[0-9]+)")
+VERSIONS = ".bridge-versions"
+
+
+def install_root(prefix=None):
+    prefix = Path(prefix or sys.prefix)
+    if prefix.parent.name == "tools" and prefix.parents[2].name == VERSIONS:
+        return prefix.parents[3]
+    return prefix
+
+
+def public_launcher(prefix):
+    filename = "dot_bridge.exe" if os.name == "nt" else "dot_bridge"
+    with (prefix / "uv-receipt.toml").open("rb") as stream:
+        entries = tomllib.load(stream)["tool"]["entrypoints"]
+    for entry in entries:
+        target = Path(entry["install-path"])
+        if target.is_absolute() and target.name == filename:
+            return target
+    raise ValueError("The uv receipt has no absolute dot_bridge launcher.")
+
+
+def selected(versions):
+    try:
+        tag = (versions / "current").read_text().strip()
+    except FileNotFoundError:
+        return None
+    if not TAG.fullmatch(tag):
+        raise ValueError("Invalid dot_bridge version pointer.")
+    return tag
+
+
+@contextmanager
+def reader(folder):
+    # Windows denies directory rename while a descendant is open. POSIX uses flock.
+    with (folder / "lease").open("rb") as stream:
+        if os.name == "posix":
+            import fcntl
+
+            fcntl.flock(stream, fcntl.LOCK_SH)
+        yield
+
+
+def reconcile_releases(versions):
+    """The next ordinary launch retires unused versions and rolls back an abandoned switch."""
+    try:
+        if versions.resolve() != versions.parent.resolve() / VERSIONS:
+            return
+        current = selected(versions)
+        if not any(p.name not in {current, "current"} for p in versions.iterdir()):
+            return
+        from .updater import recover, writer
+
+        with writer(versions.parent):
+            pending = recover(versions)
+            if pending:
+                import json
+
+                print(json.dumps({"restart_pending": pending}), file=sys.stderr)
+            if not any(versions.iterdir()):
+                versions.rmdir()
+    except (OSError, ValueError):
+        # Concurrent updater or an open reader. The next launcher retries, and update reports errors.
+        return
+
+
+def forward(name):
+    root = Path(sys.prefix)
+    if os.name == "nt" and len(root.parents) > 2 and root.parent.parent.name.startswith(".dot-bridge-install-"):
+        tools = root.parents[2]
+        if "--dry-run" not in sys.argv and any(tools.glob(".dot-bridge-retire-*")):
+            from .upgrade_install import install_lock, retire
+
+            anchor = tools / "dot-bridge"
+            try:
+                with install_lock(anchor):
+                    retire(anchor, public_launcher(root).parent)
+            except OSError:
+                pass  # Another launch or installer will retry.
+    versions = root / VERSIONS
+    if not versions.is_dir():
+        return
+    # Keep the updater reachable after pinning a release that predates this command.
+    args = sys.argv[1:]
+    if name == "dot_bridge" and "autostart" in args and "gateway" in args:
+        from .cli import _build_parser
+
+        options, _ = _build_parser().parse_known_args(args)
+        if options.command == "gateway" and options.action == "autostart":
+            if "--dry-run" not in args:
+                reconcile_releases(versions)
+            return
+    if name == "dot_bridge" and "update" in args:
+        from .cli import _build_parser
+
+        options, _ = _build_parser().parse_known_args(args)
+        if options.command == "update":
+            tag = selected(versions)
+            if tag is None or (versions / "previous").exists():
+                return
+            package = versions / tag / "tools/dot-bridge"
+            pattern = "Lib/site-packages" if os.name == "nt" else "lib/python*/site-packages"
+            if not any(package.glob(pattern + "/dot_bridge/updater.py")):
+                return
+    if "--dry-run" not in args and "update" not in args:
+        reconcile_releases(versions)
+    for _ in range(3):
+        tag = selected(versions)
+        if tag is None:
+            return
+        folder = versions / tag
+        try:
+            with reader(folder):
+                if selected(versions) != tag:
+                    continue
+                prefix = folder / "tools/dot-bridge"
+                python = prefix / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+                code = subprocess.call([python, "-I", __file__, name, public_launcher(versions.parent), *args])
+            if "--dry-run" not in args and selected(versions) != tag:
+                reconcile_releases(versions)
+            raise SystemExit(code)
+        except FileNotFoundError:
+            if selected(versions) == tag:
+                raise
+    raise SystemExit("The selected release changed during startup. Retry the command.")
+
+
+if __name__ == "__main__":
+    # This file runs under the selected interpreter. Bind the stable command before
+    # its CLI, MCP writers or PowerShell profile launcher import installed_command.
+    from dot_bridge import distribution
+
+    entry = sys.argv.pop(1)
+    public = Path(sys.argv.pop(1))
+    distribution.installed_command = lambda: public
+    sys.argv[0] = str(public.with_stem(entry))
+    from dot_bridge.__main__ import cg_profile, run
+
+    raise SystemExit(cg_profile() if entry == "cg_profile" else run())

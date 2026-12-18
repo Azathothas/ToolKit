@@ -1014,10 +1014,17 @@ def network_text(spec, *, manual=False):
 
 def release_install(known):
     url = f"git+https://github.com/Azathothas/ToolKit@{known['bridge.tag']}#subdirectory=scripts/dot_bridge"
+    tag = known["bridge.tag"]
     return (
         f'Install the release with `uv tool install --python 3.13 "{url}"`. '
-        "For an upgrade, add `--force` after `install`. "
-        "For a checkout, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the ToolKit root."
+        "Preview an upgrade with `dot_bridge update --dry-run`, then run `dot_bridge update`. "
+        f"Older Windows installs upgrade with the release's `install.ps1 -Ref {tag}`. "
+        "For a checkout, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the ToolKit root.\n\n"
+        "On Windows, stop gateways and close Codex and Claude Code first. "
+        "A deferred update says which programs to close; then rerun it. "
+        "`dot_bridge version --json` reports any mixed launchers during rollback. "
+        "After a failed forced install, close clients and reinstall with "
+        f'`uv tool install --force --python 3.13 "{url}"`.'
     )
 
 

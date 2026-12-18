@@ -221,7 +221,26 @@ def reconcile(
                 action = "refresh-link-target"
                 path = path.resolve(strict=True)
             else:
-                conflict = "shared link. Use --detach-link for a skill folder or refresh its source with --force"
+                import shlex
+
+                target = (
+                    "claude-code" if "CLAUDE.md" in documents else "codex" if "AGENTS.md" in documents else "agents"
+                )
+                argv = ["dot_bridge"]
+                if target == "codex":
+                    argv += ["--codex-home", str(home.absolute())]
+                argv += ["install-skill", "--target", target, "--force"]
+                if target == "claude-code":
+                    argv += ["--claude-config-dir", str(home.absolute())]
+                command = (
+                    "& " + " ".join("'" + a.replace("'", "''") + "'" for a in argv)
+                    if os.name == "nt"
+                    else shlex.join(argv)
+                )
+                conflict = (
+                    f"shared link to {path.resolve().parent}. Use --detach-link for a skill folder "
+                    f"or refresh its source with {command}"
+                )
         if conflict:
             # User instructions without managed markers never belong to the installer.
             if strict and not inspect_only and conflict != "unmanaged guidance":

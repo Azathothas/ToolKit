@@ -1564,6 +1564,8 @@ def manage(
     rotate_token: bool = False,
     expected_owner: str | None = None,
     if_idle: int | None = None,
+    maintenance: str | None = None,
+    expected_instance: str | None = None,
     **options: Any,
 ) -> dict[str, Any]:
     """Serialize lifecycle and token reads under the same per-home lock."""
@@ -1581,6 +1583,28 @@ def manage(
     root = home / ".dot_bridge"
     _ensure_private_dir(root)
     with FileLock(str(root / "gateway.lock"), timeout=30):
+        if maintenance:
+            from .distribution import installed_command
+
+            saved = _saved_settings(home)
+            if not saved.get("port") or not _wired(home, saved["port"]):
+                return {"refused": True, "reason": "gateway is no longer pinned"}
+            if _active(root):
+                owner = _read_record(root / "managed.json")
+                if (
+                    owner.get("install_launcher") != str(installed_command())
+                    or owner["port"] != saved["port"]
+                    or (expected_instance and owner["instance"] != expected_instance)
+                ):
+                    return {"refused": True, "reason": "gateway ownership changed"}
+                if maintenance == "health":
+                    proof = _probe(owner["port"], _reusable_token(root / "managed-token.txt"), owner["instance"])
+                    if proof is not False:
+                        return {"refused": True, "reason": "Gateway recovered or is temporarily busy."}
+                if maintenance == "start":
+                    return {"refused": True, "reason": "a gateway already owns this profile"}
+            elif action == "stop":
+                return {"refused": True, "reason": "owner exited"}
         if action == "stop":
             # Validate explicit requests independently of the provider and saved settings.
             if mode is not None or port is not None:
@@ -1861,7 +1885,10 @@ def manage(
             token = secrets.token_hex(32)
         # The provider auth command runs as the owner.
         token_private = bool(atomic_write_text(token_path, token, private=True))
+        from .distribution import installed_command
+
         record = dict(
+            install_launcher=str(installed_command()),
             version=RECORD_VERSION,
             code_version=checkout_version,
             instance=instance,
@@ -1985,7 +2012,9 @@ def add_idle_refresh_argument(parser: argparse.ArgumentParser) -> None:
 
 def add_gateway_arguments(parser: argparse.ArgumentParser) -> None:
     """`dot_bridge gateway` options, mirroring the settings cg_profile passes."""
-    parser.add_argument("action", choices=("start", "status", "stop", "token", "configure"))
+    parser.add_argument("action", choices=("start", "status", "stop", "token", "configure", "autostart"))
+    parser.add_argument("registration", nargs="?", choices=("enable", "disable", "status", "check"))
+    parser.add_argument("--dry-run", action="store_true", help="Preview autostart registration changes.")
     guard = parser.add_mutually_exclusive_group()
     guard.add_argument("--if-unused", action="store_true", help="Stop only an unused, unchanged managed gateway.")
     guard.add_argument(
@@ -2065,6 +2094,14 @@ def add_gateway_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def run_gateway_command(home: Path, args: argparse.Namespace) -> dict[str, Any]:
+    if args.action == "autostart":
+        from .autostart import registration
+
+        if not args.registration:
+            raise ValidationError("Choose gateway autostart enable, disable or status.")
+        return registration(home, args.registration, dry_run=args.dry_run)
+    if getattr(args, "registration", None) or getattr(args, "dry_run", False):
+        raise ValidationError("Registration options require gateway autostart.")
     pool = getattr(args, "dot_pool", None)
     disable = getattr(args, "no_dot_pool", False)
     if (pool is not None or disable) and args.action != "configure":

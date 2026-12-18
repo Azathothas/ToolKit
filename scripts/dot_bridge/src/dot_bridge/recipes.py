@@ -199,6 +199,7 @@ OWNERS = {
         ),
         "tools": [],
         "examples": {
+            "update": "update --dry-run",
             "post-install": "post-install --dry-run",
             "mcp-probe": "mcp-probe --url http://127.0.0.1:18426/mcp --token-file FILE",
             "remote-mcp": "remote-mcp operator@host",
@@ -414,6 +415,10 @@ Check for local edits before replacement. Reconnect and compare tools/list.
 
 Run `dot_bridge remote-mcp operator@host` to print a plan. Review the host and port.
 Follow its preparation, loopback server, transfer and reverse SSH tunnel steps on the operator PC.
+
+Use `dot_bridge update --unattended --json` for scheduled updates. To register the pinned gateway for a profile,
+run `dot_bridge gateway autostart enable`. Inspect it with `dot_bridge gateway autostart status` and remove it
+with `dot_bridge gateway autostart disable`.
 
 Use a trusted host with Python and OpenSSL 1.1.1 or later. Rebuild older forwards for HTTPS.
 Set CODEX_CA_CERTIFICATE and SSL_CERT_FILE in the remote client shell to the staged public CA.

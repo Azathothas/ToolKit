@@ -1,0 +1,266 @@
+# SPDX-License-Identifier: 0BSD
+import json
+import os
+import shutil
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from dot_bridge import updater, upgrade_install
+from dot_bridge.release_layout import VERSIONS, selected
+
+
+@pytest.fixture
+def layout(tmp_path):
+    root = tmp_path / "tools/dot-bridge"
+    bins = tmp_path / "bin"
+    root.mkdir(parents=True)
+    bins.mkdir()
+    (root / "Lib").mkdir()
+    (root / "Lib/held").write_bytes(b"working")
+    paths = [bins / name for name in sorted(upgrade_install.NAMES)]
+    (root / "uv-receipt.toml").write_text(
+        "\n".join("[[tool.entrypoints]]\ninstall-path = " + json.dumps(str(path)) for path in paths)
+    )
+    for path in paths:
+        path.write_text(path.name)
+    return root, bins
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows sharing semantics")
+def test_held_file_blocks_before_uv(layout):
+    root, bins = layout
+    with (root / "Lib/held").open("rb"), pytest.raises(PermissionError):
+        upgrade_install.replace(root, bins, lambda: pytest.fail("uv started"), lambda: None)
+    assert (root / "Lib/held").read_bytes() == b"working"
+    assert not root.with_name(".dot-bridge-rollback").exists()
+
+
+@pytest.mark.parametrize("bad_version", [True, False])
+def test_replace_checks_and_restores_all_launchers(layout, bad_version):
+    root, bins = layout
+
+    def install(candidate, private_bin):
+        assert root.exists()
+        candidate.mkdir(parents=True)
+        private_bin.mkdir()
+        (candidate / "new").touch()
+        for name in upgrade_install.NAMES:
+            (private_bin / name).write_bytes(b"new")
+
+    def verify(candidate, private_bin):
+        assert (candidate / "new").exists()
+        assert all((bins / n).read_text() == n for n in upgrade_install.NAMES)
+        if bad_version:
+            raise ValueError("wrong version")
+
+    if bad_version:
+        with pytest.raises(ValueError, match="wrong version"):
+            upgrade_install.replace(root, bins, install, verify)
+        assert (root / "Lib/held").read_bytes() == b"working"
+        assert all(p.read_text() == p.name for p in bins.iterdir())
+    else:
+        upgrade_install.replace(root, bins, install, verify)
+        assert (upgrade_install.current(root)[1] / "new").exists()
+        assert (root / "Lib/held").read_bytes() == b"working"
+        assert all((bins / n).read_bytes() == b"new" for n in upgrade_install.NAMES)
+    for marker in root.parent.glob(".dot-bridge-retire-*/inactive-since"):
+        marker.write_text("1")
+    upgrade_install.retire(root, bins)
+    assert root.exists() == bad_version
+
+
+def test_recover_interrupted_install(layout):
+    root, bins = layout
+    stage = root.with_name(".dot-bridge-rollback")
+    stage.mkdir()
+    (stage / "owner.json").write_text(json.dumps([str(root), str(bins)]))
+    for path in bins.iterdir():
+        shutil.copy2(path, stage / path.name)
+        path.write_bytes(b"partial")
+    (stage / "launchers.json").write_text(json.dumps(sorted(upgrade_install.NAMES)))
+    root.rename(stage / "environment")
+    root.mkdir()
+    upgrade_install.recover(root, bins)
+    upgrade_install.recover(root, bins)
+    assert (root / "Lib/held").read_bytes() == b"working"
+    assert all(p.read_text() == p.name for p in bins.iterdir())
+    assert not stage.exists()
+
+
+@pytest.fixture
+def update(tmp_path, monkeypatch):
+    root = tmp_path / "tool"
+    root.mkdir()
+    (root / "uv-receipt.toml").touch()
+    launcher = tmp_path / "dot_bridge.exe"
+    launcher.touch()
+    home = tmp_path / "profile"
+    home.mkdir()
+    tag = "dot-bridge-v2.0.0"
+    args = SimpleNamespace(
+        to=tag, profile=None, cg_config=None, codex_home=home, force=False, unattended=True, dry_run=False
+    )
+    monkeypatch.setattr(updater, "install_root", lambda: root)
+    monkeypatch.setattr(updater, "public_launcher", lambda _: launcher)
+    monkeypatch.setattr(updater, "base_version", lambda *_: updater.__version__)
+    monkeypatch.setattr(updater, "release", lambda _: tag)
+    monkeypatch.setattr(updater, "release_documents", lambda _: {})
+    monkeypatch.setattr(updater.shutil, "which", lambda _: str(launcher))
+    monkeypatch.setattr(updater, "resolve_profile", lambda **kw: SimpleNamespace(codex_home=home, discovered=[]))
+    monkeypatch.setattr(updater, "clients", lambda *a, **kw: {})
+    monkeypatch.setattr(updater, "install_version", lambda folder, _: folder.mkdir())
+    monkeypatch.setattr(updater, "verify", lambda *_: None)
+    return args, root, home, launcher
+
+
+def test_publish_then_recover_and_clean(update):
+    args, root, _, _ = update
+    versions = root / VERSIONS
+    assert "error" not in updater.update_release(args)
+    assert selected(versions) == args.to
+    (versions / "previous").write_text("")
+    (versions / "dot-bridge-v1.0.0").mkdir()
+    assert "error" not in updater.update_release(args)
+    assert {p.name for p in versions.iterdir()} == {"current", args.to}
+
+
+def test_path_failure_rolls_back(update, monkeypatch):
+    args, root, _, launcher = update
+
+    def verify(path, tag):
+        if Path(path) == launcher:
+            assert selected(root / VERSIONS) == tag
+            raise ValueError("failed PATH check")
+
+    monkeypatch.setattr(updater, "verify", verify)
+    assert "failed PATH check" in updater.update_release(args)["error"]
+    assert selected(root / VERSIONS) is None
+    assert not list((root / VERSIONS).glob("dot-bridge-v*"))
+
+
+@pytest.mark.parametrize("cause", ["network", "worker", "gateway", "edit", "preview"])
+def test_refusals_and_preview_are_read_only(update, monkeypatch, cause):
+    args, root, _, _ = update
+
+    def fail(*a, **kw):
+        raise ValueError(cause)
+
+    if cause == "preview":
+        args.dry_run = True
+    elif cause == "worker":
+        monkeypatch.setattr(updater, "busy_workers", lambda _: True)
+    elif cause == "gateway":
+        monkeypatch.setattr(updater, "gateway_info", lambda *_: dict(running=True, owned=True, in_flight=1))
+    else:
+        monkeypatch.setattr(updater, "clients" if cause == "edit" else "release", fail)
+    assert ("error" in updater.update_release(args)) == (cause != "preview")
+    assert not (root / VERSIONS).exists()
+
+
+def test_unowned_gateway_is_never_stopped(tmp_path):
+    result = updater.maintenance(
+        tmp_path, tmp_path / "dot_bridge", {"running": True, "owned": False}, "dot-bridge-v2.0.0"
+    )
+    assert result["restart_pending"] and "--if-idle" in result["command"]
+
+
+def test_installer_embeds_current_standalone_helper():
+    source = Path(upgrade_install.__file__).read_text().rstrip()
+    assert source in (Path(__file__).parents[1] / "install.ps1").read_text()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows sharing semantics")
+def test_public_update_refuses_locked_package_before_install(update, monkeypatch):
+    args, root, _, _ = update
+    held = root / "Lib/site-packages/held"
+    held.parent.mkdir(parents=True)
+    held.write_text("original")
+    monkeypatch.setattr(updater, "install_version", lambda *_: pytest.fail("uv started"))
+    with held.open("rb"):
+        result = updater.update_release(args)
+    assert "Close clients" in result["error"]
+    assert not (root / VERSIONS).exists()
+    assert held.read_text() == "original"
+
+
+def test_refresh_then_keep_or_back_up_a_local_edit(tmp_path):
+    import sys
+
+    from dot_bridge.install_mcp import launcher_command
+
+    home = tmp_path / "client"
+    home.mkdir()
+    args = SimpleNamespace(force=False, unattended=False)
+    launcher = Path(launcher_command())
+
+    def repair(apply):
+        return updater.clients(sys.executable, [home], launcher, args, apply)[str(home)]
+
+    created = repair(True)
+    key = "skills/dot-bridge/SKILL.md"
+    row = created["documents"][key]
+    assert row["verified_sha256"] == row["expected"]
+    path = Path(row["path"])
+    path.write_text("local edits")
+    assert repair(True)["documents"][key]["status"] == "modified"
+    assert path.read_text() == "local edits"
+    args.force = args.unattended = True
+    with pytest.raises(ValueError, match="modified skills"):
+        repair(False)
+    assert path.read_text() == "local edits"
+    args.unattended = False
+    row = repair(True)["documents"][key]
+    assert Path(row["backup_path"]).read_text() == "local edits"
+    assert row["verified_sha256"] == row["expected"]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows installer")
+def test_broken_uv_tool_diagnosed_outside_package(layout, monkeypatch, tmp_path):
+    import subprocess
+
+    root, bins = layout
+    monkeypatch.setenv("UV_TOOL_DIR", str(root.parent))
+    monkeypatch.setenv("UV_TOOL_BIN_DIR", str(bins))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    script = Path(__file__).parents[1] / "install.ps1"
+    result = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-File", script, "-Ref", "dot-bridge-v0.1.14", "-DryRun"],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 5
+    assert "reinstall dot_bridge" in result.stdout
+    assert 'uv tool install --force --python 3.13 "git+https://github.com/' in result.stdout
+
+
+def test_ordinary_launch_recovers_abandoned_switch(update):
+    from dot_bridge.release_layout import reconcile_releases
+
+    args, root, _, _ = update
+    versions = root / VERSIONS
+    folder = versions / args.to
+    folder.mkdir(parents=True)
+    (folder / "lease").touch()
+    (versions / "previous").write_text("")
+    updater.point(versions, args.to)
+    reconcile_releases(versions)
+    assert (folder / "inactive-since").exists()
+    (folder / "inactive-since").write_text("1")
+    reconcile_releases(versions)
+    assert not versions.exists()
+
+
+def test_busy_owned_gateway_returns_exact_retry(tmp_path, monkeypatch):
+    from dot_bridge import gateway
+
+    def refuse(home, action, *, if_idle, maintenance, expected_instance):
+        assert (home, action, if_idle, maintenance, expected_instance) == (tmp_path, "stop", 5, "stop", "owned")
+        return {"stopped": False, "in_flight": 1}
+
+    monkeypatch.setattr(gateway, "manage", refuse)
+    previous = dict(running=True, owned=True, instance="owned", healthy=True, running_version="1.0.0")
+    result = updater.maintenance(tmp_path, tmp_path / "bin/dot_bridge", previous, "dot-bridge-v2.0.0")
+    assert result["restart_pending"] and str(tmp_path) in result["command"] and "--if-idle" in result["command"]
+    assert "start" in result["then"]
