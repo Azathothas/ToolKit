@@ -919,8 +919,14 @@ def test_compute_publication_uses_named_journal(lease, at_allocation):
             return compute.publication(lease.m, cfg["id"], cfg)
         return compute.proof(lease.m, HANDLE, lease.row, running=True)
 
-    cloud._snapshot_pending(lease.m.home).write_text("{}")
-    verify()
+    shared = cloud._snapshot_pending(lease.m.home)
+    for record in ({}, {"config": cfg["id"]}, {"name": cfg["name"], "config": "asenvcfg_other"}):
+        shared.write_text(json.dumps(record))
+        verify()
+    shared.write_text(json.dumps({"name": cfg["name"], "config": cfg["id"]}))
+    with pytest.raises(BridgeError, match="unfinished"):
+        verify()
+    shared.write_text("{}")
     cloud._snapshot_pending(lease.m.home, cfg["name"]).write_text(json.dumps({"config": cfg["id"]}))
     with pytest.raises(BridgeError, match="unfinished"):
         verify()

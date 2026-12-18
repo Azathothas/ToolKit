@@ -249,3 +249,20 @@ def test_numbered_compute_conflict_scopes_verify_advice(tmp_path, monkeypatch):
         ["dot_bridge", "--codex-home", str(tmp_path), "cloudenv", "verify", "--config-name", name]
     )
     assert command["action"] in str(caught.value) and command["action"] in caught.value.recovery
+
+
+def test_published_predecessor_keeps_fast_path(tmp_path, monkeypatch):
+    from test_fix22_g7 import snapshot
+
+    manager = snapshot.__wrapped__(tmp_path, monkeypatch)
+    manager.asb.configs[0].update(name=NAME)
+
+    def run(verb):
+        return cwe.cloudenv_command(manager.asb, manager.home, verb, config_name=NAME)
+
+    assert run("update")[1] == 0
+    pending = cwe._snapshot_pending(manager.home, NAME)
+    predecessor = json.dumps({"config": "asenvcfg_previous", "name": NAME})
+    pending.write_text(predecessor)
+    assert run("verify")[1] == run("update")[1] == 0
+    assert pending.read_text() == predecessor and len(manager.asb.keys) == 1

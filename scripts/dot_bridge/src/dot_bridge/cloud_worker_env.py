@@ -1370,6 +1370,26 @@ def _snapshot_pending(home: Path, name: str | None = None) -> Path:
     return home / ".dot_bridge" / "cloud-snapshot.pending"
 
 
+def publication_journal(home, name, config_id):
+    """Return the journal for this publication and whether it fences this target."""
+    scoped = _snapshot_pending(home, name)
+    record = _pending_record(scoped)
+    bound = record.get("config")
+    if scoped.exists() and (name is None or not _valid_id(bound) or bound == config_id):
+        return scoped, record, True
+    if compute_config_name(name) and _valid_id(config_id):
+        # Older compute publications wrote the shared filename. Only a positive name AND id
+        # binding makes it this publication's journal; unrelated shared state stays independent.
+        legacy = _snapshot_pending(home)
+        try:
+            older = _pending_record(legacy)
+        except (CloudEnvConfigError, OSError):
+            older = {}
+        if older.get("name") == name and older.get("config") == config_id:
+            return legacy, older, True
+    return scoped, {}, False
+
+
 def readiness_history(asb, home, observations=None):
     path = home / ".dot_bridge" / "cloud-readiness.json"
     if observations is None and not path.exists():
@@ -2161,7 +2181,8 @@ def _create_compute(asb, service, home, spec, wait, timeout_s, show_ids, *, expe
                 "The compute configuration changed since cloudenv verify offered this update. "
                 "Run dot_bridge cloudenv verify again."
             )
-        if pending.exists() or not published or not verify(cfg, spec)["ok"]:
+        pending, _, unfinished = publication_journal(home, spec.name, config_id)
+        if unfinished or not published or not verify(cfg, spec)["ok"]:
             if not all(checks[k] for k in ("owned", "private", "provider_caas", "no_secrets")):
                 raise CloudEnvConfigError("The compute configuration must be owned, private, CAAS and secret-free.")
             if not created and verb == "create" and not (checks["content_current"] and checks["portal_current"]):
@@ -2446,13 +2467,8 @@ def _cloudenv_command(
         report = verify(cfg, spec)
         report["checks"]["id_match"] = cfg.get("id") == config_id and cfg.get("name") == spec.name
         report["ok"] = all(report["checks"].values())
-        marker = _snapshot_pending(home, config_name)
-        pending_receipt = _pending_record(marker)
+        marker, pending_receipt, report["publication_pending"] = publication_journal(home, config_name, config_id)
         pending_config = pending_receipt.get("config")
-        same_target = config_name is None or not _valid_id(pending_config) or pending_config == config_id
-        report["publication_pending"] = marker.exists() and same_target
-        if not same_target:
-            pending_receipt = {}
         # A check like the others, with what to do (GitHub issue 54: ok was false with every check true).
         report.setdefault("checks", {})["snapshot_published"] = not report["publication_pending"]
         if report["publication_pending"]:
