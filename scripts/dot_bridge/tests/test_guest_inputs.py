@@ -1,0 +1,108 @@
+import hashlib
+import shutil
+import subprocess
+from types import SimpleNamespace
+
+import pytest
+
+from dot_bridge.guest_kit import guest_up, trust, verify
+
+
+def test_each_tool_requires_matching_local_digest(tmp_path):
+    pins = verify.read_pins()
+    assert len({pins["PIN_E2FSCK"], pins["PIN_RESIZE2FS"], pins["PIN_DEBUGFS"]}) == 3
+    assert pins["PIN_PODNET"].startswith("952bd393")
+    assert pins["PIN_PODNET_PREVIOUS"].startswith("a12dee32")
+    data = tmp_path / "debugfs"
+    data.write_bytes(b"pinned")
+    data.chmod(0o600)
+    digest = hashlib.sha256(b"pinned").hexdigest()
+    # On Windows permission bits come from the file attribute rather than the POSIX mode.
+    if hasattr(__import__("os"), "getuid"):
+        verify.verify(data, digest)
+    data.write_bytes(b"changed")
+    with pytest.raises(ValueError):
+        verify.verify(data, digest)
+
+
+def test_ca_rejects_empty_or_foreign_certificate(tmp_path):
+    openssl = shutil.which("openssl")
+    if not openssl:
+        pytest.skip("openssl unavailable")
+    cert = tmp_path / "test.pem"
+    subprocess.run(
+        [
+            openssl,
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-days",
+            "1",
+            "-subj",
+            "/CN=Fixture",
+            "-addext",
+            "basicConstraints=critical,CA:TRUE",
+            "-keyout",
+            str(tmp_path / "fixture-key"),
+            "-out",
+            str(cert),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    der = subprocess.check_output([openssl, "x509", "-in", str(cert), "-outform", "DER"])
+    digest = hashlib.sha256(der).hexdigest()
+    assert trust.anchor(cert.read_bytes(), digest).startswith(b"-----BEGIN CERTIFICATE")
+    for data, pin in [(b"", digest), (cert.read_bytes()[:80], digest), (cert.read_bytes(), "0" * 64)]:
+        with pytest.raises(ValueError):
+            trust.anchor(data, pin)
+
+
+def test_all_guest_trust_settings_are_idempotent():
+    first = trust.environment("LANG=C\nSSL_CERT_FILE=/old\n", trust.VARIABLES)
+    assert first.startswith("LANG=C\n")
+    assert first == trust.environment(first, trust.VARIABLES)
+    assert {line.partition("=")[0] for line in first.splitlines()} >= {
+        "SSL_CERT_FILE",
+        "REQUESTS_CA_BUNDLE",
+        "CURL_CA_BUNDLE",
+        "NODE_EXTRA_CA_CERTS",
+        "PIP_CERT",
+        "UV_NATIVE_TLS",
+    }
+
+
+def test_failed_stop_prevents_restart(tmp_path, monkeypatch):
+    requests = []
+
+    def fail(root, cmd):
+        requests.append(cmd)
+        raise RuntimeError("guest refused shutdown")
+
+    monkeypatch.setattr(guest_up, "call", fail)
+    with pytest.raises(RuntimeError, match="refused shutdown"):
+        guest_up.lifecycle(tmp_path, SimpleNamespace(action="restart"))
+    assert requests == ["stop"]
+
+
+def test_router_failure_restarts_under_passt(tmp_path, monkeypatch):
+    (tmp_path / "settings.json").write_text('{"net":"podnet","size":null,"ram_percent":80,"ca_sha256":"test"}')
+    (tmp_path / "allocation.json").write_text("{}")
+    calls = []
+
+    def call(root, action):
+        calls.append(action)
+        if action == "check":
+            raise ConnectionRefusedError
+        if action == "podnet":
+            raise RuntimeError("egress")
+        return {"network": action}
+
+    monkeypatch.setattr(guest_up, "call", call)
+    monkeypatch.setattr(guest_up, "spawn", lambda root: calls.append("spawn"))
+    monkeypatch.setattr(guest_up.verify, "verify_kit", lambda *a, **kw: None)
+    args = SimpleNamespace(action="up", size=None, net=None, ram_percent=None, ca_sha256=None)
+    assert guest_up.lifecycle(tmp_path, args) == {"network": "passt"}
+    assert calls == ["check", "spawn", "podnet", "kill", "spawn", "passt"]
