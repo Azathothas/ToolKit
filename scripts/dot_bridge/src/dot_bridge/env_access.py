@@ -1118,7 +1118,7 @@ def _record_phase(row, phase):
     row.update(last_phase=phase, observed_at=_now_iso())
 
 
-def cleanup_report(row, worker=None):
+def cleanup_report(row, worker=None, *, home=None):
     phase = row.get("last_phase") or "unknown"
     if row.get("reservation_released"):
         return dict(
@@ -1152,8 +1152,8 @@ def cleanup_report(row, worker=None):
 
         # A compute publication is reconciled through compute's own configuration, never the shared update.
         name = row.get("config_name")
-        action = name_update_calls("Run dot_bridge cloudenv update to reconcile the original approval.", name)
-        next_call = name_update_calls("dot_bridge cloudenv update", name)
+        action = name_update_calls("Run dot_bridge cloudenv update to reconcile the original approval.", name, home)
+        next_call = name_update_calls("dot_bridge cloudenv update", name, home)
     elif (
         reason in ("non_editable", "approved", "legacy_closed", "missing_approval_receipt", "deletion_unconfirmed")
         and phase != "deleted"
@@ -1830,7 +1830,7 @@ class Environments:
             if failure is None:
                 raise
             detail = {
-                **(cleanup_report(row) if row.get("environment_id") else {}),
+                **(cleanup_report(row, home=self.home) if row.get("environment_id") else {}),
                 "worker": worker,
                 "state": "cleanup_pending",
                 "error_code": getattr(exc, "code", type(exc).__name__),
@@ -1838,7 +1838,7 @@ class Environments:
             if isinstance(failure, BridgeError):
                 failure.details = {**failure.details, "cleanup": detail}
             else:
-                failure.add_note(cleanup_report(row)["recovery"])
+                failure.add_note(cleanup_report(row, home=self.home)["recovery"])
                 failure.details = {**getattr(failure, "details", {}), "cleanup": detail}
             return None
 
@@ -2030,12 +2030,12 @@ class Environments:
             from .compute_draft import proof
 
             _, status = proof(self, worker, row)
-            report = cleanup_report({**row, "last_phase": status["phase"]}, worker)
+            report = cleanup_report({**row, "last_phase": status["phase"]}, worker, home=self.home)
             return {**report, "status": "cleanup_pending", "connection": status.get("status"), "observation": "current"}
         if row.get("reservation_released"):
-            return dict(status="unverified_stopped", **cleanup_report(row, worker))
+            return dict(status="unverified_stopped", **cleanup_report(row, worker, home=self.home))
         if row.get("release_pending"):
-            return dict(status="cleanup_pending", **cleanup_report(row, worker))
+            return dict(status="cleanup_pending", **cleanup_report(row, worker, home=self.home))
         if not self._reservation(row).owns(worker):
             raise BridgeError("Lease ownership changed. Run dot_bridge env gc.", code="environment_unverified")
         try:
@@ -2044,13 +2044,13 @@ class Environments:
             return {
                 "status": "cleanup_pending",
                 "connection": "unknown",
-                **cleanup_report({**row, "observation_failed": True}, worker),
+                **cleanup_report({**row, "observation_failed": True}, worker, home=self.home),
             }
         row.pop("observation_failed", None)
         return {
             "status": "cleanup_pending",
             "connection": status.get("status", "unknown"),
-            **cleanup_report(row, worker),
+            **cleanup_report(row, worker, home=self.home),
             "observation": "current" if status.get("phase") else "unknown",
         }
 
@@ -2227,7 +2227,7 @@ class Environments:
 
             return stop(self, worker, row)
         if row.get("reservation_released"):
-            return cleanup_report(row, worker)
+            return cleanup_report(row, worker, home=self.home)
         if row.get("release_pending"):
             return self._resume_release(worker, row)
         row["state"] = "cleanup_pending"
@@ -2295,7 +2295,7 @@ class Environments:
                     self._recover_onboarding_thread(worker, row)
                 if row.get("approval") and not row.get("published") and not row.get("approval_failed"):
                     # Deletion proves compute termination only. Approval can still need its original lease.
-                    raise BridgeError(cleanup_report(row)["recovery"], code="cleanup_pending")
+                    raise BridgeError(cleanup_report(row, home=self.home)["recovery"], code="cleanup_pending")
                 if row.get("onboarding_thread") and row.get("cleanup_reason") != "non_editable":
                     status = self._finish_onboarding(worker, row, status)
                 if row["last_phase"] != "deleted":
@@ -2304,7 +2304,7 @@ class Environments:
                             row["cleanup_reason"] = "deletion_unconfirmed"
                         row["checked_archive"] = True
                         self._store(worker, row)
-                    raise BridgeError(cleanup_report(row)["recovery"], code="cleanup_pending")
+                    raise BridgeError(cleanup_report(row, home=self.home)["recovery"], code="cleanup_pending")
             elif provisioned:
                 if row["mode"] == "draft":
                     if row.get("onboarding_thread"):
@@ -2350,7 +2350,7 @@ class Environments:
         except Exception as exc:
             if row.get("identity_conflict") or row.get("account_changed"):
                 self._store(worker, row)
-            report = cleanup_report(row, worker)
+            report = cleanup_report(row, worker, home=self.home)
             raise BridgeError(
                 report["recovery"],
                 code="cleanup_pending",
@@ -2649,7 +2649,7 @@ class Environments:
                             pending=[],
                             active=[],
                             status="unverified_stopped",
-                            cleanup=cleanup_report(row, key),
+                            cleanup=cleanup_report(row, key, home=self.home),
                         )
                     return dict(released=[ref], pending=[], active=[], status="reconciled")
                 result["reason"] = "proof_pending"
@@ -2678,7 +2678,7 @@ class Environments:
 
     def _settle_stopped(self, worker, row):
         if row.get("reservation_released"):
-            return cleanup_report(row, worker)
+            return cleanup_report(row, worker, home=self.home)
         slot = self._reservation(row)
         if slot.owns(worker):
             row.update(state="cleanup_pending", release_pending=True)
@@ -2691,7 +2691,7 @@ class Environments:
         row.update(state="unverified_stopped", reservation_released=True)
         self._store(worker, row)
         slot.settled(worker)
-        return cleanup_report(row, worker)
+        return cleanup_report(row, worker, home=self.home)
 
     def _forget(self, worker, dry_run):
         with self._operation(worker):
@@ -2768,7 +2768,7 @@ class Environments:
             return unknown, None
         home, profile, worker, row = selected[0]
         state = row.get("state", "unknown")
-        report = cleanup_report(row, worker) if pending else dict(state=state, recovery=f"Draft is {state}.")
+        report = cleanup_report(row, worker, home=home) if pending else dict(state=state, recovery=f"Draft is {state}.")
         if profile:
             report.update(owner_profile=profile, recovery=report["recovery"] + f" Owning profile: {profile}.")
         prefix = f'dot_bridge --profile "{profile}"' if profile else "dot_bridge"
@@ -2882,7 +2882,7 @@ class Environments:
         if pending:
             current = self.records()
             result["status"] = "cleanup_pending"
-            result["cleanup"] = {w: cleanup_report(current.get(w, {}), w) for w in pending}
+            result["cleanup"] = {w: cleanup_report(current.get(w, {}), w, home=self.home) for w in pending}
             result["recovery"] = next(iter(result["cleanup"].values()))["recovery"]
         if recheck is not None:
             return result

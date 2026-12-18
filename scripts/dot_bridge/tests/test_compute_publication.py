@@ -285,3 +285,4 @@ def test_already_named_cleanup_includes_profile(tmp_path):
     argv = ["dot_bridge", "--codex-home", str(tmp_path), "cloudenv", "update", "--config-name", name]
     assert formatted["next_call"] == _display_command(argv)["action"]
     assert formatted["next_call"] in formatted["recovery"]
+    assert env.cleanup_report(approval_row(name), home=tmp_path) == formatted

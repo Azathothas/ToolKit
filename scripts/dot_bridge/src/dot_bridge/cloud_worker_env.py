@@ -1934,7 +1934,7 @@ def _resume_snapshot(service, pending, config_id, timeout_s, *, observe=False):
             try:
                 manager.settle(worker, lease)
             except (BridgeError, OSError, Timeout):
-                build["cleanup"] = cleanup_report(lease, worker)
+                build["cleanup"] = cleanup_report(lease, worker, home=manager.home)
         _report_publication(
             build, service.asb, config_id, build.get("cleanup"), current=(lease or {}).get("environment_id")
         )
@@ -2316,7 +2316,7 @@ def _show_cleanup(result, asb, home, config_id, *, exclude=None):
         if exclude and row.get("environment_id") == exclude:
             continue
         if row.get("environment_config_id") == config_id and row.get("state") == "cleanup_pending":
-            cleanup = cleanup_report(row, worker)
+            cleanup = cleanup_report(row, worker, home=home)
             ref = _recovery_ref("lease", worker, row)
             cleanup.update(ref=ref, command=f'dot_bridge --codex-home "{home}" env gc --recheck {ref} --json')
             result.update(
@@ -2924,7 +2924,7 @@ def _snapshot_lease(asb, config_id, name=CONFIG_NAME):
                         raise
                     from .env_access import cleanup_report
 
-                    row["cleanup"] = cleanup_report(row, worker)
+                    row["cleanup"] = cleanup_report(row, worker, home=manager.home)
 
 
 def build_snapshot(asb: Any, config_id: str, *, timeout_s: float = 1800.0, sleep=time.sleep, clock=time.monotonic):
