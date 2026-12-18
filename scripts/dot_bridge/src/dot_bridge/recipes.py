@@ -170,6 +170,7 @@ OWNERS = {
             "env history": "env history",
             "compute": "compute ls --offline",
             "compute up": "compute up --ttl 2h --json",
+            "compute guest-up": "compute guest-up HANDLE ident",
             "compute ssh": "compute ssh HANDLE -- id -un",
             "compute attach": "compute attach HANDLE",
             "compute proxy": "compute proxy HANDLE.dbr",

@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Manage cloud workers and snapshots. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check slot lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=0eda71537ea92d9b93b9b8b4ab9dd03e2552ab230a1618d53ba645cd66fc7af4 -->
+<!-- bridge-sha256: PinnedSha256=70da9b5fa396cd3f3e06d0f6fdaf0262908e19b057a5e9eea69470d0c7f8f27f -->
 
 # dot-bridge-cloud
 
@@ -406,10 +406,31 @@ dot_bridge compute up --ttl 2h --json
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--config, --config-name CONFIG_NAME` | `optional` | `Exact owned configuration name.` |
+| `--net {passt,podnet}` | `optional` | `UML guest network (default: passt).` |
+| `--size SIZE` | `optional` | `Explicit UML allocation such as 4v24g53d.` |
+| `--ram-percent {80,90}` | `optional` | `UML guest RAM share (default: 80).` |
+| `--persistent-tailnet` | `optional` | `Enroll a persistent, single-use tagged UML node.` |
+| `--plain` | `optional` | `Use the existing container SSH mode.` |
 | `--ttl TTL` | `optional, default 2h` | `Maximum lifetime from allocation, for example 90m.` |
 | `--output OUTPUT` | `optional, repeatable` | `Workspace-relative checkpoint output. Repeat for multiple paths.` |
 | `--route {auto,portal}` | `optional, default auto` | `Preferred SSH route.` |
 | `--resume HANDLE` | `optional` | `Verify an existing compute allocation again.` |
+
+### compute guest-up
+
+`Manage the UML guest of an owned draft.`
+
+```sh
+dot_bridge compute guest-up HANDLE ident
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `HANDLE` | `required` | `Compute lease handle.` |
+| `{up,stop,restart,kill,status,ident}` | `required` | `guest action` |
+| `--net {passt,podnet}` | `optional` | `Guest network selected on first boot.` |
+| `--ram-percent {80,90}` | `optional` | `Guest share of the container memory limit.` |
+| `--size SIZE` | `optional` | `Explicit allocation such as 4v24g53d.` |
 
 ### compute ssh
 
@@ -940,6 +961,7 @@ dot_bridge cloudenv update
 | `--no-wait` | `optional` | `Return before the new version is ready.` |
 | `--show-ids` | `optional` | `Print raw config and version ids.` |
 | `--config-name CONFIG_NAME` | `optional` | `Update compute's own configuration ('dot-bridge compute'); never the shared one.` |
+| `--guest-inbox GUEST_INBOX` | `optional` | `Directory of pinned private UML inputs for the dedicated compute bake.` |
 | `--if-release IF_RELEASE` | `optional` | `Require the published revision offered by cloudenv verify.` |
 
 ### cloudenv build

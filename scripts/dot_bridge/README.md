@@ -2528,10 +2528,31 @@ dot_bridge compute up --ttl 2h --json
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--config, --config-name CONFIG_NAME` | `optional` | `Exact owned configuration name.` |
+| `--net {passt,podnet}` | `optional` | `UML guest network (default: passt).` |
+| `--size SIZE` | `optional` | `Explicit UML allocation such as 4v24g53d.` |
+| `--ram-percent {80,90}` | `optional` | `UML guest RAM share (default: 80).` |
+| `--persistent-tailnet` | `optional` | `Enroll a persistent, single-use tagged UML node.` |
+| `--plain` | `optional` | `Use the existing container SSH mode.` |
 | `--ttl TTL` | `optional, default 2h` | `Maximum lifetime from allocation, for example 90m.` |
 | `--output OUTPUT` | `optional, repeatable` | `Workspace-relative checkpoint output. Repeat for multiple paths.` |
 | `--route {auto,portal}` | `optional, default auto` | `Preferred SSH route.` |
 | `--resume HANDLE` | `optional` | `Verify an existing compute allocation again.` |
+
+### compute guest-up
+
+`Manage the UML guest of an owned draft.`
+
+```sh
+dot_bridge compute guest-up HANDLE ident
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `HANDLE` | `required` | `Compute lease handle.` |
+| `{up,stop,restart,kill,status,ident}` | `required` | `guest action` |
+| `--net {passt,podnet}` | `optional` | `Guest network selected on first boot.` |
+| `--ram-percent {80,90}` | `optional` | `Guest share of the container memory limit.` |
+| `--size SIZE` | `optional` | `Explicit allocation such as 4v24g53d.` |
 
 ### compute ssh
 
@@ -3310,6 +3331,7 @@ dot_bridge cloudenv update
 | `--no-wait` | `optional` | `Return before the new version is ready.` |
 | `--show-ids` | `optional` | `Print raw config and version ids.` |
 | `--config-name CONFIG_NAME` | `optional` | `Update compute's own configuration ('dot-bridge compute'); never the shared one.` |
+| `--guest-inbox GUEST_INBOX` | `optional` | `Directory of pinned private UML inputs for the dedicated compute bake.` |
 | `--if-release IF_RELEASE` | `optional` | `Require the published revision offered by cloudenv verify.` |
 
 ### cloudenv build
@@ -5374,7 +5396,7 @@ rotations.
 compute uses its own private configuration, `dot-bridge compute`, and never the shared worker
 configuration that managed workers and released bridges use. Create and publish it once with
 `dot_bridge cloudenv create --config-name "dot-bridge compute"`. Named cloudenv paths accept only this name.
-Start a private draft with `dot_bridge compute up --ttl 2h --json`. It allocates a draft on that
+Start a UML draft with `dot_bridge compute up --ttl 2h --json`. Use `--plain` for the container SSH daemon. It allocates a draft on that
 configuration, starts the lease's own key-only SSH daemon and the bundled relay, and runs the R1 to R8
 readiness checks over the owner portal. SSH is offered only after one pass in which all eight checks
 passed. R8 needs a current tick of the profile timer. The result includes the handle, the checks and a
@@ -5394,6 +5416,45 @@ and its KnownHostsCommand accepts that proof for 60 s. While the service cannot 
 A scoped retry uses `dot_bridge compute up --resume HANDLE --json`.
 This release offers the portal route only. The tailnet and exec-tunnel routes report `route_not_enabled`.
 The platform's own sshd is never used.
+
+Prepare the dedicated bake with `cloudenv update --config-name "dot-bridge compute" --guest-inbox DIR`
+and the update's existing revision guard. DIR supplies setup.sh, kit.pin, the three pinned Linux
+e2fsprogs binaries (debugfs, resize2fs, e2fsck), proxy-ca.pem and proxy-ca.sha256 (the expected DER
+fingerprint). Include podnet for the opt-in L2 router. The bake verifies these files and caches
+the pinned kernel, image and alternate engines. Include guest-tools.json to attest guest-specific
+tool builds. It maps each R4/R5 tool name to its sha256 and first version line under `version`.
+Without it the bridge compares the binaries to the container publication. The bridge supplies
+a fresh lease public key. The bake copies bubblewrap or extracts it from the distribution's verified package, then probes unprivileged namespaces.
+
+On the PC, use `dot_bridge compute guest-up HANDLE ident` to inspect or manage an existing UML
+lease. After a restart, `compute up --resume HANDLE` certifies its new listener and the same guest
+identity. Both `compute up` and `compute guest-up` take `--net`, `--size` and `--ram-percent`.
+Use `compute up --persistent-tailnet` for a single-use tagged key with a persistent node. The default
+enrollment, when the profile has tailnet API credentials, uses a single-use tagged ephemeral key.
+The guest hostname is reported under `guest_name`. Refresh `compute ssh-config` after a new lease
+to use `<guest_name>.dbr` with stock SSH. `compute ssh` also accepts the guest name.
+The Linux UML kit also has a container-side entry point, `guest-up ACTION --lease HANDLE`.
+Its actions are `up`, `stop`, `restart`, `kill`, `status` and `ident`. A planned restart syncs
+the disk and waits for poweroff. Use `kill` only to simulate sudden process loss.
+Place the digest-pinned private installer, kit manifest, e2fsprogs, public authorized_keys
+and proxy-ca.pem in the lease's private /workspace/HANDLE/in directory. The kit uses the dedicated snapshot's
+verified release cache in /workspace/compute-guest-in/releases. For podnet, include the
+pinned podnet executable. Supply the expected certificate fingerprint with `--ca-sha256 HEX`
+on first boot. The container needs Linux cgroup v2, taskset, Python 3.11+, OpenSSH and bubblewrap.
+The namespace gives the installer its own PID table and maps temporary files into the lease.
+
+`--net passt` is the default. `--net podnet` selects the 952bd393 build with passt fallback.
+Both publish the guest SSH service on 127.0.0.1:2022. The launcher stores the podnet proxy
+settings under the lease with mode 0600. `--ram-percent 80` is the default and
+`--ram-percent 90` selects the larger allocation. CPU count follows affinity and quota.
+Disk is 90% of free workspace bytes, rounded down to whole decimal GB.
+`--size 4v24g53d` requests four vCPUs, 24 GiB RAM and 53 GB disk. The saved allocation
+and UTC millisecond name survive restarts. Run tls_drill.sh inside the guest to check curl,
+Python, requests, Node, pip, uv and a Docker registry pull.
+
+MEASURED 2026-12-18, IPv6 curl, ping, QUIC and git-over-SSH to ports 22 and 443 failed on
+the tested route. DNS over UDP returned answers. Use HTTPS Git for this route.
+Evidence is in the handover network probes from 17:38 UTC.
 
 The lease SSH policy requires a fresh client key for portal and exec connections. Its private half stays
 on the operator's PC. The client pins the lease daemon's host key through the exec channel before READY.
@@ -5626,6 +5687,7 @@ worker_lost.
 | `EnvironmentService/ReadEnvironmentSpec` |
 | `EnvironmentService/ReadEnvironmentStatuses` |
 | `EnvironmentService/ReadFile` |
+| `EnvironmentService/ResumeManagedEnvironment` |
 | `EnvironmentService/WriteFile` |
 | `ThreadService/AddUserMessage` |
 | `ThreadService/ArchiveThread` |
