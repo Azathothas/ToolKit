@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Manage cloud workers and snapshots. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check slot lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=fe7d211f1a30721ede21c3f9f0222532da20e0fe949b537b4a048e4dc32cc063 -->
+<!-- bridge-sha256: PinnedSha256=0eda71537ea92d9b93b9b8b4ab9dd03e2552ab230a1618d53ba645cd66fc7af4 -->
 
 # dot-bridge-cloud
 
@@ -939,7 +939,7 @@ dot_bridge cloudenv update
 | `--timeout TIMEOUT` | `optional, default 1800.0` | `Maximum seconds for configuration and publication.` |
 | `--no-wait` | `optional` | `Return before the new version is ready.` |
 | `--show-ids` | `optional` | `Print raw config and version ids.` |
-| `--config-name CONFIG_NAME` | `optional` | `Exact configuration name for a guarded release update.` |
+| `--config-name CONFIG_NAME` | `optional` | `Update compute's own configuration ('dot-bridge compute'); never the shared one.` |
 | `--if-release IF_RELEASE` | `optional` | `Require the published revision offered by cloudenv verify.` |
 
 ### cloudenv build
@@ -964,7 +964,7 @@ dot_bridge cloudenv verify
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--config-name CONFIG_NAME` | `optional` | `Exact configuration name to verify.` |
+| `--config-name CONFIG_NAME` | `optional` | `Verify compute's own configuration ('dot-bridge compute').` |
 
 ### cloudenv offline
 

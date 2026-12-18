@@ -3309,7 +3309,7 @@ dot_bridge cloudenv update
 | `--timeout TIMEOUT` | `optional, default 1800.0` | `Maximum seconds for configuration and publication.` |
 | `--no-wait` | `optional` | `Return before the new version is ready.` |
 | `--show-ids` | `optional` | `Print raw config and version ids.` |
-| `--config-name CONFIG_NAME` | `optional` | `Exact configuration name for a guarded release update.` |
+| `--config-name CONFIG_NAME` | `optional` | `Update compute's own configuration ('dot-bridge compute'); never the shared one.` |
 | `--if-release IF_RELEASE` | `optional` | `Require the published revision offered by cloudenv verify.` |
 
 ### cloudenv build
@@ -3334,7 +3334,7 @@ dot_bridge cloudenv verify
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--config-name CONFIG_NAME` | `optional` | `Exact configuration name to verify.` |
+| `--config-name CONFIG_NAME` | `optional` | `Verify compute's own configuration ('dot-bridge compute').` |
 
 ### cloudenv offline
 
@@ -5373,7 +5373,7 @@ rotations.
 
 compute uses its own private configuration, `dot-bridge compute`, and never the shared worker
 configuration that managed workers and released bridges use. Create and publish it once with
-`dot_bridge cloudenv create --config-name "dot-bridge compute"`.
+`dot_bridge cloudenv create --config-name "dot-bridge compute"`. Named cloudenv paths accept only this name.
 Start a private draft with `dot_bridge compute up --ttl 2h --json`. It allocates a draft on that
 configuration, starts the lease's own key-only SSH daemon and the bundled relay, and runs the R1 to R8
 readiness checks over the owner portal. SSH is offered only after one pass in which all eight checks
@@ -5387,7 +5387,9 @@ the relay accepts at most four connections at once. A changed guest boot id or l
 lease `replaced`: it is held, never reconnected, and `next_argv` offers `compute down`.
 `dot_bridge compute ssh-config` prints a `Host *.dbr` stanza for ssh_config. Its KnownHostsCommand,
 `dot_bridge compute known-host HANDLE.dbr`, prints the pinned key, so stock ssh, scp and rsync reach a
-lease as HANDLE.dbr without a known_hosts file. A scoped retry uses `dot_bridge compute up --resume HANDLE --json`.
+lease as HANDLE.dbr without a known_hosts file. They get the same decision as `compute ssh`: nothing before
+the first full admission or after the proof is dropped, and a live proof for each connection.
+A scoped retry uses `dot_bridge compute up --resume HANDLE --json`.
 This release offers the portal route only. The tailnet and exec-tunnel routes report `route_not_enabled`.
 The platform's own sshd is never used.
 
@@ -5870,6 +5872,7 @@ It removes other bridge variables before setting the managed instance. The child
 | `DOT_BRIDGE_CODEX_BIN` | `runtime_env, gateway, headless` | `Codex executable override. Use a native Linux binary for Local Work.` | `False` |
 | `DOT_BRIDGE_CODEX_CLI_VERSION` | `runtime_env, contract, gateway` | `CLI version override` | `False` |
 | `DOT_BRIDGE_CODEX_DESKTOP_VERSION` | `runtime_env, gateway` | `Desktop version override` | `False` |
+| `DOT_BRIDGE_COMPUTE_TICKET` | `compute proxy, compute known-host` | `Scoped one-caller ticket that compute up and compute ssh pass to their own OpenSSH process` | `True` |
 | `DOT_BRIDGE_CONTEXT_WINDOW` | `asb, analytics, gateway` | `Context size or default, otherwise model maximum where supported` | `False` |
 | `DOT_BRIDGE_CYGPATH` | `msys_paths, dot_bridge` | `MSYS helper path passed by launcher` | `False` |
 | `DOT_BRIDGE_DEFAULT_EFFORT` | `agents, acceptance` | `Worker default after --default-effort and before the catalog. Use a supported Dot worker effort.` | `False` |
