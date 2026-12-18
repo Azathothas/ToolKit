@@ -149,6 +149,8 @@ PAYLOAD_FILES: tuple[tuple[str, str, str], ...] = (
     ("lease-sshd.py", "lease-sshd.py", "644"),
     ("lease-sshd.conf", "lease-sshd.conf", "644"),
     ("relay/main.go", "main.go", "644"),
+    ("relay/session.go", "session.go", "644"),
+    ("relay/ws_dial.go", "ws_dial.go", "644"),
     ("relay/go.mod", "go.mod", "644"),
     ("relay/build.sh", "build-relay.sh", "644"),
     ("relay/dbrelay.sha256", "dbrelay.sha256", "644"),
