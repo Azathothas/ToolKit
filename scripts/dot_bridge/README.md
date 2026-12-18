@@ -2530,6 +2530,55 @@ This profile inventory reads local journals and checks live bindings. Offline co
 
 Run each action in its indicated session. On Windows use `action` in PowerShell or `action_cmd` in cmd.exe. Scripts can pass `action_argv` directly.
 
+### compute status
+
+`Inspect the creation receipt and service deadline for an owned compute draft.`
+
+```sh
+dot_bridge compute status HANDLE --json
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `HANDLE` | `required` | `Exact handle from this profile's compute inventory.` |
+
+### compute reap
+
+`Reconcile pending cleanup for one compute draft.`
+
+```sh
+dot_bridge compute reap HANDLE --json
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `[HANDLE]` | `optional` | `Exact handle from this profile's compute inventory.` |
+| `--dry-run` | `optional` | `Inspect the pending lease without changes.` |
+
+### compute checkpoint
+
+`Copy verified workspace outputs to the profile.`
+
+```sh
+dot_bridge compute checkpoint HANDLE --json
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `HANDLE` | `required` | `Exact handle from this profile's compute inventory.` |
+
+### compute down
+
+`Checkpoint and retire one owned compute draft.`
+
+```sh
+dot_bridge compute down HANDLE --json
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `HANDLE` | `required` | `Exact handle from this profile's compute inventory.` |
+
 ### models
 
 `List unified Codex Cloud models (ASB + /wham/models context windows).`
@@ -5238,6 +5287,16 @@ rotations.
 
 
 ## Standalone compute and checkpoints
+
+List profile-owned resources with `dot_bridge compute ls --offline`. For a compute draft, inspect
+its receipt and service deadline with `dot_bridge compute status HANDLE --json`.
+Copy regular files under /workspace/outputs with `dot_bridge compute checkpoint HANDLE --json`.
+The result gives the verified ZIP path and SHA-256. Publish finished guest files before copying.
+After a successful checkpoint, a running profile recovery service checks the deadline and schedules
+another copy within five minutes. Check the last tick in compute status. A failed final copy retains the lease.
+Use `dot_bridge compute down HANDLE --json` to checkpoint and retire a running draft.
+Use `dot_bridge compute reap HANDLE --dry-run` to inspect pending cleanup, then
+`dot_bridge compute reap HANDLE --json` to retry that handle. An absent row reports no active record.
 
 Check the selected slot before you start. Export results before you stop the worker.
 

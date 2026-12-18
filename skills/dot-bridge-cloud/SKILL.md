@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Manage cloud workers and snapshots. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check slot lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=a1923178149cd4a23b1066917dacee34862a6727ac9fb1b80bac9cadc988d95d -->
+<!-- bridge-sha256: PinnedSha256=4bb1685a6f6207037657bf19137e4c7debf9fccdbf7462a8b3d3e1afd0ba095d -->
 
 # dot-bridge-cloud
 
@@ -410,6 +410,55 @@ dot_bridge compute ls --json
 This profile inventory reads local journals and checks live bindings. Offline coverage skips configurations and live checks. Expect partial status even when local reads succeed.
 
 Run each action in its indicated session. On Windows use `action` in PowerShell or `action_cmd` in cmd.exe. Scripts can pass `action_argv` directly.
+
+### compute status
+
+`Inspect the creation receipt and service deadline for an owned compute draft.`
+
+```sh
+dot_bridge compute status HANDLE --json
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `HANDLE` | `required` | `Exact handle from this profile's compute inventory.` |
+
+### compute reap
+
+`Reconcile pending cleanup for one compute draft.`
+
+```sh
+dot_bridge compute reap HANDLE --json
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `[HANDLE]` | `optional` | `Exact handle from this profile's compute inventory.` |
+| `--dry-run` | `optional` | `Inspect the pending lease without changes.` |
+
+### compute checkpoint
+
+`Copy verified workspace outputs to the profile.`
+
+```sh
+dot_bridge compute checkpoint HANDLE --json
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `HANDLE` | `required` | `Exact handle from this profile's compute inventory.` |
+
+### compute down
+
+`Checkpoint and retire one owned compute draft.`
+
+```sh
+dot_bridge compute down HANDLE --json
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `HANDLE` | `required` | `Exact handle from this profile's compute inventory.` |
 
 ### env
 
