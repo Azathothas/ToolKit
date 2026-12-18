@@ -1685,6 +1685,11 @@ class Environments:
     ):
         from .worker_plane import WorkerPool
 
+        if compute_config is not None:
+            from .cloud_worker_env import require_compute_config
+
+            # compute allocates only on its own configuration, never on the shared worker configuration.
+            require_compute_config(compute_config)
         root = compute_root(self.home, self.asb)
         _ensure_private_dir(self.path.parent)
         worker = "env-" + secrets.token_hex(16)

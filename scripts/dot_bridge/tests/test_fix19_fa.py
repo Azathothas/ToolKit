@@ -540,7 +540,8 @@ def test_nested_cleanup_visible(tmp_path, monkeypatch):
 
 
 def test_setup_rpc_timeout(tmp_path):
-    service = ConfigAsb([ready_config()])
+    # Production-shaped source metadata, so the uncertain-create recovery path is what the fixture reaches.
+    service = ConfigAsb([ready_config(version_revision=1)])
     service.auth = SimpleNamespace(codex_home=tmp_path, read=lambda **kw: SimpleNamespace(account_id="example"))
     service.fail["CreateOnboardingDraft"] = AsbRpcError("timeout", status_code=504)
     pending = cloud._snapshot_pending(tmp_path)

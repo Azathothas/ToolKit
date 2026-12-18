@@ -1,0 +1,89 @@
+"""compute bakes and allocates only on its own configuration, never on the shared worker configuration."""
+
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+from test_cloud_worker_env import FakeAsb as ConfigAsb
+from test_cloud_worker_env import ready_config
+
+from dot_bridge import cloud_worker_env as cwe
+from dot_bridge import compute_admission as admission
+from dot_bridge.errors import BridgeError, ValidationError
+
+SHARED = [cwe.CONFIG_NAME, cwe.OFFLINE_CONFIG_NAME, "dot-bridge vm-pool 2", "vm-pool 3", "", "dot-bridge compute x"]
+
+
+@pytest.mark.parametrize("name", SHARED)
+def test_compute_refuses_every_shared_or_foreign_name(name):
+    with pytest.raises(ValidationError):
+        cwe.require_compute_config(name)
+
+
+@pytest.mark.parametrize("name", [cwe.COMPUTE_CONFIG_NAME, "dot-bridge compute 2"])
+def test_compute_names(name):
+    assert cwe.require_compute_config(name) == name
+    assert not cwe.worker_config_name(name)
+
+
+@pytest.mark.parametrize("name", [cwe.CONFIG_NAME, cwe.OFFLINE_CONFIG_NAME, "dot-bridge vm-pool 2"])
+def test_create_by_name_never_targets_the_shared_configuration(tmp_path, name):
+    asb = Mock()
+    with pytest.raises(ValidationError):
+        cwe.cloudenv_command(asb, tmp_path, "create", config_name=name)
+    asb.unary.assert_not_called()
+
+
+def test_compute_create_publishes_its_own_configuration(tmp_path, monkeypatch):
+    service = ConfigAsb([])
+    published = Mock(return_value=(ready_config(name=cwe.COMPUTE_CONFIG_NAME, version_revision=1), {"ok": True}))
+    monkeypatch.setattr(cwe, "_publish", published)
+    monkeypatch.setattr(cwe, "_snapshot_result", lambda out, build: out.update(published=True))
+    created = Mock(return_value={"id": "asenvcfg_compute", "name": cwe.COMPUTE_CONFIG_NAME})
+    monkeypatch.setattr(cwe.ConfigService, "create", created)
+    monkeypatch.setattr(
+        cwe.ConfigService,
+        "wait_ready",
+        lambda self, ident, **kw: ready_config(id=ident, name=cwe.COMPUTE_CONFIG_NAME, version_revision=1),
+    )
+    out, code = cwe.cloudenv_command(service, tmp_path, "create", config_name=cwe.COMPUTE_CONFIG_NAME)
+    assert code == 0 and out["created"] and out["published"]
+    spec = created.call_args.args[0]
+    assert spec.name == cwe.COMPUTE_CONFIG_NAME
+    assert published.call_args.args[2].name == cwe.COMPUTE_CONFIG_NAME
+
+
+def test_compute_up_defaults_to_and_requires_the_compute_configuration():
+    assert admission.selection(None, None) == cwe.COMPUTE_CONFIG_NAME
+    with pytest.raises(ValidationError):
+        admission.selection(None, cwe.CONFIG_NAME)
+
+
+def test_compute_up_on_the_shared_name_allocates_nothing(tmp_path):
+    manager = SimpleNamespace(home=tmp_path, start=Mock())
+    args = SimpleNamespace(resume=None, ttl="2h", route="auto", output=None, config_name=cwe.CONFIG_NAME)
+    out, code = admission.launch(manager, args)
+    assert code == 1 and out["state"] == "refused"
+    manager.start.assert_not_called()
+
+
+def test_env_start_refuses_compute_on_the_shared_configuration(tmp_path):
+    from dot_bridge.env_access import Environments
+
+    manager = Environments.__new__(Environments)
+    manager.home, manager.asb = tmp_path, Mock()
+    with pytest.raises((ValidationError, BridgeError)):
+        manager.start(draft=True, compute_config=cwe.CONFIG_NAME, compute_request={})
+    manager.asb.unary.assert_not_called()
+
+
+def test_shared_fingerprint_set_is_not_widened_for_compute():
+    assert "1ab0657247dd4864" not in cwe.PREVIOUS_COMPUTE_RECIPES
+
+
+def test_missing_publication_source_still_refuses_when_the_slot_is_free(tmp_path, monkeypatch):
+    service = ConfigAsb([ready_config()])
+    service.auth = SimpleNamespace(codex_home=tmp_path, read=lambda **kw: SimpleNamespace(account_id="example"))
+    monkeypatch.setattr(cwe, "_slot_busy", lambda *a: False)
+    with pytest.raises(cwe.CloudEnvConfigError, match="Missing publication source"):
+        cwe.cloudenv_command(service, tmp_path, "update", wait=False)

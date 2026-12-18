@@ -71,6 +71,24 @@ PREVIOUS_COMPUTE_RECIPES = {"0e710a0dc3fe2c79", "5ab53c9723a4f562", "db0e0c3a10a
 POOL_PREFIX = "dot-bridge vm-pool"
 
 
+# compute up bakes and allocates only from its own private configuration(s). Released bridges fork managed
+# workers and drafts onto CONFIG_NAME, so compute never creates, updates or allocates on that name.
+COMPUTE_CONFIG_NAME = "dot-bridge compute"
+
+
+def compute_config_name(name):
+    return isinstance(name, str) and re.fullmatch(r"dot-bridge compute(?: [1-9][0-9]{0,3})?", name) is not None
+
+
+def require_compute_config(name):
+    if not compute_config_name(name) or worker_config_name(name) or name == OFFLINE_CONFIG_NAME:
+        raise ValidationError(
+            f"compute uses its own configuration ({COMPUTE_CONFIG_NAME!r} or '{COMPUTE_CONFIG_NAME} N'), "
+            "never the shared worker configuration."
+        )
+    return name
+
+
 def worker_config_name(name):
     return name == CONFIG_NAME or (
         isinstance(name, str) and re.fullmatch(r"(?:dot-bridge )?vm-pool [1-9][0-9]*", name) is not None
@@ -1898,6 +1916,12 @@ def _update_snapshot(asb, service, spec, pending, wait, timeout_s, show_ids, exp
     journal = _pending_record(pending)
     source = _publication_source(cfg)
     legacy_marker = journal.get("config") == config_id and "fingerprint" in journal and not journal.get("generation")
+    # An occupied draft slot is reported as busy before any publication-source validation, so a caller
+    # always gets the typed, retryable refusal (r17 M7). No update is dispatched either way.
+    if hasattr(asb, "auth") and not pending.exists() and _slot_busy(asb, pending.parent.parent, cfg, config_id):
+        raise CloudEnvBusyError(
+            "The draft slot is occupied. Check dot_bridge env gc for the owning lease.", retry_after=120
+        )
     bound = (
         named
         or expected_upgrade is not None
@@ -2009,6 +2033,48 @@ def _update_snapshot(asb, service, spec, pending, wait, timeout_s, show_ids, exp
         out.update(status="publication_pending", publication_pending=True, action="Run dot_bridge cloudenv update.")
     out.update({"config": config_view(cfg, show_ids=show_ids), "verify": verify(cfg, spec)})
     return out
+
+
+def _create_compute(asb, service, home, spec, wait, timeout_s, show_ids):
+    """Create compute's private configuration once and publish its snapshot. Idempotent on a retry."""
+    require_compute_config(spec.name)
+    if not wait:
+        raise ValidationError("Creating the compute configuration requires waiting for its publication.")
+    pending = _snapshot_pending(home)
+    pending.parent.mkdir(parents=True, exist_ok=True)
+    with (
+        request_deadline(time.monotonic() + _remaining(timeout_s)),
+        FileLock(str(pending.parent / "cloud-config.lock"), timeout=timeout_s),
+    ):
+        existing = service.find_named(spec.name)
+        if len(existing) > 1:
+            raise CloudEnvConfigError("Several configurations share the compute name. Keep one.")
+        created = not existing
+        cfg = service.create(spec) if created else existing[0]
+        config_id = cfg.get("id")
+        if not _valid_id(config_id) or cfg.get("name") != spec.name or _field(cfg, "is_owner") is False:
+            raise CloudEnvConfigError("The compute configuration is not an owned private configuration.")
+        cfg = service.wait_ready(config_id, timeout_s=timeout_s)
+        out = {"created": created, "name": spec.name}
+        if not published_manifest(asb, home, cfg, spec) or not verify(cfg, spec)["ok"]:
+            if not all(verify(cfg, spec)["checks"][k] for k in ("owned", "private", "provider_caas", "no_secrets")):
+                raise CloudEnvConfigError("The compute configuration must be owned, private, CAAS and secret-free.")
+            if not verify(cfg, spec)["checks"]["content_current"]:
+                cfg = service.update(config_id, spec)
+                cfg = service.wait_ready(config_id, timeout_s=timeout_s)
+            cfg, build = _publish(service, config_id, spec, pending, timeout_s)
+            _snapshot_result(out, build)
+        out.update(config=config_view(cfg, show_ids=show_ids), verify=verify(cfg, spec))
+        return out
+
+
+def _slot_busy(asb, home, cfg, config_id):
+    from .container_lock import ContainerLock, compute_root
+    from .env_access import Environments
+
+    root = compute_root(home, asb)
+    held = ContainerLock.compute(root, config_id).holder()
+    return bool(held and (_field(cfg, "draft") or not Environments(home, None, asb).retiring(held, config_id, root)))
 
 
 def _bind_pending(pending: Path, spec: ConfigSpec, config_id: str | None, *, source=None) -> None:
@@ -2176,9 +2242,14 @@ def cloudenv_command(
         return out, 0
     spec = build_spec()
     if config_name is not None:
-        if verb not in ("update", "verify") or not config_name.strip():
+        if verb == "create":
+            # Only compute's own configuration is created by name (never the shared worker configuration).
+            require_compute_config(config_name)
+        elif verb not in ("update", "verify") or not config_name.strip():
             raise ValidationError("--config-name requires an exact worker configuration name.")
         spec = replace(spec, name=config_name)
+        if verb == "create":
+            return _create_compute(asb, service, home, spec, wait, timeout_s, show_ids), 0
     if verb == "show":
         matches = service.find_named(spec.name)
         result = {

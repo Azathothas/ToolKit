@@ -11,7 +11,7 @@ import httpx
 from websockets.exceptions import WebSocketException
 
 from . import compute_checkpoint, compute_keys, compute_lifecycle, compute_session, compute_transport
-from .cloud_worker_env import CONFIG_NAME, ConfigService
+from .cloud_worker_env import COMPUTE_CONFIG_NAME, require_compute_config
 from .compute_draft import check_row, local, operation, proof, require
 from .errors import BridgeError
 
@@ -37,21 +37,8 @@ def seconds(value):
 
 
 def selection(manager, name):
-    if name is not None:
-        return name
-    configs = ConfigService(manager.asb)
-    candidates = configs.draft_candidates(manager.home)
-    for ident in candidates:
-        cfg = configs.read(ident)
-        if cfg.get("id") == ident and isinstance(cfg.get("name"), str):
-            from .compute_draft import publication
-
-            try:
-                publication(manager, ident, cfg)
-            except BridgeError:
-                continue
-            return cfg["name"]
-    return CONFIG_NAME
+    """compute's own configuration: the default name, or an explicit compute name. Never a shared worker name."""
+    return require_compute_config(COMPUTE_CONFIG_NAME if name is None else name)
 
 
 def observe(fn):
