@@ -1142,6 +1142,7 @@ def test_stock_explicit_outage_uses_recent_bound_proof(lease, monkeypatch, statu
         (0, True, 1, False),
         (3, True, 4, False),
         (3, "revoked_during_pause", 4, False),
+        (3, "outage", 4, False),
     ],
 )
 def test_stock_confirms_only_ambiguous_read(lease, monkeypatch, burst, denied, calls, ok):  # noqa: F811
@@ -1153,6 +1154,8 @@ def test_stock_confirms_only_ambiguous_read(lease, monkeypatch, burst, denied, c
     admission.stamp(row["compute"], HANDLE, {"boot_id": "boot-1"})
     lease.m._store(HANDLE, row)
     tail = AsbRpcError("denied", rpc_code="PERMISSION_DENIED", status_code=200) if denied is True else pin
+    if denied == "outage":
+        tail = AsbRpcError("unavailable", status_code=524)
     read = Mock(side_effect=[AsbRpcError("ambiguous", status_code=200) for _ in range(burst)] + [tail])
     grant = Mock(return_value=row["compute"]["grant"])
     revoke = denied == "revoked_during_pause"

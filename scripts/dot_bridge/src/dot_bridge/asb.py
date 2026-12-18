@@ -294,6 +294,7 @@ def retry_rpc(call, *, mutation=False, admission=False, confirm_ambiguous_read=F
     startup = worker_startup.get()
     if _retry_owner.get():
         return call()
+    ambiguous = None
     with upstream.retry_operation():
         for attempt in range(1, 5 if confirm_ambiguous_read and not mutation else 4):
             if startup:
@@ -306,34 +307,36 @@ def retry_rpc(call, *, mutation=False, admission=False, confirm_ambiguous_read=F
                         raise
                     if startup.turn_created is None and not rejected_before_commit(exc):
                         raise
-                confirm = (
+                ambiguous_response = (
                     confirm_ambiguous_read
                     and not mutation
-                    and attempt == 3
                     and isinstance(exc, (AsbRpcError, BackendError))
+                    and exc.code in ("asb_rpc_error", "backend_error")
                     and not getattr(exc, "rpc_code", None)
                     and exc.status_code == 200
                 )
+                if ambiguous_response:
+                    ambiguous = exc
                 if confirm_ambiguous_read and definitive_rpc_refusal(exc):
                     raise
-                if (
-                    (attempt >= 3 and not confirm)
-                    or not transient_rpc(exc)
-                    or (mutation and not rejected_before_commit(exc))
-                ):
+                if not transient_rpc(exc) or (mutation and not rejected_before_commit(exc)):
                     raise
-                delay = backoff(attempt - 1, getattr(exc, "retry_after", None))
-                deadline = min(current_deadline() or float("inf"), startup.deadline if startup else float("inf"))
-                if delay > 10 or time.monotonic() + delay + 0.05 >= deadline:
-                    raise
-                if startup:
-                    startup.phase(startup.stage, attempt + 1)
-                    if startup.stop.wait(delay):
-                        raise CancelledError from exc
-                else:
-                    time.sleep(delay)
-                if confirm_ambiguous_read and time.monotonic() >= deadline:
-                    raise
+                if attempt < 3 or (attempt == 3 and ambiguous_response):
+                    delay = backoff(attempt - 1, getattr(exc, "retry_after", None))
+                    deadline = min(current_deadline() or float("inf"), startup.deadline if startup else float("inf"))
+                    if delay <= 10 and time.monotonic() + delay + 0.05 < deadline:
+                        if startup:
+                            startup.phase(startup.stage, attempt + 1)
+                            if startup.stop.wait(delay):
+                                raise CancelledError from exc
+                        else:
+                            time.sleep(delay)
+                        if not confirm_ambiguous_read or time.monotonic() < deadline:
+                            continue
+                # A later timeout cannot resolve an ambiguous authority reply or enable cached access.
+                if ambiguous is not None and ambiguous is not exc:
+                    raise ambiguous from exc
+                raise
 
 
 def is_idempotent_method(method: str) -> bool:
