@@ -1672,7 +1672,17 @@ class Environments:
                 details={"retry_after_s": 5},
             ) from exc
 
-    def start(self, *, draft=False, cancel=None, owner=None, proxy=False, transferable=False, compute_config=None):
+    def start(
+        self,
+        *,
+        draft=False,
+        cancel=None,
+        owner=None,
+        proxy=False,
+        transferable=False,
+        compute_config=None,
+        compute_request=None,
+    ):
         from .worker_plane import WorkerPool
 
         root = compute_root(self.home, self.asb)
@@ -1702,6 +1712,13 @@ class Environments:
                 "context": context(self),
                 "publication": publication(self, ident, cfg),
             }
+            if compute_request is not None:
+                row["compute"].update(
+                    ttl_seconds=compute_request["ttl_seconds"],
+                    outputs=compute_request["outputs"],
+                    route_requested=compute_request["route"],
+                    admission="allocating",
+                )
         # Short-lived CLI launches may have no running gateway. Check a
         # predecessor of this mode outside the draft and registry locks.
         for handle, previous in self.records().items() if compute_config is None else ():
@@ -2413,7 +2430,14 @@ class Environments:
                 if row.get("state") != "running" or status.get("phase") == "deleted":
                     self._stop(worker, row)
                     return True
-                if row["compute"].get("checkpoint_required"):
+                member = row["compute"]
+                if "admission" in member and not member.get("checkpoint_required"):
+                    from .compute_lifecycle import grant_deadline
+
+                    if time.time() >= min(grant_deadline(self, row), row["create_at"] + member["ttl_seconds"]):
+                        self._stop(worker, row)
+                        return True
+                if member.get("checkpoint_required"):
                     from .compute_lifecycle import maintain
 
                     return maintain(self, worker, row)

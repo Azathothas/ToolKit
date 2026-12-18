@@ -280,6 +280,7 @@ def stop(manager, worker, row):
             receipt = copy_outputs(manager, worker, row)
             row["compute"].update(checkpoint=receipt, final_copy=True)
             manager._store(worker, row)
+
     rev, status = proof(manager, worker, row)
     row["draft_id"], row["environment_id"] = identities(row)
     row["state"] = "cleanup_pending"
@@ -302,6 +303,11 @@ def stop(manager, worker, row):
             manager._store(worker, row)
         status = manager._wait(row["environment_id"], starting=False)
     require(status.get("phase") == "deleted", "Original draft deletion is unconfirmed.")
+    if "admission" in row["compute"]:
+        from .compute_keys import erase
+
+        local(manager, worker, row, retiring=True)
+        erase(manager.home, worker)
     slot = manager._reservation(row)
     with manager.lock, slot.mutex:
         local(manager, worker, row, retiring=True, slot=slot)

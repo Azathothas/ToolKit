@@ -1,0 +1,126 @@
+"""Profile-private SSH identities for compute-owned drafts."""
+
+import base64
+import hashlib
+import os
+import re
+import shutil
+import stat
+import subprocess
+from contextlib import contextmanager
+from pathlib import Path
+
+from .compute_draft import require
+from .env_access import _HANDLE
+from .fileio import restrict_to_owner
+from .registry import process as bridge_env
+from .result_files import pinned_parent
+
+
+def fingerprint(public):
+    fields = public.split() if isinstance(public, str) else []
+    require(len(fields) == 2 and fields[0] == "ssh-ed25519", "Invalid lease host key.")
+    try:
+        data = base64.b64decode(fields[1], validate=True)
+    except ValueError:
+        data = b""
+    require(
+        len(data) == 51 and data[:19] == bytes.fromhex("0000000b") + b"ssh-ed25519" + bytes.fromhex("00000020"),
+        "Invalid lease Ed25519 key.",
+    )
+    return "SHA256:" + base64.b64encode(hashlib.sha256(data).digest()).decode().rstrip("=")
+
+
+@contextmanager
+def directory(home, worker, *, create=False):
+    require(bool(_HANDLE.fullmatch(worker)), "Invalid compute handle.")
+    root = home.absolute()
+    with pinned_parent(root, [".dot_bridge", "compute-ssh", worker], root.lstat(), create=create) as parent:
+        if create:
+            require(restrict_to_owner(parent.path), "Cannot secure the lease identity directory.")
+        yield parent
+
+
+def binary(name):
+    if os.name == "nt":
+        native = Path(bridge_env.get("SystemRoot", r"C:\Windows")) / "System32/OpenSSH" / (name + ".exe")
+        if native.is_file():
+            return str(native)
+    path = shutil.which(name)
+    require(path, "OpenSSH is required for compute access.")
+    return path
+
+
+def identity(home, worker):
+    """Generate only on the PC. Return the public half through the keygen pipe."""
+    with directory(home, worker, create=True) as parent:
+        private = parent.path / "client"
+        if not os.path.lexists(private):
+            subprocess.run(
+                [binary("ssh-keygen"), "-q", "-t", "ed25519", "-N", "", "-C", "", "-f", str(private)],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                check=True,
+                timeout=20,
+            )
+        info = parent.inspect("client")
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "Invalid local client identity.")
+        require(restrict_to_owner(private), "Cannot secure the SSH key.")
+        with os.fdopen(parent.open_file("client"), "rb") as stream:
+            parent.verify_file("client", stream.fileno(), info, single_link=True)
+            public = subprocess.check_output(
+                [binary("ssh-keygen"), "-y", "-P", "", "-f", str(private)],
+                text=True,
+                stdin=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=20,
+            ).strip()
+        fingerprint(public)
+        return public
+
+
+def pin(home, worker, alias, public):
+    require(alias in (worker, worker + "-tailnet"), "Invalid lease host alias.")
+    fingerprint(public)
+    with directory(home, worker) as parent:
+        try:
+            existing = read_pins(parent)
+        except FileNotFoundError:
+            existing = {}
+        require(alias not in existing or existing[alias] == public, "Lease SSH host key changed.")
+        existing[alias] = public
+        data = "".join(f"{name} {key}\n" for name, key in sorted(existing.items())).encode()
+        with parent.stage("known_hosts", data, overwrite=True) as (publish, _):
+            publish()
+
+
+def read_pins(parent):
+    with os.fdopen(parent.open_file("known_hosts"), "rb") as stream:
+        parent.verify_file("known_hosts", stream.fileno(), parent.inspect("known_hosts"), single_link=True)
+        rows = stream.read(2049)
+    require(len(rows) <= 2048, "Invalid known_hosts size.")
+    result = {}
+    for row in rows.decode("ascii").splitlines():
+        alias, _, public = row.partition(" ")
+        require(re.fullmatch(r"env-[a-f0-9]{32}(?:-tailnet)?", alias) and alias not in result, "Invalid host alias.")
+        fingerprint(public)
+        result[alias] = public
+    return result
+
+
+def erase(home, worker):
+    try:
+        with directory(home, worker) as parent:
+            for name in ("client", "client.pub", "known_hosts", "portal-token"):
+                parent.verify()
+                try:
+                    info = parent.inspect(name)
+                    require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "Invalid SSH state.")
+                    if os.name == "nt":
+                        (parent.path / name).unlink()
+                    else:
+                        os.unlink(name, dir_fd=parent.fd)
+                except FileNotFoundError:
+                    pass
+    except FileNotFoundError:
+        pass
