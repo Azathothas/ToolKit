@@ -458,6 +458,10 @@ class BridgeError(Exception):
         self.details: dict[str, Any] = redact_mapping(details) if details else {}
 
 
+class ObservationConflict(BridgeError):
+    """A changed local snapshot requires resampling the read."""
+
+
 class ValidationError(BridgeError):
     code = "validation_error"
 

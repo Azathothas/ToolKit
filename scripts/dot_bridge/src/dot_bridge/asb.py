@@ -30,7 +30,7 @@ import uuid
 from collections import Counter, deque
 from collections.abc import Callable, Iterator
 from concurrent.futures import CancelledError
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import Context, ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -53,6 +53,7 @@ from .errors import (
     BridgeError,
     CloudEnvBusyError,
     ModelUnavailableError,
+    ObservationConflict,
     RpcUnavailableError,
     ThreadNotFoundError,
     ToolNotAdvertisedError,
@@ -289,18 +290,32 @@ def definitive_rpc_refusal(exc):
     }
 
 
+def authority_unavailable(exc):
+    """Explicit transport or service outage evidence that can justify using an existing proof."""
+    if definitive_rpc_refusal(exc):
+        return False
+    rpc = str(getattr(exc, "rpc_code", "") or "").upper()
+    return (
+        isinstance(exc, (httpx.TransportError, ConnectionError, TimeoutError))
+        or getattr(exc, "status_code", None) in RETRYABLE_ASB_STATUS | {409, 429}
+        or rpc in {"4", "DEADLINE_EXCEEDED", "10", "ABORTED", "13", "INTERNAL", "14", "UNAVAILABLE"}
+    )
+
+
 def retry_rpc(call, *, mutation=False, admission=False, confirm_ambiguous_read=False):
     """Retry a read, idempotent submission, or definitively uncommitted mutation."""
     startup = worker_startup.get()
     if _retry_owner.get():
         return call()
     ambiguous = None
+    confirmation_deadline = time.monotonic() + 60 if confirm_ambiguous_read else None
     with upstream.retry_operation():
         for attempt in range(1, 5 if confirm_ambiguous_read and not mutation else 4):
             if startup:
                 startup.remaining(90)
             try:
-                return call()
+                with upstream.request_deadline(confirmation_deadline) if attempt == 4 else nullcontext():
+                    return call()
             except Exception as exc:
                 if admission and startup:
                     if startup.turn_created is True:
@@ -320,10 +335,14 @@ def retry_rpc(call, *, mutation=False, admission=False, confirm_ambiguous_read=F
                 if confirm_ambiguous_read and definitive_rpc_refusal(exc):
                     raise
                 if not transient_rpc(exc) or (mutation and not rejected_before_commit(exc)):
+                    if ambiguous is not None and (authority_unavailable(exc) or isinstance(exc, ObservationConflict)):
+                        raise ambiguous from exc
                     raise
                 if attempt < 3 or (attempt == 3 and ambiguous_response):
                     delay = backoff(attempt - 1, getattr(exc, "retry_after", None))
                     deadline = min(current_deadline() or float("inf"), startup.deadline if startup else float("inf"))
+                    if attempt == 3 and ambiguous_response:
+                        deadline = min(deadline, confirmation_deadline)
                     if delay <= 10 and time.monotonic() + delay + 0.05 < deadline:
                         if startup:
                             startup.phase(startup.stage, attempt + 1)

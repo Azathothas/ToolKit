@@ -12,7 +12,7 @@ from .cloud_worker_env import (
     published_manifest,
     verify,
 )
-from .errors import AsbRpcError, BridgeError
+from .errors import AsbRpcError, BridgeError, ObservationConflict
 
 
 def operation(manager, worker, wait=30.0):
@@ -80,7 +80,7 @@ def publication(manager, config_id, cfg):
     return verify_publication(manager, config_id, cfg, approved, spec)
 
 
-class LeaseRowChanged(BridgeError):
+class LeaseRowChanged(ObservationConflict):
     """An overlapping local store invalidated the caller's snapshot."""
 
 
