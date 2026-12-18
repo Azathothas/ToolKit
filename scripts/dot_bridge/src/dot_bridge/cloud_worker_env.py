@@ -740,6 +740,10 @@ class ConfigService:
         cfg = self.read(config_id)
         if _identity_error(cfg, config_id) or cfg.get("name") != spec.name:
             raise CloudEnvConfigError("The selected config changed. Run dot_bridge cloudenv verify.")
+        if cfg.get("portals") not in (None, {}, {"ssh": True}, spec.portal_fields().get("portals")):
+            raise CloudEnvConfigError(
+                "Foreign portal configuration. Updating this target would replace existing ports."
+            )
         _require_vacant(cfg)
         base = _field(cfg, "version_id")
         if (
@@ -926,7 +930,7 @@ def verify(cfg: dict[str, Any], spec: ConfigSpec) -> dict[str, Any]:
         "network_unrestricted": view["network"] == "unrestricted",
         "cwd": view["cwd"] == spec.cwd,
         "content_current": view["fingerprint"] == spec.fingerprint,
-        "portal_current": cfg.get("portals") == spec.portal_fields()["portals"],
+        "portal_current": cfg.get("portals") == spec.portal_fields().get("portals"),
         "ready": view["ready"],
     }
     return {"ok": all(checks.values()), "checks": checks, "config": view, "local_fingerprint": spec.fingerprint}
@@ -1790,7 +1794,12 @@ def published_manifest(asb, home, cfg, spec):
     from .container_lock import compute_root
 
     history = _pending_record(home / ".dot_bridge" / "cloud-readiness.json")
-    record = history.get("publications", {}).get(cfg.get("id"), {})
+    publications = history.get("publications", {})
+    if not isinstance(publications, dict):
+        raise CloudEnvConfigError("Invalid compute publication history.")
+    record = publications.get(cfg.get("id"), {})
+    if not isinstance(record, dict):
+        raise CloudEnvConfigError("Invalid compute publication receipt.")
     if (
         history.get("account") == compute_root(home, asb).name
         and record.get("config") == cfg.get("id")

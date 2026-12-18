@@ -1498,7 +1498,10 @@ class Environments:
                 row["environment_config_id"] = config
                 self._store(worker, row)
                 try:
-                    slot.acquire(client="env", session=worker, worker=worker, retiring=previous)
+                    held = slot.acquire(client="env", session=worker, worker=worker, retiring=previous)
+                    if "compute" in row:
+                        row["compute"]["reservation"] = held
+                        self._store(worker, row)
                 except CloudEnvBusyError as exc:
                     self._store(worker, None)
                     retry = min(retry or 600, exc.retry_after or 120)

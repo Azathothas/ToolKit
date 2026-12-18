@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import json
+from contextlib import nullcontext
 from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
@@ -35,6 +36,7 @@ def lease(tmp_path, monkeypatch):
     m = env.Environments(tmp_path, backend, asb)
     m.path.parent.mkdir(parents=True)
     slot = Mock()
+    slot.mutex = nullcontext()
     slot.holder.return_value = {"session": HANDLE, "worker": HANDLE}
     slot.release.return_value = "released"
     slot.released.return_value = False
@@ -73,6 +75,7 @@ def lease(tmp_path, monkeypatch):
             "schema": 1,
             "class": "dot_draft",
             "generation": HANDLE,
+            "reservation": dict(slot.holder.return_value),
             "publication": approved,
             "context": compute.context(m),
             "request": sample["request"],
@@ -124,6 +127,7 @@ def lease(tmp_path, monkeypatch):
         "foreign",
         "holder",
         "generation",
+        "reacquired",
         "revision",
         "request",
         "private",
@@ -169,6 +173,8 @@ def test_both_access_and_gc_refuse(lease, bad):
         f.cfg["install_script"] += "\ntrue"
     if bad == "holder":
         f.slot.holder.return_value["session"] = "other"
+    if bad == "reacquired":
+        f.slot.holder.return_value["acquired_at"] = "another acquisition"
     if bad == "generation":
         r["compute"]["generation"] = "other"
     if bad == "revision":
@@ -435,3 +441,77 @@ def test_generation_changes_during_specific_read(lease):
     assert f.m.records()[HANDLE]["compute"]["generation"] == "replaced"
     f.slot.release.assert_not_called()
     f.m.service.execute.assert_not_called()
+
+
+def test_existing_lease_keeps_publication_after_history_refresh(lease):
+    (lease.m.home / ".dot_bridge/cloud-readiness.json").write_text('{"managed":{"ready":true}}')
+    assert lease.m.target(HANDLE).env_id == "env-id"
+
+
+def test_existing_portals_survive_manual_update(lease, monkeypatch):
+    service = cloud.ConfigService(lease.m.asb)
+    cfg = {**lease.cfg, "portals": {"ssh": True, "http_ports": {"values": [9000]}}}
+    monkeypatch.setattr(service, "read", lambda config: cfg)
+    with pytest.raises(BridgeError, match="replace existing ports"):
+        service.update(cfg["id"], cloud.build_spec())
+    lease.m.asb.unary.assert_not_called()
+
+
+def test_real_reservation_from_claim_through_release(lease, monkeypatch):
+    f = lease
+    root = f.m.home / f.row["account"]
+    monkeypatch.setattr(env, "compute_root", lambda home, asb: root)
+    monkeypatch.delattr(f.m, "_reservation")
+    monkeypatch.setattr(cloud, "ConfigService", lambda _: f.service)
+    f.m._store(HANDLE, None)
+    row = f.row
+    row.update(state="starting", create_intent=False)
+    for k in ("draft_id", "environment_id"):
+        row.pop(k)
+    for k in ("request", "response", "reservation"):
+        row["compute"].pop(k)
+    slot = f.m._claim(None, HANDLE, row, root, [f.cfg["id"]])
+    assert row["compute"]["reservation"] == slot.holder() == f.m.records()[HANDLE]["compute"]["reservation"]
+
+    def rpc(name, request, **kwargs):
+        if name == "CREATE_ONBOARDING":
+            return {"draft_id": "draft", "environment_id": "env-id"}
+        if name == "READ_ONBOARDING":
+            return f.reply
+        assert name == "DISCARD_ONBOARDING"
+        return {}
+
+    f.service._call.side_effect = rpc
+    f.m._create(None, row, lambda: f.m._store(HANDLE, row))
+    row["state"] = "running"
+    f.m._store(HANDLE, row)
+    assert f.m.target(HANDLE).env_id == "env-id"
+    monkeypatch.setattr(f.m, "_wait", lambda e, starting: {"phase": "deleted"})
+    assert f.m.stop(HANDLE)["phase"] == "deleted"
+    assert slot.holder() is None and not f.m.records()
+
+
+def test_failed_response_write_does_not_authorize_cleanup(lease, monkeypatch):
+    f = lease
+    row = f.row
+    row.update(create_intent=False, state="starting")
+    for key in ("draft_id", "environment_id"):
+        row.pop(key)
+    for key in ("request", "response"):
+        row["compute"].pop(key)
+    f.m._store(HANDLE, row)
+    monkeypatch.setattr(cloud, "ConfigService", lambda _: f.service)
+    f.service._call.side_effect = lambda *args, **kwargs: dict(draft_id="draft", environment_id="env-id")
+
+    def save():
+        if "response" in row["compute"]:
+            raise OSError("injected journal failure")
+        f.m._store(HANDLE, row)
+
+    with pytest.raises(OSError) as exc:
+        f.m._create(None, row, save)
+    f.m.settle(HANDLE, row, exc.value)
+    assert "response" not in f.m.records()[HANDLE]["compute"]
+    assert f.m.gc(recheck=HANDLE)["pending"] == [HANDLE]
+    f.service._call.assert_called_once()
+    f.slot.release.assert_not_called()

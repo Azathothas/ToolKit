@@ -46,9 +46,8 @@ def context(manager):
     }
 
 
-def publication(manager, config_id, cfg):
-    spec = build_spec()
-    published = published_manifest(manager.asb, manager.home, cfg, spec)
+def verify_publication(manager, config_id, cfg, published, spec):
+    """An allocated lease retains its operator receipt across diagnostic history refreshes."""
     require(
         isinstance(published, dict)
         and not _snapshot_pending(manager.home).exists()
@@ -56,7 +55,10 @@ def publication(manager, config_id, cfg):
         and identity(cfg.get("name"))
         and cfg["name"] == published.get("name")
         and field(cfg, "version_id") == published.get("version")
-        and str(field(cfg, "version_revision")) == str(published.get("revision"))
+        and type(published.get("revision")) is int
+        and str(field(cfg, "version_revision")) == str(published["revision"])
+        and re.fullmatch("[0-9a-f]{64}", str(published.get("manifest", "")))
+        and published.get("recipe") == hashlib.sha256(spec.install_script.encode()).hexdigest()
         and hashlib.sha256((field(cfg, "install_script") or "").encode()).hexdigest() == published["recipe"]
         and verify(cfg, spec)["ok"],
         "Stale or foreign compute publication. Verify the exact configuration.",
@@ -64,12 +66,22 @@ def publication(manager, config_id, cfg):
     return published
 
 
-def local(manager, worker, row, *, retiring=False):
+def publication(manager, config_id, cfg):
+    spec = build_spec()
+    approved = published_manifest(manager.asb, manager.home, cfg, spec)
+    return verify_publication(manager, config_id, cfg, approved, spec)
+
+
+def local(manager, worker, row, *, retiring=False, slot=None):
     receipt = row.get("compute")
     require(isinstance(receipt, dict) and receipt.get("schema") == 1, "Invalid compute lease.")
-    slot = manager._reservation(row)
+    if slot is None:
+        slot = manager._reservation(row)
     held = slot.holder() or {}
-    held_here = held.get("session") == worker == held.get("worker")
+    pre_create = row.get("create_intent") is False and "request" not in receipt
+    held_here = held.get("session") == worker == held.get("worker") and (
+        held == receipt.get("reservation") or (pre_create and "reservation" not in receipt)
+    )
     released_here = (
         retiring
         and row.get("release_pending") is True
@@ -123,8 +135,7 @@ def proof(manager, worker, row, *, running=False):
     )
     service = ConfigService(manager.asb)
     cfg = service.read(config)
-    approved = publication(manager, config, cfg)
-    require(approved == receipt["publication"], "Compute configuration changed across creation.")
+    approved = verify_publication(manager, config, cfg, receipt.get("publication"), build_spec())
     require(env not in _verified_computers(manager.backend), "Draft matches an account computer.")
     status = manager.service.status(env)
     if running:
@@ -241,9 +252,9 @@ def stop(manager, worker, row):
             manager._store(worker, row)
         status = manager._wait(row["environment_id"], starting=False)
     require(status.get("phase") == "deleted", "Original draft deletion is unconfirmed.")
-    with manager.lock:
-        local(manager, worker, row, retiring=True)
-        slot = manager._reservation(row)
+    slot = manager._reservation(row)
+    with manager.lock, slot.mutex:
+        local(manager, worker, row, retiring=True, slot=slot)
         if not slot.released(worker, worker):
             row.update(release_pending=True, last_phase="deleted")
             manager._store(worker, row)
