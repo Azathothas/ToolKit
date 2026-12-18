@@ -857,6 +857,12 @@ FILES = {
     "D/cloud-readiness.json": FileFamily(
         "D/cloud-readiness.json", "Workers and cloud", "capability_cache", "Last known configuration readiness"
     ),
+    "D/cloud-snapshot.{sha16}.pending": FileFamily(
+        "D/cloud-snapshot.{sha16}.pending",
+        "Workers and cloud",
+        "cloud_worker_env",
+        "Build marker of compute's own configuration (one per name; recovered by the timer and env gc)",
+    ),
     "D/cloud-snapshot.pending": FileFamily(
         "D/cloud-snapshot.pending", "Workers and cloud", "cloud_worker_env", "Build marker"
     ),
@@ -992,6 +998,25 @@ FILES = {
     ),
     "W/.local/share/dot-bridge-cloud-worker/env.sh": FileFamily(
         "W/.local/share/dot-bridge-cloud-worker/env.sh", "Worker installation", "userland.sh", "Shell settings"
+    ),
+    "W/.config/dot-bridge-cloud-worker/env.sh": FileFamily(
+        "W/.config/dot-bridge-cloud-worker/env.sh",
+        "Worker installation",
+        "pre-C8 userland.sh (legacy)",
+        "Shell settings in snapshots baked before C8; still sourced by their startup hooks, attested read-only, "
+        "never written or deleted by this version",
+    ),
+    "W/.local/share/dot-bridge-cloud-worker/isolate.sh": FileFamily(
+        "W/.local/share/dot-bridge-cloud-worker/isolate.sh",
+        "Worker installation",
+        "userland.sh",
+        "Runs tools with their config, caches and data outside the platform's dot directories",
+    ),
+    "W/.local/state/dot-bridge-cloud-worker/{xdg,leases/HANDLE/xdg}": FileFamily(
+        "W/.local/state/dot-bridge-cloud-worker/{xdg,leases/HANDLE/xdg}",
+        "Worker installation",
+        "userland.sh, compute-manifest.py, compute admission",
+        "Isolated tool state for the bake and for each lease's version checks",
     ),
     "W/.profile and W/.bashrc": FileFamily(
         "W/.profile and W/.bashrc", "Worker installation", "userland.sh", "Startup hooks"

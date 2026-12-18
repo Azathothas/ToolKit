@@ -459,6 +459,12 @@ def run_tools(monkeypatch, tmp_path, capsys, nc_rc):
     marker.write_bytes(json.dumps(manifest).encode())
 
     def run(argv, **kw):
+        # Every tool runs through isolate.sh with a base in this lease's own directory.
+        assert argv[0] == "/bin/sh" and argv[1].replace("\\", "/").endswith(
+            "/.local/share/dot-bridge-cloud-worker/isolate.sh"
+        )
+        assert argv[2].replace("\\", "/").endswith(f"/.local/state/dot-bridge-cloud-worker/leases/{HANDLE}/xdg")
+        argv = argv[3:]
         name = argv[0].rsplit("/", 1)[-1]
         if name == "nc" and argv[1] == "-z":
             return subprocess.CompletedProcess(argv, nc_rc, b"", b"")
@@ -469,7 +475,7 @@ def run_tools(monkeypatch, tmp_path, capsys, nc_rc):
     monkeypatch.setattr(os.path, "realpath", lambda p: p)
     monkeypatch.setattr(subprocess, "run", run)
     digest = hashlib.sha256(marker.read_bytes()).hexdigest()
-    monkeypatch.setattr(sys, "argv", ["x", digest, ",".join(names), "20480"])
+    monkeypatch.setattr(sys, "argv", ["x", digest, ",".join(names), "20480", HANDLE])
     exec(admission.TOOLS, {})
     return json.loads(capsys.readouterr().out)["tools"]
 

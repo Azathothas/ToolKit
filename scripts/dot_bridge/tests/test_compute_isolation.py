@@ -1,0 +1,94 @@
+"""Behavioural guard: the tools compute runs never write into the platform's dot directories.
+
+Runs the real local Go toolchain through compute's isolation (cloud_worker/isolate.sh, used by the bake, the
+manifest's version commands and R4/R5) and through the relay build script, under a temporary HOME whose
+user config directory is HOME/.config. A control run without isolation proves the probe detects Go's
+telemetry writes. The text guards in test_compute_config.py stay beside this test.
+"""
+
+import os
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from dot_bridge import cloud_worker_env as cwe
+
+GO = shutil.which("go")
+SH = shutil.which("sh") or shutil.which("bash")
+pytestmark = pytest.mark.skipif(not (GO and SH), reason="needs a local Go toolchain and a POSIX shell")
+PLATFORM_DIRS = (".config", ".codex", ".docker")
+
+
+def posix(path):
+    return str(path).replace("\\", "/")
+
+
+def environment(home):
+    """A HOME whose user directories map to HOME/.config and HOME/.cache on Linux and on Windows alike."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("XDG_", "GO", "CODEX_", "DOCKER_", "CLAUDE"))}
+    env.update(
+        HOME=str(home),
+        USERPROFILE=str(home),
+        APPDATA=str(home / ".config"),
+        LOCALAPPDATA=str(home / ".cache"),
+        GOTOOLCHAIN="local",
+        GOFLAGS="",
+    )
+    return env
+
+
+def platform_entries(home):
+    found = [p for d in PLATFORM_DIRS for p in (home / d).rglob("*")] if home.exists() else []
+    found += [home / d for d in PLATFORM_DIRS if (home / d).exists()]
+    return sorted(str(p) for p in found)
+
+
+def go_version():
+    out = subprocess.run([GO, "env", "GOVERSION"], capture_output=True, text=True, env=environment(Path.home()))
+    return out.stdout.strip()
+
+
+def test_control_unisolated_go_writes_the_user_config_directory(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    subprocess.run([GO, "version"], env=environment(home), capture_output=True, check=True)
+    if not (home / ".config").exists():
+        pytest.skip("Go telemetry is off for this toolchain; the probe has nothing to detect here")
+    assert any("telemetry" in p for p in platform_entries(home))
+
+
+def test_isolated_go_and_version_commands_leave_platform_directories_untouched(tmp_path):
+    home, base = tmp_path / "home", tmp_path / "lease" / "xdg"
+    home.mkdir()
+    isolate = posix(cwe.SOURCE_DIR / "isolate.sh")
+    for argv in ([GO, "version"], [GO, "env", "GOVERSION"], [GO, "env", "GOCACHE"]):
+        result = subprocess.run(
+            [SH, isolate, posix(base), posix(argv[0]), *argv[1:]], env=environment(home), capture_output=True, text=True
+        )
+        assert result.returncode == 0, result.stderr
+    assert platform_entries(home) == []
+    assert (base / "config").is_dir()  # Go's per-user state went to the isolated base instead
+    if (base / "config" / "go").exists():
+        assert any("telemetry" in str(p) for p in (base / "config").rglob("*"))
+
+
+def test_relay_build_keeps_go_state_in_its_build_directory(tmp_path):
+    home, build = tmp_path / "home", tmp_path / "build"
+    home.mkdir()
+    shutil.copytree(cwe.SOURCE_DIR / "relay", build)
+    version = go_version()
+    major = re.match(r"go(\d+\.\d+(?:\.\d+)?)", version)
+    if not major:
+        pytest.skip("unrecognised local Go version")
+    mod = (build / "go.mod").read_text()
+    (build / "go.mod").write_text(re.sub(r"(?m)^go .*$", "go " + major[1], mod), newline="\n")
+    env = {**environment(home), "CW_GO_VERSION": version}
+    # The local toolchain differs from the pinned one, so the digest check at the end fails; only the
+    # filesystem effects of the build are under test here.
+    subprocess.run([SH, "build.sh"], cwd=build, env=env, capture_output=True, timeout=300)
+    assert (build / "dbrelay").exists() or (build / ".isolate" / "cache").exists()
+    assert platform_entries(home) == []
+    assert (build / ".isolate").is_dir()

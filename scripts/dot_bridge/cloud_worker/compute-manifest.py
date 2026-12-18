@@ -167,6 +167,9 @@ def inventory(expected_files):
         ".bashrc",
         ".gitconfig",
         ".config/git/config",
+        # Legacy, read-only: snapshots baked before C8 keep this file and their startup hooks still source
+        # it, so it stays attested when present. This version never writes or deletes it.
+        ".config/dot-bridge-cloud-worker/env.sh",
         ".cargo/env",
         ".rustup/settings.toml",
         ".dtn/active",
@@ -252,9 +255,15 @@ if files["dbrelay"][1] != relay_pin:
     sys.exit("relay digest mismatch")
 if mode == "bake":
     reported = {}
+    # Version commands run isolated: their config, caches and data go to compute's state directory.
+    isolate = [
+        "/bin/sh",
+        str(home / ".local/share/dot-bridge-cloud-worker/isolate.sh"),
+        str(home / ".local/state/dot-bridge-cloud-worker/xdg"),
+    ]
     for name, flag in versions.items():
         result = subprocess.run(
-            [files[name][0], flag], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=30
+            [*isolate, files[name][0], flag], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=30
         )
         if result.returncode and name != "nc":
             sys.exit(f"version check failed for {name}")

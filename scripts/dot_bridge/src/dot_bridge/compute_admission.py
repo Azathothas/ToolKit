@@ -128,18 +128,23 @@ flags={"tmux":"-V","rsync":"--version","nc":"-h","git":"--version","jq":"--versi
        "python3":"--version","rg":"--version","node":"--version","codex":"--version","uv":"--version",
        "gh":"--version","claude":"--version"}
 out={"manifest":True,"tools":{}}
+# Each tool runs isolated in the lease's own directory: its config, caches and data never land in the
+# platform's dot directories.
+base=Path.home()/".local/state/dot-bridge-cloud-worker/leases"/sys.argv[4]/"xdg"
+isolate=["/bin/sh",str(Path.home()/".local/share/dot-bridge-cloud-worker/isolate.sh"),str(base)]
 for name in sys.argv[2].split(","):
     path=shutil.which(name)
     attested=manifest["files"].get(name,[None])[0]
     real=os.path.realpath(path) if path else None
     run=None
     if path:
-        run=subprocess.run([path,flags[name]],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=30)
+        run=subprocess.run([*isolate,path,flags[name]],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,
+                           timeout=30)
     first=(run.stdout.strip().splitlines() or [""])[0][:160] if run else ""
     ran=bool(run) and run.returncode==0 and bool(first)
     if name=="nc" and path:
         # nc -h exits non-zero by design; the usability check is a real connection to the lease daemon port.
-        probe=subprocess.run([path,"-z","-w","5","127.0.0.1",sys.argv[3]],capture_output=True,timeout=30)
+        probe=subprocess.run([*isolate,path,"-z","-w","5","127.0.0.1",sys.argv[3]],capture_output=True,timeout=30)
         ran=probe.returncode==0
     out["tools"][name]=dict(attested=real is not None and real==attested,ran=ran,
         version=first==manifest.get("versions",{}).get(name))
@@ -201,7 +206,7 @@ def guest_checks(manager, worker, row, route):
         expected = row["compute"]["publication"]["manifest"]
         names = ",".join(R4_TOOLS + R5_TOOLS)
         port = str(compute_transport.port_number(row))
-        tools.update(json.loads(command(["/usr/bin/python3", "-IB", "-c", TOOLS, expected, names, port])))
+        tools.update(json.loads(command(["/usr/bin/python3", "-IB", "-c", TOOLS, expected, names, port, worker])))
 
     def usable():
         require(tools.get("manifest") is True, "Snapshot manifest unverified in the SSH session.")

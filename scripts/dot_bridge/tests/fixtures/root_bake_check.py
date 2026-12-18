@@ -88,10 +88,23 @@ logs = {
     "/var/log/dot-bridge-cloud-worker.log",
     "/run/sudo/ts/1000",  # sudo timestamp from the rootless capability probe
 }
+# The platform's own dot directories and /tmp exec directories are never written (tools run isolated).
+PLATFORM = (".config", ".codex", ".docker")
+
+
+def platform_writes():
+    found = [str(p) for d in PLATFORM for p in [home / d, *(home / d).rglob("*")] if p.exists()]
+    return found + [str(p) for p in Path("/tmp").glob("codex-*")]
+
+
+assert not platform_writes(), platform_writes()
+isolated = str(home / ".local/state/dot-bridge-cloud-worker/xdg") + "/"
 assets = {
     k: v
     for k, v in writes.items()
-    if k not in logs and not k.startswith(str(home / ".cache/dot-bridge-cloud-worker") + "/")
+    if k not in logs
+    and not k.startswith(str(home / ".cache/dot-bridge-cloud-worker") + "/")
+    and not k.startswith(isolated)
 }
 for name in ("lease-sshd.py", "lease-sshd.conf"):
     assert str(home / ".local/share/dot-bridge-cloud-worker" / name) in assets
@@ -103,6 +116,7 @@ if as_root:
 argv = json.loads((fixture / "argv.json").read_bytes())
 bake = user(*argv, text=True, capture_output=True)
 assert bake.returncode == 0, bake.stderr
+assert not platform_writes(), platform_writes()  # the manifest's version commands run isolated too
 marker = home / ".local/share/dot-bridge-cloud-worker/compute-manifest.json"
 data = json.loads(marker.read_bytes())["files"]
 for name in ("sshd", "ssh-keygen", "ssh-keyscan"):

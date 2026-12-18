@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=558d8e6b4babf213fb5c3ec4d9a372b3df74588c8a10c037f8f37166f277050e -->
+<!-- bridge-sha256: PinnedSha256=d6d4805e4b61e851352fed17ae1136bd1d2c3e76d5d95c87a5d3ea402307640c -->
 
 # dot-bridge-operator
 
@@ -2398,6 +2398,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/cloud-cooldown.json` | `Workers and cloud` | `container_lock` | `Wait estimate` |
 | `D/cloud-readiness.json` | `Workers and cloud` | `capability_cache` | `Last known configuration readiness` |
 | `D/cloud-snapshot.pending` | `Workers and cloud` | `cloud_worker_env` | `Build marker` |
+| `D/cloud-snapshot.{sha16}.pending` | `Workers and cloud` | `cloud_worker_env` | `Build marker of compute's own configuration (one per name; recovered by the timer and env gc)` |
 | `D/cloud_worker_env.json` | `Workers and cloud` | `cloud_worker_env` | `Saved selection` |
 | `D/computer.json` | `Local Work` | `headless` | `Private installation, owner digest, executor and active service settings` |
 | `D/computer.lock` | `Local Work` | `headless` | `Protect the registration record` |
@@ -2540,10 +2541,13 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `U/{Local State,lockfile,browser-sidebar-page-states.json,statsig-state.json}` | `Profile` | `PS` | `Discovery markers` |
 | `W/.agents/skills/{cloud-worker-ops,tailbridge}/SKILL.md` | `Worker installation` | `cloud_worker_env userland.sh` | `Worker skills` |
 | `W/.cache/dot-bridge-cloud-worker/{digest}` | `Worker installation` | `userland.sh` | `Download cache` |
+| `W/.config/dot-bridge-cloud-worker/env.sh` | `Worker installation` | `pre-C8 userland.sh (legacy)` | `Shell settings in snapshots baked before C8; still sourced by their startup hooks, attested read-only, never written or deleted by this version` |
 | `W/.dtn-k/{key,install.log,up.log,id-helper}` | `Tailnet` | `tailnet_worker` | `Private ephemeral join state` |
 | `W/.dtn-tailbridge[.part.*]` | `Tailnet` | `tailnet_worker, userland.sh` | `Verified helper` |
 | `W/.dtn/{bridge.sh,environment.sh,ssh-user-bin/id}` | `Tailnet` | `session-start.sh tailnet_worker` | `Rootless node and compatibility helpers` |
 | `W/.local/share/dot-bridge-cloud-worker/env.sh` | `Worker installation` | `userland.sh` | `Shell settings` |
+| `W/.local/share/dot-bridge-cloud-worker/isolate.sh` | `Worker installation` | `userland.sh` | `Runs tools with their config, caches and data outside the platform's dot directories` |
+| `W/.local/state/dot-bridge-cloud-worker/{xdg,leases/HANDLE/xdg}` | `Worker installation` | `userland.sh, compute-manifest.py, compute admission` | `Isolated tool state for the bake and for each lease's version checks` |
 | `W/.local/{bin,opt}/ and W/.cargo/bin` | `Worker installation` | `userland.sh` | `Installed tools and links` |
 | `W/.profile and W/.bashrc` | `Worker installation` | `userland.sh` | `Startup hooks` |
 | `scripts/dot_bridge/.venv or .venv-{os} or UV_PROJECT_ENVIRONMENT` | `Setup and client` | `dot_bridge` | `Local sync state, isolated preview on Windows` |

@@ -154,6 +154,7 @@ PAYLOAD_FILES: tuple[tuple[str, str, str], ...] = (
     ("relay/dbrelay.sha256", "dbrelay.sha256", "644"),
     ("system-files.py", "system-files.py", "644"),
     ("compute-manifest.py", "compute-manifest.py", "644"),
+    ("isolate.sh", "isolate.sh", "644"),
     ("compute-packages.tsv", "compute-packages.tsv", "644"),
     ("userland.sh", "userland.sh", "755"),
     ("session-start.sh", "session-start.sh", "755"),

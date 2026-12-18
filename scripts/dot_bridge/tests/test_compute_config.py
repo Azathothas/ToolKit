@@ -219,7 +219,7 @@ def test_compute_publication_journal_never_blocks_the_shared_route(tmp_path):
 
 PLATFORM = re.compile(r"\.(?:codex|config|docker)(?=[/\"'\s]|$)|/tmp/codex-", re.M)
 # Read-only attestation of a file the platform may own; compute-manifest.py only hashes it.
-READ_ONLY = {"compute-manifest.py": {".config/git/config"}}
+READ_ONLY = {"compute-manifest.py": {".config/git/config", ".config/dot-bridge-cloud-worker/env.sh"}}
 
 
 def test_baked_scripts_never_touch_platform_state():
@@ -277,3 +277,30 @@ def test_runtime_guard_allows_compute_state():
     manager.service.execute.return_value = {"exit_code": 0, "stdout": "ok"}
     for argv in (["mkdir", "-p", "/workspace/outputs"], ["cat", ".local/state/dot-bridge-cloud-worker/leases/x"]):
         assert compute_session.shell(manager, {"environment_id": "env"}, argv) == "ok"
+
+
+def test_baked_scripts_never_write_go_configuration():
+    # `go telemetry ...` and `go env -w` both write under the user config directory.
+    for path in cwe.SOURCE_DIR.rglob("*"):
+        if path.is_file() and path.suffix not in (".md", ".pyc", ".sha256", ".tsv"):
+            text = path.read_text(encoding="utf-8", errors="replace")
+            assert not re.search(r"\bgo\s+(?:telemetry\b|env\s+-w\b)", text), path.name
+
+
+def test_every_tool_runner_is_isolated():
+    userland = (cwe.SOURCE_DIR / "userland.sh").read_text()
+    head = userland[: userland.index("step() {")]
+    assert '. "$CW_DIR/isolate.sh" && cw_isolate "$STATE/xdg"' in head  # before any step runs a tool
+    assert "isolate.sh" in (cwe.SOURCE_DIR / "compute-manifest.py").read_text()
+    assert "XDG_CONFIG_HOME" in (cwe.SOURCE_DIR / "relay/build.sh").read_text()
+    assert ("isolate.sh", "isolate.sh", "644") in cwe.PAYLOAD_FILES
+
+
+def test_legacy_env_sh_stays_documented_and_attested_read_only():
+    from dot_bridge.registry import FILES
+
+    assert "W/.config/dot-bridge-cloud-worker/env.sh" in FILES  # additive rule: pre-C8 snapshots keep it
+    manifest = (cwe.SOURCE_DIR / "compute-manifest.py").read_text()
+    optional = manifest[manifest.index('".profile",') : manifest.index("if path.is_file():")]
+    assert '".config/dot-bridge-cloud-worker/env.sh"' in optional  # hashed only when present, never written
+    assert "~/.config/dot-bridge-cloud-worker/env.sh" in (cwe.SOURCE_DIR / "AGENTS.md").read_text()

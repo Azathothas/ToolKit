@@ -27,6 +27,9 @@ LOG=$STATE/setup.log
 RELAY=${DOT_BRIDGE_TS_CONTROL_RELAY:-}
 TAG=tag:dot-cloud-workers
 mkdir -p "$BIN" "$OPT" "$SHARE/installed" "$STATE" "$CACHE" || exit 1
+# Every tool this setup runs keeps its own config, caches and data in compute's state directory, never in
+# the platform's dot directories (Go writes telemetry on every invocation otherwise).
+. "$CW_DIR/isolate.sh" && cw_isolate "$STATE/xdg" || exit 1
 PATH=$BIN:$HOME/.cargo/bin:$PATH
 export PATH
 failed=''
@@ -160,7 +163,7 @@ compute_tools() {
   cp "$CW_DIR"/main.go "$CW_DIR"/go.mod "$CW_DIR"/dbrelay.sha256 "$build/"
   (cd "$build" && sh "$CW_DIR/build-relay.sh")
   install -m 755 "$build/dbrelay" "$BIN/dbrelay"
-  install -m 644 "$CW_DIR/lease-sshd.conf" "$CW_DIR/lease-sshd.py" "$SHARE/"
+  install -m 644 "$CW_DIR/lease-sshd.conf" "$CW_DIR/lease-sshd.py" "$CW_DIR/isolate.sh" "$SHARE/"
   prefix=$OPT/compute-packages
   mkdir -p "$prefix"
   while read -r name url sum; do

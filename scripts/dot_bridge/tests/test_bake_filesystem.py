@@ -115,13 +115,20 @@ def test_manifest_covers_installer_writes(tmp_path, monkeypatch, as_root):
         "shellcheck",
         "ninja",
         "cmake",
-        "soar",
-        "go",
         "cargo",
         "rustc",
-        "docker",
     ]:
         tool(name, "echo fixture")
+    # Fixtures that behave like the real tools: each writes its per-user state where the real one does
+    # (Go's telemetry, the agent CLI's home, the container runtime's config, gh's and soar's config).
+    for name, state in (
+        ("go", '"${XDG_CONFIG_HOME:-$HOME/.config}/go/telemetry/local"'),
+        ("codex", '"${CODEX_HOME:-$HOME/.codex}"'),
+        ("docker", '"${DOCKER_CONFIG:-$HOME/.docker}"'),
+        ("gh", '"${XDG_CONFIG_HOME:-$HOME/.config}/gh"'),
+        ("soar", '"${XDG_CONFIG_HOME:-$HOME/.config}/soar"'),
+    ):
+        tool(name, f"mkdir -p {state}\necho fixture")
     sources = cloud.load_sources(source)
     (tmp_path / "installer").write_text(cloud.render_install_script(sources), newline="\n")
 
