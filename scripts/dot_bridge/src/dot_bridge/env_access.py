@@ -1270,7 +1270,7 @@ class Environments:
             self._save(rows)
 
     def target(self, worker, *, owner=None, attachment=None):
-        row = self.records().get(worker)
+        row = self.record(worker)
         if not row or (owner is not None and row.get("owner") != _sha(owner, 64)):
             raise BridgeError("This handle is unavailable. Start a new environment.", code="cloud_env_expired")
         if row.get("state") != "running":
@@ -1291,10 +1291,10 @@ class Environments:
         if attachment:
             attachment.bind(
                 (worker, row, held),
-                lambda: self.records().get(worker) == row and self._reservation(row).holder() == held,
+                lambda: self.record(worker) == row and self._reservation(row).holder() == held,
             )
         env = _check_attachment(row, self.backend, self.asb, attachment)
-        if self.records().get(worker) != row or not self._reservation(row).owns(worker):
+        if self.record(worker) != row or not self._reservation(row).owns(worker):
             raise BridgeError(
                 "Lease changed during attachment. Run dot_bridge env status --worker HANDLE.",
                 code="environment_unverified",
@@ -1652,7 +1652,7 @@ class Environments:
                             code="environment_not_ready",
                         )
                     with self.lock:
-                        if self.records().get(worker) != row or not self._reservation(row).owns(worker):
+                        if self.record(worker) != row or not self._reservation(row).owns(worker):
                             raise BridgeError(unavailable, code="unknown_id")
                         self.previous_owner = row.get("owner")
                         self._store(worker, {**row, "owner": _sha(owner, 64)})
@@ -2400,7 +2400,7 @@ class Environments:
     def _check_lease(self, worker, expected, *, force=False):
         """Probe one generation. A running orphan is never stopped by the probe."""
         with self._operation(worker):
-            row = self.records().get(worker)
+            row = self.record(worker)
             if not row or row != expected:
                 return False
             if "compute" in row:
@@ -2413,6 +2413,10 @@ class Environments:
                 if row.get("state") != "running" or status.get("phase") == "deleted":
                     self._stop(worker, row)
                     return True
+                if row["compute"].get("checkpoint_required"):
+                    from .compute_lifecycle import maintain
+
+                    return maintain(self, worker, row)
                 return False
             if row.get("reservation_released"):
                 return False
@@ -2702,7 +2706,19 @@ class Environments:
     def _draft_entry(self, folder, held):
         return self._draft_owner(folder, held)[0]
 
-    def gc(self, *, automatic=False, recheck=None, forget=None, dry_run=False):
+    def gc(self, *, automatic=False, recheck=None, forget=None, dry_run=False, compute_only=False):
+        if compute_only:
+            from .compute_draft import check_row, undispatched
+
+            with self._operation(recheck):
+                row = self.record(recheck)
+                if row is None:
+                    return {"released": [], "absent": [recheck]}
+                check_row(self, recheck, row)
+                if row.get("state") != "cleanup_pending" and not undispatched(row):
+                    return {"active": [recheck]}
+                self._stop(recheck, row, recheck=True)
+                return {"released": [recheck]}
         if forget is not None:
             return self._forget(forget, dry_run)
         if dry_run:
@@ -2899,7 +2915,7 @@ class ManagedRecovery:
         if pending.exists():
             launch("snapshot", "", lambda: manager._recheck("snapshot", "", _pending_record(pending)))
         try:
-            rows = list(manager.records().items())
+            rows = list(manager.records(errors={}).items())
         except BridgeError:
             return started
         if rows:

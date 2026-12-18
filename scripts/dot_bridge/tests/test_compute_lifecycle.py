@@ -1,0 +1,188 @@
+import hashlib
+import io
+import json
+import sys
+import zipfile
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+from test_compute_draft import HANDLE, lease  # noqa: F401
+
+from dot_bridge import compute_checkpoint as checkpoint
+from dot_bridge import compute_checkpoint_guest as guest
+from dot_bridge import compute_lifecycle as lifecycle
+from dot_bridge import env_access
+
+OTHER = "env-" + "b" * 32
+
+
+def test_status_with_broken_neighbor(lease, monkeypatch):  # noqa: F811
+    row = lease.row
+    row.update(create_at=1_000)
+    row["compute"]["ttl_seconds"] = 7200
+    lease.m._store(HANDLE, row)
+    data = json.loads(lease.m.path.read_text())
+    data[OTHER] = None
+    lease.m.path.write_text(json.dumps(data))
+    before = lease.m.path.read_bytes()
+    lease.m.asb.unary.return_value = {"spec": {"leaseExpiresAt": {"seconds": "6400"}}}
+    monkeypatch.setattr(lifecycle.time, "time", lambda: 1_080)
+    result, code = lifecycle.command(lease.m, "status", HANDLE)
+    assert code == 1 and result["state"] == "degraded"
+    assert result["short_grant"] and result["remaining_seconds"] == 5320
+    assert result["ssh_argv"] is None and result["next_argv"][-2:] == ["checkpoint", HANDLE]
+    assert lease.m.path.read_bytes() == before
+
+
+def test_live_grant_unconfirmed(lease):  # noqa: F811
+    lease.m.asb.unary.return_value = {"spec": {"environment_id": "replacement", "lease_expires_at": "tomorrow"}}
+    result, code = lifecycle.command(lease.m, "status", HANDLE)
+    assert code == 1 and result["remaining_seconds"] is None and result["service_expires_at"] is None
+
+
+@pytest.mark.parametrize("value", ["2026-01-02", True, {"seconds": True}, {"seconds": 1, "nanos": -1}, None])
+def test_invalid_deadline(value):
+    with pytest.raises(lifecycle.BridgeError):
+        lifecycle.timestamp(value)
+
+
+def test_neighbor_only_reap_and_absent_retry(lease):  # noqa: F811
+    lease.row["state"] = "cleanup_pending"
+    lease.m._store(HANDLE, lease.row)
+    lease.m._store(OTHER, {"mode": "fork", "state": "cleanup_pending"})
+    lease.m._wait = Mock(return_value={"phase": "deleted"})
+    for dry_run in (True, False, False):
+        result, code = lifecycle.command(lease.m, "reap", HANDLE, dry_run=dry_run)
+        assert code == 0
+        assert result["reason"] in ("would_recheck", "lease_reconciled", "no_active_record")
+    discarded = [c for c in lease.service._call.call_args_list if c.args[0] == "DISCARD_ONBOARDING"]
+    assert len(discarded) == 1 and lease.m.record(OTHER)["state"] == "cleanup_pending"
+
+
+def test_foreign_reap(lease):  # noqa: F811
+    lease.m._store(OTHER, {"mode": "draft", "state": "cleanup_pending"})
+    result, code = lifecycle.command(lease.m, "reap", OTHER)
+    assert code == 1 and result["state"] == "refused"
+    lease.service._call.assert_not_called()
+
+
+def zip_bytes(name="outputs/out", data=b"done"):
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w") as out:
+        out.writestr(name, data)
+    return stream.getvalue()
+
+
+def collection(fixture, payload):
+    receipt = {"bytes": len(payload), "sha256": hashlib.sha256(payload).hexdigest(), "files": 1}
+    fixture.m.service.execute.side_effect = None
+    fixture.m.service.execute.return_value = {"exit_code": 0, "stdout": json.dumps(receipt)}
+    fixture.m.service.read_file.return_value = payload
+
+
+def test_checkpoint_then_failed_final_copy_and_scoped_retry(lease):  # noqa: F811
+    original = zip_bytes()
+    collection(lease, original)
+    observed, code = lifecycle.command(lease.m, "checkpoint", HANDLE)
+    assert code == 0, observed
+    path = Path(observed["checkpoint"]["path"])
+    assert path.read_bytes() == original
+    lease.m.service.read_file.return_value = original[:-1]
+    rejected, code = lifecycle.command(lease.m, "down", HANDLE)
+    assert code == 1 and rejected["next_argv"][-2:] == ["reap", HANDLE]
+    assert lease.m.record(HANDLE)["state"] == "cleanup_pending"
+    assert path.read_bytes() == original
+    assert all(c.args[0] != "DISCARD_ONBOARDING" for c in lease.service._call.call_args_list)
+    lease.m.service.read_file.return_value = original
+    lease.m._wait = Mock(return_value={"phase": "deleted"})
+    retired, code = lifecycle.command(lease.m, "reap", HANDLE)
+    assert code == 0 and retired["state"] == "released"
+    assert lease.m.record(HANDLE) is None and path.read_bytes() == original
+    assert lifecycle.command(lease.m, "down", HANDLE)[0]["reason"] == "no_active_record"
+
+
+@pytest.mark.parametrize("name", ["../file", "outputs/CON", "outputs/A.", "elsewhere/x", "outputs/a\\b"])
+def test_unsafe_archive(lease, name):  # noqa: F811
+    collection(lease, zip_bytes(name.replace(chr(92), "_")).replace(b"outputs/a_b", name.encode()))
+    report, code = lifecycle.command(lease.m, "checkpoint", HANDLE)
+    assert code == 1 and report["checkpoint"] is None
+    assert not list(lease.m.home.rglob("*.zip"))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="guest uses Linux directory descriptors")
+def test_guest_collection(tmp_path):
+    work = tmp_path / "workspace"
+    outputs = work / "outputs"
+    outputs.mkdir(parents=True)
+    (outputs / "first").write_bytes(b"data")
+    saved = tmp_path / "archive"
+    result = guest.collect(work, saved, ["outputs"])
+    data = (saved / "0").read_bytes()
+    assert result["sha256"] == hashlib.sha256(data).hexdigest()
+    checkpoint.verify_archive(io.BytesIO(data), ["outputs"], 1)
+    (outputs / "other").symlink_to(outputs / "first")
+    with pytest.raises(ValueError):
+        guest.collect(work, tmp_path / "failed", ["outputs"])
+    assert not (tmp_path / "failed").exists()
+
+
+def test_public_cli_returns_one_json(tmp_path, monkeypatch, capsys):
+    from dot_bridge import cli
+
+    monkeypatch.setattr(cli, "resolve_profile", lambda **kwargs: SimpleNamespace(codex_home=tmp_path))
+    monkeypatch.setattr(env_access.Environments, "record", lambda self, worker: None)
+    for verb in ("status", "reap", "down", "checkpoint"):
+        code = cli.main(["--codex-home", str(tmp_path), "compute", verb, HANDLE, "--json"])
+        report = json.loads(capsys.readouterr().out)
+        assert code == int(verb == "checkpoint")
+        assert report["schema"] == "compute/1" and report["next_argv"][-1] == "ls"
+
+
+def test_maintenance_after_sleep_uses_same_lease(lease, monkeypatch):  # noqa: F811
+    row = lease.row
+    row.update(create_at=1_000)
+    row["compute"].update(ttl_seconds=200, checkpoint_required=True)
+    lease.m._store(HANDLE, row)
+    lease.m.asb.unary.return_value = {"spec": {"leaseExpiresAt": {"seconds": "2000"}}}
+    collection(lease, zip_bytes())
+    monkeypatch.setattr(lifecycle.time, "time", lambda: 1_040)
+    assert not lifecycle.maintain(lease.m, HANDLE, row, now=1040)
+    assert row["compute"]["timer"]["last_tick"] == 1040
+    assert row["compute"]["checkpoint"]["verified_at"] == 1040
+    monkeypatch.setattr(lifecycle.time, "time", lambda: 1_300)
+    dry, code = lifecycle.command(lease.m, "reap", HANDLE, dry_run=True)
+    assert code == 0 and dry["reason"] == "would_recheck"
+    assert lease.m.record(HANDLE)["state"] == "running"
+    lease.m._wait = Mock(return_value={"phase": "deleted"})
+    done, code = lifecycle.command(lease.m, "reap", None)
+    assert code == 0 and done["results"][0]["reason"] == "lease_reconciled"
+    assert lease.m.record(HANDLE) is None
+
+
+def test_parser_failure_carries_recovery_argv(tmp_path, capsys):
+    from dot_bridge import cli
+
+    code = cli.main(["--codex-home", str(tmp_path), "compute", "status", "--json"])
+    report = json.loads(capsys.readouterr().out)
+    assert code == 2 and report["handle"] is None and report["schema"] == "compute/1"
+    assert report["next_argv"] == ["dot_bridge", "--codex-home", str(tmp_path.resolve()), "compute", "ls"]
+
+
+def test_lost_final_copy_blocks_retry_before_discard(lease, monkeypatch):  # noqa: F811
+    original = zip_bytes()
+    collection(lease, original)
+    verified, code = lifecycle.command(lease.m, "checkpoint", HANDLE)
+    assert code == 0
+    row = lease.m.record(HANDLE)
+    row["compute"]["final_copy"] = True
+    row["state"] = "cleanup_pending"
+    lease.m._store(HANDLE, row)
+    assert checkpoint.verified_final_copy(lease.m, HANDLE, row)
+    Path(verified["checkpoint"]["path"]).write_bytes(b"changed")
+    lease.m.service.read_file.return_value = original[:-1]
+    held, code = lifecycle.command(lease.m, "reap", HANDLE)
+    assert code == 1 and held["next_argv"][-2:] == ["reap", HANDLE]
+    assert lease.m.record(HANDLE)["compute"]["final_copy"] is False
+    assert all(c.args[0] != "DISCARD_ONBOARDING" for c in lease.service._call.call_args_list)

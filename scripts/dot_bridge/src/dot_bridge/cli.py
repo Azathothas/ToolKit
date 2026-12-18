@@ -171,6 +171,13 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         def parse_known_args(self, args=None, namespace=None):
             self.issue = None
             self._tokens = list(sys.argv[1:] if args is None else args)
+            if self.prog in (
+                "dot_bridge compute status",
+                "dot_bridge compute reap",
+                "dot_bridge compute down",
+                "dot_bridge compute checkpoint",
+            ):
+                parser.compute_request = True
             parsed, extra = super().parse_known_args(args, namespace)
             if self is parser:
                 if extra:
@@ -491,10 +498,25 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         report.add_argument("--credits", action="store_true", help="Attach redacted /wham/rate-limit-reset-credits.")
 
     compute = _add("compute", "Inspect compute owned by this profile.")
-    inventory_parser = compute.add_subparsers(dest="compute_action", required=True).add_parser(
+    compute_actions = compute.add_subparsers(dest="compute_action", required=True)
+    inventory_parser = compute_actions.add_parser(
         "ls", parents=[sub_globals], help="List profile resources, reservations and their management commands."
     )
     inventory_parser.add_argument("--offline", action="store_true", help="Only inspect local records.")
+    for verb, description in (
+        ("status", "Inspect the creation receipt and service deadline for an owned compute draft."),
+        ("reap", "Reconcile pending cleanup for one compute draft."),
+        ("checkpoint", "Copy verified workspace outputs to the profile."),
+        ("down", "Checkpoint and retire one owned compute draft."),
+    ):
+        action = compute_actions.add_parser(verb, parents=[sub_globals], help=description)
+        action.add_argument(
+            "handle",
+            **({"nargs": "?"} if verb == "reap" else {}),
+            help="Exact handle from this profile's compute inventory.",
+        )
+        if verb == "reap":
+            action.add_argument("--dry-run", action="store_true", help="Inspect the pending lease without changes.")
     p_models = _add("models", "List unified Codex Cloud models (ASB + /wham/models context windows).")
     p_models.add_argument(
         "--workers",
@@ -2025,6 +2047,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         args = parser.parse_args(raw_args)
     except ValidationError as exc:
+        if getattr(parser, "compute_request", False):
+            from .compute_lifecycle import input_failure
+
+            _emit(input_failure(raw_args, exc), as_json=True)
+            return 2
         _emit({"error": str(exc), "code": exc.code, **exc.details}, as_json=True)
         return 2
 
@@ -2786,6 +2813,18 @@ def main(argv: list[str] | None = None) -> int:
         # Standard CLI commands
         auth = AuthManager(pctx.codex_home, allow_direct_refresh=args.allow_direct_refresh)
         with DotsBackendClient(auth, base_url=args.base_url) as backend, AsbClient(auth, asb_url=args.asb_url) as asb:
+            if args.command == "compute" and args.compute_action != "ls":
+                from .compute_lifecycle import command
+                from .env_access import Environments
+
+                report, code = command(
+                    Environments(pctx.codex_home, backend, asb),
+                    args.compute_action,
+                    args.handle,
+                    dry_run=getattr(args, "dry_run", False),
+                )
+                _emit(report, as_json=args.as_json)
+                return code
             if args.command == "compute" or (args.command == "cloudenv" and args.cloudenv_verb == "list"):
                 from .owned_compute import inventory
 
@@ -3263,6 +3302,11 @@ def main(argv: list[str] | None = None) -> int:
 
         return 0
     except BridgeError as exc:
+        if args.as_json and getattr(parser, "compute_request", False):
+            from .compute_lifecycle import input_failure
+
+            _emit(input_failure(raw_args, exc), as_json=True)
+            return 1
         from .errors import classify_upstream
 
         # The same status classifier as the MCP tools: a 404 names the id argument, a 4xx is not retryable.

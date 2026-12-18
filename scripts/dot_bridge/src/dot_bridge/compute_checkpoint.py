@@ -3,6 +3,7 @@
 import hashlib
 import json
 import math
+import os
 import re
 import secrets
 import tempfile
@@ -50,6 +51,31 @@ def verify_archive(source, declared, count):
             )
         require(archive.testzip() is None, "Damaged checkpoint archive.")
     source.seek(0)
+
+
+def verified_final_copy(manager, worker, row):
+    compute = row["compute"]
+    receipt = compute.get("checkpoint")
+    if compute.get("final_copy") is not True or not isinstance(receipt, dict):
+        return False
+    home = manager.home.absolute()
+    dirs = [".dot_bridge", "compute-output", worker, compute["generation"]]
+    try:
+        with pinned_parent(home, dirs, home.lstat()) as dest:
+            for leaf in ("checkpoint-0.zip", "checkpoint-1.zip"):
+                if str(dest.path / leaf) != receipt.get("path"):
+                    continue
+                info = dest.inspect(leaf)
+                with os.fdopen(dest.open_file(leaf), "rb") as stream:
+                    dest.verify_file(leaf, stream.fileno(), info, single_link=True)
+                    if info.st_size != receipt.get("bytes"):
+                        return False
+                    digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                    dest.verify_file(leaf, stream.fileno(), info, single_link=True)
+                    return digest == receipt.get("sha256")
+    except FileNotFoundError:
+        return False
+    return False
 
 
 def copy_outputs(manager, worker, row):

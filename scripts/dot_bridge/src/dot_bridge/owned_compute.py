@@ -230,6 +230,10 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
                 action_condition="CLI recovery requires owner exit. Use env_stop in the owning MCP session.",
             )
         item = entry("lease", handle, state, command, mode=lease["mode"], source="profile journal", **custody)
+        if isinstance(lease.get("compute"), dict) and lease["compute"].get("class") == "dot_draft":
+            from .compute_lifecycle import projection
+
+            item["compute"] = projection(home, handle, lease)
         if state == "unverified":
             item["reason"] = "Lease journal omitted state."
         phase = lease.get("last_phase")
@@ -247,7 +251,9 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
             else dict(reason="Offline snapshot." if offline else "No current matching environment observation.")
         )
         env = entry("environment", handle, phase or "unverified", command, source=evidence, **why, **custody)
-        entry(lease["mode"], handle, env["state"], command, source=evidence, **why, **custody)
+        origin = entry(lease["mode"], handle, env["state"], command, source=evidence, **why, **custody)
+        if "compute" in item:
+            origin["compute"] = env["compute"] = item["compute"]
         bindings[handle] = env
 
     def slot(scope, lock):

@@ -1,0 +1,305 @@
+"""Read and reconcile one profile-owned draft at a time."""
+
+import argparse
+import math
+import re
+import time
+from contextlib import nullcontext
+from datetime import UTC, datetime
+from pathlib import Path
+
+from filelock import Timeout
+
+from .compute_draft import check_row, field, local, proof, require, undispatched
+from .env_access import _HANDLE, RECHECK_S
+from .errors import BridgeError
+
+
+def result(home, worker=None, *, state="observed", reason="lease_observed"):
+    prefix = ["dot_bridge", "--codex-home", str(home.resolve()), "compute"]
+    return {
+        "schema": "compute/1",
+        "state": state,
+        "reason": reason,
+        "profile": str(home.resolve()),
+        "handle": worker,
+        "class": None,
+        "backend": None,
+        "route_requested": None,
+        "route_chosen": None,
+        "route_reason": None,
+        "routes": {},
+        "checks": {},
+        "allocated_at": None,
+        "requested_expires_at": None,
+        "service_expires_at": None,
+        "expires_at": None,
+        "remaining_seconds": None,
+        "short_grant": None,
+        "timer": None,
+        "checkpoint": None,
+        "worker": None,
+        "retry_after_s": None,
+        "ssh_argv": None,
+        "attach_argv": None,
+        "recovery_argv": None,
+        "worker_action_argv": None,
+        "next_argv": prefix + ["ls"],
+    }
+
+
+def input_failure(argv, exc):
+    from .profiles import resolve_profile
+
+    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False, exit_on_error=False)
+    for flag in ("--codex-home", "--profile", "--config"):
+        parser.add_argument(flag)
+    try:
+        args, _ = parser.parse_known_args(argv)
+        ctx = resolve_profile(
+            codex_home=args.codex_home, profile=args.profile, config_path=args.config, require_existing_codex_home=False
+        )
+        out = result(ctx.codex_home, state="refused", reason=exc.code)
+    except (argparse.ArgumentError, BridgeError, OSError, ValueError):
+        out = result(Path.cwd(), state="refused", reason=exc.code)
+        out.update(profile=None, next_argv=["dot_bridge", "compute", "--help"])
+    out.update(
+        error=str(exc),
+        **{
+            key: exc.details[key]
+            for key in ("argument", "expected", "pre_admission", "rejected_value")
+            if key in exc.details
+        },
+    )
+    return out
+
+
+def timestamp(value):
+    try:
+        if isinstance(value, str):
+            date = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            if date.tzinfo is not None:
+                return date.timestamp()
+        if isinstance(value, dict):
+            seconds = value.get("seconds")
+            nanos = value.get("nanos", 0)
+            if re.fullmatch(r"-?[0-9]{1,12}", str(seconds)) and type(nanos) is int and 0 <= nanos < 10**9:
+                return int(seconds) + nanos / 10**9
+    except (ValueError, OverflowError, OSError):
+        pass
+    raise BridgeError("Invalid service lease deadline.", code="environment_unverified")
+
+
+def utc(seconds):
+    return datetime.fromtimestamp(seconds, UTC).isoformat().replace("+00:00", "Z")
+
+
+def lifetime(allocated, ttl, grant, now):
+    require(type(allocated) in (float, int) and math.isfinite(allocated), "Invalid allocation time.")
+    require(type(ttl) is int and ttl > 0, "Invalid compute lifetime.")
+    requested = allocated + ttl
+    effective = min(requested, grant)
+    try:
+        return dict(
+            allocated_at=utc(allocated),
+            requested_expires_at=utc(requested),
+            service_expires_at=utc(grant),
+            expires_at=utc(effective),
+            remaining_seconds=max(0, math.floor(effective - now)),
+            short_grant=grant < requested,
+        )
+    except (ValueError, OverflowError, OSError) as exc:
+        raise BridgeError("Invalid lease deadline.", code="environment_unverified") from exc
+
+
+def grant_deadline(manager, row):
+    env = row["environment_id"]
+    reply = manager.asb.unary("EnvironmentService/ReadEnvironmentSpec", {"environment_id": env}, timeout=20)
+    spec = field(reply, "spec")
+    require(field(spec, "environment_id", env) == env, "Lease changed.")
+    require(
+        field(spec, "source_config_id", row["environment_config_id"]) == row["environment_config_id"],
+        "Lease configuration changed.",
+    )
+    version = row["compute"]["publication"]["version"]
+    require(field(spec, "source_config_version_id", version) == version, "Lease configuration version changed.")
+    return timestamp(field(spec, "lease_expires_at"))
+
+
+def checkpoint_margin(row):
+    receipt = row["compute"].get("checkpoint") or {}
+    return max(60, 2 * receipt.get("duration_seconds", 0))
+
+
+def maintain(manager, worker, row, *, now=None):
+    """Run under this lease's operation lock after fresh ownership checks."""
+    from .compute_checkpoint import copy_outputs
+
+    now = time.time() if now is None else now
+    member = row["compute"]
+    grant = grant_deadline(manager, row)
+    deadline = grant
+    if "ttl_seconds" in member:
+        deadline = min(grant, row["create_at"] + member["ttl_seconds"])
+    local(manager, worker, row)
+    if now >= deadline:
+        row["state"] = "cleanup_pending"
+        manager._store(worker, row)
+        manager._stop(worker, row)
+        return True
+    previous = (member.get("checkpoint") or {}).get("verified_at", 0)
+    due = min(previous + 300, deadline - checkpoint_margin(row))
+    if due <= now and (previous < deadline - checkpoint_margin(row) or previous + 300 <= now):
+        member["checkpoint"] = copy_outputs(manager, worker, row)
+    tick = time.time()
+    next_copy = member["checkpoint"]["verified_at"] + 300 if member.get("checkpoint") else tick
+    member["timer"] = dict(last_tick=tick, next_due=min(deadline, next_copy, tick + RECHECK_S))
+    manager._store(worker, row)
+    return False
+
+
+def reap_running(manager, worker, *, dry_run):
+    """Check the original grant under the handle lock before requesting retirement."""
+    with nullcontext() if dry_run else manager._operation(worker):
+        row = manager.record(worker)
+        if row is None:
+            return False
+        check_row(manager, worker, row)
+        if row.get("state") != "running":
+            return row.get("state") == "cleanup_pending" or undispatched(row)
+        if not row["compute"].get("checkpoint_required"):
+            return False
+        proof(manager, worker, row)
+        deadline = grant_deadline(manager, row)
+        if "ttl_seconds" in row["compute"]:
+            deadline = min(deadline, row["create_at"] + row["compute"]["ttl_seconds"])
+        local(manager, worker, row)
+        if time.time() < deadline:
+            return False
+        if not dry_run:
+            row["state"] = "cleanup_pending"
+            manager._store(worker, row)
+        return True
+
+
+def projection(home, worker, row):
+    out = result(home, worker)
+    out.update({"class": "dot_draft", "backend": "cloud", "observed_at": utc(time.time())})
+    prefix = out["next_argv"][:-1]
+    out["checkpoint"] = row["compute"].get("checkpoint")
+    timer = row["compute"].get("timer")
+    if isinstance(timer, dict) and type(timer.get("last_tick")) in (int, float):
+        out["timer"] = {**timer, "live": 0 <= time.time() - timer["last_tick"] <= RECHECK_S * 2}
+    pending = row.get("state") == "cleanup_pending"
+    if pending:
+        out.update(state="pending", reason="cleanup_pending", recovery_argv=prefix + ["reap", worker])
+    out["next_argv"] = out["recovery_argv"] or prefix + ["status", worker]
+    return out
+
+
+def command(manager, action, worker, *, dry_run=False):
+    if action == "reap" and worker is None:
+        out = result(manager.home)
+        errors = {}
+        try:
+            rows = manager.records(errors=errors)
+        except BridgeError as exc:
+            out.update(state="refused", reason=exc.code)
+            return out, 1
+        items = []
+        for handle, row in rows.items():
+            if isinstance(row.get("compute"), dict) and (
+                row.get("state") == "cleanup_pending" or undispatched(row) or row["compute"].get("checkpoint_required")
+            ):
+                items.append(command(manager, action, handle, dry_run=dry_run))
+        out.update(results=[item for item, _ in items], errors=errors)
+        failed = any(code for _, code in items) or bool(errors)
+        if failed:
+            out.update(state="pending", reason="reap_incomplete")
+            out["next_argv"] = next((item["next_argv"] for item, code in items if code), out["next_argv"])
+        return out, int(failed)
+    if not isinstance(worker, str) or not _HANDLE.fullmatch(worker):
+        return result(manager.home, state="refused", reason="invalid_handle"), 2
+    out = result(manager.home, worker)
+    try:
+        row = manager.record(worker)
+        if row is None:
+            state = {"status": "observed", "checkpoint": "refused"}.get(action, "released")
+            out.update(state=state, reason="no_active_record")
+            return out, int(action == "checkpoint")
+        check_row(manager, worker, row)
+        out = projection(manager.home, worker, row)
+        if action in ("checkpoint", "down"):
+            with manager._operation(worker):
+                row = manager.record(worker)
+                if row is None:
+                    out.update(state="refused" if action == "checkpoint" else "released", reason="no_active_record")
+                    return out, int(action == "checkpoint")
+                check_row(manager, worker, row)
+                if action == "checkpoint":
+                    from .compute_checkpoint import copy_outputs
+
+                    require(row.get("state") == "running", "Checkpoint requires a running draft.")
+                    copy = copy_outputs(manager, worker, row)
+                    row["compute"].update(checkpoint=copy, checkpoint_required=True)
+                    manager._store(worker, row)
+                    out.update(checkpoint=copy, reason="checkpoint_verified")
+                    return out, 0
+                if row.get("state") == "running":
+                    local(manager, worker, row)
+                    row["compute"]["checkpoint_required"] = True
+                    row["state"] = "cleanup_pending"
+                    manager._store(worker, row)
+                out = projection(manager.home, worker, row)
+                manager._stop(worker, row)
+                out = result(manager.home, worker, state="released", reason="lease_reconciled")
+                out["checkpoint"] = row["compute"].get("checkpoint")
+                return out, 0
+        if action == "reap":
+            if row.get("state") != "cleanup_pending" and not undispatched(row):
+                if not reap_running(manager, worker, dry_run=dry_run):
+                    return out, 0
+                out.update(state="pending", recovery_argv=out["next_argv"][:-2] + ["reap", worker])
+                out["next_argv"] = out["recovery_argv"]
+            if dry_run:
+                out["reason"] = "would_recheck"
+                return out, 0
+            receipt = manager.gc(recheck=worker, compute_only=True)
+            if worker in receipt.get("absent", ()):
+                return result(manager.home, worker, state="released", reason="no_active_record"), 0
+            if worker in receipt.get("released", ()) and manager.record(worker) is None:
+                return result(manager.home, worker, state="released", reason="lease_reconciled"), 0
+            out.update(state="pending", reason="cleanup_pending")
+            return out, 1
+        if row.get("state") != "running":
+            if (
+                out["state"] == "pending"
+                and row["compute"].get("checkpoint_required")
+                and not row["compute"].get("final_copy")
+            ):
+                _, status = proof(manager, worker, row)
+                if status.get("phase") == "deleted":
+                    out["reason"] = "unrecovered_output"
+            return out, int(out["state"] == "pending")
+        proof(manager, worker, row, running=True)
+        grant = grant_deadline(manager, row)
+        local(manager, worker, row)
+        out["service_expires_at"] = utc(grant)
+        if "ttl_seconds" in row["compute"]:
+            out.update(lifetime(row.get("create_at"), row["compute"]["ttl_seconds"], grant, time.time()))
+            if out["short_grant"] or out["remaining_seconds"] <= checkpoint_margin(row):
+                out.update(state="degraded", reason="short_grant" if out["short_grant"] else "checkpoint_due")
+                out["next_argv"] = out["next_argv"][:-2] + ["checkpoint", worker]
+                return out, 1
+        else:
+            out["expires_at"] = out["service_expires_at"]
+            out["remaining_seconds"] = max(0, math.floor(grant - time.time()))
+            if row.get("create_at") is not None:
+                out["allocated_at"] = utc(row["create_at"])
+        return out, 0
+    except (BridgeError, OSError, ValueError, OverflowError, KeyError, TypeError, Timeout) as exc:
+        out.update(
+            state="pending" if out["recovery_argv"] else "refused",
+            reason=getattr(exc, "code", "environment_unverified"),
+        )
+        return out, 1
