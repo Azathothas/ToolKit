@@ -1741,6 +1741,8 @@ class Environments:
                 "publication": publication(self, ident, cfg),
             }
             if compute_request is not None:
+                if "guest_options" in compute_request:
+                    row["compute"]["guest_options"] = compute_request["guest_options"]
                 row["compute"].update(
                     ttl_seconds=compute_request["ttl_seconds"],
                     outputs=compute_request["outputs"],
@@ -2471,6 +2473,10 @@ class Environments:
 
                     try:
                         grant = grant_deadline(self, row)
+                        if "guest_options" in member:
+                            from .compute_lifecycle import renew_if_due
+
+                            grant = renew_if_due(self, worker, row, grant, time.time())
                     except FAILURES as exc:
                         record_failure(self, worker, row, exc)
                         raise

@@ -158,6 +158,16 @@ def exempt_exactly(values):
 def identity(manager, row, worker=None):
     """One exec: the guest boot id and lease host key (compared first), then the lease listener gate."""
     worker = worker or row["compute"]["generation"]
+    if "guest_options" in row["compute"]:
+        from . import compute_guest
+
+        observed = compute_guest.seen(manager, worker, row)
+        expected = row["compute"].get("ssh") or {}
+        require(
+            all(expected.get(k, observed[k]) == observed[k] for k in ("pid", "birth", "port")),
+            "Guest router restarted. Resume admission to certify its new listener.",
+        )
+        return observed
     seen = json.loads(shell(manager, row, ["/usr/bin/python3", "-IB", "-c", GUEST_IDENTITY, worker]))
     same_machine(row["compute"], seen)
     info = row["compute"].get("ssh") or {}
@@ -231,6 +241,11 @@ def origin(manager, row):
 
 
 def setup(manager, worker, row):
+    if "guest_options" in row["compute"]:
+        platform_key = access(manager, worker, row, refresh_guest=True)
+        from . import compute_guest
+
+        return compute_guest.setup(manager, worker, row, platform_key)
     platform_key = access(manager, worker, row)
     public = compute_keys.identity(manager.home, worker)
     receipt = json.loads(shell(manager, row, ["sh", "-c", START, "_", worker, public]))
@@ -280,10 +295,34 @@ def start_portal(manager, worker, row):
             with directory.stage("portal-token", token.encode(), overwrite=False) as (publish, _):
                 publish()
     require(re.fullmatch("[0-9a-f]{64}", token), "Invalid lease token.")
-    write_guest(manager, row, f"{guest_home(manager, row)}/{LEASE_DIR}/{worker}/portal-token", token.encode())
+    if "guest_options" in row["compute"]:
+        from .compute_guest import portal_token_file
+
+        portal_token_file(manager, worker, row, token)
+    else:
+        write_guest(manager, row, f"{guest_home(manager, row)}/{LEASE_DIR}/{worker}/portal-token", token.encode())
     port = compute_transport.port_number(row)
     info = row["compute"]["ssh"]
-    shell(manager, row, ["sh", "-c", RELAY, "_", worker, url, str(port), str(info["pid"]), info["birth"]])
+    if "guest_options" in row["compute"]:
+        from .compute_guest import KIT, execute
+
+        execute(
+            manager,
+            row,
+            [
+                "python3",
+                "-IB",
+                "-c",
+                (KIT / "portal.py").read_text(encoding="utf8"),
+                worker,
+                url,
+                str(info["pid"]),
+                info["birth"],
+            ],
+            30,
+        )
+    else:
+        shell(manager, row, ["sh", "-c", RELAY, "_", worker, url, str(port), str(info["pid"]), info["birth"]])
     local(manager, worker, row)
     row["compute"]["ssh"]["origin"] = url
     manager._store(worker, row)
@@ -295,10 +334,32 @@ SUFFIX = ".dbr"
 
 
 def handle_of(host):
-    """A lease handle from `env-…` or `env-….dbr` (the ssh_config host form)."""
+    """A lease handle from `env-â€¦` or `env-â€¦.dbr` (the ssh_config host form)."""
     name = host[: -len(SUFFIX)] if isinstance(host, str) and host.endswith(SUFFIX) else host
     require(isinstance(name, str) and re.fullmatch(r"env-[a-f0-9]{32}", name), "Invalid compute host.")
     return name
+
+
+GUEST_NAME = re.compile(r"[1-9][0-9]*v[0-9]+g[1-9][0-9]*d-dots-draft-[0-9]{17}")
+
+
+def guest_aliases(rows):
+    result = {}
+    for handle, row in rows.items():
+        name = ((row.get("compute") or {}).get("uml_identity") or {}).get("name")
+        if isinstance(name, str) and len(name) <= 63 and GUEST_NAME.fullmatch(name):
+            require(name not in result, "Ambiguous guest name.")
+            result[name] = handle_of(handle)
+    return result
+
+
+def resolve_handle(manager, host):
+    value = host.removesuffix(SUFFIX) if isinstance(host, str) else ""
+    if GUEST_NAME.fullmatch(value):
+        worker = guest_aliases(manager.records()).get(value)
+        require(worker, "Unknown guest name.")
+        return worker
+    return handle_of(host)
 
 
 def dot_bridge_argv(home):
@@ -369,12 +430,16 @@ def known_host(manager, host):
     return f"{host} {pinned}"
 
 
-def ssh_config(home):
+def ssh_config(home, rows=None):
     """An Include-able stanza: stock ssh, scp and rsync reach a lease as HANDLE.dbr with the pinned key."""
     base = dot_bridge_argv(home)
     keys = (home.resolve() / ".dot_bridge" / "compute-ssh").as_posix()
+    aliases = []
+    for name, worker in sorted(guest_aliases(rows or {}).items()):
+        aliases.extend([f"Host {name}{SUFFIX}", f'    IdentityFile "{keys}/{worker}{SUFFIX}/client"'])
     return "\n".join(
         [
+            *aliases,
             f"Host *{SUFFIX}",
             "    User agent",
             f'    IdentityFile "{keys}/%n/client"',
@@ -502,7 +567,13 @@ def transfer_probe(manager, worker, row, route):
     finally:
         try:
             with compute_transport.route_phase(route, "cleanup"):
-                shell(manager, row, ["sh", "-c", CLEANUP_PROGRAM, "_", path])
+                cleanup_argv = ["sh", "-c", CLEANUP_PROGRAM, "_", path]
+                if "guest_options" in row.get("compute", {}):
+                    from .compute_guest import direct
+
+                    require(direct(manager, row, cleanup_argv).get("exit_code") == 0, "Guest probe cleanup failed.")
+                else:
+                    shell(manager, row, cleanup_argv)
         except Exception as cleanup:
             if primary is None:
                 raise

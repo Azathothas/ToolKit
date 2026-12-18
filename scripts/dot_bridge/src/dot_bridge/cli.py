@@ -524,12 +524,27 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         help="Allocate an owned draft and verify its SSH routes.",
     )
     up.add_argument("--config", "--config-name", dest="config_name", help="Exact owned configuration name.")
+    up.add_argument("--net", choices=("passt", "podnet"), help="UML guest network (default: passt).")
+    up.add_argument("--size", help="Explicit UML allocation such as 4v24g53d.")
+    up.add_argument("--ram-percent", type=int, choices=(80, 90), help="UML guest RAM share (default: 80).")
+    up.add_argument(
+        "--persistent-tailnet", action="store_true", help="Enroll a persistent, single-use tagged UML node."
+    )
+    up.add_argument("--plain", action="store_true", help="Use the existing container SSH mode.")
     up.add_argument("--ttl", default="2h", help="Maximum lifetime from allocation, for example 90m.")
     up.add_argument(
         "--output", action="append", help="Workspace-relative checkpoint output. Repeat for multiple paths."
     )
     up.add_argument("--route", choices=routes, default="auto", help="Preferred SSH route.")
     up.add_argument("--resume", metavar="HANDLE", help="Verify an existing compute allocation again.")
+    guest = compute_actions.add_parser(
+        "guest-up", parents=[sub_globals], help="Manage the UML guest of an owned draft."
+    )
+    guest.add_argument("handle", help="Compute lease handle.")
+    guest.add_argument("guest_action", choices=("up", "stop", "restart", "kill", "status", "ident"))
+    guest.add_argument("--net", choices=("passt", "podnet"), help="Guest network selected on first boot.")
+    guest.add_argument("--ram-percent", type=int, choices=(80, 90), help="Guest share of the container memory limit.")
+    guest.add_argument("--size", help="Explicit allocation such as 4v24g53d.")
     for verb, description in (("ssh", "Open SSH or run the command after --."), ("attach", "Attach to tmux main.")):
         session = compute_actions.add_parser(verb, parents=[sub_globals], help=description)
         session.add_argument("handle", help="The compute lease handle.")
@@ -958,6 +973,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     )
     ce_update.add_argument(
         "--config-name", help="Update compute's own configuration ('dot-bridge compute'); never the shared one."
+    )
+    ce_update.add_argument(
+        "--guest-inbox", help="Directory of pinned private UML inputs for the dedicated compute bake."
     )
     ce_update.add_argument("--if-release", help="Require the published revision offered by cloudenv verify.")
     cesub.add_parser(
@@ -2886,6 +2904,10 @@ def main(argv: list[str] | None = None) -> int:
                         sys.stdout.write(ready_line(report) + "\n")
                         sys.stdout.flush()
                         report = None
+                elif args.compute_action == "guest-up":
+                    from .compute_guest import command as guest_command
+
+                    report, code = guest_command(manager, args)
                 elif args.compute_action == "proxy":
                     from .compute_session import proxy
 
@@ -2909,7 +2931,7 @@ def main(argv: list[str] | None = None) -> int:
                 elif args.compute_action == "ssh-config":
                     from .compute_session import ssh_config
 
-                    sys.stdout.write(ssh_config(pctx.codex_home))
+                    sys.stdout.write(ssh_config(pctx.codex_home, manager.records()))
                     report, code = None, 0
                 elif args.compute_action in ("ssh", "attach"):
                     from .compute_admission import connect
@@ -2947,17 +2969,20 @@ def main(argv: list[str] | None = None) -> int:
             if args.command == "cloudenv":
                 from .cloud_worker_env import cloudenv_command
 
-                payload, code = cloudenv_command(
-                    asb,
-                    pctx.codex_home,
-                    args.cloudenv_verb,
-                    expected_upgrade=getattr(args, "if_release", None),
-                    config_name=getattr(args, "config_name", None),
-                    value=getattr(args, "selection", None),
-                    wait=not getattr(args, "no_wait", False),
-                    timeout_s=float(getattr(args, "timeout", 1800.0)),
-                    show_ids=bool(getattr(args, "show_ids", False)),
-                )
+                from .compute_guest_bake import requested
+
+                with requested(args):
+                    payload, code = cloudenv_command(
+                        asb,
+                        pctx.codex_home,
+                        args.cloudenv_verb,
+                        expected_upgrade=getattr(args, "if_release", None),
+                        config_name=getattr(args, "config_name", None),
+                        value=getattr(args, "selection", None),
+                        wait=not getattr(args, "no_wait", False),
+                        timeout_s=float(getattr(args, "timeout", 1800.0)),
+                        show_ids=bool(getattr(args, "show_ids", False)),
+                    )
                 _emit(payload, as_json=args.as_json)
                 return code
             if args.command == "workers":

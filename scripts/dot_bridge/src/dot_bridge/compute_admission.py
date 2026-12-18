@@ -89,7 +89,7 @@ def prefix(manager):
 def remote(manager, worker, row, route, argv, check=True, **kwargs):
     """One of compute's own commands over SSH (never a user command): guarded against platform state."""
     compute_session.require_no_platform_state(*argv)
-    result = compute_session.ssh(manager, worker, row, route, argv, capture_output=True, timeout=100, **kwargs)
+    result = compute_session.ssh(manager, worker, row, route, argv, capture_output=True, timeout=kwargs.pop("timeout", 100), **kwargs)
     require(result.returncode == 0 or not check, "SSH command failed.")
     return result.stdout.decode().strip()
 
@@ -254,6 +254,11 @@ def guest_checks(manager, worker, row, route):
     tools = {}
 
     def inventory():
+        if "guest_options" in row["compute"]:
+            from .compute_guest import tool_inventory
+
+            tools.update(tool_inventory(manager, worker, row, route, R4_TOOLS + R5_TOOLS))
+            return
         expected = row["compute"]["publication"]["manifest"]
         names = ",".join(R4_TOOLS + R5_TOOLS)
         port = str(compute_transport.port_number(row))
@@ -272,15 +277,21 @@ def guest_checks(manager, worker, row, route):
     def network():
         clock_check(lambda: clock_sample(manager, worker, row, route))
         # Traversal of the platform proxy, measured: the CONNECT reply through the session's proxy setting.
-        reply = command(["sh", "-c", NETWORK_PROGRAM]).split()
-        require(reply[:1] == ["200"] and reply[1:2] == ["200"], "Proxy traversal unverified.")
+        if row.get("compute", {}).get("guest_net") == "podnet":
+            command(["curl", "-fsSL", "--max-time", "20", "-o", "/dev/null", "https://example.com/"])
+        else:
+            reply = command(["sh", "-c", NETWORK_PROGRAM]).split()
+            require(reply[:1] == ["200"] and reply[1:2] == ["200"], "Proxy traversal unverified.")
 
     checks = {"R3": observe(tmux)}
     inventoried = observe(inventory)
     checks["R4"] = observe(usable) if inventoried["ok"] else inventoried
     checks["R5"] = observe(versions) if inventoried["ok"] else inventoried
     checks["R6"] = observe(network)
-    checks["R7"] = observe(lambda: command(["sh", "-lc", 'test "$(id -un)" = agent && test "$(rootbox id -u)" = 0']))
+    privilege = "sudo -n" if "guest_options" in row.get("compute", {}) else "rootbox"
+    checks["R7"] = observe(
+        lambda: command(["sh", "-lc", f'test "$(id -un)" = agent && test "$({privilege} id -u)" = 0'])
+    )
     return checks
 
 
@@ -396,8 +407,8 @@ def derive(manager, worker, row):
         out.update(
             state="ready" if ok else "degraded",
             reason="ready" if ok else "readiness_stale",
-            ssh_argv=pre + ["ssh", worker, "--route", chosen],
-            attach_argv=pre + ["attach", worker, "--route", chosen],
+            ssh_argv=pre + ["ssh", out.get("guest_name") or worker, "--route", chosen],
+            attach_argv=pre + ["attach", out.get("guest_name") or worker, "--route", chosen],
         )
         out["next_argv"] = out["ssh_argv"] if ok else pre + ["up", "--resume", worker]
     else:
@@ -599,7 +610,7 @@ def _authority(row):
 def _authorize(manager, host, purpose):
     from .registry import process as bridge_env
 
-    worker = compute_session.handle_of(host)
+    worker = compute_session.resolve_handle(manager, host)
     token = bridge_env.get(compute_session.TICKET_ENV)
     row = manager.record(worker)
     require(row and row.get("state") == "running", "Compute lease is unavailable.")
@@ -743,16 +754,37 @@ def admit(manager, worker, row):
     local(manager, worker, row)
     member["grant"] = grant
     manager._store(worker, row)
-    compute_session.shell(manager, row, ["mkdir", "-p", "/workspace/outputs"])
-    member["checkpoint_required"] = True
-    manager._store(worker, row)
+    uml = "guest_options" in member
+    if not uml:
+        compute_session.shell(manager, row, ["mkdir", "-p", "/workspace/outputs"])
+        member["checkpoint_required"] = True
+        manager._store(worker, row)
     if grant < row["create_at"] + member["ttl_seconds"] or min(
         grant, row["create_at"] + member["ttl_seconds"]
     ) <= time.time() + compute_lifecycle.checkpoint_margin(row):
-        member["checkpoint"] = compute_checkpoint.copy_outputs(manager, worker, row)
-        manager._store(worker, row)
+        if member.get("checkpoint_required"):
+            member["checkpoint"] = compute_checkpoint.copy_outputs(manager, worker, row)
+            manager._store(worker, row)
         return False
     compute_session.setup(manager, worker, row)
+    if uml:
+        from . import compute_guest
+
+        made = compute_guest.direct(
+            manager,
+            row,
+            [
+                "sh",
+                "-c",
+                'sudo install -d -o agent -g agent /workspace/outputs && mkdir -p "$HOME/$1" && '
+                "(tmux has-session -t =main 2>/dev/null || tmux new-session -d -s main) && sync",
+                "_",
+                f"{compute_session.LEASE_DIR}/{worker}",
+            ],
+        )
+        require(made.get("exit_code") == 0, "UML guest output directory unverified.")
+        member["checkpoint_required"] = True
+        manager._store(worker, row)
     if member.get("admission") != "admitted":
         member["admission"] = "certifying"
     # compute proxy and known-host serve this pass's certification traffic only: its ticket never leaves this
@@ -794,6 +826,22 @@ def certification(manager, worker, row):
     checks["R2"] = dict(ok=complete, at=time.time(), reason="verified" if complete else "route_unverified")
     if complete:
         checks.update(guest_checks(manager, worker, row, available[0]))
+        if "guest_options" in member:
+            from .compute_guest import KIT
+            from .compute_guest_tailnet import enroll
+
+            verified_clients = []
+
+            def tls():
+                output = remote(manager, worker, row, available[0], ["sh", "-s"],
+                                input=(KIT / "tls_drill.sh").read_bytes(), timeout=300)
+                verified_clients.extend(line.removeprefix("compute-tls-ok ") for line in output.splitlines()
+                                        if line.startswith("compute-tls-ok "))
+                require(verified_clients == ["curl", "python", "requests", "node", "pip", "uv", "docker"],
+                        "Incomplete guest TLS drill.")
+
+            checks["guest_tls"] = {**observe(tls), "clients": verified_clients}
+            checks["guest_tailnet"] = observe(lambda: enroll(manager, worker, row, available[0]))
     else:
         checks.update({f"R{i}": dict(ok=False, at=time.time(), reason="no_verified_route") for i in range(3, 8)})
     local(manager, worker, row)
@@ -826,6 +874,8 @@ def commit(manager, worker, before):
     checks = {k: v for k, v in member.get("checks", {}).items() if k != "R8"}
     r8 = timer_check(member, row)
     passed = all(checks.get(f"R{i}", {}).get("ok") for i in range(1, 8)) and r8["ok"]
+    if "guest_options" in member:
+        passed = passed and all(checks.get(key, {}).get("ok") for key in ("guest_tailnet", "guest_tls"))
     if passed:
         # The live proof fences the stored row, so nothing is changed in memory before it returns.
         evidence = AdmissionEvidence.read(manager, worker, row)
@@ -902,6 +952,20 @@ def launch(manager, args):
                 "route": args.route,
                 "outputs": compute_checkpoint.paths(args.output or ["outputs"]),
             }
+            if not getattr(args, "plain", True):
+                size = getattr(args, "size", None)
+                require(
+                    size is None or re.fullmatch(r"[1-9][0-9]*v[1-9][0-9]*g[1-9][0-9]*d", size),
+                    "Invalid guest size. Use a value such as 4v24g53d.",
+                )
+                request["guest_options"] = dict(
+                    net=getattr(args, "net", None) or "passt",
+                    ram_percent=getattr(args, "ram_percent", None) or 80,
+                    size=size,
+                    persistent=getattr(args, "persistent_tailnet", False),
+                )
+            elif any(getattr(args, k, None) for k in ("size", "net", "ram_percent", "persistent_tailnet")):
+                raise BridgeError("Guest settings require UML mode.", code="invalid_input")
             allocation = manager.start(draft=True, compute_config=name, compute_request=request)
             worker = allocation["worker"]
         from .compute_maintenance import spawn
@@ -952,7 +1016,7 @@ def launch(manager, args):
 
 
 def connect(manager, args):
-    worker = args.handle
+    worker = compute_session.resolve_handle(manager, args.handle)
     out = compute_lifecycle.result(manager.home, worker, state="refused", reason="unverified_lease")
     derived = None
     try:

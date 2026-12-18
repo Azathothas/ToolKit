@@ -1,0 +1,142 @@
+import base64
+import json
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from dot_bridge import compute_checkpoint as checkpoint
+from dot_bridge import compute_guest as guest
+from dot_bridge import compute_guest_bake as bake
+from dot_bridge import compute_guest_tailnet as node
+from dot_bridge import compute_session as session
+from dot_bridge.errors import BridgeError
+from dot_bridge.guest_kit import endpoint, release_cache
+
+HANDLE = "env-" + "a" * 32
+NAME = "4v25g54d-dots-draft-20261219000000000"
+
+
+def test_guest_alias_keeps_private_identity_in_lease_directory(tmp_path):
+    records = {HANDLE: {"compute": {"uml_identity": {"name": NAME}}}}
+    manager = Mock()
+    manager.records.return_value = records
+    assert session.resolve_handle(manager, NAME + ".dbr") == HANDLE
+    config = session.ssh_config(tmp_path, records)
+    assert f"Host {NAME}.dbr" in config and f"/{HANDLE}.dbr/client" in config
+    with pytest.raises(BridgeError):
+        session.guest_aliases({**records, "env-" + "b" * 32: records[HANDLE]})
+
+
+def test_publish_never_stages_private_inputs_on_shared_configuration(tmp_path):
+    args = SimpleNamespace(
+        guest_inbox=tmp_path, cloudenv_verb="update", config_name="dot-bridge cloud worker", no_wait=False
+    )
+    with pytest.raises(BridgeError), bake.requested(args):
+        pytest.fail("entered a shared configuration bake")
+
+
+def test_corrupt_kit_refused_before_any_bake(tmp_path):
+    (tmp_path / "setup.sh").write_bytes(b"changed")
+    with pytest.raises(BridgeError, match="digest mismatch"):
+        bake.inputs(tmp_path)
+
+
+def test_release_cache_only_accepts_pinned_public_sources():
+    digest = "a" * 64
+    base = "https://github.com/PodUtils/podos/releases/download/rel"
+    assert release_cache.releases(f"url={base}\nfile=linux {digest} a") == {base + "/a": digest}
+    with pytest.raises(ValueError):
+        release_cache.releases(f"url={base}\nfile=linux {digest} https://elsewhere.example/a")
+
+
+def test_router_requires_complete_loopback_only_tcp_tables(tmp_path):
+    head = " sl local_address rem_address st tx rx tr tm uid inode\n"
+    row = "0: 0100007F:07E6 00000000:0000 0A 0 0 0 0 0 42\n"
+    (tmp_path / "tcp").write_text(head + row)
+    with pytest.raises(FileNotFoundError):
+        endpoint.listeners(tmp_path)
+    (tmp_path / "tcp6").write_text(head)
+    assert endpoint.listeners(tmp_path) == {"socket:[42]"}
+    (tmp_path / "tcp").write_text(head + row.replace("0100007F", "00000000"))
+    with pytest.raises(ValueError, match="outside loopback"):
+        endpoint.listeners(tmp_path)
+
+
+@pytest.mark.parametrize("persistent", [False, True])
+def test_enroll_sends_only_a_one_use_key_to_the_guest_stdin(monkeypatch, persistent):
+    service = Mock()
+    service.config = SimpleNamespace(
+        tag="tag:compute",
+        tailbridge_url="https://fixture.invalid/install",
+        tailbridge_sha256="d" * 64,
+        control_relay=None,
+        derp_ws_stock=False,
+        fallback=None,
+        key_expiry_s=300,
+    )
+    api = service.require_api.return_value
+    api.tagged_devices.return_value = []
+    api.mint_key.return_value = ("test-key-id", "fixture-single-use")
+    service._confirm_owned.return_value = True
+    monkeypatch.setattr(node, "workers", lambda manager: service)
+    monkeypatch.setattr(node, "local", lambda *a, **kw: None)
+    calls = []
+
+    def ssh(manager, worker, row, route, argv, **kw):
+        calls.append((argv, kw["input"]))
+        data = json.dumps({"BackendState": "Running", "Self": {"ID": "node-fixture", "Tags": ["tag:compute"]}})
+        return SimpleNamespace(returncode=0, stdout=data.encode())
+
+    monkeypatch.setattr(session, "ssh", ssh)
+    manager = Mock()
+    row = {"compute": {"uml_identity": {"name": NAME}, "guest_options": {"persistent": persistent}}}
+    assert node.enroll(manager, HANDLE, row, "portal") == "joined"
+    assert api.mint_key.call_args.kwargs["persistent"] is persistent
+    assert len([1 for argv, stdin in calls if stdin == b"fixture-single-use"]) == 1
+    assert all("fixture-single-use" not in str(argv) for argv, stdin in calls)
+    assert "fixture-single-use" not in json.dumps(row)
+    api.revoke_key.assert_called_once_with("test-key-id")
+    record = row["compute"]["guest_node"]
+    assert record["node_sha"] == node.tw.sha("node-fixture")
+    service._delete_node.return_value = {"verified_gone": False}
+    with pytest.raises(BridgeError):
+        node.retire(manager, HANDLE, row)
+    assert not record.get("verified_gone")
+    service._delete_node.return_value = {"verified_gone": True}
+    service.api.device_status.return_value = 200
+    with pytest.raises(BridgeError):
+        node.retire(manager, HANDLE, row)
+    service.api.device_status.return_value = 404
+    node.retire(manager, HANDLE, row)
+    assert record["verified_gone"]
+
+
+def test_checkpoint_reads_the_uml_guest_even_if_container_has_a_same_named_file(monkeypatch):
+    manager = Mock()
+    row = {"compute": {"guest_options": {}}}
+    monkeypatch.setattr(checkpoint, "proof", lambda *a, **kw: None)
+    probe = Mock(return_value={"exit_code": 0, "stdout": base64.b64encode(b"guest").decode()})
+    monkeypatch.setattr(guest, "direct", probe)
+    assert checkpoint.read_part(manager, HANDLE, row, "/home/agent/part", 5) == b"guest"
+    assert probe.call_args.args[2][-4:] == ["/home/agent/part", "0", "5", "5"]
+    manager.service.read_file.assert_not_called()
+
+
+def test_kit_payload_contains_only_public_implementation():
+    contents = guest.payload()
+    assert {"setup.sh", "kit.pin", "authorized_keys", "proxy-ca.pem"}.isdisjoint(contents)
+    assert {"guest-up", "endpoint.py", "pins.env", "release_cache.py", "tls_drill.sh"} <= contents.keys()
+
+
+def test_public_cli_defaults_to_uml_and_preserves_the_plain_option():
+    from dot_bridge.cli import _build_parser
+
+    parser = _build_parser()
+    args = parser.parse_args(["compute", "up"])
+    assert not args.plain and args.net is None and args.ram_percent is None
+    assert parser.parse_args(["compute", "up", "--plain"]).plain
+    args = parser.parse_args(["compute", "up", "--net", "podnet", "--ram-percent", "90", "--size", "2v8g20d",
+                              "--persistent-tailnet"])
+    assert (args.net, args.ram_percent, args.size, args.persistent_tailnet) == ("podnet", 90, "2v8g20d", True)
+
