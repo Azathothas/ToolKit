@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close named MCP workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=bec3b4506734a1efb7a0b82008a01bdce23972963ec5d076160fd9c2e8cd1d7c -->
+<!-- bridge-sha256: PinnedSha256=8e6246935552cb7d93118188187fece471f3575504411d0391b07ee283c2def0 -->
 
 # dot-bridge
 
@@ -11,7 +11,7 @@ Use dot-bridge for agent_spawn. Choose dot-bridge-operator for gateways. Choose 
 
 Before delegation, check tools/list and agent_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. Workers use their own shell.
 
-Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.12#subdirectory=scripts/dot_bridge"`. For an upgrade, add `--force` after `install`. For a checkout, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the ToolKit root.
+Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.13#subdirectory=scripts/dot_bridge"`. For an upgrade, add `--force` after `install`. For a checkout, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the ToolKit root.
 
 Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Run `dot_bridge post-install --dry-run` for each CLI home. Review the plan. Run `dot_bridge post-install`. Restart running gateways and affected clients.
 
@@ -120,7 +120,7 @@ On the client, pass `effort` to `agent_spawn` or a single assignment.
 The gateway operator sets the default with `--default-effort` or `DOT_BRIDGE_DEFAULT_EFFORT`. The flag takes priority.
 
 For delegation, call `agent_capabilities()`. Check enabled backends, models, efforts, context windows and limits.
-Check `status` for pending, stale or partial results. Check `models_age_s` for catalog age. For a large catalog, check `model_names` for other models.
+Check `status` for pending, stale or partial results. The default catalog is in `models`. Use `refresh=true` for `models_age_s` and the other catalog views.
 
 Call `agent_capabilities(refresh=true)` for full model rows, overhead, examples, cloud checks and the managed container slot. Use `agent_capabilities(slot_only=true)` to check just the managed fork slot. Check `retry_after_s` during cooldown.
 
@@ -490,8 +490,10 @@ Check `status` on short receipts. Detailed failures give `error_code`. Refusals 
 ## Version
 
 <!-- agent_spec:begin stamp -->
-Tool spec `6193df8c0761`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
+Tool spec `d70a86915c9c`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
 <!-- agent_spec:end stamp -->
+
+By default, `agent_wait` includes answer pages, which can consume thousands of characters of context. Pass `include_text=false` for a short preview and read the answer with `agent_result`. If a receipt lists `files_incomplete`, use `allow_partial=true` with `extract_files` to recover files that open and close cleanly at the top level. Content inside a malformed or incomplete block is skipped. Execute `repair_call` to request the rest.
 
 ## Permissions and privacy
 
@@ -561,7 +563,7 @@ Check `defaults.model_status` and `defaults.model_observed_at`. `defaults.accept
 
 Account observations stay fresh for one hour. A refusal can affect default selection for six hours. Run `dot_bridge recovery reconcile REF` with `defaults.clear_ref` to clear that refusal. A later acceptance also clears it.
 
-Check `models_source` and `models_age_s` for cached catalog results. Follow `next_call` once. If the refresh still lacks current evidence, run `dot_bridge doctor`.
+With `refresh=true`, check `models_source` and `models_age_s` for cached catalog results. Follow `next_call` once. If the refresh still lacks current evidence, run `dot_bridge doctor`.
 
 Cached and refreshed replies list every catalog entry in `models`. Call `agent_capabilities(refresh=true)` for model settings, examples, overhead and cloud details. This waits for quota, fork and cloud probes. The model catalog can refresh in the background.
 
@@ -569,11 +571,11 @@ If cloud data is missing, `capability_cache.cloud_config_last_known` can show pr
 
 Use `agent_capabilities(slot_only=true)` for the account fork slot alone. Check `retry_after_s` before retrying. The slot check excludes drafts.
 
-Read `freshness` per section. A catalog refresh and a capability snapshot have independent ages. A retry decision includes `retry_after_s`.
+Detailed replies give `freshness` by section. The catalog and capability caches have independent ages. A retry decision includes `retry_after_s`.
 
 Check `settings_paths` for requested and confirmed fields per operation. Spawn reports selected settings in `helper_settings` for a batch. Check `confirmation_fields` for results. Use verbose waits and results for `settings.requested`.
 
-Use a relative directory for `agent_result.dest`. Read `confirmed` on compact results and `assignments[].confirmed` on batch results. For details, call `agent_result` with `verbose=true`. Look up each worker by name in `settings.confirmed`.
+Use a relative directory for `agent_result.dest`. Read `confirmed` on compact results and `assignments[].confirmed` on batch results. Roster rows give each member's line at `assignment_status.<name>.confirmed`. For details, call `agent_result` with `verbose=true`. Look up each worker by name in `settings.confirmed`.
 
 `agent_capabilities({})`
 
@@ -756,7 +758,7 @@ Check availability for `expected_generation_id, files, force, interrupt, message
 
 ### agent_spawn
 
-`Start name+prompt or assignments (<first assignment>-batch). Dot credits. 4 assignments per spawn, 8 running workers total (fork_capacity). Lost reply? Reuse request_key.`
+`Start name+prompt or assignments (<first assignment>-batch). Dot credits. 4 assignments per spawn, 8 running, 2 forking (fork_capacity). Lost reply? Reuse request_key.`
 
 Use paths or inline objects for `files`. Worker network access is proxied unless disabled.
 
@@ -794,7 +796,7 @@ Check availability for `allow_writes, assignments, backend, context_window, effo
 
 ### agent_wait
 
-`Collect pending. total_bytes in UTF-8.`
+`Collect pending text pages. UTF-8 total_bytes.`
 
 After 60 seconds without a worker event following admission, `stream_status=no_events` flags silence. The turn can still finish. Its execution deadline stays in force. Check `counts` for completed, failed and cancelled members. `failed` includes `outputs_incomplete`. Count `needs_input` separately. Ignore questions with `question_current=false`.
 
@@ -807,6 +809,8 @@ Pending or interrupted receipts can show `delivery=redelivered` in the same sess
 `first_delivered_at` records the first collection time in UTC. `first_delivered_by` gives the session label. Legacy receipts can show a null time and an unknown label. Confirm an interruption and its recovered answer separately. Both share one claim.
 
 Check `undelivered` and `unread_turn_count` across all turns. Resume `first_read` with `ack=true`. If a name fails validation, check `valid_names` before retrying.
+
+Default waits include answer pages, which can be large.
 
 Use `include_text=false` for short receipts with status and UTF-8 `total_bytes`. Add `verbose=true` for `total_chars`, `first_line`, delivery details and `timing_scope`. Compact text keeps decision fields and a pinned `detail_call`. Compact ready waits omit empty `agents`, `closed` and `unknown` lists. Incomplete outputs keep their error and retry guidance. Follow the member's `next_call` to read long questions or repair files.
 

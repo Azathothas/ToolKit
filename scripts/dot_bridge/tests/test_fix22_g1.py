@@ -524,11 +524,16 @@ def test_polaris_bad_files(dispatcher, tmp_path):
         options = dict(name=member, last_successful=True)
         raw = call(d, "result", **options)
         assert raw["name"] == member and raw["batch"] == "verify" and "assignments" not in raw
-        assert raw["status"] == "invalid_files" and raw["artifact_validation"] == "invalid"
+        assert raw["status"] == ("outputs_incomplete" if member == "verifylib" else "invalid_files")
+        assert raw["artifact_validation"] == "invalid"
         assert raw["selected_turn"] == number and not raw["skipped_turns"]
         assert not raw["retry_safe"] and "agent_wait" not in raw["error"]
-        refused = tool(d, "result", name=member, turn=number, extract_files=True, save_to="raw", allow_partial=True)
-        assert refused["isError"] and not (tmp_path / "raw").exists()
+        extracted = tool(d, "result", name=member, turn=number, extract_files=True, save_to=member, allow_partial=True)
+        if member == "verifylib":
+            assert extracted["structuredContent"]["files_incomplete"] == ["broken.txt"]
+            assert (tmp_path / "good.txt").read_bytes() == b"Good\n"
+        else:
+            assert extracted["isError"] and not (tmp_path / member).exists()
         reply = tool(d, "result", **options, extract_files=True, dest="previous", ack=True)
         saved = reply["structuredContent"]
         assert saved["status"] == "historical" and saved["selected_turn"] == 1
@@ -876,7 +881,8 @@ def test_inspect_malformed_only_turn(dispatcher):
     inspection = call(d, "result", name="team", last_successful=True)
     assert (
         inspection["selected_turn"] == 1
-        and inspection["status"] == "invalid_files"
+        and inspection["status"] == "outputs_incomplete"
+        and inspection["files_incomplete"] == ["missing-end.txt"]
         and inspection["artifact_validation"] == "invalid"
     )
     assert inspection["next_call"] is None and not inspection["retryable"]

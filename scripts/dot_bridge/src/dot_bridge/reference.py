@@ -134,12 +134,15 @@ The bridge checks the stream and `ListTurns` for structured `USAGE_LIMIT_EXCEEDE
 Tool output alone cannot trigger a refusal. Before streaming, `dot_worker_limit` gives HTTP 400.
 During streaming, check the error event. Codex quota refusals use `insufficient_quota`.
 
-The bridge reads a clock without a zone as UTC (ASSUMED).
-Check `reset_at`, `reset_source` and `reset_precision`. The bridge blocks new work until reset.
+A zone-less clock is read in this PC time zone.
+Check `reset_at`, `reset_source` and `reset_precision`.
+A probe becomes eligible at that time or after one hour.
 Eligible pool requests can move to another member.
 
-Without a clock, the delay starts at 10 minutes. Repeated refusals double it to 60 minutes (ASSUMED policy values).
-Check `retry_after` and `probe_due`. One request can probe when the delay expires.
+Without a clock, the delay starts at 10 minutes. Repeated typed refusals double the local delay to 60 minutes.
+Check `retry_after` and `probe_due`. Homes with the same account and user share one probe.
+A refusal expires after one hour without fresh evidence.
+A pending probe has a separate ten-minute reservation.
 
 To try once, set `force=true` on `agent_spawn` or `agent_send`.
 For the gateway, send `x-dot-bridge-force: 1`.

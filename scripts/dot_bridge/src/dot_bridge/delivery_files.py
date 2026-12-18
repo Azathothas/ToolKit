@@ -4,16 +4,16 @@
 import base64
 import hashlib
 
-from .result_files import ResultFileError, check_extraction_paths, file_blocks
+from .result_files import ResultFileError, check_extraction_paths, file_block_spans, file_blocks
 
 
-def blocks(store, row, member, number, body):
+def blocks(store, row, member, number, body, *, incomplete=None):
     from .retained_inputs import read
 
     def attachment(path, binary):
         return read(store, row, member, number, path, binary, source=True)
 
-    return file_blocks(body, attachment=attachment)
+    return file_blocks(body, attachment=attachment, incomplete=incomplete)
 
 
 def verify_bytes(files, checks):
@@ -34,9 +34,9 @@ def _digest(content):
     return hashlib.sha256(content if isinstance(content, bytes) else content.encode()).hexdigest()
 
 
-def _digests(store, row, member, number, body):
+def _digests(store, row, member, number, body, *, incomplete=None):
     try:
-        files = [(b.path, b.content) for b in blocks(store, row, member, number, body or "")]
+        files = [(b.path, b.content) for b in blocks(store, row, member, number, body or "", incomplete=incomplete)]
         # Check before indexing by path, which would silently keep the last conflicting block.
         check_extraction_paths(files, [{"name": member}] * len(files), {})
         return {path: _digest(content) for path, content in files}, None
@@ -93,23 +93,71 @@ def freshness(store, row, t, member):
     return {k: view[k] for k in FRESHNESS_FIELDS if k in view}
 
 
+def _block_issues(body):
+    paths, diagnostics = [], []
+    for _ in file_block_spans(body, incomplete=paths, diagnostics=diagnostics):
+        pass
+    if diagnostics:
+        return dict(paths=list(dict.fromkeys(paths)), error=diagnostics[0])
+
+
+def inspect_completed(turn, name):
+    """Keep the delimiter check with the immutable answer, including on recovery."""
+    answers = turn.get("parts") or {name: turn.get("text") or ""}
+    turn["file_block_issues_v5"] = {
+        member: issues for member, body in answers.items() if (issues := _block_issues(body or ""))
+    }
+
+
 def evidence(store, row, t, member):
     number = t.get("member_turns", {}).get(member, t["turn"])
     key = str(number)
     plan = row.get("captures", {}).get(key, {}).get(member, {})
     required = row.get("text_outputs", {}).get(key, {}).get(member)
     invalid = None
+    body = (t.get("parts") or {}).get(member, t.get("text")) or ""
+    if "file_block_issues_v5" in t:
+        issues = t["file_block_issues_v5"].get(member)
+    else:
+        issues = _block_issues(body) if t.get("status") == "completed" else None
+    broken = issues["paths"] if issues else []
+    warning = {}
+    if broken:
+        paths = [path for path in broken if path is not None]
+        error = f"{member!r}: {issues['error']}"
+        message = "Resend complete FILE blocks with matching END FILE lines."
+        if paths:
+            message += " Include " + ", ".join(paths) + "."
+        repair = dict(name=member, expected_generation_id=row["id"], request_key=repair_key(row, member, number))
+        if required:
+            repair.update(outputs=list(required), message="Return the complete set of declared FILE blocks. " + error)
+        else:
+            repair["message"] = message
+        warning = dict(
+            files_incomplete=paths,
+            retryable=False,
+            retry_safe=False,
+            files_status="incomplete",
+            status="outputs_incomplete",
+            outputs_incomplete=True,
+            missing_outputs=paths,
+            available=False,
+            error_code="outputs_incomplete",
+            error=error,
+            repair_call=dict(tool="agent_send", arguments=repair),
+        )
     if plan.get("paths"):
+        # A malformed text answer does not invalidate bytes independently captured from the workspace.
+        warning = {k: warning[k] for k in ("files_incomplete", "repair_call") if k in warning}
         current = {p: x["sha256"] for p, x in plan.get("items", {}).items() if p in plan["paths"]}
     elif required:
         info = ((t.get("settings") or {}).get("confirmed") or {}).get(member) or {}
         status = info.get("status", "completed") if t.get("parts") else t["status"]
         if status != "completed" or info.get("error_code"):
             return {}
-        body = t["parts"].get(member) if t.get("parts") else t.get("text")
-        current, invalid = _digests(store, row, member, number, body)
+        current, invalid = _digests(store, row, member, number, body, incomplete=[] if broken else None)
     else:
-        return {}
+        return warning
     result = {"manifest_checked": invalid is None}
     if required and (missing := [p for p in required if p not in current]):
         result.update(
@@ -166,12 +214,15 @@ def evidence(store, row, t, member):
         result["require_fresh"] = strict
         if not strict and unchanged:
             result["allowed_unchanged"] = sorted(unchanged)
-    return result
+    if warning.get("outputs_incomplete"):
+        warning["missing_outputs"] = list(
+            dict.fromkeys([*result.get("missing_outputs", []), *warning["files_incomplete"]])
+        )
+        warning["manifest_checked"] = False
+    return result | warning
 
 
 def incomplete(store, row, t, states=None):
-    if not row.get("text_outputs"):
-        return {}
     first = {}
     for member in t.get("parts") or [t.get("assignment") or row["name"]]:
         view = evidence(store, row, t, member)

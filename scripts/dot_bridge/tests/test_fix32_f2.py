@@ -108,6 +108,7 @@ def test_first_capabilities(dispatcher, tmp_path, monkeypatch):
     )
     c = call(dispatcher[0], "capabilities")
     assert c["status"] == "ready" and not c.get("next_call") and c["unknown"]
+    c = call(dispatcher[0], "capabilities", refresh=True)
     assert c["model_windows"][SOL] == [272000, 272000, 258400, 258400]
     assert c["model_windows"]["small"] == [272000, 300000, 285000, 258400]
     assert c["model_windows"][ASTRA] == [272000, 872000, 828400, 258400]

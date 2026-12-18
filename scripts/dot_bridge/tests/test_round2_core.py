@@ -253,6 +253,9 @@ def test_fork_setup_failure_retries_archive(tmp_path, monkeypatch, hook):
         with pytest.raises(AuthError):
             acquire(pool, environment=EnvironmentSpec(mode="managed", allow_writes=True))
         archive.assert_called_once_with("fork-1")
+        assert pool.gc(older_than_s=0)["retry_deferred"] == 1
+        next_attempt = pool.clock() + 60
+        monkeypatch.setattr(pool, "clock", lambda: next_attempt)
         assert pool.gc(older_than_s=0)["archived"] == 1
         assert archive.call_count == 2
     finally:

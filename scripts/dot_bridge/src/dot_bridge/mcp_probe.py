@@ -317,7 +317,9 @@ def _inspect(peer: Peer, spawn: bool) -> dict:
             "managed_slot_free": (caps.get("managed_slot") or {}).get("free") is True,
         }
         cache = caps.get("capability_cache")
-        if isinstance(cache, dict) and isinstance(cache.get("refreshing"), bool):
+        if isinstance(caps.get("refreshing"), bool):
+            summary["capabilities"]["refreshing"] = caps["refreshing"]
+        elif isinstance(cache, dict) and isinstance(cache.get("refreshing"), bool):
             summary["capabilities"]["refreshing"] = cache["refreshing"]
     if spawn:
         if not set(_AGENT_TOOLS).issubset(tools):

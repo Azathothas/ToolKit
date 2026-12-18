@@ -204,8 +204,7 @@ def test_failed_turn_keeps_direct_evidence():
 def test_short_windows(dispatcher):
     d, b = dispatcher
     b.backend.get_wham_models = Mock(return_value={"models": CATALOG})
-    call(d, "capabilities", refresh=True)
-    caps = call(d, "capabilities")
+    caps = call(d, "capabilities", refresh=True)
     windows = caps["model_windows"]
     row = dict(zip(caps["window_columns"], windows.get(MODEL, windows.get("*")), strict=True))
     assert caps["defaults"]["context_window"]["omit"] == "max"

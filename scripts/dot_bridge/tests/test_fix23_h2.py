@@ -71,11 +71,14 @@ def test_gc_rechecks_hold(team, loss):
         rows[key]["capture_record"] = a._path("job").stem
     pool = object.__new__(wp.WorkerPool)
     pool.registry = NS(lock=threading.RLock(), load=lambda: rows, save=lambda _: None)
+    pool.registry_directory = wp._registry_directory()
     pool.root = a.root.parent / "workers"
     pool._lock = threading.RLock()
     pool._sessions = {}
+    pool._spares = {}
     pool.owner = "c" * 32
     pool.clock = lambda: 1000 + wp.JANITOR_MANAGED_IDLE_S + 1
+    pool.forks = wp.ForkLedger(pool.root, pool.clock)
     pool._owner_alive = lambda _: False
     pool._session_from_row = lambda *args: NS()
     pool._retire = lambda *args, **kw: pytest.fail("GC attempted retirement")

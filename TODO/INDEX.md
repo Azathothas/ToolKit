@@ -16,16 +16,16 @@ entries. An open item with entry references must name at least one unfinished en
 ## Counts
 
 ```text
-total 346  open 23  blocked 0  done 323
+total 347  open 23  blocked 0  done 324
 ```
 
 | priority | open | blocked | done | total |
 | --- | --- | --- | --- | --- |
 | P0 | 0 | 0 | 12 | 12 |
-| P1 | 5 | 0 | 119 | 124 |
+| P1 | 5 | 0 | 120 | 125 |
 | P2 | 11 | 0 | 153 | 164 |
 | P3 | 7 | 0 | 39 | 46 |
-| **all** | **23** | **0** | **323** | **346** |
+| **all** | **23** | **0** | **324** | **347** |
 
 ---
 
@@ -172,6 +172,7 @@ total 346  open 23  blocked 0  done 323
 | TOOL-98 | P1 | L | done | Integrate the 0.1.9 scorer and CLI audit findings for 0.1.10: default-model retry, file copies, recovery metadata, environment cleanup, model and compute CLI | [`tooling.md`](tooling.md) |
 | TOOL-99 | P1 | L | done | Integrate the 0.1.10 scorer and CLI audit findings for 0.1.11: executable next calls, model-selection provenance, adopter reads, account default model, models defaults validation, compute coverage, pool and config lists, tools/list headroom | [`tooling.md`](tooling.md) |
 | TOOL-100 | P1 | L | done | Integrate the 0.1.11 scorer findings for 0.1.12: ordered replay of every accepted request, queue-time model selection, effective outcomes, recovery reads, compact replies with decision fields, fork capacity, export acknowledgement and batch labels | [`tooling.md`](tooling.md) |
+| TOOL-101 | P1 | L | done | Integrate the 0.1.12 scorer findings for 0.1.13: zone-less reset backoff with a single probe, bounded idle forks with a safe GC, broken file answers caught at completion, smaller capabilities | [`tooling.md`](tooling.md) |
 | WSL-01 | P0 | S | done | `New -Command` must propagate the inner exit code | [`wsl-ephemeral.md`](wsl-ephemeral.md) |
 | WSL-02 | P1 | M | done | Carry the image's OCI configuration into the distro | [`wsl-ephemeral.md`](wsl-ephemeral.md) |
 | WSL-03 | P1 | S | done | Pass `--platform` to pull and create | [`wsl-ephemeral.md`](wsl-ephemeral.md) |

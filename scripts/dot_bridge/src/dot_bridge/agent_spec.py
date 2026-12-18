@@ -52,7 +52,7 @@ QUEUE_TIMEOUT_DEFAULT_S = 300
 # A managed tool loop runs much longer than a text answer (QA round 3: slow turns died at 240 s).
 MANAGED_TIMEOUT_DEFAULT_S = 900
 SPAWN_TIMEOUT_MAX_S = 1800
-TIMEOUT_DESCRIPTION = "seconds at admission"
+TIMEOUT_DESCRIPTION = "admission seconds"
 TURN_CLOCK = (
     "The timeout starts at admission or after staging, whichever comes later. "
     "It sets an approximate limit on model time. Cancellation and cleanup can take longer."
@@ -337,10 +337,12 @@ SPAWN_RULE = (
 
 
 def spawn_description() -> str:
+    from .worker_plane import fork_concurrency
+
     return (
         f"Start {'+'.join(SOLO_INPUTS)} or {BATCH_INPUT} (<first assignment>-batch). Dot credits. "
-        f"{MAX_ASSIGNMENTS} assignments per spawn, {MAX_RUNNING_WORKERS} running workers total (fork_capacity). "
-        "Lost reply? Reuse request_key."
+        f"{MAX_ASSIGNMENTS} assignments per spawn, {MAX_RUNNING_WORKERS} running, "
+        f"{fork_concurrency()} forking (fork_capacity). Lost reply? Reuse request_key."
     )
 
 
@@ -364,7 +366,7 @@ WAIT_TEXT_DESCRIPTION = "false: UTF-8 total_bytes."
 
 
 def wait_description() -> str:
-    return "Collect pending. total_bytes in UTF-8."
+    return "Collect pending text pages. UTF-8 total_bytes."
 
 
 # These decisions must survive both structured and text-only compact projections.
@@ -382,6 +384,8 @@ COMPACT_STATE_FIELDS = (
     "release_warning",
     "released",
     "missing_outputs",
+    "files_incomplete",
+    "repair_call",
     "next_call",
     "next_call_template",
     "read_cursor",
@@ -657,11 +661,10 @@ def capability_summary(report: dict) -> dict:
     report["details"] = "refresh=true for details."
     report["file_example"] = FILE_EXAMPLE.strip().split("\n=== FILE: b.bin")[0]
     report["credits"] = "Dot default. Codex by opt-in only, never fallback."
-    # A cold client needs prior observations only while current cloud evidence is missing.
-    if "cloud_configs" not in report.get("unknown", ()):
-        report["capability_cache"] = {
-            k: v for k, v in report["capability_cache"].items() if k != "cloud_config_last_known"
-        }
+    if report["capability_cache"].get("refreshing"):
+        report["refreshing"] = True
+    for key in ("capability_cache", "freshness", "models_age_s", "models_source", "fork_source_scan"):
+        report.pop(key, None)
     codex = report["backends"]["codex"]
     if "opt_in" in codex:
         codex["opt_in"] = CODEX_OPT_IN
@@ -679,7 +682,12 @@ def capability_summary(report: dict) -> dict:
     del limits["timeout_s"]["default_managed"]
     for key in ("delivery", "managed_file_bytes", "managed_total_bytes", "artifact_response_bytes"):
         del limits["files"][key]
-    if report["models"] and (len(report["models"]) > 8 or len(json.dumps(report)) >= 4000):
+    return report
+
+
+def catalog_views(report):
+    """Additional catalog indexes for detailed discovery."""
+    if report["models"]:
         # Store the common list once, plus named exceptions for heterogeneous catalogs.
         report["model_names"] = [row["model"] for row in report["models"]]
         common = next((m for m in report["models"] if m["model"] == DEFAULT_MODEL), report["models"][0])
@@ -701,7 +709,6 @@ def capability_summary(report: dict) -> dict:
             windows = {"*": next(iter(windows.values()))}
         report["model_windows"] = windows
         report["window_columns"] = ["standard", "max", "estimated_effective_at_max", "estimated_explicit_default"]
-    return report
 
 
 # --- SKILL.md generated blocks ---

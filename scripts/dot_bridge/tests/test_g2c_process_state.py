@@ -348,6 +348,7 @@ def test_stale_probe_ref(tmp_path, root, monkeypatch):
     from dot_bridge import recovery
 
     now = time.time()
+    monkeypatch.setattr(dot_limits, "scope", lambda home: "private-account")
     key = "private-account"
     dot_limits._record(tmp_path, dot_limits.WORKER, key, now - 601)
 
@@ -362,7 +363,7 @@ def test_stale_probe_ref(tmp_path, root, monkeypatch):
     assert key not in json.dumps(item)
     mark("second")
     assert recovery.reconcile(tmp_path, item["ref"])["status"] == "stale"
-    path = root / "dot_worker_limit.json"
+    path = dot_limits._path(tmp_path, dot_limits.WORKER)
     assert dot_limits._read(path)[key]["probe"] == "second"
     recovery.sweep(tmp_path)
     row = dot_limits._read(path)[key]
@@ -492,11 +493,12 @@ def test_same_size_marker_successor(tmp_path, root):
     assert marker.read_text() == "222"
 
 
-def test_recovery_refusal_is_not_cleared(tmp_path, root):
+def test_recovery_refusal_is_not_cleared(tmp_path, root, monkeypatch):
+    monkeypatch.setattr(dot_limits, "scope", lambda home: "private")
     from dot_bridge import recovery
 
     dot_limits._record(tmp_path, dot_limits.WORKER, "private", time.time())
-    path = root / "dot_worker_limit.json"
+    path = dot_limits._path(tmp_path, dot_limits.WORKER)
     before = path.read_bytes()
     item = recovery.status(tmp_path)["items"][0]
     assert item["cause"] == "worker_refusal"

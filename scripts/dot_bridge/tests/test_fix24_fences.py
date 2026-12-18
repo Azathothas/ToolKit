@@ -6,7 +6,7 @@ The bridge then said that they supplied no files.
 
 import pytest
 
-from dot_bridge.result_files import extract_files
+from dot_bridge.result_files import ResultFileError, extract_files
 
 
 @pytest.mark.parametrize(
@@ -28,14 +28,16 @@ def test_colon_label_base64():
     assert extract_files("```base64 file:c.bin\nAA==\n```\n") == [("c.bin", b"\0")]
 
 
-def test_colon_path_with_spaces_needs_quotes():
+@pytest.mark.parametrize("malformed", ["file:my notes.txt", "diff file:a.txt b.txt"])
+def test_colon_path_with_spaces_needs_quotes(malformed):
     assert extract_files('```file:"my notes.txt"\nx\n```\n') == [("my notes.txt", "x\n")]
-    assert extract_files("```file:my notes.txt\nx\n```\n") == []
+    with pytest.raises(ResultFileError, match="path label"):
+        extract_files(f"```{malformed}\nx\n```\n")
 
 
 @pytest.mark.parametrize(
     "info",
-    ["yaml", "http://file:80", "python # file:a.py", "diff file:a.txt b.txt", "profile:a", 'python name="b.py"', ""],
+    ["yaml", "http://file:80", "python # file:a.py", "profile:a", 'python name="b.py"', ""],
 )
 def test_other_fences_stay_plain(info):
     assert extract_files(f"```{info}\nfile:a.txt\n```\n") == []

@@ -97,6 +97,7 @@ def facts(spec):
         "agents.managed_queue_mib": MAX_MANAGED_BYTES // MIB,
         "agents.cooldown_s": a.MANAGED_COOL_DOWN_S,
         "agents.running_workers": a.MAX_RUNNING_WORKERS,
+        "agents.fork_concurrency": _fork_concurrency(),
         "agents.assignments": a.MAX_ASSIGNMENTS,
         "agents.wait_s": a.DEFAULT_WAIT_S,
         "agents.wait_preview_chars": a.WAIT_PREVIEW_CHARS,
@@ -205,10 +206,16 @@ def handwritten(files):
             yield source, lineno, PLACEHOLDER.sub("", line)
 
 
+def _fork_concurrency():
+    from .worker_plane import fork_concurrency
+
+    return fork_concurrency()
+
+
 def description_numbers(tool, ad, known):
     """Match numbers against the described field, including defaults absent from JSON Schema."""
     special = {
-        ("agent_spawn", ""): {known["agents.running_workers"]},
+        ("agent_spawn", ""): {known["agents.running_workers"], known["agents.fork_concurrency"]},
         ("agent_wait", "include_text"): {known["agents.wait_preview_chars"]},
         ("agent_spawn", "timeout_s"): {known["agents.timeout_default_s"], known["agents.timeout_managed_s"]},
         ("agent_send", "timeout_s"): {known["agents.timeout_default_s"], known["agents.timeout_managed_s"]},
@@ -444,7 +451,11 @@ def cli_text(spec, owner=None):
         if key == "workers":
             out.append(
                 "Use `dot_bridge workers probe` to test a fork. Review "
-                "idle entries before `dot_bridge workers gc`. Use `dot_bridge workers close KEY` for one worker."
+                "idle entries with `dot_bridge workers gc --dry-run`. Apply with `dot_bridge workers gc`.\n\n"
+                "Direct forks expire after an idle hour. Managed forks expire after 30 minutes. "
+                "Live owners clear their own idle forks and retain configured spares. "
+                "Failed archives retry with backoff. "
+                "Use `dot_bridge workers close KEY` for one worker."
             )
     return "\n\n".join(out)
 
@@ -469,7 +480,7 @@ def worker_help(name):
             "Account observations stay fresh for one hour. A refusal can affect default selection for six hours. "
             "Run `dot_bridge recovery reconcile REF` with `defaults.clear_ref` to clear that refusal. "
             "A later acceptance also clears it.\n\n"
-            "Check `models_source` and `models_age_s` for cached catalog results. "
+            "With `refresh=true`, check `models_source` and `models_age_s` for cached catalog results. "
             "Follow `next_call` once. If the refresh still lacks current evidence, run `dot_bridge doctor`.\n\n"
             "Cached and refreshed replies list every catalog entry in `models`. "
             "Call `agent_capabilities(refresh=true)` for model settings, examples, overhead and cloud details. "
@@ -479,13 +490,14 @@ def worker_help(name):
             "Use only current `cloud_config_state` and `managed_slot.free` for managed forks.\n\n"
             "Use `agent_capabilities(slot_only=true)` for the account fork slot alone. "
             "Check `retry_after_s` before retrying. The slot check excludes drafts.\n\n"
-            "Read `freshness` per section. A catalog refresh and a capability snapshot have independent ages. "
+            "Detailed replies give `freshness` by section. The catalog and capability caches have independent ages. "
             "A retry decision includes `retry_after_s`.\n\n"
             "Check `settings_paths` for requested and confirmed fields per operation. "
             "Spawn reports selected settings in `helper_settings` for a batch. "
             "Check `confirmation_fields` for results. Use verbose waits and results for `settings.requested`.\n\n"
             "Use a relative directory for `agent_result.dest`. "
             "Read `confirmed` on compact results and `assignments[].confirmed` on batch results. "
+            "Roster rows give each member's line at `assignment_status.<name>.confirmed`. "
             "For details, call `agent_result` with `verbose=true`. "
             "Look up each worker by name in `settings.confirmed`."
         )
@@ -640,6 +652,7 @@ def worker_help(name):
             "Confirm an interruption and its recovered answer separately. Both share one claim.\n\n"
             "Check `undelivered` and `unread_turn_count` across all turns. Resume `first_read` with `ack=true`. "
             "If a name fails validation, check `valid_names` before retrying.\n\n"
+            "Default waits include answer pages, which can be large.\n\n"
             "Use `include_text=false` for short receipts with status and UTF-8 `total_bytes`. "
             "Add `verbose=true` for `total_chars`, `first_line`, delivery details and `timing_scope`. "
             "Compact text keeps decision fields and a pinned `detail_call`. "
