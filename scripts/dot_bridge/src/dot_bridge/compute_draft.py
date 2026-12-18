@@ -1,0 +1,255 @@
+"""Creation and retirement authority for a compute-owned threadless onboarding draft."""
+
+import hashlib
+import re
+
+from .cloud_worker_env import (
+    SHARE_PRIVATE,
+    ConfigService,
+    _snapshot_pending,
+    build_spec,
+    guest_manifest,
+    published_manifest,
+    verify,
+)
+from .errors import AsbRpcError, BridgeError
+
+
+def require(condition, reason):
+    if not condition:
+        raise BridgeError(reason, code="environment_unverified")
+
+
+def field(data, name, default=None):
+    require(isinstance(data, dict), "Malformed draft receipt.")
+    first, *parts = name.split("_")
+    camel = first + "".join(word.title() for word in parts)
+    value = data.get(name, data.get(camel, default))
+    require(camel not in data or data[camel] == value, "Conflicting draft receipt aliases.")
+    return value
+
+
+def identity(value):
+    return isinstance(value, str) and bool(value) and value.strip() == value
+
+
+def context(manager):
+    require(manager.asb.auth.codex_home.resolve() == manager.home.resolve(), "Compute profile changed.")
+    credentials = manager.asb.auth.read(refresh_if_expired=False)
+    principal = credentials.claims.chatgpt_user_id
+    require(identity(principal) and identity(credentials.account_id), "Unverified compute principal.")
+    require(credentials.claims.chatgpt_account_id in (None, credentials.account_id), "Conflicting compute account.")
+    return {
+        "profile": str(manager.home.resolve()),
+        "principal": hashlib.sha256(principal.encode()).hexdigest(),
+        "account": hashlib.sha256(credentials.account_id.encode()).hexdigest(),
+    }
+
+
+def publication(manager, config_id, cfg):
+    spec = build_spec()
+    published = published_manifest(manager.asb, manager.home, cfg, spec)
+    require(
+        isinstance(published, dict)
+        and not _snapshot_pending(manager.home).exists()
+        and cfg.get("id") == published.get("config") == config_id
+        and identity(cfg.get("name"))
+        and cfg["name"] == published.get("name")
+        and field(cfg, "version_id") == published.get("version")
+        and str(field(cfg, "version_revision")) == str(published.get("revision"))
+        and hashlib.sha256((field(cfg, "install_script") or "").encode()).hexdigest() == published["recipe"]
+        and verify(cfg, spec)["ok"],
+        "Stale or foreign compute publication. Verify the exact configuration.",
+    )
+    return published
+
+
+def local(manager, worker, row, *, retiring=False):
+    receipt = row.get("compute")
+    require(isinstance(receipt, dict) and receipt.get("schema") == 1, "Invalid compute lease.")
+    slot = manager._reservation(row)
+    held = slot.holder() or {}
+    held_here = held.get("session") == worker == held.get("worker")
+    released_here = (
+        retiring
+        and row.get("release_pending") is True
+        and row.get("last_phase") == "deleted"
+        and slot.released(worker, worker)
+    )
+
+    require(
+        receipt.get("context") == context(manager)
+        and receipt["context"]["account"] == row.get("account")
+        and receipt.get("class") == "dot_draft"
+        and row.get("mode") == "draft"
+        and not any(row.get(key) for key in ("snapshot", "approval", "thread_id", "onboarding_thread", "owner"))
+        and worker == receipt.get("generation")
+        and (held_here or released_here)
+        and manager.records().get(worker) == row,
+        "Compute lease principal, generation or reservation changed.",
+    )
+    return receipt
+
+
+def identities(row):
+    receipt = row["compute"]
+    config_id = row["environment_config_id"]
+    require(
+        receipt.get("request") == {"environment_config_id": config_id, "start_thread": False}
+        and receipt["request"]["start_thread"] is False,
+        "Invalid compute create request.",
+    )
+    reply = receipt.get("response")
+    draft, env = field(reply, "draft_id"), field(reply, "environment_id")
+    require(
+        identity(draft)
+        and identity(env)
+        and field(reply, "thread_id", "") == ""
+        and field(reply, "environment_config_id", config_id) == config_id,
+        "Incomplete or threaded compute create response.",
+    )
+    return draft, env
+
+
+def proof(manager, worker, row, *, running=False):
+    from .env_access import _verified_computers
+
+    receipt = local(manager, worker, row, retiring=not running)
+    draft, env = identities(row)
+    config = row["environment_config_id"]
+    require(
+        row.get("draft_id", draft) == draft and row.get("environment_id", env) == env,
+        "Create response differs from lease identities.",
+    )
+    service = ConfigService(manager.asb)
+    cfg = service.read(config)
+    approved = publication(manager, config, cfg)
+    require(approved == receipt["publication"], "Compute configuration changed across creation.")
+    require(env not in _verified_computers(manager.backend), "Draft matches an account computer.")
+    status = manager.service.status(env)
+    if running:
+        require(
+            status.get("phase") == "running" and status.get("status") == "connected" and not status.get("failure"),
+            "Compute draft is unavailable.",
+        )
+    else:
+        require(identity(status.get("phase")), "Missing original environment phase.")
+    current = cfg.get("draft")
+    if current is not None:
+        require(
+            field(current, "id") == draft
+            and field(current, "base_version_id", approved["version"]) == approved["version"],
+            "The current config points to a replacement draft.",
+        )
+    req = {"environment_config_id": config, "draft_id": draft}
+    try:
+        reply = service._call("READ_ONBOARDING", req)
+    except AsbRpcError as exc:
+        if (
+            not running
+            and row.get("discard_revision") is not None
+            and status["phase"] == "deleted"
+            and str(exc.rpc_code).upper() in ("5", "NOT_FOUND")
+            and exc.status_code in (None, 200, 404)
+            and not exc.__cause__
+        ):
+            local(manager, worker, row, retiring=not running)
+            return None, status
+        raise
+    live = field(reply, "config")
+    info = field(live, "draft")
+    for obj in (cfg, live):
+        require(
+            field(obj, "is_owner") is True
+            and field(obj, "share_settings") == SHARE_PRIVATE
+            and obj.get("id") == config
+            and field(obj, "version_id") == approved["version"]
+            and obj.get("status") == "ready"
+            and field(obj, "latest_ready_version_id") == approved["version"]
+            and str(field(obj, "version_revision")) == str(approved["revision"]),
+            "Draft owner, config or version changed.",
+        )
+    require(
+        field(live, "environment_id") == env
+        and field(info, "id") == draft
+        and field(info, "base_version_id") == approved["version"],
+        "Draft allocation changed.",
+    )
+    for obj in (reply, cfg, live, info, current if current is not None else {}):
+        for key, value in (
+            ("environment_config_id", config),
+            ("environment_id", env),
+            ("thread_id", ""),
+            ("draft_id", draft),
+        ):
+            require(field(obj, key, value) == value, "Conflicting draft identity.")
+    rev = field(info, "revision")
+    require(re.fullmatch("[0-9]{1,20}", str(rev)) and int(rev) < 2**64, "Invalid draft revision.")
+    local(manager, worker, row, retiring=not running)
+    return int(rev), status
+
+
+def access(manager, worker, row):
+    from .compute_portal import host_key_pin
+
+    proof(manager, worker, row, running=True)
+    guest_manifest(manager.service, row["environment_id"], expected=row["compute"]["publication"]["manifest"])
+    local(manager, worker, row)
+    pin = host_key_pin(manager.service, row["environment_id"])
+    if row["state"] == "running":
+        require(row["compute"].get("portal_host_key") == pin, "Portal SSH host key changed.")
+    local(manager, worker, row)
+    return pin
+
+
+def stop(manager, worker, row):
+    from .env_access import lifecycle
+
+    if row.get("create_intent") is False and not any(row.get(k) for k in ("draft_id", "environment_id")):
+        local(manager, worker, row)
+        receipt = row["compute"]
+        require(
+            "response" not in receipt and ("request" not in receipt or receipt.get("rejected") is True),
+            "Create receipt conflicts with pre-dispatch state.",
+        )
+        slot = manager._reservation(row)
+        require(
+            slot.release(session=worker, worker=worker, stopped=True, provisioned=False) == "released",
+            "Pre-create reservation release unconfirmed.",
+        )
+        manager._remove_released(slot, worker)
+        return {"worker": worker, "lifecycle": lifecycle(row["created"], "released", "draft")}
+    rev, status = proof(manager, worker, row)
+    row["draft_id"], row["environment_id"] = identities(row)
+    row["state"] = "cleanup_pending"
+    manager._store(worker, row)
+    if status["phase"] != "deleted":
+        if not row.get("discard_ack"):
+            # A retry reads the original config and the specific draft again before accepting a fresh revision.
+            row["discard_revision"] = rev
+            manager._store(worker, row)
+            local(manager, worker, row)
+            ConfigService(manager.asb)._call(
+                "DISCARD_ONBOARDING",
+                dict(
+                    environment_config_id=row["environment_config_id"],
+                    draft_id=row["draft_id"],
+                    expected_revision=rev,
+                ),
+            )
+            row["discard_ack"] = True
+            manager._store(worker, row)
+        status = manager._wait(row["environment_id"], starting=False)
+    require(status.get("phase") == "deleted", "Original draft deletion is unconfirmed.")
+    with manager.lock:
+        local(manager, worker, row, retiring=True)
+        slot = manager._reservation(row)
+        if not slot.released(worker, worker):
+            row.update(release_pending=True, last_phase="deleted")
+            manager._store(worker, row)
+            require(
+                slot.release(session=worker, worker=worker, stopped=True, provisioned=True) == "released",
+                "Compute reservation release unconfirmed.",
+            )
+        manager._remove_released(slot, worker)
+    return {**status, "worker": worker, "lifecycle": lifecycle(row["created"], "released", "draft")}

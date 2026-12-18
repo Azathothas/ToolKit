@@ -1,0 +1,437 @@
+"""Compute-marked drafts must pass the same provenance checks on access and retirement."""
+
+import base64
+import hashlib
+import json
+from copy import deepcopy
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import httpx
+import pytest
+from test_cloud_worker_env import ready_config
+
+from dot_bridge import cloud_worker_env as cloud
+from dot_bridge import compute_draft as compute
+from dot_bridge import compute_portal
+from dot_bridge import env_access as env
+from dot_bridge.errors import BridgeError
+
+HANDLE = "env-" + "a" * 32
+
+
+@pytest.fixture
+def lease(tmp_path, monkeypatch):
+    account = hashlib.sha256(b"account").hexdigest()
+    credentials = SimpleNamespace(
+        account_id="account", claims=SimpleNamespace(chatgpt_user_id="principal", chatgpt_account_id="account")
+    )
+    asb = Mock()
+    asb.auth.codex_home = tmp_path
+    asb.auth.read.return_value = credentials
+    backend = Mock()
+    backend.list_computers.return_value = {"items": []}
+    m = env.Environments(tmp_path, backend, asb)
+    m.path.parent.mkdir(parents=True)
+    slot = Mock()
+    slot.holder.return_value = {"session": HANDLE, "worker": HANDLE}
+    slot.release.return_value = "released"
+    slot.released.return_value = False
+    monkeypatch.setattr(m, "_reservation", lambda row: slot)
+    monkeypatch.setattr("dot_bridge.container_lock.compute_root", lambda home, asb: home / account)
+    sample = json.loads((Path(__file__).parent / "fixtures/compute-draft.json").read_text())
+    cfg = ready_config(**sample["config"])
+    service = Mock()
+    monkeypatch.setattr(compute, "ConfigService", lambda _: service)
+    service.read.return_value = cfg
+    reply = sample["specific"]
+    live = reply["config"]
+    service._call.side_effect = lambda name, req: reply if name == "READ_ONBOARDING" else {}
+    approved = dict(
+        config=cfg["id"],
+        name=cfg["name"],
+        version=cfg["version_id"],
+        revision=int(cfg["version_revision"]),
+        manifest="1" * 64,
+        recipe=hashlib.sha256(cfg["install_script"].encode()).hexdigest(),
+    )
+    (m.home / ".dot_bridge/cloud-readiness.json").write_text(
+        json.dumps({"account": account, "publications": {cfg["id"]: approved}})
+    )
+    row = dict(
+        mode="draft",
+        created=123456,
+        state="running",
+        account=account,
+        owner=None,
+        create_intent=True,
+        environment_config_id=cfg["id"],
+        environment_id="env-id",
+        draft_id="draft",
+        compute={
+            "schema": 1,
+            "class": "dot_draft",
+            "generation": HANDLE,
+            "publication": approved,
+            "context": compute.context(m),
+            "request": sample["request"],
+            "response": sample["response"],
+        },
+    )
+    m.service = Mock()
+    m.service.status.return_value = {"phase": "running", "status": "connected"}
+    key = bytes.fromhex("0000000b") + b"ssh-ed25519" + bytes.fromhex("00000020") + bytes(32)
+    row["compute"]["portal_host_key"] = "SHA256:" + base64.b64encode(hashlib.sha256(key).digest()).decode().rstrip("=")
+
+    def execute(env_id, argv, **kwargs):
+        output = "ssh-ed25519 " + base64.b64encode(key).decode() if argv[0] == "/bin/cat" else approved["manifest"]
+        return {"exit_code": 0, "stdout": output}
+
+    m.service.execute.side_effect = execute
+    m._store(HANDLE, row)
+    return SimpleNamespace(
+        m=m,
+        row=row,
+        backend=backend,
+        live=live,
+        service=service,
+        cfg=cfg,
+        slot=slot,
+        credentials=credentials,
+        reply=reply,
+    )
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "snapshot",
+        "receipt_thread",
+        "live_thread",
+        "owner",
+        "account",
+        "principal",
+        "inventory",
+        "computer",
+        "lost",
+        "replacement",
+        "missing_env",
+        "missing_config",
+        "missing_draft",
+        "alias",
+        "stale",
+        "foreign",
+        "holder",
+        "generation",
+        "revision",
+        "request",
+        "private",
+    ],
+)
+def test_both_access_and_gc_refuse(lease, bad):
+    f = lease
+    r = f.row
+    if bad == "snapshot":
+        r["snapshot"] = True
+    if bad == "receipt_thread":
+        r["compute"]["response"]["thread_id"] = "unexpected"
+    if bad == "live_thread":
+        f.live["thread_id"] = "unexpected"
+    if bad == "owner":
+        f.cfg["is_owner"] = False
+    if bad == "private":
+        f.live.pop("share_settings")
+    if bad == "account":
+        f.credentials.account_id = "other"
+    if bad == "principal":
+        f.credentials.claims.chatgpt_user_id = "other"
+    if bad == "inventory":
+        f.backend.list_computers.return_value = {"items": [], "partial": True}
+    if bad == "computer":
+        f.backend.list_computers.return_value = {"items": [{"kind": "user", "environment_id": "env-id"}]}
+    if bad == "lost":
+        r["compute"].pop("response")
+        r["observed_draft"] = {"environment_id": "env-id", "draft_id": "draft", "revision": 2}
+    if bad == "replacement":
+        f.cfg["draft"] = {"id": "replacement"}
+    if bad == "missing_env":
+        f.live.pop("environment_id")
+    if bad == "missing_config":
+        f.live.pop("id")
+    if bad == "missing_draft":
+        f.live["draft"].pop("id")
+    if bad == "alias":
+        f.live["environmentId"] = "foreign"
+    if bad == "stale":
+        f.cfg["version_revision"] = "9"
+    if bad == "foreign":
+        f.cfg["install_script"] += "\ntrue"
+    if bad == "holder":
+        f.slot.holder.return_value["session"] = "other"
+    if bad == "generation":
+        r["compute"]["generation"] = "other"
+    if bad == "revision":
+        f.live["draft"].pop("revision")
+    if bad == "request":
+        r["compute"]["request"]["start_thread"] = True
+    f.m._store(HANDLE, r)
+    with pytest.raises(BridgeError):
+        f.m.target(HANDLE)
+    r["state"] = "cleanup_pending"
+    f.m._store(HANDLE, r)
+    assert f.m.gc(recheck=HANDLE)["pending"] == [HANDLE]
+    with pytest.raises(BridgeError):
+        f.m.stop(HANDLE)
+    with pytest.raises(BridgeError):
+        f.m.gc(forget=HANDLE)
+    with pytest.raises(BridgeError):
+        f.m.pending_status(HANDLE)
+    assert f.m.records()[HANDLE] == r
+    assert all(call.args[0] == "READ_ONBOARDING" for call in f.service._call.call_args_list)
+    f.slot.release.assert_not_called()
+    f.m.service.execute.assert_not_called()
+    f.m.asb.archive_thread.assert_not_called()
+
+
+def test_verified_draft(lease, monkeypatch):
+    f = lease
+    assert f.m.target(HANDLE).env_id == "env-id"
+    monkeypatch.setattr(f.m, "_wait", lambda environment, starting: {"phase": "deleted"})
+    assert f.m.stop(HANDLE)["phase"] == "deleted"
+    f.service._call.assert_called_with(
+        "DISCARD_ONBOARDING", dict(environment_config_id=f.cfg["id"], draft_id="draft", expected_revision=1)
+    )
+    assert not f.m.records()
+
+
+def test_create_journals_before_dispatch_and_before_use(lease, monkeypatch):
+    f = lease
+    f.cfg.pop("draft", None)
+    row = f.row
+    for k in ("environment_id", "draft_id"):
+        row.pop(k)
+    for k in ("response", "request"):
+        row["compute"].pop(k)
+    row["create_intent"] = False
+    f.m._store(HANDLE, row)
+    monkeypatch.setattr(cloud, "ConfigService", lambda _: f.service)
+
+    def create(method, request, **kwargs):
+        assert method == "CREATE_ONBOARDING"
+        saved = f.m.records()[HANDLE]
+        assert saved["compute"]["request"] == request == {"environment_config_id": f.cfg["id"], "start_thread": False}
+        assert saved["create_intent"] and "response" not in saved["compute"]
+        return {"environmentId": "env-id", "draftId": "draft", "threadId": ""}
+
+    f.service._call.side_effect = create
+    writes = []
+
+    def save():
+        writes.append(deepcopy(row))
+        f.m._store(HANDLE, row)
+
+    f.m._create(None, row, save)
+    assert writes[1]["compute"]["response"] == {"environmentId": "env-id", "draftId": "draft", "threadId": ""}
+    assert "draft_id" not in writes[1] and writes[2]["draft_id"] == "draft"
+
+
+def test_portal_bearer_only():
+    def post(req):
+        assert set(req.headers) <= {"authorization", "host", "content-length"}
+        assert req.headers["Authorization"] == "Bearer fixture"
+        assert "chatgpt-account-id" not in req.headers and req.url.path == "/_portals/native-session"
+        return httpx.Response(204, headers={"set-cookie": "__Host-portals_native_0=opaque; Path=/; Secure"})
+
+    asb = Mock()
+    asb._headers.return_value = ({"Authorization": "Bearer fixture", "chatgpt-account-id": "private"}, None)
+    assert (
+        compute_portal.session_cookie(asb, "https://test.chatgpt.site", transport=httpx.MockTransport(post)) == "opaque"
+    )
+    assert compute_portal.lease_token() != compute_portal.lease_token()
+
+
+def test_changed_executable_with_unchanged_manifest(tmp_path, monkeypatch):
+    import os
+    import runpy
+    import subprocess
+    import sys
+
+    monkeypatch.setitem(sys.modules, "pwd", SimpleNamespace(getpwuid=lambda _: SimpleNamespace(pw_name="agent")))
+    monkeypatch.setattr(os, "getuid", lambda: 1000, raising=False)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr("shutil.which", lambda name: str(tmp_path / name))
+    active = "a" * 64
+    for relative in (
+        ".dtn/active",
+        ".dtn-tailbridge",
+        *(".dtn/releases/" + active + "/bin/" + tool for tool in ("tailscale", "tailscaled", "podnet")),
+    ):
+        path = tmp_path / relative
+        path.parent.mkdir(exist_ok=True, parents=True)
+        path.write_text(active)
+    for name in [
+        "tmux",
+        "rsync",
+        "nc",
+        "claude",
+        "dbrelay",
+        "git",
+        "jq",
+        "curl",
+        "python3",
+        "rg",
+        "node",
+        "codex",
+        "uv",
+        "gh",
+        "rootbox",
+    ]:
+        (tmp_path / name).write_bytes(b"verified")
+    marker = tmp_path / ".local/share/dot-bridge-cloud-worker/compute-manifest.json"
+    marker.parent.mkdir(parents=True)
+    digest = hashlib.sha256(b"verified").hexdigest()
+    argv = ["compute-manifest.py", "bake", digest]
+    monkeypatch.setattr(sys, "argv", argv)
+    runner = Mock(return_value=SimpleNamespace(returncode=0, stdout="version"))
+    monkeypatch.setattr(subprocess, "run", runner)
+    script = str(cloud.SOURCE_DIR / "compute-manifest.py")
+    runpy.run_path(script)
+    initial = marker.read_bytes()
+    argv[1] = "verify"
+    argv.append(hashlib.sha256(initial).hexdigest())
+    runner.reset_mock()
+    runpy.run_path(script)
+    (tmp_path / "tmux").write_bytes(b"changed")
+    with pytest.raises(SystemExit, match="manifest mismatch"):
+        runpy.run_path(script)
+    runner.assert_not_called()
+    assert marker.read_bytes() == initial
+
+
+def test_changed_host_key(lease):
+    lease.row["compute"]["portal_host_key"] = "SHA256:changed"
+    lease.m._store(HANDLE, lease.row)
+    with pytest.raises(BridgeError, match="host key changed"):
+        lease.m.target(HANDLE)
+
+
+def test_recover_interruption_after_saving_response(lease, monkeypatch):
+    row = lease.row
+    row.pop("draft_id")
+    row.pop("environment_id")
+    row["state"] = "cleanup_pending"
+    lease.m._store(HANDLE, row)
+    monkeypatch.setattr(lease.m, "_wait", lambda environment, starting: {"phase": "deleted"})
+    assert lease.m.gc(recheck=HANDLE)["released"] == [HANDLE]
+    lease.service._call.assert_called_with(
+        "DISCARD_ONBOARDING", dict(environment_config_id=lease.cfg["id"], draft_id="draft", expected_revision=1)
+    )
+
+
+def test_stale_named_offer_cannot_update_replacement(lease, monkeypatch):
+    target = "worker '$(name)"
+    cfg = {**lease.cfg, "name": target, "start_skill": "old", "portals": {"ssh": True}}
+    monkeypatch.setitem(cloud.RELEASE_FINGERPRINTS, "fixture", cloud.config_view(cfg)["fingerprint"])
+    asb = Mock()
+    service = cloud.ConfigService(asb)
+    monkeypatch.setattr(cloud, "ConfigService", lambda _: service)
+    monkeypatch.setattr(service, "named_id", lambda name: cfg["id"])
+    monkeypatch.setattr(service, "read", lambda ident: dict(cfg))
+    report, code = cloud.cloudenv_command(asb, lease.m.home, "verify", config_name=target)
+    assert code == 1
+    assert report["next_argv"][-4:] == ["--config-name", target, "--if-release", report["upgrade_revision"]]
+    cfg["version_revision"] = "11"
+    with pytest.raises(BridgeError, match="offered configuration changed"):
+        cloud.cloudenv_command(
+            asb, lease.m.home, "update", config_name=target, expected_upgrade=report["upgrade_revision"]
+        )
+    asb.unary.assert_not_called()
+
+
+def test_gc_rechecks_revision_after_discard_conflict(lease, monkeypatch):
+    from dot_bridge.errors import AsbRpcError
+
+    f = lease
+    f.row["state"] = "cleanup_pending"
+    f.m._store(HANDLE, f.row)
+    revisions = []
+
+    def rpc(name, req):
+        if name == "READ_ONBOARDING":
+            return f.reply
+        assert name == "DISCARD_ONBOARDING"
+        revisions.append(req["expected_revision"])
+        if len(revisions) == 1:
+            f.live["draft"]["revision"] = "2"
+            raise AsbRpcError("conflict", rpc_code="ABORTED", status_code=409)
+        return {}
+
+    f.service._call.side_effect = rpc
+    monkeypatch.setattr(f.m, "_wait", lambda e, starting: {"phase": "deleted"})
+    assert f.m.gc(recheck=HANDLE)["pending"] == [HANDLE]
+    assert f.m.gc(recheck=HANDLE)["released"] == [HANDLE]
+    assert revisions == [1, 2] and f.service.read.call_count == 2
+
+
+def test_gc_after_release_does_not_touch_successor(lease):
+    f = lease
+    f.row.update(
+        state="cleanup_pending", release_pending=True, last_phase="deleted", discard_ack=True, discard_revision=1
+    )
+    f.m._store(HANDLE, f.row)
+    f.slot.holder.return_value = dict(worker="successor", session="successor")
+    f.slot.released.return_value = True
+    f.m.service.status.return_value = {"phase": "deleted"}
+    assert f.m.gc(recheck=HANDLE)["released"] == [HANDLE]
+    f.slot.release.assert_not_called()
+    assert all(call.args[0] == "READ_ONBOARDING" for call in f.service._call.call_args_list)
+
+
+def test_lost_create_never_adopts_the_current_draft(lease, monkeypatch):
+    f = lease
+    monkeypatch.setattr(cloud, "ConfigService", lambda _: f.service)
+    row = f.row
+    for key in ("draft_id", "environment_id"):
+        row.pop(key)
+    for key in ("request", "response"):
+        row["compute"].pop(key)
+    row.update(create_intent=False, state="starting")
+    f.m._store(HANDLE, row)
+
+    def dispatch(name, request, **kwargs):
+        assert name == "CREATE_ONBOARDING"
+        f.cfg["draft"] = {"id": "other", "environment_id": "foreign", "revision": "1"}
+        raise TimeoutError("create reply lost")
+
+    f.service._call.side_effect = dispatch
+    with pytest.raises(TimeoutError):
+        f.m._create(None, row, lambda: f.m._store(HANDLE, row))
+    f.m.settle(HANDLE, row, TimeoutError())
+    saved = f.m.records()[HANDLE]
+    assert saved["state"] == "cleanup_pending" and "response" not in saved["compute"]
+    assert not {"observed_draft", "draft_id", "environment_id"}.intersection(saved)
+    assert f.m.gc(recheck=HANDLE)["pending"] == [HANDLE]
+    assert not f.m._reconcile_draft(HANDLE, saved)
+    f.service._call.assert_called_once()
+    f.slot.release.assert_not_called()
+
+
+def test_generation_changes_during_specific_read(lease):
+    f = lease
+    row = f.row
+    row["state"] = "cleanup_pending"
+    f.m._store(HANDLE, row)
+
+    def change(method, request):
+        assert method == "READ_ONBOARDING"
+        replacement = deepcopy(row)
+        replacement["compute"]["generation"] = "replaced"
+        f.m._store(HANDLE, replacement)
+        return f.reply
+
+    f.service._call.side_effect = change
+    assert f.m.gc(recheck=HANDLE)["pending"] == [HANDLE]
+    assert f.m.records()[HANDLE]["compute"]["generation"] == "replaced"
+    f.slot.release.assert_not_called()
+    f.m.service.execute.assert_not_called()

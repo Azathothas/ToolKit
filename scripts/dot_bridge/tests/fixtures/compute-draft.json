@@ -1,0 +1,36 @@
+{
+  "request": {
+    "environment_config_id": "asenvcfg_mine",
+    "start_thread": false
+  },
+  "response": {
+    "draft_id": "draft",
+    "environment_id": "env-id"
+  },
+  "config": {
+    "id": "asenvcfg_mine",
+    "is_owner": true,
+    "share_settings": "ENVIRONMENT_SHARE_SETTINGS_PRIVATE",
+    "version_id": "asenvcfgv_1",
+    "version_revision": "10",
+    "status": "ready",
+    "latest_ready_version_id": "asenvcfgv_1"
+  },
+  "specific": {
+    "config": {
+      "id": "asenvcfg_mine",
+      "is_owner": true,
+      "share_settings": "ENVIRONMENT_SHARE_SETTINGS_PRIVATE",
+      "version_id": "asenvcfgv_1",
+      "version_revision": "10",
+      "status": "ready",
+      "latest_ready_version_id": "asenvcfgv_1",
+      "environment_id": "env-id",
+      "draft": {
+        "id": "draft",
+        "base_version_id": "asenvcfgv_1",
+        "revision": "1"
+      }
+    }
+  }
+}
