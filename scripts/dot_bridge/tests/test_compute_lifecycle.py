@@ -225,6 +225,30 @@ def test_grant_requires_the_installed_recipe(lease):  # noqa: F811
             lifecycle.grant_deadline(lease.m, row)
 
 
+def test_checkpoint_can_stream_verified_ranges_after_transient_read_error(lease):  # noqa: F811
+    import base64
+    from dot_bridge.errors import AsbRpcError
+
+    row = lease.row
+    source = bytes(range(251)) * 1000
+    lease.m.service.read_file.side_effect = AsbRpcError("unavailable", rpc_code="UNAVAILABLE")
+
+    def execute(env, argv, **kw):
+        assert argv[-4] == "/workspace/part"
+        offset, length, total = map(int, argv[-3:])
+        assert total == len(source) and length <= 192 * 1024
+        return {"exit_code": 0, "stdout": base64.b64encode(source[offset:offset + length]).decode()}
+
+    lease.m.service.execute.side_effect = execute
+    assert checkpoint.read_part(lease.m, HANDLE, row, "/workspace/part", len(source)) == source
+    assert lease.m.service.execute.call_count == 2
+    lease.m.service.execute.reset_mock()
+    lease.m.service.read_file.side_effect = AsbRpcError("denied", rpc_code="PERMISSION_DENIED")
+    with pytest.raises(AsbRpcError):
+        checkpoint.read_part(lease.m, HANDLE, row, "/workspace/part", len(source))
+    lease.m.service.execute.assert_not_called()
+
+
 def test_renew_rechecks_grant_and_throttles_an_unchanged_grant(lease):  # noqa: F811
     row = lease.row
     row.update(create_at=1000)

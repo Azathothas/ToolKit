@@ -1,5 +1,6 @@
 """Verified output checkpoints for one receipt-bound draft."""
 
+import base64
 import hashlib
 import json
 import math
@@ -13,7 +14,7 @@ from pathlib import Path
 
 from . import compute_checkpoint_guest
 from .compute_draft import local, proof, require
-from .errors import BridgeError
+from .errors import AsbRpcError, BridgeError
 from .fileio import restrict_to_owner
 from .result_files import _check_conflicts, check_relative, pinned_parent
 
@@ -78,6 +79,43 @@ def verified_final_copy(manager, worker, row):
     return False
 
 
+READ_RANGE = """
+import base64,os,stat,sys
+path,offset,count,size=sys.argv[1:]
+fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+with os.fdopen(fd,"rb") as source:
+    info=os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size != int(size):
+        raise ValueError("checkpoint part changed")
+    source.seek(int(offset))
+    sys.stdout.buffer.write(base64.b64encode(source.read(int(count))))
+"""
+
+
+def read_part(manager, worker, row, path, size):
+    env = row["environment_id"]
+    try:
+        return manager.service.read_file(env, path)
+    except AsbRpcError as exc:
+        if str(exc.rpc_code).upper() not in {"13", "14", "INTERNAL", "UNAVAILABLE", "4", "DEADLINE_EXCEEDED"}:
+            raise
+    # Revalidate the lease before trying the independent exec transport. Its output cap
+    # covers one base64 range. The original inventory and archive SHA-256 still govern publication.
+    proof(manager, worker, row, running=True)
+    result = bytearray()
+    while len(result) < size:
+        length = min(192 * 1024, size - len(result))
+        reply = manager.service.execute(
+            env, ["python3", "-IB", "-c", READ_RANGE, path, str(len(result)), str(length), str(size)],
+            output_bytes_cap=4 * ((length + 2) // 3) + 256, timeout_ms=45_000,
+        )
+        require(reply.get("exit_code") == 0, "Checkpoint range read failed.")
+        chunk = base64.b64decode(reply["stdout"], validate=True)
+        require(len(chunk) == length, "Incomplete checkpoint range.")
+        result.extend(chunk)
+    return bytes(result)
+
+
 def copy_outputs(manager, worker, row):
     compute = row["compute"]
     declared = paths(compute.get("outputs", ["outputs"]))
@@ -117,8 +155,9 @@ def copy_outputs(manager, worker, row):
             part = compute_checkpoint_guest.PART
             with tempfile.TemporaryFile(dir=dest.path) as stage:
                 for index in range(math.ceil(size / part)):
-                    block = manager.service.read_file(env, remote + "/" + str(index))
-                    require(len(block) == min(part, size - part * index), "Incomplete checkpoint transfer.")
+                    expected = min(part, size - part * index)
+                    block = read_part(manager, worker, row, remote + "/" + str(index), expected)
+                    require(len(block) == expected, "Incomplete checkpoint transfer.")
                     stage.write(block)
                     digest.update(block)
                 require(digest.hexdigest() == info["sha256"], "Checkpoint SHA-256 mismatch.")
