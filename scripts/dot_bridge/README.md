@@ -96,11 +96,11 @@ The server cannot disable its own collaboration tools. The worker thread runs wi
 <!-- bridge-docs:begin requirements -->
 Install [uv](https://docs.astral.sh/uv/). For a Git URL, install Git.
 
-Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.14#subdirectory=scripts/dot_bridge"`. Preview an upgrade with `dot_bridge update --dry-run`, then run `dot_bridge update`. Older Windows installs upgrade with the release's `install.ps1 -Ref dot-bridge-v0.1.14`. For a checkout, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the ToolKit root.
+Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.15#subdirectory=scripts/dot_bridge"`. Preview an upgrade with `dot_bridge update --dry-run`, then run `dot_bridge update`. Older Windows installs upgrade with the release's `install.ps1 -Ref dot-bridge-v0.1.15`. For a checkout, run `uv tool install --python 3.13 ./scripts/dot_bridge` from the ToolKit root.
 
-On Windows, stop gateways and close Codex and Claude Code first. A deferred update says which programs to close; then rerun it. `dot_bridge version --json` reports any mixed launchers during rollback. After a failed forced install, close clients and reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.14#subdirectory=scripts/dot_bridge"`.
+On Windows, stop gateways and close Codex and Claude Code first. A deferred update says which programs to close; then rerun it. `dot_bridge version --json` reports any mixed launchers during rollback. After a failed forced install, close clients and reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.15#subdirectory=scripts/dot_bridge"`.
 
-For the bootstrap scripts below, use `--ref dot-bridge-v0.1.14` on Unix or `-Ref dot-bridge-v0.1.14` on Windows.
+For the bootstrap scripts below, use `--ref dot-bridge-v0.1.15` on Unix or `-Ref dot-bridge-v0.1.15` on Windows.
 
 Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Repeat setup for each CLI home after an upgrade.
 

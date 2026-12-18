@@ -16,16 +16,16 @@ entries. An open item with entry references must name at least one unfinished en
 ## Counts
 
 ```text
-total 348  open 23  blocked 0  done 325
+total 349  open 23  blocked 0  done 326
 ```
 
 | priority | open | blocked | done | total |
 | --- | --- | --- | --- | --- |
 | P0 | 0 | 0 | 12 | 12 |
-| P1 | 5 | 0 | 121 | 126 |
+| P1 | 5 | 0 | 122 | 127 |
 | P2 | 11 | 0 | 153 | 164 |
 | P3 | 7 | 0 | 39 | 46 |
-| **all** | **23** | **0** | **325** | **348** |
+| **all** | **23** | **0** | **326** | **349** |
 
 ---
 
@@ -174,6 +174,7 @@ total 348  open 23  blocked 0  done 325
 | TOOL-100 | P1 | L | done | Integrate the 0.1.11 scorer findings for 0.1.12: ordered replay of every accepted request, queue-time model selection, effective outcomes, recovery reads, compact replies with decision fields, fork capacity, export acknowledgement and batch labels | [`tooling.md`](tooling.md) |
 | TOOL-101 | P1 | L | done | Integrate the 0.1.12 scorer findings for 0.1.13: zone-less reset backoff with a single probe, bounded idle forks with a safe GC, broken file answers caught at completion, smaller capabilities | [`tooling.md`](tooling.md) |
 | TOOL-102 | P1 | L | done | Safe Windows update and repair (issue #144), gateway autostart with a self-disabling health check, and the shared-skill warning naming its source (issue #142) | [`tooling.md`](tooling.md) |
+| TOOL-103 | P1 | S | done | Windows installer under Windows PowerShell 5.1: deliver the upgrade helper intact | [`tooling.md`](tooling.md) |
 | WSL-01 | P0 | S | done | `New -Command` must propagate the inner exit code | [`wsl-ephemeral.md`](wsl-ephemeral.md) |
 | WSL-02 | P1 | M | done | Carry the image's OCI configuration into the distro | [`wsl-ephemeral.md`](wsl-ephemeral.md) |
 | WSL-03 | P1 | S | done | Pass `--platform` to pull and create | [`wsl-ephemeral.md`](wsl-ephemeral.md) |

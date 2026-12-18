@@ -8028,3 +8028,54 @@ upgrade, recovery, autostart and junction regressions.
 - MEASURED locally on 2026-12-18 with the three integration shards: 5,595 passed, seven skipped. Two shard-0 failures were explained: an installer embed check that ran during an edit and passes now, and a timing test that passes alone four times out of four.
 - MEASURED on 2026-12-18 in scratch uv directories: with a file held open, the upgrade from published 0.1.13 stopped before changing anything and 0.1.13 kept working. After release, the upgrade completed with 24 overlapping launches.
 - The results and reviews are in `.tmp/t57/fix36/H6-result.md` and `.tmp/t57/fix36/review/`.
+
+## TOOL-103. Windows installer under Windows PowerShell 5.1: deliver the upgrade helper intact
+
+**Source** The 0.1.14 local rollout through the release installer.
+**Category** tooling, **Priority** P1, **Effort** S, **Status** done
+
+---
+
+## Problem
+
+The 0.1.14 Windows installer pipes its embedded upgrade helper to Python.
+Under Windows PowerShell 5.1 that text can start with a byte-order mark, and
+the installer stopped with `SyntaxError: invalid character` before changing
+anything. That blocked the first upgrade from 0.1.13 for issue #144.
+
+## Premise
+
+MEASURED on 2026-12-18 on this PC. The 0.1.14 rollout ran the tag's
+installer with `powershell.exe` from a UTF-8 console and failed with that
+error, and 0.1.13 kept working. Run from a script, the installer's pipe block
+delivered a changed source when `$OutputEncoding` was UTF-8 with a mark.
+
+## Approach
+
+Set `$OutputEncoding` to UTF-8 without a mark before the pipe, and decode
+the helper with `utf-8-sig` so a mark that still arrives is dropped. Both
+changes are in `install.ps1`; the embedded helper is unchanged.
+
+## Consumers
+
+The Windows installer and anyone upgrading from 0.1.13 or 0.1.14 consume
+this path. See [Bridge installation](../docs/consumers.md).
+
+## Prove
+
+Run from `scripts/dot_bridge` in the project environment.
+
+```powershell
+.venv/Scripts/python.exe -m pytest -o addopts= -q tests/test_h6e.py tests/test_h6_update.py
+```
+
+Require exit zero. The test runs the installer's own pipe block under
+`powershell.exe` with the default encoding and with UTF-8 with a mark.
+
+## Closing
+
+**Closed 2026-12-18T14:40:00Z.** Assembled the 0.1.15 checkout for release.
+
+- MEASURED locally on 2026-12-18 with the pipe-block regression: the 0.1.14 block delivered a changed source under UTF-8 with a mark, and the fixed block delivered the exact helper in both cases.
+- MEASURED on 2026-12-18 in scratch uv directories: the fixed installer run by `powershell.exe` upgraded a scratch 0.1.13 install to 0.1.14 code and moved nothing aside.
+- MEASURED locally on 2026-12-18 with `doc_spec.listings()` and UTF-8 JSON. Eight stdio results measured 8,022 bytes. Eight HTTP results measured 7,989 to 8,040 bytes.

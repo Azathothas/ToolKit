@@ -147,6 +147,8 @@ function Invoke-BridgeReplacement([string]$InstallSource) {
     if ($LASTEXITCODE -ne 0) {
         throw 'Run install.ps1 from the release checkout with a managed Python 3.13.'
     }
+    # Windows PowerShell 5.1 pipes text to native commands with a byte-order mark by default.
+    $OutputEncoding = New-Object System.Text.UTF8Encoding $false
     # Standalone copy of upgrade_install.py, checked by the installer regression.
     @'
 # SPDX-License-Identifier: 0BSD
@@ -788,7 +790,7 @@ if __name__ == "__main__":
         main(*sys.argv[1:])
     except PublicationDeferred as exc:
         raise SystemExit(str(exc)) from None
-'@ | & $externalPython -IB -c 'import sys; STANDALONE_SOURCE=sys.stdin.read(); exec(STANDALONE_SOURCE)' $uv $toolDir $bin $InstallSource
+'@ | & $externalPython -IB -c 'import sys; STANDALONE_SOURCE=sys.stdin.buffer.read().decode(''utf-8-sig''); exec(STANDALONE_SOURCE)' $uv $toolDir $bin $InstallSource
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 if ((Test-Path -LiteralPath $rollbackDir) -or (Test-Path -LiteralPath "$rollbackDir.verified")) {
