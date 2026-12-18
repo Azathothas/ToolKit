@@ -145,7 +145,6 @@ def inventory(expected_files):
         ".local/bin",
         ".local/opt",
         ".local/share/dot-bridge-cloud-worker",
-        ".config/dot-bridge-cloud-worker",
         ".cargo/bin",
         ".rustup/toolchains",
         ".dtn/bin",
@@ -157,7 +156,7 @@ def inventory(expected_files):
         ".local/share/dot-bridge-cloud-worker/lease-sshd.conf",
         ".local/share/dot-bridge-cloud-worker/lease-sshd.py",
         ".local/share/dot-bridge-cloud-worker/pins.tsv",
-        ".config/dot-bridge-cloud-worker/env.sh",
+        ".local/share/dot-bridge-cloud-worker/env.sh",
         ".dtn/environment.sh",
         ".dtn/bridge.sh",
     ):

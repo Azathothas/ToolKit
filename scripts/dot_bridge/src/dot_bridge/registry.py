@@ -990,8 +990,8 @@ FILES = {
     "W/.cache/dot-bridge-cloud-worker/{digest}": FileFamily(
         "W/.cache/dot-bridge-cloud-worker/{digest}", "Worker installation", "userland.sh", "Download cache"
     ),
-    "W/.config/dot-bridge-cloud-worker/env.sh": FileFamily(
-        "W/.config/dot-bridge-cloud-worker/env.sh", "Worker installation", "userland.sh", "Shell settings"
+    "W/.local/share/dot-bridge-cloud-worker/env.sh": FileFamily(
+        "W/.local/share/dot-bridge-cloud-worker/env.sh", "Worker installation", "userland.sh", "Shell settings"
     ),
     "W/.profile and W/.bashrc": FileFamily(
         "W/.profile and W/.bashrc", "Worker installation", "userland.sh", "Startup hooks"

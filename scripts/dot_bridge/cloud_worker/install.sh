@@ -109,7 +109,7 @@ sudo_rule() { # passwordless sudo for the worker account, checked before it is i
 profile_d() { # login shells of every account read the worker's env.sh, when it has one
   cat > /etc/profile.d/dot-bridge-cloud-worker.sh <<'EOF'
 # dot-bridge cloud worker: the account's own environment file (PATH for Go, Rust and ~/.local/bin).
-[ -r "$HOME/.config/dot-bridge-cloud-worker/env.sh" ] && . "$HOME/.config/dot-bridge-cloud-worker/env.sh"
+[ -r "$HOME/.local/share/dot-bridge-cloud-worker/env.sh" ] && . "$HOME/.local/share/dot-bridge-cloud-worker/env.sh"
 EOF
   chmod 644 /etc/profile.d/dot-bridge-cloud-worker.sh
 }

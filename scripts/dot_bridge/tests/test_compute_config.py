@@ -1,5 +1,6 @@
 """compute bakes and allocates only on its own configuration, never on the shared worker configuration."""
 
+import re
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -212,3 +213,67 @@ def test_compute_publication_journal_never_blocks_the_shared_route(tmp_path):
     compute.parent.mkdir(parents=True)
     compute.write_text("{}")
     assert not shared.exists()
+
+
+# --- C8: compute never writes to, cleans or names the container's platform state ------------------------------
+
+PLATFORM = re.compile(r"\.(?:codex|config|docker)(?=[/\"'\s]|$)|/tmp/codex-", re.M)
+# Read-only attestation of a file the platform may own; compute-manifest.py only hashes it.
+READ_ONLY = {"compute-manifest.py": {".config/git/config"}}
+
+
+def test_baked_scripts_never_touch_platform_state():
+    root = cwe.SOURCE_DIR
+    files = [p for p in root.rglob("*") if p.is_file() and p.suffix not in (".md", ".pyc", ".sha256", ".tsv")]
+    assert any(p.name == "userland.sh" for p in files) and any(p.name == "main.go" for p in files)
+    for path in files:
+        text = path.read_text(encoding="utf-8", errors="replace")
+        for match in PLATFORM.finditer(text):
+            line = text[text.rfind("\n", 0, match.start()) + 1 : text.find("\n", match.end())]
+            assert any(ok in line for ok in READ_ONLY.get(path.name, ())), f"{path.name}: {line.strip()}"
+
+
+def test_compute_guest_programs_never_name_platform_state():
+    from pathlib import Path
+
+    from dot_bridge import compute_checkpoint_guest, compute_session
+
+    programs = {name: getattr(compute_session, name) for name in ("GUEST_IDENTITY", "START", "HOST", "RELAY")}
+    programs["TOOLS"] = admission.TOOLS
+    programs["checkpoint"] = Path(compute_checkpoint_guest.__file__).read_text(encoding="utf-8")
+    for name, text in programs.items():
+        assert not PLATFORM.search(text), name
+        assert not compute_session.PLATFORM_STATE.search(text), name
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["rm", "-rf", "~/.codex"],
+        ["sh", "-c", 'rm -rf "$HOME/.config/x"'],
+        ["find", "/home/agent/.docker", "-delete"],
+        ["rm", "-rf", "/tmp/codex-exec-1"],
+        ["cp", "x", "${HOME}/.codex/skills/y"],
+    ],
+)
+def test_runtime_guard_refuses_platform_state_before_any_call(argv):
+    from dot_bridge import compute_session
+
+    manager = SimpleNamespace(service=Mock())
+    with pytest.raises(BridgeError):
+        compute_session.shell(manager, {"environment_id": "env"}, argv)
+    with pytest.raises(BridgeError):
+        compute_session.write_guest(manager, {"environment_id": "env"}, " ".join(argv), b"x")
+    with pytest.raises(BridgeError):
+        admission.remote(manager, "env-" + "a" * 32, {}, "portal", argv)
+    manager.service.execute.assert_not_called()
+    manager.service.write_file.assert_not_called()
+
+
+def test_runtime_guard_allows_compute_state():
+    from dot_bridge import compute_session
+
+    manager = SimpleNamespace(service=Mock())
+    manager.service.execute.return_value = {"exit_code": 0, "stdout": "ok"}
+    for argv in (["mkdir", "-p", "/workspace/outputs"], ["cat", ".local/state/dot-bridge-cloud-worker/leases/x"]):
+        assert compute_session.shell(manager, {"environment_id": "env"}, argv) == "ok"

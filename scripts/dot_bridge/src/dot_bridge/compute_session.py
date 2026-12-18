@@ -111,10 +111,37 @@ raise SystemExit(1)'
 """
 
 
+# The platform's own state. Wiping it took the platform exec server offline for good in a measured drill
+# (FACTS.md, 2026-12-18), so compute never writes to, cleans or even names these paths in its own remote
+# commands and scripts. Compute state lives in /workspace or the lease's own directory (LEASE_DIR/HANDLE).
+PLATFORM_STATE = re.compile(
+    r"(?:~|\$HOME|\$\{HOME\}|/home/[A-Za-z0-9_.-]+|/root)?/\.(?:codex|config|docker)(?![A-Za-z0-9_-])|/tmp/codex-"
+)
+
+
+def require_no_platform_state(*parts):
+    require(
+        not any(PLATFORM_STATE.search(str(part)) for part in parts),
+        "compute never touches the container's platform state (~/.codex, ~/.config, ~/.docker, /tmp/codex-*).",
+    )
+
+
 def shell(manager, row, argv):
+    require_no_platform_state(*argv)
     res = manager.service.execute(row["environment_id"], argv, cwd="/tmp", output_bytes_cap=8192, timeout_ms=45_000)
     require(res.get("exit_code") == 0, "Lease guest operation refused.")
     return res["stdout"].strip()
+
+
+def guest_home(manager, row):
+    home = shell(manager, row, ["sh", "-c", 'printf %s "$HOME"'])
+    require(re.fullmatch(r"/[A-Za-z0-9_/-]+", home) and ".." not in home, "Invalid guest home.")
+    return home
+
+
+def write_guest(manager, row, path, data):
+    require_no_platform_state(path)
+    manager.service.write_file(row["environment_id"], path, data)
 
 
 EXEMPT = {"127.0.0.1/32", "::1/128"}
@@ -250,10 +277,7 @@ def start_portal(manager, worker, row):
             with directory.stage("portal-token", token.encode(), overwrite=False) as (publish, _):
                 publish()
     require(re.fullmatch("[0-9a-f]{64}", token), "Invalid lease token.")
-    env = row["environment_id"]
-    remote_home = shell(manager, row, ["sh", "-c", 'printf %s "$HOME"'])
-    require(re.fullmatch(r"/[A-Za-z0-9_/-]+", remote_home) and ".." not in remote_home, "Invalid guest home.")
-    manager.service.write_file(env, f"{remote_home}/{LEASE_DIR}/{worker}/portal-token", token.encode())
+    write_guest(manager, row, f"{guest_home(manager, row)}/{LEASE_DIR}/{worker}/portal-token", token.encode())
     port = compute_transport.port_number(row)
     info = row["compute"]["ssh"]
     shell(manager, row, ["sh", "-c", RELAY, "_", worker, url, str(port), str(info["pid"]), info["birth"]])
@@ -430,7 +454,8 @@ def transfer_probe(manager, worker, row, route):
     import hashlib
 
     payload = secrets.token_bytes(256 * 1024)
-    path = "/tmp/db-probe-" + secrets.token_hex(16)
+    # In the lease's own directory (relative to the login's home), never in /tmp or platform state.
+    path = f"{LEASE_DIR}/{worker}/probe-{secrets.token_hex(16)}"
     try:
         put = ssh(
             manager,
@@ -449,4 +474,4 @@ def transfer_probe(manager, worker, row, route):
         get = ssh(manager, worker, row, route, ["cat", path], capture_output=True, timeout=90)
         require(get.returncode == 0 and get.stdout == payload, "SSH download verification failed.")
     finally:
-        shell(manager, row, ["rm", "-f", "--", path])
+        shell(manager, row, ["sh", "-c", 'rm -f -- "$HOME/$1"', "_", path])

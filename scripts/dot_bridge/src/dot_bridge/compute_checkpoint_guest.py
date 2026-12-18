@@ -91,7 +91,10 @@ def collect(workspace, directory, declared):
 
 
 if __name__ == "__main__":
-    token, paths = sys.argv[1:]
-    if not re.fullmatch("[a-f0-9]{32}", token):
+    token, paths, lease = sys.argv[1:]
+    if not re.fullmatch("[a-f0-9]{32}", token) or not re.fullmatch("env-[a-f0-9]{32}", lease):
         raise ValueError("Invalid checkpoint attempt")
-    print(json.dumps(collect("/workspace", Path("/tmp") / ("db-checkpoint-" + token), json.loads(paths))))
+    # Staging lives in the lease's own state directory, never in /tmp or the platform's own state.
+    leases = Path.home() / ".local/state/dot-bridge-cloud-worker/leases"
+    (leases / lease).mkdir(mode=0o700, parents=True, exist_ok=True)
+    print(json.dumps(collect("/workspace", leases / lease / ("checkpoint-" + token), json.loads(paths))))

@@ -74,6 +74,8 @@ def prefix(manager):
 
 
 def remote(manager, worker, row, route, argv, check=True, **kwargs):
+    """One of compute's own commands over SSH (never a user command): guarded against platform state."""
+    compute_session.require_no_platform_state(*argv)
     result = compute_session.ssh(manager, worker, row, route, argv, capture_output=True, timeout=100, **kwargs)
     require(result.returncode == 0 or not check, "SSH command failed.")
     return result.stdout.decode().strip()

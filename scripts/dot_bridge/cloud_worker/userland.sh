@@ -125,8 +125,8 @@ payload() { # the helpers, the shell environment and the pins
   install -m 755 "$CW_DIR/session-start.sh" "$BIN/cw-session-start"
   install -m 755 "$CW_DIR/rootbox" "$BIN/rootbox"
   install -m 644 "$CW_DIR/pins.tsv" "$SHARE/pins.tsv"
-  mkdir -p "$HOME/.config/dot-bridge-cloud-worker"
-  install -m 644 "$CW_DIR/env.sh" "$HOME/.config/dot-bridge-cloud-worker/env.sh"
+  # Never in the platform's own dot directories (its state): only under ~/.local.
+  install -m 644 "$CW_DIR/env.sh" "$SHARE/env.sh"
   # Debian's fd-find names the binary fdfind.
   if ! command -v fd >/dev/null 2>&1 && command -v fdfind >/dev/null 2>&1; then
     ln -sf "$(command -v fdfind)" "$BIN/fd"
@@ -135,7 +135,7 @@ payload() { # the helpers, the shell environment and the pins
 
 shell_env() { # read env.sh from login shells and from bash before its interactive guard
   line=$(cat <<'EOF'
-[ -r "$HOME/.config/dot-bridge-cloud-worker/env.sh" ] && . "$HOME/.config/dot-bridge-cloud-worker/env.sh" # dot-bridge cloud worker
+[ -r "$HOME/.local/share/dot-bridge-cloud-worker/env.sh" ] && . "$HOME/.local/share/dot-bridge-cloud-worker/env.sh" # dot-bridge cloud worker
 EOF
   )
   touch "$HOME/.profile" "$HOME/.bashrc"
@@ -149,7 +149,9 @@ git_defaults() { # only where the account has no value; never a name or an email
   for kv in init.defaultBranch=main pull.ff=only push.autoSetupRemote=true fetch.prune=true \
             diff.algorithm=histogram rerere.enabled=true; do
     k=${kv%%=*} v=${kv#*=}
-    git config --global --get "$k" >/dev/null 2>&1 || git config --global "$k" "$v"
+    # Written to ~/.gitconfig explicitly: --global would otherwise edit the platform's XDG git config when
+    # only that file exists. Git reads both.
+    git config --global --get "$k" >/dev/null 2>&1 || git config --file "$HOME/.gitconfig" "$k" "$v"
   done
 }
 

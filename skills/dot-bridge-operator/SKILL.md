@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=20ddd5ffe425b589e77f6d73ecb5c6846ef69db81ed1fc0072b9d7eb3c79ba09 -->
+<!-- bridge-sha256: PinnedSha256=558d8e6b4babf213fb5c3ec4d9a372b3df74588c8a10c037f8f37166f277050e -->
 
 # dot-bridge-operator
 
@@ -2540,10 +2540,10 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `U/{Local State,lockfile,browser-sidebar-page-states.json,statsig-state.json}` | `Profile` | `PS` | `Discovery markers` |
 | `W/.agents/skills/{cloud-worker-ops,tailbridge}/SKILL.md` | `Worker installation` | `cloud_worker_env userland.sh` | `Worker skills` |
 | `W/.cache/dot-bridge-cloud-worker/{digest}` | `Worker installation` | `userland.sh` | `Download cache` |
-| `W/.config/dot-bridge-cloud-worker/env.sh` | `Worker installation` | `userland.sh` | `Shell settings` |
 | `W/.dtn-k/{key,install.log,up.log,id-helper}` | `Tailnet` | `tailnet_worker` | `Private ephemeral join state` |
 | `W/.dtn-tailbridge[.part.*]` | `Tailnet` | `tailnet_worker, userland.sh` | `Verified helper` |
 | `W/.dtn/{bridge.sh,environment.sh,ssh-user-bin/id}` | `Tailnet` | `session-start.sh tailnet_worker` | `Rootless node and compatibility helpers` |
+| `W/.local/share/dot-bridge-cloud-worker/env.sh` | `Worker installation` | `userland.sh` | `Shell settings` |
 | `W/.local/{bin,opt}/ and W/.cargo/bin` | `Worker installation` | `userland.sh` | `Installed tools and links` |
 | `W/.profile and W/.bashrc` | `Worker installation` | `userland.sh` | `Startup hooks` |
 | `scripts/dot_bridge/.venv or .venv-{os} or UV_PROJECT_ENVIRONMENT` | `Setup and client` | `dot_bridge` | `Local sync state, isolated preview on Windows` |

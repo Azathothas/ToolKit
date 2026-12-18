@@ -84,7 +84,10 @@ def copy_outputs(manager, worker, row):
     proof(manager, worker, row, running=True)
     env = row["environment_id"]
     token = secrets.token_hex(16)
-    remote = "/tmp/db-checkpoint-" + token
+    from .compute_session import LEASE_DIR, guest_home, require_no_platform_state
+
+    remote = f"{guest_home(manager, row)}/{LEASE_DIR}/{worker}/checkpoint-{token}"
+    require_no_platform_state(remote)
     script = Path(compute_checkpoint_guest.__file__).read_text(encoding="utf8")
     started = time.monotonic()
     home = manager.home.absolute()
@@ -93,7 +96,7 @@ def copy_outputs(manager, worker, row):
         dest.verify()
         require(restrict_to_owner(dest.path), "Cannot protect checkpoint directory.")
         reply = manager.service.execute(
-            env, ["python3", "-I", "-c", script, token, json.dumps(declared)], timeout_ms=180_000
+            env, ["python3", "-I", "-c", script, token, json.dumps(declared), worker], timeout_ms=180_000
         )
         require(reply.get("exit_code") == 0, "Guest checkpoint collection failed.")
         try:

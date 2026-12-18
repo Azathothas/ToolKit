@@ -350,7 +350,7 @@ def baked_home(tmp_path, monkeypatch):
         ".local/share/dot-bridge-cloud-worker/pins.tsv",
         ".local/share/dot-bridge-cloud-worker/tailbridge.pin",
         ".local/share/dot-bridge-cloud-worker/installed/go",
-        ".config/dot-bridge-cloud-worker/env.sh",
+        ".local/share/dot-bridge-cloud-worker/env.sh",
         ".local/opt/compute-packages/usr/lib/fixture.so",
         ".local/opt/go-1/lib/tool",
         ".cargo/bin/cargo",

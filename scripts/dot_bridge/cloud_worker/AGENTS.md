@@ -26,7 +26,7 @@ Check the setup report for installed versions and failed steps. The base image c
 The worker installer adds Go, Rust, cmake, ninja, jq, yq, ripgrep, fd, shellcheck and soar.
 Your own installs go to
 `~/.local`: `uv tool install`, `npm install -g` (prefix `~/.local`), `soar install`, or a release
-binary in `~/.local/bin` after you check its SHA-256. Run `. ~/.config/dot-bridge-cloud-worker/env.sh`
+binary in `~/.local/bin` after you check its SHA-256. Run `. ~/.local/share/dot-bridge-cloud-worker/env.sh`
 in a shell that does not find a tool.
 
 ## rootbox
