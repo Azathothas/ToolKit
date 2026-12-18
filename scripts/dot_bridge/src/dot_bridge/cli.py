@@ -175,6 +175,8 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
                 "dot_bridge compute up",
                 "dot_bridge compute ssh",
                 "dot_bridge compute proxy",
+                "dot_bridge compute known-host",
+                "dot_bridge compute ssh-config",
                 "dot_bridge compute attach",
                 "dot_bridge compute status",
                 "dot_bridge compute reap",
@@ -537,7 +539,18 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         parents=[sub_globals],
         help="OpenSSH ProxyCommand used by compute ssh: copy stdio over the lease's owner portal.",
     )
-    proxy.add_argument("handle", help="The compute lease handle.")
+    proxy.add_argument("handle", help="The compute lease handle, or HANDLE.dbr.")
+    known = compute_actions.add_parser(
+        "known-host",
+        parents=[sub_globals],
+        help="OpenSSH KnownHostsCommand: print the lease's pinned host key, or nothing.",
+    )
+    known.add_argument("handle", help="The compute lease handle, or HANDLE.dbr.")
+    compute_actions.add_parser(
+        "ssh-config",
+        parents=[sub_globals],
+        help="Print an ssh_config stanza so ssh, scp and rsync reach a lease as HANDLE.dbr.",
+    )
     inventory_parser = compute_actions.add_parser(
         "ls", parents=[sub_globals], help="List profile resources, reservations and their management commands."
     )
@@ -935,6 +948,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     p_ceshow.add_argument("--start-skill", action="store_true", help="Print the start skill only (offline).")
     cesub.add_parser(
         "create", help="Create the config once and wait for a ready version.", parents=[sub_globals, ce_wait, ce_ids]
+    ).add_argument(
+        "--config-name",
+        help="Create and publish compute's own configuration ('dot-bridge compute'); never the shared one.",
     )
     ce_update = cesub.add_parser(
         "update", help="Draft the current sources and approve them.", parents=[sub_globals, ce_wait, ce_ids]
@@ -2877,6 +2893,21 @@ def main(argv: list[str] | None = None) -> int:
                     except Exception as exc:
                         sys.stderr.write(f"dot_bridge compute proxy: {getattr(exc, 'code', type(exc).__name__)}\n")
                         report, code = None, 255
+                elif args.compute_action == "known-host":
+                    from .compute_session import known_host
+
+                    # KnownHostsCommand: a key line on success, nothing (and a code on stderr) otherwise.
+                    try:
+                        sys.stdout.write(known_host(manager, args.handle) + "\n")
+                        report, code = None, 0
+                    except Exception as exc:
+                        sys.stderr.write(f"dot_bridge compute known-host: {getattr(exc, 'code', type(exc).__name__)}\n")
+                        report, code = None, 1
+                elif args.compute_action == "ssh-config":
+                    from .compute_session import ssh_config
+
+                    sys.stdout.write(ssh_config(pctx.codex_home))
+                    report, code = None, 0
                 elif args.compute_action in ("ssh", "attach"):
                     from .compute_admission import connect
 

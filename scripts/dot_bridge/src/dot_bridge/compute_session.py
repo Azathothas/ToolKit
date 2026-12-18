@@ -12,46 +12,69 @@ from .compute_draft import access, field, local, require
 from .compute_portal import lease_token
 from .errors import BridgeError
 
-# The platform's own sshd listens on 0.0.0.0:22 and [::]:22 with no authentication (MEASURED 2026-12-18) and is
-# never a target. Gate on the lease daemon instead: the recorded listener must be the lease's own sshd process
-# (same PID start time, started with the lease config) and must listen on loopback only, never on port 22.
-LEASE_LISTENER = """
-import ipaddress,json,os,socket,sys
+# The platform's own sshd listens on 0.0.0.0:22 and [::]:22 with no authentication in the sampled guests
+# (MEASURED 2026-12-18) and is never a target. The gate is on the lease daemon instead: the recorded listener
+# must be the lease's own sshd process (exe, title naming the lease config, start time), every listening
+# socket on its port must be a loopback socket held by an open descriptor of that process (socket inode in
+# /proc/PID/fd), both the IPv4 and IPv6 tables must be readable, and the daemon must exempt loopback from
+# OpenSSH per-source penalties. It also reports the guest boot id and the lease host-key fingerprint, which
+# identify the machine and the daemon for replacement detection.
+GUEST_IDENTITY = """
+import base64,hashlib,ipaddress,json,os,socket,subprocess,sys
 from pathlib import Path
 lease=Path.home()/".local/state/dot-bridge-cloud-worker/leases"/sys.argv[1]
 root=Path(sys.argv[2] if len(sys.argv)>2 else "/proc")
 record=json.loads((lease/"listener.json").read_text())
 port,pid=int(record["port"]),int(record["pid"])
 proc=root/str(pid)
-# sshd retitles itself ("sshd: /usr/sbin/sshd -f CONFIG [listener]"), so read the text, and the exe link.
-title=(proc/"cmdline").read_bytes().replace(bytes(1),b" ").strip()
-birth=(proc/"stat").read_text().rsplit(")",1)[1].split()[19]
 config=str(lease/"sshd_config").encode()
+title=(proc/"cmdline").read_bytes().replace(bytes(1),b" ").strip()
 link=proc/"exe"
 # procfs always has a symlink here; a regular file only exists in the offline fixture tree.
 exe=os.readlink(link) if link.is_symlink() else (link.read_text().strip() if link.is_file() else "")
-started=any(title.startswith(p+b"/usr/sbin/sshd -f "+config+b" ") or title==p+b"/usr/sbin/sshd -f "+config
+birth=(proc/"stat").read_text().rsplit(")",1)[1].split()[19]
+started=any(title==p+b"/usr/sbin/sshd -f "+config or title.startswith(p+b"/usr/sbin/sshd -f "+config+b" ")
             for p in (b"",b"sshd: "))
-daemon=(proc/"comm").read_text().strip()=="sshd" and exe=="/usr/sbin/sshd" and started
-daemon=daemon and birth==record["birth"]
-lease_listeners=[]
+daemon=(proc/"comm").read_text().strip()=="sshd" and exe=="/usr/sbin/sshd" and started and birth==record["birth"]
+held=set()
+for fd in (proc/"fd").iterdir():
+    try:
+        target=os.readlink(fd) if fd.is_symlink() else fd.read_text().strip()
+    except OSError:
+        continue
+    if target.startswith("socket:[") and target.endswith("]"):
+        held.add(target[8:-1])
+tables=0
+lease_rows=[]
 platform=[]
 for family,table in ((socket.AF_INET,"tcp"),(socket.AF_INET6,"tcp6")):
     path=root/"net"/table
-    if not path.exists(): continue
+    if not path.is_file(): continue
+    tables+=1
     for line in path.read_text().splitlines()[1:]:
         fields=line.split()
+        if len(fields)<10 or fields[3]!="0A": continue
         addr,hexport=fields[1].split(":")
-        if fields[3]!="0A": continue
         data=bytes.fromhex(addr)
         if sys.byteorder=="little":
             data=b"".join(data[i:i+4][::-1] for i in range(0,len(data),4))
         loopback=ipaddress.ip_address(socket.inet_ntop(family,data)).is_loopback
-        if int(hexport,16)==port: lease_listeners.append(loopback)
+        if int(hexport,16)==port: lease_rows.append((loopback,fields[9] in held))
         if int(hexport,16)==22: platform.append(loopback)
-print(json.dumps(dict(port=port,daemon=daemon,lease_loopback_only=bool(lease_listeners) and all(lease_listeners),
-                      platform_port22_wildcard=bool(platform) and not all(platform))))
+pub=(lease/"host.pub").read_text().split()
+fingerprint="SHA256:"+base64.b64encode(hashlib.sha256(base64.b64decode(pub[1])).digest()).decode().rstrip("=")
+exempt=None
+if str(root)=="/proc":
+    shown=subprocess.run(["/usr/sbin/sshd","-T","-f",str(lease/"sshd_config")],capture_output=True,text=True)
+    exempt=[l.split(None,1)[1] for l in shown.stdout.splitlines() if l.startswith("persourcepenaltyexemptlist ")]
+boot=(root/"sys/kernel/random/boot_id")
+print(json.dumps(dict(port=port,daemon=daemon,complete_tables=tables==2,
+    lease_listening=bool(lease_rows),lease_loopback_only=bool(lease_rows) and all(l for l,_ in lease_rows),
+    lease_socket_owned=bool(lease_rows) and all(o for _,o in lease_rows),
+    platform_port22_wildcard=bool(platform) and not all(platform),host_fingerprint=fingerprint,
+    penalty_exempt=exempt,boot_id=boot.read_text().strip() if boot.is_file() else None)))
 """
+
 LEASE_DIR = ".local/state/dot-bridge-cloud-worker/leases"
 START = 'exec /usr/bin/python3 -IB "$HOME/.local/share/dot-bridge-cloud-worker/lease-sshd.py" "$1" "$2"'
 HOST = 'exec /usr/bin/ssh-keygen -lf "$HOME/.local/state/dot-bridge-cloud-worker/leases/$1/host.pub" -E sha256'
@@ -62,7 +85,7 @@ test -d "$dir"
 umask 077
 DBRELAY_LEASE_TOKEN=$(cat "$dir/portal-token")
 export DBRELAY_LEASE_TOKEN
-setsid -f "$HOME/.local/bin/dbrelay" ws-serve -origin "$2" -lease "$1" </dev/null >"$dir/portal.log" 2>&1
+setsid -f "$HOME/.local/bin/dbrelay" ws-serve -origin "$2" -lease "$1" -port "$3" </dev/null >"$dir/portal.log" 2>&1
 # Return only once the relay accepts connections on its portal port.
 exec /usr/bin/python3 -IB -c '
 import socket,time
@@ -80,20 +103,56 @@ def shell(manager, row, argv):
     return res["stdout"].strip()
 
 
-def isolation(manager, row):
-    """The lease daemon is the recorded, loopback-only, non-22 listener. Returns the observation."""
-    worker = row["compute"]["generation"]
-    seen = json.loads(shell(manager, row, ["/usr/bin/python3", "-IB", "-c", LEASE_LISTENER, worker]))
+def identity(manager, row, worker=None):
+    """One exec: the lease listener gate, the guest boot id and the lease host-key fingerprint."""
+    worker = worker or row["compute"]["generation"]
+    seen = json.loads(shell(manager, row, ["/usr/bin/python3", "-IB", "-c", GUEST_IDENTITY, worker]))
     expected = (row["compute"].get("ssh") or {}).get("port", seen.get("port"))
+    exempt = seen.get("penalty_exempt")
     require(
         seen.get("daemon") is True
+        and seen.get("complete_tables") is True
+        and seen.get("lease_listening") is True
         and seen.get("lease_loopback_only") is True
+        and seen.get("lease_socket_owned") is True
         and type(seen.get("port")) is int
         and seen["port"] != 22
-        and seen["port"] == expected,
+        and seen["port"] == expected
+        and (exempt is None or any("127.0.0.1/32" in value for value in exempt)),
         "Lease SSH listener isolation is unverified.",
     )
     return seen
+
+
+def isolation(manager, row):
+    return identity(manager, row)
+
+
+class Replaced(BridgeError):
+    """The guest boot id or the lease host key differs from the admitted generation."""
+
+
+def same_machine(member, seen):
+    """Raise Replaced when the boot id or lease host key changed since admission."""
+    info = member.get("ssh") or {}
+    changed = [
+        name
+        for name, before, now in (
+            ("boot_id", info.get("boot_id"), seen.get("boot_id")),
+            (
+                "host_key",
+                compute_keys.fingerprint(info["host_key"]) if info.get("host_key") else None,
+                seen.get("host_fingerprint"),
+            ),
+        )
+        if before is not None and before != now
+    ]
+    if changed:
+        raise Replaced(
+            "The lease machine or its SSH daemon was replaced.",
+            code="environment_replaced",
+            details={"reason": "replaced", "changed": changed},
+        )
 
 
 def origin(manager, row):
@@ -130,18 +189,13 @@ def setup(manager, worker, row):
     require(len(verified) >= 2 and verified[1] == host_pin, "Independent lease host-key check failed.")
     port = receipt.get("port")
     require(type(port) is int and 1024 <= port <= 65535, "Invalid lease daemon port.")
-    seen = isolation(manager, {**row, "compute": {**row["compute"], "ssh": {"port": port}}})
-    # The lease daemon starts sessions with a clean environment, and the attested ~/.profile and ~/.bashrc
-    # must not change. Keep the guest proxy settings in the lease's own state directory instead; every
-    # compute ssh command sources it (see remote_command).
-    from .tailnet_worker import PROXY_SHELL
-
-    home = shell(manager, row, ["sh", "-c", 'printf %s "$HOME"'])
-    require(re.fullmatch(r"/[A-Za-z0-9_/-]+", home) and ".." not in home, "Invalid guest home.")
-    manager.service.write_file(row["environment_id"], f"{home}/{LEASE_DIR}/{worker}/proxy.sh", PROXY_SHELL.encode())
+    seen = identity(manager, {**row, "compute": {**row["compute"], "ssh": {"port": port}}}, worker)
+    require(seen.get("host_fingerprint") == host_pin, "Lease host key changed during setup.")
+    boot = receipt.get("boot_id")
+    require(isinstance(boot, str) and boot and boot == seen.get("boot_id"), "Guest boot identity unverified.")
     local(manager, worker, row)
     compute_keys.pin(manager.home, worker, worker, host)
-    observed = {"port": port, "host_key": host, "client_pin": compute_keys.fingerprint(public)}
+    observed = {"port": port, "host_key": host, "client_pin": compute_keys.fingerprint(public), "boot_id": boot}
     row["compute"]["platform_port22_wildcard"] = seen.get("platform_port22_wildcard")
     previous = row["compute"].get("ssh")
     require(previous is None or all(previous.get(k) == v for k, v in observed.items()), "Lease SSH identity changed.")
@@ -151,7 +205,7 @@ def setup(manager, worker, row):
 
 def start_portal(manager, worker, row):
     url = origin(manager, row)
-    isolation(manager, row)
+    identity(manager, row)
     local(manager, worker, row)
     with compute_keys.directory(manager.home, worker) as directory:
         try:
@@ -165,27 +219,45 @@ def start_portal(manager, worker, row):
     env = row["environment_id"]
     remote_home = shell(manager, row, ["sh", "-c", 'printf %s "$HOME"'])
     require(re.fullmatch(r"/[A-Za-z0-9_/-]+", remote_home) and ".." not in remote_home, "Invalid guest home.")
-    manager.service.write_file(
-        env, remote_home + "/.local/state/dot-bridge-cloud-worker/leases/" + worker + "/portal-token", token.encode()
-    )
-    compute_transport.port_number(row)
-    shell(manager, row, ["sh", "-c", RELAY, "_", worker, url])
+    manager.service.write_file(env, f"{remote_home}/{LEASE_DIR}/{worker}/portal-token", token.encode())
+    port = compute_transport.port_number(row)
+    shell(manager, row, ["sh", "-c", RELAY, "_", worker, url, str(port)])
     local(manager, worker, row)
     row["compute"]["ssh"]["origin"] = url
     manager._store(worker, row)
 
 
-def proxy_argv(home, worker):
-    """The ProxyCommand OpenSSH runs: this interpreter and package, the same profile, one lease."""
+# --- client side ------------------------------------------------------------------------------------
+
+SUFFIX = ".dbr"
+
+
+def handle_of(host):
+    """A lease handle from `env-…` or `env-….dbr` (the ssh_config host form)."""
+    name = host[: -len(SUFFIX)] if isinstance(host, str) and host.endswith(SUFFIX) else host
+    require(isinstance(name, str) and re.fullmatch(r"env-[a-f0-9]{32}", name), "Invalid compute host.")
+    return name
+
+
+def dot_bridge_argv(home):
+    """This interpreter and package, the same profile."""
     import sys
 
-    return [sys.executable, "-I", "-m", "dot_bridge", "--codex-home", str(home.resolve()), "compute", "proxy", worker]
+    return [sys.executable, "-I", "-m", "dot_bridge", "--codex-home", str(home.resolve())]
+
+
+def command_text(argv):
+    text = subprocess.list2cmdline(argv) if os.name == "nt" else shlex.join(argv)
+    require(not any(ord(c) < 32 for c in text), "Invalid command path.")
+    return text
+
+
+def proxy_argv(home, worker):
+    return [*dot_bridge_argv(home), "compute", "proxy", worker]
 
 
 def proxy_command(argv):
-    text = subprocess.list2cmdline(argv) if os.name == "nt" else shlex.join(argv)
-    require(not any(ord(c) < 32 for c in text), "Invalid ProxyCommand path.")
-    return text.replace("%", "%%")
+    return command_text(argv).replace("%", "%%")
 
 
 def portal_token(directory):
@@ -195,19 +267,65 @@ def portal_token(directory):
     return token
 
 
-def proxy(manager, worker):
-    """Body of `compute proxy HANDLE`: bridge this process's stdio to the lease relay over the portal."""
+def serving_row(manager, host):
+    """The lease row a ProxyCommand or KnownHostsCommand may serve: certifying or admitted, not replaced."""
+    worker = handle_of(host)
     row = manager.record(worker)
     require(row and row.get("state") == "running", "Compute lease is unavailable.")
     local(manager, worker, row)
     member = row["compute"]
-    require(member.get("admission") in ("observed", "certifying"), "Lease admission incomplete.")
-    info = member.get("ssh") or {}
+    require(member.get("admission") in ("certifying", "admitted"), "Lease admission incomplete.")
+    require(not member.get("replaced"), "The lease machine was replaced.")
+    return worker, row
+
+
+def proxy(manager, host):
+    """Body of `compute proxy HOST`: bridge this process's stdio to the lease relay over the portal."""
+    worker, row = serving_row(manager, host)
+    info = row["compute"].get("ssh") or {}
     require(isinstance(info.get("origin"), str), "Lease portal is not started.")
     with compute_keys.directory(manager.home, worker) as directory:
         token = portal_token(directory)
     ws = compute_transport.portal_socket(manager.asb, info["origin"], token)
     compute_transport.pump(ws, *compute_transport.stdio())
+
+
+def known_host(manager, host):
+    """Body of `compute known-host HOST` (KnownHostsCommand): the pinned lease key, or nothing."""
+    worker, row = serving_row(manager, host)
+    with compute_keys.directory(manager.home, worker) as directory:
+        pinned = compute_keys.read_pins(directory).get(worker)
+    require(pinned and pinned == row["compute"]["ssh"]["host_key"], "Local SSH pin differs from lease.")
+    return f"{host} {pinned}"
+
+
+def ssh_config(home):
+    """An Include-able stanza: stock ssh, scp and rsync reach a lease as HANDLE.dbr with the pinned key."""
+    base = dot_bridge_argv(home)
+    keys = (home.resolve() / ".dot_bridge" / "compute-ssh").as_posix()
+    return "\n".join(
+        [
+            f"Host *{SUFFIX}",
+            "    User agent",
+            f'    IdentityFile "{keys}/%n/client"',
+            "    IdentitiesOnly yes",
+            "    IdentityAgent none",
+            "    PreferredAuthentications publickey",
+            "    PasswordAuthentication no",
+            "    KbdInteractiveAuthentication no",
+            "    BatchMode yes",
+            "    StrictHostKeyChecking yes",
+            "    UpdateHostKeys no",
+            "    UserKnownHostsFile none",
+            "    GlobalKnownHostsFile none",
+            "    CheckHostIP no",
+            "    KnownHostsCommand " + command_text([*base, "compute", "known-host"]).replace("%", "%%") + " %n",
+            "    ProxyCommand " + command_text([*base, "compute", "proxy"]).replace("%", "%%") + " %n",
+            "    ClearAllForwardings yes",
+            "    ControlMaster no",
+            "",
+        ]
+    )
 
 
 def ssh(manager, worker, row, route, command, *, tty=False, identity=None, **kwargs):
@@ -223,15 +341,16 @@ def ssh(manager, worker, row, route, command, *, tty=False, identity=None, **kwa
     with compute_keys.directory(manager.home, worker) as directory:
         known = compute_keys.read_pins(directory)
         require(known.get(worker) == info["host_key"], "Local SSH pin differs from lease.")
-        hosts = (directory.path / "known_hosts").as_posix()
         client = directory.path / "client"
-    require('"' not in hosts and not any(ord(c) < 32 for c in hosts), "Invalid SSH pin path.")
+    host = worker + SUFFIX
+    base = dot_bridge_argv(manager.home)
     options = [
-        "ProxyCommand=" + proxy_command(proxy_argv(manager.home, worker)),
-        "StrictHostKeyChecking=yes",
-        'UserKnownHostsFile="' + hosts.replace("%", "%%") + '"',
+        "ProxyCommand=" + proxy_command([*base, "compute", "proxy", host]),
+        # The per-lease pin is the source of truth; no known_hosts file is read or written.
+        "KnownHostsCommand=" + proxy_command([*base, "compute", "known-host", host]),
+        "UserKnownHostsFile=none",
         "GlobalKnownHostsFile=none",
-        "HostKeyAlias=" + worker,
+        "StrictHostKeyChecking=yes",
         "CheckHostIP=no",
         "IdentityAgent=none",
         "IdentitiesOnly=yes",
@@ -250,14 +369,11 @@ def ssh(manager, worker, row, route, command, *, tty=False, identity=None, **kwa
     argv = [compute_keys.binary("ssh"), "-F", "none", "-tt" if tty else "-T"]
     for option in options:
         argv.extend(["-o", option])
-    argv.extend(["-i", str(identity or client), "agent@" + worker, remote_command(worker, command)])
+    argv.extend(["-i", str(identity or client), "agent@" + host])
+    if command:
+        # The proxy settings arrive as sshd SetEnv data. Nothing is sourced before the command.
+        argv.append(shlex.join(command))
     return subprocess.run(argv, **kwargs)
-
-
-def remote_command(worker, command):
-    """Source the lease proxy settings, then run the command, or a login shell when there is none."""
-    setup = f'. "$HOME/{LEASE_DIR}/{worker}/proxy.sh" 2>/dev/null || :; '
-    return setup + (shlex.join(command) if command else 'exec "${SHELL:-/bin/bash}" -l')
 
 
 def transfer_probe(manager, worker, row, route):

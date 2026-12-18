@@ -117,12 +117,14 @@ def grant_deadline(manager, row):
     env = row["environment_id"]
     reply = manager.asb.unary("EnvironmentService/ReadEnvironmentSpec", {"environment_id": env}, timeout=20)
     spec = field(reply, "spec")
+    # The request names the environment. The reply carries no environment id in the sampled responses
+    # (MEASURED 2026-12-18); if one is present it must match. A draft's spec names its own source config and
+    # version ids (another id space), so the binding is the installed recipe, which must be present.
     require(field(spec, "environment_id", env) == env, "Lease changed.")
-    # A draft's spec names its own source config and version ids (a different id space from the owned
-    # configuration, MEASURED 2026-12-18), so bind the installed recipe instead of comparing ids.
     script = field(spec, "install_script")
     require(
-        script is None or hashlib.sha256(script.encode()).hexdigest() == row["compute"]["publication"]["recipe"],
+        isinstance(script, str)
+        and hashlib.sha256(script.encode()).hexdigest() == row["compute"]["publication"]["recipe"],
         "Lease configuration changed.",
     )
     return timestamp(field(spec, "lease_expires_at"))
@@ -158,23 +160,22 @@ def maintain(manager, worker, row, *, now=None):
     tick = time.time()
     next_copy = checkpoint["verified_at"] + 300 if checkpoint else tick
     if "admission" in member:
-        if tick - member.get("verified_wall", 0) >= 120 and member.get("admission") == "observed":
+        proof_wall = (member.get("proof") or {}).get("wall", 0)
+        if member.get("admission") == "admitted" and not member.get("replaced") and tick - proof_wall >= 120:
             from . import compute_session
+            from .compute_admission import FAILURES, live_proof, stamp, unavailable
 
-            # Refresh the saved interval only after full ownership, isolation and host checks.
-            compute_session.access(manager, worker, row)
-            compute_session.isolation(manager, row)
-            live_key = compute_session.shell(manager, row, ["sh", "-c", compute_session.HOST, "_", worker]).split()
-            from .compute_keys import fingerprint
-
-            require(
-                len(live_key) >= 2 and live_key[1] == fingerprint(member["ssh"]["host_key"]),
-                "Lease host changed during reconnect refresh.",
-            )
-            if member.get("routes", {}).get("portal", {}).get("ok"):
-                require(compute_session.origin(manager, row) == member["ssh"].get("origin"), "Portal origin changed.")
-
-            member.update(verified_wall=time.time(), verified_mono=time.monotonic())
+            # Renew the proof only after full ownership, isolation, host and boot checks. A definitive
+            # rejection invalidates the last proof; a replaced machine is held, never reconnected silently.
+            try:
+                seen, _ = live_proof(manager, worker, row)
+                stamp(member, worker, seen)
+            except compute_session.Replaced as exc:
+                member["replaced"] = {"at": time.time(), **exc.details}
+                member.pop("proof", None)
+            except FAILURES as exc:
+                if not unavailable(exc):
+                    member.pop("proof", None)
         member["grant"] = grant
     if checkpoint:
         member["checkpoint"] = checkpoint
@@ -311,8 +312,17 @@ def command(manager, action, worker, *, dry_run=False):
         proof(manager, worker, row, running=True)
         grant = grant_deadline(manager, row)
         local(manager, worker, row)
-        if row["compute"].get("admission") == "observed":
+        if row["compute"].get("admission") in ("admitted", "certifying", "incomplete"):
+            from . import compute_session
             from .compute_admission import derive
+
+            if row["compute"].get("ssh") and not row["compute"].get("replaced"):
+                try:
+                    compute_session.same_machine(row["compute"], compute_session.identity(manager, row))
+                except compute_session.Replaced as exc:
+                    row["compute"]["replaced"] = {"at": time.time(), **exc.details}
+                    row["compute"].pop("proof", None)
+                    manager._store(worker, row)
 
             snapshot = {**row, "compute": {**row["compute"], "grant": grant}}
             out = derive(manager, worker, snapshot)

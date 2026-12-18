@@ -35,7 +35,8 @@ def fingerprint(public):
 def directory(home, worker, *, create=False):
     require(bool(_HANDLE.fullmatch(worker)), "Invalid compute handle.")
     root = home.absolute()
-    with pinned_parent(root, [".dot_bridge", "compute-ssh", worker], root.lstat(), create=create) as parent:
+    # Named HANDLE.dbr so an ssh_config stanza can address the key as %n/client (see compute ssh-config).
+    with pinned_parent(root, [".dot_bridge", "compute-ssh", worker + ".dbr"], root.lstat(), create=create) as parent:
         if create:
             require(restrict_to_owner(parent.path), "Cannot secure the lease identity directory.")
         yield parent

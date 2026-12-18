@@ -18,16 +18,27 @@ from dot_bridge import env_access
 OTHER = "env-" + "b" * 32
 
 
+def spec(row, seconds):
+    """A ReadEnvironmentSpec reply whose install script is the lease's published recipe."""
+    from test_cloud_worker_env import ready_config
+
+    sample = json.loads((Path(__file__).parent / "fixtures/compute-draft.json").read_text())
+    script = ready_config(**sample["config"])["install_script"]
+    assert hashlib.sha256(script.encode()).hexdigest() == row["compute"]["publication"]["recipe"]
+    return {"spec": {"leaseExpiresAt": {"seconds": str(seconds)}, "installScript": script}}
+
+
 def test_status_with_broken_neighbor(lease, monkeypatch):  # noqa: F811
     row = lease.row
     row.update(create_at=1_000)
     row["compute"]["ttl_seconds"] = 7200
+    reply = spec(row, 6400)
     lease.m._store(HANDLE, row)
     data = json.loads(lease.m.path.read_text())
     data[OTHER] = None
     lease.m.path.write_text(json.dumps(data))
     before = lease.m.path.read_bytes()
-    lease.m.asb.unary.return_value = {"spec": {"leaseExpiresAt": {"seconds": "6400"}}}
+    lease.m.asb.unary.return_value = reply
     monkeypatch.setattr(lifecycle.time, "time", lambda: 1_080)
     result, code = lifecycle.command(lease.m, "status", HANDLE)
     assert code == 1 and result["state"] == "degraded"
@@ -144,8 +155,8 @@ def test_maintenance_after_sleep_uses_same_lease(lease, monkeypatch):  # noqa: F
     row = lease.row
     row.update(create_at=1_000)
     row["compute"].update(ttl_seconds=200, checkpoint_required=True)
+    lease.m.asb.unary.return_value = spec(row, 2000)
     lease.m._store(HANDLE, row)
-    lease.m.asb.unary.return_value = {"spec": {"leaseExpiresAt": {"seconds": "2000"}}}
     collection(lease, zip_bytes())
     monkeypatch.setattr(lifecycle.time, "time", lambda: 1_040)
     assert not lifecycle.maintain(lease.m, HANDLE, row, now=1040)
@@ -186,3 +197,14 @@ def test_lost_final_copy_blocks_retry_before_discard(lease, monkeypatch):  # noq
     assert code == 1 and held["next_argv"][-2:] == ["reap", HANDLE]
     assert lease.m.record(HANDLE)["compute"]["final_copy"] is False
     assert all(c.args[0] != "DISCARD_ONBOARDING" for c in lease.service._call.call_args_list)
+
+
+def test_grant_requires_the_installed_recipe(lease):  # noqa: F811
+    row = lease.row
+    reply = spec(row, 6400)
+    lease.m.asb.unary.return_value = reply
+    assert lifecycle.grant_deadline(lease.m, row) == 6400
+    for broken in ({"leaseExpiresAt": {"seconds": "6400"}}, {**reply["spec"], "installScript": "other"}):
+        lease.m.asb.unary.return_value = {"spec": broken}
+        with pytest.raises(lifecycle.BridgeError):
+            lifecycle.grant_deadline(lease.m, row)
