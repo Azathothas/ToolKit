@@ -132,7 +132,10 @@ def require_no_platform_state(*parts):
 def shell(manager, row, argv):
     require_no_platform_state(*argv)
     res = manager.service.execute(row["environment_id"], argv, cwd="/tmp", output_bytes_cap=8192, timeout_ms=45_000)
-    require(res.get("exit_code") == 0, "Lease guest operation refused.")
+    if res.get("exit_code") != 0:
+        failure = BridgeError("Lease guest operation refused.", code="environment_unverified")
+        failure.returncode = res.get("exit_code")
+        raise failure
     return res["stdout"].strip()
 
 

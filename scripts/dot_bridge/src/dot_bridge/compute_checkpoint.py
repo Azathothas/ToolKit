@@ -78,10 +78,26 @@ def verified_final_copy(manager, worker, row):
     return False
 
 
+def check_machine(manager, worker, row):
+    from .compute_admission import record_failure, replaced_error
+    from .compute_session import Replaced, identity
+
+    member = row["compute"]
+    if member.get("replaced"):
+        raise replaced_error(member)
+    proof(manager, worker, row, running=True)
+    if member.get("ssh"):
+        try:
+            identity(manager, row)
+        except Replaced as exc:
+            record_failure(manager, worker, row, exc)
+            raise
+
+
 def copy_outputs(manager, worker, row):
     compute = row["compute"]
     declared = paths(compute.get("outputs", ["outputs"]))
-    proof(manager, worker, row, running=True)
+    check_machine(manager, worker, row)
     env = row["environment_id"]
     token = secrets.token_hex(16)
     from .compute_session import LEASE_DIR, guest_home, require_no_platform_state
@@ -123,7 +139,7 @@ def copy_outputs(manager, worker, row):
                     digest.update(block)
                 require(digest.hexdigest() == info["sha256"], "Checkpoint SHA-256 mismatch.")
                 verify_archive(stage, declared, info["files"])
-                proof(manager, worker, row, running=True)
+                check_machine(manager, worker, row)
                 with dest.stage(leaf, stage, overwrite=True) as (publish, _):
                     local(manager, worker, row)
                     publish()
@@ -140,4 +156,5 @@ def copy_outputs(manager, worker, row):
             raise BridgeError("Invalid checkpoint payload.", code="environment_unverified") from exc
         finally:
             # This directory is created exclusively by the successful guest call above.
-            manager.service.execute(env, ["rm", "-rf", "--", remote], timeout_ms=20_000)
+            if not compute.get("replaced"):
+                manager.service.execute(env, ["rm", "-rf", "--", remote], timeout_ms=20_000)

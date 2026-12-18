@@ -596,6 +596,32 @@ def _authority(row):
     return {**row, "compute": member}
 
 
+def current_observation(manager, worker, sampled, *, replacement=False, observed_grant=None):
+    current = manager.record(worker)
+    states = ("running", "cleanup_pending") if replacement else ("running",)
+    require(current and current.get("state") in states, "Compute lease changed.")
+    local(manager, worker, current)
+    keys = ("generation", "context", "publication", "reservation", "request", "response", "ssh")
+    require(
+        all(current.get(k) == sampled.get(k) for k in ("environment_id", "environment_config_id", "draft_id"))
+        and all(current["compute"].get(k) == sampled["compute"].get(k) for k in keys),
+        "Compute generation changed.",
+    )
+    if observed_grant is not None:
+        shorten_grant(manager, worker, current, observed_grant)
+    if not replacement:
+        require(_authority(current) == _authority(sampled), "Compute lease changed.")
+    return current
+
+
+def shorten_grant(manager, worker, row, observed):
+    member = row["compute"]
+    if member.get("grant") is None or observed < member["grant"]:
+        member["grant"] = observed
+        manager._store(worker, row)
+    return member["grant"]
+
+
 def _authorize(manager, host, purpose):
     from .registry import process as bridge_env
 
@@ -628,13 +654,8 @@ def _authorize(manager, host, purpose):
     # channels) do not queue behind each other; only the stored outcome is fenced.
     evidence = AdmissionEvidence.read(manager, worker, row)
     with operation(manager, worker):
-        current = manager.record(worker)
-        require(
-            current
-            and current.get("state") == "running"
-            and _authority(current) == _authority(row)
-            and current["compute"].get("admission") == "admitted",
-            "Compute lease changed.",
+        current = current_observation(
+            manager, worker, row, replacement=isinstance(evidence.failure, compute_session.Replaced)
         )
         live = current["compute"]
         grant = evidence.for_session(manager, worker, current)
@@ -672,6 +693,16 @@ def unavailable(exc):
     from .asb import authority_unavailable
 
     return authority_unavailable(exc)
+
+
+def observation_failure(errors):
+    for error in errors:
+        if isinstance(error, compute_session.Replaced):
+            return error
+    for error in errors:
+        if not isinstance(error, LeaseRowChanged) and not unavailable(error):
+            return error
+    return next((e for e in errors if isinstance(e, LeaseRowChanged)), errors[0] if errors else None)
 
 
 def live_proof(manager, worker, row):
@@ -724,11 +755,9 @@ def live_proof(manager, worker, row):
             require(member.get("portal_host_key") == results["pin"], "Portal SSH host key changed.")
         if "origin" in results:
             require(results["origin"] == (member.get("ssh") or {}).get("origin"), "Portal changed.")
-        definitive = next((e for e in errors if not isinstance(e, LeaseRowChanged) and not unavailable(e)), None)
-        if definitive is not None:
-            raise definitive
-        if errors:
-            raise next((e for e in errors if isinstance(e, LeaseRowChanged)), errors[0])
+        failure = observation_failure(errors)
+        if failure is not None:
+            raise failure
     except FAILURES as exc:
         exc.partial = results
         raise
@@ -986,6 +1015,7 @@ def connect(manager, args):
         ]
         if bulk:
             if args.as_json:
+                next_is_ssh = out["next_argv"] == out["ssh_argv"]
                 for key in ("ssh_argv", "attach_argv"):
                     out[key] = [*out[key][:-1], "rendezvous"]
                 out.update(
@@ -993,7 +1023,7 @@ def connect(manager, args):
                     route_chosen="rendezvous",
                     route_reason="opt_in_bulk",
                     routes={**out["routes"], "rendezvous": {"ok": None, "reason": "prepare_on_connect"}},
-                    next_argv=out["ssh_argv"],
+                    next_argv=out["ssh_argv"] if next_is_ssh else out["next_argv"],
                 )
                 return out, 0
             with compute_session.ticket(token):
@@ -1038,7 +1068,7 @@ def attach_or_run(manager, worker, member, grant, route, args):
     )
     local(manager, worker, current)
     require(
-        min(grant, current["create_at"] + member["ttl_seconds"])
+        min(grant, current["compute"]["grant"], current["create_at"] + member["ttl_seconds"])
         > time.time() + compute_lifecycle.checkpoint_margin(current),
         "Lease is nearing expiry.",
     )
