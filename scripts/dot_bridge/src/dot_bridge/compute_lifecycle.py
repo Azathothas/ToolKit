@@ -141,14 +141,13 @@ def maintain(manager, worker, row, *, now=None):
 
     now = time.time() if now is None else now
     member = row["compute"]
+    from .compute_admission import FAILURES, record_failure
+
     try:
         grant = grant_deadline(manager, row)
-    except BridgeError:
-        # A definitive refusal of the lease invalidates the last proof; an outage (transport error) keeps it.
-        if "proof" in member:
-            local(manager, worker, row)
-            del member["proof"]
-            manager._store(worker, row)
+    except FAILURES as exc:
+        # A definitive refusal of the lease invalidates the last proof; an outage (typed or transport) keeps it.
+        record_failure(manager, worker, row, exc)
         raise
     deadline = grant
     if "ttl_seconds" in member:
@@ -171,19 +170,22 @@ def maintain(manager, worker, row, *, now=None):
         proof_wall = (member.get("proof") or {}).get("wall", 0)
         if member.get("admission") == "admitted" and not member.get("replaced") and tick - proof_wall >= 120:
             from . import compute_session
-            from .compute_admission import FAILURES, live_proof, stamp, unavailable
+            from .compute_admission import live_proof, stamp, unavailable
 
             # Renew the proof only after full ownership, isolation, host and boot checks. A definitive
             # rejection invalidates the last proof; a replaced machine is held, never reconnected silently.
             try:
                 seen, _ = live_proof(manager, worker, row)
                 stamp(member, worker, seen)
+                member["proof"]["live"] = True
             except compute_session.Replaced as exc:
                 member["replaced"] = {"at": time.time(), **exc.details}
                 member.pop("proof", None)
+                member.pop("tickets", None)
             except FAILURES as exc:
                 if not unavailable(exc):
                     member.pop("proof", None)
+                    member.pop("tickets", None)
         member["grant"] = grant
     if checkpoint:
         member["checkpoint"] = checkpoint
@@ -317,6 +319,12 @@ def command(manager, action, worker, *, dry_run=False):
                 if status.get("phase") == "deleted":
                     out["reason"] = "unrecovered_output"
             return out, int(out["state"] == "pending")
+        if row["compute"].get("replaced"):
+            # A recorded replacement is projected as is, before any authority read, on every repeat.
+            from .compute_admission import derive
+
+            out = derive(manager, worker, row)
+            return out, 1
         proof(manager, worker, row, running=True)
         grant = grant_deadline(manager, row)
         local(manager, worker, row)

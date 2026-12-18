@@ -1,11 +1,13 @@
 """Provision and connect to a lease-owned daemon using its independently observed host identity."""
 
+import contextvars
 import json
 import os
 import re
 import secrets
 import shlex
 import subprocess
+from contextlib import contextmanager
 
 from . import compute_keys, compute_transport
 from .compute_draft import access, field, local, require
@@ -24,57 +26,68 @@ import base64,hashlib,ipaddress,json,os,socket,subprocess,sys
 from pathlib import Path
 lease=Path.home()/".local/state/dot-bridge-cloud-worker/leases"/sys.argv[1]
 root=Path(sys.argv[2] if len(sys.argv)>2 else "/proc")
-record=json.loads((lease/"listener.json").read_text())
-port,pid=int(record["port"]),int(record["pid"])
-proc=root/str(pid)
-config=str(lease/"sshd_config").encode()
-title=(proc/"cmdline").read_bytes().replace(bytes(1),b" ").strip()
-link=proc/"exe"
-# procfs always has a symlink here; a regular file only exists in the offline fixture tree.
-exe=os.readlink(link) if link.is_symlink() else (link.read_text().strip() if link.is_file() else "")
-birth=(proc/"stat").read_text().rsplit(")",1)[1].split()[19]
-started=any(title==p+b"/usr/sbin/sshd -f "+config or title.startswith(p+b"/usr/sbin/sshd -f "+config+b" ")
-            for p in (b"",b"sshd: "))
-daemon=(proc/"comm").read_text().strip()=="sshd" and exe=="/usr/sbin/sshd" and started and birth==record["birth"]
-held=set()
-for fd in (proc/"fd").iterdir():
-    try:
-        target=os.readlink(fd) if fd.is_symlink() else fd.read_text().strip()
-    except OSError:
-        continue
-    if target.startswith("socket:[") and target.endswith("]"):
-        held.add(target[8:-1])
-tables=0
-lease_rows=[]
-platform=[]
-for family,table in ((socket.AF_INET,"tcp"),(socket.AF_INET6,"tcp6")):
-    path=root/"net"/table
-    if not path.is_file(): continue
-    tables+=1
-    for line in path.read_text().splitlines()[1:]:
-        fields=line.split()
-        if len(fields)<10 or fields[3]!="0A": continue
-        addr,hexport=fields[1].split(":")
-        data=bytes.fromhex(addr)
-        if sys.byteorder=="little":
-            data=b"".join(data[i:i+4][::-1] for i in range(0,len(data),4))
-        loopback=ipaddress.ip_address(socket.inet_ntop(family,data)).is_loopback
-        if int(hexport,16)==port: lease_rows.append((loopback,fields[9] in held))
-        if int(hexport,16)==22: platform.append(loopback)
-pub=(lease/"host.pub").read_text().split()
-fingerprint="SHA256:"+base64.b64encode(hashlib.sha256(base64.b64decode(pub[1])).digest()).decode().rstrip("=")
-exempt=None
-if str(root)=="/proc":
-    shown=subprocess.run(["/usr/sbin/sshd","-T","-f",str(lease/"sshd_config")],capture_output=True,text=True)
-    exempt=[l.split(None,1)[1] for l in shown.stdout.splitlines() if l.startswith("persourcepenaltyexemptlist ")]
-boot=(root/"sys/kernel/random/boot_id")
-print(json.dumps(dict(port=port,daemon=daemon,complete_tables=tables==2,
-    lease_listening=bool(lease_rows),lease_loopback_only=bool(lease_rows) and all(l for l,_ in lease_rows),
-    lease_socket_owned=bool(lease_rows) and all(o for _,o in lease_rows),
-    platform_port22_wildcard=bool(platform) and not all(platform),host_fingerprint=fingerprint,
-    penalty_exempt=exempt,boot_id=boot.read_text().strip() if boot.is_file() else None)))
+out=dict(daemon=False,complete_tables=False,lease_listening=False,lease_loopback_only=False,
+         lease_socket_owned=False,platform_port22_wildcard=None,penalty_exempt=None,port=None,pid=None,birth=None)
+# Machine and daemon identity first, so a replaced machine is reported as replaced even when its listener is gone.
+boot=root/"sys/kernel/random/boot_id"
+out["boot_id"]=boot.read_text().strip() if boot.is_file() else None
+try:
+    pub=(lease/"host.pub").read_text().split()
+    out["host_fingerprint"]="SHA256:"+base64.b64encode(hashlib.sha256(base64.b64decode(pub[1])).digest()).decode().rstrip("=")
+except (OSError,IndexError,ValueError):
+    out["host_fingerprint"]=None
+try:
+    record=json.loads((lease/"listener.json").read_text())
+    port,pid=int(record["port"]),int(record["pid"])
+    out.update(port=port,pid=pid,birth=record["birth"])
+    proc=root/str(pid)
+    config=str(lease/"sshd_config").encode()
+    title=(proc/"cmdline").read_bytes().replace(bytes(1),b" ").strip()
+    link=proc/"exe"
+    # procfs always has a symlink here; a regular file only exists in the offline fixture tree.
+    exe=os.readlink(link) if link.is_symlink() else (link.read_text().strip() if link.is_file() else "")
+    birth=(proc/"stat").read_text().rsplit(")",1)[1].split()[19]
+    started=any(title==p+b"/usr/sbin/sshd -f "+config or title.startswith(p+b"/usr/sbin/sshd -f "+config+b" ")
+                for p in (b"",b"sshd: "))
+    comm=(proc/"comm").read_text().strip()
+    out["daemon"]=comm=="sshd" and exe=="/usr/sbin/sshd" and started and birth==record["birth"]
+    held=set()
+    for fd in (proc/"fd").iterdir():
+        try:
+            target=os.readlink(fd) if fd.is_symlink() else fd.read_text().strip()
+        except OSError:
+            continue
+        if target.startswith("socket:[") and target.endswith("]"):
+            held.add(target[8:-1])
+    tables=0
+    lease_rows=[]
+    platform=[]
+    for family,table in ((socket.AF_INET,"tcp"),(socket.AF_INET6,"tcp6")):
+        path=root/"net"/table
+        if not path.is_file(): continue
+        tables+=1
+        for line in path.read_text().splitlines()[1:]:
+            fields=line.split()
+            if len(fields)<10 or fields[3]!="0A": continue
+            addr,hexport=fields[1].split(":")
+            data=bytes.fromhex(addr)
+            if sys.byteorder=="little":
+                data=b"".join(data[i:i+4][::-1] for i in range(0,len(data),4))
+            loopback=ipaddress.ip_address(socket.inet_ntop(family,data)).is_loopback
+            if int(hexport,16)==port: lease_rows.append((loopback,fields[9] in held))
+            if int(hexport,16)==22: platform.append(loopback)
+    out.update(complete_tables=tables==2,lease_listening=bool(lease_rows),
+        lease_loopback_only=bool(lease_rows) and all(l for l,_ in lease_rows),
+        lease_socket_owned=bool(lease_rows) and all(o for _,o in lease_rows),
+        platform_port22_wildcard=bool(platform) and not all(platform))
+    if str(root)=="/proc":
+        shown=subprocess.run(["/usr/sbin/sshd","-T","-f",str(lease/"sshd_config")],capture_output=True,text=True)
+        out["penalty_exempt"]=[l.split(None,1)[1] for l in shown.stdout.splitlines()
+                               if l.startswith("persourcepenaltyexemptlist ")]
+except (OSError,KeyError,ValueError,IndexError):
+    pass
+print(json.dumps(out))
 """
-
 LEASE_DIR = ".local/state/dot-bridge-cloud-worker/leases"
 START = 'exec /usr/bin/python3 -IB "$HOME/.local/share/dot-bridge-cloud-worker/lease-sshd.py" "$1" "$2"'
 HOST = 'exec /usr/bin/ssh-keygen -lf "$HOME/.local/state/dot-bridge-cloud-worker/leases/$1/host.pub" -E sha256'
@@ -85,7 +98,8 @@ test -d "$dir"
 umask 077
 DBRELAY_LEASE_TOKEN=$(cat "$dir/portal-token")
 export DBRELAY_LEASE_TOKEN
-setsid -f "$HOME/.local/bin/dbrelay" ws-serve -origin "$2" -lease "$1" -port "$3" </dev/null >"$dir/portal.log" 2>&1
+setsid -f "$HOME/.local/bin/dbrelay" ws-serve -origin "$2" -lease "$1" -port "$3" -pid "$4" -birth "$5" \
+  </dev/null >"$dir/portal.log" 2>&1
 # Return only once the relay accepts connections on its portal port.
 exec /usr/bin/python3 -IB -c '
 import socket,time
@@ -103,12 +117,21 @@ def shell(manager, row, argv):
     return res["stdout"].strip()
 
 
+EXEMPT = {"127.0.0.1/32", "::1/128"}
+
+
+def exempt_exactly(values):
+    """sshd -T shows the effective exemption of the lease config; both loopback ranges must be listed."""
+    return isinstance(values, list) and len(values) == 1 and set(values[0].split(",")) >= EXEMPT
+
+
 def identity(manager, row, worker=None):
-    """One exec: the lease listener gate, the guest boot id and the lease host-key fingerprint."""
+    """One exec: the guest boot id and lease host key (compared first), then the lease listener gate."""
     worker = worker or row["compute"]["generation"]
     seen = json.loads(shell(manager, row, ["/usr/bin/python3", "-IB", "-c", GUEST_IDENTITY, worker]))
-    expected = (row["compute"].get("ssh") or {}).get("port", seen.get("port"))
-    exempt = seen.get("penalty_exempt")
+    same_machine(row["compute"], seen)
+    info = row["compute"].get("ssh") or {}
+    expected = info.get("port", seen.get("port"))
     require(
         seen.get("daemon") is True
         and seen.get("complete_tables") is True
@@ -118,7 +141,9 @@ def identity(manager, row, worker=None):
         and type(seen.get("port")) is int
         and seen["port"] != 22
         and seen["port"] == expected
-        and (exempt is None or any("127.0.0.1/32" in value for value in exempt)),
+        # The certified daemon process: once recorded, the same PID and start time.
+        and all(info.get(k) is None or info[k] == seen.get(k) for k in ("pid", "birth"))
+        and exempt_exactly(seen.get("penalty_exempt")),
         "Lease SSH listener isolation is unverified.",
     )
     return seen
@@ -195,7 +220,16 @@ def setup(manager, worker, row):
     require(isinstance(boot, str) and boot and boot == seen.get("boot_id"), "Guest boot identity unverified.")
     local(manager, worker, row)
     compute_keys.pin(manager.home, worker, worker, host)
-    observed = {"port": port, "host_key": host, "client_pin": compute_keys.fingerprint(public), "boot_id": boot}
+    require(type(seen.get("pid")) is int and isinstance(seen.get("birth"), str), "Lease daemon process unverified.")
+    observed = {
+        "port": port,
+        "host_key": host,
+        "client_pin": compute_keys.fingerprint(public),
+        "boot_id": boot,
+        # The certified daemon process; the relay dials only while this PID and start time hold the port.
+        "pid": seen["pid"],
+        "birth": seen["birth"],
+    }
     row["compute"]["platform_port22_wildcard"] = seen.get("platform_port22_wildcard")
     previous = row["compute"].get("ssh")
     require(previous is None or all(previous.get(k) == v for k, v in observed.items()), "Lease SSH identity changed.")
@@ -221,7 +255,8 @@ def start_portal(manager, worker, row):
     require(re.fullmatch(r"/[A-Za-z0-9_/-]+", remote_home) and ".." not in remote_home, "Invalid guest home.")
     manager.service.write_file(env, f"{remote_home}/{LEASE_DIR}/{worker}/portal-token", token.encode())
     port = compute_transport.port_number(row)
-    shell(manager, row, ["sh", "-c", RELAY, "_", worker, url, str(port)])
+    info = row["compute"]["ssh"]
+    shell(manager, row, ["sh", "-c", RELAY, "_", worker, url, str(port), str(info["pid"]), info["birth"]])
     local(manager, worker, row)
     row["compute"]["ssh"]["origin"] = url
     manager._store(worker, row)
@@ -267,21 +302,27 @@ def portal_token(directory):
     return token
 
 
-def serving_row(manager, host):
-    """The lease row a ProxyCommand or KnownHostsCommand may serve: certifying or admitted, not replaced."""
-    worker = handle_of(host)
-    row = manager.record(worker)
-    require(row and row.get("state") == "running", "Compute lease is unavailable.")
-    local(manager, worker, row)
-    member = row["compute"]
-    require(member.get("admission") in ("certifying", "admitted"), "Lease admission incomplete.")
-    require(not member.get("replaced"), "The lease machine was replaced.")
-    return worker, row
+# A ticket scopes ProxyCommand and KnownHostsCommand to one caller: the admission pass that is certifying the
+# lease, or one `compute ssh`/`attach` invocation that has just proven it live. Stock ssh, scp and rsync carry no
+# ticket, so they get the full admission decision instead (see compute_admission.authorize).
+TICKET_ENV = "DOT_BRIDGE_COMPUTE_TICKET"
+_TICKET = contextvars.ContextVar("compute_ticket", default=None)
+
+
+@contextmanager
+def ticket(token):
+    reset = _TICKET.set(token)
+    try:
+        yield
+    finally:
+        _TICKET.reset(reset)
 
 
 def proxy(manager, host):
     """Body of `compute proxy HOST`: bridge this process's stdio to the lease relay over the portal."""
-    worker, row = serving_row(manager, host)
+    from .compute_admission import authorize
+
+    worker, row = authorize(manager, host, purpose="proxy")
     info = row["compute"].get("ssh") or {}
     require(isinstance(info.get("origin"), str), "Lease portal is not started.")
     with compute_keys.directory(manager.home, worker) as directory:
@@ -292,7 +333,9 @@ def proxy(manager, host):
 
 def known_host(manager, host):
     """Body of `compute known-host HOST` (KnownHostsCommand): the pinned lease key, or nothing."""
-    worker, row = serving_row(manager, host)
+    from .compute_admission import authorize
+
+    worker, row = authorize(manager, host, purpose="known-host")
     with compute_keys.directory(manager.home, worker) as directory:
         pinned = compute_keys.read_pins(directory).get(worker)
     require(pinned and pinned == row["compute"]["ssh"]["host_key"], "Local SSH pin differs from lease.")
@@ -373,6 +416,12 @@ def ssh(manager, worker, row, route, command, *, tty=False, identity=None, **kwa
     if command:
         # The proxy settings arrive as sshd SetEnv data. Nothing is sourced before the command.
         argv.append(shlex.join(command))
+    token = _TICKET.get()
+    if token is not None:
+        # The ticket reaches only this OpenSSH process and its ProxyCommand and KnownHostsCommand children.
+        from .registry import process as bridge_env
+
+        kwargs["env"] = {**bridge_env.copy(), TICKET_ENV: token}
     return subprocess.run(argv, **kwargs)
 
 

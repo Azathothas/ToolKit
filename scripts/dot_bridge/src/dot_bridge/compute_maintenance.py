@@ -58,8 +58,12 @@ def run(home):
                         continue
                     try:
                         manager._check_lease(worker, row)
-                    except (BridgeError, OSError, Timeout):
-                        pass
+                    except (BridgeError, OSError, Timeout) as exc:
+                        # The ownership proof runs before maintain: a definitive refusal there must also drop
+                        # the last proof (an outage keeps it).
+                        from .compute_admission import invalidate
+
+                        invalidate(manager, worker, exc)
                 time.sleep(5)
     finally:
         lock.release()

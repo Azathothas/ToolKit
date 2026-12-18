@@ -72,9 +72,9 @@ def prefix(manager):
     return ["dot_bridge", "--codex-home", str(manager.home.resolve()), "compute"]
 
 
-def remote(manager, worker, row, route, argv, **kwargs):
+def remote(manager, worker, row, route, argv, check=True, **kwargs):
     result = compute_session.ssh(manager, worker, row, route, argv, capture_output=True, timeout=100, **kwargs)
-    require(result.returncode == 0, "SSH command failed.")
+    require(result.returncode == 0 or not check, "SSH command failed.")
     return result.stdout.decode().strip()
 
 
@@ -133,8 +133,12 @@ for name in sys.argv[2].split(","):
     if path:
         run=subprocess.run([path,flags[name]],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=30)
     first=(run.stdout.strip().splitlines() or [""])[0][:160] if run else ""
-    out["tools"][name]=dict(attested=real is not None and real==attested,
-        ran=bool(run) and (run.returncode==0 or name=="nc") and bool(first),
+    ran=bool(run) and run.returncode==0 and bool(first)
+    if name=="nc" and path:
+        # nc -h exits non-zero by design; the usability check is a real connection to the lease daemon port.
+        probe=subprocess.run([path,"-z","-w","5","127.0.0.1",sys.argv[3]],capture_output=True,timeout=30)
+        ran=probe.returncode==0
+    out["tools"][name]=dict(attested=real is not None and real==attested,ran=ran,
         version=first==manifest.get("versions",{}).get(name))
 print(json.dumps(out))
 """
@@ -148,9 +152,20 @@ def guest_checks(manager, worker, row, route):
     def command(argv, **kwargs):
         return remote(manager, worker, row, route, argv, **kwargs)
 
+    window = "=main:dbr-r3"
+
+    def pane_shows_nonce():
+        return nonce in command(["tmux", "capture-pane", "-p", "-t", window])
+
     def tmux():
         command(["sh", "-lc", "tmux has-session -t =main 2>/dev/null || tmux new-session -d -s main"])
-        command(["tmux", "set-environment", "-t", "=main", "C4_NONCE", nonce])
+        # Workload evidence: a pane in session main prints the nonce; it must survive two attach/detach cycles.
+        command(["tmux", "kill-window", "-t", window], check=False)
+        command(["tmux", "new-window", "-d", "-t", "=main", "-n", "dbr-r3", f"printf '%s\\n' {nonce}; exec sleep 900"])
+        until = time.monotonic() + 10
+        while not pane_shows_nonce():
+            require(time.monotonic() < until, "tmux workload pane did not start.")
+            time.sleep(0.5)
         # A real client attaches with a PTY and detaches, twice, against the same workload identity. The
         # terminal type is fixed so the result does not depend on the PC's TERM; a lost probe is retried once.
         argv = ["env", "TERM=xterm-256color", "tmux", "attach-session", "-t", "=main", ";", "detach-client"]
@@ -174,17 +189,16 @@ def guest_checks(manager, worker, row, route):
                 attached.returncode == 0 and b"detached" in attached.stdout,
                 f"tmux attach and detach failed (rc {attached.returncode}: {tail!r}).",
             )
-            require(
-                command(["tmux", "show-environment", "-t", "=main", "C4_NONCE"]) == "C4_NONCE=" + nonce,
-                "tmux identity changed.",
-            )
+            require(pane_shows_nonce(), "tmux workload identity changed.")
+        command(["tmux", "kill-window", "-t", window], check=False)
 
     tools = {}
 
     def inventory():
         expected = row["compute"]["publication"]["manifest"]
         names = ",".join(R4_TOOLS + R5_TOOLS)
-        tools.update(json.loads(command(["/usr/bin/python3", "-IB", "-c", TOOLS, expected, names])))
+        port = str(compute_transport.port_number(row))
+        tools.update(json.loads(command(["/usr/bin/python3", "-IB", "-c", TOOLS, expected, names, port])))
 
     def usable():
         require(tools.get("manifest") is True, "Snapshot manifest unverified in the SSH session.")
@@ -299,7 +313,157 @@ def stamp(member, worker, seen):
         origin=info.get("origin"),
         host_key=info.get("host_key"),
         boot_id=seen.get("boot_id"),
+        nonce=secrets.token_hex(8),
     )
+
+
+# --- tickets: scoped access for the certifying admission pass and for one proven wrapper session ------------
+
+TICKET_TTL_S = {"certify": 1800, "session": 120}
+FRESH_LIVE_S = 60
+
+
+def _digest(token):
+    import hashlib
+
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def issue(member, kind):
+    """A random ticket, stored only as a hash. A session ticket is bound to the current live proof."""
+    now = time.time()
+    tickets = {k: v for k, v in (member.get("tickets") or {}).items() if v.get("expires", 0) > now}
+    token = secrets.token_hex(32)
+    tickets[_digest(token)] = {
+        "kind": kind,
+        "expires": now + TICKET_TTL_S[kind],
+        "proof": (member.get("proof") or {}).get("nonce") if kind == "session" else None,
+    }
+    member["tickets"] = tickets
+    return token
+
+
+def withdraw(member, kind):
+    member["tickets"] = {k: v for k, v in (member.get("tickets") or {}).items() if v.get("kind") != kind}
+
+
+def valid_ticket(member, token):
+    entry = (member.get("tickets") or {}).get(_digest(token)) if token else None
+    if not entry or entry.get("expires", 0) <= time.time():
+        return None
+    if entry.get("kind") == "session" and entry.get("proof") != (member.get("proof") or {}).get("nonce"):
+        return None  # the proof it was issued against was invalidated or replaced
+    return entry
+
+
+def replaced_error(member):
+    return compute_session.Replaced(
+        "The lease machine or its SSH daemon was replaced.",
+        code="environment_replaced",
+        details={"reason": "replaced", "changed": (member.get("replaced") or {}).get("changed", [])},
+    )
+
+
+def record_failure(manager, worker, row, exc):
+    """Store what a failed live proof established: replaced, or (on a definitive refusal) no valid proof."""
+    member = row["compute"]
+    if isinstance(exc, compute_session.Replaced):
+        local(manager, worker, row)
+        member["replaced"] = {"at": time.time(), **exc.details}
+        member.pop("proof", None)
+        member.pop("tickets", None)
+        manager._store(worker, row)
+    elif not unavailable(exc) and ("proof" in member or "tickets" in member):
+        local(manager, worker, row)
+        member.pop("proof", None)
+        member.pop("tickets", None)
+        manager._store(worker, row)
+
+
+def prove(manager, worker, row):
+    """The admission decision for one session: a live proof, or, only while the authority is unavailable, a
+    recent proof bound to this generation, portal, host key and boot. Returns the effective grant."""
+    member = row["compute"]
+    try:
+        seen, grant = live_proof(manager, worker, row)
+    except FAILURES as exc:
+        if unavailable(exc) and recent(member, worker, time.time(), time.monotonic()):
+            partial = getattr(exc, "partial", {})
+            # A grant read that did complete still counts: never extend beyond the shorter of the two.
+            return min(member["grant"], partial.get("grant", member["grant"]))
+        record_failure(manager, worker, row, exc)
+        raise
+    local(manager, worker, row)
+    member["grant"] = grant
+    stamp(member, worker, seen)
+    member["proof"]["live"] = True
+    manager._store(worker, row)
+    return grant
+
+
+def invalidate(manager, worker, exc):
+    """Timer entry point: a definitive refusal (or replacement) from any lease check drops the proof."""
+    if unavailable(exc):
+        return
+    try:
+        with operation(manager, worker):
+            row = manager.record(worker)
+            if row and isinstance(row.get("compute"), dict) and "admission" in row["compute"]:
+                record_failure(manager, worker, row, exc)
+    except FAILURES:
+        pass
+
+
+def authorize(manager, host, *, purpose):
+    """The decision behind `compute proxy` and `compute known-host` (and so stock ssh, scp and rsync).
+
+    - Never before the first full admission, except for the admission pass's own certification ticket.
+    - Never for a replaced lease or after the proof was invalidated.
+    - A wrapper session ticket stands for the live proof `compute ssh` just made, until that proof changes.
+    - known-host also accepts the live proof its own connection's ProxyCommand made within FRESH_LIVE_S.
+    - Otherwise a live proof now; a cached proof only while the authority is unavailable."""
+    from .registry import process as bridge_env
+
+    worker = compute_session.handle_of(host)
+    token = bridge_env.get(compute_session.TICKET_ENV)
+    row = manager.record(worker)
+    require(row and row.get("state") == "running", "Compute lease is unavailable.")
+    local(manager, worker, row)
+    member = row["compute"]
+    if member.get("replaced"):
+        raise replaced_error(member)
+    entry = valid_ticket(member, token)
+    if entry and entry["kind"] == "certify" and member.get("admission") in ("certifying", "admitted"):
+        return worker, row
+    require(member.get("admission") == "admitted", "Lease admission incomplete.")
+    if entry and entry["kind"] == "session":
+        return worker, row
+    proof_ = member.get("proof") or {}
+    if (
+        purpose == "known-host"
+        and proof_.get("live")
+        and 0 <= time.time() - proof_.get("wall", 0) <= FRESH_LIVE_S
+        and recent(member, worker, time.time(), time.monotonic())
+    ):
+        return worker, row
+    with operation(manager, worker):
+        current = manager.record(worker)
+        require(
+            current
+            and current.get("state") == "running"
+            and current["compute"].get("ssh") == member.get("ssh")
+            and current["compute"].get("admission") == "admitted"
+            and not current["compute"].get("replaced"),
+            "Compute lease changed.",
+        )
+        local(manager, worker, current)
+        grant = prove(manager, worker, current)
+        require(
+            min(grant, current["create_at"] + current["compute"]["ttl_seconds"])
+            > time.time() + compute_lifecycle.checkpoint_margin(current),
+            "Lease is nearing expiry.",
+        )
+    return worker, current
 
 
 def recent(member, worker, now, monotonic):
@@ -360,14 +524,24 @@ def live_proof(manager, worker, row):
             results[name] = future.result()
         except FAILURES as exc:
             errors.append(exc)
+    # Every completed observation is compared before any failure is classified, so an outage elsewhere never
+    # masks a replacement, a changed portal pin or origin, or a definitive refusal.
+    replaced = next((e for e in errors if isinstance(e, compute_session.Replaced)), None)
+    if replaced is not None:
+        raise replaced
     if "identity" in results:
         compute_session.same_machine(member, results["identity"])
-    if errors:
-        raise next((e for e in errors if not unavailable(e)), errors[0])
-    # Callers fence the row (local) before storing anything derived from this proof.
-    require(member.get("portal_host_key") == results["pin"], "Portal SSH host key changed.")
+    if "pin" in results:
+        require(member.get("portal_host_key") == results["pin"], "Portal SSH host key changed.")
     if "origin" in results:
         require(results["origin"] == (member.get("ssh") or {}).get("origin"), "Portal changed.")
+    definitive = next((e for e in errors if not unavailable(e)), None)
+    if definitive is not None:
+        raise definitive
+    if errors:
+        errors[0].partial = results
+        raise errors[0]
+    # Callers fence the row (local) before storing anything derived from this proof.
     return results["identity"], results["grant"]
 
 
@@ -389,9 +563,17 @@ def admit(manager, worker, row):
         return False
     compute_session.setup(manager, worker, row)
     if member.get("admission") != "admitted":
-        # compute proxy and known-host serve certification traffic, and nothing else yet.
         member["admission"] = "certifying"
-        manager._store(worker, row)
+    # compute proxy and known-host serve this pass's certification traffic only: its ticket never leaves this
+    # process and its OpenSSH children, and it is withdrawn when the pass ends.
+    token = issue(member, "certify")
+    manager._store(worker, row)
+    with compute_session.ticket(token):
+        return certification(manager, worker, row)
+
+
+def certification(manager, worker, row):
+    member = row["compute"]
     checks = {"R1": observe(lambda: proof(manager, worker, row, running=True))}
     require(checks["R1"]["ok"], "Draft identity changed during setup.")
 
@@ -453,10 +635,12 @@ def commit(manager, worker, before):
     checks = {k: v for k, v in member.get("checks", {}).items() if k != "R8"}
     r8 = timer_check(member, row)
     passed = all(checks.get(f"R{i}", {}).get("ok") for i in range(1, 8)) and r8["ok"]
+    withdraw(member, "certify")
     if passed:
         seen, grant = live_proof(manager, worker, row)
         member["grant"] = grant
         stamp(member, worker, seen)
+        member["proof"]["live"] = True
         member["admission"] = "admitted"
         member.setdefault("admitted_at", time.time())
     elif member.get("admission") != "admitted":
@@ -464,6 +648,19 @@ def commit(manager, worker, before):
     member["checks"] = {**checks, "R8": r8}
     manager._store(worker, row)
     return row
+
+
+def end_certification(manager, worker):
+    """Withdraw a certification ticket left by an interrupted pass (best effort; the token died with it)."""
+    try:
+        with operation(manager, worker):
+            row = manager.record(worker)
+            if row and any(v.get("kind") == "certify" for v in (row["compute"].get("tickets") or {}).values()):
+                local(manager, worker, row)
+                withdraw(row["compute"], "certify")
+                manager._store(worker, row)
+    except FAILURES:
+        pass
 
 
 def recovery(manager, worker, reason):
@@ -521,6 +718,12 @@ def launch(manager, args):
             require(row and row.get("state") == "running", "Compute lease is unavailable.")
             check_row(manager, worker, row)
             require("admission" in row["compute"], "Lease has no compute launch request.")
+            if args.resume is not None:
+                # Resume continues only a lease on compute's own configuration (legacy rows: down/reap only).
+                bound = (row["compute"].get("publication") or {}).get("name")
+                require_compute_config(bound)
+                require(args.config_name in (None, bound), "--config differs from the lease's configuration.")
+            require(not row["compute"].get("replaced"), "The lease machine was replaced.")
             timer = spawn(manager.home)
             checked = admit(manager, worker, row)
             before = manager.record(worker)
@@ -539,6 +742,8 @@ def launch(manager, args):
         cleanup = getattr(exc, "details", {}).get("cleanup", {})
         worker = worker or cleanup.get("worker")
         reason = getattr(exc, "code", type(exc).__name__)
+        if worker:
+            end_certification(manager, worker)
         out.update(reason=reason, ssh_argv=None, attach_argv=None)
         if worker:
             out.update(handle=worker, next_argv=recovery(manager, worker, reason))
@@ -552,40 +757,27 @@ def launch(manager, args):
 def connect(manager, args):
     worker = args.handle
     out = compute_lifecycle.result(manager.home, worker, state="refused", reason="unverified_lease")
+    derived = None
     try:
         with operation(manager, worker):
             row = manager.record(worker)
             require(row and row.get("state") == "running", "Compute lease is unavailable.")
             local(manager, worker, row)
             member = row["compute"]
-            require(not member.get("replaced"), "The lease machine was replaced.")
+            if member.get("replaced"):
+                raise replaced_error(member)
             require(member.get("admission") == "admitted", "Lease admission incomplete.")
-            try:
-                seen, grant = live_proof(manager, worker, row)
-            except compute_session.Replaced as exc:
-                local(manager, worker, row)
-                member["replaced"] = {"at": time.time(), **exc.details}
-                member.pop("proof", None)
-                manager._store(worker, row)
-                raise
-            except FAILURES as exc:
-                # A cached proof stands in only when the authority is classified unavailable (DESIGN 76).
-                if unavailable(exc) and recent(member, worker, time.time(), time.monotonic()):
-                    grant = member["grant"]
-                else:
-                    if not unavailable(exc) and "proof" in member:
-                        local(manager, worker, row)
-                        del member["proof"]  # a definitive rejection invalidates the last proof
-                        manager._store(worker, row)
-                    raise
-            else:
-                member["grant"] = grant
-                stamp(member, worker, seen)
-                manager._store(worker, row)
+            grant = prove(manager, worker, row)
+            row = manager.record(worker)
             local(manager, worker, row)
-            snapshot = {**row, "compute": {**member, "route_requested": args.route}}
-            out = derive(manager, worker, snapshot)
+            member = row["compute"]
+            snapshot = {**row, "compute": {**member, "grant": grant, "route_requested": args.route}}
+            derived = derive(manager, worker, snapshot)
+            out = derived
             require(out["ssh_argv"], "Insufficient lifetime or no verified SSH route.")
+            token = None if args.as_json else issue(member, "session")
+            if token:
+                manager._store(worker, row)
         routes = [
             r for r in ORDER if r in ENABLED and args.route in ("auto", r) and member["routes"].get(r, {}).get("ok")
         ]
@@ -593,14 +785,16 @@ def connect(manager, args):
             return out, 0
         # One enabled route: no fallback exists, so no preflight. Failover arrives with a second route.
         require(len(routes) == 1, "No verified route.")
-        return attach_or_run(manager, worker, member, grant, routes[0], args)
+        with compute_session.ticket(token):
+            return attach_or_run(manager, worker, member, grant, routes[0], args)
     except FAILURES as exc:
         reason = getattr(exc, "code", type(exc).__name__)
-        out.update(state="refused", reason=reason, ssh_argv=None, attach_argv=None)
-        if out.get("reason") != "insufficient_lifetime" and not out.get("short_grant"):
-            out["next_argv"] = recovery(manager, worker, reason)
-        else:
-            out["next_argv"] = prefix(manager) + ["checkpoint", worker]
+        if derived is not None and derived.get("reason") == "insufficient_lifetime":
+            # derive already chose the checkpoint recovery; keep its reason and action.
+            out = {**derived, "state": "refused", "ssh_argv": None, "attach_argv": None}
+            return out, 1
+        out = {**out, "state": "refused", "reason": reason, "ssh_argv": None, "attach_argv": None}
+        out["next_argv"] = recovery(manager, worker, reason)
         return out, 1
 
 

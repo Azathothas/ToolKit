@@ -31,12 +31,16 @@ def fingerprint(public):
     return "SHA256:" + base64.b64encode(hashlib.sha256(data).digest()).decode().rstrip("=")
 
 
+LAYOUTS = (".dbr", "")  # current HANDLE.dbr, and the pre-C7 HANDLE directory (cleanup only)
+
+
 @contextmanager
-def directory(home, worker, *, create=False):
-    require(bool(_HANDLE.fullmatch(worker)), "Invalid compute handle.")
+def directory(home, worker, *, create=False, suffix=".dbr"):
+    require(bool(_HANDLE.fullmatch(worker)) and suffix in LAYOUTS, "Invalid compute handle.")
+    require(not create or suffix == ".dbr", "Only the current layout is created.")
     root = home.absolute()
     # Named HANDLE.dbr so an ssh_config stanza can address the key as %n/client (see compute ssh-config).
-    with pinned_parent(root, [".dot_bridge", "compute-ssh", worker + ".dbr"], root.lstat(), create=create) as parent:
+    with pinned_parent(root, [".dot_bridge", "compute-ssh", worker + suffix], root.lstat(), create=create) as parent:
         if create:
             require(restrict_to_owner(parent.path), "Cannot secure the lease identity directory.")
         yield parent
@@ -110,18 +114,21 @@ def read_pins(parent):
 
 
 def erase(home, worker):
-    try:
-        with directory(home, worker) as parent:
-            for name in ("client", "client.pub", "known_hosts", "portal-token"):
-                parent.verify()
-                try:
-                    info = parent.inspect(name)
-                    require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "Invalid SSH state.")
-                    if os.name == "nt":
-                        (parent.path / name).unlink()
-                    else:
-                        os.unlink(name, dir_fd=parent.fd)
-                except FileNotFoundError:
-                    pass
-    except FileNotFoundError:
-        pass
+    """Remove this lease's own key files in both layouts (each directory is pinned and checked as owned);
+    sibling leases' directories are never visited."""
+    for suffix in LAYOUTS:
+        try:
+            with directory(home, worker, suffix=suffix) as parent:
+                for name in ("client", "client.pub", "known_hosts", "portal-token"):
+                    parent.verify()
+                    try:
+                        info = parent.inspect(name)
+                        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "Invalid SSH state.")
+                        if os.name == "nt":
+                            (parent.path / name).unlink()
+                        else:
+                            os.unlink(name, dir_fd=parent.fd)
+                    except FileNotFoundError:
+                        pass
+        except FileNotFoundError:
+            pass

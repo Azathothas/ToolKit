@@ -36,14 +36,18 @@ func main() {
 	case "version":
 		fmt.Println(version)
 	case "stream":
-		if len(os.Args) != 4 {
-			log.Fatal("stream requires one lease and its certified port")
+		if len(os.Args) != 6 {
+			log.Fatal("stream requires one lease and its certified port, pid and birth")
 		}
 		port, perr := strconv.Atoi(os.Args[3])
 		if perr != nil {
 			log.Fatal("invalid certified port")
 		}
-		conn, err := dialLease(os.Args[2], port)
+		pid, perr2 := strconv.Atoi(os.Args[4])
+		if perr2 != nil {
+			log.Fatal("invalid certified pid")
+		}
+		conn, err := dialLease(os.Args[2], certifiedDaemon{port, pid, os.Args[5]})
 		if err != nil {
 			log.Fatal("lease listener unavailable")
 		}
@@ -72,8 +76,15 @@ var leaseName = regexp.MustCompile(`^env-[a-f0-9]{32}$`)
 // Read the guest-generated binding on every connection. Neither transport accepts a dial address.
 // The recorded port must equal the port the PC certified, and every listening socket on it must be an
 // open descriptor of the recorded sshd process, bound to loopback only.
-func dialLease(lease string, certified int) (net.Conn, error) {
-	if !leaseName.MatchString(lease) || certified < 1024 || certified > 65535 {
+// The PC certified this daemon: its port, PID and start time. A receipt naming another process is refused.
+type certifiedDaemon struct {
+	port, pid int
+	birth     string
+}
+
+func dialLease(lease string, certified certifiedDaemon) (net.Conn, error) {
+	if !leaseName.MatchString(lease) || certified.port < 1024 || certified.port > 65535 || certified.pid < 1 ||
+		certified.birth == "" {
 		return nil, errors.New("invalid lease")
 	}
 	home, err := os.UserHomeDir()
@@ -106,8 +117,8 @@ func dialLease(lease string, certified int) (net.Conn, error) {
 	if !ok || len(values) < 20 || values[19] != record.Birth {
 		return nil, errors.New("listener changed")
 	}
-	if record.Port != certified {
-		return nil, errors.New("listener port differs from the certified port")
+	if record.Port != certified.port || record.Pid != certified.pid || record.Birth != certified.birth {
+		return nil, errors.New("listener differs from the certified daemon")
 	}
 	if err := ownsListener(proc, record.Port); err != nil {
 		return nil, err
@@ -182,10 +193,13 @@ func wsServe(args []string) {
 	listen := fs.String("listen", "0.0.0.0:8080", "listen address")
 	lease := fs.String("lease", "", "lease handle (required)")
 	certified := fs.Int("port", 0, "lease daemon port certified by the PC (required)")
+	certifiedPid := fs.Int("pid", 0, "lease daemon PID certified by the PC (required)")
+	certifiedBirth := fs.String("birth", "", "lease daemon start time certified by the PC (required)")
 	origin := fs.String("origin", "", "exact owner portal origin")
 	fs.Parse(args)
-	if !leaseName.MatchString(*lease) || *certified < 1024 || *certified > 65535 || fs.NArg() != 0 {
-		log.Fatal("ws-serve requires a lease handle and its certified port")
+	if !leaseName.MatchString(*lease) || *certified < 1024 || *certified > 65535 || *certifiedPid < 1 ||
+		*certifiedBirth == "" || fs.NArg() != 0 {
+		log.Fatal("ws-serve requires a lease handle and its certified port, pid and birth")
 	}
 	token, err := hex.DecodeString(strings.TrimSpace(os.Getenv("DBRELAY_LEASE_TOKEN")))
 	os.Unsetenv("DBRELAY_LEASE_TOKEN")
@@ -226,7 +240,7 @@ func wsServe(args []string) {
 			http.Error(w, "hijack", http.StatusInternalServerError)
 			return
 		}
-		up, err := dialLease(*lease, *certified)
+		up, err := dialLease(*lease, certifiedDaemon{*certified, *certifiedPid, *certifiedBirth})
 		if err != nil {
 			http.Error(w, "target", http.StatusBadGateway)
 			return

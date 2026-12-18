@@ -120,6 +120,11 @@ ENVIRONMENT = {
     "CW_V_YQ": Environment("userland.sh", "Export for setup facts", False),
     "DOT_BRIDGE_ASB_URL": Environment("asb, gateway", "ASB base override", False),
     "DOT_BRIDGE_BASE_URL": Environment("backend, gateway", "Room backend base", False),
+    "DOT_BRIDGE_COMPUTE_TICKET": Environment(
+        "compute proxy, compute known-host",
+        "Scoped one-caller ticket that compute up and compute ssh pass to their own OpenSSH process",
+        True,
+    ),
     "DOT_BRIDGE_CLOUD_ENV_CONFIG": Environment(
         "cloud_worker_env", "Online selection before saved choice, wire and named config", False
     ),

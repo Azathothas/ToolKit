@@ -116,6 +116,10 @@ with socket.socket() as origin:
     origin.bind(("127.0.0.1", 0))
     port = origin.getsockname()[1]
 os.environ["DBRELAY_LEASE_TOKEN"] = "a1" * 32
+listener = json.loads(
+    (Path.home() / ".local/state/dot-bridge-cloud-worker/leases" / handle / "listener.json").read_text()
+)
+certified = [str(receipt["port"]), str(listener["pid"]), listener["birth"]]
 with subprocess.Popen(
     [
         str(root / "dbrelay"),
@@ -127,7 +131,11 @@ with subprocess.Popen(
         "-lease",
         handle,
         "-port",
-        str(receipt["port"]),
+        certified[0],
+        "-pid",
+        certified[1],
+        "-birth",
+        certified[2],
     ],
     stdin=subprocess.DEVNULL,
     stdout=subprocess.DEVNULL,
@@ -142,7 +150,7 @@ with subprocess.Popen(
                 time.sleep(0.025)
         for mode, proxy in (
             ("direct", None),
-            ("exec-stream", shlex.join([str(root / "dbrelay"), "stream", handle, str(receipt["port"])])),
+            ("exec-stream", shlex.join([str(root / "dbrelay"), "stream", handle, *certified])),
             ("portal", shlex.join([sys.executable, "-IB", str(root / "proxy.py"), str(port)])),
         ):
             known.write_text(handle + " " + receipt["host_key"] + "\n")

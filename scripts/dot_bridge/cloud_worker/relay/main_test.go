@@ -18,7 +18,7 @@ func TestLeaseAndOrigin(t *testing.T) {
 	const origin = "https://lease.chatgpt.site"
 	token := strings.Repeat("ab", 32)
 	if listen := os.Getenv("DBRELAY_TEST_LISTEN"); listen != "" {
-		wsServe([]string{"-listen", listen, "-origin", origin, "-lease", "env-" + strings.Repeat("a", 32), "-port", "20480"})
+		wsServe([]string{"-listen", listen, "-origin", origin, "-lease", "env-" + strings.Repeat("a", 32), "-port", "20480", "-pid", "7", "-birth", "99"})
 		return
 	}
 	addr, err := net.Listen("tcp", "127.0.0.1:0")
@@ -94,7 +94,7 @@ func TestFourConcurrentConnections(t *testing.T) {
 		return
 	}
 	const origin = "https://lease.chatgpt.site"
-	go wsServe([]string{"-listen", "127.0.0.1:0", "-origin", origin, "-lease", "env-" + strings.Repeat("a", 32), "-port", "20480"})
+	go wsServe([]string{"-listen", "127.0.0.1:0", "-origin", origin, "-lease", "env-" + strings.Repeat("a", 32), "-port", "20480", "-pid", "7", "-birth", "99"})
 	request := func() *http.Request {
 		req := httptest.NewRequest("GET", "/ws", nil)
 		req.Header.Set("Origin", origin)
@@ -193,5 +193,14 @@ func TestListenerOwnership(t *testing.T) {
 	os.WriteFile(filepath.Join(netDir, "tcp"), []byte(header+row("0100007F", "4242")), 0o600)
 	if ownsListenerAt(netDir, fdDir, 0x4F50) == nil {
 		t.Fatal("an incomplete socket table was accepted")
+	}
+}
+
+func TestDialRefusesAnotherDaemon(t *testing.T) {
+	// A lease receipt naming another PID or start time than the certified daemon is refused before any dial.
+	for _, c := range []certifiedDaemon{{20480, 0, "99"}, {20480, 7, ""}, {80, 7, "99"}} {
+		if _, err := dialLease("env-"+strings.Repeat("a", 32), c); err == nil {
+			t.Fatalf("dial accepted an uncertified daemon %+v", c)
+		}
 	}
 }

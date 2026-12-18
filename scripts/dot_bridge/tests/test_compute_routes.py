@@ -339,18 +339,30 @@ def test_remote_command_is_passed_verbatim_with_pinned_options(tmp_path, monkeyp
 # --- FOSS 5: KnownHostsCommand stanza with the per-lease pin as the source of truth -----------------------
 
 
-def test_known_host_prints_the_pin_and_nothing_for_a_replaced_lease(lease, tmp_path, monkeypatch):  # noqa: F811
+def with_pin(lease, **compute):  # noqa: F811
     host = keys.identity(lease.m.home, HANDLE[:-1] + "c")
     keys.identity(lease.m.home, HANDLE)
     keys.pin(lease.m.home, HANDLE, HANDLE, host)
-    row = admitted_row(lease)
+    row = admitted_row(lease, **compute)
     row["compute"]["ssh"]["host_key"] = host
     lease.m._store(HANDLE, row)
+    return row, host
+
+
+def test_known_host_prints_the_pin_only_for_a_live_proven_admitted_lease(lease, monkeypatch):  # noqa: F811
+    row, host = with_pin(lease)
+    admission.stamp(row["compute"], HANDLE, {"boot_id": "boot-1"})
+    row["compute"]["proof"]["live"] = True
+    lease.m._store(HANDLE, row)
+    live = Mock(side_effect=AssertionError("known-host must reuse its connection's fresh live proof"))
+    monkeypatch.setattr(admission, "live_proof", live)
     assert session.known_host(lease.m, HANDLE + ".dbr") == f"{HANDLE}.dbr {host}"
+    row = lease.m.record(HANDLE)
     row["compute"]["replaced"] = {"changed": ["boot_id"]}
     lease.m._store(HANDLE, row)
-    with pytest.raises(BridgeError):
+    with pytest.raises(BridgeError) as caught:
         session.known_host(lease.m, HANDLE + ".dbr")
+    assert caught.value.code == "environment_replaced"
     with pytest.raises(BridgeError):
         session.known_host(lease.m, "env-unknown.dbr")
 
@@ -382,33 +394,92 @@ def test_r8_is_never_inherited_from_saved_checks(lease):  # noqa: F811
     assert admission.derive(lease.m, HANDLE, row)["state"] == "ready"
 
 
-def test_tool_verdicts_follow_the_attested_manifest(monkeypatch):
-    tools = {n: {"attested": True, "ran": True, "version": True} for n in admission.R4_TOOLS + admission.R5_TOOLS}
-    tools["rsync"]["attested"] = False  # resolves to a different binary than the snapshot recorded
-    tools["codex"]["version"] = False  # runs, but not the release manifest's version
-    replies = {"inventory": json.dumps({"manifest": True, "tools": tools})}
-
+def guest_remote(replies, nonce):
     def remote(manager, worker, row, route, argv, **kw):
         if argv[:2] == ["/usr/bin/python3", "-IB"]:
             return replies["inventory"]
         if argv[0] == "date":
             return str(time.time())
         if argv[0] == "sh" and "curl" in argv[2]:
-            return "200 200"
-        if argv[:2] == ["tmux", "show-environment"]:
-            return "C4_NONCE=" + nonce["value"]
-        if argv[:2] == ["tmux", "set-environment"]:
-            nonce["value"] = argv[-1]
+            return replies.get("curl", "200 200")
+        if argv[:2] == ["tmux", "new-window"]:
+            nonce["value"] = argv[-1].split()[2]
+        if argv[:2] == ["tmux", "capture-pane"]:
+            return nonce.get("value", "") + "\n"
         return ""
 
-    nonce = {}
-    monkeypatch.setattr(admission, "remote", remote)
+    return remote
+
+
+def test_tool_verdicts_follow_the_attested_manifest(monkeypatch):
+    tools = {n: {"attested": True, "ran": True, "version": True} for n in admission.R4_TOOLS + admission.R5_TOOLS}
+    tools["rsync"]["attested"] = False  # resolves to a different binary than the snapshot recorded
+    tools["codex"]["version"] = False  # runs, but not the release manifest's version
+    monkeypatch.setattr(
+        admission, "remote", guest_remote({"inventory": json.dumps({"manifest": True, "tools": tools})}, {})
+    )
     monkeypatch.setattr(session, "ssh", lambda *a, **k: subprocess.CompletedProcess([], 0, b"[detached]", b""))
-    row = {"compute": {"publication": {"manifest": "1" * 64}}}
+    row = {"compute": {"publication": {"manifest": "1" * 64}, "ssh": {"port": 20480}}}
     checks = admission.guest_checks(None, HANDLE, row, "portal")
     assert checks["R3"]["ok"] and checks["R6"]["ok"] and checks["R7"]["ok"]
     assert not checks["R4"]["ok"] and "rsync" in checks["R4"]["detail"]
     assert not checks["R5"]["ok"] and "codex" in checks["R5"]["detail"]
+
+
+def test_r3_needs_the_workload_pane_to_survive_attach(monkeypatch):
+    tools = {n: {"attested": True, "ran": True, "version": True} for n in admission.R4_TOOLS + admission.R5_TOOLS}
+    nonce = {}
+    remote = guest_remote({"inventory": json.dumps({"manifest": True, "tools": tools})}, nonce)
+    calls = {"attach": 0}
+
+    def ssh(*a, **k):
+        calls["attach"] += 1
+        nonce["value"] = "lost"  # the workload pane was replaced during attach
+        return subprocess.CompletedProcess([], 0, b"[detached]", b"")
+
+    monkeypatch.setattr(admission, "remote", remote)
+    monkeypatch.setattr(session, "ssh", ssh)
+    row = {"compute": {"publication": {"manifest": "1" * 64}, "ssh": {"port": 20480}}}
+    checks = admission.guest_checks(None, HANDLE, row, "portal")
+    assert not checks["R3"]["ok"] and "workload" in checks["R3"]["detail"] and calls["attach"] == 1
+
+
+def run_tools(monkeypatch, tmp_path, capsys, nc_rc):
+    """Execute the guest R4/R5 program with fake binaries: nc -h always exits 1, nc -z exits nc_rc."""
+    import hashlib
+    import os
+    import shutil
+    import sys
+    from pathlib import Path
+
+    names = admission.R4_TOOLS + admission.R5_TOOLS
+    manifest = {"files": {n: ["/bin/" + n] for n in names}, "versions": {n: n + " 1.0" for n in names}}
+    marker = tmp_path / ".local/share/dot-bridge-cloud-worker/compute-manifest.json"
+    marker.parent.mkdir(parents=True)
+    marker.write_bytes(json.dumps(manifest).encode())
+
+    def run(argv, **kw):
+        name = argv[0].rsplit("/", 1)[-1]
+        if name == "nc" and argv[1] == "-z":
+            return subprocess.CompletedProcess(argv, nc_rc, b"", b"")
+        return subprocess.CompletedProcess(argv, 1 if name == "nc" else 0, name + " 1.0\n", "")
+
+    monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path))
+    monkeypatch.setattr(shutil, "which", lambda n: "/bin/" + n)
+    monkeypatch.setattr(os.path, "realpath", lambda p: p)
+    monkeypatch.setattr(subprocess, "run", run)
+    digest = hashlib.sha256(marker.read_bytes()).hexdigest()
+    monkeypatch.setattr(sys, "argv", ["x", digest, ",".join(names), "20480"])
+    exec(admission.TOOLS, {})
+    return json.loads(capsys.readouterr().out)["tools"]
+
+
+def test_nc_counts_only_when_it_connects(monkeypatch, tmp_path, capsys):
+    assert run_tools(monkeypatch, tmp_path, capsys, nc_rc=1)["nc"]["ran"] is False
+
+
+def test_nc_connection_success_is_usable(monkeypatch, tmp_path, capsys):
+    assert run_tools(monkeypatch, tmp_path, capsys, nc_rc=0)["nc"]["ran"] is True
 
 
 def test_proxy_traversal_must_be_measured(monkeypatch):
@@ -511,25 +582,102 @@ def test_guest_scripts_parse_as_posix_shell(name):
         assert '-port "$3"' in script
 
 
-def test_proxy_serves_certifying_and_admitted_leases_only(lease, monkeypatch):  # noqa: F811
-    row = admitted_row(lease, admission="allocating")
-    with pytest.raises(BridgeError):
-        session.proxy(lease.m, HANDLE + ".dbr")
+def stub_portal(monkeypatch):
     monkeypatch.setattr(session, "portal_token", lambda directory: "a" * 64)
     monkeypatch.setattr(session.compute_keys, "directory", lambda *a, **k: nullcontext())
     opened = Mock()
     monkeypatch.setattr(session.compute_transport, "portal_socket", opened)
     monkeypatch.setattr(session.compute_transport, "pump", Mock())
     monkeypatch.setattr(session.compute_transport, "stdio", lambda: (None, None))
-    for state in ("certifying", "admitted"):
+    return opened
+
+
+def test_certification_traffic_needs_the_admission_ticket(lease, monkeypatch):  # noqa: F811
+    row = admitted_row(lease, admission="certifying")
+    opened = stub_portal(monkeypatch)
+    monkeypatch.delenv(session.TICKET_ENV, raising=False)
+    for state in ("allocating", "certifying", "incomplete"):
         row["compute"]["admission"] = state
         lease.m._store(HANDLE, row)
-        session.proxy(lease.m, HANDLE + ".dbr")
-    assert opened.call_args.args[1:] == (ORIGIN, "a" * 64)
-    row["compute"]["replaced"] = {"changed": ["host_key"]}
+        with pytest.raises(BridgeError):
+            session.proxy(lease.m, HANDLE + ".dbr")  # stock ssh: no ticket, no lease before admission
+    row["compute"]["admission"] = "certifying"
+    token = admission.issue(row["compute"], "certify")
     lease.m._store(HANDLE, row)
+    monkeypatch.setenv(session.TICKET_ENV, token)
+    session.proxy(lease.m, HANDLE + ".dbr")
+    assert opened.call_args.args[1:] == (ORIGIN, "a" * 64)
+    monkeypatch.setenv(session.TICKET_ENV, "f" * 64)  # a guessed ticket
     with pytest.raises(BridgeError):
-        session.proxy(lease.m, HANDLE)
+        session.proxy(lease.m, HANDLE + ".dbr")
+
+
+def test_stock_proxy_proves_live_and_refuses_after_invalidation(lease, monkeypatch):  # noqa: F811
+    row = admitted_row(lease)
+    admission.stamp(row["compute"], HANDLE, {"boot_id": "boot-1"})
+    lease.m._store(HANDLE, row)
+    stub_portal(monkeypatch)
+    monkeypatch.delenv(session.TICKET_ENV, raising=False)
+    live = Mock(return_value=({"boot_id": "boot-1"}, time.time() + 9000))
+    monkeypatch.setattr(admission, "live_proof", live)
+    session.proxy(lease.m, HANDLE + ".dbr")
+    assert live.call_count == 1 and lease.m.record(HANDLE)["compute"]["proof"]["live"]
+    live.side_effect = BridgeError("released", code="environment_unverified")
+    with pytest.raises(BridgeError):
+        session.proxy(lease.m, HANDLE + ".dbr")
+    assert "proof" not in lease.m.record(HANDLE)["compute"]
+    with pytest.raises(BridgeError):
+        session.known_host(lease.m, HANDLE + ".dbr")  # no fresh live proof and a refusing authority
+
+
+def test_session_ticket_dies_with_its_proof(lease, monkeypatch):  # noqa: F811
+    row, host = with_pin(lease)
+    admission.stamp(row["compute"], HANDLE, {"boot_id": "boot-1"})
+    token = admission.issue(row["compute"], "session")
+    lease.m._store(HANDLE, row)
+    monkeypatch.setattr(admission, "live_proof", Mock(side_effect=AssertionError("ticket stands for the proof")))
+    monkeypatch.setenv(session.TICKET_ENV, token)
+    assert session.known_host(lease.m, HANDLE + ".dbr").endswith(host)
+    row = lease.m.record(HANDLE)
+    admission.stamp(row["compute"], HANDLE, {"boot_id": "boot-1"})  # a newer proof replaces the bound one
+    lease.m._store(HANDLE, row)
+    monkeypatch.setattr(admission, "live_proof", Mock(side_effect=BridgeError("gone", code="environment_unverified")))
+    with pytest.raises(BridgeError):
+        session.known_host(lease.m, HANDLE + ".dbr")
+
+
+def test_stock_path_uses_a_cached_proof_only_during_an_outage(lease, monkeypatch):  # noqa: F811
+    row, host = with_pin(lease)
+    admission.stamp(row["compute"], HANDLE, {"boot_id": "boot-1"})
+    lease.m._store(HANDLE, row)
+    monkeypatch.delenv(session.TICKET_ENV, raising=False)
+    monkeypatch.setattr(admission, "live_proof", Mock(side_effect=httpx.ConnectError("down")))
+    assert session.known_host(lease.m, HANDLE + ".dbr").endswith(host)
+    row = lease.m.record(HANDLE)
+    row["compute"]["proof"]["boot_id"] = "boot-0"  # bound to another boot
+    lease.m._store(HANDLE, row)
+    with pytest.raises(httpx.ConnectError):
+        session.known_host(lease.m, HANDLE + ".dbr")
+
+
+def test_connect_hands_its_ticket_only_to_its_own_ssh(lease, monkeypatch):  # noqa: F811
+    admitted_row(lease)
+    monkeypatch.setattr(admission, "live_proof", Mock(return_value=({"boot_id": "boot-1"}, time.time() + 9000)))
+    seen = {}
+
+    def run(argv, **kw):
+        seen["env"] = kw.get("env") or {}
+        return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+    monkeypatch.setattr(session.subprocess, "run", run)
+    monkeypatch.setattr(session.compute_keys, "read_pins", lambda directory: {HANDLE: None})
+    monkeypatch.setattr(
+        session.compute_keys, "directory", lambda *a, **k: nullcontext(SimpleNamespace(path=lease.m.home))
+    )
+    assert admission.connect(lease.m, args_for()) == (None, 0)
+    token = seen["env"][session.TICKET_ENV]
+    assert admission.valid_ticket(lease.m.record(HANDLE)["compute"], token)["kind"] == "session"
+    assert session.TICKET_ENV not in __import__("os").environ
 
 
 def test_reserved_routes_refused_before_any_process(monkeypatch):
@@ -598,3 +746,160 @@ def test_connect_refusal_names_the_handle(lease, monkeypatch):  # noqa: F811
     monkeypatch.setattr(admission, "live_proof", Mock(side_effect=BridgeError("x", code="asb_rpc_error")))
     out, code = admission.connect(lease.m, args_for())
     assert code == 1 and out["handle"] == HANDLE and out["reason"] == "asb_rpc_error"
+
+
+# --- C8: outages never mask contrary evidence; replacement, recovery, resume, timer and key cleanup ---------
+
+
+def test_outage_cannot_mask_a_changed_pin_or_extend_the_grant(lease, monkeypatch):  # noqa: F811
+    from dot_bridge import compute_draft, compute_lifecycle, compute_portal
+
+    row = admitted_row(lease, portal_host_key="pin")
+    admission.stamp(row["compute"], HANDLE, {"boot_id": "boot-1"})
+    lease.m._store(HANDLE, row)
+    monkeypatch.setattr(admission, "proof", Mock(side_effect=httpx.ConnectError("down")))
+    monkeypatch.setattr(compute_draft, "guest_manifest", Mock())
+    monkeypatch.setattr(session, "identity", lambda *a, **k: {"boot_id": "boot-1"})
+    monkeypatch.setattr(session, "origin", lambda *a: ORIGIN)
+    monkeypatch.setattr(compute_portal, "host_key_pin", Mock(return_value="another pin"))
+    monkeypatch.setattr(compute_lifecycle, "grant_deadline", Mock(return_value=time.time() + 9000))
+    with pytest.raises(BridgeError) as caught:
+        admission.live_proof(lease.m, HANDLE, lease.m.record(HANDLE))
+    assert not isinstance(caught.value, httpx.HTTPError)
+    # Same outage, matching pin, but a shorter grant was read: the cache never extends it.
+    monkeypatch.setattr(compute_portal, "host_key_pin", Mock(return_value="pin"))
+    short = time.time() + 100
+    monkeypatch.setattr(compute_lifecycle, "grant_deadline", Mock(return_value=short))
+    assert admission.prove(lease.m, HANDLE, lease.m.record(HANDLE)) == short
+
+
+def test_guest_identity_reports_a_replacement_without_its_listener(tmp_path, monkeypatch, capsys):
+    import sys
+    from pathlib import Path
+
+    (tmp_path / "proc/sys/kernel/random").mkdir(parents=True)
+    (tmp_path / "proc/sys/kernel/random/boot_id").write_text("boot-2\n")
+    monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path))
+    monkeypatch.setattr(sys, "argv", ["x", HANDLE, str(tmp_path / "proc")])
+    exec(session.GUEST_IDENTITY, {})
+    seen = json.loads(capsys.readouterr().out)
+    assert seen["boot_id"] == "boot-2" and seen["daemon"] is False and seen["host_fingerprint"] is None
+    monkeypatch.setattr(session, "shell", lambda *a: json.dumps(seen))
+    row = {"compute": {"generation": HANDLE, "ssh": {"port": 20480, "boot_id": "boot-1"}}}
+    with pytest.raises(session.Replaced):
+        session.identity(None, row)
+
+
+@pytest.mark.parametrize("exempt", [None, [], ["127.0.0.1/32"], ["127.0.0.1/32,::1/128", "x"], ["10.0.0.0/8"]])
+def test_penalty_exemption_must_be_exact(monkeypatch, exempt):
+    good = dict(
+        port=20480,
+        daemon=True,
+        complete_tables=True,
+        lease_listening=True,
+        lease_loopback_only=True,
+        lease_socket_owned=True,
+        penalty_exempt=exempt,
+    )
+    monkeypatch.setattr(session, "shell", lambda *a: json.dumps(good))
+    with pytest.raises(BridgeError):
+        session.identity(None, {"compute": {"generation": HANDLE, "ssh": {"port": 20480}}})
+
+
+def test_identity_pins_the_certified_daemon_process(monkeypatch):
+    good = dict(
+        port=20480,
+        daemon=True,
+        complete_tables=True,
+        lease_listening=True,
+        lease_loopback_only=True,
+        lease_socket_owned=True,
+        penalty_exempt=["127.0.0.1/32,::1/128"],
+        pid=8,
+        birth="99",
+    )
+    monkeypatch.setattr(session, "shell", lambda *a: json.dumps(good))
+    with pytest.raises(BridgeError):
+        session.identity(None, {"compute": {"generation": HANDLE, "ssh": {"port": 20480, "pid": 7, "birth": "99"}}})
+    assert session.identity(None, {"compute": {"generation": HANDLE, "ssh": {"port": 20480, "pid": 8, "birth": "99"}}})
+
+
+def test_replacement_reason_repeats_without_authority_reads(lease, monkeypatch):  # noqa: F811
+    from dot_bridge import compute_lifecycle
+
+    admitted_row(lease, replaced={"changed": ["boot_id"]})
+    out, code = admission.connect(lease.m, args_for())
+    assert code == 1 and out["reason"] == "environment_replaced" and parse(out["next_argv"]).compute_action == "down"
+    out, code = admission.connect(lease.m, args_for())
+    assert out["reason"] == "environment_replaced"
+    lease.m.asb.unary.reset_mock()
+    monkeypatch.setattr(compute_lifecycle, "proof", Mock(side_effect=AssertionError("no authority read")))
+    out, code = compute_lifecycle.command(lease.m, "status", HANDLE)
+    assert out["state"] == "replaced" and parse(out["next_argv"]).compute_action == "down"
+    lease.m.asb.unary.assert_not_called()
+
+
+def test_full_grant_in_checkpoint_margin_recovers_by_checkpoint(lease, monkeypatch):  # noqa: F811
+    start = time.time() - 7150
+    admitted_row(lease, clock=start)
+    row = lease.m.record(HANDLE)
+    row["compute"]["grant"] = start + 7200  # the full requested lifetime was granted; it has nearly elapsed
+    lease.m._store(HANDLE, row)
+    monkeypatch.setattr(admission, "live_proof", Mock(return_value=({"boot_id": "boot-1"}, start + 7200)))
+    run = Mock()
+    monkeypatch.setattr(session, "ssh", run)
+    out, code = admission.connect(lease.m, args_for())
+    assert code == 1 and out["reason"] == "insufficient_lifetime" and out["ssh_argv"] is None
+    assert parse(out["next_argv"]).compute_action == "checkpoint"
+    run.assert_not_called()
+
+
+def test_resume_refuses_a_lease_on_the_shared_configuration(lease, monkeypatch):  # noqa: F811
+    from dot_bridge import cloud_worker_env as cwe
+
+    row = admitted_row(lease)
+    row["compute"]["publication"]["name"] = cwe.CONFIG_NAME
+    lease.m._store(HANDLE, row)
+    admit = Mock()
+    monkeypatch.setattr(admission, "admit", admit)
+    monkeypatch.setattr("dot_bridge.compute_maintenance.spawn", Mock())
+    args = SimpleNamespace(resume=HANDLE, ttl="2h", route="auto", output=None, config_name=None)
+    out, code = admission.launch(lease.m, args)
+    assert code == 1 and out["ssh_argv"] is None
+    admit.assert_not_called()
+
+
+def test_timer_drops_the_proof_on_a_definitive_refusal_only(lease):  # noqa: F811
+    from dot_bridge.errors import AsbRpcError
+
+    row = admitted_row(lease)
+    admission.stamp(row["compute"], HANDLE, {"boot_id": "boot-1"})
+    lease.m._store(HANDLE, row)
+    outage = AsbRpcError.__new__(AsbRpcError)
+    outage.rpc_code, outage.status_code = "UNAVAILABLE", 200
+    admission.invalidate(lease.m, HANDLE, outage)
+    assert "proof" in lease.m.record(HANDLE)["compute"]
+    admission.invalidate(lease.m, HANDLE, BridgeError("ownership refused", code="environment_unverified"))
+    assert "proof" not in lease.m.record(HANDLE)["compute"]
+
+
+def test_timer_entry_point_routes_check_failures_to_invalidate():
+    import inspect
+
+    from dot_bridge import compute_maintenance
+
+    assert "invalidate(manager, worker, exc)" in inspect.getsource(compute_maintenance.run)
+
+
+def test_erase_removes_both_key_layouts_and_spares_siblings(tmp_path):
+    sibling = HANDLE[:-1] + "b"
+    keys.identity(tmp_path, HANDLE)
+    keys.identity(tmp_path, sibling)
+    legacy = tmp_path / ".dot_bridge/compute-ssh" / HANDLE
+    legacy.mkdir()
+    for name in ("client", "client.pub", "portal-token"):
+        (legacy / name).write_text("legacy")
+    keys.erase(tmp_path, HANDLE)
+    assert not any(legacy.iterdir())
+    assert not any((tmp_path / ".dot_bridge/compute-ssh" / (HANDLE + ".dbr")).iterdir())
+    assert (tmp_path / ".dot_bridge/compute-ssh" / (sibling + ".dbr") / "client").is_file()
