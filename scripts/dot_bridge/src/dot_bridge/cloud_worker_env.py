@@ -738,7 +738,9 @@ class ConfigService:
             raise CloudEnvConfigError("CreateConfig returned no config id.")
         return cfg
 
-    def update(self, config_id: str, spec: ConfigSpec, *, expected_upgrade=None, before_write=None) -> dict[str, Any]:
+    def update(
+        self, config_id: str, spec: ConfigSpec, *, expected_upgrade=None, before_write=None, authorized_source=None
+    ) -> dict[str, Any]:
         """Draft the new content on the live version, then approve it (the approval builds a new version)."""
         cfg = self.read(config_id)
         if _identity_error(cfg, config_id) or cfg.get("name") != spec.name:
@@ -757,6 +759,8 @@ class ConfigService:
             raise CloudEnvConfigError("Cannot verify the config base or policy. Check dot_bridge cloudenv verify.")
         if expected_upgrade is not None and expected_upgrade != _upgrade_revision(cfg, spec):
             raise CloudEnvConfigError("The offered configuration changed. Run dot_bridge cloudenv verify.")
+        if authorized_source is not None and _publication_source(cfg) != authorized_source:
+            raise CloudEnvConfigError("The authorized source changed before update.")
         if before_write:
             before_write()
         res = self._call(
@@ -789,9 +793,11 @@ class ConfigService:
             or not all(verify(fresh, spec)["checks"][k] for k in ("private", "provider_caas", "no_secrets"))
         ):
             raise CloudEnvConfigError("The draft changed before approval. Review the existing edit in Codex settings.")
+        if expected_upgrade is not None or authorized_source is not None:
+            return self.approve(config_id, receipt, require_receipt=True)
         return self.approve(config_id, receipt)
 
-    def approve(self, config_id: str, cfg: dict[str, Any] | None = None) -> dict[str, Any]:
+    def approve(self, config_id: str, cfg: dict[str, Any] | None = None, *, require_receipt=False) -> dict[str, Any]:
         """Approve the pending draft. Tries ApproveConfigDraft, then Begin/Complete (an operation)."""
         if not cfg or cfg.get("id") != config_id:
             raise CloudEnvConfigError("No matching draft receipt. Review the edit in the Codex app.")
@@ -803,6 +809,8 @@ class ConfigService:
         try:
             res = self._call("APPROVE_DRAFT", req, timeout=120.0)
             out = _field(res, "config")
+            if require_receipt and not isinstance(out, dict):
+                raise CloudEnvConfigError("Missing config approval response. Verify for a fresh --if-release.")
             return out if isinstance(out, dict) else self.read(config_id)
         except AsbRpcError as exc:
             if (
@@ -831,6 +839,8 @@ class ConfigService:
             "COMPLETE_APPROVAL", {"environment_config_id": config_id, "operation_id": op_id}, timeout=120.0
         )
         out = _field(res, "config")
+        if require_receipt and not isinstance(out, dict):
+            raise CloudEnvConfigError("Missing config approval response. Verify for a fresh --if-release.")
         return out if isinstance(out, dict) else self.read(config_id)
 
     def wait_operation(self, op_id: str, timeout_s: float = 1800.0, *, environment=None) -> dict[str, Any]:
@@ -1495,6 +1505,8 @@ def _finish_approval(service, pending, record, timeout_s, *, lease=None):
         if manager.records().get(record["worker"]) != lease or not manager._reservation(lease).owns(record["worker"]):
             raise CloudEnvConfigError("Snapshot ownership changed. Ask cloud support to check the original approval.")
         # A lost reply can only be retried with the identical request and idempotency key.
+        if "authorized_source" in record:
+            _check_bake_source(record, service.read(config_id), spec)
         begin = service._call("BEGIN_ONBOARDING_APPROVAL", request, timeout=180.0)
         op = _field(begin, "operation") or {}
         operation = op.get("id")
@@ -1731,7 +1743,7 @@ def _resume_snapshot(service, pending, config_id, timeout_s, *, observe=False):
             from .sessions import _atomic_write_json
 
             if _pending_record(pending) == record:
-                _atomic_write_json(pending, {"config": config_id, "fingerprint": record["fingerprint"]})
+                _atomic_write_json(pending, _preparation_record(record))
             raise CloudEnvConfigError("The build stopped before approval. Run dot_bridge env gc.")
         if lease is not None and (
             lease.get("worker") != worker
@@ -1830,24 +1842,64 @@ def published_manifest(asb, home, cfg, spec):
     return None
 
 
+def _publication_source(cfg):
+    revision = _int(_field(cfg, "version_revision"))
+    version = _field(cfg, "version_id")
+    if not _valid_id(cfg.get("id")) or revision is None or revision < 0 or not isinstance(version, str) or not version:
+        return None
+    return dict(config=cfg["id"], revision=revision, version=version, fingerprint=config_view(cfg)["fingerprint"])
+
+
+def _resume_base(record, cfg, spec):
+    return (
+        record.get("config") == cfg.get("id")
+        and record.get("name") == spec.name
+        and record.get("fingerprint") == spec.fingerprint
+        and record.get("authorized_source")
+        and record.get("bake_source") is not None
+        and record["bake_source"] == _publication_source(cfg)
+    )
+
+
+def _check_bake_source(record, cfg, spec):
+    if "authorized_source" in record and not _resume_base(record, cfg, spec):
+        raise CloudEnvConfigError(
+            "The authorized publication base changed. Verify the configuration for a fresh --if-release."
+        )
+
+
+def _preparation_record(record):
+    return {
+        key: record[key]
+        for key in ("config", "fingerprint", "name", "authorized_source", "bake_source")
+        if key in record and (key != "name" or "authorized_source" in record)
+    }
+
+
 def _update_snapshot(asb, service, spec, pending, wait, timeout_s, show_ids, expected_upgrade=None, *, named=False):
     from .sessions import _atomic_write_json
 
     config_id = service.named_id(spec.name)
     cfg = service.read(config_id)
     current = verify(cfg, spec)
-    if named and expected_upgrade is None:
-        journal = _pending_record(pending)
-        if (
-            not current["ok"]
-            or journal.get("config") != config_id
-            or journal.get("name", spec.name) != spec.name
-            or journal.get("fingerprint") != spec.fingerprint
-        ):
-            raise ValidationError("Named updates require --if-release from cloudenv verify --config-name NAME.")
-    rebake = named and current["ok"] and not published_manifest(asb, pending.parent.parent, cfg, spec)
+    journal = _pending_record(pending)
+    source = _publication_source(cfg)
+    bound = named or expected_upgrade is not None or "authorized_source" in journal
+    if bound and source is None:
+        raise CloudEnvConfigError("Missing publication source version or revision.")
+    if bound and expected_upgrade is None:
+        if not journal.get("generation"):
+            if not _resume_base(journal, cfg, spec) or not current["ok"]:
+                raise ValidationError("Verify the current configuration and supply a fresh --if-release.")
+        elif journal.get("name", CONFIG_NAME) != spec.name or journal.get("config") != config_id:
+            raise CloudEnvConfigError("Pending publication targets a different configuration.")
+    rebake = current["ok"] and (
+        (named and not published_manifest(asb, pending.parent.parent, cfg, spec))
+        or (pending.exists() and not journal.get("generation"))
+    )
     if expected_upgrade is not None and (
-        pending.exists() or expected_upgrade != _upgrade_revision(cfg, spec, rebake=rebake)
+        (pending.exists() and (journal.get("generation") or journal.get("config") != config_id))
+        or expected_upgrade != _upgrade_revision(cfg, spec, rebake=rebake)
     ):
         raise CloudEnvConfigError("The offered configuration changed. Run dot_bridge cloudenv verify.")
     if _identity_error(cfg, config_id) or cfg.get("name") != spec.name:
@@ -1890,18 +1942,45 @@ def _update_snapshot(asb, service, spec, pending, wait, timeout_s, show_ids, exp
                 "The draft slot is occupied. Check dot_bridge env gc for the owning lease.", retry_after=120
             )
 
+        track_source = bound or source is not None
+        marker = {"config": config_id, "fingerprint": spec.fingerprint}
+        if track_source:
+            marker.update(name=spec.name, authorized_source=source, bake_source=source if content_matches else None)
+            if bound and expected_upgrade is None:
+                marker = journal
+
         def record_update():
-            _atomic_write_json(pending, {"config": config_id, "fingerprint": spec.fingerprint})
+            _atomic_write_json(pending, marker)
             clear_resolution_cache()
 
         if content_matches:
+            if track_source:
+                _check_bake_source(marker, service.read(config_id), spec)
             if expected_upgrade is not None and expected_upgrade != _upgrade_revision(
                 service.read(config_id), spec, rebake=rebake
             ):
                 raise CloudEnvConfigError("The offered configuration changed before publication.")
             record_update()
         else:
-            cfg = service.update(config_id, spec, expected_upgrade=expected_upgrade, before_write=record_update)
+            extra = {"authorized_source": source} if track_source and expected_upgrade is None else {}
+            cfg = service.update(
+                config_id, spec, expected_upgrade=expected_upgrade, before_write=record_update, **extra
+            )
+            if track_source:
+                result = _publication_source(cfg)
+                if (
+                    not result
+                    or result["config"] != config_id
+                    or result["fingerprint"] != spec.fingerprint
+                    or result["revision"] != source["revision"] + 1
+                    or result["version"] == source["version"]
+                    or cfg.get("name") != spec.name
+                    or _pending_record(pending) != marker
+                ):
+                    raise CloudEnvConfigError(
+                        "Cannot attribute the updated configuration. Verify it for a fresh --if-release."
+                    )
+                _atomic_write_json(pending, {**marker, "bake_source": result})
     out = {"updated": True}
     if wait:
         service.wait_ready(config_id, timeout_s=timeout_s)
@@ -1925,6 +2004,12 @@ def _bind_pending(pending: Path, spec: ConfigSpec, config_id: str | None) -> Non
             record = json.loads(data) if data else intended
         except ValueError as exc:
             raise CloudEnvConfigError("Unreadable pending cloud update.") from exc
+        if (
+            isinstance(record, dict)
+            and "authorized_source" in record
+            and all(record.get(k) == v for k, v in bound.items())
+        ):
+            return
         if record not in (intended, bound):
             raise CloudEnvConfigError("Pending snapshot differs from the live config. Retry cloudenv update.")
     _atomic_write_json(pending, bound)
@@ -1936,6 +2021,7 @@ def _publish(service, config_id, spec, pending, timeout_s):
 
     def checked():
         cfg = service.read(config_id)
+        _check_bake_source(_pending_record(pending), cfg, spec)
         if cfg.get("id") != config_id or cfg.get("name") != spec.name or not verify(cfg, spec)["ok"]:
             raise CloudEnvConfigError("Snapshot identity or content changed. Check cloudenv verify.")
         return cfg
@@ -1956,9 +2042,9 @@ def _publish(service, config_id, spec, pending, timeout_s):
     _check_cancelled()
     if hasattr(service.asb, "auth"):
         return _run_snapshot(service.asb, config_id, timeout_s, service.sleep, service.clock, name=spec.name)
+    expected = _pending_record(pending)
     result = build_snapshot(service.asb, config_id, timeout_s=timeout_s)
     cfg = checked()
-    expected = {"config": config_id, "fingerprint": spec.fingerprint}
     if json.loads(pending.read_text(encoding="utf-8")) != expected:
         raise CloudEnvConfigError("Pending snapshot changed during publication.")
     pending.unlink()
@@ -2195,7 +2281,15 @@ def cloudenv_command(
                 ]
                 if not checks["network_unrestricted"]:
                     report["differences"].append("network policy")
-                if not report["publication_pending"] and (revision := _upgrade_revision(cfg, spec, rebake=rebake)):
+                needs_consent = (
+                    config_name is not None
+                    and pending_receipt.get("config") == config_id
+                    and not pending_receipt.get("generation")
+                    and not _resume_base(pending_receipt, cfg, spec)
+                )
+                if (not report["publication_pending"] or needs_consent) and (
+                    revision := _upgrade_revision(cfg, spec, rebake=rebake or needs_consent)
+                ):
                     report.update(upgrade_available=True, upgrade_revision=revision)
                 elif report["differences"] and not report["publication_pending"]:
                     report["action"] = (
@@ -2213,6 +2307,7 @@ def cloudenv_command(
                     pending_receipt.get("config") == config_id
                     and pending_receipt.get("fingerprint") == spec.fingerprint
                     and pending_receipt.get("name", spec.name) == spec.name
+                    and (pending_receipt.get("generation") or _resume_base(pending_receipt, cfg, spec))
                     and verify(cfg, spec)["ok"]
                 ):
                     args += ["update", "--config-name", config_name]
@@ -2510,6 +2605,7 @@ def _snapshot_lease(asb, config_id, name=CONFIG_NAME):
                     raise CloudEnvBusyError("The selected configuration has a draft.", retry_after=120)
                 if cfg.get("id") != config_id or cfg.get("name") != name or not verify(cfg, build_spec())["ok"]:
                     raise CloudEnvConfigError("Cannot verify the selected snapshot configuration.")
+                _check_bake_source(_pending_record(_snapshot_pending(home)), cfg, replace(build_spec(), name=name))
                 row["config_name"] = cfg["name"]
                 try:
                     manager._create(None, row, lambda: manager._store(worker, row))
@@ -2614,8 +2710,14 @@ def _build_snapshot(
         _check_cancelled()
         spec = replace(build_spec(), name=(lease or {}).get("config_name", CONFIG_NAME))
         if lease:
-            marker = {"config": config_id, "fingerprint": spec.fingerprint}
-            if _pending_record(_snapshot_pending(asb.auth.codex_home)) != marker or not verify(before, spec)["ok"]:
+            marker = _pending_record(_snapshot_pending(asb.auth.codex_home))
+            _check_bake_source(marker, before, spec)
+            if (
+                marker.get("config") != config_id
+                or marker.get("fingerprint") != spec.fingerprint
+                or marker.get("generation")
+                or not verify(before, spec)["ok"]
+            ):
                 raise CloudEnvConfigError("Snapshot content changed. Check dot_bridge cloudenv verify.")
             _check_onboarding(
                 lease, service._call("READ_ONBOARDING", {"environment_config_id": config_id, "draft_id": draft_id})
@@ -2662,6 +2764,8 @@ def _build_snapshot(
                 or _pending_record(pending) != marker
             ):
                 raise CloudEnvConfigError("Snapshot draft changed. Check dot_bridge cloudenv verify.")
+            if "authorized_source" in marker:
+                _check_bake_source(marker, service.read(config_id), spec)
             record = dict(
                 marker,
                 name=spec.name,

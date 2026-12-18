@@ -188,7 +188,11 @@ class Snapshot(FakeAsb):
             return {"config": dict(cfg)}
         if name == "ApproveConfigDraft":
             cfg.pop("draft", None)
-            cfg.update(ready_config(id=SCOPED, version_revision=cfg["version_revision"]))
+            revision = cfg["version_revision"] + 1
+            version = f"updated{revision}"
+            cfg.update(
+                ready_config(id=SCOPED, version_revision=revision, version_id=version, latest_ready_version_id=version)
+            )
             return {"config": cfg}
         if name == "CreateOnboardingDraft":
             self.count += 1

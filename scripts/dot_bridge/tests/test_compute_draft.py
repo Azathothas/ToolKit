@@ -660,3 +660,54 @@ def test_create_rechecks_authority_and_preserves_evidence(lease,monkeypatch,when
     assert f.m.records()[HANDLE]==evidence[0]
     f.service._call.assert_not_called()
     f.slot.release.assert_not_called()
+
+
+@pytest.mark.parametrize("old_marker", [False, True])
+def test_resumed_named_update_requires_fresh_consent_after_version_change(lease,monkeypatch,old_marker):
+    f=lease
+    name=f.cfg["name"]
+    svc=f.service
+    svc.named_id.return_value=f.cfg["id"]
+    monkeypatch.setattr(cloud,"ConfigService",lambda _:svc)
+    marker=cloud._snapshot_pending(f.m.home)
+    (f.m.home/".dot_bridge/cloud-readiness.json").unlink()
+    spec=cloud.build_spec()
+    if old_marker:
+        marker.write_text(json.dumps({"config":f.cfg["id"],"fingerprint":spec.fingerprint}))
+    else:
+        offer=cloud.cloudenv_command(f.m.asb,f.m.home,"verify",config_name=name)[0]["upgrade_revision"]
+        cloud.cloudenv_command(f.m.asb,f.m.home,"update",config_name=name,wait=False,expected_upgrade=offer)
+    f.cfg.update(version_id="other",latest_ready_version_id="other",version_revision="12")
+    publish=Mock(return_value=(f.cfg,{}))
+    monkeypatch.setattr(cloud,"_publish",publish)
+    with pytest.raises(BridgeError,match="if-release"):
+        cloud.cloudenv_command(f.m.asb,f.m.home,"update",config_name=name)
+    publish.assert_not_called()
+    offer=cloud.cloudenv_command(f.m.asb,f.m.home,"verify",config_name=name)[0]["upgrade_revision"]
+    cloud.cloudenv_command(f.m.asb,f.m.home,"update",config_name=name,expected_upgrade=offer)
+    assert publish.call_count==1
+    source=json.loads(marker.read_text())["bake_source"]
+    assert source["revision"]==12 and source["version"]=="other"
+
+
+def test_journal_binds_approved_update_result(lease,monkeypatch):
+    f=lease
+    svc=f.service
+    svc.named_id.return_value=f.cfg["id"]
+    monkeypatch.setattr(cloud,"ConfigService",lambda _:svc)
+    marker=cloud._snapshot_pending(f.m.home)
+    f.cfg["start_skill"]="prior"
+    monkeypatch.setitem(cloud.RELEASE_FINGERPRINTS,"test",cloud.config_view(f.cfg)["fingerprint"])
+    offer=cloud.cloudenv_command(f.m.asb,f.m.home,"verify",config_name=f.cfg["name"])[0]["upgrade_revision"]
+    def update(ident,spec,*,before_write,expected_upgrade):
+        before_write()
+        assert json.loads(marker.read_text())["authorized_source"]["revision"]==10
+        f.cfg.update(start_skill=spec.start_skill,version_id="approved",latest_ready_version_id="approved",version_revision="11")
+        return dict(f.cfg)
+    svc.update.side_effect=update
+    cloud.cloudenv_command(f.m.asb,f.m.home,"update",config_name=f.cfg["name"],wait=False,expected_upgrade=offer)
+    saved=json.loads(marker.read_text())
+    assert saved["bake_source"]["version"]=="approved" and saved["authorized_source"]["version"]!="approved"
+    monkeypatch.setattr(cloud,"_publish",Mock(return_value=(f.cfg,{})))
+    cloud.cloudenv_command(f.m.asb,f.m.home,"update",config_name=f.cfg["name"])
+    assert svc.update.call_count==1
