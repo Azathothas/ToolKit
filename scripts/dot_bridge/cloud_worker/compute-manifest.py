@@ -36,7 +36,23 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def inventory():
+def system_inventory(program):
+    command = ["/usr/bin/python3", "-I", "-B", "-S", "-c", program]
+    files, denied = json.loads(subprocess.check_output([*command, "inspect"]))
+    if denied:
+        # Recheck current bytes and permissions under the installed sudo policy.
+        # Only the operator-supplied program reads privileged, root-owned paths.
+        result = subprocess.check_output(
+            ["/usr/bin/sudo", "-n", "--", *command, "protected"], input=json.dumps(denied).encode()
+        )
+        privileged, remaining = json.loads(result)
+        if remaining or set(privileged) != set(denied):
+            sys.exit("privileged inventory incomplete")
+        files.update(privileged)
+    return files
+
+
+def inventory(expected_files):
     tools = (
         *versions,
         "rootbox",
@@ -76,7 +92,16 @@ def inventory():
         identity = (attrs.st_dev, attrs.st_ino or str(target), attrs.st_size, attrs.st_mtime_ns)
         if identity not in digests:
             digests[identity] = digest(target)
-        inventory[name] = [str(target), digests[identity], str(path)]
+        link = path.lstat()
+        inventory[name] = [
+            str(target),
+            digests[identity],
+            str(path),
+            os.readlink(path) if path.is_symlink() else None,
+            link.st_mode,
+            link.st_uid,
+            link.st_gid,
+        ]
 
     def tree(path):
         if not path.exists():
@@ -98,7 +123,7 @@ def inventory():
                 if item.is_file():
                     add(str(item), item)
                 elif item.is_symlink():
-                    inventory[str(item)] = ["symlink", os.readlink(item)]
+                    inventory[str(item)] = [str(item.resolve()), None, str(item), os.readlink(item)]
 
     def fail_walk(error):
         raise error
@@ -149,6 +174,20 @@ def inventory():
     facts_path = home / ".local/state/dot-bridge-cloud-worker/setup.json"
     add(str(facts_path), facts_path)
     facts = json.loads(facts_path.read_bytes())
+    # Keep inherited login aliases visible on an unprivileged rebake as well.
+    for alias in Path("/usr/local/bin").glob("*"):
+        if (
+            alias.is_symlink()
+            and (alias.parent / os.readlink(alias)).parent.resolve() == (home / ".local/bin").resolve()
+        ):
+            add(str(alias), alias)
+    record = Path("/var/lib/dot-bridge-cloud-worker/system-files.json")
+    if facts["setup"].get("as_root") or record.exists():
+        for key, path in ((str(record), record), ("system-sudo", Path("/usr/bin/sudo"))):
+            add(key, path)
+            if expected_files is not None and expected_files.get(key) != inventory[key]:
+                sys.exit("system verifier or recorded write list changed")
+        inventory.update(system_inventory(system_program))
     instructions = Path(facts["setup"]["instructions_path"])
     add("instructions", instructions)
     for skill_dir in facts["skills"]:
@@ -191,10 +230,17 @@ def inventory():
 
 if pwd.getpwuid(os.getuid()).pw_name != "agent":
     sys.exit("expected the SSH login user")
-files = inventory()
-if files["dbrelay"][1] != sys.argv[2]:
+system_program, mode, relay_pin = sys.argv[1:4]
+expected_files = None
+if mode == "verify":
+    data = marker.read_bytes()
+    if hashlib.sha256(data).hexdigest() != sys.argv[4]:
+        sys.exit("compute manifest mismatch")
+    expected_files = json.loads(data)["files"]
+files = inventory(expected_files)
+if files["dbrelay"][1] != relay_pin:
     sys.exit("relay digest mismatch")
-if sys.argv[1] == "bake":
+if mode == "bake":
     reported = {}
     for name, flag in versions.items():
         result = subprocess.run(
@@ -205,9 +251,8 @@ if sys.argv[1] == "bake":
         reported[name] = result.stdout.strip().splitlines()[0][:160]
     data = json.dumps({"files": files, "versions": reported}, sort_keys=True).encode()
     marker.write_bytes(data)
-elif sys.argv[1] == "verify":
-    data = marker.read_bytes()
-    if hashlib.sha256(data).hexdigest() != sys.argv[3] or json.loads(data)["files"] != files:
+elif mode == "verify":
+    if expected_files != files:
         sys.exit("compute manifest mismatch")
 else:
     sys.exit("invalid mode")

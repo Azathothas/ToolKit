@@ -49,6 +49,7 @@ class ResourceHook(BuildHookInterface):
             "relay/go.mod",
             "compute-packages.tsv",
             "compute-manifest.py",
+            "system-files.py",
             "userland.sh",
         ):
             sources[f"cloud_worker/{path}"] = worker / path

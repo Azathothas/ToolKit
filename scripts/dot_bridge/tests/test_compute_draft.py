@@ -377,16 +377,17 @@ def baked_home(tmp_path, monkeypatch):
     monkeypatch.setenv("SSL_CERT_FILE", str(tmp_path / "runtime/ca.pem"))
     marker = tmp_path / ".local/share/dot-bridge-cloud-worker/compute-manifest.json"
     digest = hashlib.sha256(b"verified").hexdigest()
-    argv = ["compute-manifest.py", "bake", digest]
+    argv = ["compute-manifest.py", (cloud.SOURCE_DIR / "system-files.py").read_text(), "bake", digest]
     monkeypatch.setattr(sys, "argv", argv)
     runner = Mock(return_value=SimpleNamespace(returncode=0, stdout="version"))
     monkeypatch.setattr(subprocess, "run", runner)
     script = str(cloud.SOURCE_DIR / "compute-manifest.py")
     runpy.run_path(script)
     initial = marker.read_bytes()
-    argv[1] = "verify"
+    argv[2] = "verify"
     argv.append(hashlib.sha256(initial).hexdigest())
     runner.reset_mock()
+
     return SimpleNamespace(
         home=tmp_path, marker=marker, initial=initial, runner=runner, verify=lambda: runpy.run_path(script)
     )

@@ -130,6 +130,7 @@ workspace_files() { # root: /workspace can belong to root; give the agent's copi
 if [ "$CW_AS_ROOT" = 1 ]; then
   if getent passwd agent >/dev/null 2>&1; then CW_USER=agent; else CW_USER=$(getent passwd 1000 | cut -d: -f1); fi
   CW_HOME=$(getent passwd "$CW_USER" 2>/dev/null | cut -d: -f6)
+  /usr/bin/python3 -I -B -S "$CW_DIR/system-files.py" before "$CW_DIR/system-before.json" "$CW_HOME" || exit 1
   sys_step apt
   if [ "$step_rc" = 0 ]; then CW_APT=ok; else CW_APT=failed; fi
   if [ -n "$CW_USER" ] && [ -n "$CW_HOME" ]; then
@@ -155,6 +156,7 @@ elif [ "$CW_AS_ROOT" = 1 ]; then
   fi 2>&1 | tail -n 1 | tee -a "$LOG"
   sys_step link-tools
   sys_step workspace-files
+  /usr/bin/python3 -I -B -S "$CW_DIR/system-files.py" after "$CW_DIR/system-before.json" "$CW_HOME" || exit 1
   cat "$CW_HOME/.local/state/dot-bridge-cloud-worker/setup.log" >> "$LOG" 2>/dev/null
 else
   sh "$CW_DIR/userland.sh" 2>&1 | tail -n 1 | tee -a "$LOG"

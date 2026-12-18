@@ -67,7 +67,7 @@ RELEASE_FINGERPRINTS = {
 }
 # Last released worker payload (0.1.12) and the preceding compute increment.
 RELEASE_WORKER = RELEASE_FINGERPRINTS["dot-bridge-v0.1.6"]
-C3_WORKER = "0e710a0dc3fe2c79"
+PREVIOUS_COMPUTE_RECIPES = {"0e710a0dc3fe2c79", "5ab53c9723a4f562"}
 POOL_PREFIX = "dot-bridge vm-pool"
 
 
@@ -125,6 +125,7 @@ PAYLOAD_FILES: tuple[tuple[str, str, str], ...] = (
     ("relay/go.mod", "go.mod", "644"),
     ("relay/build.sh", "build-relay.sh", "644"),
     ("relay/dbrelay.sha256", "dbrelay.sha256", "644"),
+    ("system-files.py", "system-files.py", "644"),
     ("compute-manifest.py", "compute-manifest.py", "644"),
     ("compute-packages.tsv", "compute-packages.tsv", "644"),
     ("userland.sh", "userland.sh", "755"),
@@ -956,7 +957,7 @@ def _worker_checks(cfg, spec):
     recipe = report["config"]["fingerprint"]
     if recipe == RELEASE_WORKER:
         checks.update(content_current=True, portal_current=True)
-    elif recipe == C3_WORKER and checks["portal_current"]:
+    elif recipe in PREVIOUS_COMPUTE_RECIPES and checks["portal_current"]:
         checks["content_current"] = True
     return checks
 
@@ -1246,6 +1247,7 @@ def guest_manifest(env, environment_id, *, expected=None):
         'export PATH="$HOME/.local/bin:$PATH"; exec /usr/bin/python3 -I -c "$@"',
         "manifest",
         _read_text(SOURCE_DIR / "compute-manifest.py"),
+        _read_text(SOURCE_DIR / "system-files.py"),
         "bake" if expected is None else "verify",
         digest,
     ]
@@ -1797,7 +1799,7 @@ def _upgrade_revision(cfg, spec, *, rebake=False):
         or cfg.get("draft") is not None
         or cfg.get("portals") not in (None, {}, {"ssh": True}, spec.portal_fields()["portals"])
         or not version
-        or fingerprint not in (*RELEASE_FINGERPRINTS.values(), C3_WORKER, spec.fingerprint)
+        or fingerprint not in (*RELEASE_FINGERPRINTS.values(), *PREVIOUS_COMPUTE_RECIPES, spec.fingerprint)
         or (checks["content_current"] and checks["portal_current"] and not rebake)
         or not all(v for k, v in checks.items() if k not in ("content_current", "portal_current"))
     ):
