@@ -196,7 +196,7 @@ def prepare(manager, worker, authorized):
         return record
 
 
-def serve(record):
+def serve(record, home, worker):
     env = dict(
         bridge_env.copy(),
         DBR_RDV_URL=record["url"],
@@ -204,4 +204,4 @@ def serve(record):
         RDV_WORKER=record["target"],
         RDV_PROTO=str(record["protocol"]),
     )
-    return rdv_proxy.serve(env)
+    return rdv_proxy.serve(env, portal=(str(home.resolve()), worker))

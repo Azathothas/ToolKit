@@ -189,3 +189,26 @@ def test_frozen_proxy_uses_credit_and_delivers_bytes(monkeypatch):
         assert sink.getvalue() == b"SSH-server"
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize("paired", [False, True])
+def test_worker_falls_back_only_before_pairing(tmp_path, monkeypatch, paired):
+    proxy = route.rdv_proxy
+
+    async def fail(*args):
+        if paired:
+            raise ConnectionError("lost after pairing")
+        raise proxy.PairingFailed()
+
+    portal = Mock(return_value=17)
+    monkeypatch.setattr(proxy, "bridge", fail)
+    monkeypatch.setattr(proxy.subprocess, "call", portal)
+    env = {"DBR_RDV_URL": "fixture", "DBR_RDV_TOKEN": "fixture", "RDV_PROTO": "3"}
+    code = proxy.run(False, env, (str(tmp_path), HANDLE))
+    if paired:
+        assert code == 1
+        portal.assert_not_called()
+    else:
+        assert code == 17
+        assert portal.call_args.args[0][-3:] == ["compute", "proxy", HANDLE]
+        assert "DBR_RDV_TOKEN" not in portal.call_args.kwargs["env"]

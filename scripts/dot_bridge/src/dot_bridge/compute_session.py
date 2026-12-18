@@ -360,7 +360,7 @@ def proxy(manager, host, route="portal"):
 
             print("Rendezvous unavailable during setup. Opening the owner portal.", file=sys.stderr)
             return proxy(manager, host, "portal")
-        return compute_rendezvous.serve(record)
+        return compute_rendezvous.serve(record, manager.home, worker)
     require(route == "portal", "Unknown proxy transport.")
     info = row["compute"].get("ssh") or {}
     require(isinstance(info.get("origin"), str), "Lease portal is not started.")

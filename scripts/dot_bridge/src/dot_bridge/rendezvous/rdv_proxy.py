@@ -93,6 +93,10 @@ def _drop_stderr():
         pass
 
 
+class PairingFailed(Exception):
+    """The initial WebSocket pairing failed before the proxy read stdin or wrote stdout."""
+
+
 async def bridge(url, token, detached=False):
     import asyncio
     import queue
@@ -101,7 +105,11 @@ async def bridge(url, token, detached=False):
     _lib()
     loop = asyncio.get_running_loop()
     leg = R.ResumableLeg(R.ws_dialer(url, token), auto_deliver=False, log=log)
-    log(f"leg {await leg.start()} window {leg.W}{' (detached worker)' if detached else ''}")
+    try:
+        timing = await leg.start()
+    except Exception as exc:
+        raise PairingFailed from exc
+    log(f"leg {timing} window {leg.W}{' (detached worker)' if detached else ''}")
     q: asyncio.Queue = asyncio.Queue(maxsize=8)  # stdin chunks of at most 1 MiB: 8 MiB bound
     linger = float(os.environ.get("RDV_LINGER_S", "15") or 15)
     stdin_eof = threading.Event()
@@ -262,7 +270,7 @@ async def bridge(url, token, detached=False):
         await leg.aclose()
 
 
-def launch_worker(env=None) -> int | None:
+def launch_worker(env=None, portal=()) -> int | None:
     """Build 4: run the session in a worker process that survives ssh terminating us. Returns the worker's exit code,
     or None when it could not be started (the caller then runs the session in this process)."""
     kw = {}
@@ -274,7 +282,7 @@ def launch_worker(env=None) -> int | None:
         kw["start_new_session"] = True  # ssh's SIGHUP (and a terminal's) reaches only this launcher
     try:
         p = subprocess.Popen(
-            [sys.executable, "-I", "-m", "dot_bridge.rendezvous.rdv_proxy", WORKER_ARG],
+            [sys.executable, "-I", "-m", "dot_bridge.rendezvous.rdv_proxy", WORKER_ARG, *portal],
             stdin=0,
             stdout=1,
             stderr=2,
@@ -301,7 +309,10 @@ async def bridge_v2(url, token):
     """Credit-based 0.10.0 SSH stream. Stop on the relay's EOF or a closed stdio pipe."""
     import asyncio
 
-    ws, _ = await _lib().open_leg(url, token)
+    try:
+        ws, _ = await _lib().open_leg(url, token)
+    except Exception as exc:
+        raise PairingFailed from exc
 
     async def upload():
         # A daemon reader lets the process exit if the peer closes while stdin is idle.
@@ -352,7 +363,7 @@ async def bridge_v2(url, token):
         await asyncio.gather(*tasks, heartbeat, return_exceptions=True)
 
 
-def run(detached: bool, env=None) -> int:
+def run(detached: bool, env=None, portal=()) -> int:
     import asyncio
 
     _lib()
@@ -364,6 +375,16 @@ def run(detached: bool, env=None) -> int:
         else:
             asyncio.run(bridge(url, token, detached))
         return 0
+    except PairingFailed:
+        if not portal:
+            print("rdv_proxy: rendezvous pairing failed", file=sys.stderr)
+            return 1
+        home, handle = portal
+        print("Rendezvous pairing failed. Opening the owner portal.", file=sys.stderr)
+        clean = {k: v for k, v in env.items() if k not in ("DBR_RDV_URL", "DBR_RDV_TOKEN")}
+        return subprocess.call(
+            [sys.executable, "-I", "-m", "dot_bridge", "--codex-home", home, "compute", "proxy", handle], env=clean
+        )
     except Exception as exc:  # noqa: BLE001
         msg = f"rdv_proxy: {type(exc).__name__}: {R.redact(str(exc))[:200]} (cause: {R.cause_of(exc)})"
         if os.environ.get("RDV_LOG"):
@@ -375,13 +396,13 @@ def run(detached: bool, env=None) -> int:
         return 1
 
 
-def serve(env=None):
+def serve(env=None, portal=()):
     if os.environ.get("RDV_PROXY_DETACH", "1") != "0":
-        rc = launch_worker(env)
+        rc = launch_worker(env, portal)
         if rc is not None:
             return rc
-    return run(detached=False, env=env)
+    return run(detached=False, env=env, portal=portal)
 
 
 if __name__ == "__main__":
-    sys.exit(run(detached=True) if WORKER_ARG in sys.argv else serve())
+    sys.exit(run(detached=True, portal=sys.argv[2:]) if sys.argv[1:2] == [WORKER_ARG] else serve())
