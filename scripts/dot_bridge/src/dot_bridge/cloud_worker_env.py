@@ -2211,9 +2211,8 @@ def cloudenv_command(
 # --- bridge-side bootstrap ---
 
 BOOTSTRAP_DIR = "$HOME/.local/state/dot-bridge-cloud-worker"
-REQUIRED_STEPS = (
-    "payload shell-env git tailbridge skills agents-md rg fd jq yq shellcheck ninja cmake soar go rust compute-tools"
-)
+# Older worker recipes emit these steps. Compute publication also verifies the actual baked executables.
+REQUIRED_STEPS = "payload shell-env git tailbridge skills agents-md rg fd jq yq shellcheck ninja cmake soar go rust"
 # Validate inside the detached runner before stamping. Old stamps also need
 # validation because the wrapper can return success after a failed step.
 BOOTSTRAP_START = r"""set -eu

@@ -524,3 +524,12 @@ def test_another_configs_build_does_not_block_this_lease(lease):
     marker.write_text(json.dumps({"config": lease.cfg["id"]}))
     with pytest.raises(BridgeError):
         lease.m.target(HANDLE)
+
+
+def test_legacy_worker_setup_receipt_remains_usable():
+    legacy_steps = "payload shell-env git tailbridge skills agents-md rg fd jq yq shellcheck ninja cmake soar go rust"
+    boot = {"exit_code": 0, "setup": {"steps_ok": legacy_steps.split(), "steps_failed": []}}
+    cloud._require_setup(boot)
+    boot["setup"]["steps_failed"].append("compute-tools")
+    with pytest.raises(cloud.CloudEnvConfigError):
+        cloud._require_setup(boot)
