@@ -544,3 +544,32 @@ def test_named_verify_ignores_other_pending_config(lease, monkeypatch):
     report, code = cloud.cloudenv_command(f.m.asb, f.m.home, "verify", config_name=f.cfg["name"])
     assert code == 0 and report["ok"] and not report["publication_pending"]
     assert json.loads(marker.read_text())["generation"] == "other"
+
+
+def test_release_recipe_still_eligible_for_ordinary_env_and_pool(tmp_path):
+    import io
+    import subprocess
+    import sys
+    import tarfile
+
+    package = Path(__file__).resolve().parents[1]
+    archive = subprocess.check_output(
+        ["git", "archive", "--format=tar", "3221a15", "src/dot_bridge", "cloud_worker"], cwd=package
+    )
+    with tarfile.open(fileobj=io.BytesIO(archive)) as files:
+        files.extractall(tmp_path, filter="data")
+    command = """import json,sys
+from pathlib import Path
+sys.path.insert(0,str(Path('src').resolve()))
+from dot_bridge.cloud_worker_env import build_spec
+spec=build_spec(Path('cloud_worker'))
+print(json.dumps([spec.install_script,spec.start_skill]))"""
+    script, skill = json.loads(subprocess.check_output([sys.executable, "-IB", "-c", command], cwd=tmp_path))
+    service = cloud.ConfigService(Mock())
+    cfg = ready_config(install_script=script, start_skill=skill, portals={"ssh": True})
+    pool = {**cfg, "id":"asenvcfg_pool", "name":"dot-bridge vm-pool 2"}
+    service.list = lambda: [cfg,pool]
+    assert service.draft_candidates() == [cfg["id"],pool["id"]]
+    assert not cloud.verify(cfg,cloud.build_spec())["ok"]
+    pool["is_owner"] = False
+    assert service.draft_candidates() == [cfg["id"]]

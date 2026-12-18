@@ -65,6 +65,9 @@ RELEASE_FINGERPRINTS = {
     "dot-bridge-v0.1.5": "ff312a0c540d1345",
     "dot-bridge-v0.1.6": "c19e5318c8884ae1",
 }
+# Last released worker payload (0.1.12) and the preceding compute increment.
+RELEASE_WORKER = RELEASE_FINGERPRINTS["dot-bridge-v0.1.6"]
+C3_WORKER = "0e710a0dc3fe2c79"
 POOL_PREFIX = "dot-bridge vm-pool"
 
 
@@ -686,7 +689,7 @@ class ConfigService:
             ident = cfg.get("id")
             if not worker_config_name(name) or (home and name == CONFIG_NAME and _snapshot_pending(home).exists()):
                 continue
-            if isinstance(ident, str) and _CONFIG_ID.fullmatch(ident) and verify(cfg, spec)["ok"]:
+            if isinstance(ident, str) and _CONFIG_ID.fullmatch(ident) and all(_worker_checks(cfg, spec).values()):
                 if _field(cfg, "draft") is not None:
                     occupied = True
                     continue
@@ -936,6 +939,19 @@ def verify(cfg: dict[str, Any], spec: ConfigSpec) -> dict[str, Any]:
     return {"ok": all(checks.values()), "checks": checks, "config": view, "local_fingerprint": spec.fingerprint}
 
 
+def _worker_checks(cfg, spec):
+    """Ordinary workers and drafts may continue using their released private snapshot."""
+    report = verify(cfg, spec)
+    checks = report["checks"]
+    recipe = report["config"]["fingerprint"]
+    portals = cfg.get("portals")
+    if recipe == RELEASE_WORKER and portals in (None, {}, {"ssh": True}):
+        checks.update(content_current=True, portal_current=True)
+    elif recipe == C3_WORKER and checks["portal_current"]:
+        checks["content_current"] = True
+    return checks
+
+
 # --- which config a worker forks onto ---
 
 
@@ -1156,7 +1172,7 @@ def _resolve_choice(asb: Any, choice: str, origin: str, home: Path) -> Resolutio
         )
     name = cfg.get("name")
     if worker_config_name(name):
-        checks = verify(cfg, build_spec())["checks"]
+        checks = _worker_checks(cfg, build_spec())
         if not checks["content_current"]:
             if cfg.get("draft") is not None:
                 _require_vacant(cfg)
@@ -1307,7 +1323,7 @@ def config_readiness(asb: Any, home: Path) -> dict[str, Any]:
         out[mode] = ready and (
             network_of(matches[0]) == "disabled" and _empty_requirements(matches[0])
             if mode == "offline"
-            else not _snapshot_pending(home).exists() and verify(matches[0], build_spec())["ok"]
+            else not _snapshot_pending(home).exists() and all(_worker_checks(matches[0], build_spec()).values())
         )
     return out
 
@@ -1770,7 +1786,7 @@ def _upgrade_revision(cfg, spec, *, rebake=False):
         or cfg.get("draft") is not None
         or cfg.get("portals") not in (None, {}, {"ssh": True}, spec.portal_fields()["portals"])
         or not version
-        or fingerprint not in (*RELEASE_FINGERPRINTS.values(), spec.fingerprint)
+        or fingerprint not in (*RELEASE_FINGERPRINTS.values(), C3_WORKER, spec.fingerprint)
         or (checks["content_current"] and checks["portal_current"] and not rebake)
         or not all(v for k, v in checks.items() if k not in ("content_current", "portal_current"))
     ):

@@ -1212,6 +1212,8 @@ Installed packages stay inside the box. Export workspace results before releasin
 
 ### Cloud worker environment (dot-bridge cloud worker)
 
+Ordinary env and pool drafts can use the published 0.1.12 worker recipe. To enable compute on a configuration, run `dot_bridge cloudenv verify --config-name NAME` and use its guarded update command to publish the compute manifest.
+
 An unavailable explicit selection blocks admission. The implicit default can fall back to the base image. Check `source` and `fallback`. For stale content, run `dot_bridge cloudenv update` (usually 80 to 140 seconds).
 
 With a signed-in account, `post-install` offers this update only for a verified private configuration that matches a published bridge release. It checks the revision again before writing. Review custom changes before running a manual update, which replaces the installer and start skill.
