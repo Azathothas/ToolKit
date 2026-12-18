@@ -77,9 +77,24 @@ def publication(manager, config_id, cfg):
     return verify_publication(manager, config_id, cfg, approved, spec)
 
 
-def local(manager, worker, row, *, retiring=False, slot=None):
+def check_row(manager, worker, row):
     receipt = row.get("compute")
     require(isinstance(receipt, dict) and receipt.get("schema") == 1, "Invalid compute lease.")
+    require(
+        receipt.get("context") == context(manager)
+        and receipt["context"]["account"] == row.get("account")
+        and receipt.get("class") == "dot_draft"
+        and row.get("mode") == "draft"
+        and not any(row.get(key) for key in ("snapshot", "approval", "thread_id", "onboarding_thread", "owner"))
+        and worker == receipt.get("generation")
+        and manager.records().get(worker) == row,
+        "Compute lease principal, generation or reservation changed.",
+    )
+    return receipt
+
+
+def local(manager, worker, row, *, retiring=False, slot=None):
+    receipt = check_row(manager, worker, row)
     if slot is None:
         slot = manager._reservation(row)
     held = slot.holder() or {}
@@ -94,18 +109,17 @@ def local(manager, worker, row, *, retiring=False, slot=None):
         and slot.released(worker, worker)
     )
 
-    require(
-        receipt.get("context") == context(manager)
-        and receipt["context"]["account"] == row.get("account")
-        and receipt.get("class") == "dot_draft"
-        and row.get("mode") == "draft"
-        and not any(row.get(key) for key in ("snapshot", "approval", "thread_id", "onboarding_thread", "owner"))
-        and worker == receipt.get("generation")
-        and (held_here or released_here)
-        and manager.records().get(worker) == row,
-        "Compute lease principal, generation or reservation changed.",
-    )
+    require(held_here or released_here, "Compute reservation changed.")
     return receipt
+
+
+def undispatched(row):
+    receipt = row.get("compute")
+    return (
+        isinstance(receipt, dict) and row.get("create_intent") is False
+        and not any(row.get(k) for k in ("draft_id", "environment_id", "thread_id", "approval"))
+        and "response" not in receipt and ("request" not in receipt or receipt.get("rejected") is True)
+    )
 
 
 def identities(row):
@@ -221,19 +235,19 @@ def access(manager, worker, row):
 def stop(manager, worker, row):
     from .env_access import lifecycle
 
-    if row.get("create_intent") is False and not any(row.get(k) for k in ("draft_id", "environment_id")):
-        local(manager, worker, row)
-        receipt = row["compute"]
-        require(
-            "response" not in receipt and ("request" not in receipt or receipt.get("rejected") is True),
-            "Create receipt conflicts with pre-dispatch state.",
-        )
+    if undispatched(row):
         slot = manager._reservation(row)
-        require(
-            slot.release(session=worker, worker=worker, stopped=True, provisioned=False) == "released",
-            "Pre-create reservation release unconfirmed.",
-        )
-        manager._remove_released(slot, worker)
+        with manager.lock, slot.mutex:
+            receipt = check_row(manager, worker, row)
+            require(receipt["publication"]["config"] == row.get("environment_config_id"), "Compute config changed.")
+            held = slot.holder() or {}
+            if held.get("worker") == worker or held.get("session") == worker:
+                local(manager, worker, row, slot=slot)
+                require(slot.release(session=worker, worker=worker, stopped=True, provisioned=False) == "released",
+                        "Pre-create reservation release unconfirmed.")
+            elif "reservation" in receipt:
+                require(slot.released(worker, worker), "Original reservation release unconfirmed.")
+            manager._remove_released(slot, worker)
         return {"worker": worker, "lifecycle": lifecycle(row["created"], "released", "draft")}
     rev, status = proof(manager, worker, row)
     row["draft_id"], row["environment_id"] = identities(row)

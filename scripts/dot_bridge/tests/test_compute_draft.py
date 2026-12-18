@@ -573,3 +573,54 @@ print(json.dumps([spec.install_script,spec.start_skill]))"""
     assert not cloud.verify(cfg,cloud.build_spec())["ok"]
     pool["is_owner"] = False
     assert service.draft_candidates() == [cfg["id"]]
+
+
+def pre_create(f):
+    row=f.row
+    row.update(create_intent=False,state="starting")
+    for k in ("draft_id","environment_id"):
+        row.pop(k)
+    for k in ("request","response","reservation"):
+        row["compute"].pop(k)
+    f.m._store(HANDLE,row)
+    return row
+
+
+@pytest.mark.parametrize("verb", ["gc", "stop"])
+@pytest.mark.parametrize("stage", ["unacquired", "acquired", "journaled", "released"])
+def test_precreate_crash_recovery(lease,monkeypatch,verb,stage):
+    f=lease
+    row=pre_create(f)
+    root=f.m.home/row["account"]
+    monkeypatch.setattr(env,"compute_root",lambda *args:root)
+    monkeypatch.delattr(f.m,"_reservation")
+    slot=f.m._reservation(row)
+    if stage!="unacquired":
+        held=slot.acquire(client="env",session=HANDLE,worker=HANDLE)
+        if stage!="acquired":
+            row["compute"]["reservation"]=held
+            f.m._store(HANDLE,row)
+        if stage=="released":
+            assert slot.release(session=HANDLE,worker=HANDLE,stopped=True,provisioned=False)=="released"
+    if verb=="gc":
+        ref=env._recovery_ref("lease",HANDLE,row)
+        assert f.m.gc(recheck=ref)["released"]==[ref]
+    else:
+        assert f.m.stop(HANDLE)["lifecycle"]["state"]=="released"
+    assert not f.m.records() and not slot.holder()
+    f.service._call.assert_not_called()
+    f.m.service.execute.assert_not_called()
+
+
+def test_undispatched_residue_allows_new_claim(lease,monkeypatch):
+    f=lease
+    row=pre_create(f)
+    root=f.m.home/row["account"]
+    monkeypatch.setattr(env,"compute_root",lambda *args:root)
+    monkeypatch.delattr(f.m,"_reservation")
+    successor="env-"+"b"*32
+    next_row=deepcopy(row)
+    next_row["compute"]["generation"]=successor
+    slot=f.m._claim(None,successor,next_row,root,[f.cfg["id"]])
+    f.m.stop(HANDLE)
+    assert slot.owns(successor) and successor in f.m.records()

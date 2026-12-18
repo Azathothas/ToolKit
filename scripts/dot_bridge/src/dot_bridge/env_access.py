@@ -1473,6 +1473,8 @@ class Environments:
     def _claim(self, pool, worker, row, root, candidates):
         # Inventory may need a network request. The atomic compute claim below
         # still arbitrates between simultaneous admissions, including other homes.
+        from .compute_draft import undispatched
+
         if row["mode"] == "fork" and (busy := pool.managed_slot_busy()):
             raise CloudEnvBusyError("Managed fork slot busy.", retry_after=busy["retry_after_s"])
         with self.lock:
@@ -1490,6 +1492,7 @@ class Environments:
                 if any(
                     r["mode"] == row["mode"]
                     and r.get("environment_config_id") == config
+                    and not (undispatched(r) and not slot.owns(handle))
                     and not (previous and slot.owns(handle))
                     for handle, r in rows.items()
                 ):
@@ -2350,8 +2353,11 @@ class Environments:
             if not row or row != expected:
                 return False
             if "compute" in row:
-                from .compute_draft import proof
+                from .compute_draft import proof, undispatched
 
+                if undispatched(row):
+                    self._stop(worker, row)
+                    return True
                 _, status = proof(self, worker, row)
                 if row.get("state") != "running" or status.get("phase") == "deleted":
                     self._stop(worker, row)
