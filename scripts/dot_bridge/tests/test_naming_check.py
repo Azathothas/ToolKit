@@ -203,6 +203,32 @@ def test_registry_parses_and_validates():
     assert counts["terms"] >= 140 and counts["self_ban_hits"] == 0 and counts["fallbacks"] >= 46
 
 
+def test_generated_plan_keeps_site_evidence_and_open_questions():
+    sites = REG["g03_site_decisions"]["items"]
+    plan = R.build_docs(REG)["rename_tables"]
+    table = plan.split("### G03 per-site decisions", 1)[1].split("### ", 1)[0]
+    rendered_rows = [line for line in table.splitlines() if line.startswith("| ")][2:]
+    assert len(rendered_rows) == len(sites)
+    for site, rendered in zip(sites, rendered_rows, strict=True):
+        for key in (
+            "predicate",
+            "check",
+            "caller",
+            "code",
+            "decision",
+            "recovery",
+            "action",
+            "retry",
+            "question",
+            "proposal",
+            "default",
+        ):
+            if key in site:
+                assert site[key].replace("|", "\\\\|") in rendered
+        for field in site.get("carry", []):
+            assert field in rendered
+
+
 def test_registry_copy_has_every_rule_the_checker_names():
     ids = {r["id"] for r in REG["rule"]}
     assert {
