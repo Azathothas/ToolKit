@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: 0BSD
 """Apply the naming registry to the units of one tree: banned and retired words, the [[rule]] checks, allow markers
 and applied renames. Every finding carries its file:line, the enclosing symbol or heading, and a fingerprint that
-does not depend on line numbers (CHECKER-SPEC.md section 6).
+does not depend on line numbers (naming checker spec, round 4, section 6).
 
 Outcomes: error (strict or baseline level on an error surface: fails unless the baseline holds it), warning (design
 docs and code comments), pending (an `after` rule or entry whose renames are not applied yet, and identifier
@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 import naming_extract as X
 import naming_registry as R
 
-# Upstream environment variables the env_var_prefix rule never asks to rename (NAMING-RULES.md section 8).
+# Upstream environment variables the env_var_prefix rule never asks to rename (naming rules, round 4, section 8).
 UPSTREAM_ENV_PREFIXES = (
     "CODEX_",
     "CLAUDE_",

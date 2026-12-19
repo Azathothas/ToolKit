@@ -179,6 +179,8 @@ def git_head(root: Path) -> str:
             ["git", "-C", str(root), "rev-parse", "--short=8", "HEAD"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=30,
             check=False,
         )
@@ -186,6 +188,8 @@ def git_head(root: Path) -> str:
             ["git", "-C", str(root), "status", "--porcelain", "--untracked-files=no"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=60,
             check=False,
         )
@@ -201,6 +205,8 @@ def changed_lines(root: Path, base: str) -> dict:
         ["git", "-C", str(root), "diff", "-U0", "--no-color", base, "--"],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=120,
         check=False,
     )
@@ -471,6 +477,98 @@ def cmd_baseline(args) -> int:
     return 0
 
 
+INVENTORY_SCHEMA = "dot-bridge-naming-inventory/1"
+
+
+def inventory_of(dump: dict) -> dict:
+    """Every capability name the runtime dump shows: commands, options, choices, MCP tools, properties, enum values,
+    error codes, environment variables and state paths. A name may be renamed; it may never just disappear."""
+    inv: dict = {
+        k: set()
+        for k in (
+            "commands",
+            "options",
+            "choices",
+            "mcp_tools",
+            "mcp_properties",
+            "mcp_enum_values",
+            "error_codes",
+            "env_vars",
+            "state_paths",
+        )
+    }
+    for node in dump.get("cli", []):
+        path = node["path"]
+        for s in node.get("subs", []):
+            inv["commands"].add(f"{path} {s['name']}".strip())
+            inv["commands"].update(f"{path} {a} (alias)".strip() for a in s.get("aliases", []))
+        for a in node.get("args", []):
+            for o in a["opts"] or [a["dest"]]:
+                inv["options"].add(f"{path} {o}".strip())
+                inv["choices"].update(f"{path} {o}={c}".strip() for c in a.get("choices") or [])
+    for tool, rec in dump.get("mcp", {}).items():
+        inv["mcp_tools"].add(tool)
+        for prop, row in rec.get("properties", {}).items():
+            inv["mcp_properties"].add(f"{tool}.{prop}")
+            inv["mcp_enum_values"].update(f"{tool}.{prop}={v}" for v in row.get("enum", []))
+    for table in dump.get("errors", {}).values():
+        inv["error_codes"].update(table)
+    inv["env_vars"].update(dump.get("tables", {}).get("ENVIRONMENT", {}))
+    inv["state_paths"].update(dump.get("tables", {}).get("FILES", {}))
+    return {k: sorted(v) for k, v in inv.items()}
+
+
+def explained(item: str, reg: dict) -> str | None:
+    """An applied rename, or an approved merge, whose old spelling is part of `item`."""
+    for rn in R.items(reg, "renames"):
+        ok = rn.get("status") == "applied" and (not rn.get("merge") or rn.get("approved"))
+        if ok and any(old and old.split(" (")[0] in item for old in rn.get("from", [])):
+            return rn["id"]
+    return None
+
+
+def cmd_inventory(args) -> int:
+    reg = load_registry(REGISTRY_PATH)
+    args.static = False
+    tree = resolve_tree(reg, args)
+    if tree.dump is None:
+        raise CannotRun("the inventory needs the runtime dump (a venv, --python or --dump)")
+    inv = inventory_of(tree.dump)
+    path = Path(args.inventory) if args.inventory else NAMING / f"inventory-{tree.name}.json"
+    counts = {k: len(v) for k, v in inv.items()}
+    if args.write:
+        doc = {
+            "schema": INVENTORY_SCHEMA,
+            "tree": tree.name,
+            "version": tree.dump.get("version", ""),
+            "counts": counts,
+            "items": inv,
+        }
+        path.write_text(json.dumps(doc, indent=1, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+        print(f"wrote {path}: " + ", ".join(f"{k}={v}" for k, v in counts.items()))
+        return 0
+    try:
+        old = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise CannotRun(f"cannot read inventory {path}: {exc}; write one with --write") from exc
+    if old.get("schema") != INVENTORY_SCHEMA:
+        raise CannotRun(f"{path} is not a {INVENTORY_SCHEMA} file")
+    gone = []
+    for kind, items in old.get("items", {}).items():
+        now = set(inv.get(kind, []))
+        for item in items:
+            if item not in now:
+                gone.append((kind, item, explained(item, reg)))
+    failing = [g for g in gone if g[2] is None]
+    print(f"inventory {tree.name} against {path}: " + ", ".join(f"{k}={v}" for k, v in counts.items()))
+    for kind, item, rid in gone:
+        print(f"  {'explained by ' + rid if rid else 'REMOVED'}: {kind} {item}")
+    added = sum(len(set(v) - set(old.get("items", {}).get(k, []))) for k, v in inv.items())
+    print(f"removed without an applied rename: {len(failing)}; explained: {len(gone) - len(failing)}; new: {added}")
+    print("verdict: " + ("FAIL (never remove a capability: rename it, or restore it)" if failing else "PASS"))
+    return 1 if failing else 0
+
+
 def cmd_dump(args) -> int:
     root = Path(args.root).resolve() if args.root else REPO
     try:
@@ -506,6 +604,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--registry",
         type=Path,
         default=REGISTRY,
+        metavar="FILE",
         help="Registry file to use (default scripts/dot_bridge/naming/terms.toml next to this tool).",
     )
     sub = ap.add_subparsers(dest="command", required=True, metavar="COMMAND")
@@ -513,8 +612,11 @@ def build_parser() -> argparse.ArgumentParser:
     v = sub.add_parser(
         "validate",
         help="Validate the registry: schema, ids, prerequisites, renames, self-ban.",
-        description="Validate the registry (CHECKER-SPEC.md section 4.1), including the self-ban: no "
-        "banned or retired entry may flag a string the registry itself prescribes.",
+        description="Validate the registry: schema, ids, owners and kinds, prerequisites without cycles, "
+        "confusable pairs, regexes, renames (a migration on every state or config rename, approval on every "
+        "merge, registered MCP and error prefixes), fallbacks, credits statements, conflict coverage, and the "
+        "self-ban: no banned or retired entry may flag a string the registry itself prescribes. Prints OK or "
+        "the errors.",
     )
     v.add_argument(
         "--docs",
@@ -557,18 +659,21 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument(
             "--user-skills",
             metavar="DIR",
-            help="Also scan installed skills in DIR and compare them with the repo skills.",
+            help="Also scan installed skills in DIR and compare them with the repo skills. Their findings are "
+            "not in the tree baseline: give such a run its own --baseline FILE.",
         )
         p.add_argument(
             "--t57",
             metavar="DIR",
-            help="Also scan the design documents, evidence and naming documents under DIR (warning and info only).",
+            help="Also scan the design documents, evidence and naming documents under DIR (warning and info "
+            "only, never failing; slow: hundreds of evidence files).",
         )
         p.add_argument(
             "--surface",
             action="append",
             metavar="SURFACE",
-            help="Check only this surface (repeatable), for example cli_help or prose.",
+            help="Check only this surface (repeatable): a [[surface]] id of the registry, for example cli_help, "
+            "mcp_text, py_identifier, prose or skill, or marker for allow markers.",
         )
 
     s = sub.add_parser(
@@ -583,7 +688,8 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         choices=SHOW_CHOICES,
         help="Which findings to list (repeatable). failing (default): only those that fail the ratchet; "
-        "error: all baselined debt too; all: every outcome; none: counts only.",
+        "error: every error finding, baselined debt included; pending, warning, review, info: that outcome; "
+        "all: every outcome; none: counts only.",
     )
     s.add_argument("--report", metavar="FILE", help="Also write the text report to FILE.")
     s.add_argument(
@@ -628,6 +734,24 @@ def build_parser() -> argparse.ArgumentParser:
     d.add_argument("--python", metavar="EXE", help="Interpreter to use (default: the tree's .venv).")
     d.add_argument("--out", metavar="FILE", required=True, help="File to write the dump JSON to.")
 
+    i = sub.add_parser(
+        "inventory",
+        help="Check that no command, option, choice, MCP tool or error code disappeared.",
+        description="Compare the tree's capabilities (commands, aliases, options, choice values, MCP tools, "
+        "properties and enum values, error codes, environment variables, state paths) with a saved inventory. "
+        "Anything missing fails unless an applied rename explains it. --write saves the current inventory.",
+    )
+    i.add_argument("--tree", choices=("released", "dogfood", "c10a"), help="Registry name of the tree, as for scan.")
+    i.add_argument("--root", metavar="DIR", help="Root of the tree (default: this checkout). Only read.")
+    i.add_argument("--dump", metavar="FILE", help="Read the capabilities from a saved runtime dump.")
+    i.add_argument("--python", metavar="EXE", help="Interpreter for the runtime dump (default: the tree's .venv).")
+    i.add_argument(
+        "--inventory",
+        metavar="FILE",
+        help="Inventory file (default scripts/dot_bridge/naming/inventory-<tree>.json).",
+    )
+    i.add_argument("--write", action="store_true", help="Write the current inventory instead of comparing.")
+
     g = sub.add_parser(
         "docs",
         help="Rewrite the registry-derived sections of the naming documents.",
@@ -652,6 +776,7 @@ def main(argv: list | None = None) -> int:
         "baseline": cmd_baseline,
         "dump": cmd_dump,
         "docs": cmd_docs,
+        "inventory": cmd_inventory,
     }
     try:
         return handlers[args.command](args)
