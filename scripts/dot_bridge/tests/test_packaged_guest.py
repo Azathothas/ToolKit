@@ -2,6 +2,7 @@
 
 import codecs
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -227,3 +228,59 @@ def test_guest_home_setting_has_no_legacy_alias():
     legacy = codecs.decode("PBYNO_IZ_UBZR", "rot13")
     for file in (bake.VM / "setup.sh", bake.VM.parent / "ssh_client.py", bake.VM.parent / "guest_up.py"):
         assert legacy not in file.read_text()
+
+
+# Standalone installer fixtures never use a tailnet credential or an SSH connection.
+@pytest.mark.parametrize(
+    "returned",
+    [
+        {"tags": ["tag:test"], "reusable": True},
+        {"tags": [], "reusable": False},
+        {"tags": ["tag:test"], "reusable": False},
+    ],
+)
+def test_installer_checks_issued_policy_before_guest_delivery(tmp_path, monkeypatch, returned):
+    import http.client
+    from unittest.mock import Mock
+
+    script = (bake.VM / "setup.sh").read_text()
+    program = script.split("<<'PY_ENROLL'\n", 1)[1].split("\nPY_ENROLL\n", 1)[0]
+    module = {}
+    exec(program[: program.rindex("\ntry:")], module)
+    api = Mock()
+    issued = dict(id="fixture-id", key="tskey-auth-" + "fixture", capabilities={"devices": {"create": returned}})
+    api.getresponse.side_effect = [
+        Mock(status=200, read=lambda _: json.dumps(issued).encode()),
+        Mock(status=204, read=lambda _: b""),
+    ]
+    monkeypatch.setattr(http.client, "HTTPSConnection", lambda *a, **kw: api)
+    ssh = Mock()
+    monkeypatch.setattr(subprocess, "run", ssh)
+    path = tmp_path / "token"
+    path.write_text("test-only")
+    if returned == {"tags": ["tag:test"], "reusable": False}:
+        module["enroll"](path, "tag:test", "guest", ["ssh"])
+        assert ssh.call_args.kwargs["input"] == issued["key"].encode()
+        assert issued["key"] not in str(ssh.call_args.args)
+    else:
+        with pytest.raises(ValueError):
+            module["enroll"](path, "tag:test", "guest", ["ssh"])
+        ssh.assert_not_called()
+    assert api.request.call_args_list[-1].args[:2] == ("DELETE", "/api/v2/tailnet/-/keys/fixture-id")
+
+
+def test_installer_refuses_opaque_keys_and_hides_seed_address():
+    script = (bake.VM / "setup.sh").read_text()
+    assert re.search(r"--ts-key\) result failed ", script)
+    note = next(line for line in script.splitlines() if line.startswith("note()"))
+    assert "cat " not in note and "tailnet-ip" in note
+    bash = shutil.which("bash")
+    if bash:
+        scrub = next(line for line in script.splitlines() if line.startswith("scrub_console()"))
+        addresses = "fixture 100.80.9.8 and fd7a:115c:a1e0::7 timed out"
+        result = subprocess.run(
+            [bash, "-c", scrub + "\nscrub_console"], input=addresses, text=True, capture_output=True, check=True
+        )
+        assert result.stdout.strip() == "fixture [redacted] and [redacted] timed out"
+    firstboot = (bake.VM / "image/dot-bridge-guest-firstboot").read_text()
+    assert "tailscale up --auth-key=" not in firstboot

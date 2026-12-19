@@ -2,7 +2,7 @@
 # Install and supervise an Ubuntu guest on x86-64 Linux.
 # Global directory options precede the command.
 #
-#   setup.sh up --name NAME --keys FILE [--ts-key FILE|-] [--kit DIR] [--kit-url ADDRESS]
+#   setup.sh up --name NAME --keys FILE [--ts-token-file FILE --ts-tag TAG] [--kit DIR] [--kit-url ADDRESS]
 #               [--mem 8G] [--disk 200G] [--ssh-port N] [--expires TIME] [--engine NAME] [--sync HOW] [--later]    install, start
 #   setup.sh check                                      changes nothing: is all of it as `up` would make it?
 #   setup.sh down                                       take away everything that `up` made, the machine's disk too
@@ -59,6 +59,9 @@ if [[ $me == "$CMD" && -f $W/kit.pin ]]; then manifest=$W/kit.pin; fi
 guest_prefix=192.168.127
 netmask=$(python3 -c 'import ipaddress; print(ipaddress.IPv4Network((0, 24)).netmask)')
 own() { [ "$U" = "$(id -u)" ] || chown "$U:$U" "$@"; }
+# Guest diagnostics may contain a peer endpoint. Filter at the console writer
+# as well as when displaying historical logs from an older installation.
+scrub_console() { sed -u -E 's/\b100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])(\.[0-9]{1,3}){2}\b/[redacted]/g; s/\bfd7a:115c:a1e0:[[:xdigit:]:.]+/[redacted]/Ig'; }
 say() { printf 'dot-bridge-guest: %3d s  %s\n' "$SECONDS" "$*" >&2; }
 result() { printf '%s %s\n' "$1" "$2"; case $1 in ok|changed) exit 0 ;; *) exit 1 ;; esac; }
 die() { rm -rf "${W:?}/kit" "$W"/root.got; say "[-] $*"; result failed "$*"; }
@@ -67,11 +70,11 @@ lastwords() {
   if [ -n "$l" ]; then l="its console said last: $l"; else
     l=$(grep -av '^[[:space:]]*$' "$R"/console 2>/dev/null | tail -n 1) || true; e=$(grep -ao 'ended after .*, exit [0-9]*' "$LOG" 2>/dev/null | tail -n 1) || true
     l="nothing says why; the last line of its console: ${l:-(empty)}${e:+; it $e}"; fi
-  printf '%s\n' "$l" | tr -d '\000-\010\013-\037' | cut -c1-260 || true
+  printf '%s\n' "$l" | tr -d '\000-\010\013-\037' | scrub_console | cut -c1-260 || true
 }
 undo() {
   local w; w=$(refused) || true; [ -n "$w" ] || w=$(lastwords) || true
-  cat "$R"/console >> "$LOG".console 2>/dev/null || true; KEEPLOG=1 takeaway >&2 || true; [ -z "${DOT_BRIDGE_GUEST_HOME:-}" ] || LOG=/tmp/dot-bridge-guest.log; say "[-] $*; $w"; result failed "$*; $w. Nothing of the machine is left here; the logs: $LOG, $LOG.console"
+  scrub_console < "$R"/console >> "$LOG".console 2>/dev/null || true; KEEPLOG=1 takeaway >&2 || true; [ -z "${DOT_BRIDGE_GUEST_HOME:-}" ] || LOG=/tmp/dot-bridge-guest.log; say "[-] $*; $w"; result failed "$*; $w. Nothing of the machine is left here; the logs: $LOG, $LOG.console"
 }
 conf() { local v; v=$(sed -n "s/^$1=//p" "$W"/conf 2>/dev/null) || true; echo "${v:-${2:-}}"; }
 sha() { [ -f "$2" ] && [ "$(sha256sum < "$2" | cut -d' ' -f1)" = "$1" ]; }
@@ -93,7 +96,70 @@ want() { awk -v f="$2" '$2 == f || $2 == "*" f { print $1 }' "$1"; }      # SUMS
 alive() { local p; p=$(cat "$R/$1.pid" 2>/dev/null) && case $(readlink "/proc/$p/exe" 2>/dev/null) in "$W/bin/$1"|"$W/bin/$1 (deleted)") echo "$p" ;; *) false ;; esac; }      # (deleted): `up --later` has put another one there
 super() { local p; p=$(cat "$R"/super.pid 2>/dev/null) && grep -qa '_run' "/proc/$p/cmdline" 2>/dev/null && echo "$p"; }
 user() { [ "$U" != 0 ] || return 1; [ "$U" != "$(id -u)" ] || exec setpriv --inh-caps=-all --ambient-caps=-all --no-new-privs "$@"; exec setpriv --reuid "$U" --regid "$U" --clear-groups --inh-caps=-all --bounding-set=-all --no-new-privs "$@"; }
-gssh() { local u=root; [ "${1:-}" != -u ] || { u=$2; shift 2; }; ssh -q -i "$W"/key -p "$(conf ssh_port)" -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$W/known_hosts" -o ConnectTimeout=3 -o ServerAliveInterval=15 "$u@$loopback" "$@"; }
+guest_ssh_args() { ssh_args=(ssh -q -i "$W"/key -p "$(conf ssh_port)" -o BatchMode=yes -o "StrictHostKeyChecking=${2:-accept-new}" -o UserKnownHostsFile="$W/known_hosts" -o ConnectTimeout=3 -o ServerAliveInterval=15 "$1@$loopback"); }
+gssh() { local u=root ssh_args=(); [ "${1:-}" != -u ] || { u=$2; shift 2; }; guest_ssh_args "$u"; "${ssh_args[@]}" "$@"; }
+enroll_guest() {
+  local ssh_args=()
+  guest_ssh_args root yes
+  python3 -IB - "$1" "$2" "$3" "${ssh_args[@]}" <<'PY_ENROLL'
+"""Join over the established guest SSH connection using one API-issued tagged key."""
+import http.client
+import json
+import re
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+from urllib.parse import quote
+
+
+def enroll(token_file, tag, hostname, ssh):
+    if not re.fullmatch(r"tag:[a-zA-Z][\w-]*", tag):
+        raise ValueError("invalid device tag")
+    token = Path(token_file).read_text(encoding="ascii").strip()
+    if not token or not token.isprintable():
+        raise ValueError("invalid API token file")
+
+    def request(method, path, payload=None):
+        connection = http.client.HTTPSConnection("api.tailscale.com", timeout=30)
+        try:
+            connection.request(method, path, json.dumps(payload) if payload else None,
+                               {"Authorization": "Bearer " + token, "Content-Type": "application/json"})
+            reply = connection.getresponse()
+            body = reply.read(65537)
+            if reply.status not in (200, 204) or len(body) > 65536:
+                raise ValueError("tailnet API request failed")
+            return json.loads(body) if body and method == "POST" else {}
+        finally:
+            connection.close()
+
+    path = "/api/v2/tailnet/-/keys"
+    create = {"reusable": False, "ephemeral": False, "preauthorized": True, "tags": [tag]}
+    minted = request("POST", path, {"capabilities": {"devices": {"create": create}}, "expirySeconds": 300})
+    key_id = minted.get("id")
+    if not isinstance(key_id, str) or not key_id:
+        raise ValueError("missing auth key ID")
+    try:
+        policy = minted["capabilities"]["devices"]["create"]
+        if policy.get("reusable") is not False or policy.get("tags") != [tag]:
+            raise ValueError("unexpected auth key policy")
+        key = minted.pop("key")
+        if not isinstance(key,str) or not key.startswith("tskey-auth-") or not key.isascii() or not key.isprintable():
+            raise ValueError("invalid auth key")
+        command = ["tailscale", "up", "--auth-key=file:/dev/stdin", "--ssh", "--accept-dns=false",
+                   "--hostname="+hostname, "--advertise-tags="+tag, "--timeout=120s"]
+        subprocess.run([*ssh, shlex.join(command)], input=key.encode("ascii"), stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, timeout=150, check=True)
+    finally:
+        request("DELETE", path + "/" + quote(key_id, safe=""))
+
+
+try:
+    enroll(sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:])
+except Exception:
+    sys.exit("Guest enrollment failed. Check the API token scope, tag ownership and guest SSH connection.")
+PY_ENROLL
+}
 refused() {
   local o; o=$(export -f user; U=$U timeout 20 bash -c 'user python3 -' 2>/dev/null <<'P'
 import ctypes, mmap, os
@@ -158,7 +224,7 @@ next() {
   echo "$(engine) $(cat /proc/sys/kernel/random/boot_id 2>/dev/null) $(date +%s)" >> "$W"/engine.failed
   stop; rm -f "$W"/bin/linux; args=(); [ -z "$kit" ] || [ ! -d "$kit" ] || args+=(--kit "$kit"); [ -z "$url" ] || args+=(--kit-url "$url")
   [ -z "$expires" ] || args+=(--expires "$expires")
-  if [ -s "$W"/seed/rw/ts-key ]; then install -m 600 "$W"/seed/rw/ts-key "$W"/ts-key; args+=(--ts-key "$W/ts-key"); fi
+  [ -z "$ts_token" ] || args+=(--ts-token-file "$ts_token" --ts-tag "$ts_tag")
   VM_NEW=$new VM_NEXT="$*" VM_ENGINE="" exec bash "$me" up "${args[@]}"
 }
 tuned() { local p; p=$(alive linux) || return 0; ! grep -qsa "barrier=$((1 - $(barrier)))" "/proc/$p/cmdline" || return 1; tr '\0' '\n' < "/proc/$p/environ" 2>/dev/null | grep -qx GLIBC_TUNABLES=glibc.pthread.rseq=0; }
@@ -167,7 +233,7 @@ image() {
   p=$(want <(pins) root.ext4.zst); u=$(sed -n 's/^url=//p' "$manifest" 2>/dev/null); u=${u%/}
   if [ -z "$p" ] || [ "$p" = "$h" ]; then echo "$l"; else echo "$l (it stays with the disk: $(n=${u##*/}; echo "${n:-another one}") is for new machines)"; fi
 }
-note() { local s; s=$({ slow; syncnote; } | paste -sd' '); echo "$(conf name): Ubuntu 24.04, kernel $(conf kernel), $(conf cpus) CPUs, $(conf mem) RAM, $(conf disk) disk, image $(image); $(ip=$(cat "$W"/seed/rw/tailnet-ip 2>/dev/null) && [ -n "$ip" ] && echo "on the tailnet at $ip; ")ssh -p $(conf ssh_port) agent@$loopback here${s:+. $s}"; }
+note() { local s; s=$({ slow; syncnote; } | paste -sd' '); echo "$(conf name): Ubuntu 24.04, kernel $(conf kernel), $(conf cpus) CPUs, $(conf mem) RAM, $(conf disk) disk, image $(image); $(if [ -s "$W"/seed/rw/tailnet-ip ]; then echo "on the tailnet; "; fi)ssh -p $(conf ssh_port) agent@$loopback here${s:+. $s}"; }
 
 share() {
   local d; mkdir -p "$R"/share/seed "$R"/share/content "$R"/share/drive; rm -f "$R"/links; for d in seed content; do [ ! -L "$R"/share/$d ] || { rm "$R"/share/$d; mkdir "$R"/share/$d; }; done
@@ -281,9 +347,9 @@ machine() {                                                         # one life o
       -netdev "stream,id=n,server=off,addr.type=unix,addr.path=$R/net.sock" -device "virtio-net-pci,netdev=n,mac=5a:94:ef:e4:0c:ee,romfile=,host_mtu=$(conf mtu)")
     for d in seed content drive; do [ ! -d "$R"/share/$d ] || c+=(-fsdev "local,id=$d,path=$(realpath "$R"/share/$d),security_model=none,multidevs=remap" -device "virtio-9p-pci,fsdev=$d,mount_tag=$d"); done
     c+=(-append "console=ttyS0 root=/dev/vda rw rootflags=noinit_itable,barrier=$(barrier) net.ifnames=0 mitigations=off quiet $(image_prefix).seed=/seed sysctl.vm.dirty_bytes=209715200 sysctl.vm.dirty_background_bytes=52428800 sysctl.net.ipv4.ip_forward=1 $(tasks | sed s/^/sysctl.kernel.threads-max=/) $(conf extra)")
-    ( echo $a > /proc/$BASHPID/oom_score_adj || true; cores; user env -i PATH=/usr/bin:/bin TMPDIR="$R"/mem HOME="$R" GLIBC_TUNABLES=glibc.pthread.rseq=0 "${c[@]}" ) >> "$R"/console 2>&1 < /dev/null &
+    ( echo $a > /proc/$BASHPID/oom_score_adj || true; cores; user env -i PATH=/usr/bin:/bin TMPDIR="$R"/mem HOME="$R" GLIBC_TUNABLES=glibc.pthread.rseq=0 "${c[@]}" ) > >(scrub_console >> "$R"/console) 2>&1 < /dev/null &
   else ( echo $a > /proc/$BASHPID/oom_score_adj || true; cores; user env -i PATH=/usr/bin:/bin TMPDIR="$R"/mem HOME="$R" GLIBC_TUNABLES=glibc.pthread.rseq=0 "$W"/bin/linux "mem=$(conf mem)" "seccomp=$(if [ "$e" = one ]; then echo off; else echo on; fi)" "ncpus=$(if [ "$e" = one ]; then echo 1; else conf cpus; fi)" "ubd0=$W/root.ext4" root=/dev/ubda rw "rootflags=noinit_itable,barrier=$(barrier)" fb_tunnels=none dummy.numdummies=0 ifb.numifbs=0 bonding.max_bonds=0 \
-      "uml_dir=$R" umid=uml con0=null,fd:1 con=null "vec0:transport=bess,dst=$R/net.sock,mac=5a:94:ef:e4:0c:ee,mtu=$(conf mtu)" "hostfs=$R/share" $(image_prefix).seed=/seed hostfs_owner=1000 um.oom_score_adj=100 sysctl.vm.dirty_bytes=209715200 sysctl.vm.dirty_background_bytes=52428800 sysctl.net.ipv4.ip_forward=1 $(tasks | sed s/^/sysctl.kernel.threads-max=/) $(conf extra) ) >> "$R"/console 2>&1 < /dev/null & fi
+      "uml_dir=$R" umid=uml con0=null,fd:1 con=null "vec0:transport=bess,dst=$R/net.sock,mac=5a:94:ef:e4:0c:ee,mtu=$(conf mtu)" "hostfs=$R/share" $(image_prefix).seed=/seed hostfs_owner=1000 um.oom_score_adj=100 sysctl.vm.dirty_bytes=209715200 sysctl.vm.dirty_background_bytes=52428800 sysctl.net.ipv4.ip_forward=1 $(tasks | sed s/^/sysctl.kernel.threads-max=/) $(conf extra) ) > >(scrub_console >> "$R"/console) 2>&1 < /dev/null & fi
   echo $! > "$R"/linux.pid
   local rc=0 p; p=$(cat "$R"/linux.pid)
   rm -f "$W"/seed/rw/alive "$W"/seed/rw/tailnet-ip "$R"/asked "$R"/short.n      # what it says is of this life
@@ -305,7 +371,7 @@ run() {
   watch & local d=$!
   while [ ! -e "$R"/stop ]; do
     enough; [ ! -e "$R"/stop ] || break
-    s=$(date +%s); echo "$(date -u +%FT%TZ) starting"; rc=0; machine || rc=$?; cat "$R"/console >> "$W"/console.log 2>/dev/null || true; tail -c 4000000 "$W"/console.log > "$W"/console.new && mv "$W"/console.new "$W"/console.log
+    s=$(date +%s); echo "$(date -u +%FT%TZ) starting"; rc=0; machine || rc=$?; scrub_console < "$R"/console >> "$W"/console.log 2>/dev/null || true; tail -c 4000000 "$W"/console.log > "$W"/console.new && mv "$W"/console.new "$W"/console.log
     echo "$(date -u +%FT%TZ) ended after $(( $(date +%s) - s )) s, exit $rc, the machine said: $(cat "$W"/seed/rw/end 2>/dev/null || echo nothing)"
     case $rc:$(cat "$W"/seed/rw/end 2>/dev/null) in 10:*|0:reboot) n=0 ;; 0:poweroff|0:halt) touch "$R"/off; break ;; *) n=$((n + 1)); [ $(( $(date +%s) - s )) -lt 120 ] || n=1 ;; esac
     rm -f "$W"/seed/rw/end; echo >> "$R"/lives
@@ -322,13 +388,13 @@ start() {
   [ -n "$(super)" ] || { setsid nohup "$CMD" _run >> "$LOG" 2>&1 < /dev/null 9>&- & echo $! > "$R"/super.pid; }
   t=$(date +%s)
   for _ in $(seq "$([ "$(engine)" = inproc ] && echo 400 || echo 1200)"); do [ "$(stat -c %s "$R"/lives 2>/dev/null || echo 0)" -lt 3 ] || break; gssh true 2>/dev/null && { say "up after $(( $(date +%s) - t )) s"; return 0; }; [ -n "$(super)" ] || break; [ ! -e "$R"/waiting ] || { say "$(waits)"; return 1; }; sleep 0.25; done
-  say "the machine does not answer; the last lines of its console:"; tail -n 25 "$R"/console >&2; tail -n 5 "$LOG" >&2; return 1
+  say "the machine does not answer; the last lines of its console:"; tail -n 25 "$R"/console | scrub_console >&2; tail -n 5 "$LOG" | scrub_console >&2; return 1
 }
 stop() {                                                            # as the power button: the machine shuts down
   touch "$R"/stop 2>/dev/null || return 0
   local t=$SECONDS max=75
   while alive linux >/dev/null && [ $((SECONDS - t)) -lt $max ]; do
-    if [ $max = 75 ] && timeout 15 bash -c "$(declare -f gssh conf); W=$(printf %q "$W"); gssh systemctl poweroff" >/dev/null 2>&1; then t=$SECONDS max=90; fi
+    if [ $max = 75 ] && timeout 15 bash -c "$(declare -f gssh guest_ssh_args conf); loopback=$(printf %q "$loopback"); W=$(printf %q "$W"); gssh systemctl poweroff" >/dev/null 2>&1; then t=$SECONDS max=90; fi
     sleep 0.5
   done
   local p; for p in linux passt; do ! alive $p >/dev/null || kill -KILL "$(alive $p)" 2>/dev/null || true; done
@@ -376,11 +442,14 @@ there() {                                                           # FILE: inst
   esac
 }
 up() {
-  local kit='' sums url name='' keys='' addkeys='' tskey='' mem='' disk='' port='' again=0 newkeys=0 expires='' later=0 fresh=${VM_NEW:-0} new=${VM_NEW:-0} n i f r free ram s t w E=() args=() had given=("$@") ENG=''
+  local kit='' sums url name='' keys='' addkeys='' ts_token='' ts_tag='' mem='' disk='' port='' again=0 newkeys=0 expires='' later=0 fresh=${VM_NEW:-0} new=${VM_NEW:-0} n i f r free ram s t w E=() args=() had given=("$@") ENG=''
   while [ $# -gt 0 ]; do
     case $1 in --later) later=1; shift; continue ;; esac; [ $# -ge 2 ] || die "$1: a value is missing"
-    case $1 in --kit) kit=$2 ;; --kit-url) url=$2 ;; --name) name=$2 ;; --keys) keys=$2 ;; --add-keys) addkeys=$2 ;; --ts-key) tskey=$2 ;; --mem) mem=$2 ;; --disk) disk=$2 ;; --sync) VM_SYNC=$2; [[ $2 =~ ^(fast|safe|auto)$ ]] || die "--sync: fast, safe or auto" ;; --engine) VM_ENGINE=$2; [[ $2 =~ ^(inproc|smp|one|qemu)(,(inproc|smp|one|qemu))*$ ]] || die "--engine: inproc, smp, one or qemu, or several of them with commas" ;; --ssh-port) port=$2 ;; --expires) expires=$2 ;; *) die "unknown option $1" ;; esac; shift 2
+    case $1 in --kit) kit=$2 ;; --kit-url) url=$2 ;; --name) name=$2 ;; --keys) keys=$2 ;; --add-keys) addkeys=$2 ;; --ts-key) result failed "Cannot verify a supplied auth key. Use --ts-token-file FILE and --ts-tag TAG." ;; --ts-token-file) ts_token=$2 ;; --ts-tag) ts_tag=$2 ;; --mem) mem=$2 ;; --disk) disk=$2 ;; --sync) VM_SYNC=$2; [[ $2 =~ ^(fast|safe|auto)$ ]] || die "--sync: fast, safe or auto" ;; --engine) VM_ENGINE=$2; [[ $2 =~ ^(inproc|smp|one|qemu)(,(inproc|smp|one|qemu))*$ ]] || die "--engine: inproc, smp, one or qemu, or several of them with commas" ;; --ssh-port) port=$2 ;; --expires) expires=$2 ;; *) die "unknown option $1" ;; esac; shift 2
   done
+  if [[ -n $ts_token || -n $ts_tag ]]; then
+    [[ -r $ts_token && $ts_tag =~ ^tag:[A-Za-z][A-Za-z0-9-]*$ ]] || result failed "Supply --ts-token-file FILE and --ts-tag TAG together."
+  fi
   [ "$(uname -m)" = x86_64 ] || die "x86-64 only"; ! root || [ "$U" != 0 ] || die "the machine cannot run here: root may not become another user on this runtime (setuid is refused), and a machine whose kernel is root could read all of it; start it as an ordinary user"; url=${url:-$(sed -n 's/^url=//p' "$manifest" 2>/dev/null || true)}
   name=${name:-$(conf name "$(hostname)")}; [[ $name =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] || die "--name: lower-case letters, digits and -"
   f=''; for n in resize2fs:e2fsprogs ssh:openssh-client setpriv:util-linux; do command -v "${n%:*}" >/dev/null || f+=" ${n#*:}"; done
@@ -494,8 +563,6 @@ up() {
   [ -z "$expires" ] || { date -d "$expires" +%s >/dev/null 2>&1 || die "--expires: not a time"; put "$W"/seed/rw/expires 644 <<< "$expires"; } || true      # shown at login; the machine reads it then
   put "$W"/seed/rw/notice 644 < <(echo "$NOTICE"; slow) || true
   [ ! -d "$W"/kit ] || rm -rf "$W"/kit
-  if [ "$tskey" = - ]; then (umask 077; head -n 1 > "$W"/seed/rw/ts-key); own "$W"/seed/rw/ts-key
-  elif [ -n "$tskey" ]; then install -m 600 "$tskey" "$W"/seed/rw/ts-key && own "$W"/seed/rw/ts-key && rm -f "$tskey"; fi
   put "$W"/conf 644 < <(printf 'name=%s\nmem=%s\ncpus=%s\ndisk=%s\nssh_port=%s\nmtu=%s\nextra=%s\nspare=%s\nforward=%s\nkernel=%s\n' "$name" "$mem" "$(nproc)" "$(du -h --apparent-size "$W"/root.ext4 | cut -f1)" "$port" "${VM_MTU:-$(conf mtu 65520)}" "${VM_CMDLINE:-$(conf extra)}" "${VM_SPARE:-$(conf spare "$(spare0)")}" "${VM_FORWARD:-$(conf forward)}" "$(sha256sum < "$W"/bin/linux | cut -c1-12)"
     n=${VM_SYNC:-$(conf sync)}; case $n in fast|safe) echo "sync=$n" ;; esac; [ "$(conf core)" != on ] || echo core=on) && again=1
   if [[ -f $manifest && $manifest != "$W/kit.pin" ]]; then
@@ -515,7 +582,7 @@ up() {
   # shellcheck disable=SC2016
   [ -e "$W"/own-key ] || ! gssh 'read -r own; for f in /root/.ssh/authorized_keys "$(getent passwd agent | cut -d: -f6)/.ssh/authorized_keys"; do grep -qxF "$own" $f || continue
     cp -p $f $f.new && awk -v o="$own" "\$0 == o || !/^ssh-ed25519 [A-Za-z0-9+\/=]+ dot-bridge-guest\$/" $f > $f.new && mv $f.new $f; done' < "$W"/key.pub || touch "$W"/own-key
-  [ ! -e "$W"/tailnet ] || [ -n "$tskey" ] || for _ in $(seq 20); do [ ! -s "$W"/seed/rw/tailnet-ip ] || break; sleep 1; gssh systemctl start "$(image_prefix)-tailnet" >/dev/null 2>&1 || true; done
+  [ ! -e "$W"/tailnet ] || [ -n "$ts_token" ] || for _ in $(seq 20); do [ ! -s "$W"/seed/rw/tailnet-ip ] || break; sleep 1; gssh systemctl start "$(image_prefix)-tailnet" >/dev/null 2>&1 || true; done
   # Expand variables in the guest shell.
   # shellcheck disable=SC2016
   [ -e "$W"/docker-score2 ] || ! gssh 'm=/var/lib/.docker-score d=/etc/systemd/system/docker.service.d; f=$d/10-builds.conf
@@ -523,10 +590,9 @@ up() {
       mkdir -p $d && printf "[Unit]\nStartLimitIntervalSec=0\n[Service]\n# so that a build that fills the memory is ended, and not the programs beside it\nOOMScoreAdjust=-10\n" > $f && systemctl daemon-reload || exit 1
       p=$(systemctl show -p MainPID --value docker); test "${p:-0}" = 0 || echo -10 > /proc/$p/oom_score_adj; }; echo 2 > $m' || touch "$W"/docker-score2
   t=$(tasks); [ -z "$t" ] || gssh "test -e /run/.threads-max || grep -q sysctl.kernel.threads-max= /proc/cmdline || grep -qsE '^[[:space:]]*-?kernel[./]threads-max' /etc/sysctl.conf /etc/sysctl.d/*.conf || test \$(cat /proc/sys/kernel/threads-max) -le $t || echo $t > /proc/sys/kernel/threads-max; touch /run/.threads-max" || true
-  [ "$fresh" = 0 ] || timeout 60 bash -c "$(declare -f gssh conf); W=$(printf %q "$W"); gssh apt-get update -qq" >/dev/null 2>&1 & f=$!
-  if [ -n "$tskey" ]; then                                      # join now, or it has just done so at its start (the key is gone then)
-    gssh systemctl start "$(image_prefix)-tailnet" >/dev/null 2>&1 || true
-    if [[ -s $W/seed/rw/ts-key || ! -s $W/seed/rw/tailnet-ip ]]; then rm -f "$W"/seed/rw/ts-key; die "the machine is up, but did not join the tailnet (dot-bridge-guest ssh journalctl -u dot-bridge-guest-tailnet)"; fi
+  [ "$fresh" = 0 ] || timeout 60 bash -c "$(declare -f gssh guest_ssh_args conf); loopback=$(printf %q "$loopback"); W=$(printf %q "$W"); gssh apt-get update -qq" >/dev/null 2>&1 & f=$!
+  if [ -n "$ts_token" ]; then
+    enroll_guest "$ts_token" "$ts_tag" "$name" || die "tagged guest enrollment failed"
     touch "$W"/tailnet
     CHANGED=1
   fi
@@ -569,10 +635,15 @@ status() {
   if gssh true 2>/dev/null; then echo "on: $(note)"; gssh 'uptime -p; systemctl is-system-running; free -h | sed -n 2p; df -h / | tail -1' || true
   elif [ -e "$R"/off ]; then echo "off (sudo dot-bridge-guest start)"; return 1; elif waits; then return 1; else echo "starting, or in trouble (sudo dot-bridge-guest log)"; return 1; fi
 }
+case ${1:-} in
+  up|start|restart|_run)
+    [ ! -s "$W/seed/rw/ts-key" ] || result failed "Remove the unverified seed auth key before starting the guest."
+    ;;
+esac
 [ $# -gt 0 ] || { sed -n '5,10p' "$me"; exit 2; }
 root || [ -n "${DOT_BRIDGE_GUEST_HOME:-}" ] || { say "needs root: sudo ${0##*/} $*"; exit 1; }
 case $1 in up|down|start|stop|restart) exec 9> "$LOCK"; flock -w 900 9 || { say "another call has been running for 15 minutes"; echo "failed another call is running"; exit 1; } ;; esac
 case $1 in
   up) shift; up "$@" ;; check) check ;; down) down ;; start) start ;; stop) stop; touch "$R"/off ;; restart) stop; start ;; status) status ;;
-  ssh) shift; gssh "$@" ;; log) tail -n 60 "$LOG"; tail -n 60 "$R"/console ;; _run) run ;; _decoys) decoys "$2" ;; *) sed -n '5,10p' "$me"; exit 2 ;;
+  ssh) shift; gssh "$@" ;; log) { tail -n 60 "$LOG"; tail -n 60 "$R"/console; } | scrub_console ;; _run) run ;; _decoys) decoys "$2" ;; *) sed -n '5,10p' "$me"; exit 2 ;;
 esac

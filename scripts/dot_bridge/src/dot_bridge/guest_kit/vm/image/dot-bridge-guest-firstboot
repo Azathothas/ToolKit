@@ -19,7 +19,8 @@ S=/run/dot-bridge-guest-seed; D=$(sed -n 's/.*\bdot-bridge-guest\.seed=\([^ ]*\)
 if [ "${1:-}" = tailnet ]; then
   S=/run/dot-bridge-guest-seed-rw; mkdir -p $S; mount -t hostfs -o "$D/rw" none $S || exit 1; rc=0
   if [ -s $S/ts-key ]; then
-    for _ in 1 2 3; do tailscale up --auth-key="file:$S/ts-key" --ssh --hostname="$(hostname)" --accept-dns=false --timeout=60s && { rc=0; break; }; rc=1; sleep 3; done
+    echo "Unverified seed auth key refused. Use the installer tagged enrollment option." >&2
+    rc=1
     rm -f $S/ts-key
   fi
   for _ in $(seq 30); do tailscale ip -4 >/dev/null 2>&1 && break; tailscale status --peers=false 2>&1 | grep -q 'Logged out' && break; sleep 0.5; done      # it may just be starting

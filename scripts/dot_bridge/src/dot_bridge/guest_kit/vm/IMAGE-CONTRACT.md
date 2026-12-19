@@ -33,11 +33,16 @@ The account of the person is `agent`, uid 1000, sudo without a password, group d
 | `mounts` | lines `DIRECTORY PLACE`: `mount -t hostfs -o DIRECTORY none PLACE` (`/content /content`; `/drive /content/drive` when the host mounts shared storage) |
 | `mirror` | a package mirror's address: once per machine, instead of archive.ubuntu.com and security.ubuntu.com in the sources |
 | `modules/modules.builtin*` | into /lib/modules/$(uname -r), then `depmod`, so that `modprobe overlay` says yes |
-| `rw/ts-key` | after the network: `tailscale up --auth-key=file:... --ssh --accept-dns=false --hostname=NAME`, then **deletes the file**, whether it worked or not |
+| `rw/ts-key` | Legacy raw inputs are refused. The installer joins over SSH with a verified, single-use tagged key. |
 | `rw/tailnet-ip` | written by the image: the tailnet address, at each boot; absent when it is in no tailnet |
 | `rw/expires`, `rw/notice` | when the runtime ends (as `date -d` reads it) and lines of text: read at each login and shown there. setup.sh writes them at any moment (a second line while the host is low on memory) |
 | `rw/end` | written by the image at the very end of a shutdown: `reboot`, `poweroff` or `halt`. With `reboot` it is started again, with the other two it stays off, without a file it counts as a crash |
 | `rw/alive` | written by the image every 10 seconds. Older than 120 seconds, and no answer on port 22: the machine is started again. Never written: not looked at |
+
+For standalone tagged enrollment, pass `--ts-token-file FILE --ts-tag TAG` to setup.sh up.
+Use a host-only Tailscale API token with authority to create and revoke auth keys for that tag.
+The installer verifies the issued policy, sends the one-off key on the guest SSH session's stdin, and revokes it by ID.
+A raw auth key supplied by file or stdin has no verified policy and is refused.
 
 **What setup.sh calls in it** (as root over SSH)
 - `dot-bridge-guest-firstboot keys`, keys on stdin: adds them now. `setup.sh up --keys` on a machine that runs.
