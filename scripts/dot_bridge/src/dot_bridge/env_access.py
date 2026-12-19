@@ -3044,7 +3044,7 @@ class ManagedRecovery:
             ):
                 # Leave another ownership-checked attempt before this short grant ends,
                 # including when the current probe is pending or its response was lost.
-                self.next_wake = min(self.next_wake, now + max(0.05, (grant - now) / 2))
+                self.next_wake = min(self.next_wake, now + (grant - now) / 2)
         if rows:
             offset = self.cursor % len(rows)
             capacity = self.LEASE_BATCH - sum(scope == "lease" for scope, _ in self.tasks)

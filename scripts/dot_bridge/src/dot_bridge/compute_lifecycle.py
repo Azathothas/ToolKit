@@ -140,9 +140,7 @@ def renewal_due(row, grant, now):
     requested = row["create_at"] + member["ttl_seconds"]
     lead = max(1800, checkpoint_margin(row)) if "guest_options" in member else 600
     previous = member.get("renewal", {})
-    retry_window = (
-        60 if "guest_options" not in member else min(60, max(1, (grant - previous.get("attempt_at", now)) / 2))
-    )
+    retry_window = 60 if "guest_options" not in member else min(60, (grant - previous.get("attempt_at", now)) / 2)
     just_attempted = grant in (previous.get("observed_grant"), previous.get("verified_grant")) and (
         previous.get("dispatched", True) and 0 <= now - previous.get("attempt_at", 0) < retry_window
     )

@@ -470,14 +470,15 @@ def test_export_survives_offline_enrolled_peer(lease, monkeypatch, preferred):
         node.ssh_target(lease.m, member)
 
 
-def test_timer_retries_ownership_and_rereads_ambiguous_renewal(lease, monkeypatch):
+@pytest.mark.parametrize("first_wake", [975.0, 999.96])
+def test_timer_retries_ownership_and_rereads_ambiguous_renewal(lease, monkeypatch, first_wake):
     from dot_bridge import env_access
 
     row = lease.row
     row.update(create_at=100)
     row["compute"].update(ttl_seconds=8000, grant=1000, guest_options={})
     lease.m._store(HANDLE, row)
-    now = [975.0]
+    now = [first_wake]
     monkeypatch.setattr(env_access, "time", SimpleNamespace(time=lambda: now[0], monotonic=life.time.monotonic))
     proof = Mock(side_effect=[ConnectionError("transient"), None])
     monkeypatch.setattr(life, "proof", proof)
