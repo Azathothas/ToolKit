@@ -1,3 +1,5 @@
+import json
+
 # SPDX-License-Identifier: 0BSD
 from unittest.mock import Mock
 
@@ -31,3 +33,39 @@ def test_expired_refusal_is_actionable(tmp_path, clock, signed_in):
         with limits.request():
             limits.admit(tmp_path, claim=True)
             assert not limits.snapshot(tmp_path)["planes"]["worker"]["probe_due"]
+
+
+def test_workspace_refusal(tmp_path, clock, monkeypatch):
+    a, b, other = (tmp_path / name for name in ("a", "b", "other"))
+    for home in (a, b, other):
+        write_auth_json(home, user_id=home.name, account_id="elsewhere" if home == other else "workspace")
+    config = tmp_path / "profiles.json"
+    config.write_text(
+        json.dumps(
+            {
+                "profiles": {
+                    key: {"codexHomeDir": str(home)}
+                    for key, home in [("first", a), ("alias", a), ("second", b), ("other", other)]
+                }
+            }
+        )
+    )
+    monkeypatch.setenv("CG_PROFILES_CONFIG", str(config))
+    limits.remember_worker(a, typed("Try again at 10:00 AM."))
+    assert "workspace" not in limits.snapshot(a)
+    clock.return_value += 60
+    error = typed("limit")
+    limits.remember_worker(b, error)
+    workspace = limits.snapshot(a)["workspace"]
+    assert workspace == limits.quota(b)["workspace"] == error.limit_fields["workspace"]
+    assert workspace["all_refused"] and len(workspace["members"]) == 2
+    assert workspace["earliest_recovery"] == limits.health(b)["retry_after"]
+    for data in (error.limit_fields, limits.refusal(limits.health(a)).limit_fields):
+        text = limits.refusal_text(data, option="x-dot-bridge-force: 1")
+        assert "All known workspace members" in text and "dot-pool" not in text
+        assert "earliest likely recovery" in text.lower()
+        for row in workspace["members"]:
+            assert row["next_check"] in text
+        assert "elsewhere" not in text and "tester@" not in text
+    limits.remember_success(b, limits.scope(b))
+    assert "workspace" not in limits.snapshot(a)

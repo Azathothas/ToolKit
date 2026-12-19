@@ -167,7 +167,9 @@ def refusal_text(data, *, option="force=true", pooled=False, routed=None):
         if not data.get("reset_at") and data.get("retry_after"):
             message += f"Bridge will try the next request after {data['retry_after']}. "
         return message + f"Routed to pool member {routed}."
-    if pooled:
+    if workspace := data.get("workspace"):
+        message += workspace["message"] + " "
+    elif pooled:
         message += "No other eligible pool member is available for this request. "
     elif option.startswith("x-dot"):
         message += "Configure .dot_bridge/dot-pools.json and run dot_bridge serve --dot-pool <pool-id>. "
@@ -427,9 +429,62 @@ def _state(home, key, code, now, *, row=None):
     return result
 
 
+def _workspace(home, data, now):
+    """Report only confirmed peers of this login. Never use the summary for admission."""
+    if data.get("state") != "refused" or not data.get("member"):
+        return {}
+    from .auth import load_auth_file
+    from .errors import AuthError, ValidationError
+    from .profiles import discover_profiles
+
+    try:
+        current = load_auth_file(home)
+        profiles = discover_profiles()
+    except (AuthError, ValidationError, ValueError, OSError):
+        return {}
+    if not identity(current):
+        return {}
+    account = current.account_id.strip().casefold()
+    members = {data["member"]: data}
+    for candidate in {profile.codex_home for profile in profiles} - {home}:
+        try:
+            creds = load_auth_file(candidate)
+        except (AuthError, ValueError, OSError):
+            continue
+        pair = identity(creds)
+        if not pair or creds.account_id.strip().casefold() != account:
+            continue
+        key = hashlib.sha256(pair.encode()).hexdigest()
+        if key[:16] in members:
+            continue
+        state = _state(candidate, key, WORKER, now)
+        if state.get("state") != "refused":
+            return {}
+        members[key[:16]] = state
+    if len(members) < 2:
+        return {}
+    rows = [
+        dict(
+            member=member,
+            next_check=_stamp(now) if row["probe_due"] else row["retry_after"],
+            reset_at=row.get("reset_at"),
+        )
+        for member, row in sorted(members.items())
+    ]
+    earliest = min(row["reset_at"] or row["next_check"] for row in rows)
+    checks = ", ".join(f"{row['member']} next check {row['next_check']}" for row in rows)
+    message = (
+        f"All known workspace members are refused. {checks}. "
+        f"Earliest likely recovery {earliest} (estimate using reset hints or local checks)."
+    )
+    return {"workspace": dict(all_refused=True, members=rows, earliest_recovery=earliest, message=message)}
+
+
 def health(home):
     key = scope(home)
-    return _state(home, key, WORKER, time.time()) if key else {}
+    now = time.time()
+    data = _state(home, key, WORKER, now) if key else {}
+    return data | _workspace(home, data, now)
 
 
 def fleet_force(home, token=None):
@@ -523,7 +578,7 @@ def admit(home, *, claim=False, dispatch=False):
         return
     current = _state(home, key, WORKER, now)
     if blocked(current) or current.get("probe_due"):
-        raise refusal(current)
+        raise refusal(current | _workspace(home, current, now))
 
 
 def finish_probe(home, key, dispatch_id):
@@ -555,7 +610,9 @@ def remember_worker(home, error, *, turn=None, key=None):
         if source not in {m.rsplit("/", 1)[-1] for m in RPC_METHODS.values()}:
             source = "worker"
         _record(home, WORKER, key, at, turn=turn, source=source, hint=hint)
-        error.limit_fields = _state(home, key, WORKER, time.time())
+        now = time.time()
+        data = _state(home, key, WORKER, now)
+        error.limit_fields = data | _workspace(home, data, now)
         if not getattr(error, "retry_after_from_header", False) and (retry := error.limit_fields.get("retry_after")):
             error.retry_after = max(1, datetime.fromisoformat(retry).timestamp() - time.time())
         return
@@ -688,6 +745,7 @@ def quota(home):
     now = time.time()
     result = {"dot": "unknown", "reason": "Dot publishes no balance"}
     planes, _ = _planes(home, now, since=_stamp(now - 86400))
+    result.update(_workspace(home, planes["worker"], now))
     for name, plane in planes.items():
         if plane["state"] not in ("refused", "probe_due") and not plane.get("member"):
             continue
@@ -763,6 +821,7 @@ def snapshot(home, *, now=None, records=None):
     activity = _activity(rows, now)
     return dict(
         provider="Dot",
+        **_workspace(home, planes["worker"], now),
         activity=activity,
         state="refused" if refused else overall,
         limit_type=refused[-1]["limit_type"] if refused else None,
