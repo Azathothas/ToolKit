@@ -6,9 +6,11 @@ Run it with the tree's own interpreter, from a neutral folder, so the tree's own
     <tree>/scripts/dot_bridge/.venv/Scripts/python.exe -I -B naming_dump.py --out FILE
 
 It builds the command-line parser, lists the MCP tools of every tool set and mode, renders the server instructions,
-and copies the error, environment and file tables. It makes no network call, starts no turn, writes no profile
-state and changes nothing; the only file it writes is FILE. Every section is attempted on its own: a section that
-fails is recorded in "dump_errors" and the others still run, so an older or newer tree still yields what it has.
+copies the error, environment and file tables, and calls a fixed list of pure output builders (the functions that
+read-only --json commands print, for the golden JSON fixtures). It makes no network call, starts no turn, runs no
+command, writes no profile state and changes nothing; the only file it writes is FILE. Every section is attempted on
+its own: a section that fails is recorded in "dump_errors" and the others still run (the checker then refuses to scan
+with a partial dump).
 """
 
 from __future__ import annotations
@@ -37,6 +39,7 @@ def _parser_walk(errors: list) -> list:
             "epilog": p.epilog,
             "args": [],
             "subs": [],
+            "shared_args": [],  # actions shared with a parent parser: listed per path for the inventory
         }
         for action in p._actions:
             if isinstance(action, argparse._SubParsersAction):
@@ -52,8 +55,14 @@ def _parser_walk(errors: list) -> list:
                     rec["subs"].append({"name": name, "aliases": names[id(sub)][1:], "help": helps.get(name)})
                     walk(sub, path + [name])
                 continue
-            # A parent parser's actions are shared by reference with every child: report each action once.
+            # A parent parser's actions are shared by reference with every child: report each action once in "args"
+            # (the text scan), and list it under every path in "shared_args" (the capability inventory).
             if id(action) in seen_actions:
+                choices = None
+                if action.choices is not None and not isinstance(action.choices, dict):
+                    choices = [c if isinstance(c, (str, int, float)) else repr(c) for c in action.choices]
+                shared = {"opts": list(action.option_strings), "dest": action.dest, "choices": choices}
+                rec["shared_args"].append(shared)
                 continue
             seen_actions.add(id(action))
             hidden = action.help == argparse.SUPPRESS
@@ -164,6 +173,26 @@ def _tables(errors: list) -> dict:
     }
 
 
+# Pure output builders of read-only --json commands: (fixture name, command, module, function). Each is called with no
+# argument; it must read nothing but the installed package (no profile, no network, no subprocess). Add one only
+# after reading its code.
+OUTPUTS = (("version", "dot_bridge version --json", "dot_bridge.distribution", "version_info"),)
+
+
+def _outputs(errors: list) -> dict:
+    import importlib
+
+    out: dict = {}
+    for name, command, module, func in OUTPUTS:
+        try:
+            value = getattr(importlib.import_module(module), func)()
+        except Exception as exc:  # noqa: BLE001 - one builder must not hide the others; it is reported
+            errors.append(f"outputs {name}: {type(exc).__name__}: {exc}")
+            continue
+        out[name] = {"command": command, "source": f"{module}.{func}()", "value": value}
+    return out
+
+
 def main(argv: list) -> int:
     ap = argparse.ArgumentParser(description="Read-only runtime dump of one dot_bridge tree for the naming checker.")
     ap.add_argument("--out", required=True, help="File to write the dump JSON to.")
@@ -184,6 +213,7 @@ def main(argv: list) -> int:
         ("instructions", _instructions),
         ("errors", _errors),
         ("tables", _tables),
+        ("outputs", _outputs),
     ):
         try:
             dump[key] = fn(errors)

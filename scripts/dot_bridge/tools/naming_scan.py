@@ -10,6 +10,7 @@ mentions in prose), review (never fails), info (evidence and registry docs).
 
 from __future__ import annotations
 
+import fnmatch
 import hashlib
 import re
 from collections import Counter
@@ -72,7 +73,8 @@ UPSTREAM_ENV_NAMES = {
     "WINDIR",
 }
 NOT_MECHANIZED = {
-    "one_term_per_name": "review rule: needs dataflow, not mechanized",
+    "one_term_per_name": "review rule: needs dataflow; its worker-holds-a-lease case is mechanized by "
+    "lease_handle_in_worker",
     "readme_is_generated": "checked by the existing docs check (tests/test_docs.py), not repeated here",
     "registry_docs_generated": "checked by `naming_check validate --docs DIR`",
     "shared_text_copies": "every [shared_texts] row is proposed and its copies are prose references; "
@@ -122,6 +124,18 @@ def fingerprint(rule: str, surface: str, file: str, symbol: str, match: str) -> 
     return hashlib.sha256("\x1f".join([rule, surface, file, symbol, norm]).encode("utf-8")).hexdigest()[:20]
 
 
+def rename_words(old: str) -> set:
+    """The spellings a rename's `from` names: the whole entry without its "(...)" note, and each word of it (an
+    option, a value, a tool, a field), with and without leading dashes."""
+    base = re.sub(r"\s*\(.*?\)\s*", " ", old).strip()
+    words = {base}
+    for tok in re.split(r"[\s=|,]+", base):
+        tok = tok.strip("`'\"")
+        if tok:
+            words |= {tok, tok.lstrip("-")}
+    return words - {""}
+
+
 def sentence_spans(text: str) -> list[tuple[int, int]]:
     spans, start = [], 0
     for m in re.finditer(r"(?<=[.!?])\s+|\n+", text):
@@ -138,6 +152,7 @@ class ScanResult:
     units: Counter = field(default_factory=Counter)
     notes: list = field(default_factory=list)
     rule_status: dict = field(default_factory=dict)
+    file_units: Counter = field(default_factory=Counter)  # tree-relative file -> units checked (coverage floor)
 
 
 class Scanner:
@@ -157,6 +172,19 @@ class Scanner:
             if rn.get("status") == "applied":
                 for old in rn.get("from", []):
                     self.applied_from.setdefault(rn["surface"], []).append((old, rn["id"]))
+        self.pending_words: set = set()
+        for rn in self.renames:
+            if rn.get("status") in ("proposed", "confirmed"):
+                for old in rn.get("from", []):
+                    self.pending_words |= rename_words(old)
+        checker = reg.get("checker", {})
+        self.info_paths = tuple(checker.get("info_paths", ()))
+        self.owners = R.upstream_owners(reg)
+        self.id_literals = R.identifier_literals(reg)
+        self.known_words = {r["id"].lower() for r in reg.get("rule", [])} | {"allow_marker", "rename_applied"}
+        for e in self.entries + [e for e in R.entries(reg) if e not in self.entries]:
+            self.known_words |= {w.lower() for w in e["allow_words"]} | {e["key"].lower()}
+        self.idents: set | None = None
         self.result = ScanResult(tree)
         self._by_surface: dict = {}
         self._memo: dict = {}
@@ -167,7 +195,19 @@ class Scanner:
     def wanted(self, surface: str) -> bool:
         return self.only is None or surface in self.only
 
-    def outcome(self, level: str, surface: str, after: list | tuple = ()) -> str:
+    def info_file(self, file: str) -> bool:
+        """History and evidence files are info only wherever they sit ([checker].info_paths, N6)."""
+        return any(fnmatch.fnmatch(file, p) for p in self.info_paths)
+
+    def outcome(self, level: str, surface: str, after: list | tuple = (), file: str = "") -> str:
+        out = self._outcome(level, surface, after)
+        if file and self.info_file(file):
+            return "info"
+        if file.startswith("t57/") and out == "error":
+            return "warning"  # --t57 adds design docs, evidence and naming docs: never failing
+        return out
+
+    def _outcome(self, level: str, surface: str, after: list | tuple = ()) -> str:
         sev = self.severity.get(surface, "error")
         if level == "info" or sev == "info":
             return "info"
@@ -202,14 +242,66 @@ class Scanner:
         unit_allow: frozenset = frozenset(),
         allow_words: set | None = None,
     ) -> None:
-        words = (allow_words or set()) | {rule.lower()}
+        # A strict or frozen rule honours only a marker that names its own id (red team L2).
+        words = {rule.lower()} if level in ("strict", "frozen") else (allow_words or set()) | {rule.lower()}
         if self.allowed(file, line, unit_allow, words):
             return
-        out = outcome or self.outcome(level, surface, after)
+        out = outcome or self.outcome(level, surface, after, file)
+        if outcome and file and self.info_file(file):
+            out = "info"
+        elif outcome == "error" and file.startswith("t57/"):
+            out = "warning"
         fp = fingerprint(rule, surface, file, symbol, match)
         self.result.findings.append(
             Finding(rule, label, level, out, surface, file, line, symbol, match, context[:160], tuple(say), hint, fp)
         )
+
+    def tree_idents(self) -> set:
+        """Real identifiers of this tree: every name of the runtime dump, every Python identifier, code, key and header
+        of the package, and every spelling of the registry forms."""
+        if self.idents is None:
+            ids: set = set()
+            d = self.tree.dump or {}
+            for node in d.get("cli", []):
+                for sub in node.get("subs", []):
+                    ids.add(sub["name"])
+                    ids.update(sub.get("aliases", []))
+                for a in node.get("args", []) + node.get("shared_args", []):
+                    ids.update(a.get("opts") or [])
+                    ids.update(o.lstrip("-") for o in a.get("opts") or [])
+                    ids.add(a.get("dest") or "")
+                    ids.update(c for c in a.get("choices") or [] if isinstance(c, str))
+                    if a.get("metavar"):
+                        ids.add(a["metavar"])
+            for tool, rec in d.get("mcp", {}).items():
+                ids.add(tool)
+                for prop, row in rec.get("properties", {}).items():
+                    ids.add(prop)
+                    ids.add(re.split(r"\.|\[\]\.", prop)[-1])
+                    ids.update(row.get("enum", []))
+            for table in d.get("errors", {}).values():
+                ids.update(table)
+            for table in d.get("tables", {}).values():
+                ids.update(table)
+            for pf in X.python_files(self.reg, self.tree).values():
+                ids.update(i for i, _, _ in pf.identifiers)
+                ids.update(c for c, _, _ in pf.error_codes)
+                ids.update(k for k, _, _ in pf.json_keys)
+                ids.update(h for h, _, _ in pf.headers)
+                for keys in pf.dict_keys.values():
+                    ids.update(k for k, _ in keys)
+            for t in self.reg.get("term", []):
+                for key, val in t.get("forms", {}).items():
+                    if key not in R.NON_TEXT_FORMS:
+                        ids.update(R.form_values(val))
+            ids.discard("")
+            self.idents = ids
+        return self.idents
+
+    def pending_mention(self, text: str) -> bool:
+        """A mention waits for its rename only when it is a real identifier of this tree that a proposed or
+        confirmed rename will change (red team H4)."""
+        return text in self.pending_words and (text in self.tree_idents() or text.lstrip("-") in self.tree_idents())
 
     def mention_entries(self) -> list:
         """Entries that judge identifiers, each with the identifier surface it is checked on for a mention."""
@@ -234,7 +326,7 @@ class Scanner:
     # -- word checks -----------------------------------------------------------------------------------------------
 
     def mask(self, unit: X.Unit) -> str:
-        masked = R.mask_prose(unit.text, self.literals)
+        masked = R.mask_prose(unit.text, self.literals, self.owners)
         if unit.surface in ("cli_help", "mcp_text", "cg_profile_text"):
             masked = X.QUOTED_NAME.sub(lambda m: " " * len(m.group(0)), masked)
         return masked
@@ -289,7 +381,38 @@ class Scanner:
                         hits.append(e)
                 self._memo[key] = hits
             applied = any(u.text == old for olds in self.applied_from.values() for old, _ in olds)
-            for e in self._memo[key]:
+            if applied or self.pending_mention(u.text):
+                for e in self._memo[key]:
+                    self.emit(
+                        e["key"],
+                        e["label"],
+                        e.get("enforce", "baseline"),
+                        u.surface,
+                        u.file,
+                        u.line,
+                        u.symbol,
+                        u.text,
+                        u.text,
+                        e.get("say", ()),
+                        e.get("hint", ""),
+                        unit_allow=u.allow,
+                        allow_words=e["allow_words"],
+                        outcome="error" if applied else "pending",
+                    )
+                return
+            # Red team H4: a quoted word or code span that is not a real identifier of this tree, or that no proposed
+            # rename will change, is text like any other: check it with the identifier and the prose entries.
+            done = set()
+            hits = list(self._memo[key])
+            for e in self.entries_for(u.surface):
+                if e["key"] not in {h["key"] for h in hits} and R.entry_matches(
+                    self.reg, e, u.text, u.surface, self.literals
+                ):
+                    hits.append(e)
+            for e in hits:
+                if e["key"] in done:
+                    continue
+                done.add(e["key"])
                 self.emit(
                     e["key"],
                     e["label"],
@@ -302,9 +425,9 @@ class Scanner:
                     u.text,
                     e.get("say", ()),
                     e.get("hint", ""),
+                    after=e.get("after", ()),
                     unit_allow=u.allow,
                     allow_words=e["allow_words"],
-                    outcome="error" if applied else "pending",
                 )
             return
         masked = self.mask(u)
@@ -388,6 +511,51 @@ class Scanner:
                     hint=uc.get("description", ""),
                     unit_allow=u.allow,
                 )
+        ic = self.rules.get("upstream_identifier_code_font")
+        if ic and u.raw is not None and self.id_literals and u.surface in R.expand(self.reg, ic.get("surfaces", [])):
+            body = u.raw
+            for rx in (X.SPAN, R.URL, R.LINK_TARGET, R.PATH, R.HTML_COMMENT):
+                body = rx.sub(lambda m: " " * len(m.group(0)), body)
+            for lit in self.id_literals:
+                if lit not in body:
+                    continue
+                for m in re.finditer(rf"(?<![\w`-]){re.escape(lit)}(?![\w`-])", body):
+                    self.emit(
+                        "upstream_identifier_code_font",
+                        "rule upstream_identifier_code_font",
+                        ic["enforce"],
+                        u.surface,
+                        u.file,
+                        u.line_at(m.start()),
+                        u.symbol,
+                        lit,
+                        self.snippet(u.text, m.start(), m.end()),
+                        hint="Put the upstream identifier in code font, after our term.",
+                        unit_allow=u.allow,
+                    )
+        wp = self.rules.get("upstream_wrong_pairing")
+        if wp and u.surface in R.expand(self.reg, wp.get("surfaces", [])):
+            for pair in wp.get("pairs", []):
+                lit = pair.get("literal", "")
+                if not lit or lit not in u.text:
+                    continue
+                for m in re.finditer(rf"(?<![\w-]){re.escape(lit)}(?![\w-])", u.text):
+                    s0, s1 = R.sentence_span(u.text, m.start())
+                    sent = u.text[s0 : max(s1, m.end())]
+                    if re.search(pair.get("near", r"(?!x)x"), sent.replace(lit, " " * len(lit))):
+                        self.emit(
+                            "upstream_wrong_pairing",
+                            "rule upstream_wrong_pairing",
+                            wp["enforce"],
+                            u.surface,
+                            u.file,
+                            u.line_at(m.start()),
+                            u.symbol,
+                            lit,
+                            self.snippet(u.text, s0, s1),
+                            hint=pair.get("why", ""),
+                            unit_allow=u.allow,
+                        )
         for old, rid in self.applied_from.get(u.surface, []):
             if old in u.text:
                 pos = u.text.index(old)
@@ -603,6 +771,26 @@ class Scanner:
                     hint=r["description"],
                     after=r.get("after", ()),
                 )
+        r = self.rule("error_code_case")
+        if r:
+            self.result.rule_status["error_code_case"] = "run"
+            pat = re.compile(r["pattern"])
+            seen = set()
+            for u in units:
+                if u.surface != "error_code" or u.text in seen or pat.match(u.text):
+                    continue
+                seen.add(u.text)
+                self.emit(
+                    "error_code_case",
+                    "rule error_code_case",
+                    r["enforce"],
+                    "error_code",
+                    u.file,
+                    u.line,
+                    u.symbol,
+                    u.text,
+                    hint=r["description"],
+                )
         r = self.rule("env_var_prefix")
         if r:
             self.result.rule_status["env_var_prefix"] = "run"
@@ -784,25 +972,95 @@ class Scanner:
     # -- allow markers and skill copies ----------------------------------------------------------------------------
 
     def marker_findings(self) -> None:
+        """Every allow marker is a finding of allow_marker (counted per file and word; an off region carries its size
+        in its symbol, so a longer region is a new fingerprint). A broken marker is a strict allow_marker_valid
+        finding: unknown word, no reason on an off, an off with no on, an on with no off (red team H2, L3)."""
+        if not self.wanted("marker"):
+            return
+        valid = self.rule("allow_marker_valid")
+        if valid:
+            self.result.rule_status["allow_marker_valid"] = "run"
         for m in self.tree.markers:
-            text = m.word if m.reason else f"{m.word} (no reason: not honoured)"
-            self.result.findings.append(
-                Finding(
-                    "allow_marker",
-                    "allow marker",
-                    "baseline",
-                    "error",
+            if m.kind == "on" and not m.problem:
+                continue  # a closing on is part of its off's fingerprint (the region size)
+            text = m.word if m.reason or m.kind == "on" else f"{m.word} (no reason: not honoured)"
+            symbol = f"off ({m.region} lines)" if m.kind == "off" and not m.problem else m.word
+            sev = self.severity.get(m.surface, "error") if m.surface != "marker" else "error"
+            out = {"info": "info", "warning": "warning"}.get(sev, "error")
+            if self.info_file(m.file):
+                out = "info"
+            elif out == "error" and m.file.startswith("t57/"):
+                out = "warning"
+            if m.kind != "on":
+                self.result.findings.append(
+                    Finding(
+                        "allow_marker",
+                        "allow marker",
+                        "baseline",
+                        out,
+                        "marker",
+                        m.file,
+                        m.line,
+                        symbol,
+                        text,
+                        f"naming: {m.kind} {m.word if m.kind == 'allow' else ''} -- {m.reason}" if m.reason else "",
+                        (),
+                        "Each allow marker needs a reason and a baseline entry: baseline --accept allow_marker "
+                        "--reason.",
+                        fingerprint("allow_marker", "marker", m.file, symbol, text),
+                    )
+                )
+            problem = m.problem if m.problem not in ("", "no reason") or m.kind == "off" else ""
+            if m.kind == "allow" and m.word not in self.known_words:
+                problem = f"unknown word {m.word!r}: not a retired word, entry key or rule id"
+            if valid and problem:
+                self.emit(
+                    "allow_marker_valid",
+                    "rule allow_marker_valid",
+                    valid["enforce"],
                     "marker",
                     m.file,
                     m.line,
-                    m.word,
-                    text,
-                    f"naming: allow {m.word} -- {m.reason}" if m.reason else "",
-                    (),
-                    "Each allow marker needs a reason and a baseline entry: baseline --accept allow_marker --reason.",
-                    fingerprint("allow_marker", "marker", m.file, m.word, text),
+                    f"{m.kind} marker",
+                    f"{m.word}: {problem}",
+                    hint=valid["description"],
+                    outcome="error" if out == "error" else out,
                 )
-            )
+
+    def coverage_findings(self) -> None:
+        """Sources not read whole (unclosed fence, Python that does not parse) and lease handles held by worker
+        names: strict and baseline rules over what the extractor recorded."""
+        cov = self.rule("extraction_coverage")
+        if cov:
+            self.result.rule_status["extraction_coverage"] = "run"
+            for file, line, problem in self.tree.coverage_errors:
+                self.emit(
+                    "extraction_coverage",
+                    "rule extraction_coverage",
+                    cov["enforce"],
+                    "marker",
+                    file,
+                    line,
+                    "(source)",
+                    problem,
+                    hint=cov["description"],
+                )
+        lh = self.rule("lease_handle_in_worker")
+        if lh:
+            self.result.rule_status["lease_handle_in_worker"] = "run"
+            if self.wanted("py_identifier"):
+                for file, line, sym, name, how in X.lease_handle_hits(self.reg, self.tree):
+                    self.emit(
+                        "lease_handle_in_worker",
+                        "rule lease_handle_in_worker",
+                        lh["enforce"],
+                        "py_identifier",
+                        file,
+                        line,
+                        sym,
+                        f"{name} = {how}",
+                        hint="A lease handle is a lease, not a worker: name it lease or lease_handle (N5).",
+                    )
 
     def skill_copies(self) -> None:
         r = self.rule("installed_skill_equals_repo")
@@ -853,22 +1111,59 @@ class Scanner:
 
     # -- run -------------------------------------------------------------------------------------------------------
 
+    def normalize(self, u: X.Unit) -> None:
+        """Report look-alike and hidden characters, then match on normalised text (red team L4)."""
+        ms = self.rules.get("mixed_script_word")
+        if ms and not u.text.isascii():
+            for a, b, why in R.suspicious_words(u.text):
+                self.emit(
+                    "mixed_script_word",
+                    "rule mixed_script_word",
+                    ms["enforce"],
+                    u.surface,
+                    u.file,
+                    u.line_at(a),
+                    u.symbol,
+                    u.text[a:b].encode("unicode_escape").decode("ascii"),
+                    why,
+                    hint=ms["description"],
+                    unit_allow=u.allow,
+                )
+        new, offs = R.normalize(u.text)
+        if offs is None:
+            return
+        if u.raw is not None:
+            u.raw = new if u.raw == u.text else R.normalize(u.raw)[0]
+        u.lines = tuple((offs[min(o, len(offs) - 1)], ln) for o, ln in u.lines)
+        u.text = new
+
     def run(self) -> ScanResult:
         units = X.extract(self.reg, self.tree)
         self.loc = X.locator(self.reg, self.tree)
+        if self.rules.get("mixed_script_word"):
+            self.result.rule_status["mixed_script_word"] = "run"
         for u in units:
             if not self.wanted(u.surface):
                 continue
             self.result.units[u.surface] += 1
+            self.result.file_units[u.file] += 1
+            self.normalize(u)
             self.check_unit(u)
         self.dump_rules()
         self.id_rules([u for u in units if self.wanted(u.surface)])
         self.marker_findings()
+        self.coverage_findings()
         self.skill_copies()
         for rid, why in NOT_MECHANIZED.items():
             if rid in self.rules:
                 self.result.rule_status.setdefault(rid, why)
-        for rid in ("limit_kind", "no_account_scope", "upstream_in_code_font"):
+        for rid in (
+            "limit_kind",
+            "no_account_scope",
+            "upstream_in_code_font",
+            "upstream_identifier_code_font",
+            "upstream_wrong_pairing",
+        ):
             if rid in self.rules:
                 self.result.rule_status.setdefault(rid, "run")
         self.result.notes = list(self.tree.notes)
