@@ -166,38 +166,63 @@ BWRAP_DEB = "3cc9134a3286ad01a323dcd924ba123eb634cefaeec82d774257e06308aeaadb"
 BWRAP_BINARY = "85580dd52ed366ece8844e90fa75ac7c4de8802963071344e123221fb9f6f11e"
 
 
+BWRAP_STATIC_URL = (
+    "https://github.com/PodUtils/static-pkgs/releases/download/bubblewrap-0.13.1.2/bwrap-x86_64-Linux-full"
+)
+BWRAP_STATIC = "d368304aa38289126fbc95c317188b1a9d8b9c49a8170e632f83fbcb44a8971f"
+
+
+def binary_digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def debian_bubblewrap(directory, helper):
+    name = f"bubblewrap_{BWRAP_VERSION}_amd64.deb"
+    package = directory / name
+    try:
+        fetch_release("https://deb.debian.org/debian/pool/main/b/bubblewrap/" + name, package)
+    except ReleaseUnavailable:
+        package.unlink(missing_ok=True)
+        subprocess.run(["apt-get", "download", "bubblewrap=" + BWRAP_VERSION], cwd=directory, check=True)
+        packages = list(directory.glob("bubblewrap_*.deb"))
+        if len(packages) != 1:
+            raise ValueError("unexpected bubblewrap package set") from None
+        package = packages[0]
+    with package.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != BWRAP_DEB:
+            raise ValueError("bubblewrap package verification failed")
+    archive = subprocess.check_output(["dpkg-deb", "--fsys-tarfile", str(package)])
+    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+        entry = tar.getmember("./usr/bin/bwrap")
+        if not entry.isfile() or entry.size > 8 * 1024 * 1024:
+            raise ValueError("invalid bubblewrap archive")
+        with helper.open("xb") as out:
+            shutil.copyfileobj(tar.extractfile(entry), out)
+    package.unlink()
+
+
 def bake_namespace_helper(directory):
-    """Use the pinned amd64 binary, from the host, Debian HTTPS, or its configured apt mirror."""
+    """Prefer an installed pinned binary or the static release. Also accept the verified Debian package."""
     helper = directory / "bwrap"
     installed = shutil.which("bwrap")
+    pins = {BWRAP_STATIC, BWRAP_BINARY}
     if installed:
         shutil.copyfile(installed, helper)
-        with helper.open("rb") as stream:
-            matches = hashlib.file_digest(stream, "sha256").hexdigest() == BWRAP_BINARY
-        if not matches:
+        if binary_digest(helper) not in pins:
             helper.unlink()
     if not helper.exists():
-        name = f"bubblewrap_{BWRAP_VERSION}_amd64.deb"
-        package = directory / name
         try:
-            fetch_release("https://deb.debian.org/debian/pool/main/b/bubblewrap/" + name, package)
+            fetch_release(BWRAP_STATIC_URL, helper)
         except ReleaseUnavailable:
-            package.unlink(missing_ok=True)
-            subprocess.run(["apt-get", "download", "bubblewrap=" + BWRAP_VERSION], cwd=directory, check=True)
-        with package.open("rb") as stream:
-            if hashlib.file_digest(stream, "sha256").hexdigest() != BWRAP_DEB:
-                raise ValueError("bubblewrap package verification failed")
-        archive = subprocess.check_output(["dpkg-deb", "--fsys-tarfile", str(package)])
-        with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
-            entry = tar.getmember("./usr/bin/bwrap")
-            if not entry.isfile() or entry.size > 8 * 1024 * 1024:
-                raise ValueError("invalid bubblewrap archive")
-            with helper.open("xb") as out:
-                shutil.copyfileobj(tar.extractfile(entry), out)
-        package.unlink()
-    with helper.open("rb") as stream:
-        if hashlib.file_digest(stream, "sha256").hexdigest() != BWRAP_BINARY:
-            raise ValueError("bubblewrap binary verification failed")
+            helper.unlink(missing_ok=True)
+        else:
+            if binary_digest(helper) != BWRAP_STATIC:
+                helper.unlink()
+    if not helper.exists():
+        debian_bubblewrap(directory, helper)
+    if binary_digest(helper) not in pins:
+        raise ValueError("bubblewrap binary verification failed")
     helper.chmod(0o700)
     subprocess.run(
         [

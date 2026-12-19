@@ -84,3 +84,34 @@ def test_tampered_bubblewrap_does_not_run(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="package verification failed"):
         release_cache.bake_namespace_helper(stage)
     assert not (stage / "bwrap").exists()
+
+
+def test_static_namespace_helper_uses_release_digest(tmp_path, monkeypatch):
+    body = b"fixture static binary"
+    monkeypatch.setattr(release_cache, "BWRAP_STATIC", hashlib.sha256(body).hexdigest())
+    monkeypatch.setattr(release_cache.shutil, "which", lambda _: None)
+
+    def fetch(url, path):
+        assert url == release_cache.BWRAP_STATIC_URL
+        path.write_bytes(body)
+
+    monkeypatch.setattr(release_cache, "download", fetch)
+
+    def probe(argv, *, check):
+        assert Path(argv[0]).read_bytes() == body and check
+
+    monkeypatch.setattr(release_cache.subprocess, "run", probe)
+    release_cache.bake_namespace_helper(tmp_path)
+
+
+def test_namespace_pin_rotation_changes_bake_request(tmp_path, monkeypatch):
+    program = tmp_path / "release_cache.py"
+    monkeypatch.setattr(bake, "CACHE_PROGRAM", program)
+    token = bake._active.set({"kit.pin": b"same inputs"})
+    try:
+        program.write_bytes(b"first release")
+        first = bake.desired_digest()
+        program.write_bytes(b"second release")
+        assert bake.desired_digest() != first
+    finally:
+        bake._active.reset(token)

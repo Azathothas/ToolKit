@@ -5497,6 +5497,7 @@ The platform's own sshd is never used.
 A waited update or verify of `dot-bridge compute` or `dot-bridge compute N` uses the packaged installer
 and release manifest by default. The bake fetches digest-pinned filesystem tools and the default podnet
 router. If both verified router downloads are unavailable, the bake still caches the VM and passt releases.
+The bake verifies bubblewrap from the host or the static release, with a pinned Debian package and apt mirror fallback.
 The public-trust path uses the stock guest trust bundle and the release-pinned ISRG Root X1 certificate.
 For a TLS-inspecting proxy, obtain its CA and DER fingerprint independently from the proxy administrator.
 Each guest checks that pin against the approved publication before installing the CA.
