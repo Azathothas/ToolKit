@@ -2,7 +2,7 @@
 name: cg-profile
 description: "Create and isolate Windows ChatGPT profiles, select a backend, set up MCP, install launchers, recover settings and verify shortcuts."
 ---
-<!-- bridge-sha256: PinnedSha256=d8ba0d899467c5ba21c2d8c5d92e4c1f68dc52f7753700302b85395d5f2f5df9 -->
+<!-- bridge-sha256: PinnedSha256=ff009674108e5dbd90687c66d6f30ee0fdebd81def013aca960d422b158eff9b -->
 
 # cg-profile
 
@@ -17,7 +17,7 @@ Older Windows installs upgrade with the release's `install.ps1 -Ref dot-bridge-v
 
 Upgrading from 0.1.15? Run `dot_bridge update` again for profile repairs. Register older custom Claude profiles again with `install-mcp`.
 
-Behaviour change in 0.2.0: over HTTP, every `env_*` tool now refuses a request outside an initialized MCP session with `session_not_found`. Before, headerless requests of one bearer shared one empty session. Call `initialize` and send its Mcp-Session-Id header. Stdio is unchanged.
+0.2.0 changes the `env_*` tools over HTTP. Each call needs an initialized MCP session. Sessionless calls get `session_not_found`. Call `initialize` first. Then send its Mcp-Session-Id header. Stdio is unchanged.
 
 On Windows, stop gateways and close Codex and Claude Code first. Close the programs named by a deferred update. Rerun it. `dot_bridge version --json` reports any mixed launchers during rollback.
 

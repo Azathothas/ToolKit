@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Manage cloud workers and snapshots. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check slot lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=34d3601e053576d473ef1ff7f06cee34891c49f2e9e7fd1d25c3dfc5f51cd9a4 -->
+<!-- bridge-sha256: PinnedSha256=e0f6e3604bd9222e5c11fa3fcc13cb03abee8caf11ed55a5f18bdfacc5061e38 -->
 
 # dot-bridge-cloud
 
@@ -17,7 +17,7 @@ Older Windows installs upgrade with the release's `install.ps1 -Ref dot-bridge-v
 
 Upgrading from 0.1.15? Run `dot_bridge update` again for profile repairs. Register older custom Claude profiles again with `install-mcp`.
 
-Behaviour change in 0.2.0: over HTTP, every `env_*` tool now refuses a request outside an initialized MCP session with `session_not_found`. Before, headerless requests of one bearer shared one empty session. Call `initialize` and send its Mcp-Session-Id header. Stdio is unchanged.
+0.2.0 changes the `env_*` tools over HTTP. Each call needs an initialized MCP session. Sessionless calls get `session_not_found`. Call `initialize` first. Then send its Mcp-Session-Id header. Stdio is unchanged.
 
 On Windows, stop gateways and close Codex and Claude Code first. Close the programs named by a deferred update. Rerun it. `dot_bridge version --json` reports any mixed launchers during rollback.
 
