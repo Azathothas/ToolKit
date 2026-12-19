@@ -131,11 +131,14 @@ ACTORS = (
     "reap-dry",
     "target",
     "pending-status",
+    "pending-compute-status",
+    "timer-owner",
     "inventory",
     "forget",
     "gc",
 )
 OUTSIDE_LOCK = {
+    "portal-open",
     "inventory-config",
     "direct-env",
     "inventory",
@@ -153,7 +156,9 @@ OUTSIDE_LOCK = {
     ("path", "first"),
     [
         *itertools.product(ACTORS, EVENTS),
-        *itertools.product(("inventory-config", "direct-env"), ("proof", "ownership_refusal")),
+        *itertools.product(
+            ("inventory-config", "direct-env", "portal-open", "certify-open"), ("proof", "ownership_refusal")
+        ),
     ],
 )
 def test_ordered_evidence(tmp_path, monkeypatch, path, restart, first):
@@ -338,6 +343,26 @@ def run_actor(path, manager, monkeypatch, during_read):
                     monkeypatch.setattr(admission, "authorize", prepared)
                     monkeypatch.setattr(rendezvous, "prepare", unavailable)
                 session.proxy(manager, HANDLE + ".dbr", transport)
+        elif path in ("portal-open", "certify-open"):
+            row["compute"]["ssh"]["origin"] = "https://fixture.chatgpt.site"
+            token = admission.issue(row["compute"], "certify" if path == "certify-open" else "session")
+            manager._store(HANDLE, row)
+            manager.lock = SimpleNamespace(acquire=lambda **kwargs: nullcontext())
+            manager.asb = object()
+            monkeypatch.setenv(session.TICKET_ENV, token)
+            monkeypatch.setattr(session.compute_keys, "directory", lambda *a: nullcontext())
+            monkeypatch.setattr(session, "portal_token", lambda directory: "fixture")
+
+            def open_portal(*args):
+                try:
+                    during_read()
+                except BridgeError as exc:
+                    exc.status_code = 403
+                    raise
+                finished()
+
+            monkeypatch.setattr(session.compute_transport, "portal_socket", open_portal)
+            session.proxy(manager, HANDLE, "portal")
         elif path == "rendezvous":
             monkeypatch.setattr(rendezvous.compute_keys, "directory", lambda *a: nullcontext())
             monkeypatch.setattr(rendezvous, "local", lambda *a: None)
@@ -375,6 +400,15 @@ def run_actor(path, manager, monkeypatch, during_read):
         elif path == "target":
             monkeypatch.setattr(draft, "access", guest_read)
             env_access.Environments.target(manager, HANDLE)
+        elif path == "timer-owner":
+            monkeypatch.setattr(draft, "proof", guest_read)
+            env_access.Environments._check_lease(manager, HANDLE, row)
+        elif path == "pending-compute-status":
+            row["state"] = "cleanup_pending"
+            manager._store(HANDLE, row)
+            monkeypatch.setattr(lifecycle, "check_row", lambda *args: None)
+            monkeypatch.setattr(draft, "proof", guest_read)
+            lifecycle.command(manager, "status", HANDLE)
         elif path in ("pending-status", "forget", "gc"):
             monkeypatch.setattr(draft, "proof", guest_read)
             if path == "pending-status":
