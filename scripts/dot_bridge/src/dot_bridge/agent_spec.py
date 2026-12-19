@@ -52,7 +52,7 @@ QUEUE_TIMEOUT_DEFAULT_S = 300
 # A managed tool loop runs much longer than a text answer (QA round 3: slow turns died at 240 s).
 MANAGED_TIMEOUT_DEFAULT_S = 900
 SPAWN_TIMEOUT_MAX_S = 1800
-TIMEOUT_DESCRIPTION = "Model seconds after admission."
+TIMEOUT_DESCRIPTION = "Model time from admission."
 TURN_CLOCK = (
     "The timeout starts at admission or after staging, whichever comes later. "
     "It sets an approximate limit on model time. Cancellation and cleanup can take longer."
@@ -345,7 +345,7 @@ def spawn_description() -> str:
         "Start Dot workers (Dot credits) or opt-in Codex workers: "
         f"{'+'.join(SOLO_INPUTS)} or {BATCH_INPUT} (<first assignment>-batch). "
         f"{MAX_ASSIGNMENTS}/spawn, {MAX_RUNNING_WORKERS} running/session, "
-        f"{fork_concurrency()} forking/profile. Retry: request_key."
+        f"{fork_concurrency()} forking/profile. Lost reply? Reuse request_key."
     )
 
 
@@ -361,7 +361,7 @@ def client_platform() -> str:
 
 TURN_RULE = "Turn numbers count across the batch."
 SEND_DESCRIPTION = "Send batch turn (request_key)."
-LIST_DESCRIPTION = "List workers and unread turns."
+LIST_DESCRIPTION = "List workers & unread turns."
 
 
 WAIT_PREVIEW_CHARS = 160
@@ -515,7 +515,7 @@ REMOTE_RESULT_DESCRIPTION = (
     _RESULT_OPTIONS + "file_output_disabled? Get extract_files content. Save full_answer/page_only."
 )
 ADOPT_DESCRIPTION = "Take orphan ownership."
-CLOSE_DESCRIPTION = "Close and archive."
+CLOSE_DESCRIPTION = "Close & archive."
 CAPABILITIES_DESCRIPTION = "Check models/roots (refresh=true)."
 
 
@@ -586,16 +586,16 @@ def server_instructions(
         else "Check roots before writing. "
     )
     guide = (
-        "Dot workers or opt-in Codex workers. Dot credits are the default. "
+        "Dot worker delegation or opt-in Codex workers. Dot credits are the default. "
         + codex
         + "Check agent_capabilities (managed: refresh=true). "
         + files
-        + f"{MAX_ASSIGNMENTS}/agent_spawn. "
-        f"Bridge limit: {MAX_RUNNING_WORKERS} running workers in one MCP session. "
+        + f"Bridge limits: {MAX_ASSIGNMENTS}/agent_spawn. "
+        f"agent_list: {MAX_RUNNING_WORKERS} running/MCP session. "
         f"{fork_concurrency()} forks/profile across processes. Session queue ranks. Sampled ETA. "
         f"agent_wait \u2264{max_wait}s. needs_input: agent_send. "
-        f"agent_result: {page_chars} characters/page. "
-        "Verify route and settings. agent_adopt after exit. Export before agent_close."
+        f"agent_result: {page_chars} chars/page. "
+        "Verify route, fallback and settings. agent_adopt after exit. Export before agent_close."
     )
     return INDEX + "\n" + guide if tool_set == "full" else guide
 
