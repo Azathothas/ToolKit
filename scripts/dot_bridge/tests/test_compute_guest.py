@@ -77,6 +77,7 @@ def test_enroll_sends_only_a_one_use_key_to_the_guest_stdin(monkeypatch, persist
     )
     api = service.require_api.return_value
     api.tagged_devices.return_value = []
+
     def scoped_mint(tag, **options):
         assert tag == "tag:compute"
         if options.get("enrollment_id") and not persistent:

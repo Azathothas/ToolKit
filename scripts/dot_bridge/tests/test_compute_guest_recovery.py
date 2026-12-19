@@ -137,13 +137,14 @@ def test_host_setup_failure_preserves_guest(lease, monkeypatch):
     assert lease.m.record(HANDLE)["compute"]["host_setup"]["ok"] is False
 
 
-@pytest.mark.parametrize("host_ok,guest_ok", [(False, True), (True, False)])
+@pytest.mark.parametrize("host_ok,guest_ok", [(False, True), (True, False), (True, True)])
 def test_host_plan_observes_its_own_route(lease, monkeypatch, host_ok, guest_ok):
     from dot_bridge import compute_draft as draft
 
     row = admitted_row(lease)
     m = row["compute"]
     m.update(host_ssh={"port": 1234}, guest_options={}, guest_node={"node_sha": "fixture"})
+    monkeypatch.setattr(admission.time, "time", lambda: row["create_at"])
     m["routes"].update(portal={"ok": guest_ok}, tailnet={"ok": True})
     m["checks"].update(guest_tls={"ok": True}, guest_tailnet={"ok": True})
     lease.m._store(HANDLE, row)
@@ -158,6 +159,15 @@ def test_host_plan_observes_its_own_route(lease, monkeypatch, host_ok, guest_ok)
     out, code = admission.connect(lease.m, args)
     assert (code == 0) == host_ok and bool(out["ssh_argv"]) == host_ok
     assert ssh.call_args.kwargs["host_plane"]
+    if host_ok:
+        base_plan = admission.derive(lease.m, HANDLE, row)
+        argv = [*admission.prefix(lease.m), "ssh", HANDLE, "--host", "--route", "portal"]
+        base_plan.update(
+            execution_target="container", ssh_argv=argv, next_argv=argv, attach_argv=None, route_chosen="portal"
+        )
+        for key, value in base_plan.items():
+            assert out[key] == value, key
+        assert out["host_route"]["ok"]
 
 
 @pytest.mark.parametrize(
@@ -287,3 +297,221 @@ def test_pending_join_cannot_certify_absence_from_an_empty_name_search(lease, mo
     with pytest.raises(BridgeError):
         node.retire(lease.m, HANDLE, lease.row)
     assert record["device_ref"] == "n1" and not record.get("verified_gone")
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        "none",
+        "pending",
+        "enrolled",
+        "renamed",
+        "legacy",
+        "ephemeral",
+        "persistent",
+        "undispatched",
+        "pending-ephemeral",
+    ],
+)
+@pytest.mark.parametrize("terminal", [False, True], ids=["teardown", "terminal-recovery"])
+@pytest.mark.parametrize("listing", ["present", "renamed", "absent", "offline"])
+def test_retirement_interleavings(lease, monkeypatch, state, terminal, listing):
+    tag, marker, device = "tag:test", "3" * 32, "original-id"
+    api = Mock()
+    config = SimpleNamespace(tag=tag, credentials=lambda: ("client", "fixture"))
+    service = node.tw.TailnetWorkers(lease.m.home, lease.m.asb, config, api_factory=lambda _: api, pc=Mock())
+    monkeypatch.setattr(node, "workers", lambda _: service)
+    inventory = [{"nodeId": "another-id", "hostname": "unrelated" if state == "legacy" else "original"}]
+    if listing != "absent":
+        renamed = listing == "renamed" or state == "renamed"
+        inventory.append(
+            {"nodeId": device, "hostname": "new" if renamed else "original", "online": listing != "offline"}
+        )
+    api.tagged_devices.side_effect = lambda _: list(inventory)
+    api.enrollment_id.side_effect = lambda nid: marker if nid == device else None
+    api.device_status.side_effect = lambda nid: 200 if any(d["nodeId"] == nid for d in inventory) else 404
+
+    def delete(nid):
+        assert nid == device
+        inventory[:] = [d for d in inventory if d["nodeId"] != nid]
+        return 204
+
+    api.delete_device.side_effect = delete
+    row = lease.row
+    record = dict(tag=tag, host_sha=node.tw.sha("original"), key_expires=0)
+    if state != "none":
+        row["compute"]["guest_node"] = record
+    if state in ("pending", "undispatched"):
+        record.update(enrollment_id=marker, delivery="pending" if state == "pending" else "not_dispatched")
+    elif state == "pending-ephemeral":
+        record.update(persistent=False, delivery="pending")
+    elif state in ("enrolled", "renamed", "ephemeral", "persistent"):
+        record.update(device_ref=device, node_sha=node.tw.sha(device), persistent=state == "persistent")
+    lease.m._store(HANDLE, row)
+    if state == "pending-ephemeral" and not terminal:
+        status = {"Self": {"ID": device, "Tags": [tag]}}
+        monkeypatch.setattr(guest, "direct", Mock(return_value=dict(exit_code=0, stdout=json.dumps(status))))
+    else:
+        monkeypatch.setattr(guest, "direct", Mock(side_effect=AssertionError("unattributed guest read")))
+    pending = (
+        state == "legacy"
+        or (state == "pending" and listing == "absent")
+        or (state == "pending-ephemeral" and (terminal or listing == "absent"))
+    )
+    if pending:
+        with pytest.raises(BridgeError):
+            node.retire(lease.m, HANDLE, row, terminal=terminal)
+    else:
+        node.retire(lease.m, HANDLE, row, terminal=terminal)
+    verified = not pending and state not in ("none", "undispatched")
+    assert bool(record.get("verified_gone")) == verified
+    if verified:
+        api.device_status.assert_called_with(device)
+    assert api.delete_device.call_count == int(verified and listing != "absent")
+    assert inventory[0]["nodeId"] == "another-id"
+
+
+def test_old_false_removal_receipt_reopens(lease, monkeypatch):
+    record = dict(tag="tag:test", host_sha=node.tw.sha("old"), key_expires=0, verified_gone=True)
+    lease.row["compute"]["guest_node"] = record
+    lease.m._store(HANDLE, lease.row)
+    monkeypatch.setattr(node, "workers", Mock())
+    with pytest.raises(BridgeError):
+        node.retire(lease.m, HANDLE, lease.row)
+    assert not lease.m.record(HANDLE)["compute"]["guest_node"].get("verified_gone")
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_conflicting_enrollment_options(reverse):
+    flags = ["--ephemeral-tailnet", "--persistent-tailnet"]
+    with pytest.raises(SystemExit):
+        _build_parser().parse_args(["compute", "up", *(reversed(flags) if reverse else flags)])
+
+
+def test_bake_documents_default_router_and_recovery_scopes():
+    project = Path(__file__).resolve().parents[1]
+    for path in (project / "README.md", project / "src/dot_bridge/reference.py"):
+        doc = path.read_text(encoding="utf8")
+        assert "opt-in L2 router" not in doc and "posture attribute read" in doc
+
+
+@pytest.mark.parametrize("reason", ["environment_replaced", "insufficient_lifetime"])
+def test_host_specific_refusals(lease, monkeypatch, reason):
+    from dot_bridge import compute_draft as draft
+
+    row = admitted_row(lease, host_ssh={"port": 2022})
+    member = row["compute"]
+    if reason == "environment_replaced":
+        member["replaced"] = {"changed": ["boot_id"]}
+    lease.m._store(HANDLE, row)
+    monkeypatch.setattr(draft, "access", Mock())
+    monkeypatch.setattr(session, "identity", Mock())
+    monkeypatch.setattr(session, "origin", lambda *_: member["ssh"]["origin"])
+    monkeypatch.setattr(life, "grant_deadline", lambda *_: row["create_at"] + 10)
+    args = SimpleNamespace(handle=HANDLE, route="portal", host=True, as_json=True)
+    out, code = admission.connect(lease.m, args)
+    assert code and out["reason"] == reason and out["ssh_argv"] is None
+
+
+@pytest.mark.parametrize("preferred", [False, True])
+def test_export_survives_offline_enrolled_peer(lease, monkeypatch, preferred):
+    row = lease.row
+    member = row["compute"]
+    member.update(
+        guest_options={},
+        uml_identity={"name": "guest"},
+        guest_node={
+            "device_ref": "n1",
+            "node_sha": node.tw.sha("n1"),
+            "host_sha": node.tw.sha("guest"),
+            "tag": "tag:test",
+        },
+        routes={"tailnet": {"ok": True}, "portal": {"ok": True}},
+    )
+    lease.m._store(HANDLE, row)
+    service = Mock()
+    peer = {"ID": "n1", "HostName": "guest", "Tags": ["tag:test"], "Online": False}
+    service.pc.peer.return_value = peer
+    monkeypatch.setattr(node, "workers", lambda _: service)
+    payload = zip_bytes()
+    digest = hashlib.sha256(payload).hexdigest()
+    used = []
+
+    def answer(argv):
+        if argv == checkpoint.HOME_PROBE:
+            return "/home/agent"
+        if argv[0] == "rm":
+            return ""
+        if argv[-1] == HANDLE:
+            return json.dumps(dict(bytes=len(payload), files=1, sha256=digest))
+        return base64.b64encode(payload).decode()
+
+    def direct(manager, row, argv, **kwargs):
+        used.append("exec")
+        if not preferred or argv == checkpoint.HOME_PROBE:
+            raise ConnectionError("exec unavailable")
+        return dict(exit_code=0, stdout=answer(argv))
+
+    def ssh(manager, worker, row, route, argv, **kwargs):
+        used.append(route)
+        if route == "tailnet" and not (preferred and argv == checkpoint.HOME_PROBE):
+            node.ssh_target(manager, member)
+        return SimpleNamespace(returncode=0, stdout=answer(argv).encode())
+
+    monkeypatch.setattr(guest, "direct", direct)
+    monkeypatch.setattr(session, "ssh", ssh)
+    receipt = checkpoint.copy_outputs(lease.m, HANDLE, row)
+    assert Path(receipt["path"]).read_bytes() == payload
+    assert used[:3] == ["exec", "tailnet", "tailnet" if preferred else "portal"]
+    if preferred:
+        assert used[3] == "exec"
+    peer["ID"] = "other"
+    with pytest.raises(BridgeError):
+        node.ssh_target(lease.m, member)
+
+
+def test_timer_retries_ownership_and_rereads_ambiguous_renewal(lease, monkeypatch):
+    from dot_bridge import env_access
+
+    row = lease.row
+    row.update(create_at=100)
+    row["compute"].update(ttl_seconds=8000, grant=1000, guest_options={})
+    lease.m._store(HANDLE, row)
+    now = [975.0]
+    monkeypatch.setattr(env_access, "time", SimpleNamespace(time=lambda: now[0], monotonic=life.time.monotonic))
+    proof = Mock(side_effect=[ConnectionError("transient"), None])
+    monkeypatch.setattr(life, "proof", proof)
+    monkeypatch.setattr(life, "warn_guest", Mock())
+    reread = Mock(return_value=2000)
+    monkeypatch.setattr(life, "grant_deadline", reread)
+    lease.m.asb.unary.side_effect = ConnectionError("reply lost")
+    from dot_bridge import compute_draft as draft
+
+    monkeypatch.setattr(draft, "proof", Mock(return_value=(None, {"phase": "running"})))
+
+    def recheck(scope, worker, snapshot):
+        if scope == "lease":
+            lease.m._check_lease(worker, snapshot)
+
+    monkeypatch.setattr(lease.m, "_recheck", recheck)
+    stop = Mock()
+    stop.is_set.return_value = False
+    timer = env_access.ManagedRecovery(lease.m, stop)
+    tick = timer.tick
+
+    def complete_tick():
+        for task in tick():
+            task.join()
+
+    monkeypatch.setattr(timer, "tick", complete_tick)
+
+    def wait(delay):
+        assert delay > 0
+        now[0] += delay
+        return reread.called or now[0] >= 1000
+
+    stop.wait.side_effect = wait
+    timer.run()
+    assert lease.m.record(HANDLE)["compute"]["grant"] == 2000 and proof.call_count == 2
+    reread.assert_called_once()
+    lease.m.asb.unary.assert_called_once()
