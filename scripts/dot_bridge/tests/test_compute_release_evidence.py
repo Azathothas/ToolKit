@@ -118,3 +118,16 @@ def test_recertification_keeps_previously_confirmed_portal_during_tailnet_outage
     assert not admission.guest_checks_pass(member, member["checks"])
     member["checks"]["guest_tailnet"]["error_class"] = "definitive_refusal"
     assert not admission.session_admitted(member)
+
+
+@pytest.mark.parametrize(
+    "diagnostic,endpoint",
+    [
+        ("dial tcp:10.1.2.3:443 timed out", "10.1.2.3"),
+        ("connect to host fd00::1: timed out", "fd00::1"),
+        ("peer [::ffff:192.168.2.1]:443 timed out", "192.168.2.1"),
+    ],
+)
+def test_endpoint_redaction_handles_diagnostic_delimiters(diagnostic, endpoint):
+    detail = stderr_detail(diagnostic)
+    assert endpoint not in detail and "timed out" in detail

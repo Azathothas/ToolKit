@@ -14,17 +14,23 @@ import httpx
 from .errors import AsbRpcError, AuthError, BackendError, BridgeError, CloudEnvExpiredError, ObservationConflict
 
 # Include a dotted suffix for IPv4-mapped IPv6, and an optional interface zone.
-_ADDRESS = re.compile(r"(?<![\w:])(?:[0-9A-Fa-f]*:[0-9A-Fa-f:.]+(?:%[\w.-]+)?|(?:\d{1,3}\.){3}\d{1,3})(?![\w])")
+_IPV6 = re.compile(r"(?<!\w)(?:[0-9a-f]{1,4}:(?=[0-9a-f:.]*:)|::)[0-9a-f:.]*(?:%[\w.-]+)?", re.I)
+_IPV4 = re.compile(r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?!\w|\.\d)")
 
 
 def _redact_address(match):
-    value = match[0].rstrip(".")
-    punctuation = match[0][len(value) :]
-    try:
-        address = ipaddress.ip_address(value.split("%", 1)[0])
-    except ValueError:
-        return value
-    return ("[redacted]" if not address.is_global else value) + punctuation
+    literal = match[0]
+    value = literal.rstrip(".")
+    # An SSH error may append a colon directly to an unbracketed IPv6 host.
+    for candidate in (value, value.removesuffix(":")):
+        try:
+            address = ipaddress.ip_address(candidate.split("%", 1)[0])
+        except ValueError:
+            continue
+        if not address.is_global:
+            return "[redacted]" + literal[len(candidate) :]
+        break
+    return literal
 
 
 def stderr_detail(raw):
@@ -37,7 +43,7 @@ def stderr_detail(raw):
     lines = redact_text(text).strip().splitlines()
     if not lines:
         return ""
-    line = _ADDRESS.sub(_redact_address, lines[-1])
+    line = _IPV4.sub(_redact_address, _IPV6.sub(_redact_address, lines[-1]))
     if "CalledProcessError:" in line or "Command '[" in line:
         match = re.search(r"returned non-zero exit status (\d+)", line)
         return f"Child process exited with status {match[1]}." if match else "Child process failed."
