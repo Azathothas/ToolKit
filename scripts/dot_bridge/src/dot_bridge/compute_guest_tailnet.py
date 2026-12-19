@@ -18,8 +18,8 @@ def enroll(manager, worker, row, route):
     service = workers(manager)
     try:
         api = service.require_api()
-    except tw.TailnetUnavailable:
-        if persistent or member.get("guest_node"):
+    except tw.TailnetUnavailable as exc:
+        if persistent or member.get("guest_node") or exc.reason != "oauth_file_not_configured":
             raise
         return "unconfigured"
     cfg = service.config

@@ -60,7 +60,8 @@ def selection(manager, name):
 
 def observe(fn):
     try:
-        fn()
+        if fn() == "unconfigured":
+            return dict(ok=False, at=time.time(), reason="skipped_unconfigured")
         return {"ok": True, "at": time.time(), "reason": "verified"}
     except FAILURES as exc:
         if fields := getattr(exc, "route_failure", None):
@@ -370,6 +371,20 @@ def timer_check(member, row, now=None):
     return dict(ok=True, at=tick, reason="profile_timer")
 
 
+def guest_checks_pass(member, checks):
+    if "guest_options" not in member:
+        return True
+    enrollment = checks.get("guest_tailnet", {})
+    optional = not member["guest_options"].get("persistent") and not member.get("guest_node")
+    enrolled = enrollment.get("ok") is True and bool((member.get("guest_node") or {}).get("node_sha"))
+    skipped = optional and enrollment.get("reason") == "skipped_unconfigured"
+    return checks.get("guest_tls", {}).get("ok") is True and (enrolled or skipped)
+
+
+def session_admitted(member):
+    return member.get("admission") == "admitted" and guest_checks_pass(member, member.get("checks", {}))
+
+
 def derive(manager, worker, row):
     member = row["compute"]
     out = compute_lifecycle.projection(manager.home, worker, row)
@@ -399,7 +414,7 @@ def derive(manager, worker, row):
     out.update(compute_lifecycle.lifetime(row["create_at"], member["ttl_seconds"], member["grant"], time.time()))
     if out["short_grant"] or out["remaining_seconds"] <= compute_lifecycle.checkpoint_margin(row):
         out.update(state="degraded", reason="insufficient_lifetime", next_argv=pre + ["checkpoint", worker])
-    elif member.get("admission") != "admitted":
+    elif not session_admitted(member):
         # No session before one admission pass had every check pass.
         out.update(state="degraded", reason="admission_incomplete", next_argv=pre + ["up", "--resume", worker])
     elif chosen:
@@ -621,7 +636,7 @@ def _authorize(manager, host, purpose):
     entry = valid_ticket(member, token)
     if entry and entry["kind"] == "certify" and member.get("admission") in ("certifying", "admitted"):
         return worker, row
-    require(member.get("admission") == "admitted", "Lease admission incomplete.")
+    require(session_admitted(member), "Lease admission incomplete.")
     proof_ = member.get("proof") or {}
     if (entry and entry["kind"] == "session") or (
         purpose == "known-host"
@@ -692,14 +707,14 @@ def live_proof(manager, worker, row):
     rejection, which outranks an unavailable authority, so a cached proof is never used over a refusal."""
     from concurrent.futures import ThreadPoolExecutor
 
-    from .compute_draft import guest_manifest
+    from .compute_draft import lease_manifest
     from .compute_portal import host_key_pin
 
     member = row["compute"]
     env = row["environment_id"]
     tasks = {
         "proof": lambda: proof(manager, worker, row, running=True),
-        "manifest": lambda: guest_manifest(manager.service, env, expected=member["publication"]["manifest"]),
+        "manifest": lambda: lease_manifest(manager, row),
         "pin": lambda: host_key_pin(manager.service, env),
         "identity": lambda: compute_session.identity(manager, row),
         "grant": lambda: compute_lifecycle.grant_deadline(manager, row),
@@ -874,8 +889,8 @@ def commit(manager, worker, before):
     checks = {k: v for k, v in member.get("checks", {}).items() if k != "R8"}
     r8 = timer_check(member, row)
     passed = all(checks.get(f"R{i}", {}).get("ok") for i in range(1, 8)) and r8["ok"]
-    if "guest_options" in member:
-        passed = passed and all(checks.get(key, {}).get("ok") for key in ("guest_tailnet", "guest_tls"))
+    guest_passed = guest_checks_pass(member, checks)
+    passed = passed and guest_passed
     if passed:
         # The live proof fences the stored row, so nothing is changed in memory before it returns.
         evidence = AdmissionEvidence.read(manager, worker, row)
@@ -884,6 +899,12 @@ def commit(manager, worker, before):
             raise evidence.failure
         member["admission"] = "admitted"
         member.setdefault("admitted_at", time.time())
+    elif not guest_passed:
+        if member.get("admission") == "admitted":
+            member["admission_revision"] = member.get("admission_revision", 0) + 1
+        member.pop("proof", None)
+        member.pop("tickets", None)
+        member["admission"] = "incomplete"
     elif member.get("admission") != "admitted":
         member["admission"] = "incomplete"
     withdraw(member, "certify")
@@ -1029,7 +1050,7 @@ def connect(manager, args):
             member = row["compute"]
             if member.get("replaced"):
                 raise replaced_error(member)
-            require(member.get("admission") == "admitted", "Lease admission incomplete.")
+            require(session_admitted(member), "Lease admission incomplete.")
             grant = prove(manager, worker, row)
             row = manager.record(worker)
             local(manager, worker, row)

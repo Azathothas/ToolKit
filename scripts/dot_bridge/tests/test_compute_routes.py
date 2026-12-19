@@ -1405,3 +1405,19 @@ def test_timer_retains_shorter_grant_before_checkpoint_setup(lease, monkeypatch)
     assert not lease.m._check_lease(HANDLE, row)
     member = lease.m.record(HANDLE)["compute"]
     assert member["grant"] == now + 25 and "proof" not in member
+
+
+@pytest.mark.parametrize("failure", ["guest_tls", "guest_tailnet"])
+def test_failed_guest_recertification_withdraws_authority(lease, failure):
+    row = admitted_row(lease, guest_options={}, guest_node={"node_sha": "existing-device"})
+    member = row["compute"]
+    for name in ("guest_tls", "guest_tailnet"):
+        member["checks"][name] = {"ok": name != failure}
+    admission.issue(member, "session")
+    lease.m._store(HANDLE, row)
+    assert admission.derive(lease.m, HANDLE, row)["ssh_argv"] is None
+    with pytest.raises(BridgeError, match="admission incomplete"):
+        admission.authorize(lease.m, HANDLE, purpose="known-host")
+    saved = admission.commit(lease.m, HANDLE, row)["compute"]
+    assert saved["admission"] == "incomplete" and not saved.get("tickets")
+    assert saved["admission_revision"] == 1

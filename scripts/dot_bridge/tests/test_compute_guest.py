@@ -154,3 +154,16 @@ def test_canonical_name_resolves_for_reap_without_touching_another_lease(monkeyp
     report, code = compute_lifecycle.command(manager, "reap", NAME + ".dbr", dry_run=True)
     assert code == 0 and report["handle"] == HANDLE
     manager.record.assert_called_with(HANDLE)
+
+
+@pytest.mark.parametrize("configured", [False, True])
+def test_optional_enrollment_only_skips_absent_credentials(monkeypatch, configured):
+    from dot_bridge.compute_admission import observe
+
+    workers = Mock()
+    reason = "oauth_file_invalid" if configured else "oauth_file_not_configured"
+    workers.require_api.side_effect = node.tw.TailnetCredentialError(reason, "fixture")
+    monkeypatch.setattr(node, "workers", lambda _: workers)
+    verdict = observe(lambda: node.enroll(Mock(), HANDLE, {"compute": {"guest_options": {}}}, "portal"))
+    assert verdict["ok"] is False
+    assert (verdict["reason"] == "skipped_unconfigured") is (not configured)

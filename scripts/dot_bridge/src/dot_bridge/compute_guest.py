@@ -133,8 +133,8 @@ def command(manager, args):
             previous = member.get("uml_identity")
             require(previous in (None, observed), "The recorded UML identity changed.")
             member["uml_identity"] = observed
-            if args.net:
-                member["guest_net"] = args.net
+            if data.get("network") in {"passt", "podnet"}:
+                member["guest_net"] = data["network"]
             manager._store(worker, row)
             data = {k: v for k, v in data.items() if k not in {"machine_id", "host_key"}}
             data["host_fingerprint"] = compute_keys.fingerprint(observed["host_key"])
