@@ -52,6 +52,37 @@ class GuestRecovery(unittest.TestCase):
         ):
             daemon.start(handle, "fixture client")
 
+    def test_responsive_daemon_requires_confined_descriptors(self):
+        daemon = module(BRIDGE / "cloud_worker/lease-sshd.py")
+        handle = "env-" + "a" * 32
+        lease = self.home / ".local/state/dot-bridge-cloud-worker/leases" / handle
+        lease.mkdir(mode=0o700, parents=True)
+        lease.parent.chmod(0o700)
+        (lease / "host").touch()
+        (lease / "sshd_config").write_text("Port 2022\n")
+        (lease / "sshd.log").touch(mode=0o600)
+        (lease / "sshd.pid").write_text(str(os.getpid()))
+        original_read = Path.read_text
+
+        def read(path, *args, **kwargs):
+            if path == Path(f"/proc/{os.getpid()}/comm"):
+                return "sshd"
+            return original_read(path, *args, **kwargs)
+
+        with (
+            patch.object(Path, "read_text", read),
+            patch.object(daemon.pwd, "getpwuid", return_value=Mock(pw_dir=str(self.home), pw_name="agent")),
+            patch.object(daemon.os, "geteuid", return_value=1000),
+            patch.object(daemon.os, "umask"),
+            patch.object(daemon, "ed25519", side_effect=lambda value: value),
+            patch.object(daemon, "probe", return_value=True),
+            patch.object(daemon.subprocess, "run"),
+            patch.object(daemon.subprocess, "check_output", return_value="fixture aG9zdA=="),
+            self.assertRaisesRegex(ValueError, "unconfined"),
+        ):
+            daemon.start(handle, "fixture client")
+        self.assertFalse((lease / "listener.json").exists())
+
     def test_restore_helper_directory(self):
         managed = module(KIT / "managed.py")
         prefix = self.home / ".dtn"

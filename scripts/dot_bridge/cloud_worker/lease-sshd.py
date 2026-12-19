@@ -164,7 +164,8 @@ def start(handle, client):
             raise ValueError("Invalid lease SSH port")
         argv = [SSHD, "-f", str(config)]
         subprocess.run([*argv, "-t"], check=True, stdin=subprocess.DEVNULL)
-        if not probe(port, pub):
+        existing = probe(port, pub)
+        if not existing:
             with open_log(work, "sshd.log") as log:
                 proc = subprocess.Popen(
                     [*argv, "-D", "-e"],
@@ -191,6 +192,16 @@ def start(handle, client):
         fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
         if Path(f"/proc/{pid}/comm").read_text().strip() != "sshd":
             raise RuntimeError("Lease listener process changed")
+        if existing:
+            with open_log(work, "sshd.log") as log:
+                expected = os.fstat(log.fileno())
+                descriptors = Path(f"/proc/{pid}/fd")
+                stdout = (descriptors / "1").stat()
+                stderr = (descriptors / "2").stat()
+                if not os.path.samestat(stderr, expected) or not (
+                    os.path.samestat(stdout, expected) or os.path.samestat(stdout, os.stat(os.devnull))
+                ):
+                    raise ValueError("unconfined lease daemon output")
         binding = dict(lease=handle, port=port, pid=pid, birth=fields[19])
         write(work / "listener.json", json.dumps(binding))
         digest = hashlib.sha256(base64.b64decode(pub.split()[1])).digest()

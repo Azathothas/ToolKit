@@ -79,7 +79,9 @@ def verify_publication(manager, config_id, cfg, published, spec):
 # Only already allocated leases can use these reviewed recipe/relay pairs.
 # 9cdc862 was the last publication before guest assets were added.
 DUAL_PLANE_RECIPE = "435ef46e460bca190cd67a57532172450b74f3496b260fa71dfa005e68f7cd63"
+GUEST_DEFAULTS_RECIPE = "b411075cc9f26f5f8e30cfef06171bd8c30bfc318256968bf1ae38ee270dda9b"
 PRIOR_LEASE_RECIPES = {
+    GUEST_DEFAULTS_RECIPE: ("8294bf522806f1d91618bf6802ac6f8c29b50b14ca13192ab8d068ca800e3c19", True),
     DUAL_PLANE_RECIPE: ("8294bf522806f1d91618bf6802ac6f8c29b50b14ca13192ab8d068ca800e3c19", True),
     # (relay pin, include guest assets in the manifest inventory)
     "c2675f21eb0b158666ef42e9158e0c62e3fc44a82bbc8b02cab72e28f61770d7": (
@@ -101,7 +103,10 @@ def prior_recipe(member):
 
 
 def legacy_guest_relay(member):
-    return bool(prior_recipe(member)) and member["publication"]["recipe"] != DUAL_PLANE_RECIPE
+    return bool(prior_recipe(member)) and member["publication"]["recipe"] not in (
+        DUAL_PLANE_RECIPE,
+        GUEST_DEFAULTS_RECIPE,
+    )
 
 
 def lease_manifest(manager, row):
