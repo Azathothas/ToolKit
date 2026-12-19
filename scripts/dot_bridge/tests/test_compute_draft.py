@@ -987,10 +987,32 @@ def test_existing_plain_publication_selects_bound_relay(lease, monkeypatch):
     f.m._store(HANDLE, f.row)
     compute.access(f.m, HANDLE, f.row)
     assert relay in f.m.service.execute.call_args_list[0].args[1]
+    from test_compute_routes import admitted_row
+
+    from dot_bridge import compute_admission as admission
+    from dot_bridge import compute_maintenance, compute_session
+
+    f.cfg["name"] = cloud.COMPUTE_CONFIG_NAME
+    f.row["compute"]["publication"]["name"] = f.cfg["name"]
+    row = admitted_row(f)
+    monkeypatch.setattr(compute_maintenance, "spawn", lambda _: None)
+    # Keep the remote daemon and transport synthetic. The actual resume, access, grant,
+    # version-bound verifier, timer, commit and status paths run against the saved lease.
+    f.m.asb.unary.return_value = {
+        "spec": {"installScript": script, "leaseExpiresAt": {"seconds": int(row["compute"]["grant"])}}
+    }
+    monkeypatch.setattr(
+        compute_session, "setup", lambda manager, handle, record: compute.access(manager, handle, record)
+    )
+    monkeypatch.setattr(admission, "certification", lambda *args: True)
+    monkeypatch.setattr(admission, "live_proof", lambda *args: ({"boot_id": "boot-1"}, row["compute"]["grant"]))
+    resumed, code = admission.launch(f.m, SimpleNamespace(resume=HANDLE, config_name=f.cfg["name"]))
+    assert code == 0 and resumed["state"] == "ready"
     collection(f, zip_bytes())
     copy, code = life.command(f.m, "checkpoint", HANDLE)
     assert code == 0 and Path(copy["checkpoint"]["path"]).is_file()
     with pytest.raises(BridgeError):
         compute.verify_publication(f.m, f.cfg["id"], f.cfg, f.row["compute"]["publication"], cloud.build_spec())
     monkeypatch.setattr(f.m, "_wait", lambda *a, **kw: {"phase": "deleted"})
-    assert f.m.stop(HANDLE)["phase"] == "deleted"
+    retired, code = life.command(f.m, "down", HANDLE)
+    assert code == 0 and retired["retirement"]["lease_absent"]

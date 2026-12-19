@@ -191,6 +191,38 @@ def copy_outputs(manager, worker, row):
         _export_route.reset(reset)
 
 
+def cached_part(cache, index, expected, fetch, hashes):
+    """A partial transfer can resume only verified blocks of the same immutable archive."""
+    leaf = f"part-{index}"
+    if index < len(hashes):
+        try:
+            info = cache.inspect(leaf)
+            with os.fdopen(cache.open_file(leaf), "rb") as stream:
+                cache.verify_file(leaf, stream.fileno(), info, single_link=True)
+                block = stream.read(expected + 1)
+                cache.verify_file(leaf, stream.fileno(), info, single_link=True)
+            if len(block) == expected and hashlib.sha256(block).hexdigest() == hashes[index]:
+                return block
+        except FileNotFoundError:
+            pass
+    block = fetch()
+    require(len(block) == expected, "Incomplete checkpoint transfer.")
+    with cache.stage(leaf, block, overwrite=True) as (publish, _):
+        publish()
+    return block
+
+
+def clear_parts(cache):
+    cache.verify()
+    for entry in cache.path.iterdir():
+        if re.fullmatch(r"part-[0-9]+", entry.name):
+            cache.verify()
+            if os.name == "nt":
+                entry.unlink()
+            else:
+                os.unlink(entry.name, dir_fd=cache.fd)
+
+
 def _copy_outputs(manager, worker, row):
     compute = row["compute"]
     declared = paths(compute.get("outputs", ["outputs"]))
@@ -236,10 +268,29 @@ def _copy_outputs(manager, worker, row):
             leaf = "checkpoint-1.zip" if previous == str(dest.path / "checkpoint-0.zip") else "checkpoint-0.zip"
             digest = hashlib.sha256()
             part = compute_checkpoint_guest.PART
-            with tempfile.TemporaryFile(dir=dest.path) as stage:
+            from contextlib import nullcontext
+
+            resumable = "guest_options" in compute
+            cache_dir = (
+                pinned_parent(home, [*dirs, "transfer"], home.lstat(), create=True) if resumable else nullcontext()
+            )
+            with cache_dir as cache, tempfile.TemporaryFile(dir=dest.path) as stage:
+                progress = compute.get("copy_progress") or {}
+                if cache and progress.get("archive") != info["sha256"]:
+                    clear_parts(cache)
+                    progress = {"archive": info["sha256"], "hashes": []}
+                    compute["copy_progress"] = progress
+                    manager._store(worker, row)
                 for index in range(math.ceil(size / part)):
                     expected = min(part, size - part * index)
-                    block = read_part(manager, worker, row, remote + "/" + str(index), expected)
+
+                    def fetch(index=index, expected=expected):
+                        return read_part(manager, worker, row, remote + "/" + str(index), expected)
+
+                    block = cached_part(cache, index, expected, fetch, progress["hashes"]) if cache else fetch()
+                    if cache and index == len(progress["hashes"]):
+                        progress["hashes"].append(hashlib.sha256(block).hexdigest())
+                        manager._store(worker, row)
                     require(len(block) == expected, "Incomplete checkpoint transfer.")
                     stage.write(block)
                     digest.update(block)
@@ -249,6 +300,10 @@ def _copy_outputs(manager, worker, row):
                 with dest.stage(leaf, stage, overwrite=True) as (publish, _):
                     local(manager, worker, row)
                     publish()
+                if cache:
+                    clear_parts(cache)
+                    compute.pop("copy_progress", None)
+                    manager._store(worker, row)
             return dict(
                 sha256=info["sha256"],
                 files=info["files"],

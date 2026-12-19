@@ -245,8 +245,11 @@ def setup(manager, worker, row):
     if "guest_options" in row["compute"]:
         platform_key = access(manager, worker, row, refresh_guest=True)
         from . import compute_guest
+        from .compute_draft import prior_recipe
 
         compute_guest.setup(manager, worker, row, platform_key)
+        if prior_recipe(row["compute"]):
+            return
         return setup_container(manager, worker, row, platform_key, host_plane=True)
     return setup_container(manager, worker, row, access(manager, worker, row))
 
@@ -256,6 +259,8 @@ def setup_container(manager, worker, row, platform_key, *, host_plane=False):
     receipt = json.loads(shell(manager, row, ["sh", "-c", START, "_", worker, public]))
     host = receipt["host_key"]
     host_pin = compute_keys.fingerprint(host)
+    if host_plane:
+        require(host != row["compute"]["ssh"]["host_key"], "Container and guest SSH identities coincide.")
     require(
         receipt.get("handle") == worker and receipt.get("fingerprint") == host_pin != platform_key,
         "Lease daemon identity conflicts with platform SSH.",
@@ -298,8 +303,7 @@ def start_portal(manager, worker, row):
     local(manager, worker, row)
     with compute_keys.directory(manager.home, worker) as directory:
         try:
-            with os.fdopen(directory.open_file("portal-token"), "r", encoding="ascii") as stream:
-                token = stream.read(65)
+            token = portal_token(directory)
         except FileNotFoundError:
             token = lease_token()
             with directory.stage("portal-token", token.encode(), overwrite=False) as (publish, _):
@@ -310,8 +314,13 @@ def start_portal(manager, worker, row):
     port = compute_transport.port_number(row)
     info = row["compute"]["ssh"]
     if "guest_options" in row["compute"]:
+        from .compute_draft import prior_recipe
         from .compute_guest import KIT, execute
 
+        host_options = []
+        if not prior_recipe(row["compute"]):
+            endpoint = row["compute"]["host_ssh"]
+            host_options = [str(endpoint["port"]), str(endpoint["pid"]), endpoint["birth"]]
         execute(
             manager,
             row,
@@ -325,9 +334,7 @@ def start_portal(manager, worker, row):
                 str(info["pid"]),
                 info["birth"],
                 hashlib.sha256(bytes.fromhex(token)).hexdigest(),
-                str(row["compute"]["host_ssh"]["port"]),
-                str(row["compute"]["host_ssh"]["pid"]),
-                row["compute"]["host_ssh"]["birth"],
+                *host_options,
             ],
             30,
         )
@@ -406,7 +413,9 @@ def proxy_command(argv):
 
 
 def portal_token(directory):
+    info = directory.inspect("portal-token")
     with os.fdopen(directory.open_file("portal-token"), "r", encoding="ascii") as stream:
+        directory.verify_file("portal-token", stream.fileno(), info, single_link=True)
         token = stream.read(65)
     require(re.fullmatch("[a-f0-9]{64}", token), "Invalid portal token.")
     return token
@@ -551,12 +560,9 @@ def ssh_invocation(manager, worker, row, route, command, *, tty=False, identity=
             host = ssh_target(manager, row["compute"])
         path = (client.parent / "known_hosts").as_posix()
         require('"' not in path, "Cannot quote the local SSH pin file.")
-        options = [
-            f'UserKnownHostsFile="{path.replace("%", "%%")}"',
-            "HostKeyAlias=" + alias,
-            *(["Port=2222"] if enrolled else [options[0]]),
-            *options[3:],
-        ]
+        direct_options = [f'UserKnownHostsFile="{path.replace("%", "%%")}"', "HostKeyAlias=" + alias]
+        direct_options.append("Port=2222" if enrolled else options[0])
+        options = [*direct_options, *options[3:]]
     argv = [compute_keys.binary("ssh"), "-F", "none", "-tt" if tty else "-T"]
     for option in options:
         argv.extend(["-o", option])

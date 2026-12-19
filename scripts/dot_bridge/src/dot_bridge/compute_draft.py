@@ -57,6 +57,8 @@ def verify_publication(manager, config_id, cfg, published, spec):
     """An allocated lease retains its operator receipt across diagnostic history refreshes."""
     require(
         isinstance(published, dict)
+        and isinstance(spec.install_script, str)
+        and isinstance(field(cfg, "install_script"), str)
         and cfg.get("id") == published.get("config") == config_id
         and identity(cfg.get("name"))
         and cfg["name"] == published.get("name")
@@ -74,9 +76,9 @@ def verify_publication(manager, config_id, cfg, published, spec):
     return published
 
 
-# Only already allocated plain leases can use these reviewed recipe/relay pairs.
+# Only already allocated leases can use these reviewed recipe/relay pairs.
 # 9cdc862 was the last publication before guest assets were added.
-PRIOR_PLAIN_RECIPES = {
+PRIOR_LEASE_RECIPES = {
     # (relay pin, include guest assets in the manifest inventory)
     "c2675f21eb0b158666ef42e9158e0c62e3fc44a82bbc8b02cab72e28f61770d7": (
         "e14256189186b3350cd1f1130d78e510c4524ecd34d572053d3dbd857cfdc474",
@@ -89,14 +91,16 @@ PRIOR_PLAIN_RECIPES = {
 }
 
 
-def prior_plain_recipe(member):
-    if "guest_options" not in member:
-        return PRIOR_PLAIN_RECIPES.get((member.get("publication") or {}).get("recipe"))
+def prior_recipe(member):
+    recipe = PRIOR_LEASE_RECIPES.get((member.get("publication") or {}).get("recipe"))
+    if recipe and ("guest_options" not in member or recipe[1]):
+        return recipe
+    return None
 
 
 def lease_manifest(manager, row):
     member = row["compute"]
-    recipe = prior_plain_recipe(member)
+    recipe = prior_recipe(member)
     options = {"prior_recipe": recipe} if recipe else {}
     return guest_manifest(manager.service, row["environment_id"], expected=member["publication"]["manifest"], **options)
 
@@ -203,7 +207,7 @@ def proof(manager, worker, row, *, running=False):
     service = ConfigService(manager.asb)
     cfg = service.read(config)
     spec = build_spec()
-    if prior_plain_recipe(receipt):
+    if prior_recipe(receipt):
         from dataclasses import replace
 
         # verify_publication independently hashes the live script against the pinned receipt.
@@ -317,6 +321,10 @@ def stop(manager, worker, row):
     if guest:
         _, observed = proof(manager, worker, row)
         terminal_loss = observed.get("phase") == "deleted"
+        if terminal_loss and row["compute"].get("guest_node"):
+            from .compute_guest_tailnet import retire
+
+            retire(manager, worker, row)
     if row["compute"].get("checkpoint_required"):
         from .compute_checkpoint import copy_outputs, incomplete_final_copy, verified_final_copy
 
@@ -333,7 +341,7 @@ def stop(manager, worker, row):
             manager._store(worker, row)
 
     rev, status = proof(manager, worker, row)
-    if row["compute"].get("guest_node"):
+    if not terminal_loss and row["compute"].get("guest_node"):
         from .compute_guest_tailnet import retire
 
         retire(manager, worker, row)

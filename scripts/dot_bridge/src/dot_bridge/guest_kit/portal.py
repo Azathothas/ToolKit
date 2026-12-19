@@ -1,5 +1,6 @@
 """Run on the container as its login user. Rebind only this lease's certified relay."""
 
+import hashlib
 import json
 import os
 import re
@@ -67,7 +68,34 @@ def listening(proc):
     return False
 
 
-def start(lease, origin, pid, birth, verifier, host_port, host_pid, host_birth):
+def relay_credentials(root, verifier, legacy):
+    if not re.fullmatch("[a-f0-9]{64}", verifier):
+        raise ValueError("invalid portal verifier")
+    if not legacy:
+        return {"DBRELAY_LEASE_TOKEN": "", "DBRELAY_TOKEN_SHA256": verifier}
+    # Already provisioned portals on the previous guest recipe compare the token itself.
+    # Read the original single-link private file, never reopen it for writing.
+    directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
+        with os.fdopen(os.open("portal-token", flags, dir_fd=directory), "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_nlink != 1
+                or info.st_uid != os.getuid()
+                or info.st_mode & 0o077
+            ):
+                raise ValueError("unsafe original portal credential")
+            raw = stream.read(65)
+    finally:
+        os.close(directory)
+    if not re.fullmatch(rb"[a-f0-9]{64}", raw) or hashlib.sha256(bytes.fromhex(raw.decode())).hexdigest() != verifier:
+        raise ValueError("original portal credential changed")
+    return {"DBRELAY_LEASE_TOKEN": raw.decode(), "DBRELAY_TOKEN_SHA256": ""}
+
+
+def start(lease, origin, pid, birth, verifier, *host):
     if not re.fullmatch(r"env-[a-f0-9]{32}", lease) or not re.fullmatch(r"https://[a-z0-9-]+\.chatgpt\.site", origin):
         raise ValueError("invalid guest portal")
     root = Path("/workspace") / lease
@@ -88,13 +116,11 @@ def start(lease, origin, pid, birth, verifier, host_port, host_pid, host_birth):
         "-birth",
         birth,
         "-uml",
-        "-host-port",
-        host_port,
-        "-host-pid",
-        host_pid,
-        "-host-birth",
-        host_birth,
     ]
+    if host:
+        host_port, host_pid, host_birth = host
+        argv.extend(["-host-port", host_port, "-host-pid", host_pid, "-host-birth", host_birth])
+    credentials = relay_credentials(root, verifier, not host)
     record = root / "guest-portal.json"
     if record.is_file():
         previous = json.loads(record.read_bytes())
@@ -118,8 +144,6 @@ def start(lease, origin, pid, birth, verifier, host_port, host_pid, host_birth):
                         raise RuntimeError("guest portal did not exit")
             finally:
                 os.close(fd)
-    if not re.fullmatch("[a-f0-9]{64}", verifier):
-        raise ValueError("invalid portal verifier")
     with open_log(root, "portal.log") as log:
         child = subprocess.Popen(
             argv,
@@ -128,7 +152,7 @@ def start(lease, origin, pid, birth, verifier, host_port, host_pid, host_birth):
             stderr=log,
             cwd=root,
             start_new_session=True,
-            env={**os.environ, "DBRELAY_LEASE_TOKEN": "", "DBRELAY_TOKEN_SHA256": verifier},
+            env={**os.environ, **credentials},
         )
     try:
         proc = Path("/proc") / str(child.pid)
