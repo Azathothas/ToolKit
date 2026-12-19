@@ -66,13 +66,27 @@ def compute_root(home: Path, asb: Any) -> Path:
     if not hasattr(asb, "auth"):
         # Injected offline clients have no external account or shared user state.
         return Path(home) / ".dot_bridge" / "compute" / "offline"
-    identity = asb.auth.read(refresh_if_expired=False).account_id
+    credentials = asb.auth.read(refresh_if_expired=False)
+    identity = credentials.account_id
     if not isinstance(identity, str) or not identity.strip():
         raise BridgeError("Cannot verify compute account.", code="environment_unverified")
-    return Path.home() / ".dot_bridge" / "compute" / hashlib.sha256(identity.encode()).hexdigest()
+    account = hashlib.sha256(identity.encode()).hexdigest()
+    base = Path.home() / ".dot_bridge" / "compute"
+    member = getattr(getattr(credentials, "claims", None), "chatgpt_user_id", None)
+    if not isinstance(member, str) or not member.strip():
+        # Unresolved identities share the historical workspace reservation.
+        return base / account
+    return base / "members" / hashlib.sha256(member.encode()).hexdigest() / account
+
+
+def workspace_root(root):
+    if root.parent.parent.name == "members":
+        return root.parents[2] / root.name
+    return root
 
 
 def draft_mutex(root):
+    root = workspace_root(root)
     _ensure_private_dir(root)
     return FileLock(str(root / "draft.lock"), timeout=15)
 
@@ -83,6 +97,10 @@ class ContainerLock:
     @classmethod
     def compute(cls, root, config_id=None):
         name = "fork" if config_id is None else "draft-" + hashlib.sha256(config_id.encode()).hexdigest()
+        workspace = workspace_root(root)
+        if config_id is not None or (workspace / name / LOCK_FILE).exists():
+            # Drafts are per configuration. Honor any outstanding pre-upgrade fork.
+            root = workspace
         return cls(root / name, durable=True)
 
     def __init__(self, home: Path, *, clock=_now, durable=False) -> None:

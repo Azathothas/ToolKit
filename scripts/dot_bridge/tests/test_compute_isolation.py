@@ -144,3 +144,20 @@ def test_inherited_go_version_cannot_open_compiler_gate(tmp_path):
     }
     result = subprocess.run([SH, posix(cwe.SOURCE_DIR / "relay/build.sh")], cwd=build, env=env, capture_output=True)
     assert result.returncode != 0 and not (build / "compiled").exists()
+
+
+def test_two_members_share_draft_claim_but_have_independent_managed_slots(tmp_path):
+    from types import SimpleNamespace
+    from dot_bridge.container_lock import ContainerLock, compute_root, workspace_root
+
+    credentials = SimpleNamespace(account_id="workspace", claims=SimpleNamespace(chatgpt_user_id="one"))
+    asb = SimpleNamespace(auth=SimpleNamespace(read=lambda **kw: credentials))
+    first = compute_root(tmp_path, asb)
+    credentials.claims.chatgpt_user_id = "two"
+    second = compute_root(tmp_path, asb)
+    assert ContainerLock.compute(first).dir != ContainerLock.compute(second).dir
+    assert ContainerLock.compute(first, "config").dir == ContainerLock.compute(second, "config").dir
+    legacy = ContainerLock.compute(workspace_root(first))
+    legacy.dir.mkdir(parents=True)
+    legacy.path.touch()
+    assert ContainerLock.compute(first).dir == ContainerLock.compute(second).dir == legacy.dir

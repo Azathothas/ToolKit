@@ -40,7 +40,7 @@ from filelock import FileLock, Timeout
 
 from .analytics import _ensure_private_dir
 from .cloud_env import EnvService, computer_environment, managed_cwd
-from .container_lock import ContainerLock, compute_root, draft_mutex
+from .container_lock import ContainerLock, compute_root, draft_mutex, workspace_root
 from .errors import AsbRpcError, BridgeError, CloudEnvBusyError, ValidationError
 from .fileio import atomic_replace
 from .upstream import current_deadline, request_deadline
@@ -2854,7 +2854,7 @@ class Environments:
         alias_slot = None
         if isinstance(recheck, str) and re.fullmatch("draft-[a-f0-9]{8}", recheck):
             root = compute_root(self.home, self.asb)
-            folders = [p for p in root.glob(recheck + "*") if re.fullmatch("draft-[a-f0-9]{64}", p.name)]
+            folders = [p for p in workspace_root(root).glob(recheck + "*") if re.fullmatch("draft-[a-f0-9]{64}", p.name)]
             entry = dict(state="owner_unverified", recovery="Draft reservation changed or is ambiguous. List it again.")
             target = None
             if len(folders) == 1 and not folders[0].is_symlink():
@@ -2947,7 +2947,7 @@ class Environments:
         root = compute_root(self.home, self.asb)
         with draft_mutex(root):
             known = self.records()
-            for folder in root.glob("draft-*"):
+            for folder in workspace_root(root).glob("draft-*"):
                 if not re.fullmatch("draft-[a-f0-9]{64}", folder.name):
                     continue
                 held = ContainerLock(folder, durable=True).holder()
