@@ -20,7 +20,7 @@
       "problem": null,
       "backup_path": null,
       "actual": null,
-      "expected": "d71be3cba9eff3d48541cd7c1bd5db0c6015534955a88ff2416d01239579312d"
+      "expected": "84d77214466edbe0940ed3187f92647518f1b1316419fc97bbebcebb3f2ed2ba"
     },
     "skills/dot-bridge-operator/SKILL.md": {
       "status": "missing",
@@ -31,7 +31,7 @@
       "problem": null,
       "backup_path": null,
       "actual": null,
-      "expected": "501c332320303915c7e2c111fc0db8c184a7c804926ab0c2dc8281eb34b5e1ee"
+      "expected": "257dabaf42cd7bc4cdcee6ebb734df67484c95dc20a087026e8d526b531e4631"
     },
     "skills/dot-bridge-cloud/SKILL.md": {
       "status": "missing",

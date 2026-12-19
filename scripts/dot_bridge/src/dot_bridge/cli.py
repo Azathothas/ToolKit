@@ -477,7 +477,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     p_act.add_argument("--dot")
     p_act.add_argument("--topic-id")
 
-    p_plug = _add("plugins", "List the plugins installed for the member this profile is signed in as.")
+    p_plug = _add("plugins", "List installed plugins visible to this profile's sign-in.")
     p_plug.add_argument("--dot", help="Validate this Dot before listing account plugins. The list covers every Dot.")
 
     p_usage = _add("usage", "Review token usage, API costs, activity and failures.")

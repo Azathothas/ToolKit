@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close Dot workers or opt-in Codex workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=d71be3cba9eff3d48541cd7c1bd5db0c6015534955a88ff2416d01239579312d -->
+<!-- bridge-sha256: PinnedSha256=84d77214466edbe0940ed3187f92647518f1b1316419fc97bbebcebb3f2ed2ba -->
 
 # dot-bridge
 
@@ -341,7 +341,7 @@ agent_list()
 
 | Fact | Value |
 | --- | --- |
-| Containers | Bridge limit: one container fork slot per workspace on this Windows user and one draft slot per owned configuration. MEASURED 2026-12-19 (forkprobe): two members of one workspace each ran two no-turn forks simultaneously. A capacity refusal delays only that slot. Check `agent_list` for `assignment_status` and `queue_position`. |
+| Containers | Bridge limit: one container fork per workspace for the bridge host's OS user and one draft slot per owned configuration. MEASURED 2026-12-19 (forkprobe): two members of one workspace each ran two no-turn forks simultaneously. A capacity refusal delays only that slot. Check `agent_list` for `assignment_status` and `queue_position`. |
 | Machine | Check `cw-session-start --status` on the named worker. The base runs as `agent` without sudo. Use `uv` or install packages in a virtual environment. |
 | Configuration | The operator's cloud worker provides `cw-session-start`, `rootbox`, `/workspace/AGENTS.md` and skills in `~/.agents/skills`. Check `settings.confirmed.*.environment_config`. Check `source` and `fallback`. An unavailable explicit selection blocks admission. |
 | Direct commands | If the fork is busy, try `dot_bridge env start --draft` on the operator host. Check the returned handle and stop it with `dot_bridge env stop --worker HANDLE`. |
@@ -504,7 +504,7 @@ Check `status` on short receipts. Detailed failures give `error_code`. Refusals 
 ## Version
 
 <!-- agent_spec:begin stamp -->
-Tool spec `a4507f906458`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
+Tool spec `5b7a75087438`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
 <!-- agent_spec:end stamp -->
 
 By default, `agent_wait` includes answer pages, which can consume thousands of characters of context. Pass `include_text=false` for a short preview and read the answer with `agent_result`. If a receipt lists `files_incomplete`, use `allow_partial=true` with `extract_files` to recover files that open and close cleanly at the top level. Content inside a malformed or incomplete block is skipped. Execute `repair_call` to request the rest.
@@ -537,7 +537,7 @@ Text clients get the refusal code, stage and correlation. Check any retry fields
 
 ### agent_adopt
 
-`Take ownership of an orphan`
+`Claim an orphan`
 
 While the owner lock remains held, recheck `agent_list` after one second. Once orphaned, call `agent_adopt` with the parent name. The bridge checks each interrupted turn and assignment. Use `agent_wait` while recovery follows active work.
 

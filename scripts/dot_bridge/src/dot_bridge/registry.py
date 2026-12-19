@@ -852,7 +852,7 @@ FILES = {
         "~/.dot_bridge/compute/{account}/fork-{hash}.lock",
         "Workers and cloud",
         "worker_plane",
-        "Per-source lock shared across profiles for this workspace on this Windows user",
+        "Per-source lock shared by the bridge host's OS user across profiles for this workspace",
     ),
     "D/workers/{hash}.acquire.lock": FileFamily(
         "D/workers/{hash}.acquire.lock", "Workers and cloud", "worker_plane", "Binding acquisition"

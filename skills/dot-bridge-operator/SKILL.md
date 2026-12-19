@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=501c332320303915c7e2c111fc0db8c184a7c804926ab0c2dc8281eb34b5e1ee -->
+<!-- bridge-sha256: PinnedSha256=257dabaf42cd7bc4cdcee6ebb734df67484c95dc20a087026e8d526b531e4631 -->
 
 # dot-bridge-operator
 
@@ -861,7 +861,7 @@ dot_bridge activity
 
 ### plugins
 
-`List the plugins installed for the member this profile is signed in as.`
+`List installed plugins visible to this profile's sign-in.`
 
 ```sh
 dot_bridge plugins
@@ -1683,7 +1683,7 @@ Check availability for `include_hidden, include_personal, profile`.
 
 ### dot_plugins
 
-`List the plugins installed for the member this profile is signed in as.`
+`List installed plugins visible to this profile's sign-in.`
 
 `dot_plugins({})`
 
@@ -2637,7 +2637,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `~/.dot_bridge/accounts/dot_worker_limit.json` | `Setup and client` | `dot_limits` | `Worker evidence and probe reservations shared by profile homes, keyed by account and user digest` |
 | `~/.dot_bridge/accounts/dot_worker_limit.json.lock` | `Setup and client` | `dot_limits` | `Serializes per-user worker evidence and probe reservations` |
 | `~/.dot_bridge/compute/{account}/draft.lock` | `Workers and cloud` | `container_lock` | `Owned draft selection lock` |
-| `~/.dot_bridge/compute/{account}/fork-{hash}.lock` | `Workers and cloud` | `worker_plane` | `Per-source lock shared across profiles for this workspace on this Windows user` |
+| `~/.dot_bridge/compute/{account}/fork-{hash}.lock` | `Workers and cloud` | `worker_plane` | `Per-source lock shared by the bridge host's OS user across profiles for this workspace` |
 | `~/.dot_bridge/compute/{account}/{slot}/cloud-cooldown.json` | `Workers and cloud` | `container_lock` | `Per-account fork and per-configuration draft slots, mutexes and cooldowns` |
 | `~/.dot_bridge/compute/{account}/{slot}/managed-container.json[.mutex]` | `Workers and cloud` | `container_lock` | `Per-account fork and per-configuration draft slots and mutexes` |
 | `~/.dot_bridge/registries/*.root` | `Workers` | `worker_plane` | `Locates local worker registries for physical thread ownership checks` |

@@ -514,7 +514,7 @@ RESULT_DESCRIPTION = _RESULT_OPTIONS + "Save full_answer/page_only (eof/hashes).
 REMOTE_RESULT_DESCRIPTION = (
     _RESULT_OPTIONS + "file_output_disabled? Get extract_files content. Save full_answer/page_only."
 )
-ADOPT_DESCRIPTION = "Take ownership of an orphan"
+ADOPT_DESCRIPTION = "Claim an orphan"
 CLOSE_DESCRIPTION = "Close by name to archive"
 CAPABILITIES_DESCRIPTION = "Check roots & models: refresh=true"
 

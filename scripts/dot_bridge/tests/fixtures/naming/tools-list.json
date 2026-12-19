@@ -728,7 +728,7 @@
     },
     {
       "name": "dot_plugins",
-      "description": "List the plugins installed for the member this profile is signed in as.",
+      "description": "List installed plugins visible to this profile's sign-in.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2383,7 +2383,7 @@
     },
     {
       "name": "agent_adopt",
-      "description": "Take ownership of an orphan",
+      "description": "Claim an orphan",
       "inputSchema": {
         "type": "object",
         "properties": {

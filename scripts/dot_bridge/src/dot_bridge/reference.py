@@ -554,7 +554,7 @@ def manual_prose(text):
         (
             "Bridge limit: one container fork slot per workspace for the bridge host's OS user. "
             "MCP processes in one profile share `$CODEX_HOME/.dot_bridge/managed-container.json`.",
-            "Profiles for one workspace for the bridge host's OS user share a container fork reservation under "
+            "For each workspace, the bridge host's OS user shares one fork reservation across profiles under "
             "`~/.dot_bridge/compute/{account}/fork/managed-container.json`. Each owned draft "
             "configuration has a separate slot.",
         ),

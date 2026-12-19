@@ -390,7 +390,7 @@ def advertisements(specs, *, http: bool, workspace: bool, remote_files: bool, su
                     **properties["workspace"],
                     "enum": ["off", "read"],
                     "description": (
-                        "Codex workers: server root."
+                        "Codex workers read --allowed-file-root"
                         if spec.name == "agent_spawn"
                         else "Read project under --allowed-file-root with an ephemeral Codex subagent, "
                         "no fallback or cross-profile access."
@@ -2041,7 +2041,7 @@ class McpDispatcher:
             ),
             ToolSpec(
                 "dot_plugins",
-                "List the plugins installed for the member this profile is signed in as.",
+                "List installed plugins visible to this profile's sign-in.",
                 {
                     "dot": {"type": "string", "description": "Validate this Dot without filtering the list."},
                     "profile": PROFILE_PROP,
