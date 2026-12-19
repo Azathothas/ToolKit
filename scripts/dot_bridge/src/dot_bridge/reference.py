@@ -1847,8 +1847,10 @@ The filesystem tools are optional overrides. DIR can also supply pinned podnet, 
 A CA or inventory change requires a new publication. The bake verifies the inputs and caches the pinned
 kernel, image and alternate engines. The packaged inventory identifies the stock disk by SHA-256.
 R4 verifies git, jq, curl, python3, tmux, rsync and nc against that disk and runs each one.
-R5 verifies the Node executable and its version. To attest the full tool set on a custom image,
-supply guest-tools.json with each R4/R5 executable's sha256 and first version line under `version`. The bridge supplies
+Guest READY requires those seven tools, the base TLS clients and the core lease checks.
+Status reports core_checks and individual tool_checks. Node, codex, claude, uv, gh and rg are optional.
+For direct SSH commands using those tools, install the executable in the guest image and supply
+guest-tools.json with the base and installed tools' sha256 and first version line under `version`. The bridge supplies
 a fresh lease public key. The bake copies bubblewrap or extracts it from the distribution's verified package, then
 probes unprivileged namespaces.
 
