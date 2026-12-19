@@ -19,6 +19,14 @@ from .env_access import _HANDLE, RECHECK_S
 from .errors import BridgeError, redact_text
 from .install_mcp import launcher_command
 
+CLOCK_CHECK_SCOPE = (
+    "Checks for clock jumps and known skew. A missing or stale offset sample leaves clock accuracy unverified."
+)
+
+
+class RenewalPrecondition(BridgeError):
+    """A local deadline guard prevented renewal."""
+
 
 def result(home, worker=None, *, state="observed", reason="lease_observed"):
     prefix = [launcher_command(), "--codex-home", str(home.resolve()), "compute"]
@@ -170,28 +178,28 @@ def renew_if_due(manager, worker, row, grant, now):
 
 
 def resume_grant(manager, worker, row, grant, now, *, before_dispatch=None):
-    from .compute_admission import FAILURES, record_failure
+    from .compute_admission import FAILURES, authority_check
 
     member = row["compute"]
     attempt = dict(attempt_at=now, observed_grant=grant, dispatched=False)
     try:
-        proof(manager, worker, row, running=True)
+        with authority_check(manager, worker, row):
+            proof(manager, worker, row, running=True)
         local(manager, worker, row)
         if before_dispatch is not None:
             before_dispatch()
         attempt["dispatched"] = True
         member["renewal"] = attempt
         manager._store(worker, row)
-        manager.asb.unary(
-            "EnvironmentService/ResumeManagedEnvironment", {"environment_id": row["environment_id"]}, timeout=20
-        )
-        observed = grant_deadline(manager, row)
+        with authority_check(manager, worker, row):
+            manager.asb.unary(
+                "EnvironmentService/ResumeManagedEnvironment", {"environment_id": row["environment_id"]}, timeout=20
+            )
+            observed = grant_deadline(manager, row)
     except FAILURES as exc:
         local(manager, worker, row)
         member["renewal"] = {**attempt, "failure_type": type(exc).__name__}
         manager._store(worker, row)
-        if "admission" in member:
-            record_failure(manager, worker, row, exc)
         raise
     local(manager, worker, row)
     member["renewal"]["verified_grant"] = observed
@@ -230,38 +238,59 @@ def compute_extend(manager, lease, ttl):
 
             def check_time(grant):
                 now = time.time()
-                require(
+                if not (
                     abs(server_clock_offset()) < CLOCK_SKEW_S
                     and now >= allocated
-                    and abs(now - started - (time.monotonic() - start_tick)) < CLOCK_SKEW_S,
-                    "PC clock skew prevents verifying lease expiry. Synchronize the clock and retry.",
-                )
-                require(now < min(old_end, grant), "Compute lease has expired.")
+                    and abs(now - started - (time.monotonic() - start_tick)) < CLOCK_SKEW_S
+                ):
+                    raise RenewalPrecondition(
+                        "PC clock skew prevents verifying lease expiry. Synchronize the clock and retry.",
+                        code="clock_skew",
+                    )
+                if now >= min(old_end, grant):
+                    raise RenewalPrecondition("Compute lease has expired.", code="lease_expired")
 
             check_time(old_end)
             if member.get("ssh"):
                 evidence = AdmissionEvidence.read(manager, worker, row)
-                grant = evidence.apply(manager, worker, row)
                 if evidence.failure is not None:
+                    evidence.apply(manager, worker, row)
                     raise evidence.failure
+                grant = evidence.grant
             else:
                 with authority_check(manager, worker, row):
                     proof(manager, worker, row, running=True)
                     grant = grant_deadline(manager, row)
+                evidence = AdmissionEvidence.partial(member, grant)
+            # Honor a shorter observed grant immediately, even if the local clock later blocks renewal.
+            if member.get("grant") is None or grant < member["grant"]:
                 AdmissionEvidence.partial(member, grant).apply(manager, worker, row)
-            check_time(grant)
+
+            def confirm_observation():
+                check_time(grant)
+                evidence.apply(manager, worker, row)
+
             if grant < target:
-                grant = resume_grant(manager, worker, row, grant, started, before_dispatch=lambda: check_time(grant))
+                check_time(grant)
+                grant = resume_grant(manager, worker, row, grant, started, before_dispatch=confirm_observation)
+            else:
+                confirm_observation()
             AdmissionEvidence.partial(member, grant).apply(manager, worker, row, renew_grant=True)
             check_time(grant)
             member["ttl_seconds"] = requested_ttl
             manager._store(worker, row)
             out = projection(manager.home, worker, row)
+            out["clock_check_scope"] = CLOCK_CHECK_SCOPE
             if out["short_grant"]:
+                detail = "The verified service grant ends before the requested deadline. Checkpoint before expiry."
                 out.update(
                     state="degraded",
                     reason="short_grant",
-                    detail="The verified service grant ends before the requested deadline.",
+                    detail=detail,
+                    error=detail,
+                    code="short_grant",
+                    error_code="short_grant",
+                    next_argv=out["next_argv"][:-2] + ["checkpoint", worker],
                 )
                 return out, 1
             out.update(reason="lease_extended")
@@ -271,7 +300,8 @@ def compute_extend(manager, lease, ttl):
             state="refused",
             reason=getattr(exc, "code", type(exc).__name__),
             detail=stderr_detail(str(exc)) or type(exc).__name__,
-            error_class=classify_failure(exc).value,
+            error_class="local_precondition" if isinstance(exc, RenewalPrecondition) else classify_failure(exc).value,
+            clock_check_scope=CLOCK_CHECK_SCOPE,
         )
         return out, 1
 

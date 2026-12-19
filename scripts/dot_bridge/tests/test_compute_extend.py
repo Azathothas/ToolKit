@@ -2,7 +2,7 @@ import pytest
 from test_compute_draft import HANDLE, lease  # noqa: F401
 from test_compute_lifecycle import spec
 
-from dot_bridge import cli, owned_compute, runtime_env
+from dot_bridge import cli, compute_errors, owned_compute, runtime_env
 from dot_bridge import compute_lifecycle as lifecycle
 from dot_bridge.errors import AuthError
 
@@ -54,6 +54,8 @@ def test_short_grant_and_refusal(running):
     out, code = lifecycle.compute_extend(m, HANDLE, "30m")
     assert code == 1 and out["short_grant"] and out["expires_at"] == lifecycle.utc(1700)
     assert out["requested_expires_at"] == lifecycle.utc(2900)
+    assert out["state"] == "degraded" and out["code"] == out["error_code"] == "short_grant"
+    assert out["error"] == out["detail"] and out["next_argv"][-2:] == ["checkpoint", HANDLE]
 
 
 def test_expired_grant_and_skew(running):
@@ -136,3 +138,61 @@ def test_admitted_lease_requires_fresh_live_evidence(running, monkeypatch):
     assert code and out["error_class"] == "definitive_refusal" and "proof denied" in out["detail"]
     assert m.record(HANDLE)["compute"]["admission_revision"] == 1
     m.asb.unary.assert_not_called()
+
+
+def test_clock_refusal_after_ownership_proof_preserves_admission(running, monkeypatch):
+    from dot_bridge import compute_admission as admission
+
+    m, row = running.m, running.row
+    member = row["compute"]
+    member.update(ssh={"port": 2022}, admission="admitted", admission_revision=4)
+    admission.stamp(member, HANDLE, {"boot_id": "fixture-boot"})
+    admission.issue(member, "session")
+    m._store(HANDLE, row)
+    before = m.record(HANDLE)["compute"]
+    monkeypatch.setattr(admission, "live_proof", lambda *args: ({"boot_id": "fixture-boot"}, 1600))
+    proof = lifecycle.proof
+
+    def clock_changes_during_proof(*args, **kwargs):
+        proof(*args, **kwargs)
+        runtime_env.note_clock_offset(120, "fixture")
+
+    monkeypatch.setattr(lifecycle, "proof", clock_changes_during_proof)
+    out, code = lifecycle.compute_extend(m, HANDLE, "30m")
+    assert code == 1 and "clock skew" in out["detail"]
+    m.asb.unary.assert_not_called()
+    after = m.record(HANDLE)["compute"]
+    assert after.pop("renewal")["dispatched"] is False
+    assert after == before
+    assert out["error_class"] == "local_precondition"
+
+
+@pytest.mark.parametrize("sample", ["missing", "stale"])
+def test_extend_explains_clock_check_scope(running, monkeypatch, capsys, sample):
+    if sample == "stale":
+        with monkeypatch.context() as patch:
+            patch.setattr(runtime_env.time, "monotonic", lambda: -runtime_env.CLOCK_SKEW_TTL_SECONDS - 1)
+            runtime_env.note_clock_offset(120, "fixture")
+    running.m.asb.unary.return_value = spec(running.row, 3000)
+    out, code = lifecycle.compute_extend(running.m, HANDLE, "30m")
+    assert code == 0
+    assert "missing or stale" in out["clock_check_scope"]
+    with pytest.raises(SystemExit) as help_exit:
+        cli._build_parser().parse_args(["compute", "extend", "--help"])
+    assert help_exit.value.code == 0
+    assert out["clock_check_scope"] in " ".join(capsys.readouterr().out.split())
+
+
+@pytest.mark.xfail(
+    not hasattr(compute_errors, "_redact_address"),
+    reason="Renewal uses the shared address formatter from 67a5bb8b at integration.",
+    strict=True,
+)
+def test_renewal_refusal_redacts_private_address(running):
+    from ipaddress import IPv4Address
+
+    address = str(IPv4Address(0x0A000007))
+    running.m.asb.unary.side_effect = [spec(running.row, 1600), AuthError(f"Renewal denied by {address}")]
+    out, code = lifecycle.compute_extend(running.m, HANDLE, "30m")
+    assert code == 1 and out["error_class"] == "definitive_refusal"
+    assert out["detail"] == "Renewal denied by [redacted]"

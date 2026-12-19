@@ -608,6 +608,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
             help="Exact handle from this profile's compute inventory.",
         )
         if verb == "extend":
+            from .compute_lifecycle import CLOCK_CHECK_SCOPE
+
+            action.description = CLOCK_CHECK_SCOPE
             action.add_argument("--ttl", required=True, help="Requested lifetime from now, for example 90m.")
         if verb == "reap":
             action.add_argument("--dry-run", action="store_true", help="Inspect the pending lease without changes.")
