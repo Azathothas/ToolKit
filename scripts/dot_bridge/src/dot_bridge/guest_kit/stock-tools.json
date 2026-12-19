@@ -1,0 +1,37 @@
+{
+  "image_sha256": "bdccf9f81ff78aba218a6b39db39f39dec420cf3f0f9a989b7179bf6a7a15e70",
+  "tools": {
+    "curl": {
+      "sha256": "1ccbd3dae948374ba8eef1ebda26c64b783ede50b463196e53666e0880bdac60",
+      "version": ""
+    },
+    "git": {
+      "sha256": "2aec6b5c6b431d8d8dee3ef02158dc01547392f57c6255a27c6d77ecacd2308a",
+      "version": ""
+    },
+    "jq": {
+      "sha256": "db2438d431415bf932146d36a202e89a1d34650b383dfa86bd5a9e7189dfcdd5",
+      "version": ""
+    },
+    "nc": {
+      "sha256": "2a6fac3d98e090468962ef18003cb8b89fbffa7219917ca12567d5e42b156948",
+      "version": ""
+    },
+    "node": {
+      "sha256": "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f",
+      "version": "v24.24.0"
+    },
+    "python3": {
+      "sha256": "6aadb2fdb67d93edade833a074619e6be6b060d25ef47b0cebb6f0aa952bd410",
+      "version": ""
+    },
+    "rsync": {
+      "sha256": "74c24276213c16b76bca8f888234110fb580f4ce7dd8225b680f2300f7f65da3",
+      "version": ""
+    },
+    "tmux": {
+      "sha256": "13601e04be933ac82df74349e5ab420d3e1b1cbf82c4924aa779fe52f5048428",
+      "version": ""
+    }
+  }
+}

@@ -393,3 +393,63 @@ def test_capacity_loss_reaches_operator_as_a_typed_failure(lease, monkeypatch):
     with pytest.raises(BridgeError) as refusal:
         guest.control(lease.m, HANDLE, lease.row, "up")
     assert refusal.value.details["reason"] == "guest_capacity_changed"
+
+
+def test_guest_failure_keeps_cause_and_scrubs_credentials():
+    from dot_bridge import compute_guest
+
+    manager = Mock()
+    manager.service.execute.return_value = {"exit_code": 1, "stderr": "router stopped token=private-fixture-value"}
+    with pytest.raises(BridgeError, match="router stopped") as failure:
+        compute_guest.execute(manager, {"environment_id": "fixture"}, ["true"], 1)
+    assert "private-fixture-value" not in str(failure.value)
+
+
+def test_passt_forward_retires_only_lease_control_master(monkeypatch, tmp_path):
+    monkeypatch.setattr(guest_up, "LEASE", tmp_path)
+    monkeypatch.setattr(type(tmp_path), "is_socket", lambda p: p == tmp_path / "proxy-ssh.sock")
+    monkeypatch.setenv("HTTPS_PROXY", "http://example.test:9876")
+    close = Mock(return_value=SimpleNamespace(returncode=0))
+    monkeypatch.setattr(guest_up.subprocess, "run", close)
+    monkeypatch.setattr(guest_up, "ssh", Mock(return_value=SimpleNamespace(stdout="")))
+    open_forward = Mock()
+    monkeypatch.setattr(guest_up, "run", open_forward)
+    guest_up.start_forward()
+    assert close.call_args.args[0][-3:] == ["-O", "exit", "root@127.0.0.1"]
+    assert str(tmp_path / "proxy-ssh.sock") in open_forward.call_args.args
+
+
+@pytest.mark.parametrize("damaged,ready", [(None, True), ("git", False), ("node", False)])
+def test_stock_guest_readiness_and_ssh_use_measured_release_tools(lease, monkeypatch, damaged, ready):
+    from test_compute_routes import admitted_row
+
+    from dot_bridge import compute_admission as admission
+
+    row = admitted_row(
+        lease,
+        guest_options={"persistent": True},
+        guest_node={"node_sha": "fixture"},
+        guest_engine="smp",
+        guest_net="podnet",
+    )
+    declared = json.loads(bake.inputs()["guest-tools.json"])
+    actual = {n: dict(item, ran=True) for n, item in declared.items()}
+    if damaged:
+        actual[damaged]["sha256"] = "0" * 64
+    monkeypatch.setattr(guest, "execute", lambda *a: json.dumps(declared))
+    monkeypatch.setattr(admission, "remote", lambda *a, **kw: json.dumps(actual) if a[4][0] == "python3" else "nonce")
+    monkeypatch.setattr(admission.secrets, "token_hex", lambda _: "nonce")
+    monkeypatch.setattr(admission, "clock_check", lambda sample: None)
+    monkeypatch.setattr(session, "ssh", lambda *a, **kw: SimpleNamespace(returncode=0, stdout=b"detached", stderr=b""))
+    row["compute"]["checks"].update(
+        admission.guest_checks(lease.m, HANDLE, row, "portal"), guest_tls={"ok": True}, guest_tailnet={"ok": True}
+    )
+    lease.m._store(HANDLE, row)
+    monkeypatch.setattr(admission, "live_proof", Mock(return_value=({"boot_id": "boot-1"}, row["compute"]["grant"])))
+    row["compute"]["admission"] = "certifying"
+    lease.m._store(HANDLE, row)
+    committed = admission.commit(lease.m, HANDLE, lease.m.record(HANDLE))
+    report = admission.derive(lease.m, HANDLE, committed)
+    assert (report["state"] == "ready") == ready
+    assert bool(report["ssh_argv"]) == ready
+    assert report["engine_fallback"] == {"preferred": "inproc", "selected": "smp"}

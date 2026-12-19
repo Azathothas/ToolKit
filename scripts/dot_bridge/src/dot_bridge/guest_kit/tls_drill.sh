@@ -6,6 +6,13 @@ case "${1:-inproc}" in
     inproc|smp|one) test -d /sys/block/ubda ;;
     *) exit 1 ;;
 esac
+anchor=/usr/local/share/ca-certificates/compute-proxy.crt
+actual=$(openssl x509 -in "$anchor" -outform DER | sha256sum)
+test "${actual%% *}" = "$2"
+bundle=/etc/ssl/certs/ca-certificates.crt
+openssl verify -CAfile "$bundle" "$anchor"
+export SSL_CERT_FILE="$bundle" REQUESTS_CA_BUNDLE="$bundle" NODE_EXTRA_CA_CERTS="$bundle"
+export CURL_CA_BUNDLE="$bundle" PIP_CERT="$bundle" UV_NATIVE_TLS=1
 probe=$(mktemp -d)
 trap 'rm -rf -- "$probe"' EXIT
 url=https://pypi.org/simple/pip/
@@ -19,7 +26,9 @@ node -e 'fetch(process.argv[1], {signal: AbortSignal.timeout(30000)}).then(r => 
 printf '%s\n' 'compute-tls-ok node'
 python3 -m pip --disable-pip-version-check --no-cache-dir download --no-deps --index-url https://pypi.org/simple -d "$probe" idna==3.10
 printf '%s\n' 'compute-tls-ok pip'
-uv --no-cache pip install --target "$probe/site" --index-url https://pypi.org/simple idna==3.10
-printf '%s\n' 'compute-tls-ok uv'
+if command -v uv >/dev/null; then
+    uv --no-cache pip install --target "$probe/site" --index-url https://pypi.org/simple idna==3.10
+    printf '%s\n' 'compute-tls-ok uv'
+fi
 docker pull docker.io/library/hello-world:latest
 printf '%s\n' 'compute-tls-ok docker'

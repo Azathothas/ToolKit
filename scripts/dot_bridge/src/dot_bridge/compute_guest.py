@@ -10,6 +10,7 @@ from . import compute_keys
 from .cloud_worker_env import require_compute_config
 from .compute_draft import local, operation, require
 from .compute_session import handle_of
+from .errors import redact_text
 
 KIT = Path(__file__).with_name("guest_kit")
 FILES = (
@@ -36,7 +37,11 @@ def execute(manager, row, argv, timeout, **kwargs):
     reply = manager.service.execute(
         row["environment_id"], argv, cwd="/workspace", output_bytes_cap=8192, timeout_ms=timeout * 1000, **kwargs
     )
-    require(reply.get("exit_code") == 0, "Guest kit operation failed. Check the lease inbox and private installer log.")
+    if reply.get("exit_code") != 0:
+        detail = redact_text(reply.get("stderr") or "").strip().splitlines()
+        require(
+            False, "Guest kit operation failed. " + (detail[-1][:400] if detail else "Check the private installer log.")
+        )
     return reply["stdout"].strip()
 
 
@@ -52,8 +57,12 @@ files=json.loads(raw)["files"]
 required=("setup.sh","kit.pin","debugfs","resize2fs","e2fsck","proxy-ca.pem","proxy-ca.sha256","bwrap","releases")
 if not all("uml/"+n in files for n in required):
     raise ValueError("guest inbox is not part of the approved publication")
+pin=Path("/workspace/compute-guest-in/proxy-ca.sha256").read_bytes()
+if hashlib.sha256(pin).hexdigest()!=files["uml/proxy-ca.sha256"][1]:
+    raise ValueError("published guest proxy CA pin changed")
+print(pin.decode("ascii").strip())
 """
-    execute(manager, row, ["python3", "-IB", "-c", manifest_check, spec], 30)
+    published_pin = execute(manager, row, ["python3", "-IB", "-c", manifest_check, spec], 30)
     public = compute_keys.identity(manager.home, worker)
     data = {name: base64.b64encode(body).decode("ascii") for name, body in payload().items()}
     fingerprint = execute(
@@ -63,6 +72,7 @@ if not all("uml/"+n in files for n in required):
         180,
     )
     require(re.fullmatch("[a-f0-9]{64}", fingerprint), "Guest CA fingerprint unavailable.")
+    require(fingerprint == published_pin, "Staged guest proxy CA pin differs from the approved publication.")
     return fingerprint
 
 
@@ -278,6 +288,7 @@ def setup(manager, worker, row, platform_key):
     member["ssh"] = listener
     member["guest_engine"] = data.get("engine", "inproc")
     member["guest_net"] = data["network"]
+    member["guest_ca_sha256"] = cert
     member["portal_host_key"] = platform_key
     manager._store(worker, row)
 
@@ -393,7 +404,9 @@ for name in sys.argv[1:]:
     tools[name]=dict(sha256=digest,ran=ran,version=((cmd.stdout+cmd.stderr).strip().splitlines() or [""])[0][:160])
 print(json.dumps(tools))
 """
-    actual = json.loads(remote(manager, worker, row, route, ["python3", "-IB", "-c", probe, *names]))
+    baseline = {"git", "jq", "curl", "python3", "tmux", "rsync", "nc", "node"}
+    require(baseline <= expected.keys() <= set(names), "Invalid published UML tool set.")
+    actual = json.loads(remote(manager, worker, row, route, ["python3", "-IB", "-c", probe, *expected]))
     return {
         "manifest": True,
         "tools": {
@@ -402,6 +415,6 @@ print(json.dumps(tools))
                 ran=actual[n].get("ran") is True,
                 version=expected[n]["version"] == actual[n].get("version"),
             )
-            for n in names
+            for n in expected
         },
     }

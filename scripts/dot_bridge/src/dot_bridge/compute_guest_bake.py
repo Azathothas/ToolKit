@@ -33,28 +33,50 @@ def inputs(folder=None):
         "debugfs": "DEBUGFS",
         "e2fsck": "E2FSCK",
     }
-    if folder is None:
-        required = {name: required[name] for name in ("setup.sh", "kit.pin")}
-    elif (folder / "podnet").exists():
+    if folder is not None:
+        require(folder.is_dir(), "Guest inbox missing. Supply an existing --guest-inbox directory or omit it.")
+    required = {
+        name: key
+        for name, key in required.items()
+        if name in {"setup.sh", "kit.pin"} or folder is not None and (folder / name).is_file()
+    }
+    if folder is not None and (folder / "podnet").exists():
         required["podnet"] = "PODNET"
     contents = {}
     for name, key in required.items():
         packaged = folder is None or (name in {"setup.sh", "kit.pin"} and not (folder / name).exists())
-        data = ((VM if packaged else folder) / name).read_bytes()
+        path = (VM if packaged else folder) / name
+        require(
+            path.is_file(), f"Missing {name}. Restore the guest package or supply the pinned file in --guest-inbox."
+        )
+        data = path.read_bytes()
         allowed = {pins["PIN_" + key]} if packaged else accepted(pins, key)
         require(hashlib.sha256(data).hexdigest() in allowed, "Guest bake digest mismatch: " + name)
         contents[name] = data
+    # This inventory was measured from the pristine, digest-verified release disk.
+    stock = json.loads((VM.parent / "stock-tools.json").read_bytes())
+    images = [
+        line.split()[1]
+        for line in contents["kit.pin"].decode("ascii").splitlines()
+        if line.startswith("file=root.ext4.zst ")
+    ]
+    if images == [stock["image_sha256"]]:
+        contents["guest-tools.json"] = json.dumps(stock["tools"], sort_keys=True).encode()
     if folder is None:
         return contents
-    expected = (folder / "proxy-ca.sha256").read_text(encoding="ascii").strip()
-    pem = (folder / "proxy-ca.pem").read_text(encoding="ascii").strip()
-    require(
-        re.fullmatch(r"-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----", pem)
-        and hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest() == expected,
-        "Expected exactly the operator-pinned public proxy CA.",
-    )
-    contents["proxy-ca.pem"] = (pem + "\n").encode("ascii")
-    contents["proxy-ca.sha256"] = (expected + "\n").encode("ascii")
+    ca_files = ("proxy-ca.sha256", "proxy-ca.pem")
+    if any((folder / name).exists() for name in ca_files):
+        for name in ca_files:
+            require((folder / name).is_file(), f"Missing {name}. Supply the public CA and its DER SHA-256 together.")
+        expected = (folder / "proxy-ca.sha256").read_text(encoding="ascii").strip()
+        pem = (folder / "proxy-ca.pem").read_text(encoding="ascii").strip()
+        require(
+            re.fullmatch(r"-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----", pem)
+            and hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest() == expected,
+            "Expected exactly the operator-pinned public proxy CA.",
+        )
+        contents["proxy-ca.pem"] = (pem + "\n").encode("ascii")
+        contents["proxy-ca.sha256"] = (expected + "\n").encode("ascii")
     if (folder / "guest-tools.json").exists():
         from .compute_admission import R4_TOOLS, R5_TOOLS
 
@@ -178,7 +200,12 @@ def inject(service, lease, config_id):
 
     def exec_checked(argv, timeout=120):
         result = service.execute(env, argv, cwd="/workspace", timeout_ms=timeout * 1000)
-        require(result.get("exit_code") == 0, "Guest snapshot input staging failed.")
+        from .errors import redact_text
+
+        detail = redact_text(result.get("stderr") or "").strip().splitlines()
+        require(
+            result.get("exit_code") == 0, "Guest snapshot input staging failed. " + (detail[-1][:300] if detail else "")
+        )
 
     exec_checked(["mkdir", "-m", "700", "--", stage])
     try:

@@ -170,9 +170,38 @@ def start_forward():
     port = host.port or (443 if host.scheme == "https" else 80)
     if host.scheme != "http" or host.username is not None or host.password is not None:
         raise ValueError("passt requires an HTTP forward proxy without URL credentials")
+    # Retire only the master bound to our lease-private control socket.
+    control_path = str(LEASE / "proxy-ssh.sock")
+    if Path(control_path).is_socket():
+        retired = subprocess.run(
+            ["/usr/bin/ssh", "-F", "/dev/null", "-S", control_path, "-O", "exit", "root@127.0.0.1"],
+            capture_output=True,
+            timeout=10,
+        )
+        if retired.returncode:
+            # A namespace exit can leave a socket inode with no listening master.
+            # Never unlink a socket another process can still answer.
+            with socket.socket(socket.AF_UNIX) as check:
+                check.settimeout(2)
+                try:
+                    check.connect(control_path)
+                except ConnectionRefusedError:
+                    Path(control_path).unlink(missing_ok=True)
+                except FileNotFoundError:
+                    pass
+                else:
+                    raise RuntimeError("guest proxy master refused to retire")
+        until = time.monotonic() + 10
+        while ssh("ss -Hltn 'sport = :3128'", capture_output=True, text=True, timeout=5).stdout.strip():
+            if time.monotonic() >= until:
+                raise RuntimeError("previous guest proxy forward still owns port 3128")
+            time.sleep(0.1)
     # The master and its reverse forward live only in this guest's PID namespace.
     run(
         "/usr/bin/ssh",
+        "-M",
+        "-S",
+        control_path,
         *ssh_client.strict_options(LEASE / "known_hosts"),
         "-i",
         str(VM / "key"),
@@ -264,6 +293,9 @@ def supervisor():
                         if active:
                             verify.verify_kit(INBOX, podnet=active == "podnet")
                             check_capacity()
+                            if active == "passt" and (LEASE / "proxy-ssh.sock").is_socket():
+                                identity()
+                                start_forward()
                             reply = check_guest(active, settings)
                         else:
                             reply = {"state": "idle"}

@@ -184,3 +184,24 @@ def test_default_bake_materializes_snapshot_inputs(tmp_path, monkeypatch):
     ca.write_bytes(ca.read_bytes() * 2)
     with pytest.raises(ValueError, match="select one"):
         release_cache.default_inputs(tmp_path, pins)
+
+
+def test_partial_inbox_uses_pinned_release_tools_and_names_missing_ca(tmp_path):
+    assert bake.inputs(tmp_path) == bake.inputs()
+    (tmp_path / "proxy-ca.sha256").write_text("0" * 64)
+    with pytest.raises(BridgeError, match=r"Missing proxy-ca.pem.*public CA"):
+        bake.inputs(tmp_path)
+
+
+def test_stock_inventory_binds_executables_to_unbooted_image():
+    import json
+
+    data = bake.inputs()
+    stock = json.loads((bake.VM.parent / "stock-tools.json").read_bytes())
+    assert stock["image_sha256"] in data["kit.pin"].decode()
+    declared = json.loads(data["guest-tools.json"])
+    assert declared["node"] == {
+        "sha256": "33a44002e9325102d5c6b62ded489d780fa5de598991538bc3c83187718ce48f",
+        "version": "v24.24.0",
+    }
+    assert set(declared) == {"git", "jq", "curl", "python3", "tmux", "rsync", "nc", "node"}

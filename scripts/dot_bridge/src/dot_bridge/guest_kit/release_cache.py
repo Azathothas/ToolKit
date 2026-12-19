@@ -104,9 +104,12 @@ def default_inputs(directory, tool_pins):
     if not (directory / "proxy-ca.pem").exists():
         # Use the dedicated snapshot's configured public trust anchor. A bundle
         # with multiple anchors requires an explicit operator selection.
-        source = os.environ.get("SSL_CERT_FILE")
-        if not source:
-            raise ValueError("no snapshot proxy CA configured; supply --guest-inbox")
+        platform_ca = Path("/usr/local/share/ca-certificates/environment-proxy-ca.crt")
+        source = platform_ca if platform_ca.is_file() else os.environ.get("SSL_CERT_FILE")
+        if not source or not Path(source).is_file():
+            raise ValueError(
+                "Missing proxy-ca.pem. Supply proxy-ca.pem and its DER proxy-ca.sha256 with --guest-inbox."
+            )
         pem = Path(source).read_text(encoding="ascii").strip()
         if not re.fullmatch(r"-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----", pem):
             raise ValueError("select one public proxy CA using --guest-inbox")
