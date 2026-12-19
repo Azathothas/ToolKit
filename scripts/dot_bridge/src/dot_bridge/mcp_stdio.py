@@ -381,7 +381,7 @@ def advertisements(specs, *, http: bool, workspace: bool, remote_files: bool, su
                 properties["workspace"] = {
                     "type": "string",
                     "enum": ["off"],
-                    "description": "Workspace off. Inline files supported."
+                    "description": "Workspace off. Inline files OK."
                     if spec.name == "agent_spawn"
                     else "Workspace off.",
                 }

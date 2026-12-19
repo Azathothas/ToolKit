@@ -1864,7 +1864,7 @@
     },
     {
       "name": "agent_spawn",
-      "description": "name+prompt or assignments (<first name>-batch). Dot credits; Codex workers opt-in. 4/spawn, 8 running/session, 2 forking/profile. Lost reply? Reuse request_key.",
+      "description": "Start name+prompt or assignments (<first assignment>-batch). Dot credits; Codex workers opt-in. 4/spawn, 8 running/session, 2 forking/profile. Lost reply? Reuse request_key.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2073,7 +2073,7 @@
     },
     {
       "name": "agent_send",
-      "description": "Send batch turn. Optional request_key.",
+      "description": "Send batch turn [request_key].",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2183,7 +2183,7 @@
     },
     {
       "name": "agent_list",
-      "description": "List workers and unread turns.",
+      "description": "List workers, unread turns.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2217,7 +2217,7 @@
     },
     {
       "name": "agent_wait",
-      "description": "Page pending text. UTF-8 total_bytes.",
+      "description": "Collect pending pages. UTF-8 total_bytes.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2271,7 +2271,7 @@
     },
     {
       "name": "agent_result",
-      "description": "Read batch turn/member_turn. last_completed=finished last_successful all ack=delivery. Save full_answer/page_only. Check eof/hashes.",
+      "description": "Read batch turn/member_turn. last_completed=done last_successful all ack=delivery. Save full_answer/page_only. Check eof/hashes.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2383,7 +2383,7 @@
     },
     {
       "name": "agent_adopt",
-      "description": "Adopt an orphan.",
+      "description": "Take orphan ownership.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2409,7 +2409,7 @@
     },
     {
       "name": "agent_close",
-      "description": "Close and archive by name.",
+      "description": "Close and archive.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2450,7 +2450,7 @@
     },
     {
       "name": "agent_capabilities",
-      "description": "Models and roots. refresh=true.",
+      "description": "Check models/roots. refresh=true.",
       "inputSchema": {
         "type": "object",
         "properties": {

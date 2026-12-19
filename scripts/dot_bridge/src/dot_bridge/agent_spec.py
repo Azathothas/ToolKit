@@ -342,7 +342,7 @@ def spawn_description() -> str:
     from .worker_plane import fork_concurrency
 
     return (
-        f"{'+'.join(SOLO_INPUTS)} or {BATCH_INPUT} (<first name>-batch). "
+        f"Start {'+'.join(SOLO_INPUTS)} or {BATCH_INPUT} (<first assignment>-batch). "
         "Dot credits; Codex workers opt-in. "
         f"{MAX_ASSIGNMENTS}/spawn, {MAX_RUNNING_WORKERS} running/session, "
         f"{fork_concurrency()} forking/profile. Lost reply? Reuse request_key."
@@ -360,8 +360,8 @@ def client_platform() -> str:
 
 
 TURN_RULE = "Turn numbers count across the batch."
-SEND_DESCRIPTION = "Send batch turn. Optional request_key."
-LIST_DESCRIPTION = "List workers and unread turns."
+SEND_DESCRIPTION = "Send batch turn [request_key]."
+LIST_DESCRIPTION = "List workers, unread turns."
 
 
 WAIT_PREVIEW_CHARS = 160
@@ -369,7 +369,7 @@ WAIT_TEXT_DESCRIPTION = "false: UTF-8 total_bytes."
 
 
 def wait_description() -> str:
-    return "Page pending text. UTF-8 total_bytes."
+    return "Collect pending pages. UTF-8 total_bytes."
 
 
 # These decisions must survive both structured and text-only compact projections.
@@ -509,14 +509,14 @@ QUESTION_RULE = (
     + "\n"
     + client_platform()
 )
-_RESULT_OPTIONS = "Read batch turn/member_turn. last_completed=finished last_successful all ack=delivery. "
+_RESULT_OPTIONS = "Read batch turn/member_turn. last_completed=done last_successful all ack=delivery. "
 RESULT_DESCRIPTION = _RESULT_OPTIONS + "Save full_answer/page_only. Check eof/hashes."
 REMOTE_RESULT_DESCRIPTION = (
     _RESULT_OPTIONS + "file_output_disabled? Get extract_files content. Save full_answer/page_only."
 )
-ADOPT_DESCRIPTION = "Adopt an orphan."
-CLOSE_DESCRIPTION = "Close and archive by name."
-CAPABILITIES_DESCRIPTION = "Models and roots. refresh=true."
+ADOPT_DESCRIPTION = "Take orphan ownership."
+CLOSE_DESCRIPTION = "Close and archive."
+CAPABILITIES_DESCRIPTION = "Check models/roots. refresh=true."
 
 
 def fork_observations(ledger):
