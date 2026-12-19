@@ -5,13 +5,12 @@ import hashlib
 import math
 import re
 import time
-from contextlib import nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 
 from filelock import Timeout
 
-from .compute_draft import check_row, field, local, operation, proof, require, undispatched
+from .compute_draft import check_row, field, local, operation, proof, record_deleted, require, undispatched
 from .env_access import _HANDLE, RECHECK_S
 from .errors import BridgeError
 
@@ -204,7 +203,9 @@ def maintain(manager, worker, row, *, now=None):
 
 def reap_running(manager, worker, *, dry_run):
     """Check the original grant under the handle lock before requesting retirement."""
-    with nullcontext() if dry_run else operation(manager, worker):
+    from .compute_admission import authority_check, shorten_grant
+
+    with operation(manager, worker):
         row = manager.record(worker)
         if row is None:
             return False
@@ -213,8 +214,17 @@ def reap_running(manager, worker, *, dry_run):
             return row.get("state") == "cleanup_pending" or undispatched(row)
         if not row["compute"].get("checkpoint_required"):
             return False
-        proof(manager, worker, row)
-        deadline = grant_deadline(manager, row)
+        with authority_check(manager, worker, row):
+            _, status = proof(manager, worker, row)
+            if status.get("phase") == "deleted":
+                record_deleted(manager, worker, row)
+                if not dry_run:
+                    row["state"] = "cleanup_pending"
+                    manager._store(worker, row)
+                return True
+            deadline = grant_deadline(manager, row)
+        if "admission" in row["compute"]:
+            deadline = shorten_grant(manager, worker, row, deadline)
         if "ttl_seconds" in row["compute"]:
             deadline = min(deadline, row["create_at"] + row["compute"]["ttl_seconds"])
         local(manager, worker, row)
@@ -368,7 +378,12 @@ def command(manager, action, worker, *, dry_run=False):
                 and row["compute"].get("checkpoint_required")
                 and not row["compute"].get("final_copy")
             ):
-                _, status = proof(manager, worker, row)
+                from .compute_draft import retirement_proof
+
+                with operation(manager, worker):
+                    current = manager.record(worker)
+                    require(current == row, "Compute lease changed.")
+                    _, status = retirement_proof(manager, worker, current)
                 if status.get("phase") == "deleted":
                     out["reason"] = "unrecovered_output"
             return out, int(out["state"] == "pending")

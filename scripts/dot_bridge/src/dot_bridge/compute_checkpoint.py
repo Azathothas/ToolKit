@@ -101,9 +101,11 @@ def copy_outputs(manager, worker, row):
     check_machine(manager, worker, row)
     env = row["environment_id"]
     token = secrets.token_hex(16)
+    from .compute_admission import authority_check
     from .compute_session import LEASE_DIR, guest_home, require_no_platform_state
 
-    remote = f"{guest_home(manager, row)}/{LEASE_DIR}/{worker}/checkpoint-{token}"
+    with authority_check(manager, worker, row):
+        remote = f"{guest_home(manager, row)}/{LEASE_DIR}/{worker}/checkpoint-{token}"
     require_no_platform_state(remote)
     script = Path(compute_checkpoint_guest.__file__).read_text(encoding="utf8")
     started = time.monotonic()
@@ -113,9 +115,10 @@ def copy_outputs(manager, worker, row):
         dest.verify()
         require(restrict_to_owner(dest.path), "Cannot protect checkpoint directory.")
         require_no_platform_state(script, token, worker)
-        reply = manager.service.execute(
-            env, ["python3", "-I", "-c", script, token, json.dumps(declared), worker], timeout_ms=180_000
-        )
+        with authority_check(manager, worker, row):
+            reply = manager.service.execute(
+                env, ["python3", "-I", "-c", script, token, json.dumps(declared), worker], timeout_ms=180_000
+            )
         require(reply.get("exit_code") == 0, "Guest checkpoint collection failed.")
         try:
             info = json.loads(reply["stdout"])
@@ -134,7 +137,8 @@ def copy_outputs(manager, worker, row):
             part = compute_checkpoint_guest.PART
             with tempfile.TemporaryFile(dir=dest.path) as stage:
                 for index in range(math.ceil(size / part)):
-                    block = manager.service.read_file(env, remote + "/" + str(index))
+                    with authority_check(manager, worker, row):
+                        block = manager.service.read_file(env, remote + "/" + str(index))
                     require(len(block) == min(part, size - part * index), "Incomplete checkpoint transfer.")
                     stage.write(block)
                     digest.update(block)
@@ -158,4 +162,5 @@ def copy_outputs(manager, worker, row):
         finally:
             # This directory is created exclusively by the successful guest call above.
             if not compute.get("replaced"):
-                manager.service.execute(env, ["rm", "-rf", "--", remote], timeout_ms=20_000)
+                with authority_check(manager, worker, row):
+                    manager.service.execute(env, ["rm", "-rf", "--", remote], timeout_ms=20_000)

@@ -1284,7 +1284,7 @@ class Environments:
                 rows[worker] = row
             self._save(rows)
 
-    def target(self, worker, *, owner=None, attachment=None):
+    def target(self, worker, *, owner=None, attachment=None, operation_locked=False):
         row = self.record(worker)
         if not row or (owner is not None and row.get("owner") != _sha(owner, 64)):
             raise BridgeError("This handle is unavailable. Start a new environment.", code="cloud_env_expired")
@@ -1292,9 +1292,11 @@ class Environments:
             action = "Call env_status with this worker." if owner else "Run dot_bridge env status --worker HANDLE."
             raise BridgeError(f"This lease is not running. {action}", code="cloud_env_expired")
         if "compute" in row:
+            from .compute_admission import authority_check
             from .compute_draft import access, local
 
-            access(self, worker, row)
+            with authority_check(self, worker, row, locked=operation_locked):
+                access(self, worker, row)
             if attachment:
                 attachment.bind((worker, row), lambda: bool(local(self, worker, row)))
                 # Each new operation obtains fresh live reads. Never reuse a legacy attachment cache entry.
@@ -1665,7 +1667,7 @@ class Environments:
                     raise BridgeError(f"This lease does not allow adoption. {action}", code="unknown_id")
                 self._hold_owner(worker)
                 try:
-                    target = self.target(worker)
+                    target = self.target(worker, operation_locked=True)
                     status = self.service.status(target.env_id)
                     if status.get("phase") != "running" or status.get("status") != "connected" or status.get("failure"):
                         raise BridgeError(
@@ -1773,9 +1775,11 @@ class Environments:
                         exc.retry_after = slot.note_refused(exc.retry_after)
                         raise
                     if "compute" in row:
+                        from .compute_admission import authority_check
                         from .compute_draft import access
 
-                        row["compute"]["portal_host_key"] = access(self, worker, row)
+                        with authority_check(self, worker, row):
+                            row["compute"]["portal_host_key"] = access(self, worker, row)
                     if proxy:
                         from .tailnet_worker import install_proxy
 
@@ -2027,9 +2031,9 @@ class Environments:
         if owner is not None and row.get("owner") != _sha(owner, 64):
             raise BridgeError("No lease in this session. Use the original session.", code="unknown_id")
         if "compute" in row:
-            from .compute_draft import proof
+            from .compute_draft import retirement_proof
 
-            _, status = proof(self, worker, row)
+            _, status = retirement_proof(self, worker, row)
             report = cleanup_report({**row, "last_phase": status["phase"]}, worker, home=self.home)
             return {**report, "status": "cleanup_pending", "connection": status.get("status"), "observation": "current"}
         if row.get("reservation_released"):
@@ -2390,7 +2394,7 @@ class Environments:
             if status.get("phase") == "deleted":
                 row["closed"] = True
             elif status.get("phase") == "running" and status.get("status") == "connected" and not status.get("failure"):
-                self.target(worker)
+                self.target(worker, operation_locked=True)
                 if row["mode"] == "draft":
                     from .cloud_worker_env import SHARE_PRIVATE, ConfigService, _field
 
@@ -2449,19 +2453,14 @@ class Environments:
             if not row or row != expected:
                 return False
             if "compute" in row:
-                from .compute_draft import proof, undispatched
+                from .compute_draft import retirement_proof, undispatched
 
                 if undispatched(row):
                     self._stop(worker, row)
                     return True
                 from .compute_admission import FAILURES, AdmissionEvidence, record_failure
 
-                try:
-                    _, status = proof(self, worker, row)
-                except FAILURES as exc:
-                    if "admission" in row["compute"]:
-                        record_failure(self, worker, row, exc)
-                    raise
+                _, status = retirement_proof(self, worker, row)
                 if row.get("state") != "running" or status.get("phase") == "deleted":
                     self._stop(worker, row)
                     return True
@@ -2694,9 +2693,9 @@ class Environments:
         with self._operation(worker):
             row = self.records().get(worker, {})
             if "compute" in row:
-                from .compute_draft import proof, require
+                from .compute_draft import require, retirement_proof
 
-                _, status = proof(self, worker, row)
+                _, status = retirement_proof(self, worker, row)
                 require(status.get("phase") == "deleted", "A compute draft requires confirmed deletion.")
                 if not dry_run:
                     self._stop(worker, row)
@@ -2846,9 +2845,9 @@ class Environments:
                         continue
                     if row.get("state") == "running":
                         if "compute" in row:
-                            from .compute_draft import proof
+                            from .compute_draft import retirement_proof
 
-                            _, status = proof(self, worker, row)
+                            _, status = retirement_proof(self, worker, row)
                             if status.get("phase") == "deleted":
                                 self._stop(worker, row)
                                 released.append(worker)

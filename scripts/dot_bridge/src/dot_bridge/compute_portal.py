@@ -30,7 +30,9 @@ def session_cookie(asb, origin, *, transport=None):
         reply = client.send(request)
         cookie = client.cookies.get("__Host-portals_native_0")
         if reply.status_code != 204 or not cookie:
-            raise ValidationError(f"Portal session refused (HTTP {reply.status_code}).")
+            error = ValidationError(f"Portal session refused (HTTP {reply.status_code}).")
+            error.status_code = reply.status_code
+            raise error
         return cookie
 
 

@@ -528,3 +528,31 @@ def test_legacy_ipv6_proxy_without_scratch(tmp_path):
     env.update(HTTPS_PROXY="http://[2001:db8::1]:8080", TMPDIR=posix(tmp_path / "missing"))
     result = subprocess.run([SH, "-c", route.LEGACY_PROXY], capture_output=True, text=True, env=env, check=True)
     assert result.stdout == "supported"
+
+
+@pytest.mark.parametrize("status,revision", [(403, 1), (503, 0)])
+def test_portal_response_after_fallback_updates_sampled_admission(lease, monkeypatch, status, revision):  # noqa: F811
+    import httpx
+
+    from dot_bridge.compute_portal import session_cookie
+
+    row = admitted_row(lease)
+    member = row["compute"]
+    admission.stamp(member, HANDLE, member["ssh"])
+    monkeypatch.setenv(session.TICKET_ENV, admission.issue(member, "session"))
+    lease.m._store(HANDLE, row)
+    lease.m.asb._headers.return_value = ({"Authorization": "Bearer fixture"}, None)
+    monkeypatch.setattr(route, "prepare", Mock(side_effect=route.WorkerUnavailable))
+    monkeypatch.setattr(session.compute_keys, "directory", lambda *a: nullcontext())
+    monkeypatch.setattr(session, "portal_token", lambda *a: "fixture")
+    transport = httpx.MockTransport(lambda req: httpx.Response(status))
+    monkeypatch.setattr(
+        session.compute_transport,
+        "portal_socket",
+        lambda asb, origin, token: session_cookie(asb, origin, transport=transport),
+    )
+    with pytest.raises(BridgeError, match="Portal session refused"):
+        session.proxy(lease.m, HANDLE, "rendezvous")
+    saved = lease.m.record(HANDLE)["compute"]
+    assert saved.get("admission_revision", 0) == revision
+    assert ("proof" in saved, bool(saved.get("tickets"))) == (revision == 0, revision == 0)

@@ -26,11 +26,12 @@ class WorkerUnavailable(Exception):
 # C10a can still dial directly or through an unauthenticated HTTP proxy. Its
 # installed relay predates proxy TLS. Inspect only the mode, never return a URL.
 LEGACY_PROXY = r"""
+host_port='([A-Za-z0-9.-]+(:[0-9]+)?|\[[0-9A-Fa-f:.]+\]:[0-9]+)'
 for proxy in "${HTTPS_PROXY:-}" "${https_proxy:-}" "${HTTP_PROXY:-}" "${http_proxy:-}"; do
   [ -n "$proxy" ] || continue
   # Common unambiguous URLs can be classified without starting the compiler.
   if [ "$(printf '%s' "$proxy" | wc -l)" -eq 0 ] &&
-     printf '%s' "$proxy" | LC_ALL=C grep -Eq '^https?://([A-Za-z0-9._~-]+@)?([A-Za-z0-9.-]+(:[0-9]+)?|\[[0-9A-Fa-f:.]+\]:[0-9]+)/?$'; then
+     printf '%s' "$proxy" | LC_ALL=C grep -Eq "^https?://([A-Za-z0-9._~-]+@)?${host_port}/?$"; then
     case "$proxy" in
       *'@'*|https://*) printf blocked ;;
       *) printf supported ;;
@@ -139,13 +140,16 @@ def needs_proxy_check(row):
 
 
 def _start(manager, worker, row, url, token, protocol, ttl):
+    from .compute_admission import authority_check
+
     info = row["compute"]["ssh"]
     guest = compute_session.guest_home(manager, row)
     name = f"{guest}/{compute_session.LEASE_DIR}/{worker}/rdv-{secrets.token_hex(12)}"
     shell = compute_session.shell
     shell(manager, row, ["sh", "-c", 'umask 077; set -C; : > "$1"', "_", name])
     try:
-        compute_session.write_guest(manager, row, name, token.encode("ascii"))
+        with authority_check(manager, worker, row):
+            compute_session.write_guest(manager, row, name, token.encode("ascii"))
         args = [
             "-url",
             url,
@@ -168,14 +172,16 @@ def _start(manager, worker, row, url, token, protocol, ttl):
         if needs_proxy_check(row):
             # Recheck in the same environment inherited by the old relay.
             start = 'if [ "$(' + LEGACY_PROXY + ')" != supported ]; then printf blocked; exit 0; fi\n' + START
-        if shell(manager, row, ["sh", "-c", start, "_", name, *args]) == "blocked":
+        with authority_check(manager, worker, row):
+            mode = shell(manager, row, ["sh", "-c", start, "_", name, *args])
+        if mode == "blocked":
             raise WorkerUnavailable
     finally:
         shell(manager, row, ["rm", "-f", "--", name])
 
 
 def prepare(manager, worker, authorized):
-    from .compute_admission import FAILURES, live_proof, record_failure, shorten_grant, valid_ticket
+    from .compute_admission import authority_check, live_proof, shorten_grant, valid_ticket
 
     entry = valid_ticket(authorized["compute"], bridge_env.get(compute_session.TICKET_ENV))
     require(not entry or entry["kind"] != "certify", "Bulk transport requires a session admission.")
@@ -201,8 +207,11 @@ def prepare(manager, worker, authorized):
         previous = BOUND_RECIPES.get(member["publication"]["recipe"])
         if previous and previous[0] == "e761c460f83a9dc8":
             raise WorkerUnavailable  # C9c has no ws-dial mode.
-        if needs_proxy_check(row) and compute_session.shell(manager, row, ["sh", "-c", LEGACY_PROXY]) != "supported":
-            raise WorkerUnavailable
+        if needs_proxy_check(row):
+            with authority_check(manager, worker, row):
+                mode = compute_session.shell(manager, row, ["sh", "-c", LEGACY_PROXY])
+            if mode != "supported":
+                raise WorkerUnavailable
         record = _read(directory, leaf)
         if record and record["active"] and time.time() < record["expires"] <= deadline:
             try:
@@ -220,11 +229,8 @@ def prepare(manager, worker, authorized):
             except (ConnectionError, TimeoutError, ssl.SSLEOFError, http.client.HTTPException, URLError) as exc:
                 raise WorkerUnavailable from exc
         # Provisioning performs guest writes. Require fresh ownership and executable verification.
-        try:
+        with authority_check(manager, worker, row):
             _, grant = live_proof(manager, worker, row)
-        except FAILURES as exc:
-            record_failure(manager, worker, row, exc)
-            raise
         local(manager, worker, row)
         deadline = min(deadline, shorten_grant(manager, worker, row, grant))
         ttl = min(43200, math.floor(deadline - time.time()) - 5)
@@ -255,7 +261,8 @@ def prepare(manager, worker, authorized):
                 and re.fullmatch(r"dbr1c\.[\w-]{43}", minted["container_token"], re.ASCII),
                 "Invalid rendezvous credentials.",
             )
-            _start(manager, worker, row, f"{endpoint}/v1/c/{lease}", minted["container_token"], protocol, ttl)
+            with authority_check(manager, worker, row):
+                _start(manager, worker, row, f"{endpoint}/v1/c/{lease}", minted["container_token"], protocol, ttl)
             record["active"] = True
             _save(directory, leaf, record)
         except Exception as original:
@@ -263,7 +270,14 @@ def prepare(manager, worker, authorized):
             # rollback leaves the protected receipt eligible for reconciliation.
             try:
                 _revoke(record, connecting=True)
-            except (ConnectionError, TimeoutError, ssl.SSLEOFError, URLError, http.client.HTTPException, WorkerUnavailable):
+            except (
+                ConnectionError,
+                TimeoutError,
+                ssl.SSLEOFError,
+                URLError,
+                http.client.HTTPException,
+                WorkerUnavailable,
+            ):
                 pass
             except Exception:
                 if isinstance(original, WorkerUnavailable):

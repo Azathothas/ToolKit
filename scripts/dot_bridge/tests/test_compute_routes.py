@@ -1618,3 +1618,26 @@ def test_resume_first_guest_command_records_evidence(lease, monkeypatch, denied)
     saved = lease.m.record(HANDLE)["compute"]
     assert saved.get("admission_revision", 0) == int(denied)
     assert ("proof" in saved, bool(saved.get("tickets"))) == (not denied, not denied)
+
+
+@pytest.mark.parametrize("action", ["checkpoint", "down", "reap", "reap-dry"])
+def test_lifecycle_refusal_invalidates_session(lease, monkeypatch, action):  # noqa: F811
+    from dot_bridge import compute_checkpoint, compute_lifecycle
+    from dot_bridge.errors import AsbRpcError
+
+    row = admitted_row(lease, checkpoint_required=True)
+    member = row["compute"]
+    admission.stamp(member, HANDLE, member["ssh"])
+    admission.issue(member, "session")
+    lease.m._store(HANDLE, row)
+    denied = AsbRpcError("fixture", method="ExecuteCommand", rpc_code="PERMISSION_DENIED", status_code=403)
+    if action in ("checkpoint", "down"):
+        monkeypatch.setattr(compute_checkpoint, "check_machine", lambda *a: None)
+        monkeypatch.setattr(session, "guest_home", lambda *a: "/home/agent")
+        lease.m.service.execute.side_effect = denied
+    else:
+        monkeypatch.setattr(compute_lifecycle, "grant_deadline", Mock(side_effect=denied))
+    out, code = compute_lifecycle.command(lease.m, action.split("-")[0], HANDLE, dry_run=action == "reap-dry")
+    assert code == 1 and out["reason"] == denied.code
+    saved = lease.m.record(HANDLE)["compute"]
+    assert saved["admission_revision"] == 1 and "proof" not in saved and "tickets" not in saved

@@ -382,7 +382,19 @@ def proxy(manager, host, route="portal"):
     require(isinstance(info.get("origin"), str), "Lease portal is not started.")
     with compute_keys.directory(manager.home, worker) as directory:
         token = portal_token(directory)
-    ws = compute_transport.portal_socket(manager.asb, info["origin"], token)
+    try:
+        ws = compute_transport.portal_socket(manager.asb, info["origin"], token)
+    except Exception as exc:
+        from .compute_admission import AdmissionEvidence, valid_ticket
+        from .registry import process as bridge_env
+
+        status = getattr(exc, "status_code", None) or getattr(getattr(exc, "response", None), "status_code", None)
+        if status in (401, 403, 404, 410):
+            entry = valid_ticket(row["compute"], bridge_env.get(TICKET_ENV))
+            # Certification owns the lock in the parent. Its failed SSH check records this refusal.
+            if not entry or entry["kind"] != "certify":
+                AdmissionEvidence.failed(row["compute"], exc).commit_read(manager, worker, row)
+        raise
     compute_transport.pump(ws, *compute_transport.stdio())
 
 
@@ -537,7 +549,9 @@ def transfer_probe(manager, worker, row, route):
         raise
     finally:
         try:
-            with compute_transport.route_phase(route, "cleanup"):
+            from .compute_admission import authority_check
+
+            with compute_transport.route_phase(route, "cleanup"), authority_check(manager, worker, row):
                 shell(manager, row, ["sh", "-c", CLEANUP_PROGRAM, "_", path])
         except Exception as cleanup:
             if primary is None:

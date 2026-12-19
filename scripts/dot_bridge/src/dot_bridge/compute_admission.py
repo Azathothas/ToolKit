@@ -581,7 +581,7 @@ def authority_check(manager, worker, row, *, locked=True):
     try:
         yield
     except FAILURES as exc:
-        if "admission" in row["compute"] and getattr(exc, "admission_recorded_for", None) != worker:
+        if "admission" in row.get("compute", {}) and getattr(exc, "admission_recorded_for", None) != worker:
             if locked:
                 record_failure(manager, worker, row, exc)
             else:
@@ -644,7 +644,7 @@ def current_observation(manager, worker, sampled, *, replacement=False, observed
     if evidence is not None:
         replacement = isinstance(evidence.failure, compute_session.Replaced)
     current = manager.record(worker)
-    states = ("running", "cleanup_pending") if replacement else ("running",)
+    states = ("running", "cleanup_pending") if replacement or (evidence and evidence.definitive) else ("running",)
     require(current and current.get("state") in states, "Compute lease changed.")
     local(manager, worker, current)
     keys = ("generation", "context", "publication", "reservation", "request", "response", "ssh")

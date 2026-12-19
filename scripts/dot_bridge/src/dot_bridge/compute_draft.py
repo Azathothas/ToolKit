@@ -270,7 +270,30 @@ def access(manager, worker, row):
     return pin
 
 
+def record_deleted(manager, worker, row):
+    from .compute_admission import record_failure
+
+    member = row["compute"]
+    if (
+        "admission" in member
+        and not member.get("replaced")
+        and (row.get("state") == "running" or member.get("proof") or member.get("tickets"))
+    ):
+        record_failure(manager, worker, row, BridgeError("Original compute draft was deleted."))
+
+
+def retirement_proof(manager, worker, row):
+    from .compute_admission import authority_check
+
+    with authority_check(manager, worker, row):
+        rev, status = proof(manager, worker, row)
+    if status.get("phase") == "deleted":
+        record_deleted(manager, worker, row)
+    return rev, status
+
+
 def stop(manager, worker, row):
+    from .compute_admission import authority_check
     from .env_access import lifecycle
 
     if undispatched(row):
@@ -306,7 +329,7 @@ def stop(manager, worker, row):
             row["compute"].update(checkpoint=receipt, final_copy=True)
             manager._store(worker, row)
 
-    rev, status = proof(manager, worker, row)
+    rev, status = retirement_proof(manager, worker, row)
     row["draft_id"], row["environment_id"] = identities(row)
     row["state"] = "cleanup_pending"
     manager._store(worker, row)
@@ -316,17 +339,21 @@ def stop(manager, worker, row):
             row["discard_revision"] = rev
             manager._store(worker, row)
             local(manager, worker, row)
-            ConfigService(manager.asb)._call(
-                "DISCARD_ONBOARDING",
-                dict(
-                    environment_config_id=row["environment_config_id"],
-                    draft_id=row["draft_id"],
-                    expected_revision=rev,
-                ),
-            )
+            with authority_check(manager, worker, row):
+                ConfigService(manager.asb)._call(
+                    "DISCARD_ONBOARDING",
+                    dict(
+                        environment_config_id=row["environment_config_id"],
+                        draft_id=row["draft_id"],
+                        expected_revision=rev,
+                    ),
+                )
             row["discard_ack"] = True
             manager._store(worker, row)
-        status = manager._wait(row["environment_id"], starting=False)
+        with authority_check(manager, worker, row):
+            status = manager._wait(row["environment_id"], starting=False)
+        if status.get("phase") == "deleted":
+            record_deleted(manager, worker, row)
     require(status.get("phase") == "deleted", "Original draft deletion is unconfirmed.")
     if "admission" in row["compute"]:
         from .compute_keys import erase
