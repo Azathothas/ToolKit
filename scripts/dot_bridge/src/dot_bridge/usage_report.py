@@ -277,7 +277,7 @@ class Group:
             m[1] += cost
             m[2] = 1
 
-    def to_dict(self) -> dict[str, Any]:
+    def to_dict(self, *, include_calls=False) -> dict[str, Any]:
         return {
             "key": self.key,
             "label": self.label,
@@ -288,8 +288,7 @@ class Group:
             "reasoning": self.reasoning,
             "total": self.total,
             "requests": self.requests,
-            "calls": self.calls,
-            "estimated_calls": self.estimated_calls,
+            **({"calls": self.calls, "estimated_calls": self.estimated_calls} if include_calls else {}),
             "cost_usd": self.cost_or_none,
             "partial_cost": self.partial,
             "unpriced_tokens": self.unpriced_tokens,
@@ -2077,11 +2076,11 @@ def run_usage(
     data = views.finish(groups, total, collected.unmetered)
     if detailed and not args.as_json:
         data["levels"] = grouping.levels
-        data["usage_rows"] = [g.to_dict() | grouping.fields[g.key] for g in groups]
-        data["usage_total"] = total.to_dict()
+        data["usage_rows"] = [g.to_dict(include_calls=True) | grouping.fields[g.key] for g in groups]
+        data["usage_total"] = total.to_dict(include_calls=True)
     if args.all_profiles:
         data["member_totals"] = [
-            g.to_dict() | {"account": grouping.accounts.get(g.key, f"Account {i}")}
+            g.to_dict(include_calls=True) | {"account": grouping.accounts.get(g.key, f"Account {i}")}
             for i, g in enumerate(views.members.values(), 1)
         ]
     bridge = collected.sources.get("bridge", {})
@@ -2136,7 +2135,7 @@ def run_usage(
             "sources": collected.sources,
             "conventions": CONVENTIONS,
             "rows": [],
-            "totals": {k: v for k, v in total.to_dict().items() if k not in ("key", "label")},
+            "totals": {k: v for k, v in total.to_dict(include_calls=multi).items() if k not in ("key", "label")},
             "pricing": {"tables": book.describe(), "unpriced_models": unpriced},
             "quota": quota,
             "warnings": warnings,
@@ -2193,10 +2192,10 @@ def run_usage(
                 "Claude shows list prices. Bridge estimates use the served model, excluding Dot balances."
             )
         for g in groups:
-            row = g.to_dict()
+            row = g.to_dict(include_calls=multi)
             if multi:
                 row.update(grouping.fields[g.key])
-            elif by == "profile":
+            elif by == "profile" and args.all_profiles:
                 row["profile"] = g.key.rsplit(" (", 1)[0]
             frac, basis = share_of(g, total)
             row["share"] = round(frac, 6) if frac is not None else None
