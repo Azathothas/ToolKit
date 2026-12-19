@@ -114,6 +114,7 @@ KNOWN_TABLES = {
     "commands",
     "decisions",
     "coverage",
+    "g03_site_decisions",
     "inventory",
 }
 KNOWN_TERM_FIELDS = set(TERM_REQ) | {
@@ -1184,9 +1185,32 @@ def build_docs(reg: dict, help_audit: Path | None = None) -> dict[str, str]:
         lines.append(f"### {g['id']}. {g['title']}\n")
         waits = f" Waits for: {', '.join(g['requires'])}." if g.get("requires") else ""
         lines.append(f"Branch: {g['branch']}." + waits)
+        if g.get("files"):
+            lines.append("\nFiles covered by this group:\n")
+            lines.extend(f"- `{file}`" for file in g["files"])
         lines.append("")
         lines.append(_table(["Id", "Surface", "From", "To", "Requires", "One-time migration", "Notes"], rows))
         lines.append("")
+    sites = items(reg, "g03_site_decisions")
+    if sites:
+        lines.append("### G03 per-site decisions\n")
+        lines.append("R is 06a48fa7 and D is 2fd57546. A question blocks the rename at that site.\n")
+        lines.append(
+            _table(
+                ["File", "R", "D", "Old code", "Predicate", "Decision or blocking question"],
+                [
+                    [
+                        row["file"],
+                        str(row["R"] or "—"),
+                        str(row["D"] or "—"),
+                        row["old"],
+                        row["predicate"],
+                        row.get("code") or row.get("decision") or row["question"],
+                    ]
+                    for row in sites
+                ],
+            )
+        )
     blocks["rename_tables"] = "\n".join(lines).rstrip() + "\n"
     mig: dict = {}
     for rn in renames:
