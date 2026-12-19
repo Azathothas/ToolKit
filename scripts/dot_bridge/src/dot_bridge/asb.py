@@ -44,6 +44,8 @@ from .agent_spec import CONTEXT_WINDOW_FALLBACK
 from .analytics import estimate_tokens
 from .artifacts import FileScope
 from .auth import AccountPin, AuthManager
+from .compute_errors import Outcome, classify_failure
+from .compute_errors import definitive_rpc_refusal as _definitive_rpc_refusal
 from .errors import (
     CLOUD_ENV_BUSY_RETRY_S,
     GRPC_NAMES,
@@ -269,38 +271,16 @@ def rejected_before_commit(exc: BaseException) -> bool:
 
 
 def definitive_rpc_refusal(exc):
-    code = str(getattr(exc, "rpc_code", "") or "").upper()
-    return code in {
-        "3",
-        "INVALID_ARGUMENT",
-        "5",
-        "NOT_FOUND",
-        "6",
-        "ALREADY_EXISTS",
-        "7",
-        "PERMISSION_DENIED",
-        "9",
-        "FAILED_PRECONDITION",
-        "11",
-        "OUT_OF_RANGE",
-        "12",
-        "UNIMPLEMENTED",
-        "16",
-        "UNAUTHENTICATED",
-    }
+    return _definitive_rpc_refusal(exc)
 
 
 def authority_unavailable(exc):
     """Explicit transport or service outage evidence that can justify using an existing proof."""
-    from .compute_errors import Outcome, classify_failure
-
     return classify_failure(exc) == Outcome.TRANSIENT
 
 
 def retry_rpc(call, *, mutation=False, admission=False, confirm_ambiguous_read=False):
     """Retry a read, idempotent submission, or definitively uncommitted mutation."""
-    from .compute_errors import Outcome, classify_failure
-
     startup = worker_startup.get()
     if _retry_owner.get():
         return call()
@@ -329,7 +309,7 @@ def retry_rpc(call, *, mutation=False, admission=False, confirm_ambiguous_read=F
                 )
                 if ambiguous_response:
                     ambiguous = exc
-                if confirm_ambiguous_read and classify_failure(exc) == Outcome.REFUSED:
+                if classify_failure(exc) == Outcome.REFUSED:
                     raise
                 if not transient_rpc(exc) or (mutation and not rejected_before_commit(exc)):
                     if ambiguous is not None and (authority_unavailable(exc) or isinstance(exc, ObservationConflict)):
@@ -1614,10 +1594,12 @@ class AsbClient:
                 ) from exc
             except httpx.HTTPError as exc:
                 record_failure(self.auth, "transport_error")
+                if classify_failure(exc) == Outcome.REFUSED:
+                    raise
                 if safe and attempt < max_retries:
-                    budget.retry(
-                        AsbRpcError("ASB read disconnected.", method=full_method), backoff(attempt), time.sleep
-                    )
+                    error = AsbRpcError("ASB read disconnected.", method=full_method)
+                    error.__cause__ = exc
+                    budget.retry(error, backoff(attempt), time.sleep)
                     attempt += 1
                     continue
                 raise AsbRpcError(f"ASB {full_method} transport error: {exc}", method=full_method) from exc
@@ -1630,27 +1612,29 @@ class AsbClient:
             if resp.status_code == 401:
                 raise AuthError("ChatGPT login expired or rejected by ASB (HTTP 401).")
             retry_after = _parse_asb_retry_after(resp.headers.get("Retry-After"), resp.headers.get("Date"))
-            if (
-                resp.status_code in RETRYABLE_ASB_STATUS
-                and (safe or resp.status_code == 429)
-                and attempt < max_retries
-                and (retry_after is None or retry_after <= 10.0)
-            ):
-                error = _unwrap_asb_error(full_method, resp.status_code, diagnostic, retry_after=retry_after)
-                if isinstance(error, UsageLimitExceededError) and not isinstance(error, Throttled):
-                    raise error
-                if not safe and not rejected_before_commit(error):
-                    raise error
-                delay = backoff(attempt, retry_after, base=0.5)
-                if startup:
-                    startup.phase(startup.stage, attempt + 2)
-                budget.retry(error, delay, time.sleep)
-                attempt += 1
-                continue
             if resp.status_code >= 400:
+                error = _unwrap_asb_error(full_method, resp.status_code, diagnostic, retry_after=retry_after)
+                if classify_failure(error) == Outcome.REFUSED:
+                    raise error
+                if (
+                    resp.status_code in RETRYABLE_ASB_STATUS
+                    and (safe or resp.status_code == 429)
+                    and attempt < max_retries
+                    and (retry_after is None or retry_after <= 10.0)
+                ):
+                    if isinstance(error, UsageLimitExceededError) and not isinstance(error, Throttled):
+                        raise error
+                    if not safe and not rejected_before_commit(error):
+                        raise error
+                    delay = backoff(attempt, retry_after, base=0.5)
+                    if startup:
+                        startup.phase(startup.stage, attempt + 2)
+                    budget.retry(error, delay, time.sleep)
+                    attempt += 1
+                    continue
                 if safe and resp.status_code in (408, 504) and budget.first:
                     raise budget.first
-                raise _unwrap_asb_error(full_method, resp.status_code, diagnostic, retry_after=retry_after)
+                raise error
 
             try:
                 data = resp.json()

@@ -1078,3 +1078,27 @@ def test_inventory_commits_matching_page(lease, monkeypatch, partial, conflict):
     result = owned_compute.inventory(lease.m.home, lease.backend, lease.m.asb, configurations_only=True)
     assert ("configurations" in result["errors"]) == partial
     _assert_sample(lease, True)
+
+
+@pytest.mark.parametrize("body_failure", ["encoding", "disconnect"])
+def test_direct_environment_keeps_refusal_headers(lease, monkeypatch, body_failure):
+    from dot_bridge.asb import AsbClient
+    from dot_bridge.errors import BackendError
+
+    class BrokenBody(httpx.SyncByteStream):
+        def __iter__(self):
+            raise httpx.ReadError("interrupted error body")
+            yield  # pragma: no cover
+
+    _sample_admission(lease)
+    target = lease.m.target(HANDLE)
+    headers = {"content-encoding": "unexpected"} if body_failure == "encoding" else {}
+    transport = httpx.MockTransport(lambda req: httpx.Response(403, headers=headers, stream=BrokenBody()))
+    with httpx.Client(transport=transport) as http:
+        adapter = AsbClient(lease.m.asb.auth, http_client=http)
+        monkeypatch.setattr(adapter, "_headers", lambda **kw: ({}, "fixture"))
+        target.service.asb = adapter
+        with pytest.raises(BackendError) as caught:
+            target.service.read_file(target.env_id, "/workspace/file")
+    assert caught.value.status_code == 403
+    _assert_sample(lease, True)

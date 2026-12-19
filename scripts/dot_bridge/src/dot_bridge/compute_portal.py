@@ -27,7 +27,8 @@ def session_cookie(asb, origin, *, transport=None):
     with httpx.Client(transport=transport, follow_redirects=False, timeout=20) as client:
         # A standalone request omits client defaults while retaining required HTTP framing.
         request = httpx.Request("POST", origin + "/_portals/native-session", headers={"Authorization": bearer})
-        reply = client.send(request)
+        reply = client.send(request, stream=True)
+        reply.close()  # Session authorization uses only the status and Set-Cookie headers.
         cookie = client.cookies.get("__Host-portals_native_0")
         if reply.status_code != 204 or not cookie:
             error = ValidationError(f"Portal session refused (HTTP {reply.status_code}).")

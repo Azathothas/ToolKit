@@ -1470,7 +1470,13 @@ class Environments:
                     self.service.info(env)
                     return status
             except BridgeError as exc:
-                if exc.code not in ("cloud_env_offline", "cloud_env_connecting", "timeout_error"):
+                from .compute_errors import Outcome, classify_failure
+
+                if classify_failure(exc) != Outcome.TRANSIENT or exc.code not in (
+                    "cloud_env_offline",
+                    "cloud_env_connecting",
+                    "timeout_error",
+                ):
                     raise
             time.sleep(min(2, max(0, end - time.monotonic())))
         raise BridgeError("Environment transition unconfirmed. Run dot_bridge env gc.", code="timeout_error")

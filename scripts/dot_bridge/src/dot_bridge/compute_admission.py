@@ -466,6 +466,13 @@ def replaced_error(member):
     )
 
 
+def _partial_grant(exc):
+    # Older proof adapters attach a mapping to partial. HTTP IncompleteRead
+    # uses the same attribute for response bytes.
+    observations = getattr(exc, "compute_observations", getattr(exc, "partial", None))
+    return observations.get("grant") if isinstance(observations, dict) else None
+
+
 @dataclass(frozen=True)
 class AdmissionEvidence:
     revision: int
@@ -485,13 +492,13 @@ class AdmissionEvidence:
         try:
             seen, grant = live_proof(manager, worker, row)
         except FAILURES as exc:
-            return cls(revision, previous, grant=getattr(exc, "partial", {}).get("grant"), failure=exc)
+            return cls(revision, previous, grant=_partial_grant(exc), failure=exc)
         return cls(revision, previous, seen, grant)
 
     @classmethod
     def partial(cls, member, grant=None, failure=None):
         if grant is None and failure is not None:
-            grant = getattr(failure, "partial", {}).get("grant")
+            grant = _partial_grant(failure)
         return cls(member.get("admission_revision", 0), member.get("grant"), grant=grant, failure=failure)
 
     @property
@@ -834,7 +841,7 @@ def live_proof(manager, worker, row):
         if failure is not None:
             raise failure
     except FAILURES as exc:
-        exc.partial = results
+        exc.compute_observations = results
         raise
     # Callers fence the row (local) before storing anything derived from this proof.
     return results["identity"], results["grant"]
@@ -1054,7 +1061,7 @@ def launch(manager, args):
         reason = getattr(exc, "code", type(exc).__name__)
         if worker:
             end_certification(manager, worker)
-        out.update(reason=reason, ssh_argv=None, attach_argv=None)
+        out.update(reason=reason, error_class=classify_failure(exc).value, ssh_argv=None, attach_argv=None)
         if worker and foreign:
             # A lease on another configuration cannot be resumed; its cleanup stays available.
             out.update(handle=worker, next_argv=prefix(manager) + ["down", worker])

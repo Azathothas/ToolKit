@@ -221,6 +221,10 @@ class CloudEnvConfigError(BridgeError):
         )
 
 
+class CloudEnvConfigTimeout(CloudEnvConfigError):
+    local_deadline = True
+
+
 class _PublicationJournalPending(CloudEnvConfigError):
     """Publication is recorded but the final journal unlink must be resumed."""
 
@@ -586,7 +590,7 @@ def _remaining(seconds):
         return seconds
     left = deadline - time.monotonic()
     if left <= 0:
-        raise CloudEnvConfigError("Cloud setup timed out. Check dot_bridge cloudenv verify.")
+        raise CloudEnvConfigTimeout("Cloud setup timed out. Check dot_bridge cloudenv verify.")
     return min(seconds, left)
 
 
@@ -700,7 +704,7 @@ class ConfigService:
         if end is not None:
             timeout = min(timeout, end - time.monotonic())
             if timeout <= 0:
-                raise CloudEnvConfigError("Cloud configuration lookup timed out. Retry the spawn.")
+                raise CloudEnvConfigTimeout("Cloud configuration lookup timed out. Retry the spawn.")
         timeout = _remaining(timeout)
         res = self.asb.unary(CONFIG_METHODS[name], request, timeout=timeout)
         # The caller must first capture a created draft so its finally block can discard it.
@@ -922,7 +926,7 @@ class ConfigService:
                     details={"code": str(failure.get("code") or "unknown"), "operation_failed": True},
                 )
             if self.clock() >= end:
-                raise CloudEnvConfigError("Timed out waiting for the config build.")
+                raise CloudEnvConfigTimeout("Timed out waiting for the config build.")
             self.sleep(_remaining(min(15.0, end - self.clock())))
 
     def wait_ready(self, config_id: str, *, timeout_s: float = 1800.0, interval_s: float = 15.0) -> dict[str, Any]:
@@ -936,7 +940,7 @@ class ConfigService:
             if status in ("failed", "error"):
                 raise CloudEnvConfigError("The config build failed.", details={"status": status})
             if self.clock() >= end:
-                raise CloudEnvConfigError("Timed out waiting for a ready config version.", details={"status": status})
+                raise CloudEnvConfigTimeout("Timed out waiting for a ready config version.", details={"status": status})
             self.sleep(_remaining(min(interval_s, end - self.clock())))
 
 
@@ -1165,7 +1169,7 @@ def resolve(
         with request_deadline(end):
             res = _resolve_choice(asb, choice, origin, home)
         if time.monotonic() >= end:
-            raise CloudEnvConfigError("Cloud configuration lookup timed out. Retry the spawn.")
+            raise CloudEnvConfigTimeout("Cloud configuration lookup timed out. Retry the spawn.")
         if res.needs_setup:
             _require_publication(home)
         if origin != "default" and res.source == "fallback:base":
@@ -2709,7 +2713,7 @@ def bootstrap(
         if current_deadline() is not None:
             left = min(left, current_deadline() - time.monotonic())
         if left <= 0:
-            raise CloudEnvConfigError("Timed out waiting for the install script. Check dot_bridge cloudenv verify.")
+            raise CloudEnvConfigTimeout("Timed out waiting for the install script. Check dot_bridge cloudenv verify.")
         return left
 
     env = EnvService(asb)
@@ -2775,7 +2779,7 @@ def bootstrap(
             _require_setup(result)
             return result
         if clock() >= end:
-            raise CloudEnvConfigError("Timed out waiting for the install script.", details={"state": state})
+            raise CloudEnvConfigTimeout("Timed out waiting for the install script.", details={"state": state})
         sleep(min(interval_s, remaining()))
 
 
