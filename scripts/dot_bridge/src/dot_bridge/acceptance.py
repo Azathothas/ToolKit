@@ -44,6 +44,7 @@ from typing import Any
 from .catalog import local_catalog_path, read_local_catalog, resolve_alias, supported_efforts
 from .desktop_usage import blocked, rpc_blocked
 from .gateway import _reusable_token, gateway_refusal, managed_request, verified_gateway
+from .native_exe import windows_image_problem
 from .profiles import ProfileContext
 from .registry import process as bridge_env
 from .worker_plane import short_hash
@@ -782,6 +783,8 @@ def _codex_cli(
         return
 
     def version() -> tuple[bool, str]:
+        if problem := windows_image_problem(exe):
+            return False, problem[:80]
         res = subprocess.run(
             [exe, "--version"], capture_output=True, text=True, timeout=30, env=_child_env(home, token)
         )
@@ -1549,6 +1552,8 @@ def _wire_client(client, case, timeout, binary, evidence):
                     return result
 
             if not evidence.get("version") and Path(binary).is_file():
+                if problem := windows_image_problem(binary):
+                    return False, f"The installed client cannot run: {problem}."
                 version = run([binary, "--version"], probe=True)
                 match = re.search(rb"\b\d{1,4}\.\d{1,4}\.\d{1,6}\b", version.stdout or b"")
                 if version.returncode or not match:
