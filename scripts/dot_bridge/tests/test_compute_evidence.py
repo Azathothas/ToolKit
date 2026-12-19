@@ -4,14 +4,18 @@ import itertools
 import json
 from contextlib import nullcontext
 from dataclasses import dataclass
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from test_compute_draft import HANDLE
 
-from dot_bridge import asb
+from dot_bridge import asb, env_access
 from dot_bridge import compute_admission as admission
+from dot_bridge import compute_checkpoint as checkpoint
+from dot_bridge import compute_draft as draft
 from dot_bridge import compute_lifecycle as lifecycle
+from dot_bridge import compute_rendezvous as rendezvous
 from dot_bridge import compute_session as session
 from dot_bridge.errors import BridgeError
 
@@ -35,11 +39,16 @@ class LeaseStore:
         self.disk = disk
         self.path = path
 
+    home = Path("fixture-profile")
+
     def _operation(self, worker):
         return nullcontext()
 
     def record(self, worker):
         return json.loads(self.path.read_bytes() if self.path else self.disk[worker])
+
+    def records(self, **kwargs):
+        return {HANDLE: self.record(HANDLE)}
 
     def _store(self, worker, row):
         if self.path:
@@ -102,7 +111,32 @@ def observation(event, now):
     raise outage
 
 
-@pytest.mark.parametrize("path", ["stock", "timer", "status", "recertification"])
+ACTORS = (
+    "stock",
+    "timer",
+    "status",
+    "recertification",
+    "up",
+    "resume",
+    "ssh",
+    "attach",
+    "ssh-config",
+    "known-host",
+    "rendezvous",
+    "portal-fallback",
+    "checkpoint",
+    "down",
+    "reap",
+    "reap-dry",
+    "target",
+    "pending-status",
+    "forget",
+    "gc",
+)
+OUTSIDE_LOCK = {"target", "stock", "status", "ssh-config", "known-host", "portal-fallback"}
+
+
+@pytest.mark.parametrize("path", ACTORS)
 @pytest.mark.parametrize("restart", [False, True], ids=["continuous", "reopened"])
 @pytest.mark.parametrize("first", EVENTS)
 def test_ordered_evidence(tmp_path, monkeypatch, path, restart, first):
@@ -119,7 +153,8 @@ def test_ordered_evidence(tmp_path, monkeypatch, path, restart, first):
     monkeypatch.setattr(lifecycle, "grant_deadline", lambda *a: now + 7000)
     for count in (1, 2):
         for others in itertools.product(EVENTS, repeat=count):
-            exercise_schedule(monkeypatch, path, tmp_path / "lease.json" if restart else None, now, first, others)
+            with monkeypatch.context() as patch:
+                exercise_schedule(patch, path, tmp_path / "lease.json" if restart else None, now, first, others)
 
 
 def exercise_schedule(monkeypatch, path, restart, now, first, others):
@@ -130,6 +165,8 @@ def exercise_schedule(monkeypatch, path, restart, now, first, others):
         grant=now + 7000,
         ttl_seconds=9000,
         generation=HANDLE,
+        publication={"name": "dot-bridge compute", "recipe": "current"},
+        checkpoint_required=True,
         ssh={"boot_id": "boot"},
         checkpoint={"verified_at": now},
         checks={f"R{i}": {"ok": True} for i in range(1, 8)},
@@ -140,7 +177,7 @@ def exercise_schedule(monkeypatch, path, restart, now, first, others):
     member["proof"]["mono"] -= 121
     disk = {}
     manager = LeaseStore(disk, restart)
-    manager._store(HANDLE, dict(state="running", create_at=now, compute=member))
+    manager._store(HANDLE, dict(state="running", create_at=now, environment_id="fixture", compute=member))
     deferred = []
     sampled = []
 
@@ -165,7 +202,7 @@ def exercise_schedule(monkeypatch, path, restart, now, first, others):
                 nested.setattr(admission, "live_proof", lambda *a, event=event: observation(event, now))
                 evidence = admission.AdmissionEvidence.read(store, HANDLE, sample)
             delivery = (event, evidence, expected.revision, expected.grant)
-            if path in ("timer", "recertification"):
+            if path not in OUTSIDE_LOCK:
                 deferred.append(delivery)
             else:
                 deliver(*delivery)
@@ -213,10 +250,104 @@ def exercise_schedule(monkeypatch, path, restart, now, first, others):
         except (BridgeError, TimeoutError):
             assert first not in ("proof", "timer_refresh"), schedule
         expected.observe(first, 0, 7000)
-    else:
+    elif path == "timer":
         lifecycle.maintain(manager, HANDLE, manager.record(HANDLE), now=now)
         expected.observe(first, 0, 7000)
+    else:
+        run_actor(path, manager, monkeypatch, during_read)
+        issues_proof = path in ("ssh", "attach", "ssh-config", "known-host", "portal-fallback")
+        expected.observe(first, 0, 7000, status=not issues_proof)
     assert tuple(sampled) == others, schedule
     expected.check(reopen(), now, schedule)
     for delivery in deferred:
         deliver(*delivery)
+
+
+def run_actor(path, manager, monkeypatch, during_read):
+    # Stop at the first non-authority step following the observation. The
+    # tested caller and its exception/commit path execute against this store.
+    class Observed(Exception):
+        pass
+
+    def finished(*args, **kwargs):
+        raise Observed
+
+    def guest_read(*args, **kwargs):
+        during_read()
+        finished()
+
+    try:
+        row = manager.record(HANDLE)
+        if path in ("up", "resume"):
+            manager.start = lambda **options: {"worker": HANDLE}
+            monkeypatch.setattr(admission, "check_row", lambda *a: None)
+            monkeypatch.setattr("dot_bridge.compute_maintenance.spawn", lambda *a: None)
+            monkeypatch.setattr(session, "shell", guest_read)
+            args = SimpleNamespace(
+                resume=HANDLE if path == "resume" else None, config_name=None, ttl="2h", route="auto", output=None
+            )
+            admission.launch(manager, args)
+        elif path in ("ssh", "attach"):
+            monkeypatch.setattr(rendezvous, "selected", lambda *a: "portal")
+            monkeypatch.setattr(admission, "derive", finished)
+            admission.connect(manager, SimpleNamespace(handle=HANDLE, route="auto", compute_action=path))
+        elif path in ("ssh-config", "known-host", "portal-fallback"):
+            monkeypatch.setattr(session.compute_keys, "directory", finished)
+            if path == "known-host":
+                session.known_host(manager, HANDLE + ".dbr")
+            else:
+                transport = "portal"
+                if path == "ssh-config":
+                    assert "compute proxy %n" in session.ssh_config(manager.home, "portal")
+                else:
+                    transport = "rendezvous"
+                    authorize = admission.authorize
+
+                    def prepared(m, host, *, purpose):
+                        monkeypatch.setattr(admission, "authorize", authorize)
+                        return HANDLE, row
+
+                    def unavailable(*args):
+                        raise rendezvous.WorkerUnavailable
+
+                    monkeypatch.setattr(admission, "authorize", prepared)
+                    monkeypatch.setattr(rendezvous, "prepare", unavailable)
+                session.proxy(manager, HANDLE + ".dbr", transport)
+        elif path == "rendezvous":
+            monkeypatch.setattr(rendezvous.compute_keys, "directory", lambda *a: nullcontext())
+            monkeypatch.setattr(rendezvous, "local", lambda *a: None)
+            monkeypatch.setattr(rendezvous, "time", admission.time)
+            monkeypatch.setattr(rendezvous, "_read", lambda *a: None)
+            monkeypatch.setattr(rendezvous.rdvlib, "base_url", finished)
+            rendezvous.prepare(manager, HANDLE, row)
+        elif path == "checkpoint":
+            monkeypatch.setattr(checkpoint, "check_machine", lambda *a: None)
+            monkeypatch.setattr(session, "guest_home", guest_read)
+            checkpoint.copy_outputs(manager, HANDLE, row)
+        elif path == "target":
+            monkeypatch.setattr(draft, "access", guest_read)
+            env_access.Environments.target(manager, HANDLE)
+        elif path in ("pending-status", "forget", "gc"):
+            monkeypatch.setattr(draft, "proof", guest_read)
+            if path == "pending-status":
+                row["state"] = "cleanup_pending"
+                manager._store(HANDLE, row)
+                env_access.Environments._pending_observation(manager, HANDLE, None)
+            elif path == "forget":
+                env_access.Environments._forget(manager, HANDLE, True)
+            else:
+                manager._check_fork = finished
+                monkeypatch.setattr(env_access, "cleanup_report", lambda *a, **kw: {"recovery": "fixture"})
+                env_access.Environments.gc(manager)
+        elif path == "down":
+            row["compute"]["checkpoint_required"] = False
+            manager._store(HANDLE, row)
+            monkeypatch.setattr(draft, "proof", guest_read)
+            draft.stop(manager, HANDLE, row)
+        else:
+            monkeypatch.setattr(lifecycle, "check_row", lambda *a: None)
+            monkeypatch.setattr(lifecycle, "proof", lambda *a: (1, {"phase": "running"}))
+            monkeypatch.setattr(lifecycle, "grant_deadline", lambda *a: during_read()[1])
+            lifecycle.reap_running(manager, HANDLE, dry_run=path == "reap-dry")
+    except (BridgeError, TimeoutError, Observed):
+        pass
