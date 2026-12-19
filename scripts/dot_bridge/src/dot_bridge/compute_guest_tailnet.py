@@ -133,6 +133,7 @@ def enroll(manager, worker, row, route):
     local(manager, worker, row)
     record = {
         "enrollment_id": secrets.token_hex(16),
+        "delivery": "not_dispatched",
         "host_sha": tw.sha(host),
         "tag": cfg.tag,
         "persistent": persistent,
@@ -154,7 +155,7 @@ def enroll(manager, worker, row, route):
     # Never put it in a remote/local file, environment, argv, exception detail or lease receipt.
     try:
         local(manager, worker, row)
-        record.update(key_id=kid, key_expires=time.time() + cfg.key_expiry_s)
+        record.update(key_id=kid, key_expires=time.time() + cfg.key_expiry_s, delivery="pending")
         manager._store(worker, row)
         ssh(
             [
@@ -181,7 +182,7 @@ def enroll(manager, worker, row, route):
         "Unverified guest tailnet device.",
     )
     local(manager, worker, row)
-    record.update(node_sha=tw.sha(current["node_id"]), device_ref=current["node_id"])
+    record.update(node_sha=tw.sha(current["node_id"]), device_ref=current["node_id"], delivery="confirmed")
     manager._store(worker, row)
     ssh(["sync"])
     return "joined"
@@ -231,20 +232,20 @@ def retire(manager, worker, row, *, terminal=False):
     service.require_api()
     # An ambiguous join retains its lease and requires an exact node receipt before any destructive operation.
     if not record.get("node_sha"):
-        matches = [
-            d
-            for d in service.api.tagged_devices(record["tag"])
-            if tw.sha(d.get("hostname") or "") == record["host_sha"]
-        ]
-        if matches and record.get("enrollment_id"):
+        devices = service.api.tagged_devices(record["tag"])
+        matches = [d for d in devices if tw.sha(d.get("hostname") or "") == record["host_sha"]]
+        if record.get("enrollment_id") and record.get("delivery") != "not_dispatched":
+            # A renamed node may have disappeared from the name search while its stable ID is still live.
             owned = [
                 tw._device_id(d)
-                for d in matches
+                for d in devices
                 if service.api.enrollment_id(tw._device_id(d)) == record["enrollment_id"]
             ]
             require(len(owned) == 1, "Guest enrollment attribute unconfirmed.")
             record.update(node_sha=tw.sha(owned[0]), device_ref=owned[0])
             manager._store(worker, row)
+        elif record.get("delivery") == "not_dispatched":
+            require(not matches, "Unattributed guest hostname is already present.")
         elif matches:
             require(not terminal, "Legacy guest enrollment has no independent device receipt.")
             from .compute_guest import direct
@@ -258,6 +259,7 @@ def retire(manager, worker, row, *, terminal=False):
             record.update(node_sha=tw.sha(node), device_ref=node)
             manager._store(worker, row)
         else:
+            require(not terminal, "Unattributed legacy enrollment requires a device receipt.")
             require(time.time() > record["key_expires"], "Await expiry of the pending single-use guest key.")
     if record.get("node_sha"):
         device = record.get("device_ref")

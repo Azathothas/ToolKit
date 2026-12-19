@@ -247,3 +247,28 @@ def test_interruption_after_join_before_status_read(lease, monkeypatch):
     node.retire(manager, HANDLE, saved, terminal=True)
     assert manager.record(HANDLE)["compute"]["guest_node"]["verified_gone"]
     api.device_status.assert_called_once_with("node")
+
+
+def test_pending_join_cannot_certify_absence_from_an_empty_name_search(lease, monkeypatch):
+    service = Mock()
+    monkeypatch.setattr(node, "workers", lambda _: service)
+    record = {
+        "tag": "tag:test",
+        "host_sha": node.tw.sha("original"),
+        "enrollment_id": "1" * 32,
+        "key_expires": 1,
+        "delivery": "pending",
+    }
+    lease.row["compute"]["guest_node"] = record
+    lease.m._store(HANDLE, lease.row)
+    service.api.tagged_devices.return_value = []
+    with pytest.raises(BridgeError):
+        node.retire(lease.m, HANDLE, lease.row)
+    assert not record.get("verified_gone")
+    service.api.tagged_devices.return_value = [{"hostname": "renamed", "nodeId": "n1"}]
+    service.api.enrollment_id.return_value = record["enrollment_id"]
+    service._delete_node.return_value = {"verified_gone": True}
+    service.api.device_status.return_value = 200
+    with pytest.raises(BridgeError):
+        node.retire(lease.m, HANDLE, lease.row)
+    assert record["device_ref"] == "n1" and not record.get("verified_gone")
