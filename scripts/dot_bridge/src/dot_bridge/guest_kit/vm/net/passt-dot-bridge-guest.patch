@@ -57,7 +57,7 @@ index 91cabfc..51b3c70 100644
 + * @ini:	Flow address information of the initiating side
 + *
 + * The private, shared, link-local, loopback and multicast ranges: what lies
-+ * around the host (a guest runtime runtime: Jupyter, the metadata server), not behind
++ * around the host (including the metadata service), not behind
 + * it. Only the resolver (--dns-forward) is exempt.
 + */
 +bool fence_closed(const struct ctx *c, uint8_t proto,

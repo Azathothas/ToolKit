@@ -485,7 +485,9 @@ up() {
   if [ -d "$host_content" ] && root; then [ -s "$W"/content ] || stat -c '%u:%g %a' "$host_content" > "$W"/content; chown "$U":"$U" "$host_content"; rights "$host_content" "$U" || say "no default rights on /content: files that the notebook makes are read-only in the machine"; fi
   if root && [[ -d $host_content ]] && command -v git >/dev/null; then
     if ! git config --system --get-all safe.directory | grep -qxF -- "$host_content"; then
-      git config --system --add safe.directory "$host_content" && printf '%s\n' "$host_content" > "$W/gitsafe" || true
+      if git config --system --add safe.directory "$host_content"; then
+        printf '%s\n' "$host_content" > "$W/gitsafe"
+      fi
     fi
   fi
   put "$W"/seed/mounts 644 < <(mounts) || true
