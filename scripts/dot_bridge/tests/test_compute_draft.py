@@ -17,6 +17,7 @@ from dot_bridge import cloud_worker_env as cloud
 from dot_bridge import compute_draft as compute
 from dot_bridge import compute_portal
 from dot_bridge import env_access as env
+from dot_bridge.cloud_worker_env import ConfigService
 from dot_bridge.errors import BridgeError
 
 HANDLE = "env-" + "a" * 32
@@ -1072,12 +1073,15 @@ def test_target_computer_timeout_preserves_admission(lease):
 def test_inventory_commits_matching_page(lease, monkeypatch, partial, conflict):
     from dot_bridge import owned_compute
 
+    # Other inventory tests substitute the service at import time. Exercise the real page decoder here.
+    monkeypatch.setattr(owned_compute, "ConfigService", ConfigService)
     _sample_admission(lease)
     monkeypatch.setattr(owned_compute, "Environments", lambda *args: lease.m)
     monkeypatch.setattr(owned_compute, "compute_root", lambda *args: lease.m.home / lease.row["account"])
     first = {"data": [{"id": lease.row["environment_config_id"], **conflict}], "next_cursor": "more" if partial else ""}
     lease.m.asb.unary.side_effect = [first, TimeoutError("next page")]
     result = owned_compute.inventory(lease.m.home, lease.backend, lease.m.asb, configurations_only=True)
+    assert lease.m.asb.unary.call_count == (2 if partial else 1)
     assert ("configurations" in result["errors"]) == partial
     _assert_sample(lease, True)
 
