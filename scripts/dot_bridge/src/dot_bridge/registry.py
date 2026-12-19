@@ -165,6 +165,7 @@ ENVIRONMENT = {
     "DOT_BRIDGE_MANAGED_INSTANCE": Environment("gateway, http_server", "Internal child identity", False),
     "DOT_BRIDGE_MAX_CONCURRENT": Environment("delegate", "Active delegation cap, 8, clamp 1..32", False),
     "DOT_BRIDGE_MODEL": Environment("analytics, asb, supervise, gateway", "Model override for these routes", False),
+    "MSYSTEM": Environment("msys_paths", "Git Bash environment for native launcher path conversion", False),
     "DOT_BRIDGE_MSYS_ARGS": Environment("msys_paths, dot_bridge", "Path conversion marker", False),
     "DOT_BRIDGE_OAI_CLIENT_VERSION": Environment("backend, gateway", "Catalog client version override", False),
     "DOT_BRIDGE_PC_ROOT": Environment("cli", "Read-only PC root", False),

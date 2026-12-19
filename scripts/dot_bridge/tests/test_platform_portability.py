@@ -452,3 +452,21 @@ def test_launcher_preview_selects_scratch_environment(tmp_path, monkeypatch):
     monkeypatch.setattr(subprocess, "run", run)
     test_git_bash_launcher_passes_a_converted_home(tmp_path)
     assert Path(calls[0]["UV_PROJECT_ENVIRONMENT"]).parent == tmp_path
+
+
+@pytest.mark.parametrize(
+    "verb,expected",
+    [
+        ("push", [r"C:\work", "/c/work"]),
+        ("pull", ["/c/work", r"C:\work"]),
+    ],
+)
+def test_msys_transfer_converts_only_local_operand(verb, expected):
+    argv = ["env", verb, "/c/work", "/c/work"]
+    assert msys_paths.convert_argv(argv, _build_parser())[-2:] == expected
+
+
+def test_msys_native_push_recovers_remote_git_prefix():
+    argv = ["env", "push", "C:/files/a", "C:/Program Files/Git/workspace/a"]
+    converted = msys_paths.convert_argv(argv, _build_parser(), cygpath=lambda _: "C:/Program Files/Git/")
+    assert converted[-2:] == ["C:/files/a", "/workspace/a"]

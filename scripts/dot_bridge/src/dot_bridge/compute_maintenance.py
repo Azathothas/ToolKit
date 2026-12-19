@@ -16,6 +16,13 @@ from .env_access import Environments
 
 
 def spawn(home):
+    # Check the same profile-wide lock held by run(), across installations.
+    # Simultaneous starts are arbitrated again inside the child before any work.
+    try:
+        with FileLock(str(home.resolve() / ".dot_bridge/env/compute-timer.lock"), timeout=0):
+            pass
+    except Timeout:
+        return None
     kwargs = (
         {"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP}
         if os.name == "nt"

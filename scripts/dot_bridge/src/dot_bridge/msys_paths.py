@@ -22,6 +22,7 @@ import contextlib
 import io
 import os
 import re
+import shutil
 import subprocess
 from collections.abc import Callable, Sequence
 
@@ -45,6 +46,7 @@ LOCAL_PATH_DESTS = frozenset(
         "codex_home",
         "dest",
         "from_file",
+        "guest_inbox",
         "fleet_file",
         "log_dir",
         "log_file",
@@ -113,15 +115,34 @@ def convert_argv(
 ) -> list[str]:
     """Return argv with every local-path value converted. An argv the parser refuses is
     returned unchanged, so the real parse reports it."""
+
+    class Argument(str):
+        """Preserve each positional operand's identity when two paths have the same spelling."""
+
+    indexed = [Argument(word) for word in argv]
     # The real parse prints help and errors; this silent pre-parse must not print them twice.
     try:
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            ns, _unknown = parser.parse_known_args(list(argv))
+            ns, _unknown = parser.parse_known_args(indexed)
     except (SystemExit, ValidationError):
         return list(argv)
     mapping = {value: to_windows_path(value, cygpath=cygpath) for value in _path_values(ns)}
     out: list[str] = []
-    for token in argv:
+    for token in indexed:
+        if token is getattr(ns, "local", None):
+            out.append(to_windows_path(token, cygpath=cygpath))
+            continue
+        if token is getattr(ns, "remote", None):
+            # A native entry point invoked directly from Git Bash receives already
+            # rewritten arguments. Undo only its own installation prefix on remote paths.
+            remote = str(token)
+            normalized = remote.replace("\\", "/")
+            if re.match(r"^[A-Za-z]:/", normalized) and cygpath:
+                root = (cygpath("/") or "").replace("\\", "/").rstrip("/")
+                if root and normalized.casefold().startswith(root.casefold() + "/"):
+                    remote = normalized[len(root) :]
+            out.append(remote)
+            continue
         if token in mapping:
             out.append(mapping[token])
             continue
@@ -134,6 +155,11 @@ def maybe_convert(argv: list[str], build_parser: Callable[[], argparse.ArgumentP
     """Convert when the launcher marked a Git Bash run on Windows; the markers never reach a child."""
     marked = bridge_env.pop(MARKER_ENV, None) == "1"
     cygpath_exe = bridge_env.pop(CYGPATH_ENV, None)
-    if not marked or os.name != "nt":
+    if os.name != "nt":
+        return argv
+    if not marked and bridge_env.get("MSYSTEM"):
+        cygpath_exe = shutil.which("cygpath")
+        marked = bool(cygpath_exe)
+    if not marked:
         return argv
     return convert_argv(argv, build_parser(), cygpath=run_cygpath(cygpath_exe) if cygpath_exe else None)
