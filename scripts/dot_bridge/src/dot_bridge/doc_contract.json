@@ -578,6 +578,19 @@
       "--asb-url",
       "handle"
     ],
+    "compute extend": [
+      "-h --help",
+      "--json",
+      "--profile",
+      "--codex-home",
+      "--config",
+      "--allow-cross-profile",
+      "--allow-direct-refresh",
+      "--base-url",
+      "--asb-url",
+      "handle",
+      "--ttl"
+    ],
     "compute guest-up": [
       "-h --help",
       "--json",
@@ -605,6 +618,18 @@
       "--base-url",
       "--asb-url",
       "handle"
+    ],
+    "compute list": [
+      "-h --help",
+      "--json",
+      "--profile",
+      "--codex-home",
+      "--config",
+      "--allow-cross-profile",
+      "--allow-direct-refresh",
+      "--base-url",
+      "--asb-url",
+      "--offline"
     ],
     "compute ls": [
       "-h --help",

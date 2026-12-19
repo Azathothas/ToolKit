@@ -2637,6 +2637,31 @@ This profile inventory reads local journals and checks live bindings. Offline co
 
 Run each action in its indicated session. On Windows use `action` in PowerShell or `action_cmd` in cmd.exe. Scripts can pass `action_argv` directly.
 
+### compute list
+
+`List profile resources, reservations and their management commands.`
+
+```sh
+dot_bridge compute list --offline
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `--offline` | `optional` | `Only inspect local records.` |
+
+### compute extend
+
+`Extend an owned compute lease and verify the service deadline.`
+
+```sh
+dot_bridge compute extend HANDLE --ttl 90m --json
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `HANDLE` | `required` | `Exact handle from this profile's compute inventory.` |
+| `--ttl TTL` | `required` | `Requested lifetime from now, for example 90m.` |
+
 ### compute status
 
 `Inspect the creation receipt and service deadline for an owned compute draft.`
@@ -5508,6 +5533,10 @@ lease daemon listens on loopback and its port must be unreachable through either
 
 List profile-owned resources with `dot_bridge compute ls --offline`. For a compute draft, inspect
 its receipt and service deadline with `dot_bridge compute status HANDLE --json`.
+Use `compute extend HANDLE --ttl 90m` to request 90 minutes from now. The original allocation time stays fixed.
+The bridge verifies the current grant, resumes once if needed, and reports the observed expiry and any shortfall.
+Status and list show the effective deadline. SSH and attach warn on stderr at 30 minutes for a guest and 10 minutes
+for a plain container, matching the existing guest warning and plain renewal windows to leave time for a checkpoint.
 Copy regular files under /workspace/outputs with `dot_bridge compute checkpoint HANDLE --json`.
 The guest checks available space in the checkpoint directory before writing a second copy of the ZIP as numbered parts.
 The result gives the verified ZIP path and SHA-256. Publish finished guest files before copying.
