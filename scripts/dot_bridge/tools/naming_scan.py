@@ -203,7 +203,7 @@ class Scanner:
         out = self._outcome(level, surface, after)
         if file and self.info_file(file):
             return "info"
-        if file.startswith("t57/") and out == "error":
+        if file.startswith("t57/") and out in ("error", "pending"):
             return "warning"  # --t57 adds design docs, evidence and naming docs: never failing
         return out
 
@@ -249,7 +249,7 @@ class Scanner:
         out = outcome or self.outcome(level, surface, after, file)
         if outcome and file and self.info_file(file):
             out = "info"
-        elif outcome == "error" and file.startswith("t57/"):
+        elif outcome in ("error", "pending") and file.startswith("t57/"):
             out = "warning"
         fp = fingerprint(rule, surface, file, symbol, match)
         self.result.findings.append(

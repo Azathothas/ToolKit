@@ -828,9 +828,9 @@ def test_m6_heading_rename_rekeys_and_duplicate_constants_do_not_move_help(tree,
 def test_m7_t57_never_fails(tree, tmp_path):
     t57 = tmp_path / "t57"
     write(t57, "naming/r4/NAMING-RULES.md", "Quote `<!-- naming: off -->` here.\n\n<!-- naming: off -- quoted -->\nx\n")
-    write(t57, "compute/DESIGN.md", "Each managed worker runs in a VM.\n\n```\nunclosed\n")
+    write(t57, "compute/DESIGN.md", "Each managed worker runs in a VM. Use `agent_spawn`.\n\n```\nunclosed\n")
     res = S.scan(REG, X.Tree("released", tree, dump=fake_dump(), dump_source="test dump", t57=t57))
-    assert not [f for f in res.findings if f.file.startswith("t57/") and f.outcome == "error"]
+    assert not [f for f in res.findings if f.file.startswith("t57/") and f.outcome in ("error", "pending")]
     assert [f for f in res.findings if f.file.startswith("t57/")]
 
 
