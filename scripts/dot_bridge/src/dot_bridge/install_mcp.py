@@ -776,7 +776,7 @@ def update_codex_config(
         # Profile refresh preserves user-managed provider settings. Report the repair there,
         # and apply it on explicit install or update.
         repair_name = isinstance(entry, dict) and advice and not preserve_settings
-        if existing_provider.get("name") == _LEGACY_PROVIDER_NAME or repair_name:
+        if _legacy_provider_label(existing_provider, resolved_home) or repair_name:
             provider = {**(provider or existing_provider), "name": DEFAULT_MODEL_PROVIDER_NAME}
             provider_changes.append("provider name")
             advice = None
@@ -938,6 +938,23 @@ def _repinned_auth(entry: dict[str, Any], home: Path) -> dict[str, Any] | None:
 
 
 PROVIDER_RETRIES = {"request_max_retries": 4, "stream_max_retries": 6, "stream_idle_timeout_ms": 90000}
+
+
+def _legacy_provider_label(entry, home):
+    """Recognize historical stubs and managed gateways without renaming custom providers."""
+    if entry.get("name") != _LEGACY_PROVIDER_NAME or _custom_credentials(entry):
+        return False
+    if entry.keys() <= {"name", "requires_openai_auth"}:
+        return True
+    base = entry.get("base_url")
+    if base is None:
+        return _repinned_auth(entry, home) is not None
+    return (
+        isinstance(base, str)
+        and bool(re.fullmatch(r"http://(?:127\.0\.0\.1|localhost):[0-9]+/v1", base))
+        and entry.get("model_catalog_url") in (base + "/codex/models", base + "/codex/models/all")
+        and managed_usage_matches(entry, base)
+    )
 
 
 def migrated_provider(config: dict[str, Any], home: Path) -> dict[str, Any] | None:
@@ -1579,7 +1596,7 @@ def update_codex_provider_config(
             if isinstance(previous_name, str) and previous_name.strip() and name in (None, previous_name):
                 desired["name"] = (
                     DEFAULT_MODEL_PROVIDER_NAME
-                    if pid == DEFAULT_MODEL_PROVIDER_ID and previous_name == _LEGACY_PROVIDER_NAME
+                    if pid == DEFAULT_MODEL_PROVIDER_ID and _legacy_provider_label(previous, resolved_home)
                     else previous_name
                 )
             for key in PROVIDER_RETRIES:

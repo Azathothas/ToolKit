@@ -38,3 +38,27 @@ def test_other_home_partial_override_advice(tmp_path, capsys):
     first = install_mcp.setup_profile(home)
     assert plan["provider_advice"] in first["notices"]
     assert plan["provider_advice"] not in install_mcp.setup_profile(home)["notices"]
+
+
+@pytest.mark.parametrize("operation", ["refresh", "install", "update"])
+def test_custom_provider_with_legacy_label(tmp_path, monkeypatch, operation):
+    from dot_bridge import update_clients
+
+    config = tmp_path / "config.toml"
+    config.write_text(
+        'model_provider = "openai"\n[model_providers.dot_bridge]\n'
+        'name = "Dot Bridge (estimated USD)"\nbase_url = "https://custom.example/v1"\n'
+        'env_key = "CUSTOM_KEY"\nwire_api = "responses"\n'
+    )
+    before = tomllib.loads(config.read_text())
+    if operation == "refresh":
+        install_mcp.setup_profile(tmp_path)
+    elif operation == "install":
+        install_mcp.update_codex_config(tmp_path, bootstrap=True)
+    else:
+        # The standalone updater rebinds this function for its process. Restore it on teardown.
+        monkeypatch.setattr(install_mcp, "installed_command", install_mcp.installed_command)
+        update_clients.repair([str(tmp_path)], install_mcp.launcher_command(), True, False, False)
+    after = tomllib.loads(config.read_text())
+    assert after["model_provider"] == before["model_provider"]
+    assert after["model_providers"] == before["model_providers"]

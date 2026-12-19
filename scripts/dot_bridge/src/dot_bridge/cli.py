@@ -484,6 +484,19 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         display.add_argument(
             "--view", choices=("overview", "activity", "health"), help="Select a report (default: overview)."
         )
+        report.add_argument(
+            "--then-by",
+            action="append",
+            choices=("window", "payer", "model", "profile", "account"),
+            help="Add a grouping level to one of these keys (repeatable).",
+        )
+        report.add_argument("--window", help="Fixed window length, e.g. 5h, 12h (default), 24h or 30m.")
+        report.add_argument(
+            "--align",
+            choices=("fixed", "quota"),
+            help="End at --until or now, or use per-member Codex resets and Dot recoveries.",
+        )
+        report.add_argument("--payer", choices=("dot", "codex", "claude"), help="Filter by estimated payer.")
         report.add_argument("--notes", action="store_true", help="Expand data notes, ledger limits and quota details.")
         report.add_argument("--since", help="Window start: 24h, 7d, 30m, 2026-12-01 (local day) or ISO-8601.")
         report.add_argument("--until", help="Window end (exclusive; a date includes that whole local day).")
@@ -499,7 +512,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         report.add_argument(
             "--claude-dir", action="append", help="Claude config or projects dir (repeatable; default: auto-discover)."
         )
-        report.add_argument("--all-profiles", action="store_true", help="Read rollouts of every discovered cg_profile.")
+        report.add_argument(
+            "--all-profiles", action="store_true", help="Combine discovered profiles and show member totals."
+        )
         report.add_argument("--offline", action="store_true", help="No network: no quota panel, no pricing refresh.")
         report.add_argument("--refresh-pricing", action="store_true", help="Re-fetch the LiteLLM price list now.")
         report.add_argument("--server", action="store_true", help="Show the /wham daily per-model usage breakdown.")

@@ -316,13 +316,19 @@ def _record(home, code, key, at, *, success=False, source=None, hint=None, turn=
             if digest and not success and old.get("count") and at > (old.get("success") or 0):
                 return dict(old, first=min(at, old["first"]), count=old["count"] + 1, seen=seen)
             return old
+        # Retain the latest refusal / first success pair across subsequent
+        # observations. A later success alone is not a recovery anchor.
+        recovery = old.get("recovery")
         if success:
-            return dict(at=at, success=at, count=0, seen=seen)
+            if old.get("count") and at > old["at"]:
+                recovery = [old["at"], at]
+            return dict(at=at, success=at, count=0, seen=seen, recovery=recovery)
         count = old.get("count", 0) + 1
         return dict(
             at=at,
             first=old.get("first", at),
             success=old.get("success"),
+            recovery=recovery,
             count=count,
             source=source,
             hint=hint,
@@ -407,6 +413,9 @@ def _state(home, key, code, now, *, row=None):
         limit_type=code if count else None,
         reset_at=None,
     )
+    bounds = row.get("recovery")
+    if isinstance(bounds, list) and len(bounds) == 2 and all(type(t) in (int, float) and 0 < t <= now for t in bounds):
+        result["last_recovery_bounds"] = [_stamp(t) for t in bounds]
     if not count or code != WORKER or now < at:
         return result
     if row.get("probe_finished") or (row.get("probe_dispatch") and row.get("probe_until", 0) <= now):
@@ -472,11 +481,13 @@ def _workspace(home, data, now):
         )
         for member, row in sorted(members.items())
     ]
-    earliest = min(row["reset_at"] or row["next_check"] for row in rows)
+    # Keep the historical hint on the member, even after the recheck comes due.
+    earliest = min(max(row["reset_at"] or row["next_check"], row["next_check"]) for row in rows)
+    estimate = "probe due now" if earliest == _stamp(now) else earliest
     checks = ", ".join(f"{row['member']} next check {row['next_check']}" for row in rows)
     message = (
         f"All known workspace members are refused. {checks}. "
-        f"Earliest likely recovery {earliest} (estimate using reset hints or local checks)."
+        f"Earliest likely recovery {estimate} (estimate using reset hints or local checks)."
     )
     return {"workspace": dict(all_refused=True, members=rows, earliest_recovery=earliest, message=message)}
 
@@ -738,8 +749,6 @@ def _plane(home, rows, plane, code, now):
         result["probe_command"] = "dot_bridge workers probe"
         if result["state"] == "unknown":
             result["state"] = "probe_due"
-            result.pop("retry_after", None)
-            result.pop("retry_after_source", None)
     return result
 
 

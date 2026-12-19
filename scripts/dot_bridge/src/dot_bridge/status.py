@@ -125,6 +125,7 @@ def _gateway_summary(root, live):
 def _codex_summary(home):
     from datetime import UTC, datetime
 
+    from .analytics import quota_window
     from .quota_cache import load_preflight
 
     cached = load_preflight(home)
@@ -139,9 +140,9 @@ def _codex_summary(home):
     result["limit_reached"] = info.get("limit_reached") if isinstance(info.get("limit_reached"), bool) else None
     result["asb_nulls"] = info.get("asb_nulls") is True
     stale = age >= 3600
-    for slot, legacy in (("five_hour", "primary"), ("weekly", "secondary")):
-        window = info.get(slot + "_window") or {}
-        pct = window.get("used_percent", info.get(legacy + "_used_percent"))
+    for slot in ("five_hour", "weekly"):
+        window = quota_window(info, slot)
+        pct = window.get("used_percent")
         if type(pct) not in (int, float) or not 0 <= pct <= 100:
             pct = None
             result["state"] = "partial"

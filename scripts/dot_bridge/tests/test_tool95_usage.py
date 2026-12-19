@@ -160,6 +160,7 @@ def test_duplicate_claims_stay_ambiguous(client):
     add(replace(client, discovered=(client.discovered[0], extra)), plane="subagent")
     doc = report(replace(client, discovered=(*client.discovered, extra)))
     assert doc["views"]["gateway_reasons"] == {"ambiguous matches": 120}
+    assert doc["views"]["rollout_payers"] == [dict(provider="dot_bridge", payer="Unknown", tokens=120, basis="ledger")]
 
 
 def test_locked_or_single_source_never_reads_other_ledger(client, monkeypatch):

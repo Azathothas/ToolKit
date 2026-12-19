@@ -27,7 +27,7 @@ def test_expired_refusal_is_actionable(tmp_path, clock, signed_in):
     assert snap["state"] == "probe_due"
     for row in (snap["planes"]["worker"], limits.quota(tmp_path)["limits"]["worker"]):
         assert row["probe_due"] and row["probe_command"] == "dot_bridge workers probe"
-        assert "retry_after" not in row
+    assert "retry_after" not in limits.quota(tmp_path)["limits"]["worker"]
     if signed_in:
         with limits.request():
             limits.admit(tmp_path, claim=True)
@@ -69,3 +69,23 @@ def test_workspace_refusal(tmp_path, clock, monkeypatch):
         assert "elsewhere" not in text and "tester@" not in text
     limits.remember_success(b, limits.scope(b))
     assert "workspace" not in limits.snapshot(a)
+
+
+def test_elapsed_workspace_hint_is_evidence_only(two_profiles_env, clock):
+    from datetime import UTC, datetime
+
+    a, b = two_profiles_env["alpha"], two_profiles_env["beta"]
+    for home in (a, b):
+        write_auth_json(home, user_id=home.parent.name, account_id="workspace")
+    clock.return_value = datetime(2026, 12, 10, 8, tzinfo=UTC).timestamp()
+    limits.remember_worker(a, typed("Try again at 8:01 AM."))
+    limits.remember_worker(b, typed("limit"))
+    clock.return_value += 120
+    group = limits.snapshot(a)["workspace"]
+    assert group["earliest_recovery"] == "2026-12-10T08:02:00+00:00"
+    assert "probe due now" in group["message"]
+    assert sorted(row["next_check"] for row in group["members"]) == [
+        "2026-12-10T08:02:00+00:00",
+        "2026-12-10T08:10:00+00:00",
+    ]
+    assert any(r["reset_at"] == "2026-12-10T08:01:00+00:00" for r in group["members"])

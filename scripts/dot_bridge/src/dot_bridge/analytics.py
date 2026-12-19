@@ -2013,6 +2013,16 @@ def attach_usage_sources(report, backend, *, history, breakdown, prefix="", reda
         attach("daily_token_breakdown", backend.get_daily_workspace_user_token_usage_breakdown)
 
 
+def _asb_quota_fields(raw):
+    """Normalize only the Codex entry. Other limit IDs and their metadata stay private."""
+    if isinstance(raw, dict) and not raw.get("rateLimits"):
+        by_id = raw.get("rateLimitsByLimitId")
+        values = by_id.get("values") if isinstance(by_id, dict) else None
+        if isinstance(values, dict) and isinstance(values.get("codex"), dict):
+            raw = {**raw, "rateLimits": values["codex"]}
+    return quota_fields(raw)
+
+
 def _asb_nulls(asb):
     limits = asb.get("rateLimits", asb) if isinstance(asb, dict) else None
     if not isinstance(limits, dict):
@@ -2023,6 +2033,17 @@ def _asb_nulls(asb):
         if isinstance(window := limits.get(slot), dict)
         for field in ("usedPercent", "windowDurationMins")
     )
+
+
+def quota_window(data, slot):
+    """Positional counters are a fallback for old snapshots without classified windows."""
+    window = data.get(slot + "_window")
+    if isinstance(window, dict):
+        return window
+    if any(isinstance(data.get(key), dict) for key in ("five_hour_window", "weekly_window")):
+        return {}
+    legacy = "primary" if slot == "five_hour" else "secondary"
+    return {"used_percent": data.get(legacy + "_used_percent")}
 
 
 def codex_summary(preflight, asb=None, *, wham=None):
@@ -2040,10 +2061,9 @@ def codex_summary(preflight, asb=None, *, wham=None):
         "limit_reached": reached if isinstance(reached, bool) else None,
         "asb_nulls": _asb_nulls(asb) or preflight.get("asb_nulls") is True,
     }
-    for key, slot, legacy in (("window_5h", "five_hour", "primary"), ("window_week", "weekly", "secondary")):
-        win = data.get(slot + "_window")
-        win = win if isinstance(win, dict) else {}
-        pct = _clamp_pct(win.get("used_percent", data.get(legacy + "_used_percent")))
+    for key, slot in (("window_5h", "five_hour"), ("window_week", "weekly")):
+        win = quota_window(data, slot)
+        pct = _clamp_pct(win.get("used_percent"))
         result[key] = dict(
             used_percent=pct, resets_at=win.get("reset_at"), limit_reached=None if pct is None else pct >= 100
         )
@@ -2182,7 +2202,7 @@ class QuotaInspector:
             rate_limit_type = wham.get("rate_limit_reached_type")
         except BridgeError:
             try:
-                asb_rl = quota_fields(self.asb.read_account_rate_limits()) or {}
+                asb_rl = _asb_quota_fields(self.asb.read_account_rate_limits()) or {}
                 source = "asb_rate_limits"
                 asb_nulls = _asb_nulls(asb_rl)
                 rl = asb_rl.get("rateLimits") if isinstance(asb_rl.get("rateLimits"), dict) else asb_rl
@@ -2267,7 +2287,7 @@ class QuotaInspector:
         except BridgeError as exc:
             component_error(out, "wham_usage_error", exc)
         try:
-            out["asb_rate_limits"] = quota_fields(self.asb.read_account_rate_limits())
+            out["asb_rate_limits"] = _asb_quota_fields(self.asb.read_account_rate_limits())
         except BridgeError as exc:
             component_error(out, "asb_rate_limits_error", exc)
         out["codex"] = codex_summary(out["preflight"], out.get("asb_rate_limits"), wham=out.get("wham_usage"))
