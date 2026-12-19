@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=79e26d01ac959d5a17b5f944511a1efde2e62730db9dd30446cbc96644f9d929 -->
+<!-- bridge-sha256: PinnedSha256=0df8d8ecbefbeeedafaf21327fa6b310f6c486199d5a99831d4a07f843919cd1 -->
 
 # dot-bridge-operator
 
@@ -164,7 +164,8 @@ The bridge checks the stream and `ListTurns` for structured `USAGE_LIMIT_EXCEEDE
 Tool output alone cannot trigger a refusal. Before streaming, `dot_worker_limit` gives HTTP 400.
 During streaming, check the error event. Codex quota refusals use `insufficient_quota`.
 
-A zone-less clock is read in this PC time zone.
+A zone-less worker clock is read in UTC.
+A zone-less room clock uses this PC time zone.
 Check `reset_at`, `reset_source` and `reset_precision`.
 A probe becomes eligible at that time or after one hour.
 Eligible pool requests can move to another member.

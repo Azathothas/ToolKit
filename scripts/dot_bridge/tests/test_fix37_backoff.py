@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: 0BSD
-"""0.1.13: a zone-less service reset time is read in the PC's zone and never blocks for more than an hour."""
+"""0.1.13: worker reset hints bound the local backoff to one hour."""
 
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, datetime
 from unittest.mock import Mock
 
 import pytest
@@ -12,8 +12,7 @@ from test_worker_plane import fakes as fakes
 
 from dot_bridge import dot_limits as limits
 
-NEPAL = timezone(timedelta(hours=5, minutes=45))
-# The measured case: refused at 20:09:17Z with "Try again at 12:45 PM"; the service reset at 12:45 +05:45.
+# A refusal late in the UTC day rolls a midday clock hint forward.
 REFUSED = datetime(2026, 12, 17, 20, 9, 17, tzinfo=UTC).timestamp()
 
 
@@ -21,17 +20,16 @@ REFUSED = datetime(2026, 12, 17, 20, 9, 17, tzinfo=UTC).timestamp()
 def account(tmp_path, monkeypatch):
     clock = Mock(return_value=REFUSED)
     monkeypatch.setattr(limits, "time", Mock(time=clock))
-    monkeypatch.setattr(limits, "_local_zone", lambda: NEPAL)
     write_auth_json(tmp_path)
     limits.remember_worker(tmp_path, typed("You\u2019ve hit the preview limit. Try again at 12:45 PM."), turn="first")
     return tmp_path, clock
 
 
-def test_reset_is_read_in_the_pc_zone(account):
+def test_past_worker_clock_rolls_to_tomorrow_utc(account):
     home, _ = account
     state = limits.health(home)
-    assert state["reset_at"] == "2026-12-18T07:00:00+00:00", state
-    assert "UTC+05:45" in state["reset_basis"]
+    assert state["reset_at"] == "2026-12-18T12:45:00+00:00", state
+    assert "UTC" in state["reset_basis"]
     # The local block ends one hour after the refusal, long before the service clock.
     assert state["retry_after"] == "2026-12-17T21:09:17+00:00"
     assert state["retry_after_source"] == "bridge recheck" and not state["probe_due"]
@@ -62,13 +60,12 @@ def test_success_clears_the_refusal(account):
 
 
 def test_a_near_reset_still_uses_the_service_clock(tmp_path, monkeypatch):
-    clock = Mock(return_value=datetime(2026, 12, 18, 6, 50, tzinfo=UTC).timestamp())
+    clock = Mock(return_value=datetime(2026, 12, 18, 12, 35, tzinfo=UTC).timestamp())
     monkeypatch.setattr(limits, "time", Mock(time=clock))
-    monkeypatch.setattr(limits, "_local_zone", lambda: NEPAL)
     write_auth_json(tmp_path)
     limits.remember_worker(tmp_path, typed("Try again at 12:45 PM."), turn="near")
     state = limits.health(tmp_path)
-    assert state["retry_after"] == state["reset_at"] == "2026-12-18T07:00:00+00:00"
+    assert state["retry_after"] == state["reset_at"] == "2026-12-18T12:45:00+00:00"
     assert state["retry_after_source"] != "bridge recheck"
 
 
@@ -124,7 +121,6 @@ def test_bound_turn_owns_probe_until_evidence(fakes, monkeypatch):
     write_auth_json(pool.home)
     clock = Mock(return_value=REFUSED)
     monkeypatch.setattr(limits, "time", Mock(time=clock))
-    monkeypatch.setattr(limits, "_local_zone", lambda: NEPAL)
     limits.remember_worker(pool.home, typed("Try again at 12:45 PM."), turn="initial")
     clock.return_value += 3600
     with monkeypatch.context() as pending:

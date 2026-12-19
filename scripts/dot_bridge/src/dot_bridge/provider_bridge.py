@@ -119,6 +119,7 @@ TRANSCRIPT_MIN_CHARS = 60_000
 TRANSCRIPT_EFFECTIVE_WINDOW_PERCENT = 95
 MAX_EMITTED_TEXTS = 256
 MAX_EMITTED_CALLS = 512
+MAX_ANSWER_PROOFS = 2 * MAX_EMITTED_CALLS
 BINDING_LOCK_TIMEOUT_S = 30.0
 PAUSE_WAIT_S = 5.0
 # Idle seconds before the bridge archives a binding's worker. Stateless bindings are cheap to lose.
@@ -317,6 +318,21 @@ def item_hash(raw: Any) -> str:
         # Opaque entries never match a validated prefix or bypass parse_request.
         return _sha("unresolved:" + compact(raw))[:HASH_LEN]
     return _sha(compact(normalized))[:HASH_LEN]
+
+
+def _tool_result_conflict(message: str = "Unknown tool result for this pause.") -> BridgeError:
+    return BridgeError(message, code="conversation_conflict")
+
+
+def _output_fingerprints(item: dict) -> tuple[str, ...]:
+    """Canonical result first, followed by the alternate 0.1.16 success spelling."""
+    value = normalize_item(item)
+    if value.get("is_error"):
+        return (_sha(compact(value))[:HASH_LEN],)
+    value.pop("is_error", None)
+    success = _sha(compact(value))[:HASH_LEN]
+    value["is_error"] = False
+    return success, _sha(compact(value))[:HASH_LEN]
 
 
 def text_hash(text: str) -> str:
@@ -1113,6 +1129,18 @@ class Binding:
     worker_key: str | None = None
     hash_version: int = 2
 
+    # A None value is a legacy emitted ID. It still needs a call-specific output in the prefix.
+    answer_proofs: dict[str, str | None] = field(default_factory=dict, kw_only=True)
+    incomplete_call_history: bool = field(default=False, kw_only=True)
+    # Only pause admission can append outputs from this offset onward.
+    answer_prefix_start: int | None = field(default=None, kw_only=True)
+
+    def remember_answers(self, proofs: dict[str, str]) -> None:
+        self.answer_proofs.update(proofs)
+        if len(self.answer_proofs) > MAX_ANSWER_PROOFS:
+            self.answer_proofs = dict(list(self.answer_proofs.items())[-MAX_ANSWER_PROOFS:])
+            self.incomplete_call_history = True
+
     def link_ids(self) -> set[str]:
         ids = set(self.paused.get("calls", {}))
         if self.last_response_id:
@@ -1144,6 +1172,13 @@ class Binding:
             "kind": self.kind,
             "paused": self.paused,
             "answered": self.answered,
+            "answer_proofs": dict(self.answer_proofs),
+            "answer_prefix_start": self.answer_prefix_start,
+            "incomplete_call_history": self.incomplete_call_history
+            or any(
+                cid not in self.answer_proofs and cid not in self.paused.get("calls", {})
+                for cid in list(self.emitted_calls)[:-MAX_EMITTED_CALLS]
+            ),
             "scope": self.scope,
             "prefix": list(self.prefix),
             "thread_tag": self.thread_tag,
@@ -1168,7 +1203,35 @@ class Binding:
         prefix = data.get("prefix")
         if not isinstance(prefix, list) or not all(isinstance(h, str) for h in prefix):
             raise BridgeError("Malformed binding record.", code="invalid_binding")
+        emitted = {str(k): v for k, v in (data.get("emitted_calls") or {}).items() if isinstance(v, dict)}
+        pending = (data.get("paused") or {}).get("calls", {})
+        incomplete = data.get("incomplete_call_history") is True
+        start = data.get("answer_prefix_start")
+        if "answer_proofs" in data:
+            proofs = data["answer_proofs"]
+            if (
+                not isinstance(proofs, dict)
+                or len(proofs) > MAX_ANSWER_PROOFS
+                or any(
+                    not isinstance(cid, str) or (digest is not None and not isinstance(digest, str))
+                    for cid, digest in proofs.items()
+                )
+            ):
+                proofs, incomplete, start = {}, True, None
+        else:
+            # Older pause-fix candidates marked the admitted prefix and stored raw v2 hashes.
+            start = data.get("verified_from")
+            proofs = {
+                cid: entry.get("output_hash") if isinstance(entry.get("output_hash"), str) else None
+                for cid, entry in emitted.items()
+                if cid not in pending
+            }
+            # The old writer had no truncation bit. A full display cache may have wrapped.
+            incomplete = len(emitted) >= MAX_EMITTED_CALLS
         return cls(
+            answer_prefix_start=start if type(start) is int and 0 <= start <= len(prefix) else None,
+            answer_proofs=proofs,
+            incomplete_call_history=incomplete,
             key=key,
             worker_key=worker_key,
             hash_version=data.get("hash_version", 1),
@@ -1179,7 +1242,7 @@ class Binding:
             answered=list(data.get("answered") or []),
             thread_tag=data.get("thread_tag"),
             generation=int(data.get("generation") or 0),
-            emitted_calls={str(k): v for k, v in (data.get("emitted_calls") or {}).items() if isinstance(v, dict)},
+            emitted_calls=emitted,
             emitted_images=list(data.get("emitted_images") or []),
             emitted_texts=[str(t) for t in data.get("emitted_texts") or []],
             last_response_id=data.get("last_response_id"),
@@ -1311,6 +1374,8 @@ class BindingStore:
                 return None
             new = Binding.from_record(old.key, old.to_record())
             new.linked = set(old.linked)
+            if new.prefix != receipt.data["prefix"]:
+                new.answer_prefix_start = None
             new.prefix = list(receipt.data["prefix"])
             new.paused = {}
             new.last_response_id = None
@@ -2195,19 +2260,38 @@ class WorkerBridge:
             kind = req.conv_source or "header"
             return st.store.get(key) or st.store.create(key, kind, scope), kind
         found = st.store.match_prefix(scope, hashes)
-        # Resolve the latest output first. Historical tool pairs are part
-        # of the transcript, not evidence of a current pause.
-        for item in reversed(req.items):
-            if item.get("type") not in OUTPUT_TYPES:
+        owner = None
+        offset = len(found.prefix) if found and hashes[: len(found.prefix)] == found.prefix else 0
+        suffix = req.items[offset:]
+        results = {item["call_id"] for item in suffix if item.get("type") in OUTPUT_TYPES}
+        declarations = {item["call_id"] for item in suffix if item.get("type") in CALL_TYPES} if results else set()
+        for cid in results | declarations:
+            candidate = found if found and cid in found.paused.get("calls", {}) else st.store.linked_binding(cid)
+            if not candidate or candidate.scope != scope or cid not in candidate.paused.get("calls", {}):
                 continue
-            cid = str(item.get("call_id"))
-            if not found or cid not in found.paused.get("calls", {}):
-                found = st.store.linked_binding(cid)
-            if found and found.scope == scope and cid in found.paused.get("calls", {}):
-                if not found.prefix or hashes[: len(found.prefix)] != found.prefix:
-                    raise BridgeError("Changed history for the saved pause.", code="conversation_conflict")
-                return found, "prefix"
-            break
+            if not candidate.prefix or hashes[: len(candidate.prefix)] != candidate.prefix:
+                raise BridgeError("Changed history for the saved pause.", code="conversation_conflict")
+            if owner and owner.key != candidate.key:
+                raise _tool_result_conflict("Tool results belong to different pauses.")
+            owner = candidate
+        if owner:
+            return owner, "prefix"
+        if results and req.items[-1].get("type") in OUTPUT_TYPES:
+            # A complete imported transcript can bootstrap. An orphan result at
+            # the tip cannot start a different worker in place of the pending one.
+            tip = req.items[-1]["call_id"]
+            if not any(i.get("type") in CALL_TYPES and i["call_id"] == tip for i in req.items):
+                raise _tool_result_conflict()
+        if found and found.paused and (unpaired := results - declarations):
+            # An independent history may finish a client call opened in the shared prefix.
+            open_calls = set()
+            for item in req.items[:offset]:
+                if item.get("type") in CALL_TYPES:
+                    open_calls.add(item["call_id"])
+                elif item.get("type") in OUTPUT_TYPES:
+                    open_calls.discard(item["call_id"])
+            if unpaired - open_calls:
+                raise _tool_result_conflict()
         key = "gw1:one:" + secrets.token_hex(16)
         return st.store.create(key, "one_shot", scope), "one_shot"
 
@@ -2322,6 +2406,8 @@ class WorkerBridge:
             if live:
                 self._detach_terminal(live, fence)
             if extends:
+                if binding.prefix != hashes[:count]:
+                    binding.answer_prefix_start = None
                 binding.prefix = hashes[:count]
             else:
                 # Compacted or edited history uses the normal transcript bootstrap on this member.
@@ -2690,12 +2776,35 @@ class WorkerBridge:
                     raise receipt.unresolved()
         elif result.outcome != "admitted":
             raise receipt.unresolved()
+        if submitted:
+            calls = binding.paused.get("calls", {})
+            previous = saved.get("previous_prefix")
+            size = len(saved["prefix"]) - len(previous) if isinstance(previous, list) else 0
+            batch = req.items[-size:] if size > 0 else []
+            binding.remember_answers({cid: "" for cid, rid in calls.items() if rid in submitted})
+            binding.remember_answers(
+                {
+                    item["call_id"]: _output_fingerprints(item)[0]
+                    for item in batch
+                    if item.get("type") in OUTPUT_TYPES and calls.get(item["call_id"]) in submitted
+                }
+            )
         binding.answered = list(dict.fromkeys([*binding.answered, *submitted])) if submitted else []
         binding.calls = {}
         binding.paused = {}
         binding.generation = session.generation
         binding.thread_tag = short_hash(session.thread_id, 16)
         binding.environment = environment.mode
+        if binding.prefix != saved["prefix"]:
+            if (
+                submitted
+                and binding.prefix == saved.get("previous_prefix")
+                and saved["prefix"][: len(binding.prefix)] == binding.prefix
+            ):
+                if binding.answer_prefix_start is None:
+                    binding.answer_prefix_start = len(binding.prefix)
+            else:
+                binding.answer_prefix_start = None
         binding.prefix = saved["prefix"]
         st.store.save(binding, required=True)
         receipt.save(**(saved | dict(state="active", phase="admitted", turn_id=turn)))
@@ -2731,18 +2840,21 @@ class WorkerBridge:
         else:
             suffix, full_hashes, state = list(req.items), hashes, "new"
         outputs = [i for i in suffix if i.get("type") in OUTPUT_TYPES]
-        if len({i["call_id"] for i in outputs}) != len(outputs):
+        accepted = {}
+        if outputs and binding.paused:
+            if state != "matched" or binding.paused.get("generation") != binding.generation:
+                raise BridgeError("Tool result does not match the saved pause.", code="conversation_conflict")
+            history = None if kind == "previous_response" else req.items[: len(binding.prefix)]
+            suffix, accepted = self._pause_results(binding, suffix, history)
+            outputs = [item for item in suffix if item.get("type") in OUTPUT_TYPES]
+        elif len({i["call_id"] for i in outputs}) != len(outputs):
             raise ValidationError("Duplicate tool result.")
         delta = [i for i in suffix if not self._is_echo(binding, i)]
         others = [i for i in delta if i.get("type") not in OUTPUT_TYPES]
         requested_effort = req.effort
         if outputs and binding.paused:
-            if state != "matched" or binding.paused.get("generation") != binding.generation:
-                raise BridgeError("Tool result does not match the saved pause.", code="conversation_conflict")
             paused = binding.paused
             calls = paused["calls"]
-            if not all(o.get("call_id") in calls for o in outputs):
-                raise BridgeError("Unknown tool result for this pause.", code="conversation_conflict")
             receipt = req.receipt
             if receipt:
                 complete = set(calls) == {o["call_id"] for o in outputs}
@@ -2863,6 +2975,9 @@ class WorkerBridge:
                     raise req.receipt.unresolved(schedule=False) from exc
                 raise
             else:
+                if binding.answer_prefix_start is None:
+                    binding.answer_prefix_start = len(binding.prefix)
+                binding.remember_answers(accepted)
                 binding.prefix = full_hashes
                 exchange = Exchange(
                     self,
@@ -3065,7 +3180,11 @@ class WorkerBridge:
         binding.calls = {}
         binding.paused = {}
         binding.answered = []
+        if state != "matched":
+            binding.answer_prefix_start = None
         if fresh:
+            binding.answer_proofs.clear()
+            binding.incomplete_call_history = False
             binding.emitted_calls.clear()
             binding.emitted_texts.clear()
             binding.emitted_images.clear()
@@ -3094,12 +3213,69 @@ class WorkerBridge:
         return exchange
 
     @staticmethod
+    def _pause_results(binding: Binding, suffix: list[dict], history: list[dict] | None) -> tuple[list[dict], dict]:
+        """Validate copies before routing any result or mutating the binding."""
+        pending = binding.paused["calls"]
+        seen = {}
+        accepted = {}
+        items = []
+        for item in suffix:
+            if item.get("type") not in OUTPUT_TYPES:
+                items.append(item)
+                continue
+            cid = item["call_id"]
+            fingerprints = _output_fingerprints(item)
+            if cid in seen:
+                if seen[cid] != fingerprints:
+                    raise ValidationError("Duplicate tool result.")
+                continue
+            seen[cid] = fingerprints
+            if cid in pending:
+                accepted[cid] = fingerprints[0]
+                items.append(item)
+        historical = seen.keys() - accepted.keys()
+        start = binding.answer_prefix_start
+        if historical:
+            verified = set(binding.prefix[start:]) if start is not None else set()
+            legacy = set(binding.prefix) if None in binding.answer_proofs.values() else set()
+            for cid in historical:
+                fingerprints = seen[cid]
+                proof = binding.answer_proofs.get(cid)
+                if proof in fingerprints or verified.intersection(fingerprints):
+                    continue
+                if cid in binding.answer_proofs and proof is None and legacy.intersection(fingerprints):
+                    continue
+                raise _tool_result_conflict()
+        if not accepted:
+            raise _tool_result_conflict("No result for the current pause.")
+
+        if binding.incomplete_call_history:
+            unknown = {
+                i["call_id"]
+                for i in items
+                if i.get("type") in CALL_TYPES
+                and i["call_id"] not in binding.emitted_calls
+                and i["call_id"] not in binding.answer_proofs
+            }
+            if unknown:
+                proven = set(historical)
+                if history is not None and start is not None:
+                    proven.update(i["call_id"] for i in history[start:] if i.get("type") in OUTPUT_TYPES)
+                ambiguous = unknown - proven
+                if ambiguous and (history is None or any(i.get("call_id") in ambiguous for i in history)):
+                    raise _tool_result_conflict(
+                        "Unverified earlier tool call. Resend the full history without the echo."
+                    )
+                items = [i for i in items if i.get("type") not in CALL_TYPES or i["call_id"] not in proven]
+        return items, {cid: accepted.get(cid, "") for cid in pending}
+
+    @staticmethod
     def _is_echo(binding: Binding, item: dict[str, Any]) -> bool:
         kind = item.get("type")
         if kind == "reasoning":
             return True
         if kind in CALL_TYPES:
-            return str(item.get("call_id")) in binding.emitted_calls
+            return item.get("call_id") in binding.emitted_calls or item.get("call_id") in binding.answer_proofs
         if kind == "message" and item.get("role") == "assistant":
             if isinstance(item, _MediaItem):
                 return (

@@ -54,23 +54,13 @@ def retry_hint(structured, text):
 MAX_LOCAL_BLOCK_SECONDS = 3600
 
 
-def _local_zone():
-    """Local policy interprets a zone-less clock in the PC time zone."""
-    return datetime.now().astimezone().tzinfo
-
-
-def _zone_label(observed):
-    offset = datetime.fromtimestamp(observed, _local_zone()).strftime("%z") or "+0000"
-    return f"UTC{offset[:3]}:{offset[3:]}"
-
-
 def _retry_at(hint, observed):
     # Resolve the date against the original observation, including on replay.
     clock, _, period = hint.removeprefix("Try again at ").partition(" ")
     hour, minute = map(int, clock.split(":"))
     if period:
         hour = hour % 12 + (12 if period == "PM" else 0)
-    seen = datetime.fromtimestamp(observed, _local_zone())
+    seen = datetime.fromtimestamp(observed, UTC)
     target = seen.replace(hour=hour, minute=minute, second=0, microsecond=0)
     return (target if target > seen else target + timedelta(days=1)).timestamp()
 
@@ -86,6 +76,8 @@ def attach_retry(error, structured, message, *, source="ListTurns"):
     hint = retry_hint(structured, message)
     if hint:
         error.retry_hint = hint
+        if error.retry_after is not None:
+            return
         target = _retry_at(hint, error.retry_observed)
         error.retry_after = _recheck_at(target, error.retry_observed) - error.retry_observed
 
@@ -99,7 +91,7 @@ def _retry_fields(hint, observed, now, source="ListTurns"):
         reset_at=_stamp(target),
         reset_source=source,
         reset_precision="minute",
-        reset_basis=f"service clock without zone, read in this PC's zone ({_zone_label(observed)})",
+        reset_basis="worker clock without zone, read in UTC",
         retry_hint=hint,
         observed_at=_stamp(observed),
         age_s=max(0, int(now - observed)),
@@ -564,7 +556,7 @@ def remember_worker(home, error, *, turn=None, key=None):
             source = "worker"
         _record(home, WORKER, key, at, turn=turn, source=source, hint=hint)
         error.limit_fields = _state(home, key, WORKER, time.time())
-        if retry := error.limit_fields.get("retry_after"):
+        if not getattr(error, "retry_after_from_header", False) and (retry := error.limit_fields.get("retry_after")):
             error.retry_after = max(1, datetime.fromisoformat(retry).timestamp() - time.time())
         return
     remember(home, WORKER, hint or "", structured=WORKER, observed=at, source=getattr(error, "limit_source", None))

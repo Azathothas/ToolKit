@@ -8122,3 +8122,46 @@ Require exit zero, complete documentation coverage and passing network, logging,
 - MEASURED locally on 2026-12-19 with `doc_spec.listings()` and UTF-8 JSON. Eight stdio results measured 8,022 bytes. Eight HTTP results measured 7,989 to 8,040 bytes.
 - MEASURED locally on 2026-12-18 with three serial shards of the full suite: 6,140 passed and 26 skipped, with two failures that were regressions of the merge. Both are fixed: the compact agent view again omits the per-tier pricing detail, and the provider usage sentence is restored beside the new tier sentence.
 - The reviews and results are in `.tmp/t57/fix36/review/rev-h9.md`, `rev-h10.md`, `.tmp/t57/fix38/` and `.tmp/t57/fix39/`.
+
+## TOOL-105. Paused conversations accept each verified tool result once, and worker reset clocks are read in UTC
+
+**Source** Operator incidents on 2026-12-18 and 2026-12-19, and the REV-0117n, REV-0117n2 and REV-0117n3 reviews.
+**Category** tooling, **Priority** P1, **Effort** M, **Status** done
+
+---
+
+## Problem
+
+During long runs, the released 0.1.16 gateway refused a valid tool result after a pause with HTTP 409 "Unknown tool result for this pause", then "Duplicate tool result". The client then could not continue the turn. Separately, a worker-plane refusal hint "Try again at 7:17 AM" was read in the PC's local zone, so the bridge reported the reset 18 hours late.
+
+## Premise
+
+MEASURED on 2026-12-18 and 2026-12-19: at least nine pause conflicts on the two runner gateways during long runs. MEASURED on 2026-12-19: ajam's worker plane was refused at 05:12:31Z with the hint "Try again at 7:17 AM" and was served at 07:20:30Z, so the hint meant 07:17 UTC. Worker (ASB) calls send no client time zone.
+
+## Approach
+
+Bind each paused conversation to the tool calls it was actually given, and keep the latest 1,024 answer proofs apart from the 512 display entries. Accept a result once, skip a proven echo, and refuse an unproven, unknown or changed result with the existing codes. Validate the whole batch before delivery and advance the saved prefix only after the continuation succeeds. Let an independent full history still complete a shared-prefix declaration on a warm gateway. Read a zone-less worker-plane clock hint in UTC; explicit `Retry-After` values, room and backend hints and the one-hour recheck behave as in 0.1.16.
+
+## Consumers
+
+The gateway's Responses, Messages and Chat Completions routes, Codex and Claude Code clients on a provider, and `quota`, `doctor` and worker health. See [Bridge installation](../docs/consumers.md).
+
+## Prove
+
+Run from `scripts/dot_bridge` in the project environment, with no `CLAUDE*` variable set.
+
+```powershell
+.venv/Scripts/python.exe -m dot_bridge.docs --check
+.venv/Scripts/python.exe -m pytest -o addopts= -q tests/test_h13_pause.py tests/test_h13_pause_http.py tests/test_h16_worker_clock.py tests/test_fix37_backoff.py
+```
+
+Require exit zero, complete documentation coverage and passing pause, worker-clock and backoff regressions.
+
+## Closing
+
+**Closed 2026-12-19T15:10:00Z.** Assembled the 0.1.17 checkout for release.
+
+- MEASURED locally on 2026-12-19 with three serial shards of the full suite: 6,368 passed and 26 skipped, with no failure after reruns (REV-0117n3).
+- MEASURED on 2026-12-19 on a Linux host with the full suite: the same failures and errors as 0.1.16 on that host, all environmental (no `pwsh`).
+- MEASURED locally on 2026-12-19 with `doc_spec.listings()` and UTF-8 JSON. Eight stdio results measured 8,022 bytes. Eight HTTP results measured at most 8,040 bytes.
+- The broader reset-clock model stays on a separate branch for a later release (`.tmp/t57/fix40/PARKED-RESET.md`). The reviews are in `.tmp/t57/fix36/review/rev-0117n.md`, `rev-0117n2.md` and `rev-0117n3.md`.
