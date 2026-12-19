@@ -386,10 +386,10 @@ def proxy(manager, host, route="portal"):
         ws = compute_transport.portal_socket(manager.asb, info["origin"], token)
     except Exception as exc:
         from .compute_admission import AdmissionEvidence, ticket_entry
+        from .compute_errors import Outcome, classify_failure
         from .registry import process as bridge_env
 
-        status = getattr(exc, "status_code", None) or getattr(getattr(exc, "response", None), "status_code", None)
-        if status in (401, 403, 404, 410):
+        if classify_failure(exc, scope="portal") == Outcome.REFUSED:
             # This lookup only identifies the caller that held the operation lock at admission.
             # A ticket expiring during CONNECT must not make its child wait on the parent.
             entry = ticket_entry(row["compute"], bridge_env.get(TICKET_ENV))

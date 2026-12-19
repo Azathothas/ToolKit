@@ -19,29 +19,19 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
-import httpx
-from websockets.exceptions import WebSocketException
-
 from . import compute_checkpoint, compute_keys, compute_lifecycle, compute_session, compute_transport
 from .cloud_env import EnvService
 from .cloud_worker_env import COMPUTE_CONFIG_NAME, CloudEnvConfigError, compute_config_name, require_compute_config
 from .compute_draft import DispatchAuthorityChanged, LeaseRowChanged, check_row, local, operation, proof, require
+from .compute_errors import Outcome, classify_failure
 from .errors import BridgeError
 from .upstream import current_deadline, request_deadline
 
 ORDER = compute_transport.ROUTES
 # Routes certified by this release. The others stay in ORDER as reserved names and report route_not_enabled.
 ENABLED = compute_transport.ENABLED
-FAILURES = (
-    BridgeError,
-    OSError,
-    ValueError,
-    KeyError,
-    TimeoutError,
-    subprocess.SubprocessError,
-    httpx.HTTPError,
-    WebSocketException,
-)
+# Authority adapters and local ledgers may raise arbitrary Exception subclasses.
+FAILURES = (Exception,)
 PROOF_WINDOW_S = 300
 TIMER_FRESH_S = 60
 R8_WAIT_S = 75
@@ -506,12 +496,22 @@ class AdmissionEvidence:
 
     @property
     def definitive(self):
-        return self.failure is not None and not (unavailable(self.failure) or isinstance(self.failure, LeaseRowChanged))
+        return self.failure is not None and classify_failure(self.failure) == Outcome.REFUSED
+
+    @property
+    def invalidates(self):
+        # An inconclusive proof still fences old tickets. Only an explicit outage
+        # permits reuse. A changed local snapshot requires resampling instead.
+        return (
+            self.failure is not None
+            and classify_failure(self.failure) != Outcome.TRANSIENT
+            and not isinstance(self.failure, LeaseRowChanged)
+        )
 
     def commit_read(self, manager, worker, sampled, *, session=False):
         """Fence a read made outside the operation lock and publish its evidence before returning."""
         shorter = self.grant is not None and self.previous_grant is not None and self.grant < self.previous_grant
-        with operation(manager, worker, wait=-1 if self.definitive or shorter else 30):
+        with operation(manager, worker, wait=-1 if self.invalidates or shorter else 30):
             current = current_observation(manager, worker, sampled, evidence=self)
             if not session and current["compute"].get("replaced"):
                 return current, current["compute"].get("grant")
@@ -560,7 +560,7 @@ class AdmissionEvidence:
             stamp(member, worker, self.identity)
             member["proof"]["live"] = True
             changed = True
-        elif self.definitive:
+        elif self.invalidates:
             if replacement:
                 member["replaced"] = {"at": time.time(), **exc.details}
             member["admission_revision"] = revision + 1
@@ -617,16 +617,11 @@ class LeaseEnvironmentService(EnvService):
         AdmissionEvidence.failed(self.row["compute"], exc).commit_read(self.manager, self.worker, self.row)
 
     def _unary(self, method, request, *, timeout):
-        from .errors import AsbRpcError
-
         try:
             return super()._unary(method, request, timeout=timeout)
-        except AsbRpcError as exc:
-            # A missing user file or a failed command is not evidence of lease revocation.
-            code = str(exc.rpc_code).upper()
-            denied = code in ("7", "PERMISSION_DENIED", "16", "UNAUTHENTICATED") or exc.status_code in (401, 403)
-            absent = code in ("5", "NOT_FOUND") or exc.status_code in (404, 410)
-            if denied or (absent and "path" not in request):
+        except Exception as exc:
+            scope = "file" if "path" in request else "environment"
+            if classify_failure(exc, scope=scope) == Outcome.REFUSED:
                 self._refusal(exc)
             raise
 
@@ -692,7 +687,7 @@ def current_observation(manager, worker, sampled, *, replacement=False, observed
     if evidence is not None:
         replacement = isinstance(evidence.failure, compute_session.Replaced)
     current = manager.record(worker)
-    states = ("running", "cleanup_pending") if replacement or (evidence and evidence.definitive) else ("running",)
+    states = ("running", "cleanup_pending") if replacement or (evidence and evidence.invalidates) else ("running",)
     require(current and current.get("state") in states, "Compute lease changed.")
     local(manager, worker, current)
     keys = ("generation", "context", "publication", "reservation", "request", "response", "ssh")
@@ -703,7 +698,7 @@ def current_observation(manager, worker, sampled, *, replacement=False, observed
     )
     if observed_grant is not None:
         shorten_grant(manager, worker, current, observed_grant)
-    valid = replacement or (evidence is not None and evidence.definitive) or _authority(current) == _authority(sampled)
+    valid = replacement or (evidence is not None and evidence.invalidates) or _authority(current) == _authority(sampled)
     if not valid and evidence is not None and evidence.grant is not None:
         # A changed check fences a successful read. Its independently observed
         # shorter deadline still binds this machine at the sampled revision.
@@ -771,21 +766,17 @@ def recent(member, worker, now, monotonic):
 
 
 def unavailable(exc):
-    """The authority did not answer: a transport failure, or a service error the bridge's RPC layer classifies
-    as transient (5xx, 409/429, UNAVAILABLE, DEADLINE_EXCEEDED, INTERNAL, ABORTED). A failed check or a
-    semantic refusal (NOT_FOUND, PERMISSION_DENIED, changed identity) is definitive."""
-    from .asb import authority_unavailable
-
-    return authority_unavailable(exc)
+    return classify_failure(exc) == Outcome.TRANSIENT
 
 
 def observation_failure(errors):
     for error in errors:
         if isinstance(error, compute_session.Replaced):
             return error
-    for error in errors:
-        if not isinstance(error, LeaseRowChanged) and not unavailable(error):
-            return error
+    for outcome in (Outcome.REFUSED, Outcome.UNKNOWN):
+        for error in errors:
+            if not isinstance(error, LeaseRowChanged) and classify_failure(error) == outcome:
+                return error
     return next((e for e in errors if isinstance(e, LeaseRowChanged)), errors[0] if errors else None)
 
 

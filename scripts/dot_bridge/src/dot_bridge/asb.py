@@ -292,18 +292,15 @@ def definitive_rpc_refusal(exc):
 
 def authority_unavailable(exc):
     """Explicit transport or service outage evidence that can justify using an existing proof."""
-    if definitive_rpc_refusal(exc):
-        return False
-    rpc = str(getattr(exc, "rpc_code", "") or "").upper()
-    return (
-        isinstance(exc, (httpx.TransportError, ConnectionError, TimeoutError))
-        or getattr(exc, "status_code", None) in RETRYABLE_ASB_STATUS | {409, 429}
-        or rpc in {"4", "DEADLINE_EXCEEDED", "10", "ABORTED", "13", "INTERNAL", "14", "UNAVAILABLE"}
-    )
+    from .compute_errors import Outcome, classify_failure
+
+    return classify_failure(exc) == Outcome.TRANSIENT
 
 
 def retry_rpc(call, *, mutation=False, admission=False, confirm_ambiguous_read=False):
     """Retry a read, idempotent submission, or definitively uncommitted mutation."""
+    from .compute_errors import Outcome, classify_failure
+
     startup = worker_startup.get()
     if _retry_owner.get():
         return call()
@@ -332,7 +329,7 @@ def retry_rpc(call, *, mutation=False, admission=False, confirm_ambiguous_read=F
                 )
                 if ambiguous_response:
                     ambiguous = exc
-                if confirm_ambiguous_read and definitive_rpc_refusal(exc):
+                if confirm_ambiguous_read and classify_failure(exc) == Outcome.REFUSED:
                     raise
                 if not transient_rpc(exc) or (mutation and not rejected_before_commit(exc)):
                     if ambiguous is not None and (authority_unavailable(exc) or isinstance(exc, ObservationConflict)):

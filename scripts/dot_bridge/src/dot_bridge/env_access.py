@@ -974,8 +974,12 @@ _HANDLE = re.compile(r"env-[0-9a-f]{32}")
 def _computer_inventory(backend):
     try:
         listed = backend.list_computers(include_cloud=True)
-    except (AttributeError, TypeError, BridgeError, OSError, ValueError):
-        listed = None
+    except Exception as exc:
+        from .compute_errors import InventoryReadError
+
+        raise InventoryReadError(
+            "Incomplete computer inventory. Check connected computers before retrying.", code="environment_unverified"
+        ) from exc
     keys = [k for k in ("items", "computers") if isinstance(listed, dict) and k in listed]
     if (
         len(keys) != 1
