@@ -98,9 +98,13 @@ class ContainerLock:
     def compute(cls, root, config_id=None):
         name = "fork" if config_id is None else "draft-" + hashlib.sha256(config_id.encode()).hexdigest()
         workspace = workspace_root(root)
-        if config_id is not None or (workspace / name / LOCK_FILE).exists():
-            # Drafts are per configuration. Honor any outstanding pre-upgrade fork.
+        if config_id is not None:
             root = workspace
+        elif workspace != root and not (root / name / LOCK_FILE).exists():
+            # Honor an outstanding pre-upgrade fork, including its remaining backoff.
+            legacy = cls(workspace / name, durable=True)
+            if legacy.path.exists() or legacy.cooldown_path.exists() and legacy.cooldown_left() > 0:
+                return legacy
         return cls(root / name, durable=True)
 
     def __init__(self, home: Path, *, clock=_now, durable=False) -> None:

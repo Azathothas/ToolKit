@@ -148,6 +148,7 @@ def test_inherited_go_version_cannot_open_compiler_gate(tmp_path):
 
 def test_two_members_share_draft_claim_but_have_independent_managed_slots(tmp_path):
     from types import SimpleNamespace
+
     from dot_bridge.container_lock import ContainerLock, compute_root, workspace_root
 
     credentials = SimpleNamespace(account_id="workspace", claims=SimpleNamespace(chatgpt_user_id="one"))
@@ -161,3 +162,9 @@ def test_two_members_share_draft_claim_but_have_independent_managed_slots(tmp_pa
     legacy.dir.mkdir(parents=True)
     legacy.path.touch()
     assert ContainerLock.compute(first).dir == ContainerLock.compute(second).dir == legacy.dir
+    legacy.path.unlink()
+    one = ContainerLock.compute(first)
+    two = ContainerLock.compute(second)
+    one.acquire(client="fixture", session="one", worker="one")
+    two.acquire(client="fixture", session="two", worker="two")
+    assert one.owns("one") and two.owns("two")

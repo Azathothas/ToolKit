@@ -2854,7 +2854,9 @@ class Environments:
         alias_slot = None
         if isinstance(recheck, str) and re.fullmatch("draft-[a-f0-9]{8}", recheck):
             root = compute_root(self.home, self.asb)
-            folders = [p for p in workspace_root(root).glob(recheck + "*") if re.fullmatch("draft-[a-f0-9]{64}", p.name)]
+            folders = [
+                p for p in workspace_root(root).glob(recheck + "*") if re.fullmatch("draft-[a-f0-9]{64}", p.name)
+            ]
             entry = dict(state="owner_unverified", recovery="Draft reservation changed or is ambiguous. List it again.")
             target = None
             if len(folders) == 1 and not folders[0].is_symlink():
