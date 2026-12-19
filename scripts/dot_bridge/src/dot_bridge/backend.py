@@ -34,7 +34,7 @@ from . import faults, upstream, wire
 from .auth import AccountPin, AuthManager
 from .errors import AuthError, BackendError, BridgeError, UpstreamClientError, UsageLimitExceededError, ValidationError
 from .fileio import atomic_replace
-from .messages import normalize_message, visible_messages
+from .messages import NOTICE_COPIES, normalize_message, notice_code, visible_messages
 from .registry import process as bridge_env
 from .runtime_env import (
     DEFAULT_CODEX_DESKTOP_VERSION,
@@ -305,6 +305,11 @@ _SENSITIVE_FILE_NAMES = frozenset(
     }
 )
 _SENSITIVE_SUFFIXES = frozenset({".pem", ".key", ".p12", ".pfx", ".kdbx"})
+
+
+def _notice_copies(row: dict[str, Any]) -> set[str | None]:
+    marked = row.get(NOTICE_COPIES)
+    return set(marked) if isinstance(marked, list) else {notice_code(row)}
 
 
 def room_message_time(value: Any) -> float:
@@ -1045,6 +1050,16 @@ class DotsBackendClient:
                         newer = room_message_time(row.get(updated)) > room_message_time(old.get(updated))
                         if row.get("deleted_at") or (newer and not old.get("deleted_at")):
                             found[index] = row
+                        elif (
+                            not old.get("deleted_at")
+                            and room_message_time(row.get(updated)) == room_message_time(old.get(updated))
+                            and notice_code(row) not in _notice_copies(old)
+                        ):
+                            # Contradictory copies with no newer edit: keep the first, record both notices.
+                            found[index] = {
+                                **old,
+                                NOTICE_COPIES: sorted(_notice_copies(old) | {notice_code(row)}, key=str),
+                            }
                         continue
                     positions[mid] = len(found)
                 found.append(row)

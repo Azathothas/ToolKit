@@ -31,6 +31,20 @@ def visible_messages(page: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+# read_all_after marks a message whose copies in one read disagree on their typed notice (room_outcome).
+NOTICE_COPIES = "_dot_bridge_notice_copies"
+_DAILY = "orbit_daily_limit"
+
+
+def notice_code(message: dict[str, Any]) -> str | None:
+    """The typed server notice of a raw room message. The daily refusal counts only in message_metadata."""
+    meta = message.get("message_metadata") if isinstance(message.get("message_metadata"), dict) else {}
+    code = meta.get("server_notice") or message.get("server_notice")
+    if str(code).strip() == _DAILY and meta.get("server_notice") != _DAILY:
+        return None
+    return code.strip() if isinstance(code, str) and code.strip() else None
+
+
 def is_message_error(message: dict[str, Any]) -> bool:
     """Return True for system message_error records that should be filtered out."""
     if message.get("role") != "system":
@@ -228,11 +242,9 @@ def normalize_message(
     if role == "system" and content.get("type"):
         out["system_type"] = content["type"]
     meta = message.get("message_metadata") if isinstance(message.get("message_metadata"), dict) else {}
-    server_notice = meta.get("server_notice") or message.get("server_notice")
-    if str(server_notice).strip() == "orbit_daily_limit" and meta.get("server_notice") != "orbit_daily_limit":
-        server_notice = None
-    if isinstance(server_notice, str) and server_notice.strip():
-        out["server_notice"] = server_notice.strip()
+    server_notice = notice_code(message)
+    if server_notice:
+        out["server_notice"] = server_notice
     if isinstance(meta.get("turn_trigger"), str) and meta["turn_trigger"].strip():
         out["turn_trigger"] = meta["turn_trigger"].strip()
     return out
