@@ -1868,8 +1868,8 @@ The namespace gives the installer its own PID table and maps temporary files int
 UML defaults to podnet `unix-eth:` with build `952bd393`. The previous pin `a12dee32` remains listed.
 Startup or egress failure selects passt automatically. Use `--net passt` to select it directly
 or `--plain` for the container.
-Configured Tailscale enrollment defaults to persistent. Select `--ephemeral-tailnet` for ephemeral enrollment
-or `--persistent-tailnet` to require enrollment even when credentials are absent.
+The default persistent enrollment requires a configured OAuth file and a confirmed tagged node before READY.
+Select `--ephemeral-tailnet` for ephemeral enrollment, which can skip enrollment when credentials are absent.
 Persistent enrollment uses device posture attribute write access to mark the node and device posture attribute read
 access to recover its ID after an interrupted join. Ephemeral enrollment
 uses the original single-use tagged request without a posture attribute.

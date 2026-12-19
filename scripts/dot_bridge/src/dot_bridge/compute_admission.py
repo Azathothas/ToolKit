@@ -76,7 +76,7 @@ def observe(fn, *, on_failure=None):
             "reason": getattr(exc, "details", {}).get("reason") or getattr(exc, "code", type(exc).__name__),
             "error_class": error_class,
             # Bridge messages are fixed text; other exceptions report only their type.
-            "detail": redact_text(str(exc))[:200] if isinstance(exc, BridgeError) else type(exc).__name__,
+            "detail": stderr_detail(str(exc))[:200] if isinstance(exc, BridgeError) else type(exc).__name__,
         }
 
 
@@ -87,13 +87,19 @@ def prefix(manager):
 def remote(manager, worker, row, route, argv, check=True, **kwargs):
     """One of compute's own commands over SSH (never a user command): guarded against platform state."""
     compute_session.require_no_platform_state(*argv)
-    result = compute_session.ssh(
-        manager, worker, row, route, argv, capture_output=True, timeout=kwargs.pop("timeout", 100), **kwargs
-    )
+    try:
+        result = compute_session.ssh(
+            manager, worker, row, route, argv, capture_output=True, timeout=kwargs.pop("timeout", 100), **kwargs
+        )
+    except subprocess.TimeoutExpired as exc:
+        detail = stderr_detail(exc.stderr)
+        raise BridgeError(
+            "SSH command timed out." + (" " + detail if detail else ""), code="upstream_unavailable"
+        ) from exc
     if check and result.returncode:
         raise BridgeError(
             f"SSH command failed (exit {result.returncode}). " + stderr_detail(result.stderr),
-            code="environment_unverified",
+            code="upstream_unavailable" if result.returncode == 255 else "environment_unverified",
         )
     return result.stdout.decode().strip()
 
@@ -383,14 +389,27 @@ def guest_checks_pass(member, checks):
         return True
     enrollment = checks.get("guest_tailnet", {})
     options = member["guest_options"]
-    optional = options.get("enrollment_optional", not options.get("persistent")) and not member.get("guest_node")
+    optional = (
+        not options.get("persistent") and options.get("enrollment_optional", True) and not member.get("guest_node")
+    )
     enrolled = enrollment.get("ok") is True and bool((member.get("guest_node") or {}).get("node_sha"))
     skipped = optional and enrollment.get("reason") == "skipped_unconfigured"
     return checks.get("guest_tls", {}).get("ok") is True and (enrolled or skipped)
 
 
 def session_admitted(member):
-    return member.get("admission") == "admitted" and guest_checks_pass(member, member.get("checks", {}))
+    if member.get("admission") != "admitted":
+        return False
+    checks = member.get("checks", {})
+    if guest_checks_pass(member, checks):
+        return True
+    # A previously confirmed guest remains usable over its certified portal
+    # while the tailnet is unreachable. A fresh admission still needs both checks.
+    return bool(
+        (member.get("guest_node") or {}).get("node_sha")
+        and checks.get("guest_tls", {}).get("ok") is True
+        and checks.get("guest_tailnet", {}).get("error_class") == Outcome.TRANSIENT.value
+    )
 
 
 def derive(manager, worker, row):
@@ -427,7 +446,11 @@ def derive(manager, worker, row):
         # No session before one admission pass had every check pass.
         out.update(state="degraded", reason="admission_incomplete", next_argv=pre + ["up", "--resume", worker])
     elif chosen:
-        ok = all(checks.get(f"R{i}", {}).get("ok") for i in range(1, 9)) and all(r in available for r in ENABLED)
+        ok = (
+            guest_checks_pass(member, checks)
+            and all(checks.get(f"R{i}", {}).get("ok") for i in range(1, 9))
+            and all(r in available for r in ENABLED)
+        )
         out.update(
             state="ready" if ok else "degraded",
             reason="ready" if ok else "readiness_stale",
@@ -1232,7 +1255,7 @@ def launch(manager, args):
                     ram_percent=getattr(args, "ram_percent", None) or 80,
                     size=size,
                     persistent=getattr(args, "persistent_tailnet", None) is not False,
-                    enrollment_optional=getattr(args, "persistent_tailnet", None) is not True,
+                    enrollment_optional=getattr(args, "persistent_tailnet", None) is False,
                 )
                 alias = getattr(args, "name", None)
                 if alias is not None:

@@ -35,7 +35,9 @@ def route_phase(route, phase, attempt=1):
         rc = getattr(exc, "returncode", fields["returncode"])
         fields["returncode"] = rc if type(rc) is int and -255 <= rc <= 255 else None
         # BridgeError redacts its message at construction. Subprocess errors can contain the entire argv.
-        cause = str(exc)[:160] if isinstance(exc, BridgeError) else type(exc).__name__
+        from .compute_errors import stderr_detail
+
+        cause = stderr_detail(str(exc))[:160] if isinstance(exc, BridgeError) else type(exc).__name__
         fields.update(elapsed=round(time.monotonic() - started, 3), cause=cause)
         exc.route_failure = fields
         raise

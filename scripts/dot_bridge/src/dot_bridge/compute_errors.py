@@ -2,6 +2,7 @@
 
 import errno
 import http.client
+import ipaddress
 import re
 import socket
 import subprocess
@@ -11,6 +12,19 @@ from urllib.error import HTTPError, URLError
 import httpx
 
 from .errors import AsbRpcError, AuthError, BackendError, BridgeError, CloudEnvExpiredError, ObservationConflict
+
+# Include a dotted suffix for IPv4-mapped IPv6, and an optional interface zone.
+_ADDRESS = re.compile(r"(?<![\w:])(?:[0-9A-Fa-f]*:[0-9A-Fa-f:.]+(?:%[\w.-]+)?|(?:\d{1,3}\.){3}\d{1,3})(?![\w])")
+
+
+def _redact_address(match):
+    value = match[0].rstrip(".")
+    punctuation = match[0][len(value) :]
+    try:
+        address = ipaddress.ip_address(value.split("%", 1)[0])
+    except ValueError:
+        return value
+    return ("[redacted]" if not address.is_global else value) + punctuation
 
 
 def stderr_detail(raw):
@@ -23,7 +37,7 @@ def stderr_detail(raw):
     lines = redact_text(text).strip().splitlines()
     if not lines:
         return ""
-    line = lines[-1]
+    line = _ADDRESS.sub(_redact_address, lines[-1])
     if "CalledProcessError:" in line or "Command '[" in line:
         match = re.search(r"returned non-zero exit status (\d+)", line)
         return f"Child process exited with status {match[1]}." if match else "Child process failed."

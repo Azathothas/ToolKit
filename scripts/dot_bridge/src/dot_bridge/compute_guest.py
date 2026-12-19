@@ -139,13 +139,17 @@ def command(manager, args):
         with authority_check(manager, worker, row):
             access(manager, worker, row)
             opts = []
-            if args.guest_action in ("stop", "kill", "restart"):
+
+            def mark_stopped():
                 record_failure(manager, worker, row, ConfirmedRefusal("Guest listener is being stopped."))
                 member["guest_stopped"] = True
                 member["admission"] = "incomplete"
                 for key in ("routes", "checks"):
                     member.pop(key, None)
                 manager._store(worker, row)
+
+            if args.guest_action in ("stop", "kill", "restart"):
+                mark_stopped()
             if args.guest_action == "up":
                 requested_net = args.net or member["guest_options"]["net"]
                 fingerprint = prepare(manager, worker, row, requested_net)
@@ -155,6 +159,8 @@ def command(manager, args):
                 if (value := getattr(args, key)) is not None:
                     opts += [flag, str(value)]
             data = control(manager, worker, row, args.guest_action, *opts)
+            if args.guest_action == "status" and data.get("state") == "stopped" and not member.get("guest_stopped"):
+                mark_stopped()
             if "host_key" in data:
                 observed = {k: data[k] for k in ("name", "machine_id", "host_key")}
                 compute_keys.fingerprint(observed["host_key"])
@@ -241,10 +247,14 @@ def seen(manager, worker, row, action="ident", *options):
         from .tailnet_worker import _self_facts, sha
 
         response = direct(manager, row, ["sh", "-c", '"$HOME/.dtn/bin/tailscale" status --json --peers=false'])
-        require(response.get("exit_code") == 0, "Guest tailnet identity is unavailable.")
-        facts = _self_facts(json.loads(response["stdout"]))
-        require(facts["backend"] == "Running" and facts["node_id"], "Guest tailnet is not ready.")
-        if sha(facts["node_id"]) != node["node_sha"] or facts["tags"] != [node["tag"]]:
+        # The guest identity and listener above certify the portal independently.
+        # Compare affirmative tailnet identity data even when the daemon has stopped.
+        status = json.loads(response["stdout"]) if response.get("exit_code") == 0 else {}
+        facts = _self_facts(status)
+        tags = (status.get("Self") or {}).get("Tags")
+        if (facts["node_id"] and sha(facts["node_id"]) != node["node_sha"]) or (
+            tags is not None and tags != [node["tag"]]
+        ):
             raise Replaced(
                 "The UML guest tailnet identity changed.",
                 code="environment_replaced",

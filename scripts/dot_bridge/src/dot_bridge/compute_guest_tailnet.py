@@ -21,7 +21,7 @@ def enroll(manager, worker, row, route):
     try:
         api = service.require_api()
     except tw.TailnetUnavailable as exc:
-        optional = member["guest_options"].get("enrollment_optional", not persistent)
+        optional = not persistent and member["guest_options"].get("enrollment_optional", True)
         if not optional or member.get("guest_node") or exc.reason != "oauth_file_not_configured":
             raise
         return "unconfigured"
@@ -32,6 +32,8 @@ def enroll(manager, worker, row, route):
         result = compute_session.ssh(
             manager, worker, row, route, argv, input=data, capture_output=True, timeout=timeout
         )
+        if result.returncode == 255:
+            raise ConnectionError("Guest enrollment SSH transport unavailable.")
         require(result.returncode == 0, "Guest tailnet operation failed.")
         return result.stdout
 
@@ -53,14 +55,23 @@ def enroll(manager, worker, row, route):
     status = '"$HOME/.dtn/bin/tailscale" status --json'
     record = member.get("guest_node")
     if record and record.get("node_sha"):
-        current = tw._self_facts(json.loads(ssh(["sh", "-c", status])))
+        result = compute_session.ssh(
+            manager, worker, row, route, ["sh", "-c", status], capture_output=True, timeout=180
+        )
+        if result.returncode:
+            raise ConnectionError("Guest tailnet status is unavailable.")
+        current = tw._self_facts(json.loads(result.stdout))
+        if current["node_id"] and tw.sha(current["node_id"]) != record["node_sha"]:
+            raise compute_session.Replaced(
+                "UML tailnet identity changed.",
+                code="environment_replaced",
+                details={"reason": "replaced", "changed": ["tailnet_node"]},
+            )
+        if current["backend"] != "Running" or not current["node_id"]:
+            raise ConnectionError("Guest tailnet daemon is offline.")
         require(
-            current["node_id"]
-            and tw.sha(current["node_id"]) == record["node_sha"]
-            and current["tags"] == [cfg.tag]
-            and current["backend"] == "Running"
-            and service._confirm_owned(current["node_id"], host, cfg.tag),
-            "UML tailnet node changed.",
+            current["tags"] == [cfg.tag] and service._confirm_owned(current["node_id"], host, cfg.tag),
+            "UML tailnet ownership changed.",
         )
         if "managed" not in record:
             # Existing installations need capability detection from the pinned installer.
