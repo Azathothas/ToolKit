@@ -32,9 +32,9 @@ def payload():
     return {name: (KIT / name).read_bytes().replace(b"\r\n", b"\n") for name in FILES}
 
 
-def execute(manager, row, argv, timeout):
+def execute(manager, row, argv, timeout, **kwargs):
     reply = manager.service.execute(
-        row["environment_id"], argv, cwd="/workspace", output_bytes_cap=8192, timeout_ms=timeout * 1000
+        row["environment_id"], argv, cwd="/workspace", output_bytes_cap=8192, timeout_ms=timeout * 1000, **kwargs
     )
     require(reply.get("exit_code") == 0, "Guest kit operation failed. Check the lease inbox and private installer log.")
     return reply["stdout"].strip()

@@ -80,5 +80,19 @@ class GuestRecovery(unittest.TestCase):
             result = managed.reconcile(self.home, {}, b"", True, False)
             self.assertEqual(result["environment.sh"], hashlib.sha256(content).hexdigest())
 
+    def test_legacy_first_use_and_existing_entry(self):
+        portal = module(KIT / "portal.py")
+        fixture = "ab" * 32
+        verifier = hashlib.sha256(bytes.fromhex(fixture)).hexdigest()
+        with patch.dict(os.environ, DBRELAY_FIRST_USE=fixture):
+            self.assertEqual(portal.relay_credentials(self.home, verifier, True)["DBRELAY_LEASE_TOKEN"], fixture)
+        path = self.home / "portal-token"
+        path.write_text(fixture)
+        path.chmod(0o600)
+        self.assertEqual(portal.relay_credentials(self.home, verifier, True)["DBRELAY_LEASE_TOKEN"], fixture)
+        path.chmod(0o644)
+        with patch.dict(os.environ, DBRELAY_FIRST_USE=fixture), self.assertRaises(ValueError):
+            portal.relay_credentials(self.home, verifier, True)
+
 if __name__ == "__main__":
     unittest.main()

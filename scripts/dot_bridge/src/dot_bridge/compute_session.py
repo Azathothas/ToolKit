@@ -331,26 +331,29 @@ def start_portal(manager, worker, row):
         from .compute_guest import KIT, execute
 
         host_options = []
-        if not legacy_guest_relay(row["compute"]):
-            endpoint = row["compute"]["host_ssh"]
+        legacy = legacy_guest_relay(row["compute"])
+        endpoint = row["compute"].get("host_ssh")
+        if endpoint and not legacy and row["compute"].get("host_setup", {}).get("ok", True):
             host_options = [str(endpoint["port"]), str(endpoint["pid"]), endpoint["birth"]]
-        execute(
-            manager,
-            row,
-            [
-                "python3",
-                "-IB",
-                "-c",
-                (KIT / "portal.py").read_text(encoding="utf8"),
-                worker,
-                url,
-                str(info["pid"]),
-                info["birth"],
-                hashlib.sha256(bytes.fromhex(token)).hexdigest(),
-                *host_options,
-            ],
-            30,
-        )
+        if not legacy and not host_options:
+            host_options = ["--guest-only"]
+        argv = [
+            "python3",
+            "-IB",
+            "-c",
+            (KIT / "portal.py").read_text(encoding="utf8"),
+            worker,
+            url,
+            str(info["pid"]),
+            info["birth"],
+            hashlib.sha256(bytes.fromhex(token)).hexdigest(),
+            *host_options,
+        ]
+        response = execute(manager, row, argv, 30)
+        if legacy and response == "legacy-first-use":
+            local(manager, worker, row)
+            response = execute(manager, row, argv, 30, environment={"DBRELAY_FIRST_USE": token})
+        require(not response, "Guest portal did not start.")
     else:
         shell(manager, row, ["sh", "-c", RELAY, "_", worker, url, str(port), str(info["pid"]), info["birth"]])
     local(manager, worker, row)

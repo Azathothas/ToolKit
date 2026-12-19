@@ -68,7 +68,12 @@ def listening(proc):
     return False
 
 
+class MissingLegacyCredential(FileNotFoundError):
+    pass
+
+
 def relay_credentials(root, verifier, legacy):
+    first_use = os.environ.pop("DBRELAY_FIRST_USE", "")
     if not re.fullmatch("[a-f0-9]{64}", verifier):
         raise ValueError("invalid portal verifier")
     if not legacy:
@@ -78,7 +83,18 @@ def relay_credentials(root, verifier, legacy):
     directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
-        with os.fdopen(os.open("portal-token", flags, dir_fd=directory), "rb") as stream:
+        try:
+            fd = os.open("portal-token", flags, dir_fd=directory)
+        except FileNotFoundError:
+            if not first_use:
+                raise MissingLegacyCredential from None
+            if (
+                not re.fullmatch("[a-f0-9]{64}", first_use)
+                or hashlib.sha256(bytes.fromhex(first_use)).hexdigest() != verifier
+            ):
+                raise ValueError("unverified first-use portal credential") from None
+            return {"DBRELAY_LEASE_TOKEN": first_use, "DBRELAY_TOKEN_SHA256": ""}
+        with os.fdopen(fd, "rb") as stream:
             info = os.fstat(stream.fileno())
             if (
                 not stat.S_ISREG(info.st_mode)
@@ -117,10 +133,11 @@ def start(lease, origin, pid, birth, verifier, *host):
         birth,
         "-uml",
     ]
-    if host:
+    legacy = not host
+    if host and host != ("--guest-only",):
         host_port, host_pid, host_birth = host
         argv.extend(["-host-port", host_port, "-host-pid", host_pid, "-host-birth", host_birth])
-    credentials = relay_credentials(root, verifier, not host)
+    credentials = relay_credentials(root, verifier, legacy)
     record = root / "guest-portal.json"
     if record.is_file():
         previous = json.loads(record.read_bytes())
@@ -173,4 +190,7 @@ def start(lease, origin, pid, birth, verifier, *host):
 
 
 if __name__ == "__main__":
-    start(*sys.argv[1:])
+    try:
+        start(*sys.argv[1:])
+    except MissingLegacyCredential:
+        print("legacy-first-use")

@@ -62,6 +62,35 @@ def test_terminal_join_uses_registration_evidence(lease, monkeypatch, same):
         service._delete_node.assert_not_called()
 
 
+@pytest.mark.parametrize("existing", [True, False])
+def test_start_old_portal_uses_private_handoff_only_on_first_use(lease, monkeypatch, existing):
+    from contextlib import nullcontext
+
+    from dot_bridge import compute_draft as draft
+
+    manager, row = lease.m, lease.row
+    row["compute"].update(guest_options={}, ssh={"port": 2022, "pid": 123, "birth": "5"})
+    row["compute"]["publication"]["recipe"] = next(
+        k for k, v in draft.PRIOR_LEASE_RECIPES.items() if v[1] and k.startswith("ff1cd0")
+    )
+    manager._store(HANDLE, row)
+    monkeypatch.setattr(session, "origin", lambda *_: "https://fixture.chatgpt.site")
+    monkeypatch.setattr(session, "identity", Mock())
+    monkeypatch.setattr(session.compute_keys, "directory", lambda *_: nullcontext(None))
+    fixture = "ab" * 32
+    monkeypatch.setattr(session, "portal_token", lambda _: fixture)
+    responses = [""] if existing else ["legacy-first-use", ""]
+    execute = Mock(side_effect=responses)
+    monkeypatch.setattr(guest, "execute", execute)
+    session.start_portal(manager, HANDLE, row)
+    assert execute.call_count == (1 if existing else 2)
+    assert not execute.call_args_list[0].kwargs
+    for call in execute.call_args_list:
+        assert fixture not in call.args[2]
+    if not existing:
+        assert execute.call_args.kwargs["environment"]["DBRELAY_FIRST_USE"] == fixture
+
+
 def test_interruption_after_join_before_status_read(lease, monkeypatch):
     from test_compute_guest import NAME
 

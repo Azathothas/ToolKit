@@ -266,10 +266,13 @@ class EnvService:
         timeout_ms: int = 60_000,
         rpc_timeout: float | None = None,
         output_bytes_cap: int | None = None,
+        environment: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         # The server refuses sandbox_policy and permission_profile here ("remote command/exec does not
         # support sandboxPolicy"); they are never sent.
         req: dict[str, Any] = {"environment_id": env_id, "command": {"values": list(argv)}, "timeout_ms": timeout_ms}
+        if environment:
+            req["env"] = {"values": {k: {"set": v} for k, v in environment.items()}}
         if cwd:
             req["cwd"] = cwd
         if output_bytes_cap:
