@@ -35,7 +35,7 @@ Run up to 4 workers at once.
 
 Bridge limit: up to 4 workers at once per profile (fixed).
 
-Profiles share one fork per account.
+Profiles share a fork slot.
 
 ## Words
 
@@ -80,7 +80,7 @@ PS1 = """param(
     [string]$Command
 )
 function Invoke-Thing {
-    Write-Warn 'Uses the stock home of this account.'
+    Write-Warn 'The account uses the stock home.'
 }
 """
 
@@ -340,6 +340,7 @@ def test_limit_kind(tree):
 
 
 def test_no_account_scope(tree):
+    readme_with(tree, "Profiles share one fork per account.\n")
     res = scan_tree(tree)
     assert [f for f in hits(res, "no_account_scope") if f.outcome == "error" and "per account" in f.match]
 
@@ -793,20 +794,23 @@ def test_m2_shrink_refuses_partial_scans(tree, tmp_path):
     assert C.main([*base, "--baseline", str(tmp_path / "baseline.json"), "--shrink"]) == 2
 
 
-def test_m3_accept_lists_findings_and_refuses_frozen_and_renames(tree, tmp_path, capsys):
-    assert cli(tree, tmp_path, "baseline", "--init", "--reason", REASON) == 0
+@pytest.mark.parametrize("tree_name", ["released", "dogfood"])
+def test_m3_accept_lists_findings_and_refuses_scope_debt(tree, tmp_path, capsys, tree_name):
+    def run(*args):
+        return cli(tree, tmp_path, *args, "--tree", tree_name)
+
+    assert run("baseline", "--init", "--reason", REASON) == 0
     readme_with(tree, "Start a standalone thing.\n\nCap the forks per account.\n")
     capsys.readouterr()
-    assert (
-        cli(tree, tmp_path, "baseline", "--accept", "R-standalone", "--all", "--reason", "reviewed in this test") == 0
-    )
+    assert run("baseline", "--accept", "R-standalone", "--all", "--reason", "reviewed in this test") == 0
     out = capsys.readouterr().out
     assert "accepting 1 findings" in out and "scripts/dot_bridge/README.md:" in out
-    assert cli(tree, tmp_path, "baseline", "--accept", "no_account_scope", "--all", "--reason", REASON) == 1
-    assert "never accepted" in capsys.readouterr().out
+    assert run("baseline", "--accept", "no_account_scope", "--all", "--reason", REASON) == 1
+    message = "nothing to accept" if tree_name == "released" else "never accepted"
+    assert message in capsys.readouterr().out
     fp = next(f.fingerprint for f in scan_tree(tree).findings if f.rule == "limit_kind" and "Cap the" in f.context)
-    assert cli(tree, tmp_path, "baseline", "--accept", fp, "--reason", "one fingerprint, reviewed") == 0
-    assert cli(tree, tmp_path, "baseline", "--accept", fp, "--reason", "   ") == 2
+    assert run("baseline", "--accept", fp, "--reason", "one fingerprint, reviewed") == 0
+    assert run("baseline", "--accept", fp, "--reason", "   ") == 2
 
 
 def test_m4_pending_findings_are_ratcheted(tree, tmp_path):
@@ -925,17 +929,12 @@ def test_rt17_docs_folder_is_out_of_scope_and_history_is_info(tree):
 
 
 def test_rt17_strict_fails_even_when_baselined(tree, tmp_path):
-    reg_file = tmp_path / "terms.toml"
-    text = C.REGISTRY.read_text(encoding="utf-8").replace(
-        'enforce = "frozen"\nenforce_was', 'enforce = "strict"\nenforce_was'
-    )
-    reg_file.write_text(text, encoding="utf-8")
-    base = ["--registry", str(reg_file)]
+    readme_with(tree, "Profiles share one fork per account.\n")
     dump = tmp_path / "dump.json"
     dump.write_text(json.dumps(fake_dump()), encoding="utf-8")
     common = ["--root", str(tree), "--tree", "released", "--dump", str(dump), "--baseline", str(tmp_path / "b.json")]
-    assert C.main([*base, "baseline", *common, "--init", "--reason", REASON]) == 0
-    assert C.main([*base, "scan", *common, "--show", "none"]) == 1  # 'per account' in README: strict, never held
+    assert C.main(["baseline", *common, "--init", "--reason", REASON]) == 0
+    assert C.main(["scan", *common, "--show", "none"]) == 1  # 'per account' in README: strict, never held
 
 
 def test_rt17_n5_worker_holding_a_lease_handle_fails(tree):
@@ -1077,10 +1076,28 @@ def test_v3_split_error_codes_have_prefixes():  # RT-01
     assert any("RN-0301" in e and "no registered prefix" in e for e in R.validate(reg, run_selfban=False)[0])
 
 
-def test_v3_registry_keeps_frozen_until_g01():
+def test_scope_rule_is_strict_on_released_and_frozen_on_compute_lines():
     rule = next(r for r in REG["rule"] if r["id"] == "no_account_scope")
-    assert rule["enforce"] == "frozen" and rule["strict_when"] == "G01"
+    assert R.rule_enforcement(rule, "released") == "strict"
+    assert all(R.rule_enforcement(rule, tree) == "frozen" for tree in ("dogfood", "c10a"))
     assert "frozen" in REG["checker"]["enforce_levels"] and "dot_computer" in REG["checker"]["error_prefixes"]
+
+
+def test_released_fixture_keys_follow_applied_renames(tree):
+    filename = "scripts/dot_bridge/tests/fixtures/naming/sample.json"
+    write(tree, filename, '{"rows": [{"fallback_plane": "example"}]}')
+    reg = copy.deepcopy(REG)
+    rename = next(row for row in reg["renames"]["items"] if row["id"] == "RN-0408")
+
+    def findings():
+        result = S.scan(reg, X.Tree("released", tree, dump=fake_dump()), {"json_field"})
+        return [(f.rule, f.outcome) for f in result.findings if f.file == filename]
+
+    assert findings() == [("R-plane", "info")]
+    rename["status"] = "applied"
+    assert ("rename_applied", "error") in findings()
+    write(tree, filename, '{"rows": [{"fallback_turn_route": "example"}]}')
+    assert ("rename_applied", "error") not in findings()
 
 
 def test_released_golden_outputs():
@@ -1103,6 +1120,26 @@ def test_fixture_writer_requires_matching_applied_rename_at_same_depth(tmp_path)
     current["value"]["rows"].reverse()
     assert C.compare_fixtures(tmp_path, {"sample": current}, registry) == 1
     assert C.compare_fixtures(tmp_path, {}, registry, True) == 1
+
+
+def test_one_gateway_pool_cannot_lose_its_command(tmp_path):
+    name = "compute-ls-offline"
+    fixture = Path(__file__).parent / "fixtures" / "naming" / f"{name}.json"
+    prior = json.loads(fixture.read_text(encoding="utf-8"))
+    committed = [(name, copy.deepcopy(prior))]
+    command = prior.pop("_fixture")["command"]
+    pool, other = [row for row in prior["resources"] if row["kind"] == "gateway_pool"]
+    assert pool["action_argv"] and other["action_argv"]
+    pool["renamed_argv"] = pool.pop("action_argv")
+    current = {name: {"command": command, "value": prior}}
+    target = tmp_path / fixture.name
+    target.write_bytes(fixture.read_bytes())
+    assert C.compare_fixtures(tmp_path, current, {}, committed=committed) == 1
+    assert C.compare_fixtures(tmp_path, current, {}, write=True, committed=committed) == 1
+    assert target.read_bytes() == fixture.read_bytes()
+    # Even a manually refreshed working copy must fail against the committed contract.
+    target.write_text(json.dumps({"_fixture": {"command": command}, **prior}), encoding="utf-8")
+    assert C.compare_fixtures(tmp_path, current, {}, committed=committed) == 1
 
 
 def test_replacing_snapshot_with_changed_formatter_still_checks_committed_fields(tmp_path):

@@ -418,9 +418,7 @@ message = "Write 'Bridge limit: ...' (with the setting, or 'fixed'), 'Service li
 id = "no_account_scope"
 check = "regex"
 enforce = "frozen"
-enforce_was = "strict (until naming round 6: strict now fails on every hit, and 13 released, 9 dogfood hits remain in shipped text; frozen holds them, refuses any new or accepted hit, and only shrinks)"
-strict_when = "G01"
-strict_when_note = "Operator decision 2026-12-19: keep the frozen level. no_account_scope turns strict when rename group G01 (the 0.1.x help-truth patch) lands and fixes its 22 lines (13 released, 9 dogfood)."
+strict_trees = ["released"] # G01. Compute lines stay frozen until their own help patch.
 surfaces = ["@user_text"]
 description = "No limit or scope is stated per account in new text."
 pattern = '(?i)\b(per|on the|this|one .{0,20} per) account\b'
@@ -684,7 +682,7 @@ status = "proposed"
 
 [[shared_arg]]
 name = "--context-window"
-text = "Context window in tokens, or 'default'. Bridge limit: at least {minimum} for this command; at most the model's maximum (872000 when the model maximum is unknown). Room turns use the room's own context window and ignore this."
+text = "Context window in tokens, or 'default'. Bridge limit: {minimum} through the largest catalog or configured maximum (872000 if neither is set), subject to the selected model's limit. Room turns validate this value but omit it from the request."
 note = "{minimum} is per parser: 32000 for gateway and project turns, 56000 for Dot worker turns (IA C53). The spec round proves each parser's accepted range before sharing the text; a range change is a behaviour change, not a rename."
 status = "draft"
 

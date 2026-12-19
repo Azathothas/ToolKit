@@ -608,6 +608,9 @@ def main():
         for name in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME"):
             os.environ[name] = temp
         os.environ["CODEX_HOME"] = str(home / "profile")
+        # The install preview reports the names of forwarded uv settings.
+        os.environ.pop("UV_PYTHON_INSTALL_DIR", None)
+        os.environ["UV_OFFLINE"] = "1"
 
         allowed = (
             destination,

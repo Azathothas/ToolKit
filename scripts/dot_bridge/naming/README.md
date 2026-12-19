@@ -98,6 +98,8 @@ Every `--reason` must be a real reason: at least `[checker].reason_min_chars` (1
 | review | A `review` entry or rule | No; `--diff BASE` lists those on changed lines |
 | info | Evidence and the naming documents | No |
 
+Keys from released response fixtures count toward extraction coverage. Vocabulary findings on those keys are informational because the fixture must reproduce the formatter. An applied JSON field rename fails the scan if the fixture still contains the old key. The `fixtures` check separately verifies the entire response and checks field loss.
+
 An applied rename (`status = "applied"`) turns its `after` rules strict and adds `rename_applied` findings wherever
 the old spelling is still present.
 
@@ -121,7 +123,7 @@ existing hits in the baseline, but they can never be accepted, added or raised; 
 - A count ratchet cannot see a swap inside one fingerprint: a word removed from one row and added to another row under
   the same heading keeps the count, and passes.
 - The baselines were re-recorded on 2026-12-19 by the round 6 checker (scope, new surfaces, mentions, pending), with
-  `no_account_scope` held as `frozen` debt.
+  `no_account_scope` strict on the released tree and frozen on the compute lines.
 
 ## Allow markers
 

@@ -164,7 +164,7 @@ class Scanner:
         self.entries = [e for e in R.entries(reg) if not e.get("roots") or tree.name in e["roots"]]
         self.entry_surfaces = {e["key"]: R.expand(reg, e.get("surfaces", [])) for e in self.entries}
         self.severity = {s["id"]: s.get("severity", "error") for s in reg.get("surface", [])}
-        self.rules = {r["id"]: r for r in reg.get("rule", [])}
+        self.rules = {r["id"]: {**r, "enforce": R.rule_enforcement(r, tree.name)} for r in reg.get("rule", [])}
         self.renames = R.items(reg, "renames")
         self.applied = {rn["id"] for rn in self.renames if rn.get("status") == "applied"}
         self.applied_from: dict = {}
@@ -332,7 +332,7 @@ class Scanner:
         return masked
 
     def check_unit(self, u: X.Unit) -> None:
-        if u.kind == "identifier":
+        if u.kind in ("identifier", "fixture_key"):
             key = ("id", u.surface, u.text)
             if key not in self._memo:
                 toks = R.tokens(u.text)
@@ -356,6 +356,7 @@ class Scanner:
                     e.get("hint", ""),
                     unit_allow=u.allow,
                     allow_words=e["allow_words"],
+                    outcome="info" if u.kind == "fixture_key" else None,
                 )
             for old, rid in self.applied_from.get(u.surface, []):
                 if u.text == old:

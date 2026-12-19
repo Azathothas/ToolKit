@@ -462,7 +462,10 @@ def rule_status_lines(reg: dict, res: S.ScanResult) -> list[str]:
     for r in reg.get("rule", []):
         status = res.rule_status.get(r["id"], "not run")
         after = f" after {','.join(r['after'])}" if r.get("after") else ""
-        out.append(f"  {r['id']:30} enforce={r['enforce']:8}{after:16} findings={per.get(r['id'], 0):5d}  {status}")
+        out.append(
+            f"  {r['id']:30} enforce={R.rule_enforcement(r, res.tree.name):8}{after:16} "
+            f"findings={per.get(r['id'], 0):5d}  {status}"
+        )
     out.append(
         f"  {'banned and retired entries':30} {len(S.R.entries(reg))} entries, "
         f"findings={sum(v for k, v in per.items() if k.startswith(('B-', 'R-'))):5d}  run"
@@ -1066,8 +1069,20 @@ def fixture_fields(value, prefix=()):
             paths.add(path)
             paths.update(fixture_fields(child, path))
     elif isinstance(value, list):
-        for child in value:
-            paths.update(fixture_fields(child, (*prefix, "[]")))
+        # Match named tools/resources even when their display order changes. Duplicate
+        # or unnamed entries have no unique identity, so compare their positions.
+        labels = [
+            (child.get("kind"), child["name"])
+            if isinstance(child, dict)
+            and isinstance(child.get("name"), str)
+            and isinstance(child.get("kind"), (str, type(None)))
+            else None
+            for child in value
+        ]
+        counts = Counter(labels)
+        for index, (label, child) in enumerate(zip(labels, value, strict=True)):
+            member = json.dumps(label, ensure_ascii=False) if label is not None and counts[label] == 1 else str(index)
+            paths.update(fixture_fields(child, (*prefix, f"[{member}]")))
     return paths
 
 
@@ -1092,9 +1107,10 @@ def missing_fixture_fields(old, new, reg):
 
 
 def committed_fixture_changes(root, folder, reg):
-    """Also check contracts edited or deleted alongside the formatter, against HEAD and its merge base."""
+    """Compare changed or deleted fixtures against the original contracts, HEAD and its merge base."""
     relative = folder.resolve().relative_to(root).as_posix()
-    revisions = {"HEAD"}
+    # main first receives these contracts after their initial capture on the naming branch.
+    revisions = {"HEAD", "4d7506ee7312254c4c477ffc1dfd21387c388c90"}
     base = git(root, "merge-base", "HEAD", reg.get("checker", {}).get("baseline_base", "main"))
     if base.returncode == 0:
         revisions.add(base.stdout.strip())

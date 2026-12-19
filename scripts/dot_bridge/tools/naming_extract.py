@@ -69,7 +69,7 @@ class Unit:
     file: str
     line: int
     symbol: str
-    kind: str = "prose"  # prose | identifier | mention
+    kind: str = "prose"  # prose | identifier | fixture_key | mention
     lines: tuple = ()  # ((offset, line), ...) for a paragraph joined from several lines
     allow: frozenset = frozenset()  # allow words of a Markdown marker before this paragraph
     raw: str | None = None  # Markdown paragraph with its code spans, for upstream_in_code_font
@@ -1204,7 +1204,7 @@ def json_field_units(reg: dict, tree: Tree) -> list[Unit]:
             for k, v in obj.items():
                 needle = json.dumps(str(k), ensure_ascii=False) + ":"
                 line = next((n for n, t in enumerate(text_lines, 1) if needle in t.replace('": ', '":')), 0)
-                units.append(Unit("json_field", str(k), rel, line, path or "(top)", "identifier"))
+                units.append(Unit("json_field", str(k), rel, line, path or "(top)", "fixture_key"))
                 walk(v, rel, f"{path}.{k}" if path else str(k), text_lines)
         elif isinstance(obj, list):
             for v in obj:
