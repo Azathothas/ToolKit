@@ -850,7 +850,7 @@ On the tested Astra catalog, `tool_mode=code_mode_only` sends the client dispatc
 ## MCP agents
 
 <!-- bridge-docs:begin toolsets -->
-`dot_bridge mcp` defaults to `agents` and serves 8 tools. The `full` set serves 53: the 8 `agent_*` tools, 6 `env_*` tools and 39 `dot_*` tools. Rooted stdio adds `dot_supervise` (54 in all). The HTTP `legacy` set serves 38. Run `dot_bridge doctor --probe-mcp --json` for a live count and handshake.
+`dot_bridge mcp` defaults to `agents` and serves 8 tools. The `full` set serves 66: the 8 `agent_*` tools, 11 `env_*` tools, 39 `dot_*` tools and 8 `compute_*` tools. Rooted stdio adds `dot_supervise` (67 in all). The HTTP `legacy` set serves 38. The `compute` set serves only the 19 `env_*` and `compute_*` tools, for compute with no Dot worker, with its own server instructions. Run `dot_bridge doctor --probe-mcp --json` for a live count and handshake.
 <!-- bridge-docs:end toolsets -->
 
 Rooted stdio also offers `dot_supervise` in the full set. The `dot_*` tools hide personal fields by default. Where offered, `include_personal=true` opts in for one call. Worker answers and file contents can still contain personal text.
@@ -1043,11 +1043,12 @@ Use the [mutation tests](tests/test_docs.py) to check failures.
 | Delegation | `dot_delegate`, `dot_delegate_status`, `dot_delegate_wait_any`, `dot_delegate_cancel`, `dot_delegate_list` |
 | Supervision (rooted stdio only) | `dot_supervise` |
 | Local executor | `dot_exec_agents`, `dot_exec_activity`, `dot_exec_command_output`, `dot_exec_kill` |
-| Environments | `env_start`, `env_status`, `env_exec`, `env_read`, `env_write`, `env_stop` |
+| Environments | `env_start`, `env_status`, `env_exec`, `env_read`, `env_write`, `env_stop`, `env_ls`, `env_push`, `env_pull`, `env_info`, `env_history` |
+| Compute | `compute_up`, `compute_list`, `compute_status`, `compute_exec`, `compute_push`, `compute_pull`, `compute_extend`, `compute_down` |
 
-The full set lists `env_start` and `env_stop` even when the server blocks mutations. Full stdio allows mutations by default. To block them, start `dot_bridge mcp --tool-set full --disable-destructive-tools`. To restore access, restart stdio without that flag. HTTP blocks mutations by default. To allow them, start `dot_bridge serve --mcp-tool-set full --enable-destructive-tools`.
+The full set lists `env_start` and `env_stop` even when the server blocks mutations. Full stdio allows mutations by default. To block them, start `dot_bridge mcp --tool-set full --disable-destructive-tools`. To restore access, restart stdio without that flag. HTTP blocks mutations by default. To allow them, start `dot_bridge serve --mcp-tool-set full --enable-destructive-tools`. The `compute` set follows the same rule with `--tool-set compute` and `--mcp-tool-set compute`.
 
-On HTTP these tools require `--enable-destructive-tools`. `dot_elicitation_respond`, `dot_computer_action`, `dot_environment_action`, `dot_automation_action`, `dot_project_reset`, `dot_project_archive`, `dot_delegate_cancel`, `dot_exec_kill`, `env_start`, `env_exec`, `env_write` and `env_stop`.
+On HTTP these tools require `--enable-destructive-tools`. `dot_elicitation_respond`, `dot_computer_action`, `dot_environment_action`, `dot_automation_action`, `dot_project_reset`, `dot_project_archive`, `dot_delegate_cancel`, `dot_exec_kill`, `env_start`, `env_exec`, `env_write`, `env_stop`, `env_push`, `env_pull`, `compute_up`, `compute_exec`, `compute_push`, `compute_pull`, `compute_extend` and `compute_down`.
 <!-- bridge-docs:end toolgroups -->
 
 A `dot_supervise` tool appears on stdio only when `DOT_BRIDGE_WORKSPACE_ROOT` names an existing absolute folder. `dot_start_thread` is onboarding-only on some accounts and may be refused.
@@ -3654,7 +3655,7 @@ dot_bridge mcp
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--tool-set {agents,full}` | `optional, default agents` | `tool set` |
+| `--tool-set {agents,full,compute}` | `optional, default agents` | `agents (agent_* only, default), full (agent_*, dot_*, env_* and compute_*) or compute (env_* and compute_* only, for compute without a Dot worker).` |
 | `--default-effort DEFAULT_EFFORT` | `optional, environment, then model catalog` | `Worker effort when omitted (DOT_BRIDGE_DEFAULT_EFFORT, then catalog).` |
 | `--fork-seed {auto,room,prewarm,off}` | `optional` | `Missing source policy (DOT_BRIDGE_FORK_SEED, default auto: prewarm then room).` |
 | `--max-wait-seconds N` | `optional, default 30` | `Accept 1 to 120 seconds. Effective cap is at most 30 seconds.` |
@@ -3719,7 +3720,7 @@ dot_bridge serve --token-file FILE
 | `--fallback-plane {none,room,subagent}` | `optional, default none` | `Plane tried when the chosen one refuses admission (quota, no worker): none (default, fail closed) or room (Dot credits). subagent is refused: a fallback never spends Codex credits. Always reported in the x-dot-bridge-route and x-dot-bridge-fallback-from headers.` |
 | `--default-model DEFAULT_MODEL` | `optional` | `Model for requests that name none.` |
 | `--default-effort DEFAULT_EFFORT` | `optional` | `Reasoning effort for requests that name none.` |
-| `--mcp-tool-set {agents,full,legacy}` | `optional, default agents` | `Tools on /mcp: agents (agent_* only, default: safe for remote clients), full (agent_* plus the dot_* tools that act on this PC and the Dot account) or legacy.` |
+| `--mcp-tool-set {agents,full,legacy,compute}` | `optional, default agents` | `Tools on /mcp: agents (agent_* only, default: safe for remote clients), full (agent_* plus the dot_* tools that act on this PC and the Dot account), legacy, or compute (env_* and compute_* only).` |
 | `--mcp-result-root MCP_RESULT_ROOT` | `optional` | `Folder on THIS host for path inputs and result writes over /mcp. Without it, send files as {path, content} objects and use extract_files for client-side writes. save_to requires a root.` |
 | `--default-context-window DEFAULT_CONTEXT_WINDOW` | `optional` | `Default and advertised window. Use a token count of at least 32000 or default for the standard window.` |
 | `--standard-context-window` | `optional` | `Advertise each model's standard catalog window instead of its max (room plane only).` |
@@ -4323,6 +4324,118 @@ Available with `http/agents, http/agents +credits, http/agents +credits +files, 
 {"annotations":{"destructiveHint":false,"idempotentHint":false,"openWorldHint":false,"readOnlyHint":true},"description":"Collect pending text pages. UTF-8 total_bytes.","inputSchema":{"additionalProperties":false,"properties":{"activity":{"type":"boolean"},"all":{"type":"boolean"},"cursor":{"minimum":0,"type":"integer"},"expected_generation_id":{"type":"string"},"include_text":{"default":true,"type":"boolean"},"mine":{"type":"boolean"},"names":{"items":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"maxItems":32,"minItems":1,"type":"array"},"timeout":{"default":30,"maximum":30,"minimum":0,"type":"number"},"verbose":{"type":"boolean"}},"type":"object"},"name":"agent_wait"}
 ```
 
+### compute_down
+
+`Checkpoint a lease, delete its draft, guest node and record, and verify they are gone.`
+
+`compute_down({"lease": "HANDLE"})`
+
+Required inputs are `lease`.
+
+Available with `http/compute, http/compute +credits, http/compute +credits +files, http/compute +credits +root, http/compute +credits +root +files, http/compute +files, http/compute +root, http/compute +root +files, http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/compute, stdio/compute +credits, stdio/compute +credits +podman, stdio/compute +credits +root, stdio/compute +credits +root +podman, stdio/compute +podman, stdio/compute +root, stdio/compute +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Checkpoint a lease, delete its draft, guest node and record, and verify they are gone.","inputSchema":{"additionalProperties":false,"properties":{"lease":{"description":"Lease handle, guest name or NAME.dbr.","type":"string"},"verbose":{"description":"Return the whole report.","type":"boolean"}},"required":["lease"],"type":"object"},"name":"compute_down"}
+```
+
+### compute_exec
+
+`Run argv in an admitted lease over SSH (compute ssh). Returns exit_code, stdout and stderr (capped).`
+
+`compute_exec({"argv": ["uname", "-a"], "lease": "HANDLE"})`
+
+Required inputs are `lease, argv`.
+
+Available with `http/compute, http/compute +credits, http/compute +credits +files, http/compute +credits +root, http/compute +credits +root +files, http/compute +files, http/compute +root, http/compute +root +files, http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/compute, stdio/compute +credits, stdio/compute +credits +podman, stdio/compute +credits +root, stdio/compute +credits +root +podman, stdio/compute +podman, stdio/compute +root, stdio/compute +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Run argv in an admitted lease over SSH (compute ssh). Returns exit_code, stdout and stderr (capped).","inputSchema":{"additionalProperties":false,"properties":{"argv":{"items":{"type":"string"},"minItems":1,"type":"array"},"lease":{"description":"Lease handle, guest name or NAME.dbr.","type":"string"},"output_bytes_cap":{"maximum":8388608,"minimum":1,"type":"integer"},"route":{"default":"auto","enum":["auto","portal","tailnet","rendezvous"],"type":"string"},"timeout_ms":{"maximum":600000,"minimum":1000,"type":"integer"}},"required":["lease","argv"],"type":"object"},"name":"compute_exec"}
+```
+
+### compute_extend
+
+`Extend a lease to ttl from now and verify the service deadline.`
+
+`compute_extend({"lease": "HANDLE", "ttl": "90m"})`
+
+Required inputs are `lease, ttl`.
+
+Available with `http/compute, http/compute +credits, http/compute +credits +files, http/compute +credits +root, http/compute +credits +root +files, http/compute +files, http/compute +root, http/compute +root +files, http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/compute, stdio/compute +credits, stdio/compute +credits +podman, stdio/compute +credits +root, stdio/compute +credits +root +podman, stdio/compute +podman, stdio/compute +root, stdio/compute +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Extend a lease to ttl from now and verify the service deadline.","inputSchema":{"additionalProperties":false,"properties":{"lease":{"description":"Lease handle, guest name or NAME.dbr.","type":"string"},"ttl":{"description":"For example 90m.","type":"string"},"verbose":{"description":"Return the whole report.","type":"boolean"}},"required":["lease","ttl"],"type":"object"},"name":"compute_extend"}
+```
+
+### compute_list
+
+`List this profile's leases and the other cloud resources and bridge records it can see.`
+
+`compute_list({"offline": true})`
+
+Required inputs are `none`.
+
+Available with `http/compute, http/compute +credits, http/compute +credits +files, http/compute +credits +root, http/compute +credits +root +files, http/compute +files, http/compute +root, http/compute +root +files, http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/compute, stdio/compute +credits, stdio/compute +credits +podman, stdio/compute +credits +root, stdio/compute +credits +root +podman, stdio/compute +podman, stdio/compute +root, stdio/compute +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"List this profile's leases and the other cloud resources and bridge records it can see.","inputSchema":{"additionalProperties":false,"properties":{"offline":{"description":"Local records only.","type":"boolean"},"verbose":{"description":"Return the whole report.","type":"boolean"}},"type":"object"},"name":"compute_list"}
+```
+
+### compute_pull
+
+`Download a lease file under the server's file root; sha256 checked on both sides.`
+
+`compute_pull({"lease": "HANDLE", "local": "output.txt", "remote": "work/out.txt"})`
+
+Required inputs are `lease, remote, local`.
+
+Available with `http/compute, http/compute +credits, http/compute +credits +files, http/compute +credits +root, http/compute +credits +root +files, http/compute +files, http/compute +root, http/compute +root +files, http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/compute, stdio/compute +credits, stdio/compute +credits +podman, stdio/compute +credits +root, stdio/compute +credits +root +podman, stdio/compute +podman, stdio/compute +root, stdio/compute +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Download a lease file under the server's file root; sha256 checked on both sides.","inputSchema":{"additionalProperties":false,"properties":{"force":{"type":"boolean"},"lease":{"description":"Lease handle, guest name or NAME.dbr.","type":"string"},"local":{"type":"string"},"remote":{"type":"string"},"route":{"default":"auto","enum":["auto","portal","tailnet","rendezvous"],"type":"string"},"timeout_ms":{"maximum":600000,"minimum":1000,"type":"integer"}},"required":["lease","remote","local"],"type":"object"},"name":"compute_pull"}
+```
+
+### compute_push
+
+`Upload a file under the server's file root to the lease; sha256 checked on both sides.`
+
+`compute_push({"lease": "HANDLE", "local": "input.txt", "remote": "work/in.txt"})`
+
+Required inputs are `lease, local, remote`.
+
+Available with `http/compute, http/compute +credits, http/compute +credits +files, http/compute +credits +root, http/compute +credits +root +files, http/compute +files, http/compute +root, http/compute +root +files, http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/compute, stdio/compute +credits, stdio/compute +credits +podman, stdio/compute +credits +root, stdio/compute +credits +root +podman, stdio/compute +podman, stdio/compute +root, stdio/compute +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Upload a file under the server's file root to the lease; sha256 checked on both sides.","inputSchema":{"additionalProperties":false,"properties":{"lease":{"description":"Lease handle, guest name or NAME.dbr.","type":"string"},"local":{"type":"string"},"remote":{"type":"string"},"route":{"default":"auto","enum":["auto","portal","tailnet","rendezvous"],"type":"string"},"timeout_ms":{"maximum":600000,"minimum":1000,"type":"integer"}},"required":["lease","local","remote"],"type":"object"},"name":"compute_push"}
+```
+
+### compute_status
+
+`Live proof, routes, checks, deadline and next step of one lease.`
+
+`compute_status({"lease": "HANDLE"})`
+
+Required inputs are `lease`.
+
+Available with `http/compute, http/compute +credits, http/compute +credits +files, http/compute +credits +root, http/compute +credits +root +files, http/compute +files, http/compute +root, http/compute +root +files, http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/compute, stdio/compute +credits, stdio/compute +credits +podman, stdio/compute +credits +root, stdio/compute +credits +root +podman, stdio/compute +podman, stdio/compute +root, stdio/compute +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"Live proof, routes, checks, deadline and next step of one lease.","inputSchema":{"additionalProperties":false,"properties":{"lease":{"description":"Lease handle, guest name or NAME.dbr.","type":"string"},"verbose":{"description":"Return the whole report.","type":"boolean"}},"required":["lease"],"type":"object"},"name":"compute_status"}
+```
+
+### compute_up
+
+`Create a compute lease: a draft on a compute configuration with a guest (plain=true for none), then verify SSH routes and admission. No model turn. compute_down removes it. resume re-verifies a lease.`
+
+`compute_up({"ttl": "2h"})`
+
+Required inputs are `none`.
+
+Available with `http/compute, http/compute +credits, http/compute +credits +files, http/compute +credits +root, http/compute +credits +root +files, http/compute +files, http/compute +root, http/compute +root +files, http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/compute, stdio/compute +credits, stdio/compute +credits +podman, stdio/compute +credits +root, stdio/compute +credits +root +podman, stdio/compute +podman, stdio/compute +root, stdio/compute +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Create a compute lease: a draft on a compute configuration with a guest (plain=true for none), then verify SSH routes and admission. No model turn. compute_down removes it. resume re-verifies a lease.","inputSchema":{"additionalProperties":false,"properties":{"config":{"description":"Owned compute configuration name.","type":"string"},"name":{"description":"Alias: dev gives dev.dbr.","type":"string"},"net":{"enum":["passt","podnet"],"type":"string"},"outputs":{"description":"Checkpoint paths.","items":{"type":"string"},"type":"array"},"plain":{"description":"No guest.","type":"boolean"},"ram_percent":{"enum":[80,90],"type":"integer"},"resume":{"description":"Lease handle, guest name or NAME.dbr.","type":"string"},"route":{"default":"auto","enum":["auto","portal","tailnet"],"type":"string"},"size":{"description":"For example 4v24g53d.","type":"string"},"tailnet":{"enum":["persistent","ephemeral"],"type":"string"},"ttl":{"default":"2h","type":"string"},"verbose":{"description":"Return the whole report.","type":"boolean"}},"type":"object"},"name":"compute_up"}
+```
+
 ### dot_activity
 
 `List Dot activity topics or items inside a specific topic.`
@@ -4923,10 +5036,80 @@ Available with `http/full, http/full +credits, http/full +credits +files, http/f
 
 Required inputs are `argv`.
 
-Available with `http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+Available with `http/compute, http/compute +credits, http/compute +credits +files, http/compute +credits +root, http/compute +credits +root +files, http/compute +files, http/compute +root, http/compute +root +files, http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/compute, stdio/compute +credits, stdio/compute +credits +podman, stdio/compute +credits +root, stdio/compute +credits +root +podman, stdio/compute +podman, stdio/compute +root, stdio/compute +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
 
 ```json
 {"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Run one command (argv) directly in a cloud environment, with no agent. Returns exit_code, stdout and stderr (capped). Targets a managed worker's container or, with target=dot-workspace, the Dot's workspace.","inputSchema":{"additionalProperties":false,"properties":{"argv":{"items":{"type":"string"},"minItems":1,"type":"array"},"cwd":{"description":"Absolute directory (worker default /workspace).","type":"string"},"output_bytes_cap":{"description":"Bytes returned (default 65536).","maximum":8388608,"minimum":1,"type":"integer"},"target":{"description":"dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only; exec, read and write on the PC through the cloud relay would bypass the desktop guard and the Plane 3 recorder, so they are refused.","enum":["dot-workspace","pc"],"type":"string"},"timeout_ms":{"default":60000,"maximum":600000,"minimum":1000,"type":"integer"},"worker":{"description":"An env_start handle, managed agent name, worker key or key-hash prefix.","type":"string"}},"required":["argv"],"type":"object"},"name":"env_exec"}
+```
+
+### env_history
+
+`Recent direct calls from the local audit log.`
+
+`env_history({"limit": 20})`
+
+Required inputs are `none`.
+
+Available with `http/compute, http/compute +credits, http/compute +credits +files, http/compute +credits +root, http/compute +credits +root +files, http/compute +files, http/compute +root, http/compute +root +files, http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/compute, stdio/compute +credits, stdio/compute +credits +podman, stdio/compute +credits +root, stdio/compute +credits +root +podman, stdio/compute +podman, stdio/compute +root, stdio/compute +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":false,"readOnlyHint":true},"description":"Recent direct calls from the local audit log.","inputSchema":{"additionalProperties":false,"properties":{"limit":{"default":50,"maximum":1000,"minimum":1,"type":"integer"}},"type":"object"},"name":"env_history"}
+```
+
+### env_info
+
+`Shell and working directory (docker=true adds daemon and disk use).`
+
+`env_info({"worker": "review"})`
+
+Required inputs are `none`.
+
+Available with `http/compute, http/compute +credits, http/compute +credits +files, http/compute +credits +root, http/compute +credits +root +files, http/compute +files, http/compute +root, http/compute +root +files, http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/compute, stdio/compute +credits, stdio/compute +credits +podman, stdio/compute +credits +root, stdio/compute +credits +root +podman, stdio/compute +podman, stdio/compute +root, stdio/compute +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"Shell and working directory (docker=true adds daemon and disk use).","inputSchema":{"additionalProperties":false,"properties":{"docker":{"type":"boolean"},"target":{"description":"dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only; exec, read and write on the PC through the cloud relay would bypass the desktop guard and the Plane 3 recorder, so they are refused.","enum":["dot-workspace","pc"],"type":"string"},"worker":{"description":"An env_start handle, managed agent name, worker key or key-hash prefix.","type":"string"}},"type":"object"},"name":"env_info"}
+```
+
+### env_ls
+
+`List a directory in a cloud environment.`
+
+`env_ls({"path": "/workspace", "worker": "review"})`
+
+Required inputs are `path`.
+
+Available with `http/compute, http/compute +credits, http/compute +credits +files, http/compute +credits +root, http/compute +credits +root +files, http/compute +files, http/compute +root, http/compute +root +files, http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/compute, stdio/compute +credits, stdio/compute +credits +podman, stdio/compute +credits +root, stdio/compute +credits +root +podman, stdio/compute +podman, stdio/compute +root, stdio/compute +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"List a directory in a cloud environment.","inputSchema":{"additionalProperties":false,"properties":{"path":{"type":"string"},"target":{"description":"dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only; exec, read and write on the PC through the cloud relay would bypass the desktop guard and the Plane 3 recorder, so they are refused.","enum":["dot-workspace","pc"],"type":"string"},"worker":{"description":"An env_start handle, managed agent name, worker key or key-hash prefix.","type":"string"}},"required":["path"],"type":"object"},"name":"env_ls"}
+```
+
+### env_pull
+
+`Download a remote file under the server's file root (chunked, sha256-verified).`
+
+`env_pull({"local": "output.txt", "remote": "/workspace/in", "worker": "review"})`
+
+Required inputs are `remote, local`.
+
+Available with `http/compute, http/compute +credits, http/compute +credits +files, http/compute +credits +root, http/compute +credits +root +files, http/compute +files, http/compute +root, http/compute +root +files, http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/compute, stdio/compute +credits, stdio/compute +credits +podman, stdio/compute +credits +root, stdio/compute +credits +root +podman, stdio/compute +podman, stdio/compute +root, stdio/compute +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Download a remote file under the server's file root (chunked, sha256-verified).","inputSchema":{"additionalProperties":false,"properties":{"force":{"type":"boolean"},"local":{"type":"string"},"remote":{"type":"string"},"target":{"description":"dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only; exec, read and write on the PC through the cloud relay would bypass the desktop guard and the Plane 3 recorder, so they are refused.","enum":["dot-workspace","pc"],"type":"string"},"worker":{"description":"An env_start handle, managed agent name, worker key or key-hash prefix.","type":"string"}},"required":["remote","local"],"type":"object"},"name":"env_pull"}
+```
+
+### env_push
+
+`Upload a file under the server's file root (chunked, sha256-verified).`
+
+`env_push({"local": "input.txt", "remote": "/workspace/in", "worker": "review"})`
+
+Required inputs are `local, remote`.
+
+Available with `http/compute, http/compute +credits, http/compute +credits +files, http/compute +credits +root, http/compute +credits +root +files, http/compute +files, http/compute +root, http/compute +root +files, http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/compute, stdio/compute +credits, stdio/compute +credits +podman, stdio/compute +credits +root, stdio/compute +credits +root +podman, stdio/compute +podman, stdio/compute +root, stdio/compute +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Upload a file under the server's file root (chunked, sha256-verified).","inputSchema":{"additionalProperties":false,"properties":{"local":{"type":"string"},"remote":{"type":"string"},"target":{"description":"dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only; exec, read and write on the PC through the cloud relay would bypass the desktop guard and the Plane 3 recorder, so they are refused.","enum":["dot-workspace","pc"],"type":"string"},"worker":{"description":"An env_start handle, managed agent name, worker key or key-hash prefix.","type":"string"}},"required":["local","remote"],"type":"object"},"name":"env_push"}
 ```
 
 ### env_read
@@ -4937,7 +5120,7 @@ Available with `http/full, http/full +credits, http/full +credits +files, http/f
 
 Required inputs are `path`.
 
-Available with `http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+Available with `http/compute, http/compute +credits, http/compute +credits +files, http/compute +credits +root, http/compute +credits +root +files, http/compute +files, http/compute +root, http/compute +root +files, http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/compute, stdio/compute +credits, stdio/compute +credits +podman, stdio/compute +credits +root, stdio/compute +credits +root +podman, stdio/compute +podman, stdio/compute +root, stdio/compute +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
 
 ```json
 {"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"Read one file from a cloud environment: UTF-8 text, or base64 for binary data (capped).","inputSchema":{"additionalProperties":false,"properties":{"output_bytes_cap":{"description":"Bytes returned (default 65536).","maximum":8388608,"minimum":1,"type":"integer"},"path":{"type":"string"},"target":{"description":"dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only; exec, read and write on the PC through the cloud relay would bypass the desktop guard and the Plane 3 recorder, so they are refused.","enum":["dot-workspace","pc"],"type":"string"},"worker":{"description":"An env_start handle, managed agent name, worker key or key-hash prefix.","type":"string"}},"required":["path"],"type":"object"},"name":"env_read"}
@@ -4951,7 +5134,7 @@ Available with `http/full, http/full +credits, http/full +credits +files, http/f
 
 Required inputs are `none`.
 
-Available with `http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+Available with `http/compute, http/compute +credits, http/compute +credits +files, http/compute +credits +root, http/compute +credits +root +files, http/compute +files, http/compute +root, http/compute +root +files, http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/compute, stdio/compute +credits, stdio/compute +credits +podman, stdio/compute +credits +root, stdio/compute +credits +root +podman, stdio/compute +podman, stdio/compute +root, stdio/compute +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
 
 ```json
 {"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Start managed compute without a model turn. Use worker on direct calls and env_stop.","inputSchema":{"additionalProperties":false,"properties":{"adopt_worker":{"description":"Local stdio only. Take over a CLI opt-in or a lease after its stdio process exits.","pattern":"^env-[a-f0-9]{32}$","type":"string"},"draft":{"description":"Use a separate draft slot on a configuration you own. Stop it with env_stop.","type":"boolean"}},"type":"object"},"name":"env_start"}
@@ -4965,7 +5148,7 @@ Available with `http/full, http/full +credits, http/full +credits +files, http/f
 
 Required inputs are `none`.
 
-Available with `http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+Available with `http/compute, http/compute +credits, http/compute +credits +files, http/compute +credits +root, http/compute +credits +root +files, http/compute +files, http/compute +root, http/compute +root +files, http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/compute, stdio/compute +credits, stdio/compute +credits +podman, stdio/compute +credits +root, stdio/compute +credits +root +podman, stdio/compute +podman, stdio/compute +root, stdio/compute +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
 
 ```json
 {"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"Status, phase, shell and working directory of a cloud environment (also target=pc).","inputSchema":{"additionalProperties":false,"properties":{"target":{"description":"dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only; exec, read and write on the PC through the cloud relay would bypass the desktop guard and the Plane 3 recorder, so they are refused.","enum":["dot-workspace","pc"],"type":"string"},"worker":{"description":"An env_start handle, managed agent name, worker key or key-hash prefix.","type":"string"}},"type":"object"},"name":"env_status"}
@@ -4979,7 +5162,7 @@ Available with `http/full, http/full +credits, http/full +credits +files, http/f
 
 Required inputs are `worker`.
 
-Available with `http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+Available with `http/compute, http/compute +credits, http/compute +credits +files, http/compute +credits +root, http/compute +credits +root +files, http/compute +files, http/compute +root, http/compute +root +files, http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/compute, stdio/compute +credits, stdio/compute +credits +podman, stdio/compute +credits +root, stdio/compute +credits +root +podman, stdio/compute +podman, stdio/compute +root, stdio/compute +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
 
 ```json
 {"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Archive or discard a standalone environment and verify termination.","inputSchema":{"additionalProperties":false,"properties":{"worker":{"pattern":"^env-[a-f0-9]{32}$","type":"string"}},"required":["worker"],"type":"object"},"name":"env_stop"}
@@ -4993,7 +5176,7 @@ Available with `http/full, http/full +credits, http/full +credits +files, http/f
 
 Required inputs are `path`.
 
-Available with `http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+Available with `http/compute, http/compute +credits, http/compute +credits +files, http/compute +credits +root, http/compute +credits +root +files, http/compute +files, http/compute +root, http/compute +root +files, http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/compute, stdio/compute +credits, stdio/compute +credits +podman, stdio/compute +credits +root, stdio/compute +credits +root +podman, stdio/compute +podman, stdio/compute +root, stdio/compute +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
 
 ```json
 {"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Write one file in a cloud environment (text or data_base64). Written through a partial file, verified by sha256, then renamed into place.","inputSchema":{"additionalProperties":false,"properties":{"data_base64":{"type":"string"},"path":{"type":"string"},"target":{"description":"dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only; exec, read and write on the PC through the cloud relay would bypass the desktop guard and the Plane 3 recorder, so they are refused.","enum":["dot-workspace","pc"],"type":"string"},"text":{"type":"string"},"worker":{"description":"An env_start handle, managed agent name, worker key or key-hash prefix.","type":"string"}},"required":["path"],"type":"object"},"name":"env_write"}
@@ -5531,7 +5714,7 @@ For a background job in the guest use `setsid sh job.sh </dev/null >job.log 2>&1
 
 Always run `dot_bridge env stop --worker HANDLE` in cleanup and verify termination. Retry cleanup_pending.
 
-The full set lists `env_start` and `env_stop` even when the server blocks mutations. Full stdio allows mutations by default. To block them, start `dot_bridge mcp --tool-set full --disable-destructive-tools`. To restore access, restart stdio without that flag. HTTP blocks mutations by default. To allow them, start `dot_bridge serve --mcp-tool-set full --enable-destructive-tools`.
+The full set lists `env_start` and `env_stop` even when the server blocks mutations. Full stdio allows mutations by default. To block them, start `dot_bridge mcp --tool-set full --disable-destructive-tools`. To restore access, restart stdio without that flag. HTTP blocks mutations by default. To allow them, start `dot_bridge serve --mcp-tool-set full --enable-destructive-tools`. The `compute` set follows the same rule with `--tool-set compute` and `--mcp-tool-set compute`.
 
 Normal MCP shutdown tries to stop its handles. A crash can leave compute running.
 Local stdio can adopt a supported lease once its previous stdio process exits.

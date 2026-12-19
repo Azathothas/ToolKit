@@ -96,6 +96,15 @@ DESTRUCTIVE_GATED_TOOLS = frozenset(
         "env_stop",
         "env_exec",
         "env_write",
+        # R2: tool set compute and env_* parity (mcp_compute.DESTRUCTIVE).
+        "compute_up",
+        "compute_exec",
+        "compute_push",
+        "compute_pull",
+        "compute_extend",
+        "compute_down",
+        "env_push",
+        "env_pull",
     }
 )
 # agent_close and agent_send(interrupt) act only on the caller's own workers (ownership is enforced), so a
@@ -900,7 +909,10 @@ class McpDispatcher:
                 "version": __version__,
                 **({"server_version": self.team.version_info()["server_version"]} if self.team else {}),
             },
-            "instructions": SERVER_INSTRUCTIONS
+            # R2: tool set compute has its own server instructions (mcp_compute.INSTRUCTIONS).
+            "instructions": _compute_instructions()
+            if self.tool_set == "compute"
+            else SERVER_INSTRUCTIONS
             if not self.team
             else agent_spec.server_instructions(
                 tool_set=self.tool_set,
@@ -953,10 +965,11 @@ class McpDispatcher:
             raise ValidationError("tools/call arguments must be a JSON object.")
 
         if name in DESTRUCTIVE_GATED_TOOLS and not self.enable_destructive_tools:
+            selected = "compute" if self.tool_set == "compute" else "full"  # R2: name the set in use
             recovery = (
-                "Restart `dot_bridge serve --mcp-tool-set full` with --enable-destructive-tools."
+                f"Restart `dot_bridge serve --mcp-tool-set {selected}` with --enable-destructive-tools."
                 if http_client is not None
-                else "Restart `dot_bridge mcp --tool-set full` without --disable-destructive-tools."
+                else f"Restart `dot_bridge mcp --tool-set {selected}` without --disable-destructive-tools."
             )
             message = f"This server has disabled {name}. {recovery}"
             refusal = {"error": message, "code": "destructive_tool_disabled", "error_code": "destructive_tool_disabled"}
@@ -1242,7 +1255,9 @@ class McpDispatcher:
         return self.allowed_file_root
 
     def _env_tools(self, ro: dict[str, Any], destructive: dict[str, Any]) -> list[ToolSpec]:
-        return _env_tool_specs(self, ro, destructive)
+        from .mcp_compute import env_parity_specs  # R2: env_ls, env_push, env_pull, env_info, env_history
+
+        return _env_tool_specs(self, ro, destructive) + env_parity_specs(self, ToolSpec, ro, destructive)
 
     def _build_tools(self) -> dict[str, ToolSpec]:
         def agent_call(action, args, ctx):
@@ -1259,6 +1274,12 @@ class McpDispatcher:
         write_safe = {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": True}
         write_idem = {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True}
         destructive = {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": True}
+        if self.tool_set == "compute":
+            # R2 registration point: tool set compute serves env_* and compute_* only (mcp_compute.py).
+            from .mcp_compute import compute_tool_specs
+
+            specs = [*self._env_tools(ro, destructive), *compute_tool_specs(self, ToolSpec, ro, destructive)]
+            return {spec.name: spec for spec in specs}
 
         def _bundle(args: dict[str, Any], ctx: CallContext) -> _ProfileClients:
             req_profile = args.get("profile")
@@ -2292,6 +2313,9 @@ class McpDispatcher:
         ]
         if self.tool_set == "full":
             specs.extend(self._env_tools(ro, destructive))
+            from .mcp_compute import compute_tool_specs  # R2: the full set also serves compute_*
+
+            specs.extend(compute_tool_specs(self, ToolSpec, ro, destructive))
             specs.append(
                 ToolSpec(
                     "dot_delegate_list",
@@ -2335,6 +2359,9 @@ def _env_access(dispatcher: Any, args: dict[str, Any], ctx: Any) -> Any:
         manager = lease.manager
         return open_target(manager.home, manager.backend, manager.asb, worker=worker, owner=lease.owner)
     elif worker and not args.get("target"):
+        if dispatcher.team is None:
+            # R2: tool set compute has no agent_* workers; only env_start handles and targets resolve.
+            raise ValidationError("In tool set compute, worker takes an env_start handle (env-...) or use target.")
         from .dots_workers import worker_key
         from .worker_plane import key_hash
 
@@ -2543,7 +2570,9 @@ def _env_tool_specs(dispatcher: Any, ro: dict[str, Any], destructive: dict[str, 
                 worker,
                 owner=dispatcher._env_owner(ctx),
                 pending_only=True,
-                setup_owner=dispatcher._agent_team(ctx).session if record.get("setup_owner") else None,
+                setup_owner=dispatcher._agent_team(ctx).session
+                if record.get("setup_owner") and dispatcher.team is not None  # R2: tool set compute has no team
+                else None,
             )
         result = lease.manager.stop(worker, owner=lease.owner)
         lease.manager.release_owner()
@@ -2631,6 +2660,12 @@ def _env_tool_specs(dispatcher: Any, ro: dict[str, Any], destructive: dict[str, 
             dot_workspace(h_status),
         ),
     ]
+
+
+def _compute_instructions() -> str:
+    from .mcp_compute import INSTRUCTIONS
+
+    return INSTRUCTIONS
 
 
 # Tools whose result carries worker text: (field holder kind). Some MCP clients (Claude Code) show

@@ -87,6 +87,9 @@ def facts(spec):
         "tools.full_agent": sum(n.startswith("agent_") for n in full),
         "tools.full_env": sum(n.startswith("env_") for n in full),
         "tools.full_dot": sum(n.startswith("dot_") for n in full),
+        "tools.full_compute": sum(n.startswith("compute_") for n in full),
+        "tools.compute": len(mode_tools(spec, "stdio/compute")),
+        "tools.compute_mutating": [n for n in mode_tools(spec, "stdio/compute") if n in DESTRUCTIVE_GATED_TOOLS],
         "tools.agent_read": read,
         "tools.agent_review": [n for n in order if n not in read],
         "tools.destructive": [n for n in grouped if n in DESTRUCTIVE_GATED_TOOLS],
@@ -1164,13 +1167,18 @@ def requirements_text(known):
 
 
 def toolsets_text(known):
-    if known["tools.full_agent"] + known["tools.full_env"] + known["tools.full_dot"] != known["tools.full"]:
-        raise ValueError("The full set has tools outside agent_*, env_* and dot_*")
+    parts = ("tools.full_agent", "tools.full_env", "tools.full_dot", "tools.full_compute")
+    if sum(known[part] for part in parts) != known["tools.full"]:
+        raise ValueError("The full set has tools outside agent_*, env_*, dot_* and compute_*")
+    if known["tools.compute"] != known["tools.full_env"] + known["tools.full_compute"]:
+        raise ValueError("The compute set differs from the full set's env_* and compute_* tools")
     return (
         f"`dot_bridge mcp` defaults to `agents` and serves {known['tools.agents']} tools. The `full` set serves "
         f"{known['tools.full']}: the {known['tools.full_agent']} `agent_*` tools, {known['tools.full_env']} "
-        f"`env_*` tools and {known['tools.full_dot']} `dot_*` tools. Rooted stdio adds `dot_supervise` "
-        f"({known['tools.full_rooted']} in all). The HTTP `legacy` set serves {known['tools.legacy']}. Run "
+        f"`env_*` tools, {known['tools.full_dot']} `dot_*` tools and {known['tools.full_compute']} `compute_*` tools. "
+        f"Rooted stdio adds `dot_supervise` ({known['tools.full_rooted']} in all). The HTTP `legacy` set serves "
+        f"{known['tools.legacy']}. The `compute` set serves only the {known['tools.compute']} `env_*` and `compute_*` "
+        "tools, for compute with no Dot worker, with its own server instructions. Run "
         "`dot_bridge doctor --probe-mcp --json` for a live count and handshake."
     )
 

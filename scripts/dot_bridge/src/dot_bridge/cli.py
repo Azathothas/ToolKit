@@ -1210,7 +1210,13 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     create.add_argument("--share-history", action="store_true", help=POOL_CONSENT)
 
     p_mcp = _add("mcp", "Run the stdio MCP server.")
-    p_mcp.add_argument("--tool-set", choices=("agents", "full"), default="agents")
+    p_mcp.add_argument(
+        "--tool-set",
+        choices=("agents", "full", "compute"),
+        default="agents",
+        help="agents (agent_* only, default), full (agent_*, dot_*, env_* and compute_*) or compute (env_* and "
+        "compute_* only, for compute without a Dot worker).",
+    )
     p_mcp.add_argument("--default-effort", help="Worker effort when omitted (DOT_BRIDGE_DEFAULT_EFFORT, then catalog).")
     p_mcp.add_argument(
         "--fork-seed",
@@ -1362,10 +1368,10 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     p_serve.add_argument("--default-effort", help="Reasoning effort for requests that name none.")
     p_serve.add_argument(
         "--mcp-tool-set",
-        choices=("agents", "full", "legacy"),
+        choices=("agents", "full", "legacy", "compute"),
         default="agents",
         help="Tools on /mcp: agents (agent_* only, default: safe for remote clients), full (agent_* plus the dot_* "
-        "tools that act on this PC and the Dot account) or legacy.",
+        "tools that act on this PC and the Dot account), legacy, or compute (env_* and compute_* only).",
     )
     p_serve.add_argument(
         "--mcp-result-root",
