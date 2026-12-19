@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close Dot workers or opt-in Codex workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=d6f2d36c03bd0501120c2520be5d152fb98008a823babea1dd3d181f238786f7 -->
+<!-- bridge-sha256: PinnedSha256=63d8687b544e0976cc84f7f3169fa48b188443167c00fd6a4d1b7a734c38bf35 -->
 
 # dot-bridge
 
@@ -864,7 +864,7 @@ Check availability for `id, include_personal, profile`.
 
 ### dot_delegate_list
 
-`List this profile's recent delegations.`
+`List this profile's recent background or saved delegations.`
 
 `dot_delegate_list({})`
 

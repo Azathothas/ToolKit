@@ -526,9 +526,9 @@ Call `env_start(adopt_worker="HANDLE")` in that session. HTTP clients cannot ado
 
 Prefer the originating session. Normal shutdown tries to stop the lease. A crash can leave compute running.
 
-Local stdio can adopt a supported lease after its previous stdio process exits.
-Stop a live MCP lease from its owning MCP session. After its owner exits, local stdio can adopt it with
-env_start adopt_worker.
+Stop a live MCP lease from its owning session. If a local stdio owner exits and its lease is still
+running, another local stdio session can adopt it with `env_start(adopt_worker="HANDLE")`. For a
+verified orphan from an HTTP session, use `dot_bridge env stop --recover --worker HANDLE`.
 Attachment and inventory times overlap. For writes, `rpc_ms` measures transfer.
 `staging_ms` covers preparation, verification, rename and cleanup.
 

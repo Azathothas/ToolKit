@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=bd92ef5f03637c5eb2de9f6755565dbf2522ed8dfd0ab5cf7bba7eaf2e57d57b -->
+<!-- bridge-sha256: PinnedSha256=2532c3ee4597cdfe73a26e22e997b3d7dbdb2203fcbc2ae7873b7456c4b43182 -->
 
 # dot-bridge-operator
 
@@ -932,7 +932,7 @@ dot_bridge analytics
 | `--project PROJECT` | `optional` | `Filter telemetry to one project_id.` |
 | `--client {codex,claude,dot_bridge,unknown}` | `optional` | `Filter by advisory client family.` |
 | `--surface SURFACE` | `optional` | `Filter by ledger surface, such as responses, messages, mcp or cli.` |
-| `--group-by {model,project,profile,plane,effort,day,host,account,pool,surface,client}` | `optional` | `Group by one of the listed keys. Member and profile pool groups use digests and ids respectively.` |
+| `--group-by {model,project,profile,plane,effort,day,host,account,pool,surface,client}` | `optional` | `Group by one of the listed keys. Member and profile pool groups both use digests.` |
 | `--table` | `optional` | `Print the plain usage table (by route by default).` |
 
 ### stats
@@ -967,7 +967,7 @@ dot_bridge stats
 | `--project PROJECT` | `optional` | `Filter telemetry to one project_id.` |
 | `--client {codex,claude,dot_bridge,unknown}` | `optional` | `Filter by advisory client family.` |
 | `--surface SURFACE` | `optional` | `Filter by ledger surface, such as responses, messages, mcp or cli.` |
-| `--group-by {model,project,profile,plane,effort,day,host,account,pool,surface,client}` | `optional` | `Group by one of the listed keys. Member and profile pool groups use digests and ids respectively.` |
+| `--group-by {model,project,profile,plane,effort,day,host,account,pool,surface,client}` | `optional` | `Group by one of the listed keys. Member and profile pool groups both use digests.` |
 | `--table` | `optional` | `Print the plain usage table (by route by default).` |
 
 ### models
@@ -1045,7 +1045,7 @@ dot_bridge project run alpha review
 | `--model MODEL` | `optional` | `Override model slug.` |
 | `--effort EFFORT` | `optional` | `Reasoning effort, if the model offers it: low, medium, high, xhigh, max, ultra, persistent. Bridge limit: the bridge refuses ultra and persistent for Dot workers. Room turns carry no effort.` |
 | `--service-tier SERVICE_TIER` | `optional` | `Optional service tier (e.g. fast).` |
-| `--context-window CONTEXT_WINDOW` | `optional` | `Context window in tokens, or 'default'. Bridge limit: at least 32000 for this command; at most the model's maximum (872000 when the model maximum is unknown). Room turns use the room's own context window and ignore this.` |
+| `--context-window CONTEXT_WINDOW` | `optional` | `Context window in tokens, or 'default'. Bridge limit: 32000 through the largest catalog or configured maximum (872000 if neither is set). Room turns ignore this option.` |
 | `--fallback-plane {none,room}` | `optional, default none` | `fallback plane` |
 | `--ephemeral` | `optional` | `Do not persist a remote thread.` |
 | `--timeout N` | `optional, default 240.0` | `timeout` |
@@ -1346,7 +1346,7 @@ dot_bridge acp
 | `--dot DOT` | `optional` | `dot` |
 | `--model MODEL` | `optional` | `model` |
 | `--effort EFFORT` | `optional` | `effort` |
-| `--context-window CONTEXT_WINDOW` | `optional` | `Context window in tokens, or 'default'. Bridge limit: at least 32000 for this command; at most the model's maximum (872000 when the model maximum is unknown). Room turns use the room's own context window and ignore this.` |
+| `--context-window CONTEXT_WINDOW` | `optional` | `Context window in tokens, or 'default'. Bridge limit: 32000 through the largest catalog or configured maximum (872000 if neither is set). Room turns ignore this option.` |
 
 ### exec
 

@@ -2511,7 +2511,7 @@ dot_bridge analytics
 | `--project PROJECT` | `optional` | `Filter telemetry to one project_id.` |
 | `--client {codex,claude,dot_bridge,unknown}` | `optional` | `Filter by advisory client family.` |
 | `--surface SURFACE` | `optional` | `Filter by ledger surface, such as responses, messages, mcp or cli.` |
-| `--group-by {model,project,profile,plane,effort,day,host,account,pool,surface,client}` | `optional` | `Group by one of the listed keys. Member and profile pool groups use digests and ids respectively.` |
+| `--group-by {model,project,profile,plane,effort,day,host,account,pool,surface,client}` | `optional` | `Group by one of the listed keys. Member and profile pool groups both use digests.` |
 | `--table` | `optional` | `Print the plain usage table (by route by default).` |
 
 ### stats
@@ -2546,7 +2546,7 @@ dot_bridge stats
 | `--project PROJECT` | `optional` | `Filter telemetry to one project_id.` |
 | `--client {codex,claude,dot_bridge,unknown}` | `optional` | `Filter by advisory client family.` |
 | `--surface SURFACE` | `optional` | `Filter by ledger surface, such as responses, messages, mcp or cli.` |
-| `--group-by {model,project,profile,plane,effort,day,host,account,pool,surface,client}` | `optional` | `Group by one of the listed keys. Member and profile pool groups use digests and ids respectively.` |
+| `--group-by {model,project,profile,plane,effort,day,host,account,pool,surface,client}` | `optional` | `Group by one of the listed keys. Member and profile pool groups both use digests.` |
 | `--table` | `optional` | `Print the plain usage table (by route by default).` |
 
 ### compute
@@ -2648,7 +2648,7 @@ dot_bridge project run alpha review
 | `--model MODEL` | `optional` | `Override model slug.` |
 | `--effort EFFORT` | `optional` | `Reasoning effort, if the model offers it: low, medium, high, xhigh, max, ultra, persistent. Bridge limit: the bridge refuses ultra and persistent for Dot workers. Room turns carry no effort.` |
 | `--service-tier SERVICE_TIER` | `optional` | `Optional service tier (e.g. fast).` |
-| `--context-window CONTEXT_WINDOW` | `optional` | `Context window in tokens, or 'default'. Bridge limit: at least 32000 for this command; at most the model's maximum (872000 when the model maximum is unknown). Room turns use the room's own context window and ignore this.` |
+| `--context-window CONTEXT_WINDOW` | `optional` | `Context window in tokens, or 'default'. Bridge limit: 32000 through the largest catalog or configured maximum (872000 if neither is set). Room turns ignore this option.` |
 | `--fallback-plane {none,room}` | `optional, default none` | `fallback plane` |
 | `--ephemeral` | `optional` | `Do not persist a remote thread.` |
 | `--timeout N` | `optional, default 240.0` | `timeout` |
@@ -3568,7 +3568,7 @@ dot_bridge acp
 | `--dot DOT` | `optional` | `dot` |
 | `--model MODEL` | `optional` | `model` |
 | `--effort EFFORT` | `optional` | `effort` |
-| `--context-window CONTEXT_WINDOW` | `optional` | `Context window in tokens, or 'default'. Bridge limit: at least 32000 for this command; at most the model's maximum (872000 when the model maximum is unknown). Room turns use the room's own context window and ignore this.` |
+| `--context-window CONTEXT_WINDOW` | `optional` | `Context window in tokens, or 'default'. Bridge limit: 32000 through the largest catalog or configured maximum (872000 if neither is set). Room turns ignore this option.` |
 
 ### serve
 
@@ -4325,7 +4325,7 @@ Available with `http/full, http/full +credits, http/full +credits +files, http/f
 
 ### dot_delegate_list
 
-`List this profile's recent delegations.`
+`List this profile's recent background or saved delegations.`
 
 `dot_delegate_list({})`
 
@@ -4334,7 +4334,7 @@ Required inputs are `none`.
 Available with `http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":false,"readOnlyHint":true},"description":"List this profile's recent delegations.","inputSchema":{"additionalProperties":false,"properties":{"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"description":"Optional cg_profile name (only allowed when server started with --allow-cross-profile).","type":"string"}},"type":"object"},"name":"dot_delegate_list"}
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":false,"readOnlyHint":true},"description":"List this profile's recent background or saved delegations.","inputSchema":{"additionalProperties":false,"properties":{"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"description":"Optional cg_profile name (only allowed when server started with --allow-cross-profile).","type":"string"}},"type":"object"},"name":"dot_delegate_list"}
 ```
 
 ### dot_delegate_status

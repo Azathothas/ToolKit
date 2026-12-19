@@ -1839,7 +1839,7 @@
     },
     {
       "name": "dot_delegate_list",
-      "description": "List this profile's recent delegations.",
+      "description": "List this profile's recent background or saved delegations.",
       "inputSchema": {
         "type": "object",
         "properties": {

@@ -569,7 +569,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     p_an.add_argument("--surface", help="Filter by ledger surface, such as responses, messages, mcp or cli.")
     p_an.add_argument(
         "--group-by",
-        help="Group by one of the listed keys. Member and profile pool groups use digests and ids respectively.",
+        help="Group by one of the listed keys. Member and profile pool groups both use digests.",
         choices=[
             "model",
             "project",
@@ -609,9 +609,8 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     p_prun.add_argument("--service-tier", help="Optional service tier (e.g. fast).")
     p_prun.add_argument(
         "--context-window",
-        help="Context window in tokens, or 'default'. Bridge limit: at least 32000 for this command; at "
-        "most the model's maximum (872000 when the model maximum is unknown). Room turns use the "
-        "room's own context window and ignore this.",
+        help="Context window in tokens, or 'default'. Bridge limit: 32000 through the largest "
+        "catalog or configured maximum (872000 if neither is set). Room turns ignore this option.",
     )
     p_prun.add_argument("--fallback-plane", choices=["none", "room"], default="none")
     p_prun.add_argument("--ephemeral", action="store_true", help="Do not persist a remote thread.")
@@ -1243,9 +1242,8 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     p_acp.add_argument("--effort")
     p_acp.add_argument(
         "--context-window",
-        help="Context window in tokens, or 'default'. Bridge limit: at least 32000 for this command; at "
-        "most the model's maximum (872000 when the model maximum is unknown). Room turns use the "
-        "room's own context window and ignore this.",
+        help="Context window in tokens, or 'default'. Bridge limit: 32000 through the largest "
+        "catalog or configured maximum (872000 if neither is set). Room turns ignore this option.",
     )
 
     p_serve = _add(

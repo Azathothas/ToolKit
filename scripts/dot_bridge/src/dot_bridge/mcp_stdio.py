@@ -2297,7 +2297,7 @@ class McpDispatcher:
             specs.append(
                 ToolSpec(
                     "dot_delegate_list",
-                    "List this profile's recent delegations.",
+                    "List this profile's recent background or saved delegations.",
                     {"profile": PROFILE_PROP},
                     (),
                     {**ro, "openWorldHint": False},
