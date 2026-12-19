@@ -90,6 +90,44 @@ def collect(workspace, directory, declared):
         raise
 
 
+def collect_once(workspace, directory, declared):
+    """The token names one immutable collection, including after a lost reply."""
+    import fcntl
+
+    parent = os.open(directory.parent, DIR_FLAGS)
+    try:
+        fcntl.flock(parent, fcntl.LOCK_EX)
+        try:
+            stage = os.open(directory.name, DIR_FLAGS, dir_fd=parent)
+        except FileNotFoundError:
+            pending = directory.with_name(directory.name + ".building")
+            # The exclusive directory lock fences collectors for this token, including one whose reply was lost.
+            if pending.exists():
+                meta = pending.lstat()
+                if not stat.S_ISDIR(meta.st_mode) or meta.st_uid != os.getuid() or meta.st_mode & 0o077:
+                    raise ValueError("invalid partial collection") from None
+                shutil.rmtree(pending)
+            info = collect(workspace, pending, declared)
+            with (pending / "receipt.json").open("x") as stream:
+                json.dump(info, stream)
+                stream.flush()
+                os.fsync(stream.fileno())
+            pending.rename(directory)
+            os.fsync(parent)
+            return info
+        try:
+            fd = os.open("receipt.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=stage)
+            with os.fdopen(fd) as stream:
+                meta = os.fstat(fd)
+                if not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1 or meta.st_size > 512:
+                    raise ValueError("invalid collection receipt")
+                return json.load(stream)
+        finally:
+            os.close(stage)
+    finally:
+        os.close(parent)
+
+
 if __name__ == "__main__":
     token, paths, lease = sys.argv[1:]
     if not re.fullmatch("[a-f0-9]{32}", token) or not re.fullmatch("env-[a-f0-9]{32}", lease):
@@ -97,4 +135,4 @@ if __name__ == "__main__":
     # Staging lives in the lease's own state directory, never in /tmp or the platform's own state.
     leases = Path.home() / ".local/state/dot-bridge-cloud-worker/leases"
     (leases / lease).mkdir(mode=0o700, parents=True, exist_ok=True)
-    print(json.dumps(collect("/workspace", leases / lease / ("checkpoint-" + token), json.loads(paths))))
+    print(json.dumps(collect_once("/workspace", leases / lease / ("checkpoint-" + token), json.loads(paths))))

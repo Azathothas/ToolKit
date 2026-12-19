@@ -94,5 +94,14 @@ class GuestRecovery(unittest.TestCase):
         with patch.dict(os.environ, DBRELAY_FIRST_USE=fixture), self.assertRaises(ValueError):
             portal.relay_credentials(self.home, verifier, True)
 
+    def test_collect_replays_only_the_completed_attempt(self):
+        collector = module(KIT.parent / "compute_checkpoint_guest.py")
+        (self.home / "out").write_text("one")
+        stage = self.home / "checkpoint-test"
+        first = collector.collect_once(self.home, stage, ["out"])
+        (self.home / "out").write_text("two")
+        self.assertEqual(first, collector.collect_once(self.home, stage, ["out"]))
+
+
 if __name__ == "__main__":
     unittest.main()

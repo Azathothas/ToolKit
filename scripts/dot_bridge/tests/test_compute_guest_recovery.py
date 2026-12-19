@@ -23,6 +23,54 @@ from dot_bridge.cli import _build_parser
 from dot_bridge.errors import BridgeError
 
 
+@pytest.mark.parametrize("lost_at", ["discover", "collect", "read", "cleanup"])
+def test_unenrolled_export(lease, monkeypatch, lost_at):
+    row, manager = lease.row, lease.m
+    row["compute"].update(guest_options={}, routes={"portal": {"ok": True}})
+    manager._store(HANDLE, row)
+    payload = zip_bytes()
+    stages = []
+    offline = False
+
+    def stage(argv):
+        if argv[0] == "rm":
+            return "cleanup"
+        if argv == checkpoint.HOME_PROBE:
+            return "discover"
+        return "collect" if argv[-1] == HANDLE else "read"
+
+    def answer(name):
+        return {
+            "discover": "/home/agent",
+            "collect": json.dumps({"bytes": len(payload), "files": 1, "sha256": hashlib.sha256(payload).hexdigest()}),
+            "read": base64.b64encode(payload).decode(),
+            "cleanup": "",
+        }[name]
+
+    def direct(manager, row, argv, **kwargs):
+        nonlocal offline
+        name = stage(argv)
+        offline |= name == lost_at
+        if offline:
+            raise ConnectionError("exec outage")
+        return {"exit_code": 0, "stdout": answer(name)}
+
+    def ssh(manager, worker, row, route, argv, **kwargs):
+        assert route == "portal"
+        name = stage(argv)
+        stages.append(name)
+        if name == lost_at == "cleanup":
+            raise ConnectionError("portal outage")
+        return SimpleNamespace(returncode=0, stdout=answer(name).encode())
+
+    monkeypatch.setattr(guest, "direct", direct)
+    monkeypatch.setattr(session, "ssh", ssh)
+    receipt = checkpoint.copy_outputs(manager, HANDLE, row)
+    assert stages[0] == lost_at and Path(receipt["path"]).read_bytes() == payload
+    if lost_at == "cleanup":
+        assert receipt["staging_cleanup"] == "unconfirmed"
+
+
 def test_renewal_precedes_slow_warning_after_ownership_read_failure(lease, monkeypatch):
     row, manager = lease.row, lease.m
     row.update(create_at=100)

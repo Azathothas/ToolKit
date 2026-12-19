@@ -451,7 +451,7 @@ def stamp(member, worker, seen):
 
 # --- tickets: scoped access for the certifying admission pass and for one proven wrapper session ------------
 
-TICKET_TTL_S = {"certify": 1800, "session": 120}
+TICKET_TTL_S = {"certify": 1800, "session": 120, "export": 120}
 FRESH_LIVE_S = 60
 
 
@@ -631,12 +631,16 @@ def _authorize(manager, host, purpose):
     worker = compute_session.resolve_handle(manager, host)
     token = bridge_env.get(compute_session.TICKET_ENV)
     row = manager.record(worker)
-    require(row and row.get("state") == "running", "Compute lease is unavailable.")
+    require(row and row.get("state") in ("running", "cleanup_pending"), "Compute lease is unavailable.")
     local(manager, worker, row)
     member = row["compute"]
     if member.get("replaced"):
         raise replaced_error(member)
     entry = valid_ticket(member, token)
+    if entry and entry["kind"] == "export" and purpose in ("proxy", "known-host"):
+        require(member.get("routes", {}).get("portal", {}).get("ok"), "No verified export portal.")
+        return worker, row
+    require(row["state"] == "running", "Compute lease is unavailable.")
     if entry and entry["kind"] == "certify" and member.get("admission") in ("certifying", "admitted"):
         return worker, row
     require(session_admitted(member), "Lease admission incomplete.")

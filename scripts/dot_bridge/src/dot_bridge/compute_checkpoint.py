@@ -119,41 +119,65 @@ def run_in_target(manager, row, argv, **kwargs):
     member = row["compute"]
     if "guest_options" not in member:
         return manager.service.execute(row["environment_id"], argv, **kwargs)
-    from .compute_admission import FAILURES, unavailable
+    from .compute_admission import FAILURES, issue, unavailable, withdraw
     from .compute_guest import direct
-    from .compute_session import ssh
+    from .compute_session import ssh, ticket
 
-    can_retry = (argv == HOME_PROBE or READ_RANGE in argv) and (member.get("routes", {}).get("tailnet") or {}).get("ok")
-    if _export_route.get() != "tailnet":
+    routes = ["exec", *(route for route in ("tailnet", "portal") if member.get("routes", {}).get(route, {}).get("ok"))]
+    preferred = _export_route.get()
+    if preferred in routes:
+        routes.remove(preferred)
+        routes.insert(0, preferred)
+    for index, route in enumerate(routes):
         try:
-            reply = direct(manager, row, argv, **kwargs)
-        except FAILURES as exc:
-            if not can_retry or not unavailable(exc):
-                raise
-        else:
-            transport_lost = reply.get("exit_code") == 255 and any(
-                text in reply.get("stderr", "").lower()
-                for text in (
+            if route == "exec":
+                reply = direct(manager, row, argv, **kwargs)
+            else:
+                worker = member["generation"]
+                local(manager, worker, row, retiring=True)
+                token = issue(member, "export") if route == "portal" else None
+                if token:
+                    manager._store(worker, row)
+                try:
+                    with ticket(token):
+                        result = ssh(
+                            manager,
+                            worker,
+                            row,
+                            route,
+                            argv,
+                            capture_output=True,
+                            timeout=kwargs.get("timeout_ms", 60000) / 1000,
+                        )
+                finally:
+                    if token:
+                        local(manager, worker, row, retiring=True)
+                        withdraw(member, "export")
+                        manager._store(worker, row)
+                reply = dict(
+                    exit_code=result.returncode,
+                    stdout=result.stdout.decode("utf8"),
+                    stderr=(getattr(result, "stderr", b"") or b"").decode("utf8", "replace"),
+                )
+            if reply.get("exit_code") == 255 and any(
+                reason in reply.get("stderr", "").lower()
+                for reason in (
                     "connection refused",
                     "connection timed out",
                     "no route to host",
-                    "connection reset by peer",
+                    "connection reset",
+                    "502 bad gateway",
+                    "connection closed",
                 )
-            )
-            if not can_retry or not transport_lost:
-                return reply
-        _export_route.set("tailnet")
-    local(manager, member["generation"], row, retiring=True)
-    result = ssh(
-        manager,
-        member["generation"],
-        row,
-        "tailnet",
-        argv,
-        capture_output=True,
-        timeout=kwargs.get("timeout_ms", 60000) / 1000,
-    )
-    return dict(exit_code=result.returncode, stdout=result.stdout.decode("utf8"))
+            ):
+                raise ConnectionError("Checkpoint connection lost.")
+            _export_route.set(route)
+            return reply
+        except FAILURES as exc:
+            from subprocess import TimeoutExpired
+
+            if index == len(routes) - 1 or not (unavailable(exc) or isinstance(exc, TimeoutExpired)):
+                raise
 
 
 def read_part(manager, worker, row, path, size):
@@ -304,7 +328,7 @@ def _copy_outputs(manager, worker, row):
                     clear_parts(cache)
                     compute.pop("copy_progress", None)
                     manager._store(worker, row)
-            return dict(
+            receipt = dict(
                 sha256=info["sha256"],
                 files=info["files"],
                 bytes=size,
@@ -317,4 +341,13 @@ def _copy_outputs(manager, worker, row):
             raise BridgeError("Invalid checkpoint payload.", code="environment_unverified") from exc
         finally:
             # This directory is created exclusively by the successful guest call above.
-            run_in_target(manager, row, ["rm", "-rf", "--", remote], timeout_ms=20_000)
+            from .compute_admission import FAILURES
+
+            try:
+                removed = run_in_target(manager, row, ["rm", "-rf", "--", remote], timeout_ms=20_000)
+                cleaned = removed.get("exit_code") == 0
+            except FAILURES:
+                cleaned = False
+        if not cleaned:
+            receipt["staging_cleanup"] = "unconfirmed"
+        return receipt
