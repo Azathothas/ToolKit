@@ -115,6 +115,7 @@ KNOWN_TABLES = {
     "decisions",
     "coverage",
     "g03_site_decisions",
+    "rename_target_checks",
     "inventory",
 }
 KNOWN_TERM_FIELDS = set(TERM_REQ) | {
@@ -1185,6 +1186,8 @@ def build_docs(reg: dict, help_audit: Path | None = None) -> dict[str, str]:
         lines.append(f"### {g['id']}. {g['title']}\n")
         waits = f" Waits for: {', '.join(g['requires'])}." if g.get("requires") else ""
         lines.append(f"Branch: {g['branch']}." + waits)
+        if g.get("migrations"):
+            lines.append("\nOne-time migration steps shared with other groups: " + ", ".join(g["migrations"]) + ".")
         if g.get("files"):
             lines.append("\nFiles covered by this group:\n")
             lines.extend(f"- `{file}`" for file in g["files"])
@@ -1209,6 +1212,15 @@ def build_docs(reg: dict, help_audit: Path | None = None) -> dict[str, str]:
                     ]
                     for row in sites
                 ],
+            )
+        )
+    checks = items(reg, "rename_target_checks")
+    if checks:
+        lines.append("### Rename targets with existing spellings or template matches\n")
+        lines.append(
+            _table(
+                ["Row", "Target", "Observation", "Resolution"],
+                [[r["row"], r["target"], r["observation"], r["resolution"]] for r in checks],
             )
         )
     blocks["rename_tables"] = "\n".join(lines).rstrip() + "\n"
