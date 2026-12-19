@@ -462,6 +462,64 @@ def test_new_allow_marker_fails_until_accepted(tree, tmp_path):
     assert cli(tree, tmp_path, "scan", "--show", "none") == 0
 
 
+def test_diff_lists_review_findings_on_changed_lines(tree, tmp_path, capsys):
+    import subprocess
+
+    def git(*a):
+        subprocess.run(["git", "-C", str(tree), *a], check=True, capture_output=True)
+
+    git("init", "-q")
+    git("-c", "user.name=t", "-c", "user.email=t@example.org", "add", ".")
+    git("-c", "user.name=t", "-c", "user.email=t@example.org", "commit", "-q", "-m", "base")
+    readme = tree / "scripts/dot_bridge/README.md"
+    readme.write_text(README + "\nThe host answers.\n", encoding="utf-8")
+    assert cli(tree, tmp_path, "baseline", "--init", "--reason", "test debt") == 0
+    capsys.readouterr()
+    assert cli(tree, tmp_path, "scan", "--diff", "HEAD", "--json") == 0  # review findings never fail
+    out = json.loads(capsys.readouterr().out)
+    line = len((README + "\nThe host answers.\n").splitlines())
+    review = [f for f in out["findings"] if f["outcome"] == "review"]
+    assert review and {(f["rule"], f["line"]) for f in review} == {("R-host-bare", line)}
+
+
+def test_inventory_fails_when_a_capability_disappears(tree, tmp_path, capsys):
+    dump = tmp_path / "dump.json"
+    dump.write_text(json.dumps(fake_dump()), encoding="utf-8")
+    inv = tmp_path / "inventory.json"
+    base = ["inventory", "--root", str(tree), "--tree", "released", "--dump", str(dump), "--inventory", str(inv)]
+    assert C.main([*base, "--write"]) == 0
+    assert C.main(base) == 0
+    smaller = fake_dump()
+    smaller["cli"][1]["args"] = [a for a in smaller["cli"][1]["args"] if a["opts"] != ["--quiet"]]
+    smaller["cli"][1]["args"][0]["choices"] = ["none", "room"]  # the refused choice must stay offered
+    dump.write_text(json.dumps(smaller), encoding="utf-8")
+    capsys.readouterr()
+    assert C.main(base) == 1
+    out = capsys.readouterr().out
+    assert "REMOVED: options gateway --quiet" in out and "REMOVED: choices gateway --fallback=subagent" in out
+    reg_file = tmp_path / "terms.toml"
+    text = C.REGISTRY.read_text(encoding="utf-8")
+    reg_file.write_text(text, encoding="utf-8")
+    assert C.main(["--registry", str(reg_file), *base]) == 1
+
+
+def test_inventory_accepts_an_applied_rename(tree, tmp_path):
+    dump = tmp_path / "dump.json"
+    dump.write_text(json.dumps(fake_dump()), encoding="utf-8")
+    inv = tmp_path / "inventory.json"
+    base = ["inventory", "--root", str(tree), "--tree", "released", "--dump", str(dump), "--inventory", str(inv)]
+    assert C.main([*base, "--write"]) == 0
+    renamed = fake_dump()
+    renamed["mcp"] = {"worker_spawn": renamed["mcp"]["agent_spawn"]}
+    dump.write_text(json.dumps(renamed), encoding="utf-8")
+    assert C.main(base) == 1
+    reg = copy.deepcopy(REG)
+    next(r for r in reg["renames"]["items"] if r["id"] == "RN-0201")["status"] = "applied"
+    assert C.explained("agent_spawn", reg) == "RN-0201"
+    assert C.explained("agent_spawn.prompt", reg) == "RN-0201"
+    assert C.explained("gateway --quiet", reg) is None
+
+
 def test_cannot_run_exit_codes(tree, tmp_path):
     assert C.main(["scan", "--root", str(tmp_path / "missing")]) == 2
     empty = tmp_path / "empty"
@@ -498,3 +556,10 @@ def test_this_checkout_has_no_drift_beyond_its_baseline(capsys):
     code = C.main(["scan", "--show", "failing"])
     out = capsys.readouterr().out
     assert code == 0, out[-4000:]
+
+
+def test_this_checkout_keeps_every_capability(capsys):
+    """No command, option, choice, MCP tool, error code, environment variable or state path of this tree may
+    disappear from the committed inventory without an applied rename."""
+    code = C.main(["inventory"])
+    assert code == 0, capsys.readouterr().out[-4000:]

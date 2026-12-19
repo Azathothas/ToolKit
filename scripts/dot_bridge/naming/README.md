@@ -9,6 +9,7 @@ help, MCP text, error codes, docs and skills on it.
 | `help_audit.toml` | The judged help findings and their proposed texts. `validate` runs every proposed text through the registry (self-ban). |
 | `baseline-released.json` | Naming debt of the released line (this checkout), held by the ratchet. |
 | `baseline-dogfood.json` | Naming debt of the compute line (`compute-dogfood`), held by the ratchet. |
+| `inventory-released.json`, `inventory-dogfood.json` | Every command, alias, option, choice value, MCP tool, property and enum value, error code, environment variable and state path of each line. A name may be renamed; it may never just disappear. |
 
 The checker is `scripts/dot_bridge/tools/naming_check.py`. It uses only the Python standard library (3.11 or later).
 `naming_registry.py`, `naming_extract.py`, `naming_scan.py` and `naming_dump.py` beside it are its parts.
@@ -27,10 +28,11 @@ python -I -B scripts/dot_bridge/tools/naming_check.py scan --show error --report
 | Command | What it does |
 | --- | --- |
 | `validate [--docs DIR] [--json]` | Checks the registry: schema, ids, prerequisites (no cycle), confusable pairs, regexes, renames (migration on every state or config rename, `approved` on every merge, registered MCP and error prefixes), fallbacks, credits statements, coverage of conflicts C1-C55, and the self-ban. `--docs` also checks the generated sections of the naming documents in DIR. |
-| `scan` | Scans one tree and applies the ratchet. `--tree`, `--root`, `--baseline` pick the tree and its baseline. `--show failing\|error\|pending\|warning\|review\|info\|all\|none` picks what is listed. `--report FILE` also writes the report. `--diff BASE` lists review findings on lines changed since BASE. `--json` prints one object. `--surface S` limits the scan. `--user-skills DIR` adds installed skills and compares them with the repo copies. `--t57 DIR` adds design documents, evidence and naming documents (warning and info only). |
+| `scan` | Scans one tree and applies the ratchet. `--tree`, `--root`, `--baseline` pick the tree and its baseline. `--show failing\|error\|pending\|warning\|review\|info\|all\|none` picks what is listed. `--report FILE` also writes the report. `--diff BASE` lists review findings on lines changed since BASE. `--json` prints one object. `--surface S` limits the scan. `--user-skills DIR` adds installed skills and compares them with the repo copies; their error findings are not in the tree baseline, so give such a run its own `--baseline FILE`. `--t57 DIR` adds design documents, evidence and naming documents (warning and info only; slow: hundreds of evidence files). |
 | `baseline --init --reason TEXT` | Writes the first baseline from the current error findings. Refused if the file exists. |
 | `baseline --shrink` | Removes or lowers entries that no longer match. Never adds. |
 | `baseline --accept KEY --reason TEXT` | Adds the current error findings of one rule id, entry key (`B-...`, `R-...`) or fingerprint, with the reason written into the file. |
+| `inventory [--write]` | Compares the tree's capabilities with its inventory file. Anything missing fails unless an applied rename (or an approved merge) explains it. `--write` saves the current inventory; `--inventory FILE` picks another one, for example the released inventory against the compute line before a merge. |
 | `dump --out FILE` | Writes the runtime dump of a tree, for `scan --dump FILE`. |
 | `docs --write DIR` | Rewrites only the generated sections of the naming documents in DIR. |
 
@@ -121,8 +123,9 @@ the old spelling is still present.
 | `shared_text_copies` | Not compared yet: every `[shared_texts]` row is proposed and its copies are prose references. |
 | `one_term_per_name` | Not mechanized: it needs dataflow. Review by a person or agent. |
 
-Not built yet (CHECKER-SPEC.md section 4.2): the inventory checks against the previous commit's dump (capability
-counts never go down, every changed name explained by an applied rename).
+Inventory (section 4.2 of the round 4 checker spec): built as `inventory`, by name rather than by count, so a removal
+hidden behind an addition still fails. Not built yet: the `[enums]`, `[aliases]`, `[fallbacks]` and `[commands]`
+presence checks (items 1 to 4), because their rows still use proposed names.
 
 ## Add a term
 
