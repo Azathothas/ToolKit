@@ -15,7 +15,8 @@ from unittest.mock import Mock
 
 import pytest
 from test_compute_draft import HANDLE, lease  # noqa: F401
-from test_compute_lifecycle import collection, zip_bytes
+from test_compute_extend import running  # noqa: F401
+from test_compute_lifecycle import collection, spec, zip_bytes
 from test_compute_routes import admitted_row
 from test_qa_blind_fixes import make_bundle
 from test_w3_c import Compute
@@ -274,22 +275,49 @@ def test_compute_tools_call_the_cli_code_paths(monkeypatch, tmp_path):
     assert seen[2][0] == "down" and seen[2][1][1] == HANDLE and callable(seen[2][1][2])
 
 
-def test_compute_extend_reports_not_built_until_r4(monkeypatch, tmp_path):
-    manager = SimpleNamespace(home=tmp_path)
-    monkeypatch.setattr(mcp_compute, "environments", lambda dispatcher, ctx: manager)
-    monkeypatch.delattr(compute_lifecycle, "compute_extend", raising=False)
-    d = server(tmp_path)
+def test_compute_extend_runs_compute_extend_for_sufficient_and_short_grants(running, monkeypatch):  # noqa: F811
+    """C12b: compute_extend is `compute extend`. A sufficient grant succeeds; a short grant is an MCP error with the
+    effective deadline and a compute_checkpoint next step."""
+    m, row = running.m, running.row
+    monkeypatch.setattr(mcp_compute, "environments", lambda dispatcher, ctx: m)
+    d = server(m.home)
     try:
-        out, failed = call(d, "compute_extend", lease=HANDLE, ttl="90m")
-        assert failed and out["reason"] == out["code"] == "compute_not_built"
-        assert out["state"] == "refused" and out["error_class"] == "definitive_refusal"
-        hook = Mock(return_value=({"schema": "compute/1", "state": "ready", "handle": HANDLE}, 0))
-        monkeypatch.setattr(compute_lifecycle, "compute_extend", hook, raising=False)
-        out, failed = call(d, "compute_extend", lease=HANDLE, ttl="90m")
-        assert not failed and out["state"] == "ready"
-        hook.assert_called_once_with(manager, HANDLE, "90m")
+        m.asb.unary.side_effect = None
+        m.asb.unary.return_value = spec(row, 2000)
+        out, failed = call(d, "compute_extend", lease="dev", ttl="1m")
+        assert not failed and out["reason"] == "lease_extended" and out["expires_at"] == compute_lifecycle.utc(1500)
+        m.asb.unary.return_value = None
+        m.asb.unary.side_effect = [spec(row, 1600), {}, spec(row, 1700)]
+        out, failed = call(d, "compute_extend", lease=HANDLE, ttl="30m")
+        assert failed and out["code"] == out["error_code"] == "short_grant" and out["exit_code"] == 1
+        assert out["expires_at"] == compute_lifecycle.utc(1700) and compute_lifecycle.utc(1700) in out["error"]
+        assert out["requested_expires_at"] == compute_lifecycle.utc(2900)
+        assert out["next"] == {"tool": "compute_checkpoint", "arguments": {"lease": HANDLE}}
+        assert "compute_checkpoint" in out["error"]
     finally:
         d.close()
+
+
+def test_checkpoint_and_reap_call_the_cli_code_paths(monkeypatch, tmp_path):
+    seen = []
+
+    def command(manager, action, handle, *, dry_run=False):
+        seen.append((action, handle, dry_run))
+        return {"schema": "compute/1", "state": "observed", "handle": handle, "reason": "would_recheck"}, 0
+
+    monkeypatch.setattr(compute_lifecycle, "command", command)
+    manager = SimpleNamespace(home=tmp_path, backend=Mock(), asb=Mock())
+    monkeypatch.setattr(mcp_compute, "environments", lambda dispatcher, ctx: manager)
+    d = server(tmp_path)
+    try:
+        assert not call(d, "compute_checkpoint", lease=HANDLE)[1]
+        assert not call(d, "compute_reap", lease=HANDLE, dry_run=True)[1]
+        assert not call(d, "compute_reap")[1]
+        out, failed = call(d, "compute_reap", http=True, scope=scope("s1"))
+        assert failed and out["code"] == "validation_error"
+    finally:
+        d.close()
+    assert seen == [("checkpoint", HANDLE, False), ("reap", HANDLE, True), ("reap", None, False)]
 
 
 def test_refusals(lease, monkeypatch):  # noqa: F811
@@ -438,7 +466,14 @@ def test_next_call_mapping():
         "tool": "compute_up",
         "arguments": {"resume": HANDLE},
     }
-    assert mcp_compute.next_call(pre + ["checkpoint", HANDLE]) == {"command": f"dot_bridge compute checkpoint {HANDLE}"}
+    assert mcp_compute.next_call(pre + ["checkpoint", HANDLE]) == {
+        "tool": "compute_checkpoint",
+        "arguments": {"lease": HANDLE},
+    }
+    assert mcp_compute.next_call(pre + ["reap", HANDLE]) == {"tool": "compute_reap", "arguments": {"lease": HANDLE}}
+    assert mcp_compute.next_call(pre + ["guest-up", HANDLE, "ident"]) == {
+        "command": f"dot_bridge compute guest-up {HANDLE} ident"
+    }
     assert mcp_compute.next_call(pre[:3] + ["cloudenv", "update"]) == {"command": "dot_bridge cloudenv update"}
 
 
@@ -718,7 +753,7 @@ def test_incomplete_operations_are_mcp_errors(monkeypatch, tmp_path):
     try:
         out, failed = call(d, "compute_extend", lease=HANDLE, ttl="6h")
         assert failed and out["code"] == "short_grant" and out["exit_code"] == 1
-        assert "2026-12-19T13:00:00Z" in out["error"] and "compute checkpoint" in out["error"]
+        assert "2026-12-19T13:00:00Z" in out["error"] and "compute_checkpoint" in out["error"]
         # A read stays an observation: a degraded status or a partial inventory is not an error.
         monkeypatch.setattr(compute_calls, "status", lambda m, lease: (short, 1))
         out, failed = call(d, "compute_status", lease=HANDLE)
@@ -780,3 +815,85 @@ def test_next_call_names_missing_input():
         "missing": ["ttl"],
     }
     assert "command" in mcp_compute.next_call(pre + ["ssh", HANDLE, "--host", "--route", "portal"])
+
+
+# --- C12b: the older env_* tools over HTTP, and install-mcp --tool-set compute -----------------------------------
+
+
+@pytest.fixture
+def env_gateway(tmp_path):
+    """Tool set compute on a real loopback gateway over the env fakes (draft leases, no model turn)."""
+    import httpx
+    from provider_harness import TOKEN
+
+    from dot_bridge.http_server import HttpGatewayConfig, create_http_server, parse_token_specs
+
+    upstream = Compute()
+    dispatcher = server(tmp_path, bundle=make_bundle(upstream))
+    config = HttpGatewayConfig(
+        port=0, principals=parse_token_specs([TOKEN]), log_file=tmp_path / "access.jsonl", max_body_bytes=65536
+    )
+    http = create_http_server(dispatcher, config)
+    thread = threading.Thread(target=http.serve_forever, args=(0.02,), daemon=True)
+    thread.start()
+
+    def client():
+        return httpx.Client(
+            base_url=f"http://127.0.0.1:{http.server_port}",
+            timeout=30,
+            trust_env=False,
+            headers={"Authorization": "Bearer " + TOKEN},
+        )
+
+    try:
+        yield SimpleNamespace(client=client, dispatcher=dispatcher, upstream=upstream, home=tmp_path)
+    finally:
+        http.shutdown()
+        http.server_close()
+        thread.join()
+        dispatcher.close()
+
+
+def test_real_transport_refuses_sessionless_env_tools(env_gateway):
+    """0.2.0 behaviour change: env_start, env_exec, env_read, env_write, env_status and env_stop need a session."""
+    from dot_bridge import env_access
+
+    handle = "env-" + "f" * 32
+    calls = (
+        ("env_start", {"draft": True}),
+        ("env_exec", {"worker": handle, "argv": ["true"]}),
+        ("env_read", {"worker": handle, "path": "/workspace/a"}),
+        ("env_write", {"worker": handle, "path": "/workspace/a", "text": "x"}),
+        ("env_status", {"worker": handle}),
+        ("env_stop", {"worker": handle}),
+    )
+    with env_gateway.client() as first, env_gateway.client() as second:
+        for client in (first, second):
+            for name, args in calls:
+                out, failed = post(client, name, **args)
+                assert failed and out["code"] == "session_not_found", (name, out)
+        records = env_access.Environments(env_gateway.home, None, env_gateway.upstream)
+        assert not records.records() and not env_gateway.upstream.discards
+        open_session(first)
+        started, failed = post(first, "env_start", draft=True)
+        assert not failed and started["worker"].startswith("env-")
+        status, failed = post(first, "env_status", worker=started["worker"])
+        assert not failed and status["phase"] == "running"
+        open_session(second)
+        out, failed = post(second, "env_status", worker=started["worker"])
+        assert failed and out["code"] == "unknown_id"
+        stopped, failed = post(first, "env_stop", worker=started["worker"])
+        assert not failed and stopped["phase"] == "deleted"
+    assert env_gateway.upstream.discards == ["owned"]
+
+
+def test_install_mcp_accepts_the_compute_tool_set(tmp_path):
+    from dot_bridge import cli, install_mcp
+
+    entry = install_mcp.build_mcp_server_entry(tmp_path, command="dot_bridge", tool_set="compute")
+    at = entry["args"].index("--tool-set")
+    assert entry["args"][at + 1] == "compute"
+    assert install_mcp._configured_tool_set(["--tool-set=compute"], "agents") == "compute"
+    assert cli._build_parser().parse_args(["install-mcp", "--tool-set", "compute", "--dry-run"]).tool_set == "compute"
+    with pytest.raises(Exception, match="agents, full or compute"):
+        install_mcp._configured_tool_set(["--tool-set", "legacy"], "agents")
