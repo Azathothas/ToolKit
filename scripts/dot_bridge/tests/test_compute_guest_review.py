@@ -383,3 +383,10 @@ def test_update_rebakes_only_changed_guest_inbox(lease, monkeypatch):
             cloud._create_compute(f.m.asb, service, f.m.home, spec, True, 90, False, verb="update")
     assert len(set(builds)) == len(builds) == 2
     service.update.assert_not_called()  # the installed recipe stayed identical
+
+
+def test_capacity_loss_reaches_operator_as_a_typed_failure(lease, monkeypatch):
+    monkeypatch.setattr(guest, "execute", Mock(return_value='{"error":"guest_capacity_changed"}'))
+    with pytest.raises(BridgeError) as refusal:
+        guest.control(lease.m, HANDLE, lease.row, "up")
+    assert refusal.value.details["reason"] == "guest_capacity_changed"

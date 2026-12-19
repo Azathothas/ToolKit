@@ -30,6 +30,10 @@ class PodnetUnavailable(RuntimeError):
     """The optional router could not start or provide verified HTTPS egress."""
 
 
+class CapacityLost(ValueError):
+    """The recorded guest no longer fits its parent cgroup or task affinity."""
+
+
 class GuestStopped(RuntimeError):
     """The owned namespace is alive but its recorded guest kernel has exited."""
 
@@ -69,7 +73,7 @@ def measured_cpus(allocation):
 
     limits, affinity = sizing.measure(LEASE)
     if limits[0] < allocation["cpus"] or limits[1] < allocation["mem_mib"] * sizing.MIB:
-        raise ValueError("container limits fell below the recorded guest size")
+        raise CapacityLost("container limits fell below the recorded guest size")
     return sorted(affinity)[: allocation["cpus"]]
 
 
@@ -85,7 +89,7 @@ def check_capacity():
     if not owns_kernel:
         raise ValueError("running guest kernel ownership changed")
     if set(intended) != os.sched_getaffinity(pid):
-        raise ValueError("guest affinity changed; restart with the recorded disk")
+        raise CapacityLost("guest affinity changed; restart with the recorded disk")
 
 
 def guest_engine():
@@ -309,6 +313,8 @@ def call(root, action):
                 raise TimeoutError("guest supervisor did not exit")
         finally:
             os.close(fd)
+    if result.get("error") == "CapacityLost":
+        raise CapacityLost("guest allocation or effective affinity changed")
     if result.get("error") == "GuestStopped":
         raise GuestStopped("guest kernel stopped")
     if result.get("error") == "PodnetUnavailable":
@@ -432,7 +438,12 @@ def main(*, receipt=False):
     os.umask(0o077)
     with os.fdopen(os.open(root / "guest.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "r+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        result = lifecycle(root, args)
+        try:
+            result = lifecycle(root, args)
+        except CapacityLost:
+            if not receipt:
+                raise
+            result = {"error": "guest_capacity_changed"}
         if "host_key" in result:
             import endpoint
 

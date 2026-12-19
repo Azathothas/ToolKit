@@ -94,6 +94,14 @@ def control(manager, worker, row, action, *options):
     data = json.loads(execute(manager, row, argv, 2100 if action in {"up", "restart"} else 180))
     require(isinstance(data, dict), "Invalid guest kit response.")
     local(manager, worker, row)
+    if data.get("error") == "guest_capacity_changed":
+        from .errors import BridgeError
+
+        raise BridgeError(
+            "Recorded guest CPU, memory or task affinity changed. Check capacity before restarting.",
+            code="environment_unverified",
+            details={"reason": "guest_capacity_changed"},
+        )
     return data
 
 
