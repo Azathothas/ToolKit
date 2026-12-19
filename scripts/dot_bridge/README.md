@@ -3885,7 +3885,7 @@ Available with `http/agents, http/agents +credits, http/agents +credits +files, 
 
 ### agent_list
 
-`List workers & unread turns.`
+`List workers and unread turns.`
 
 inputs_ready covers file staging only. It can be true before startup when you send no files. Before execution, check agent_list. Wait for exec_ready=true and inputs_ready=true.
 
@@ -3914,7 +3914,7 @@ Required inputs are `none`.
 Available with `http/agents, http/agents +credits, http/agents +credits +files, http/agents +credits +root, http/agents +credits +root +files, http/agents +files, http/agents +root, http/agents +root +files, http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/agents, stdio/agents +credits, stdio/agents +credits +podman, stdio/agents +credits +root, stdio/agents +credits +root +podman, stdio/agents +podman, stdio/agents +root, stdio/agents +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":false,"readOnlyHint":true},"description":"List workers & unread turns.","inputSchema":{"additionalProperties":false,"properties":{"compact":{"type":"boolean"},"current":{"type":"boolean"},"expected_generation_id":{"type":"string"},"generation_id":{"type":"string"},"mine":{"type":"boolean"},"name":{"type":"string"}},"type":"object"},"name":"agent_list"}
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":false,"readOnlyHint":true},"description":"List workers and unread turns.","inputSchema":{"additionalProperties":false,"properties":{"compact":{"type":"boolean"},"current":{"type":"boolean"},"expected_generation_id":{"type":"string"},"generation_id":{"type":"string"},"mine":{"type":"boolean"},"name":{"type":"string"}},"type":"object"},"name":"agent_list"}
 ```
 
 ### agent_result
@@ -4021,7 +4021,7 @@ Available with `http/agents, http/agents +credits, http/agents +credits +root, h
 
 ### agent_send
 
-`Send batch turn; optional key.`
+`Send a new batch turn.`
 
 Suppose helpers `edge` and `copy` finished their first turn together. Each send returns a batch turn number (`turn_scope=batch`). Keep each helper name with the returned `turn`.
 
@@ -4047,13 +4047,13 @@ Required inputs are `name, message`.
 Available with `http/agents, http/agents +credits, http/agents +credits +root, http/agents +root, http/full, http/full +credits, http/full +credits +root, http/full +root`.
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Send batch turn; optional key.","inputSchema":{"additionalProperties":false,"properties":{"expected_generation_id":{"type":"string"},"files":{"description":"Inline only.","items":{"additionalProperties":false,"properties":{"content":{"type":"string"},"data":{"type":"string"},"data_base64":{"type":"string"},"detail":{"type":"string"},"mimeType":{"type":"string"},"path":{"type":"string"},"resource":{"type":"object"},"type":{"type":"string"}},"type":"object"},"maxItems":32,"type":"array"},"force":{"type":"boolean"},"interrupt":{"type":"boolean"},"message":{"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"outputs":{"items":{"type":"string"},"maxItems":32,"minItems":1,"type":"array"},"queue_timeout_s":{"maximum":1800,"minimum":1,"type":"number"},"request_key":{"type":"string"},"require_fresh":{"type":"boolean"},"root_index":{"minimum":0,"type":"integer"},"steer":{"type":"boolean"},"timeout_s":{"description":"Post-admission model seconds","maximum":1800,"minimum":1,"type":"number"}},"required":["name","message"],"type":"object"},"name":"agent_send"}
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Send a new batch turn.","inputSchema":{"additionalProperties":false,"properties":{"expected_generation_id":{"type":"string"},"files":{"description":"Inline only.","items":{"additionalProperties":false,"properties":{"content":{"type":"string"},"data":{"type":"string"},"data_base64":{"type":"string"},"detail":{"type":"string"},"mimeType":{"type":"string"},"path":{"type":"string"},"resource":{"type":"object"},"type":{"type":"string"}},"type":"object"},"maxItems":32,"type":"array"},"force":{"type":"boolean"},"interrupt":{"type":"boolean"},"message":{"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"outputs":{"items":{"type":"string"},"maxItems":32,"minItems":1,"type":"array"},"queue_timeout_s":{"maximum":1800,"minimum":1,"type":"number"},"request_key":{"type":"string"},"require_fresh":{"type":"boolean"},"root_index":{"minimum":0,"type":"integer"},"steer":{"type":"boolean"},"timeout_s":{"description":"Post-admission model seconds","maximum":1800,"minimum":1,"type":"number"}},"required":["name","message"],"type":"object"},"name":"agent_send"}
 ```
 
 Available with `http/agents +credits +files, http/agents +credits +root +files, http/agents +files, http/agents +root +files, http/full +credits +files, http/full +credits +root +files, http/full +files, http/full +root +files, stdio/agents, stdio/agents +credits, stdio/agents +credits +podman, stdio/agents +credits +root, stdio/agents +credits +root +podman, stdio/agents +podman, stdio/agents +root, stdio/agents +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Send batch turn; optional key.","inputSchema":{"additionalProperties":false,"properties":{"expected_generation_id":{"type":"string"},"files":{"items":{"anyOf":[{"minLength":1,"type":"string"},{"additionalProperties":false,"properties":{"content":{"type":"string"},"data":{"type":"string"},"data_base64":{"type":"string"},"detail":{"type":"string"},"mimeType":{"type":"string"},"path":{"type":"string"},"resource":{"type":"object"},"type":{"type":"string"}},"type":"object"}]},"maxItems":32,"type":"array"},"force":{"type":"boolean"},"interrupt":{"type":"boolean"},"message":{"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"outputs":{"items":{"type":"string"},"maxItems":32,"minItems":1,"type":"array"},"queue_timeout_s":{"maximum":1800,"minimum":1,"type":"number"},"request_key":{"type":"string"},"require_fresh":{"type":"boolean"},"root_index":{"minimum":0,"type":"integer"},"steer":{"type":"boolean"},"timeout_s":{"description":"Post-admission model seconds","maximum":1800,"minimum":1,"type":"number"}},"required":["name","message"],"type":"object"},"name":"agent_send"}
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Send a new batch turn.","inputSchema":{"additionalProperties":false,"properties":{"expected_generation_id":{"type":"string"},"files":{"items":{"anyOf":[{"minLength":1,"type":"string"},{"additionalProperties":false,"properties":{"content":{"type":"string"},"data":{"type":"string"},"data_base64":{"type":"string"},"detail":{"type":"string"},"mimeType":{"type":"string"},"path":{"type":"string"},"resource":{"type":"object"},"type":{"type":"string"}},"type":"object"}]},"maxItems":32,"type":"array"},"force":{"type":"boolean"},"interrupt":{"type":"boolean"},"message":{"type":"string"},"name":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"outputs":{"items":{"type":"string"},"maxItems":32,"minItems":1,"type":"array"},"queue_timeout_s":{"maximum":1800,"minimum":1,"type":"number"},"request_key":{"type":"string"},"require_fresh":{"type":"boolean"},"root_index":{"minimum":0,"type":"integer"},"steer":{"type":"boolean"},"timeout_s":{"description":"Post-admission model seconds","maximum":1800,"minimum":1,"type":"number"}},"required":["name","message"],"type":"object"},"name":"agent_send"}
 ```
 
 ### agent_spawn
@@ -4173,7 +4173,7 @@ Available with `http/agents +root +files, http/full +root +files`.
 
 ### agent_wait
 
-`Collect pending pages. UTF-8 total_bytes.`
+`Collect pending text pages. UTF-8 total_bytes.`
 
 After 60 seconds without a worker event following admission, `stream_status=no_events` flags silence. The turn can still finish. Its execution deadline stays in force. Check `counts` for completed, failed and cancelled members. `failed` includes `outputs_incomplete`. Count `needs_input` separately. Ignore questions with `question_current=false`.
 
@@ -4206,7 +4206,7 @@ Required inputs are `none`.
 Available with `http/agents, http/agents +credits, http/agents +credits +files, http/agents +credits +root, http/agents +credits +root +files, http/agents +files, http/agents +root, http/agents +root +files, http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/agents, stdio/agents +credits, stdio/agents +credits +podman, stdio/agents +credits +root, stdio/agents +credits +root +podman, stdio/agents +podman, stdio/agents +root, stdio/agents +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":false,"openWorldHint":false,"readOnlyHint":true},"description":"Collect pending pages. UTF-8 total_bytes.","inputSchema":{"additionalProperties":false,"properties":{"activity":{"type":"boolean"},"all":{"type":"boolean"},"cursor":{"minimum":0,"type":"integer"},"expected_generation_id":{"type":"string"},"include_text":{"default":true,"type":"boolean"},"mine":{"type":"boolean"},"names":{"items":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"maxItems":32,"minItems":1,"type":"array"},"timeout":{"default":30,"maximum":30,"minimum":0,"type":"number"},"verbose":{"type":"boolean"}},"type":"object"},"name":"agent_wait"}
+{"annotations":{"destructiveHint":false,"idempotentHint":false,"openWorldHint":false,"readOnlyHint":true},"description":"Collect pending text pages. UTF-8 total_bytes.","inputSchema":{"additionalProperties":false,"properties":{"activity":{"type":"boolean"},"all":{"type":"boolean"},"cursor":{"minimum":0,"type":"integer"},"expected_generation_id":{"type":"string"},"include_text":{"default":true,"type":"boolean"},"mine":{"type":"boolean"},"names":{"items":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"maxItems":32,"minItems":1,"type":"array"},"timeout":{"default":30,"maximum":30,"minimum":0,"type":"number"},"verbose":{"type":"boolean"}},"type":"object"},"name":"agent_wait"}
 ```
 
 ### dot_activity

@@ -360,8 +360,8 @@ def client_platform() -> str:
 
 
 TURN_RULE = "Turn numbers count across the batch."
-SEND_DESCRIPTION = "Send batch turn; optional key."
-LIST_DESCRIPTION = "List workers & unread turns."
+SEND_DESCRIPTION = "Send a new batch turn."
+LIST_DESCRIPTION = "List workers and unread turns."
 
 
 WAIT_PREVIEW_CHARS = 160
@@ -369,7 +369,7 @@ WAIT_TEXT_DESCRIPTION = "false: UTF-8 total_bytes."
 
 
 def wait_description() -> str:
-    return "Collect pending pages. UTF-8 total_bytes."
+    return "Collect pending text pages. UTF-8 total_bytes."
 
 
 # These decisions must survive both structured and text-only compact projections.

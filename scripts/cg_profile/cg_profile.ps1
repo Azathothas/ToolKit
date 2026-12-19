@@ -2647,7 +2647,7 @@ function Invoke-ProfileSetup {
     $result | Add-Member -NotePropertyName usagePassthrough -NotePropertyValue $relay
     if ($Json -and -not $Automatic) { $result | ConvertTo-Json -Depth 6; return }
     $action = if (-not $result.changed) { 'no change' } elseif ($result.dry_run) { 'would update' } else { 'updated' }
-    $mode = if ($View.Gateway) { $result.backend } else { "MCP entry only, model provider unchanged ($($result.backend))" }
+    $mode = if ($View.Gateway) { $result.backend } else { "MCP entry only, model provider selection unchanged ($($result.backend))" }
     $summary = "Setup '$($View.Name)' ($mode) $action"
     if ($result.changed) { $summary += " $($result.changes -join ', ')" }
     if (-not $Automatic -and $View.Gateway -and $result.backend -eq 'dots') {
