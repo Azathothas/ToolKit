@@ -421,7 +421,7 @@ def test_passt_forward_retires_only_lease_control_master(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("damaged,ready", [(None, True), ("git", False), ("node", False)])
 def test_stock_guest_readiness_and_ssh_use_measured_release_tools(lease, monkeypatch, damaged, ready):
-    from test_compute_routes import admitted_row
+    from test_compute_routes import admitted_row, args_for
 
     from dot_bridge import compute_admission as admission
 
@@ -452,6 +452,14 @@ def test_stock_guest_readiness_and_ssh_use_measured_release_tools(lease, monkeyp
     report = admission.derive(lease.m, HANDLE, committed)
     assert (report["state"] == "ready") == ready
     assert bool(report["ssh_argv"]) == ready
+    ssh = Mock(return_value=SimpleNamespace(returncode=0))
+    monkeypatch.setattr(session, "ssh", ssh)
+    connected, status = admission.connect(lease.m, args_for(command=["id", "-un"]))
+    assert (status == 0) == ready
+    if ready:
+        assert connected is None and ssh.call_args.args[-1] == ["id", "-un"]
+    else:
+        ssh.assert_not_called()
     if damaged:
         assert damaged in report["detail"] and report["error_class"] == "definitive_refusal"
     assert report["engine_fallback"] == {"preferred": "inproc", "selected": "smp"}
@@ -462,3 +470,24 @@ def test_staged_guest_ca_must_match_published_pin(lease, monkeypatch):
     monkeypatch.setattr(guest.compute_keys, "identity", lambda *a: "fixture-public")
     with pytest.raises(BridgeError, match="CA pin differs"):
         guest.prepare(lease.m, HANDLE, lease.row, "podnet")
+
+
+@pytest.mark.parametrize("owned", [False, True])
+def test_resume_handles_legacy_proxy_without_killing_an_unknown_listener(monkeypatch, tmp_path, owned):
+    monkeypatch.setattr(guest_up, "LEASE", tmp_path)
+    monkeypatch.setenv("HTTPS_PROXY", "http://example.test:9876")
+    monkeypatch.setattr(
+        guest_up, "ssh", Mock(side_effect=[SimpleNamespace(stdout="listener"), SimpleNamespace(stdout="")])
+    )
+    retire = Mock(return_value=owned)
+    monkeypatch.setattr(guest_up, "retire_legacy_forward", retire)
+    opened = Mock()
+    monkeypatch.setattr(guest_up, "run", opened)
+    if owned:
+        guest_up.start_forward()
+        opened.assert_called_once()
+    else:
+        with pytest.raises(RuntimeError, match="unverified listener"):
+            guest_up.start_forward()
+        opened.assert_not_called()
+    retire.assert_called_once()
