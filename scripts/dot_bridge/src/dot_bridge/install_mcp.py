@@ -773,7 +773,10 @@ def update_codex_config(
         providers = data.get("model_providers")
         entry = providers.get(DEFAULT_MODEL_PROVIDER_ID) if isinstance(providers, dict) else None
         advice = provider_name_advice(resolved_home, entry)
-        if existing_provider.get("name") == _LEGACY_PROVIDER_NAME or (isinstance(entry, dict) and advice):
+        # Profile refresh preserves user-managed provider settings. Report the repair there,
+        # and apply it on explicit install or update.
+        repair_name = isinstance(entry, dict) and advice and not preserve_settings
+        if existing_provider.get("name") == _LEGACY_PROVIDER_NAME or repair_name:
             provider = {**(provider or existing_provider), "name": DEFAULT_MODEL_PROVIDER_NAME}
             provider_changes.append("provider name")
             advice = None
@@ -999,7 +1002,7 @@ def _setup_local(
         changes.append("MCP")
     if not dots:
         changes.extend(mcp["provider_changes"])
-        if mcp["mcp_changed"] and mcp.get("provider_advice"):
+        if mcp.get("provider_advice") and (mcp["mcp_changed"] or state["backend"] == "dots"):
             notices.append(mcp["provider_advice"])
     if mcp["switching"]:
         notices.append(mcp["switching"])

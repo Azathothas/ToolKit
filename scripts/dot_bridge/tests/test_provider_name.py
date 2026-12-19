@@ -12,6 +12,9 @@ from dot_bridge.cli import main
 def test_repair_provider_name_without_selecting_it(tmp_path, name):
     config = tmp_path / "config.toml"
     config.write_text(f'model_provider = "openai"\n[model_providers.dot_bridge]\n{name}\nwire_api = "responses"\n')
+    refresh = install_mcp.update_codex_config(tmp_path, preserve_settings=True, dry_run=True)
+    assert "post-install" in refresh["provider_advice"]
+    assert not refresh["provider_changed"]
     for preview in (True, False):
         plan = install_mcp.update_codex_config(tmp_path, bootstrap=True, dry_run=preview)
         assert "provider name" in plan["provider_changes"]
