@@ -798,7 +798,7 @@ class ConfigService:
             begin = self._call("BEGIN_APPROVAL", {**req, "idempotency_key": str(uuid.uuid4())}, timeout=120.0)
         except AsbRpcError as exc:
             raise CloudEnvConfigError(
-                "API approval failed. Approve the worker configuration in ChatGPT Desktop settings.",
+                "API approval failed. In ChatGPT Desktop settings, approve the edit to 'dot-bridge cloud worker'.",
                 details={"approve": first.code, "begin": exc.code},
             ) from exc
         op = _field(begin, "operation") if isinstance(_field(begin, "operation"), dict) else {}
