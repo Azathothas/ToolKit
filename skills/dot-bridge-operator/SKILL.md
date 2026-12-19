@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=581fe28f6bc5a01256c39bccb8b657baa4893da9f9bfb0560e745bb21f1dfaa4 -->
+<!-- bridge-sha256: PinnedSha256=3cd0308de625ef1e4c49b2d739f7aeaf5d9482f17eed65f3bbd785f1387d6c28 -->
 
 # dot-bridge-operator
 
@@ -127,6 +127,12 @@ Run `dot_bridge status` for provider and gateway details. Check quotas, MCP entr
 Use `dot_bridge status --json` for scripts. Inspect partial or stale data before acting.
 Use `dot_bridge status --live` to check the recorded loopback listener only. This check gives no remaining balance.
 
+Check `dot_bridge quota --json` for `codex.window_5h` and `codex.window_week`.
+Each window shows usage, reset time and whether it is full. Check `codex.limit_reached` for the plan.
+Doctor and status can show cached values. Null ASB counters are distinct from zero usage.
+In usage, stats and analytics, check `views.rollout_payers` for tokens by provider and payer.
+A matched ledger entry takes precedence. The Dot provider default is an estimate when billing evidence is absent.
+
 Run `dot_bridge doctor --network` for fresh DNS, TCP and TLS timings.
 Samples follow proxy settings. Authenticated proxies skip the credential-free sample.
 Use `--address-family 4` or `--address-family 6` to compare families.
@@ -170,7 +176,10 @@ Eligible pool requests can move to another member.
 
 Without a clock, the delay starts at 10 minutes. Repeated typed refusals double the local delay to 60 minutes.
 Check `retry_after` and `probe_due`. Homes with the same account and user share one probe.
-A refusal expires after one hour without fresh evidence.
+After one hour without fresh evidence, check for `probe_due`. Run `dot_bridge workers probe` in that profile.
+The probe can spend Dot credits. An unknown state means there is no current evidence.
+If all known workspace members are refused, compare their next checks with the earliest recovery estimate.
+Local checks do not guarantee recovery.
 A pending probe has a separate ten-minute reservation.
 
 To try once, set `force=true` on `agent_spawn` or `agent_send`.

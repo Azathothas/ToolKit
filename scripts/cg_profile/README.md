@@ -289,6 +289,14 @@ The gateway key `defaultEffort` applies to provider requests that omit an effort
 Workers can retry missing prerequisites and seed a fork source on first use. Check `agent_capabilities` for readiness.
 See the [bridge guide](../dot_bridge/README.md#operator-diagnostics) for `watch-codex`, `logs review`, `mcp-probe` and `remote-mcp`.
 
+### Provider names in another home
+
+If the CLI reports an empty provider name, run `dot_bridge doctor` with the affected home selected.
+Setup during launch, installation and updates repair missing or blank names in existing bridge tables.
+For a home without that table, remove unused provider overrides from the command.
+If you need partial overrides, include `-c model_providers.dot_bridge.name="Dot_Bridge"` as well.
+A parent folder's config may not supply the name. Selecting a different provider still leaves the overrides in place.
+
 ## Loopback gateway
 
 Run `cg_profile edit`. Add this field inside `profiles.NAME`, including `profiles.default` for the stock home. Save the file and run `cg_profile validate`. Then use `cg_profile backend NAME dots` to select the bridge. A missing or null `gateway` selects MCP-only setup.
