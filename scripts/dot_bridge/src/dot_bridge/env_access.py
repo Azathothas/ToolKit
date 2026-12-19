@@ -1278,6 +1278,13 @@ class Environments:
                 self._validate_record(worker, rows[worker])
             if row is not None:
                 self._validate_record(worker, row)
+                # A certifying child can publish a refusal while its SSH parent holds the
+                # operation lock. No subsequent store may restore the parent's old revision.
+                previous = rows.get(worker, {}).get("compute") or {}
+                if previous.get("admission_revision", 0) > (row.get("compute") or {}).get("admission_revision", 0):
+                    from .compute_draft import LeaseRowChanged
+
+                    raise LeaseRowChanged("Compute admission changed.", code="environment_unverified")
             if row is None:
                 rows.pop(worker, None)
             else:
@@ -1603,7 +1610,10 @@ class Environments:
             try:
                 if cancel and cancel.is_set():
                     raise BridgeError("Environment startup cancelled.", code="cancelled")
-                verified = self._create(pool, row, lambda: self._store(worker, row))
+                from .compute_admission import authority_check
+
+                with authority_check(self, worker, row) if "compute" in row else nullcontext():
+                    verified = self._create(pool, row, lambda: self._store(worker, row))
                 return slot, verified
             except AsbRpcError as exc:
                 conflict = (
@@ -1770,12 +1780,14 @@ class Environments:
                 try:
                     slot, verified = self._launch(pool, worker, row, root, cancel)
                     try:
-                        status = self._wait(row["environment_id"], starting=True, cancel=cancel)
+                        from .compute_admission import authority_check
+
+                        with authority_check(self, worker, row) if "compute" in row else nullcontext():
+                            status = self._wait(row["environment_id"], starting=True, cancel=cancel)
                     except CloudEnvBusyError as exc:
                         exc.retry_after = slot.note_refused(exc.retry_after)
                         raise
                     if "compute" in row:
-                        from .compute_admission import authority_check
                         from .compute_draft import access
 
                         with authority_check(self, worker, row):

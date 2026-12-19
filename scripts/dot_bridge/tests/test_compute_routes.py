@@ -1641,3 +1641,33 @@ def test_lifecycle_refusal_invalidates_session(lease, monkeypatch, action):  # n
     assert code == 1 and out["reason"] == denied.code
     saved = lease.m.record(HANDLE)["compute"]
     assert saved["admission_revision"] == 1 and "proof" not in saved and "tickets" not in saved
+
+
+@pytest.mark.parametrize("expires_during_open", [False, True])
+def test_certification_child_refusal_fences_parent_store(lease, monkeypatch, expires_during_open):  # noqa: F811
+    from dot_bridge.compute_draft import LeaseRowChanged
+    from dot_bridge.errors import ValidationError
+
+    parent = admitted_row(lease)
+    member = parent["compute"]
+    admission.stamp(member, HANDLE, member["ssh"])
+    monkeypatch.setenv(session.TICKET_ENV, admission.issue(member, "certify"))
+    lease.m._store(HANDLE, parent)
+    refusal = ValidationError("owner portal refused")
+    refusal.status_code = 403
+    opened = stub_portal(monkeypatch)
+
+    def refuse(*args):
+        if expires_during_open:
+            clock = time.time() + admission.TICKET_TTL_S["certify"] + 1
+            monkeypatch.setattr(admission.time, "time", lambda: clock)
+        raise refusal
+
+    opened.side_effect = refuse
+    with lease.m._operation(HANDLE):
+        with pytest.raises(ValidationError, match="owner portal refused"):
+            session.proxy(lease.m, HANDLE)
+        with pytest.raises(LeaseRowChanged):
+            lease.m._store(HANDLE, parent)
+    saved = lease.m.record(HANDLE)["compute"]
+    assert saved["admission_revision"] == 1 and "proof" not in saved and "tickets" not in saved

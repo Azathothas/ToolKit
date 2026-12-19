@@ -24,7 +24,7 @@ from websockets.exceptions import WebSocketException
 
 from . import compute_checkpoint, compute_keys, compute_lifecycle, compute_session, compute_transport
 from .cloud_worker_env import COMPUTE_CONFIG_NAME, CloudEnvConfigError, compute_config_name, require_compute_config
-from .compute_draft import LeaseRowChanged, check_row, local, operation, proof, require
+from .compute_draft import DispatchAuthorityChanged, LeaseRowChanged, check_row, local, operation, proof, require
 from .errors import BridgeError
 from .upstream import current_deadline, request_deadline
 
@@ -454,8 +454,12 @@ def withdraw(member, kind):
     member["tickets"] = {k: v for k, v in (member.get("tickets") or {}).items() if v.get("kind") != kind}
 
 
+def ticket_entry(member, token):
+    return (member.get("tickets") or {}).get(_digest(token)) if token else None
+
+
 def valid_ticket(member, token):
-    entry = (member.get("tickets") or {}).get(_digest(token)) if token else None
+    entry = ticket_entry(member, token)
     if not entry or entry.get("expires", 0) <= time.time():
         return None
     if entry.get("kind") == "session" and entry.get("proof") != (member.get("proof") or {}).get("nonce"):
@@ -521,6 +525,14 @@ class AdmissionEvidence:
                 grant = self.apply(manager, worker, current)
             return current, grant
 
+    def commit_certification_refusal(self, manager, worker, sampled):
+        """The OpenSSH parent already holds the operation lock. Serialize the refusal with
+        ledger writes so even an interrupted parent cannot keep or restore the prior proof."""
+        require(self.definitive, "Expected a definitive certification refusal.")
+        with manager.lock.acquire(timeout=-1):
+            current = current_observation(manager, worker, sampled, evidence=self)
+            self.apply(manager, worker, current)
+
     def apply(self, manager, worker, row, *, grant_cap=None, renew_grant=False):
         """Commit under the generation lock. Replacement sticks. Refusal advances the revision;
         only a complete proof sampled at the current revision can renew it. Partial observations
@@ -580,6 +592,8 @@ def authority_check(manager, worker, row, *, locked=True):
     """Publish a failed lease-authority observation before its caller handles the exception."""
     try:
         yield
+    except DispatchAuthorityChanged:
+        raise  # local fencing is not an authority reply
     except FAILURES as exc:
         if "admission" in row.get("compute", {}) and getattr(exc, "admission_recorded_for", None) != worker:
             if locked:

@@ -117,6 +117,7 @@ ACTORS = (
     "status",
     "recertification",
     "up",
+    "create",
     "resume",
     "ssh",
     "attach",
@@ -278,7 +279,15 @@ def run_actor(path, manager, monkeypatch, during_read):
 
     try:
         row = manager.record(HANDLE)
-        if path in ("up", "resume"):
+        if path == "create":
+            manager._claim = lambda *a: object()
+            manager._create = guest_read
+            row["mode"] = "draft"
+            row["compute"]["publication"]["config"] = "fixture"
+            manager._store(HANDLE, row)
+            monkeypatch.setattr(env_access, "draft_mutex", lambda root: nullcontext())
+            env_access.Environments._launch(manager, None, HANDLE, row, manager.home, None)
+        elif path in ("up", "resume"):
             manager.start = lambda **options: {"worker": HANDLE}
             monkeypatch.setattr(admission, "check_row", lambda *a: None)
             monkeypatch.setattr("dot_bridge.compute_maintenance.spawn", lambda *a: None)

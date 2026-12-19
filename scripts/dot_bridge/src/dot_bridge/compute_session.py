@@ -385,15 +385,19 @@ def proxy(manager, host, route="portal"):
     try:
         ws = compute_transport.portal_socket(manager.asb, info["origin"], token)
     except Exception as exc:
-        from .compute_admission import AdmissionEvidence, valid_ticket
+        from .compute_admission import AdmissionEvidence, ticket_entry
         from .registry import process as bridge_env
 
         status = getattr(exc, "status_code", None) or getattr(getattr(exc, "response", None), "status_code", None)
         if status in (401, 403, 404, 410):
-            entry = valid_ticket(row["compute"], bridge_env.get(TICKET_ENV))
-            # Certification owns the lock in the parent. Its failed SSH check records this refusal.
-            if not entry or entry["kind"] != "certify":
-                AdmissionEvidence.failed(row["compute"], exc).commit_read(manager, worker, row)
+            # This lookup only identifies the caller that held the operation lock at admission.
+            # A ticket expiring during CONNECT must not make its child wait on the parent.
+            entry = ticket_entry(row["compute"], bridge_env.get(TICKET_ENV))
+            evidence = AdmissionEvidence.failed(row["compute"], exc)
+            if entry and entry["kind"] == "certify":
+                evidence.commit_certification_refusal(manager, worker, row)
+            else:
+                evidence.commit_read(manager, worker, row)
         raise
     compute_transport.pump(ws, *compute_transport.stdio())
 
