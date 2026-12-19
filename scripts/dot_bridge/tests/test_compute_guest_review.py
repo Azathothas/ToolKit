@@ -198,14 +198,17 @@ def test_managed_files_repaired_and_linked_logs_refused(tmp_path):
     assert trust.install(path, b"fixture") and path.stat().st_mode & 0o777 == 0o644
     (tmp_path / ".dtn").mkdir(mode=0o700)
     env = tmp_path / ".dtn/environment.sh"
-    env.write_bytes(b"PATH=/usr/bin")
-    saved = managed.reconcile(tmp_path, {}, b"fixture", False, True)
+    from unittest.mock import patch
+
+    env.write_bytes(b"export SSL_CERT_FILE='/cert'\n")
+    with patch.dict(os.environ, {"SSL_CERT_FILE": "/cert"}, clear=True):
+        saved = managed.reconcile(tmp_path, {}, b"fixture", False, True)
     helper = env.parent / "ssh-user-bin/id"
     helper.write_bytes(b"")
     env.write_bytes(b"broken")
     assert managed.reconcile(tmp_path, saved, b"fixture", False, True) == saved
     assert hashlib.sha256(helper.read_bytes()).hexdigest() == saved["ssh-user-bin/id"]
-    assert helper.stat().st_mode & 0o777 == 0o700 and b"PATH=/usr/bin" in env.read_bytes()
+    assert helper.stat().st_mode & 0o777 == 0o700 and b"SSL_CERT_FILE=" in env.read_bytes()
     os.link(path, tmp_path / "namespace.log")
     with pytest.raises(ValueError):
         portal.open_log(tmp_path, "namespace.log")

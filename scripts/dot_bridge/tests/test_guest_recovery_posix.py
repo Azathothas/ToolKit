@@ -52,5 +52,33 @@ class GuestRecovery(unittest.TestCase):
         ):
             daemon.start(handle, "fixture client")
 
+    def test_restore_helper_directory(self):
+        managed = module(KIT / "managed.py")
+        prefix = self.home / ".dtn"
+        prefix.mkdir()
+        (prefix / "environment.sh").write_bytes(b"export SSL_CERT_FILE='/cert'\n")
+        with patch.dict(os.environ, {"SSL_CERT_FILE": "/cert"}, clear=True):
+            receipts = managed.reconcile(self.home, {}, b"fixture", False, True)
+        path = prefix / "ssh-user-bin/id"
+        path.unlink()
+        path.parent.rmdir()
+        self.assertEqual(managed.reconcile(self.home, receipts, b"fixture", False, True), receipts)
+        self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), receipts["ssh-user-bin/id"])
+
+    def test_legacy_environment_matches_installer(self):
+        managed = module(KIT / "managed.py")
+        prefix = self.home / ".dtn"
+        prefix.mkdir()
+        env = prefix / "environment.sh"
+        with patch.dict(os.environ, {"SSL_CERT_FILE": "/cert"}, clear=True):
+            for content in (b"# damaged\n", b"export SSL_CERT_FILE='/wrong'\n"):
+                env.write_bytes(content)
+                with self.assertRaises(ValueError):
+                    managed.reconcile(self.home, {}, b"", True, False)
+            content = b"export SSL_CERT_FILE='/cert'\n"
+            env.write_bytes(content)
+            result = managed.reconcile(self.home, {}, b"", True, False)
+            self.assertEqual(result["environment.sh"], hashlib.sha256(content).hexdigest())
+
 if __name__ == "__main__":
     unittest.main()

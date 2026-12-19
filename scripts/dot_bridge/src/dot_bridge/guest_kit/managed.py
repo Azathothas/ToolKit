@@ -49,8 +49,35 @@ def put(path, expected, mode):
         raise ValueError("managed file did not settle")
 
 
+def installer_environment(environ):
+    names = (
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+        "no_proxy",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+    )
+    lines = []
+    for name in names:
+        if name in environ:
+            value = environ[name].replace("'", "'\\''")
+            lines.append(f"export {name}='{value}'\n")
+    return "".join(lines).encode()
+
+
 def reconcile(home, receipts, helper, native_ids, stock):
     prefix, cache = home / ".dtn", home / ".dtn-k"
+    if home.resolve(strict=True) != home or home.stat().st_uid != os.getuid():
+        raise ValueError("invalid managed home")
+    prefix.mkdir(mode=0o700, exist_ok=True)
+    meta = prefix.lstat()
+    if not stat.S_ISDIR(meta.st_mode) or meta.st_uid != os.getuid() or meta.st_mode & 0o022:
+        raise ValueError("invalid managed prefix")
     cache.mkdir(mode=0o700, exist_ok=True)
     if cache.resolve(strict=True) != cache or cache.stat().st_uid != os.getuid() or cache.stat().st_mode & 0o077:
         raise ValueError("invalid managed cache")
@@ -60,6 +87,11 @@ def reconcile(home, receipts, helper, native_ids, stock):
     result = {}
     for rel, mode in files:
         path = prefix / rel
+        if rel == "ssh-user-bin/id":
+            path.parent.mkdir(mode=0o700, exist_ok=True)
+            parent = path.parent.lstat()
+            if not stat.S_ISDIR(parent.st_mode) or parent.st_uid != os.getuid() or parent.st_mode & 0o022:
+                raise ValueError("invalid managed helper directory")
         backup = cache / ("managed-" + path.name)
         if rel in receipts:
             digest = receipts[rel]
@@ -74,12 +106,17 @@ def reconcile(home, receipts, helper, native_ids, stock):
                 raise ValueError("managed file and recovery copy changed")
         elif rel == "ssh-user-bin/id":
             data = f"#!/bin/sh\nDTN_USER='agent'\nDTN_UID='{os.getuid()}'\n".encode() + helper
-            path.parent.mkdir(mode=0o700, exist_ok=True)
         else:
             data, _ = checked(path)
             if not data.strip() or bytes([0]) in data:
                 raise ValueError("installer produced an empty or invalid environment")
             knob = b"export TS_DEBUG_DERP_WS_CLIENT=true"
+            expected = installer_environment(os.environ)
+            allowed = [expected]
+            if stock:
+                allowed.append(expected.rstrip(b"\n") + b"\n" + knob + b"\n")
+            if data not in allowed:
+                raise ValueError("managed environment differs from the installer settings")
             if stock and knob not in data.splitlines():
                 data = data.rstrip(b"\n") + b"\n" + knob + b"\n"
         put(backup, data, 0o600)
