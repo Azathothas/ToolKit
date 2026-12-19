@@ -58,11 +58,13 @@ def selection(manager, name):
     return require_compute_config(COMPUTE_CONFIG_NAME if name is None else name)
 
 
-def observe(fn):
+def observe(fn, *, on_failure=None):
     try:
         fn()
         return {"ok": True, "at": time.time(), "reason": "verified"}
     except FAILURES as exc:
+        if on_failure is not None:
+            on_failure(exc)
         if fields := getattr(exc, "route_failure", None):
             # The drill log also captures detail. Keep it free of commands, stderr, keys and tokens.
             detail = " ".join(f"{key}={value}" for key, value in fields.items())
@@ -205,7 +207,7 @@ R4_TOOLS = ("git", "jq", "curl", "python3", "rg", "tmux", "rsync", "nc")
 R5_TOOLS = ("node", "codex", "claude", "uv", "gh")
 
 
-def guest_checks(manager, worker, row, route):
+def guest_checks(manager, worker, row, route, *, observe_check=observe):
     nonce = secrets.token_hex(16)
 
     def command(argv, **kwargs):
@@ -275,12 +277,14 @@ def guest_checks(manager, worker, row, route):
         reply = command(["sh", "-c", NETWORK_PROGRAM]).split()
         require(reply[:1] == ["200"] and reply[1:2] == ["200"], "Proxy traversal unverified.")
 
-    checks = {"R3": observe(tmux)}
-    inventoried = observe(inventory)
-    checks["R4"] = observe(usable) if inventoried["ok"] else inventoried
-    checks["R5"] = observe(versions) if inventoried["ok"] else inventoried
-    checks["R6"] = observe(network)
-    checks["R7"] = observe(lambda: command(["sh", "-lc", 'test "$(id -un)" = agent && test "$(rootbox id -u)" = 0']))
+    checks = {"R3": observe_check(tmux)}
+    inventoried = observe_check(inventory)
+    checks["R4"] = observe_check(usable) if inventoried["ok"] else inventoried
+    checks["R5"] = observe_check(versions) if inventoried["ok"] else inventoried
+    checks["R6"] = observe_check(network)
+    checks["R7"] = observe_check(
+        lambda: command(["sh", "-lc", 'test "$(id -un)" = agent && test "$(rootbox id -u)" = 0'])
+    )
     return checks
 
 
@@ -477,12 +481,7 @@ class AdmissionEvidence:
 
     @classmethod
     def failed(cls, member, exc):
-        return cls(
-            member.get("admission_revision", 0),
-            member.get("grant"),
-            grant=getattr(exc, "partial", {}).get("grant"),
-            failure=exc,
-        )
+        return cls.partial(member, failure=exc)
 
     @classmethod
     def read(cls, manager, worker, row):
@@ -494,31 +493,66 @@ class AdmissionEvidence:
             return cls(revision, previous, grant=getattr(exc, "partial", {}).get("grant"), failure=exc)
         return cls(revision, previous, seen, grant)
 
-    def apply(self, manager, worker, row, *, grant_cap=None):
+    @classmethod
+    def partial(cls, member, grant=None, failure=None):
+        if grant is None and failure is not None:
+            grant = getattr(failure, "partial", {}).get("grant")
+        return cls(member.get("admission_revision", 0), member.get("grant"), grant=grant, failure=failure)
+
+    @property
+    def definitive(self):
+        return self.failure is not None and not (unavailable(self.failure) or isinstance(self.failure, LeaseRowChanged))
+
+    def commit_read(self, manager, worker, sampled, *, session=False):
+        """Fence a read made outside the operation lock and publish its evidence before returning."""
+        with operation(manager, worker, wait=-1 if self.definitive else 30):
+            current = current_observation(
+                manager,
+                worker,
+                sampled,
+                replacement=isinstance(self.failure, compute_session.Replaced),
+                refusal=self.definitive,
+            )
+            if not session and current["compute"].get("replaced"):
+                return current, current["compute"].get("grant")
+            if session:
+                grant = self.for_session(manager, worker, current)
+                require(
+                    min(grant, current["create_at"] + current["compute"]["ttl_seconds"])
+                    > time.time() + compute_lifecycle.checkpoint_margin(current),
+                    "Lease is nearing expiry.",
+                )
+            else:
+                grant = self.apply(manager, worker, current)
+            return current, grant
+
+    def apply(self, manager, worker, row, *, grant_cap=None, renew_grant=False):
         """Commit under the generation lock. Replacement sticks. Refusal advances the revision;
         only a complete proof sampled at the current revision can renew it. Partial observations
         can shorten a grant, never restore a proof. A timer tick or proof nonce has no precedence."""
         local(manager, worker, row)
         member = row["compute"]
         exc = self.failure
-        if member.get("replaced"):
+        if member.get("replaced") and (exc is not None or self.identity is not None):
             raise replaced_error(member)
         replacement = isinstance(exc, compute_session.Replaced)
         revision = member.get("admission_revision", 0)
         require(replacement or revision == self.revision, "Compute admission changed.")
         previous = member.get("grant")
         limits = [grant for grant in (self.grant, grant_cap) if grant is not None]
-        if previous is not None and (exc is not None or previous != self.previous_grant):
+        if previous is not None and (
+            exc is not None or previous != self.previous_grant or (self.identity is None and not renew_grant)
+        ):
             limits.append(previous)
         grant = min(limits) if limits else previous
         changed = grant is not None and grant != previous
         if changed:
             member["grant"] = grant
-        if exc is None:
+        if exc is None and self.identity is not None:
             stamp(member, worker, self.identity)
             member["proof"]["live"] = True
             changed = True
-        elif replacement or not (unavailable(exc) or isinstance(exc, LeaseRowChanged)):
+        elif self.definitive:
             if replacement:
                 member["replaced"] = {"at": time.time(), **exc.details}
             member["admission_revision"] = revision + 1
@@ -542,7 +576,8 @@ class AdmissionEvidence:
 
 def record_failure(manager, worker, row, exc):
     """Commit a failed observation under its original operation lock."""
-    AdmissionEvidence.failed(row["compute"], exc).apply(manager, worker, row)
+    if getattr(exc, "admission_recorded_for", None) != worker:
+        AdmissionEvidence.failed(row["compute"], exc).apply(manager, worker, row)
 
 
 def prove(manager, worker, row):
@@ -596,7 +631,7 @@ def _authority(row):
     return {**row, "compute": member}
 
 
-def current_observation(manager, worker, sampled, *, replacement=False, observed_grant=None):
+def current_observation(manager, worker, sampled, *, replacement=False, observed_grant=None, refusal=False):
     current = manager.record(worker)
     states = ("running", "cleanup_pending") if replacement else ("running",)
     require(current and current.get("state") in states, "Compute lease changed.")
@@ -609,17 +644,13 @@ def current_observation(manager, worker, sampled, *, replacement=False, observed
     )
     if observed_grant is not None:
         shorten_grant(manager, worker, current, observed_grant)
-    if not replacement:
+    if not (replacement or refusal):
         require(_authority(current) == _authority(sampled), "Compute lease changed.")
     return current
 
 
 def shorten_grant(manager, worker, row, observed):
-    member = row["compute"]
-    if member.get("grant") is None or observed < member["grant"]:
-        member["grant"] = observed
-        manager._store(worker, row)
-    return member["grant"]
+    return AdmissionEvidence.partial(row["compute"], observed).apply(manager, worker, row)
 
 
 def _authorize(manager, host, purpose):
@@ -653,17 +684,7 @@ def _authorize(manager, host, purpose):
     # The live proof runs outside the handle lock, so parallel stock connections (scp, rsync, several
     # channels) do not queue behind each other; only the stored outcome is fenced.
     evidence = AdmissionEvidence.read(manager, worker, row)
-    with operation(manager, worker):
-        current = current_observation(
-            manager, worker, row, replacement=isinstance(evidence.failure, compute_session.Replaced)
-        )
-        live = current["compute"]
-        grant = evidence.for_session(manager, worker, current)
-        require(
-            min(grant, current["create_at"] + live["ttl_seconds"])
-            > time.time() + compute_lifecycle.checkpoint_margin(current),
-            "Lease is nearing expiry.",
-        )
+    current, _ = evidence.commit_read(manager, worker, row, session=True)
     return worker, current
 
 
@@ -768,10 +789,12 @@ def live_proof(manager, worker, row):
 def admit(manager, worker, row):
     """One admission pass up to R7. Never grants a session; launch() commits admission after R8."""
     member = row["compute"]
-    grant = compute_lifecycle.grant_deadline(manager, row)
-    local(manager, worker, row)
-    member["grant"] = grant
-    manager._store(worker, row)
+    try:
+        grant = compute_lifecycle.grant_deadline(manager, row)
+    except FAILURES as exc:
+        record_failure(manager, worker, row, exc)
+        raise
+    AdmissionEvidence.partial(member, grant).apply(manager, worker, row, renew_grant=True)
     compute_session.shell(manager, row, ["mkdir", "-p", "/workspace/outputs"])
     member["checkpoint_required"] = True
     manager._store(worker, row)
@@ -781,7 +804,11 @@ def admit(manager, worker, row):
         member["checkpoint"] = compute_checkpoint.copy_outputs(manager, worker, row)
         manager._store(worker, row)
         return False
-    compute_session.setup(manager, worker, row)
+    try:
+        compute_session.setup(manager, worker, row)
+    except FAILURES as exc:
+        record_failure(manager, worker, row, exc)
+        raise
     if member.get("admission") != "admitted":
         member["admission"] = "certifying"
     # compute proxy and known-host serve this pass's certification traffic only: its ticket never leaves this
@@ -794,7 +821,11 @@ def admit(manager, worker, row):
 
 def certification(manager, worker, row):
     member = row["compute"]
-    checks = {"R1": observe(lambda: proof(manager, worker, row, running=True))}
+
+    def observed_check(fn):
+        return observe(fn, on_failure=lambda exc: record_failure(manager, worker, row, exc))
+
+    checks = {"R1": observed_check(lambda: proof(manager, worker, row, running=True))}
     require(checks["R1"]["ok"], "Draft identity changed during setup.")
 
     def portal():
@@ -815,14 +846,14 @@ def certification(manager, worker, row):
         prepare = {"portal": portal}
         for route in ORDER:
             if route in ENABLED:
-                routes[route] = observe(lambda r=route: certify(manager, worker, row, r, wrong, prepare[r]))
+                routes[route] = observed_check(lambda r=route: certify(manager, worker, row, r, wrong, prepare[r]))
             else:
                 routes[route] = {"ok": False, "at": time.time(), "reason": "route_not_enabled"}
     available = [route for route in ORDER if routes[route]["ok"]]
     complete = all(route in available for route in ENABLED)
     checks["R2"] = dict(ok=complete, at=time.time(), reason="verified" if complete else "route_unverified")
     if complete:
-        checks.update(guest_checks(manager, worker, row, available[0]))
+        checks.update(guest_checks(manager, worker, row, available[0], observe_check=observed_check))
     else:
         checks.update({f"R{i}": dict(ok=False, at=time.time(), reason="no_verified_route") for i in range(3, 8)})
     local(manager, worker, row)
@@ -847,11 +878,12 @@ def wait_for_timer(manager, worker, timer):
 
 def commit(manager, worker, before):
     """Admit the generation only if R1-R7 passed in this pass and R8 is affirmatively current now."""
-    row = manager.record(worker)
-    require(row and row.get("state") == "running", "Compute lease is unavailable.")
-    local(manager, worker, row)
+    row = current_observation(manager, worker, before)
     member = row["compute"]
-    require(member.get("ssh") == before["compute"].get("ssh"), "Compute lease identity changed.")
+    require(
+        member.get("admission_revision", 0) == before["compute"].get("admission_revision", 0),
+        "Compute admission changed.",
+    )
     checks = {k: v for k, v in member.get("checks", {}).items() if k != "R8"}
     r8 = timer_check(member, row)
     passed = all(checks.get(f"R{i}", {}).get("ok") for i in range(1, 8)) and r8["ok"]
@@ -1061,6 +1093,7 @@ def attach_or_run(manager, worker, member, grant, route, args):
         current
         and current.get("state") == "running"
         and current["compute"].get("ssh") == member["ssh"]
+        and current["compute"].get("admission_revision", 0) == member.get("admission_revision", 0)
         and current["compute"].get("routes") == member["routes"]
         and current["compute"].get("admission") == "admitted"
         and not current["compute"].get("replaced"),

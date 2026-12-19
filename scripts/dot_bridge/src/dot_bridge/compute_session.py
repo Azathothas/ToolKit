@@ -252,6 +252,7 @@ def setup(manager, worker, row):
     require(seen.get("host_fingerprint") == host_pin, "Lease host key changed during setup.")
     boot = receipt.get("boot_id")
     require(isinstance(boot, str) and boot and boot == seen.get("boot_id"), "Guest boot identity unverified.")
+    same_machine(row["compute"], seen)
     local(manager, worker, row)
     compute_keys.pin(manager.home, worker, worker, host)
     require(type(seen.get("pid")) is int and isinstance(seen.get("birth"), str), "Lease daemon process unverified.")
@@ -264,9 +265,9 @@ def setup(manager, worker, row):
         "pid": seen["pid"],
         "birth": seen["birth"],
     }
-    row["compute"]["platform_port22_wildcard"] = seen.get("platform_port22_wildcard")
     previous = row["compute"].get("ssh")
     require(previous is None or all(previous.get(k) == v for k, v in observed.items()), "Lease SSH identity changed.")
+    row["compute"]["platform_port22_wildcard"] = seen.get("platform_port22_wildcard")
     row["compute"]["ssh"] = {**(previous or {}), **observed}
     manager._store(worker, row)
 

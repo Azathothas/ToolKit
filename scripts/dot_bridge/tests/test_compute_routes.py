@@ -1,3 +1,4 @@
+import copy
 import json
 import subprocess
 import time
@@ -1513,3 +1514,66 @@ def test_status_refused_ownership_keeps_guest_untouched(lease, monkeypatch):  # 
     assert lifecycle.command(lease.m, "status", HANDLE)[1] == 1
     read.assert_not_called()
     assert lease.m.record(HANDLE)["compute"]["admission_revision"] == 1
+
+
+def test_owner_refusal_survives_status_check_refresh(lease, monkeypatch):  # noqa: F811
+    from dot_bridge import compute_lifecycle as lifecycle
+
+    row = admitted_row(lease)
+    admission.stamp(row["compute"], HANDLE, row["compute"]["ssh"])
+    lease.m._store(HANDLE, row)
+
+    def refuse(name, request):
+        assert name == "READ_ONBOARDING"
+        current = lease.m.record(HANDLE)
+        current["compute"]["checks_completed_at"] += 1
+        lease.m._store(HANDLE, current)
+        reply = copy.deepcopy(lease.reply)
+        reply["config"]["is_owner"] = False
+        return reply
+
+    monkeypatch.setattr(lease.service, "_call", refuse)
+    assert lifecycle.command(lease.m, "status", HANDLE)[1] == 1
+    member = lease.m.record(HANDLE)["compute"]
+    assert member["admission_revision"] == 1 and "proof" not in member
+
+
+def test_status_replacement_waits_for_due_checkpoint(lease, monkeypatch):  # noqa: F811
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from dot_bridge import compute_checkpoint, compute_draft, compute_lifecycle
+
+    started, observed = Event(), Event()
+    now = time.time()
+    row = admitted_row(lease, clock=now, checkpoint_required=True, checkpoint={"verified_at": now - 400})
+    admission.stamp(row["compute"], HANDLE, row["compute"]["ssh"])
+    lease.m._store(HANDLE, row)
+
+    def checkpoint(*_):
+        started.set()
+        assert observed.wait(5)
+        # Longer than the ordinary lock wait, scaled down for this test.
+        time.sleep(0.15)
+        return {"verified_at": now}
+
+    def identity(*_):
+        assert started.wait(5)
+        observed.set()
+        raise session.Replaced("Changed boot identity.")
+
+    def operation(manager, worker, wait=30):
+        return compute_draft.operation(manager, worker, -1 if wait < 0 else 0.02)
+
+    monkeypatch.setattr(compute_lifecycle, "operation", operation)
+    monkeypatch.setattr(admission, "operation", operation)
+    monkeypatch.setattr(compute_lifecycle, "grant_deadline", lambda *a: now + 7000)
+    monkeypatch.setattr(compute_checkpoint, "copy_outputs", checkpoint)
+    monkeypatch.setattr(session, "identity", identity)
+    with ThreadPoolExecutor(1) as pool:
+        tick = pool.submit(lease.m._check_lease, HANDLE, row)
+        assert started.wait(5)
+        assert compute_lifecycle.command(lease.m, "status", HANDLE)[1] == 1
+        assert not tick.result(timeout=5)
+    member = lease.m.record(HANDLE)["compute"]
+    assert member["replaced"] and "proof" not in member

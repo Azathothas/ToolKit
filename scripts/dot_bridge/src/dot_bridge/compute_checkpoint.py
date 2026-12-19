@@ -79,19 +79,20 @@ def verified_final_copy(manager, worker, row):
 
 
 def check_machine(manager, worker, row):
-    from .compute_admission import record_failure, replaced_error
-    from .compute_session import Replaced, identity
+    from .compute_admission import FAILURES, record_failure, replaced_error
+    from .compute_session import identity
 
     member = row["compute"]
     if member.get("replaced"):
         raise replaced_error(member)
-    proof(manager, worker, row, running=True)
-    if member.get("ssh"):
-        try:
+    try:
+        proof(manager, worker, row, running=True)
+        if member.get("ssh"):
             identity(manager, row)
-        except Replaced as exc:
+    except FAILURES as exc:
+        if "admission" in member:
             record_failure(manager, worker, row, exc)
-            raise
+        raise
 
 
 def copy_outputs(manager, worker, row):

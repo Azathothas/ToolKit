@@ -163,8 +163,7 @@ def maintain(manager, worker, row, *, now=None):
             evidence = AdmissionEvidence.read(manager, worker, row)
             grant = evidence.apply(manager, worker, row, grant_cap=grant)
         elif grant != member.get("grant"):
-            member["grant"] = grant
-            manager._store(worker, row)
+            AdmissionEvidence.partial(member, grant).apply(manager, worker, row, renew_grant=True)
     deadline = grant
     if "ttl_seconds" in member:
         deadline = min(grant, row["create_at"] + member["ttl_seconds"])
@@ -248,13 +247,11 @@ def projection(home, worker, row):
     return out
 
 
-def admission_status(manager, worker, row):
+def status_observation(manager, worker, row):
     from . import compute_session
     from .compute_admission import (
         FAILURES,
         AdmissionEvidence,
-        current_observation,
-        derive,
         observation_failure,
     )
 
@@ -276,21 +273,17 @@ def admission_status(manager, worker, row):
             except FAILURES as exc:
                 failures.append(exc)
     failure = observation_failure(failures)
-    replaced = isinstance(failure, compute_session.Replaced)
-    with operation(manager, worker):
-        current = current_observation(manager, worker, row, replacement=replaced, observed_grant=grant)
-        if current["compute"].get("replaced"):
-            return derive(manager, worker, current)
-        if not replaced:
-            require(
-                member.get("admission_revision", 0) == current["compute"].get("admission_revision", 0),
-                "Compute admission changed.",
-            )
-        if failure:
-            AdmissionEvidence.failed(member, failure).apply(manager, worker, current)
-            if not replaced:
-                raise failure
-        return derive(manager, worker, current)
+    evidence = AdmissionEvidence.partial(member, grant, failure)
+    current, _ = evidence.commit_read(manager, worker, row)
+    if failure and not current["compute"].get("replaced"):
+        raise failure
+    return current
+
+
+def admission_status(manager, worker, row):
+    from .compute_admission import derive
+
+    return derive(manager, worker, status_observation(manager, worker, row))
 
 
 def command(manager, action, worker, *, dry_run=False):
@@ -388,9 +381,17 @@ def command(manager, action, worker, *, dry_run=False):
         if row["compute"].get("admission") in ("admitted", "certifying", "incomplete"):
             out = admission_status(manager, worker, row)
             return out, int(out["state"] != "ready")
-        proof(manager, worker, row, running=True)
-        grant = grant_deadline(manager, row)
-        local(manager, worker, row)
+        if "admission" in row["compute"]:
+            row = status_observation(manager, worker, row)
+            if row["compute"].get("replaced"):
+                from .compute_admission import derive
+
+                return derive(manager, worker, row), 1
+            grant = row["compute"]["grant"]
+        else:
+            proof(manager, worker, row, running=True)
+            grant = grant_deadline(manager, row)
+            local(manager, worker, row)
         out["service_expires_at"] = utc(grant)
         if "ttl_seconds" in row["compute"]:
             out.update(lifetime(row.get("create_at"), row["compute"]["ttl_seconds"], grant, time.time()))

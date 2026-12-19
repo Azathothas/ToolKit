@@ -2449,12 +2449,12 @@ class Environments:
             if not row or row != expected:
                 return False
             if "compute" in row:
-                from .compute_draft import local, proof, undispatched
+                from .compute_draft import proof, undispatched
 
                 if undispatched(row):
                     self._stop(worker, row)
                     return True
-                from .compute_admission import FAILURES, record_failure
+                from .compute_admission import FAILURES, AdmissionEvidence, record_failure
 
                 try:
                     _, status = proof(self, worker, row)
@@ -2474,10 +2474,7 @@ class Environments:
                     except FAILURES as exc:
                         record_failure(self, worker, row, exc)
                         raise
-                    if member.get("grant") is None or grant < member["grant"]:
-                        local(self, worker, row)
-                        member["grant"] = grant
-                        self._store(worker, row)
+                    grant = AdmissionEvidence.partial(member, grant).apply(self, worker, row)
                     if time.time() >= min(grant, row["create_at"] + member["ttl_seconds"]):
                         self._stop(worker, row)
                         return True
