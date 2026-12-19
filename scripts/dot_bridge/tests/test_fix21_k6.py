@@ -78,7 +78,11 @@ def test_invalid_candidate_never_runs(tmp_path, monkeypatch, missing, source):
 @pytest.mark.parametrize("reason", ["timed out", "status 7", None])
 def test_bounded_version_probe(tmp_path, monkeypatch, reason):
     path = tmp_path / "my claude.exe"
-    path.touch()
+    # A loadable x64 image header, so the header check passes and the mocked probe decides.
+    dos = bytearray(64)
+    dos[:2] = b"MZ"
+    dos[60:64] = (64).to_bytes(4, "little")
+    path.write_bytes(bytes(dos) + b"PE\0\0" + (0x8664).to_bytes(2, "little") + bytes(64))
     path.chmod(0o755)
     command = [str(path.resolve()), "--version"]
     run = Mock(return_value=subprocess.CompletedProcess(command, 7 if reason else 0))
