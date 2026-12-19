@@ -381,13 +381,20 @@ def advertisements(specs, *, http: bool, workspace: bool, remote_files: bool, su
                 properties["workspace"] = {
                     "type": "string",
                     "enum": ["off"],
-                    "description": "File access off.",
+                    "description": "Workspace off. Inline files supported."
+                    if spec.name == "agent_spawn"
+                    else "Workspace off.",
                 }
             else:
                 properties["workspace"] = {
                     **properties["workspace"],
                     "enum": ["off", "read"],
-                    "description": "Read --allowed-file-root.",
+                    "description": (
+                        "Codex worker: --allowed-file-root."
+                        if spec.name == "agent_spawn"
+                        else "Read project under --allowed-file-root with an ephemeral Codex subagent, "
+                        "no fallback or cross-profile access."
+                    ),
                 }
         if remote_files and spec.name == "agent_result":
             description = agent_spec.REMOTE_RESULT_DESCRIPTION
@@ -408,7 +415,6 @@ def advertisements(specs, *, http: bool, workspace: bool, remote_files: bool, su
             item = batch["items"]
             fields = {
                 **item["properties"],
-                "context_window": {"$ref": "#/properties/context_window"},
                 "files": {"$ref": "#/properties/files"},
                 "name": {"$ref": "#/properties/name"},
             }
@@ -1672,8 +1678,8 @@ class McpDispatcher:
             supervise_tools.append(
                 ToolSpec(
                     "dot_supervise",
-                    "Supervise 1-4 project sessions by project id, resume a job or inspect its "
-                    "status. Each writes to its own scratch folder. No automatic merges. "
+                    "Run requires objective and 1-4 project_ids. Resume or inspect job "
+                    "status. Each project writes to its own scratch folder. No automatic merges. "
                     + ("Tests available." if bridge_env.get("DOT_BRIDGE_PODMAN") == "1" else "Tests unavailable."),
                     {
                         "action": {"type": "string", "enum": ["run", "resume", "status"]},

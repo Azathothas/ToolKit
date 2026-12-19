@@ -520,8 +520,8 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     inventory_parser = compute.add_subparsers(dest="compute_action", required=True).add_parser(
         "ls",
         parents=[sub_globals],
-        help="List this profile's leases, Dot workers, held slots, configurations and gateways with their "
-        "management commands.",
+        help="List this profile's leases, Dot workers, held slots, configurations and gateway pools with their "
+        "management commands. Inspect the gateway with gateway status.",
     )
     inventory_parser.add_argument("--offline", action="store_true", help="Only inspect local records.")
     p_models = _add(
@@ -610,7 +610,8 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     p_prun.add_argument(
         "--context-window",
         help="Context window in tokens, or 'default'. Bridge limit: 32000 through the largest "
-        "catalog or configured maximum (872000 if neither is set). Room turns ignore this option.",
+        "catalog or configured maximum (872000 if neither is set), subject to the selected model's limit. "
+        "Room turns validate this value but omit it from the request.",
     )
     p_prun.add_argument("--fallback-plane", choices=["none", "room"], default="none")
     p_prun.add_argument("--ephemeral", action="store_true", help="Do not persist a remote thread.")
@@ -702,8 +703,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
 
     p_doc = _add(
         "doctor",
-        "Check auth, profile isolation, bridge wiring, gateways, configuration readiness, slots and the "
-        "network. With --live it also runs short Dot worker turns (spends Dot credits).",
+        "Check auth, profile isolation, bridge wiring, gateways, configuration readiness and slots. "
+        "Use --network or --live to check the network. With --live it also runs short Dot worker turns "
+        "(spends Dot credits).",
     )
     p_doc.add_argument(
         "--local-only", action="store_true", help="Report pending environments without running remote cleanup."
@@ -1048,7 +1050,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         "--no-local-catalog",
         dest="local_catalog",
         action="store_false",
-        help="Do not write model_catalog_json (the ChatGPT Desktop picker then stays empty for this provider).",
+        help="Skip writing the bridge's model catalog and preserve any existing model_catalog_json setting.",
     )
     p_iprov.add_argument(
         "--usage-url", help="Override usage_url (own-token mode adds BASE_URL/codex/usage automatically)."
@@ -1205,7 +1207,8 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     p_mcp.add_argument(
         "--allow-workspace-write",
         action="store_true",
-        help="Let workers request writes inside the allowed file root.",
+        help="Allow Codex workers to write in the absolute workspace_root from the request "
+        "or DOT_BRIDGE_WORKSPACE_ROOT.",
     )
     p_mcp.add_argument(
         "--allow-codex-credits",
@@ -1243,7 +1246,8 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     p_acp.add_argument(
         "--context-window",
         help="Context window in tokens, or 'default'. Bridge limit: 32000 through the largest "
-        "catalog or configured maximum (872000 if neither is set). Room turns ignore this option.",
+        "catalog or configured maximum (872000 if neither is set), subject to the selected model's limit. "
+        "Room turns validate this value but omit it from the request.",
     )
 
     p_serve = _add(
@@ -1406,9 +1410,10 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         choices=("none", "managed", "pc_readonly"),
         default="none",
         help="none: client tools only. managed: Dot worker tools in its own container, client tools off. "
-        "Bridge limit: one container fork per workspace on this Windows user. The profile gate also "
+        "Bridge limit: one container fork per workspace for the bridge host's OS user. The profile gate also "
         "applies. pc_readonly: read-only access through the ChatGPT Desktop exec relay outside the "
-        "exec recorder. Requires --worker-pc-root. The Dot cloud computer cannot host workers.",
+        "exec recorder. Set the root with --worker-pc-root or DOT_BRIDGE_PC_ROOT. "
+        "The Dot cloud computer cannot host workers.",
     )
     p_serve.add_argument(
         "--worker-pc-root",
@@ -1435,7 +1440,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     )
     p_serve.add_argument("--no-max-models", action="store_true", help="Hide -max picker entries.")
     p_serve.add_argument(
-        "--usage-passthrough", action="store_true", help="Relay signed-in usage requests to backend-api."
+        "--usage-passthrough",
+        action="store_true",
+        help="Relay signed-in /backend-api/* requests and patch the usage response.",
     )
     p_serve.add_argument(
         "--desktop-upstream",

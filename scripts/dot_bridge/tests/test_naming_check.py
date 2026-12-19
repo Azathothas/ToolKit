@@ -1122,6 +1122,26 @@ def test_fixture_writer_requires_matching_applied_rename_at_same_depth(tmp_path)
     assert C.compare_fixtures(tmp_path, {}, registry, True) == 1
 
 
+def test_one_gateway_pool_cannot_lose_its_command(tmp_path):
+    name = "compute-ls-offline"
+    fixture = Path(__file__).parent / "fixtures" / "naming" / f"{name}.json"
+    prior = json.loads(fixture.read_text(encoding="utf-8"))
+    committed = [(name, copy.deepcopy(prior))]
+    command = prior.pop("_fixture")["command"]
+    pool, other = [row for row in prior["resources"] if row["kind"] == "gateway_pool"]
+    assert pool["action_argv"] and other["action_argv"]
+    pool["renamed_argv"] = pool.pop("action_argv")
+    current = {name: {"command": command, "value": prior}}
+    target = tmp_path / fixture.name
+    target.write_bytes(fixture.read_bytes())
+    assert C.compare_fixtures(tmp_path, current, {}, committed=committed) == 1
+    assert C.compare_fixtures(tmp_path, current, {}, write=True, committed=committed) == 1
+    assert target.read_bytes() == fixture.read_bytes()
+    # Even a manually refreshed working copy must fail against the committed contract.
+    target.write_text(json.dumps({"_fixture": {"command": command}, **prior}), encoding="utf-8")
+    assert C.compare_fixtures(tmp_path, current, {}, committed=committed) == 1
+
+
 def test_replacing_snapshot_with_changed_formatter_still_checks_committed_fields(tmp_path):
     formatter = {"command": "sample", "value": {"holder": "sample"}}
     previous = [("sample", {"_fixture": {"command": "sample"}, "worker": "sample"})]

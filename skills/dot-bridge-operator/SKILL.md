@@ -2,14 +2,14 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=d523699189ef3f711624cdc11075a854935e0a6b21b3732c41406614cb0790ea -->
+<!-- bridge-sha256: PinnedSha256=501c332320303915c7e2c111fc0db8c184a7c804926ab0c2dc8281eb34b5e1ee -->
 
 # dot-bridge-operator
 
 Skip these skills for ordinary local work.
 Use dot-bridge for agent_spawn. Choose dot-bridge-operator for gateways. Choose dot-bridge-cloud for leases, configurations and the tailnet. Use dot-bridge-remote for remote setup. Choose cg-profile for Windows profiles.
 
-Before delegation, check tools/list and agent_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. Dot workers use their own shell.
+Before delegation, check tools/list and agent_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. A Dot worker with a container uses its shell.
 
 Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.17#subdirectory=scripts/dot_bridge"`. Preview the upgrade and repairs with `dot_bridge update --dry-run`. Run `dot_bridge update` to upgrade and repair managed profiles. This includes Codex and Claude profiles. Forwarding PATH wrappers identify their launcher with `version --json`.
 
@@ -1046,7 +1046,7 @@ dot_bridge project run alpha review
 | `--model MODEL` | `optional` | `Override model slug.` |
 | `--effort EFFORT` | `optional` | `Reasoning effort, if the model offers it: low, medium, high, xhigh, max, ultra, persistent. Bridge limit: the bridge refuses ultra and persistent for Dot workers. Room turns carry no effort.` |
 | `--service-tier SERVICE_TIER` | `optional` | `Optional service tier (e.g. fast).` |
-| `--context-window CONTEXT_WINDOW` | `optional` | `Context window in tokens, or 'default'. Bridge limit: 32000 through the largest catalog or configured maximum (872000 if neither is set). Room turns ignore this option.` |
+| `--context-window CONTEXT_WINDOW` | `optional` | `Context window in tokens, or 'default'. Bridge limit: 32000 through the largest catalog or configured maximum (872000 if neither is set), subject to the selected model's limit. Room turns validate this value but omit it from the request.` |
 | `--fallback-plane {none,room}` | `optional, default none` | `fallback plane` |
 | `--ephemeral` | `optional` | `Do not persist a remote thread.` |
 | `--timeout N` | `optional, default 240.0` | `timeout` |
@@ -1190,7 +1190,7 @@ dot_bridge watch
 
 ### doctor
 
-`Check auth, profile isolation, bridge wiring, gateways, configuration readiness, slots and the network. With --live it also runs short Dot worker turns (spends Dot credits).`
+`Check auth, profile isolation, bridge wiring, gateways, configuration readiness and slots. Use --network or --live to check the network. With --live it also runs short Dot worker turns (spends Dot credits).`
 
 ```sh
 dot_bridge doctor
@@ -1281,7 +1281,7 @@ dot_bridge gateway status --owner-only
 | `--worker-environment {none,managed}` | `optional` | `Choose client tools only or tools in the Dot worker container. For pc_readonly use serve.` |
 | `--log-model-name LOG_MODEL_NAMES` | `optional, repeatable` | `Allow this exact public label in access logs even on refusal. Repeat for multiple names.` |
 | `--expose-cloud-models` | `optional` | `Also list <slug>-cloud models in /v1/codex/models for container Dot worker turns (Dot credits). See serve --expose-cloud-models.` |
-| `--usage-passthrough, --no-usage-passthrough` | `optional` | `Relay signed-in ChatGPT Desktop usage requests (experimental, off by default).` |
+| `--usage-passthrough, --no-usage-passthrough` | `optional` | `Relay signed-in ChatGPT Desktop /backend-api/* requests and patch the usage response (experimental, off by default).` |
 | `--no-max-models` | `optional` | `Hide -max picker entries.` |
 | `--worker-spares N` | `optional` | `Warm spare workers (DOT_BRIDGE_WORKER_SPARES, 0..4).` |
 | `--worker-subagents {client,worker}` | `optional` | `Sub-agent policy (DOT_BRIDGE_WORKER_SUBAGENTS).` |
@@ -1347,7 +1347,7 @@ dot_bridge acp
 | `--dot DOT` | `optional` | `dot` |
 | `--model MODEL` | `optional` | `model` |
 | `--effort EFFORT` | `optional` | `effort` |
-| `--context-window CONTEXT_WINDOW` | `optional` | `Context window in tokens, or 'default'. Bridge limit: 32000 through the largest catalog or configured maximum (872000 if neither is set). Room turns ignore this option.` |
+| `--context-window CONTEXT_WINDOW` | `optional` | `Context window in tokens, or 'default'. Bridge limit: 32000 through the largest catalog or configured maximum (872000 if neither is set), subject to the selected model's limit. Room turns validate this value but omit it from the request.` |
 
 ### exec
 
@@ -1813,7 +1813,7 @@ Check availability for `body, dot, include_personal, profile`.
 
 ### dot_supervise
 
-`Supervise 1-4 project sessions by project id, resume a job or inspect its status. Each writes to its own scratch folder. No automatic merges. Tests unavailable.`
+`Run requires objective and 1-4 project_ids. Resume or inspect job status. Each project writes to its own scratch folder. No automatic merges. Tests unavailable.`
 
 `dot_supervise({"action": "status", "job_id": "review"})`
 

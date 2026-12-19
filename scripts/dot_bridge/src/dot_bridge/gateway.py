@@ -2160,7 +2160,8 @@ def add_gateway_arguments(parser: argparse.ArgumentParser) -> None:
         "--usage-passthrough",
         action=argparse.BooleanOptionalAction,
         default=None,
-        help="Relay signed-in ChatGPT Desktop usage requests (experimental, off by default).",
+        help="Relay signed-in ChatGPT Desktop /backend-api/* requests and patch the usage response "
+        "(experimental, off by default).",
     )
     parser.add_argument("--no-max-models", action="store_true", help="Hide -max picker entries.")
     parser.add_argument("--worker-spares", type=int, help="Warm spare workers (DOT_BRIDGE_WORKER_SPARES, 0..4).")

@@ -299,11 +299,11 @@ Use Dot credits. Check the route. Wait for the first turn.
 
 {fact:agents.readiness_rule}
 
-Bridge limit: one container fork slot per workspace on this Windows user and one draft slot per owned configuration.
+Bridge limit: one container fork per workspace for the bridge host's OS user and one draft slot per owned configuration.
 MEASURED 2026-12-19 (forkprobe): two members of one workspace each ran two no-turn forks simultaneously.
 A capacity refusal delays only the affected slot.
 
-Bridge limit: {fact:agents.managed_jobs} running workers per MCP session.
+Bridge limit: {fact:agents.running_workers} running workers per MCP session.
 The gateway request body limit defaults to 64 MiB (--max-body-mib).
 The profile queue separately allows {fact:agents.managed_jobs} managed jobs and {fact:agents.managed_queue_mib} MiB,
 including queued follow-ups.

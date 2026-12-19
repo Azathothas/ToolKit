@@ -682,7 +682,7 @@ status = "proposed"
 
 [[shared_arg]]
 name = "--context-window"
-text = "Context window in tokens, or 'default'. Bridge limit: {minimum} through the largest catalog or configured maximum (872000 if neither is set). Room turns ignore this option."
+text = "Context window in tokens, or 'default'. Bridge limit: {minimum} through the largest catalog or configured maximum (872000 if neither is set), subject to the selected model's limit. Room turns validate this value but omit it from the request."
 note = "{minimum} is per parser: 32000 for gateway and project turns, 56000 for Dot worker turns (IA C53). The spec round proves each parser's accepted range before sharing the text; a range change is a behaviour change, not a rename."
 status = "draft"
 

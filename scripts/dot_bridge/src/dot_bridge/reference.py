@@ -552,9 +552,9 @@ def manual_prose(text):
             "If close reports `uncertain_members`, call `agent_wait` before closing again.",
         ),
         (
-            "Bridge limit: one container fork slot per workspace on this Windows user. "
+            "Bridge limit: one container fork slot per workspace for the bridge host's OS user. "
             "MCP processes in one profile share `$CODEX_HOME/.dot_bridge/managed-container.json`.",
-            "Profiles for one workspace on this Windows user share a container fork reservation under "
+            "Profiles for one workspace for the bridge host's OS user share a container fork reservation under "
             "`~/.dot_bridge/compute/{account}/fork/managed-container.json`. Each owned draft "
             "configuration has a separate slot.",
         ),
@@ -1835,7 +1835,7 @@ It keeps the reservation when it cannot verify the draft. Retry `dot_bridge env 
 
 Check configuration.source and configuration.fallback in the start result. Drafts report owned:draft.
 
-Bridge limit: one container fork slot per workspace on this Windows user and one draft slot for each configuration.
+Bridge limit: one container fork per workspace for the bridge host's OS user and one draft slot for each configuration.
 Each slot has its own cooldown.
 Use `dot_bridge env preflight --target pc` for redacted readiness without execution. A refusal exits nonzero.
 

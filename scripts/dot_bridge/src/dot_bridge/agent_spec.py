@@ -342,7 +342,7 @@ def spawn_description() -> str:
     from .worker_plane import fork_concurrency
 
     return (
-        f"Start {'+'.join(SOLO_INPUTS)} or {BATCH_INPUT} (<first assignment>-batch). "
+        f"{'+'.join(SOLO_INPUTS)} or {BATCH_INPUT} (<first name>-batch). "
         "Dot credits; Codex workers opt-in. "
         f"{MAX_ASSIGNMENTS}/spawn, {MAX_RUNNING_WORKERS} running/session, "
         f"{fork_concurrency()} forking/profile. Lost reply? Reuse request_key."
@@ -369,7 +369,7 @@ WAIT_TEXT_DESCRIPTION = "false: UTF-8 total_bytes."
 
 
 def wait_description() -> str:
-    return "Collect pending text pages. UTF-8 total_bytes."
+    return "Page pending text. UTF-8 total_bytes."
 
 
 # These decisions must survive both structured and text-only compact projections.
@@ -514,9 +514,9 @@ RESULT_DESCRIPTION = _RESULT_OPTIONS + "Save full_answer/page_only. Check eof/ha
 REMOTE_RESULT_DESCRIPTION = (
     _RESULT_OPTIONS + "file_output_disabled? Get extract_files content. Save full_answer/page_only."
 )
-ADOPT_DESCRIPTION = "Take ownership of an orphan."
+ADOPT_DESCRIPTION = "Adopt an orphan."
 CLOSE_DESCRIPTION = "Close and archive by name."
-CAPABILITIES_DESCRIPTION = "Check models and roots. refresh=true."
+CAPABILITIES_DESCRIPTION = "Models and roots. refresh=true."
 
 
 def fork_observations(ledger):
@@ -929,7 +929,7 @@ def _limits_block() -> str:
             f"That includes about {o['fork_ours_tokens']} for the bridge. "
             f"Managed workers used {o['managed_input_tokens']} input tokens. "
             "Check `usage` and `context` with `agent_result(verbose=true, name='review')`. |",
-            "| Managed container | Bridge limit: one container fork per workspace on this Windows user "
+            "| Managed container | Bridge limit: one container fork per workspace for the bridge host's OS user "
             "and one draft per owned configuration. "
             "Workspace reservations in `managed-container.json` span profiles. Allow about "
             f"{MANAGED_FIRST_TURN_S} s for startup. Capacity refusals can delay a slot for "

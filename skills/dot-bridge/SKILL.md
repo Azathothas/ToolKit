@@ -2,14 +2,14 @@
 name: dot-bridge
 description: "Run, follow up, recover or close Dot workers or opt-in Codex workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=634046cc20439fbe3c39a44fe3032ad41d87c0f4582290e771696244d2dbb440 -->
+<!-- bridge-sha256: PinnedSha256=e45df4a96a8152294fec8309d39b8adc366d2aa07fc15ead3b608d74a11b1157 -->
 
 # dot-bridge
 
 Skip these skills for ordinary local work.
 Use dot-bridge for agent_spawn. Choose dot-bridge-operator for gateways. Choose dot-bridge-cloud for leases, configurations and the tailnet. Use dot-bridge-remote for remote setup. Choose cg-profile for Windows profiles.
 
-Before delegation, check tools/list and agent_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. Dot workers use their own shell.
+Before delegation, check tools/list and agent_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. A Dot worker with a container uses its shell.
 
 Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.17#subdirectory=scripts/dot_bridge"`. Preview the upgrade and repairs with `dot_bridge update --dry-run`. Run `dot_bridge update` to upgrade and repair managed profiles. This includes Codex and Claude profiles. Forwarding PATH wrappers identify their launcher with `version --json`.
 
@@ -388,7 +388,7 @@ Add `tailnet=true` for an operator-managed join after turn 1. The operator needs
 | Media | 8 MiB each, 32 MiB total. Media skips the text limit. Pixel and duration limits also apply. |
 | Managed files | 8 MiB each, 32 MiB total. Managed workers skip the direct text limit. |
 | Overhead | An estimate. Check `overhead_input_tokens.observed` for the range and sample count. First turns include the prompt. One fresh fork used 33821 input tokens on its first turn. `overhead_input_tokens.measured` reports `first turn on a Dot fork with inherited context, one account, gpt-6.3-astra, low, 2026-12-14`. That includes about 375 for the bridge. Managed workers used 35000 to 60000 input tokens. Check `usage` and `context` with `agent_result(verbose=true, name='review')`. |
-| Managed container | Bridge limit: one container fork per workspace on this Windows user and one draft per owned configuration. Workspace reservations in `managed-container.json` span profiles. Allow about 50 to 201 s for startup. Capacity refusals can delay a slot for 5 to 600 s. Managed assignments queue in order. |
+| Managed container | Bridge limit: one container fork per workspace for the bridge host's OS user and one draft per owned configuration. Workspace reservations in `managed-container.json` span profiles. Allow about 50 to 201 s for startup. Capacity refusals can delay a slot for 5 to 600 s. Managed assignments queue in order. |
 | Host timeout | Codex defaults to `tool_timeout_sec = 300`. Other hosts set their own limits. Poll asynchronous work with `agent_wait`. Keep synchronous calls like `env_exec` inside the host timeout or raise it first. |
 <!-- agent_spec:end limits -->
 
@@ -504,7 +504,7 @@ Check `status` on short receipts. Detailed failures give `error_code`. Refusals 
 ## Version
 
 <!-- agent_spec:begin stamp -->
-Tool spec `081d16da5112`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
+Tool spec `8d0cba673589`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
 <!-- agent_spec:end stamp -->
 
 By default, `agent_wait` includes answer pages, which can consume thousands of characters of context. Pass `include_text=false` for a short preview and read the answer with `agent_result`. If a receipt lists `files_incomplete`, use `allow_partial=true` with `extract_files` to recover files that open and close cleanly at the top level. Content inside a malformed or incomplete block is skipped. Execute `repair_call` to request the rest.
@@ -537,7 +537,7 @@ Text clients get the refusal code, stage and correlation. Check any retry fields
 
 ### agent_adopt
 
-`Take ownership of an orphan.`
+`Adopt an orphan.`
 
 While the owner lock remains held, recheck `agent_list` after one second. Once orphaned, call `agent_adopt` with the parent name. The bridge checks each interrupted turn and assignment. Use `agent_wait` while recovery follows active work.
 
@@ -569,7 +569,7 @@ Check availability for `expected_generation_id, name`.
 
 ### agent_capabilities
 
-`Check models and roots. refresh=true.`
+`Models and roots. refresh=true.`
 
 The default reply covers direct workers. Check `status`, `unknown` and `stale` for incomplete checks.
 
@@ -772,7 +772,7 @@ Check availability for `expected_generation_id, files, force, interrupt, message
 
 ### agent_spawn
 
-`Start name+prompt or assignments (<first assignment>-batch). Dot credits; Codex workers opt-in. 4/spawn, 8 running/session, 2 forking/profile. Lost reply? Reuse request_key.`
+`name+prompt or assignments (<first name>-batch). Dot credits; Codex workers opt-in. 4/spawn, 8 running/session, 2 forking/profile. Lost reply? Reuse request_key.`
 
 Use paths or inline objects for `files`. Worker network access is proxied unless disabled.
 
@@ -810,7 +810,7 @@ Check availability for `allow_writes, assignments, backend, context_window, effo
 
 ### agent_wait
 
-`Collect pending text pages. UTF-8 total_bytes.`
+`Page pending text. UTF-8 total_bytes.`
 
 After 60 seconds without a worker event following admission, `stream_status=no_events` flags silence. The turn can still finish. Its execution deadline stays in force. Check `counts` for completed, failed and cancelled members. `failed` includes `outputs_incomplete`. Count `needs_input` separately. Ignore questions with `question_current=false`.
 
@@ -943,7 +943,7 @@ dot_bridge mcp
 | `--fork-seed {auto,room,prewarm,off}` | `optional` | `Missing source policy (DOT_BRIDGE_FORK_SEED, default auto: prewarm then room).` |
 | `--max-wait-seconds N` | `optional, default 30` | `Bridge limit for agent_wait: accept 1 to 120 seconds, cap each wait at 30.` |
 | `--max-result-chars N` | `optional, default 6000` | `max result chars` |
-| `--allow-workspace-write` | `optional` | `Let workers request writes inside the allowed file root.` |
+| `--allow-workspace-write` | `optional` | `Allow Codex workers to write in the absolute workspace_root from the request or DOT_BRIDGE_WORKSPACE_ROOT.` |
 | `--allow-codex-credits` | `optional` | `Allow tools to spend Codex credits (agent_spawn backend=codex, dot_delegate mode=subagent, project plane=subagent). Without it every tool uses Dot credits only.` |
 | `--allowed-file-root ALLOWED_FILE_ROOT` | `optional` | `Root directory permitted for dot_upload_file/dot_download_file (default: CWD).` |
 | `--result-root RESULT_ROOT` | `optional` | `Root for agent files when the client has no MCP roots capability (default: current directory). Output paths must be relative. Links and '..' are refused.` |

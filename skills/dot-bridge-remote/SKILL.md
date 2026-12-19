@@ -2,14 +2,14 @@
 name: dot-bridge-remote
 description: "Install, update or distribute the bridge. Connect Codex or Claude Code, wire a provider or remote HTTP MCP tunnel and verify client copies."
 ---
-<!-- bridge-sha256: PinnedSha256=72373049b92b5eac3d728f8898bcb65f74d950a506daf68ac666742be1272052 -->
+<!-- bridge-sha256: PinnedSha256=49c9d6d27a91e66e8a40e4f20ceddd15f52177a69d3b27d219ae549b07d6b299 -->
 
 # dot-bridge-remote
 
 Skip these skills for ordinary local work.
 Use dot-bridge for agent_spawn. Choose dot-bridge-operator for gateways. Choose dot-bridge-cloud for leases, configurations and the tailnet. Use dot-bridge-remote for remote setup. Choose cg-profile for Windows profiles.
 
-Before delegation, check tools/list and agent_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. Dot workers use their own shell.
+Before delegation, check tools/list and agent_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. A Dot worker with a container uses its shell.
 
 Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.17#subdirectory=scripts/dot_bridge"`. Preview the upgrade and repairs with `dot_bridge update --dry-run`. Run `dot_bridge update` to upgrade and repair managed profiles. This includes Codex and Claude profiles. Forwarding PATH wrappers identify their launcher with `version --json`.
 
@@ -296,7 +296,7 @@ dot_bridge install-provider --port 18426 --dry-run
 | `--port N` | `optional, default 18426` | `Local gateway port (default 18426).` |
 | `--provider-base-url PROVIDER_BASE_URL` | `optional` | `Override provider base_url (default http://127.0.0.1:PORT/v1).` |
 | `--local-catalog` | `optional` | `Insist on the managed model_catalog_json (the default whenever the provider is the default).` |
-| `--no-local-catalog` | `optional` | `Do not write model_catalog_json (the ChatGPT Desktop picker then stays empty for this provider).` |
+| `--no-local-catalog` | `optional` | `Skip writing the bridge's model catalog and preserve any existing model_catalog_json setting.` |
 | `--usage-url USAGE_URL` | `optional` | `Override usage_url (own-token mode adds BASE_URL/codex/usage automatically).` |
 | `--no-usage-url` | `optional` | `Do not add usage_url in own-token mode.` |
 | `--catalog-url CATALOG_URL` | `optional` | `Override model_catalog_url (default BASE_URL/codex/models).` |
@@ -426,13 +426,13 @@ dot_bridge serve --token-file FILE
 | `--worker-turn-timeout N` | `optional, default 14400.0` | `Seconds of server time one worker turn may use; time waiting on client tools is not counted (default 14400).` |
 | `--tool-deadline N` | `optional, default 7200.0` | `Seconds a paused worker turn waits for one client tool result (default 7200).` |
 | `--transcript-window-share N` | `optional, default 0.5` | `Share of the worker's token window a rebuilt conversation transcript may fill (0.05..0.9, default 0.5).` |
-| `--worker-environment {none,managed,pc_readonly}` | `optional, default none` | `none: client tools only. managed: Dot worker tools in its own container, client tools off. Bridge limit: one container fork per workspace on this Windows user. The profile gate also applies. pc_readonly: read-only access through the ChatGPT Desktop exec relay outside the exec recorder. Requires --worker-pc-root. The Dot cloud computer cannot host workers.` |
+| `--worker-environment {none,managed,pc_readonly}` | `optional, default none` | `none: client tools only. managed: Dot worker tools in its own container, client tools off. Bridge limit: one container fork per workspace for the bridge host's OS user. The profile gate also applies. pc_readonly: read-only access through the ChatGPT Desktop exec relay outside the exec recorder. Set the root with --worker-pc-root or DOT_BRIDGE_PC_ROOT. The Dot cloud computer cannot host workers.` |
 | `--worker-pc-root WORKER_PC_ROOT` | `optional` | `pc_readonly only (required there): the one project folder a remote worker may read on this PC. Never the home folder, a drive root, or a folder holding CODEX_HOME or ~/.ssh (default: DOT_BRIDGE_PC_ROOT).` |
 | `--allow-environment-header` | `optional` | `Honour x-dot-bridge-environment per request (none or managed, or the --worker-environment default).` |
 | `--environment-allow-writes` | `optional` | `Managed containers: make /workspace writable on every turn (default read-only).` |
 | `--environment-network` | `optional` | `Set network access for the turn sandbox. The proxy can work with this flag off. For isolation use MCP agent_spawn with environment=managed and network=false.` |
 | `--no-max-models` | `optional` | `Hide -max picker entries.` |
-| `--usage-passthrough` | `optional` | `Relay signed-in usage requests to backend-api.` |
+| `--usage-passthrough` | `optional` | `Relay signed-in /backend-api/* requests and patch the usage response.` |
 | `--desktop-upstream DESKTOP_UPSTREAM` | `optional, default https://chatgpt.com/backend-api` | `Base URL for signed-in requests to backend-api.` |
 | `--expose-cloud-models` | `optional` | `Add <slug>-cloud entries to /v1/codex/models: the same model in a managed container.` |
 | `--no-reasoning-summaries` | `optional` | `Drop worker reasoning summaries instead of streaming them as reasoning items.` |

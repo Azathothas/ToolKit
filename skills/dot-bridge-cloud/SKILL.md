@@ -2,14 +2,14 @@
 name: dot-bridge-cloud
 description: "Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=f85bb2730ae15b26b99fec99b54900676f69ff89dd941a9b00d54206e42ad35d -->
+<!-- bridge-sha256: PinnedSha256=d15430d03bfa69abf531749df5802c83752ee7450b105c3902740c816a685f17 -->
 
 # dot-bridge-cloud
 
 Skip these skills for ordinary local work.
 Use dot-bridge for agent_spawn. Choose dot-bridge-operator for gateways. Choose dot-bridge-cloud for leases, configurations and the tailnet. Use dot-bridge-remote for remote setup. Choose cg-profile for Windows profiles.
 
-Before delegation, check tools/list and agent_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. Dot workers use their own shell.
+Before delegation, check tools/list and agent_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. A Dot worker with a container uses its shell.
 
 Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.17#subdirectory=scripts/dot_bridge"`. Preview the upgrade and repairs with `dot_bridge update --dry-run`. Run `dot_bridge update` to upgrade and repair managed profiles. This includes Codex and Claude profiles. Forwarding PATH wrappers identify their launcher with `version --json`.
 
@@ -43,7 +43,7 @@ Use Dot credits. Check the route. Wait for the first turn.
 
 inputs_ready covers file staging only. It can be true before startup when you send no files. Before execution, check agent_list. Wait for exec_ready=true and inputs_ready=true.
 
-Bridge limit: one container fork slot per workspace on this Windows user and one draft slot per owned configuration.
+Bridge limit: one container fork per workspace for the bridge host's OS user and one draft slot per owned configuration.
 MEASURED 2026-12-19 (forkprobe): two members of one workspace each ran two no-turn forks simultaneously.
 A capacity refusal delays only the affected slot.
 
@@ -413,7 +413,7 @@ dot_bridge compute ls --offline
 
 ### compute ls
 
-`List this profile's leases, Dot workers, held slots, configurations and gateways with their management commands.`
+`List this profile's leases, Dot workers, held slots, configurations and gateway pools with their management commands. Inspect the gateway with gateway status.`
 
 ```sh
 dot_bridge compute ls --json

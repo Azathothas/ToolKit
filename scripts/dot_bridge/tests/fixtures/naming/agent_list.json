@@ -6,7 +6,7 @@
     "content": [
       {
         "type": "text",
-        "text": "{\"agents\": [{\"name\": \"sample\", \"created_at\": \"2024-01-02T12:00:00Z\", \"turn\": 1, \"workspace\": \"off\", \"environment\": {\"mode\": \"none\"}, \"backend\": \"dots\", \"generation_id\": \"generation-1\", \"billing\": \"dot\", \"local_workspace_access\": \"off\", \"mine\": true, \"status\": \"completed\", \"route\": null, \"fallback\": false, \"unread\": true, \"undelivered\": true, \"unread_turns\": [1], \"unread_turn_count\": 1, \"first_read\": {\"name\": \"sample\", \"turn\": 1, \"offset\": 0}, \"next_call\": {\"tool\": \"agent_result\", \"arguments\": {\"name\": \"sample\", \"turn\": 1, \"ack\": true, \"expected_generation_id\": \"generation-1\"}}, \"suggested_action\": \"Read 'sample' turn 1 with agent_result.\", \"retryable\": false, \"retry_safe\": false}], \"next_wait_hint_seconds\": 0, \"server_version\": \"0.1.16+081d16da5112\"}"
+        "text": "{\"agents\": [{\"name\": \"sample\", \"created_at\": \"2024-01-02T12:00:00Z\", \"turn\": 1, \"workspace\": \"off\", \"environment\": {\"mode\": \"none\"}, \"backend\": \"dots\", \"generation_id\": \"generation-1\", \"billing\": \"dot\", \"local_workspace_access\": \"off\", \"mine\": true, \"status\": \"completed\", \"route\": null, \"fallback\": false, \"unread\": true, \"undelivered\": true, \"unread_turns\": [1], \"unread_turn_count\": 1, \"first_read\": {\"name\": \"sample\", \"turn\": 1, \"offset\": 0}, \"next_call\": {\"tool\": \"agent_result\", \"arguments\": {\"name\": \"sample\", \"turn\": 1, \"ack\": true, \"expected_generation_id\": \"generation-1\"}}, \"suggested_action\": \"Read 'sample' turn 1 with agent_result.\", \"retryable\": false, \"retry_safe\": false}], \"next_wait_hint_seconds\": 0, \"server_version\": \"0.1.17+8d0cba673589\"}"
       }
     ],
     "structuredContent": {
@@ -53,7 +53,7 @@
         }
       ],
       "next_wait_hint_seconds": 0,
-      "server_version": "0.1.16+081d16da5112"
+      "server_version": "0.1.17+8d0cba673589"
     },
     "isError": false
   },
