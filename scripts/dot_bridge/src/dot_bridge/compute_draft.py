@@ -74,6 +74,26 @@ def verify_publication(manager, config_id, cfg, published, spec):
     return published
 
 
+# Only already allocated plain leases can use these reviewed recipe/relay pairs.
+# 9cdc862 was the last publication before guest assets were added.
+PRIOR_PLAIN_RECIPES = {
+    "c2675f21eb0b158666ef42e9158e0c62e3fc44a82bbc8b02cab72e28f61770d7":
+        "e14256189186b3350cd1f1130d78e510c4524ecd34d572053d3dbd857cfdc474",
+}
+
+
+def prior_plain_relay(member):
+    if "guest_options" not in member:
+        return PRIOR_PLAIN_RECIPES.get((member.get("publication") or {}).get("recipe"))
+
+
+def lease_manifest(manager, row):
+    member = row["compute"]
+    relay = prior_plain_relay(member)
+    options = {"prior_relay": relay} if relay else {}
+    return guest_manifest(manager.service, row["environment_id"], expected=member["publication"]["manifest"], **options)
+
+
 def publication(manager, config_id, cfg):
     spec = build_spec()
     approved = published_manifest(manager.asb, manager.home, cfg, spec)
@@ -175,7 +195,13 @@ def proof(manager, worker, row, *, running=False):
     )
     service = ConfigService(manager.asb)
     cfg = service.read(config)
-    approved = verify_publication(manager, config, cfg, receipt.get("publication"), build_spec())
+    spec = build_spec()
+    if prior_plain_relay(receipt):
+        from dataclasses import replace
+
+        # verify_publication independently hashes the live script against the pinned receipt.
+        spec = replace(spec, install_script=field(cfg, "install_script") or "")
+    approved = verify_publication(manager, config, cfg, receipt.get("publication"), spec)
     require(env not in _verified_computers(manager.backend), "Draft matches an account computer.")
     status = manager.service.status(env)
     if running:
@@ -198,7 +224,7 @@ def proof(manager, worker, row, *, running=False):
     except AsbRpcError as exc:
         if (
             not running
-            and row.get("discard_revision") is not None
+            and (row.get("discard_revision") is not None or "guest_options" in receipt)
             and status["phase"] == "deleted"
             and str(exc.rpc_code).upper() in ("5", "NOT_FOUND")
             and exc.status_code in (None, 200, 404)
@@ -246,7 +272,7 @@ def access(manager, worker, row, *, refresh_guest=False):
     from .compute_portal import host_key_pin
 
     proof(manager, worker, row, running=True)
-    guest_manifest(manager.service, row["environment_id"], expected=row["compute"]["publication"]["manifest"])
+    lease_manifest(manager, row)
     local(manager, worker, row)
     pin = host_key_pin(manager.service, row["environment_id"])
     if row["state"] == "running" and not (refresh_guest and "guest_options" in row["compute"]):
@@ -279,6 +305,11 @@ def stop(manager, worker, row):
                 require(not slot.owns(worker), "The original reservation is still held.")
                 manager._store(worker, None)
         return {"worker": worker, "lifecycle": lifecycle(row["created"], "released", "draft")}
+    guest = "guest_options" in row["compute"]
+    terminal_loss = False
+    if guest:
+        revision, observed = proof(manager, worker, row)
+        terminal_loss = revision is None and observed.get("phase") == "deleted"
     if row["compute"].get("checkpoint_required"):
         from .compute_checkpoint import copy_outputs, verified_final_copy
 
@@ -287,8 +318,11 @@ def stop(manager, worker, row):
             row.update(state="cleanup_pending")
             row["compute"]["final_copy"] = False
             manager._store(worker, row)
-            receipt = copy_outputs(manager, worker, row)
-            row["compute"].update(checkpoint=receipt, final_copy=True)
+            if terminal_loss:
+                row["compute"]["incomplete_copy"] = {"reason": "guest_deleted", "last_verified": row["compute"].get("checkpoint")}
+            else:
+                receipt = copy_outputs(manager, worker, row)
+                row["compute"].update(checkpoint=receipt, final_copy=True)
             manager._store(worker, row)
 
     rev, status = proof(manager, worker, row)
@@ -339,4 +373,6 @@ def stop(manager, worker, row):
                 "Compute reservation release unconfirmed.",
             )
         manager._remove_released(slot, worker)
+    if row["compute"].get("incomplete_copy"):
+        status = {**status, "incomplete_copy": row["compute"]["incomplete_copy"]}
     return {**status, "worker": worker, "lifecycle": lifecycle(row["created"], "released", "draft")}

@@ -248,7 +248,12 @@ def reap_running(manager, worker, *, dry_run):
             return row.get("state") == "cleanup_pending" or undispatched(row)
         if not row["compute"].get("checkpoint_required"):
             return False
-        proof(manager, worker, row)
+        revision, status = proof(manager, worker, row)
+        if "guest_options" in row["compute"] and revision is None and status.get("phase") == "deleted":
+            if not dry_run:
+                row["state"] = "cleanup_pending"
+                manager._store(worker, row)
+            return True
         deadline = grant_deadline(manager, row)
         if "ttl_seconds" in row["compute"]:
             deadline = min(deadline, row["create_at"] + row["compute"]["ttl_seconds"])
@@ -348,6 +353,8 @@ def command(manager, action, worker, *, dry_run=False):
                 out = result(manager.home, worker, state="released", reason="lease_reconciled")
                 out["checkpoint"] = row["compute"].get("checkpoint")
                 out["retirement"] = {"phase": retired.get("phase"), "lease_absent": manager.record(worker) is None}
+                if retired.get("incomplete_copy"):
+                    out["retirement"]["incomplete_copy"] = retired["incomplete_copy"]
                 return out, 0
         if action == "reap":
             if row.get("state") != "cleanup_pending" and not undispatched(row):

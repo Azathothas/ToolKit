@@ -1277,14 +1277,14 @@ def local_summary(spec: ConfigSpec, sources: Sources | None = None) -> dict[str,
     }
 
 
-def guest_manifest(env, environment_id, *, expected=None):
-    digest = _read_text(SOURCE_DIR / "relay/dbrelay.sha256").split()[0]
+def guest_manifest(env, environment_id, *, expected=None, prior_relay=None):
+    digest = prior_relay or _read_text(SOURCE_DIR / "relay/dbrelay.sha256").split()[0]
     argv = [
         "/bin/sh",
         "-c",
         'export PATH="$HOME/.local/bin:$PATH"; exec /usr/bin/python3 -I -c "$@"',
         "manifest",
-        _read_text(SOURCE_DIR / "compute-manifest.py"),
+        _read_text(SOURCE_DIR / ("compute-manifest-plain.py" if prior_relay else "compute-manifest.py")),
         _read_text(SOURCE_DIR / "system-files.py"),
         "bake" if expected is None else "verify",
         digest,

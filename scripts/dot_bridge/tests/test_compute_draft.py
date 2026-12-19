@@ -969,3 +969,21 @@ def test_guest_discard_retries_original_id_and_requires_by_id_absence(lease):
     f.cfg.pop("draft")
     assert f.m.gc(recheck=HANDLE)["released"] == [HANDLE]
     assert f.m.record(HANDLE) is None and revisions == [1, 2]
+
+
+def test_existing_plain_publication_selects_bound_relay(lease, monkeypatch):
+    f = lease
+    script = f.cfg["install_script"] + "\n# reviewed prior recipe"
+    digest = hashlib.sha256(script.encode()).hexdigest()
+    relay = "e" * 64
+    monkeypatch.setitem(compute.PRIOR_PLAIN_RECIPES, digest, relay)
+    f.cfg["install_script"] = script
+    f.row["compute"]["publication"]["recipe"] = digest
+    f.m._store(HANDLE, f.row)
+    compute.access(f.m, HANDLE, f.row)
+    assert relay in f.m.service.execute.call_args_list[0].args[1]
+    compute.proof(f.m, HANDLE, f.row, running=True)
+    with pytest.raises(BridgeError):
+        compute.verify_publication(f.m, f.cfg["id"], f.cfg, f.row["compute"]["publication"], cloud.build_spec())
+    monkeypatch.setattr(f.m, "_wait", lambda *a, **kw: {"phase": "deleted"})
+    assert f.m.stop(HANDLE)["phase"] == "deleted"
