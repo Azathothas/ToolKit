@@ -445,6 +445,12 @@ def test_text_turn_confirms_settings_from_server_signals(fakes):
                 "threadTokenUsageUpdated",
                 threadId=thread,
                 turnId=turn,
+                tokenUsage={"last": {"inputTokens": 40}, "total": {"inputTokens": 200}},
+            ),
+            notif(
+                "threadTokenUsageUpdated",
+                threadId=thread,
+                turnId=turn,
                 tokenUsage={
                     "last": {"inputTokens": "100", "outputTokens": "5"},
                     "total": {"inputTokens": "300"},
@@ -467,7 +473,10 @@ def test_text_turn_confirms_settings_from_server_signals(fakes):
     c = session.confirmed
     assert c["effort"] == "xhigh" and c["effort_evidence"] == "configuration_update"
     assert c["context_window"] == 828400 and c["model_accepted"] is True and c["route"] == "dot_worker"
-    assert c["usage"]["input_tokens"] == 100 and c["usage"]["total"]["input_tokens"] == 300
+    assert c["usage"]["input_tokens"] == 140 and c["thread_total"]["input_tokens"] == 300
+    assert c["last_call_usage"]["input_tokens"] == 100
+    assert handle.last_call_usage == c["last_call_usage"] and handle.thread_total == c["thread_total"]
+    assert handle.usage == c["usage"]
     # Same effort again: no configurationUpdate, carried forward with its own evidence label.
     asb.script = lambda thread, turn, text: [done(thread, turn)]
     drain(session.start_turn("again", model="gpt-6.3-astra", effort="xhigh"))

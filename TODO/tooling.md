@@ -7972,3 +7972,153 @@ probe, garbage collection and file-block regressions.
 - MEASURED locally on 2026-12-18 with `doc_spec.listings()` and UTF-8 JSON. Eight stdio results measured 8,022 bytes. Eight HTTP results measured 7,989 to 8,040 bytes.
 - MEASURED locally on 2026-12-18 with the three integration shards: 5,541 passed, seven skipped and zero failures.
 - The manifests, failure decisions and counts are in `.tmp/t57/fix37/INT113-result.md`.
+
+## TOOL-102. Safe Windows update and repair (issue #144), gateway autostart with a self-disabling health check, and the shared-skill warning naming its source (issue #142)
+
+**Source** External issues #144 and #142, and the H6 reviews.
+**Category** tooling, **Priority** P1, **Effort** L, **Status** done
+
+---
+
+## Problem
+
+On Windows, `uv tool install --force` deletes the old tool environment in
+place. A dot_bridge process holding a file stopped the delete half way and
+left no working version. There was no single command to update and repair
+every client copy, and no way to start a gateway at logon.
+
+## Premise
+
+MEASURED on 2026-12-18 in isolated uv directories. With one file in the
+package held open, a forced install failed with os error 32 after deleting
+most of the package, and the launcher failed with `ModuleNotFoundError`.
+
+## Approach
+
+Install each release side by side and switch a version pointer only after
+the new launcher runs in `release_layout.py` and `updater.py`. Upgrade from
+0.1.13 through the installer without moving the old environment, swapping
+only the launchers in `upgrade_install.py`. Register autostart per profile
+in `autostart.py` and `user_scheduler.py`.
+
+## Consumers
+
+The tagged CLI, the Windows installer, Codex and Claude Code MCP clients, and
+the generated profile guides consume these contracts. See
+[Bridge installation](../docs/consumers.md).
+
+## Prove
+
+Run from `scripts/dot_bridge` in the project environment.
+
+```powershell
+.venv/Scripts/python.exe -m dot_bridge.docs --check
+.venv/Scripts/python.exe -m pytest -o addopts= -q tests/test_h6_update.py tests/test_h6b.py tests/test_h6c.py tests/test_h6d.py tests/test_h6_autostart.py
+```
+
+Require exit zero, complete documentation coverage and passing update,
+upgrade, recovery, autostart and junction regressions.
+
+## Closing
+
+**Closed 2026-12-18T13:50:00Z.** Assembled the 0.1.14 checkout for release.
+
+- MEASURED locally on 2026-12-18 (Kathmandu) with the documentation check: coverage 100%.
+- MEASURED locally on 2026-12-18 with `doc_spec.listings()` and UTF-8 JSON. Eight stdio results measured 8,022 bytes. Eight HTTP results measured 7,989 to 8,040 bytes.
+- MEASURED locally on 2026-12-18 with the three integration shards: 5,595 passed, seven skipped. Two shard-0 failures were explained: an installer embed check that ran during an edit and passes now, and a timing test that passes alone four times out of four.
+- MEASURED on 2026-12-18 in scratch uv directories: with a file held open, the upgrade from published 0.1.13 stopped before changing anything and 0.1.13 kept working. After release, the upgrade completed with 24 overlapping launches.
+- The results and reviews are in `.tmp/t57/fix36/H6-result.md` and `.tmp/t57/fix36/review/`.
+
+## TOOL-103. Windows installer under Windows PowerShell 5.1: deliver the upgrade helper intact
+
+**Source** The 0.1.14 local rollout through the release installer.
+**Category** tooling, **Priority** P1, **Effort** S, **Status** done
+
+---
+
+## Problem
+
+The 0.1.14 Windows installer pipes its embedded upgrade helper to Python.
+Under Windows PowerShell 5.1 that text can start with a byte-order mark, and
+the installer stopped with `SyntaxError: invalid character` before changing
+anything. That blocked the first upgrade from 0.1.13 for issue #144.
+
+## Premise
+
+MEASURED on 2026-12-18 on this PC. The 0.1.14 rollout ran the tag's
+installer with `powershell.exe` from a UTF-8 console and failed with that
+error, and 0.1.13 kept working. Run from a script, the installer's pipe block
+delivered a changed source when `$OutputEncoding` was UTF-8 with a mark.
+
+## Approach
+
+Set `$OutputEncoding` to UTF-8 without a mark before the pipe, and decode
+the helper with `utf-8-sig` so a mark that still arrives is dropped. Both
+changes are in `install.ps1`; the embedded helper is unchanged.
+
+## Consumers
+
+The Windows installer and anyone upgrading from 0.1.13 or 0.1.14 consume
+this path. See [Bridge installation](../docs/consumers.md).
+
+## Prove
+
+Run from `scripts/dot_bridge` in the project environment.
+
+```powershell
+.venv/Scripts/python.exe -m pytest -o addopts= -q tests/test_h6e.py tests/test_h6_update.py
+```
+
+Require exit zero. The test runs the installer's own pipe block under
+`powershell.exe` with the default encoding and with UTF-8 with a mark.
+
+## Closing
+
+**Closed 2026-12-18T14:40:00Z.** Assembled the 0.1.15 checkout for release.
+
+- MEASURED locally on 2026-12-18 with the pipe-block regression: the 0.1.14 block delivered a changed source under UTF-8 with a mark, and the fixed block delivered the exact helper in both cases.
+- MEASURED on 2026-12-18 in scratch uv directories: the fixed installer run by `powershell.exe` upgraded a scratch 0.1.13 install to 0.1.14 code and moved nothing aside.
+- MEASURED locally on 2026-12-18 with `doc_spec.listings()` and UTF-8 JSON. Eight stdio results measured 8,022 bytes. Eight HTTP results measured 7,989 to 8,040 bytes.
+
+## TOOL-104. Address-family racing, diagnostics with levels, honest network health and wire drift (issues #145 to #148); token accounting that matches the ledger (issues #149 to #151); and update repairs for client profiles (rest of issue #142)
+
+**Source** External issues #145 to #151 and #142, and the H9 and H10 reviews.
+**Category** tooling, **Priority** P1, **Effort** L, **Status** done
+
+---
+
+## Problem
+
+One reporter's outage, an IPv6 path that black-holed connections, showed four gaps. Connections stalled until the TCP timeout. There was no way to raise diagnostics. Health checks reported success while turns failed, and the wire-drift counter dropped useful names. The same reporter found that the Dot activity block counted no MCP worker tokens, that long multi-call turns were priced at the long-context tier from their cumulative input, and three smaller reporting gaps. `dot_bridge update` still did not repair Claude Code profiles.
+
+## Premise
+
+MEASURED on 2026-12-18 on this PC with a simulated IPv6 black hole. Before the change a request waited for the connect timeout; after it, the first call took 252.6 ms and the next new client 2.1 ms. The reporter's ledger example (87 calls, 17,439,758 cumulative input, peak 231,801) was priced at the 272k tier.
+
+## Approach
+
+Race resolved addresses by family in one shared connector (`network.py`) and remember the winner per host. Add log levels and a rotating log with redaction (`rpc_log.py`), a credential-free network sample (`network_health.py`), and bounded drift labels. Key the activity block on the logical request, price each call by its own prompt tier, and report turn usage from the meter. Let `update` repair managed Claude Code profiles bound to its Codex homes (`update_clients.py`) and accept PATH wrappers that run the same install.
+
+## Consumers
+
+The CLI, the MCP server, the gateway, Codex and Claude Code clients, and the generated profile guides consume these contracts. See [Bridge installation](../docs/consumers.md).
+
+## Prove
+
+Run from `scripts/dot_bridge` in the project environment, with no `CLAUDE*` variable set.
+
+```powershell
+.venv/Scripts/python.exe -m dot_bridge.docs --check
+.venv/Scripts/python.exe -m pytest -o addopts= -q tests/test_fix38_h9.py tests/test_fix38_h9c.py tests/test_fix38_h9d.py tests/test_h10.py tests/test_h10c.py tests/test_h10d.py
+```
+
+Require exit zero, complete documentation coverage and passing network, logging, health, drift, accounting and client-repair regressions.
+
+## Closing
+
+**Closed 2026-12-19T00:20:00Z.** Assembled the 0.1.16 checkout for release.
+
+- MEASURED locally on 2026-12-19 (Kathmandu) with the documentation check: coverage 100%.
+- MEASURED locally on 2026-12-19 with `doc_spec.listings()` and UTF-8 JSON. Eight stdio results measured 8,022 bytes. Eight HTTP results measured 7,989 to 8,040 bytes.
+- MEASURED locally on 2026-12-18 with three serial shards of the full suite: 6,140 passed and 26 skipped, with two failures that were regressions of the merge. Both are fixed: the compact agent view again omits the per-tier pricing detail, and the provider usage sentence is restored beside the new tier sentence.
+- The reviews and results are in `.tmp/t57/fix36/review/rev-h9.md`, `rev-h10.md`, `.tmp/t57/fix38/` and `.tmp/t57/fix39/`.

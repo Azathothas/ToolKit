@@ -328,6 +328,7 @@ def test_64_document_rows_name_their_absolute_targets(project, capsys, tmp_path)
 # Commands that need a live account, a server, a remote host or a running process. Reviewed: each emits
 # through _emit or its own JSON writer when it runs. A new command must join one of the two lists.
 NOT_OFFLINE = {
+    "update",  # Resolves the target against the repository releases, including in preview.
     "acceptance", "acp", "activity", "automations", "cloudenv", "computer", "computers", "contract", "delegate",
     "download", "elicitation", "env", "environment", "exec", "exec-recorder", "fleet", "gateway", "install-provider",
     "list", "logs", "mark-read", "mcp", "mcp-probe", "models", "plugins", "project", "quota", "react", "read",

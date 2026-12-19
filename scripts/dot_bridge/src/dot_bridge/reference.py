@@ -113,6 +113,20 @@ Run `dot_bridge status` for provider and gateway details. Check quotas, MCP entr
 Use `dot_bridge status --json` for scripts. Inspect partial or stale data before acting.
 Use `dot_bridge status --live` to check the recorded loopback listener only. This check gives no remaining balance.
 
+Run `dot_bridge doctor --network` for fresh DNS, TCP and TLS timings.
+Samples follow proxy settings. Authenticated proxies skip the credential-free sample.
+Use `--address-family 4` or `--address-family 6` to compare families.
+Live doctor treats sample failures as advisories.
+
+Gateway status and /readyz report cached timings by family.
+Sample failures never change readiness.
+
+Use `--log-level debug` for RPC timings. Warnings also reach stderr.
+MCP and gateway diagnostics rotate under .dot_bridge/logs.
+Doctor and status report MCP and gateway log paths.
+Contract reports response-header wait as server_ms.
+Use `dot_bridge contract --slow-limit 0` for functional checks alone.
+
 A local snapshot gives partial results. It cannot confirm authenticated health or account capacity.
 Cached Codex windows become stale after reset or one hour.
 Check the version with `dot_bridge -V` or `dot_bridge --version`.
@@ -1030,8 +1044,27 @@ MANUAL_ROWS = (
     ),
     (
         "Run `dot_bridge analytics --since 1h` or",
-        "Run `dot_bridge analytics --since 1h --json` for `failures.by_stage` and `failures.top_causes`. "
-        "Use `dot_bridge logs review --since 1h` for a local review. Records without a stage use `unknown`.",
+        "Run `dot_bridge analytics --since 1h --json` for failure stages and causes. "
+        "Inspect `failures.by_stage` and `failures.top_causes`. "
+        "Records without a stage use `unknown`. "
+        "Review failures with `dot_bridge logs review --since 1h`. "
+        "That report includes diagnostic levels and dated wire drift.\n\n"
+        "Run `dot_bridge doctor --network` for fresh family timings. "
+        "Samples measure DNS, TCP and verified TLS. "
+        "Samples follow proxy settings and skip proxies requiring credentials. "
+        "Live doctor treats sample failures as advisories. "
+        "Gateway status and /readyz report the latest background sample. "
+        "Sample failures never change readiness.\n\n"
+        "Contract reports response-header wait as server_ms. "
+        "Use `dot_bridge contract --slow-limit 0` for functional checks alone. "
+        "Compare `--address-family 4` and `--address-family 6` with automatic racing. "
+        "Select `system` for the native connector.\n\n"
+        "Use `--log-level debug` for RPC phase timings. "
+        "MCP and gateway diagnostics rotate under .dot_bridge/logs. "
+        "Warnings also reach stderr. Use global `--log-file -` for stderr. "
+        "Use `--log-file inherit` for existing handlers.\n\n"
+        "Place the global log path before `serve`. "
+        "The existing `serve --log-file` option selects the access log.",
     ),
     (
         "| Staging total |",

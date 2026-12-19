@@ -30,6 +30,17 @@ class Failure:
 
 
 ENVIRONMENT = {
+    "DOT_BRIDGE_ADDRESS_FAMILY": Environment(
+        "network",
+        "TCP address family: auto races IPv6 and IPv4, pin 4 or 6, or use system for native sequential connections",
+    ),
+    "DOT_BRIDGE_LOG_LEVEL": Environment("rpc_log", "Diagnostic level: error, warning (default), info, debug, trace"),
+    "DOT_BRIDGE_LOG_FILE": Environment(
+        "rpc_log", "Rotating log path, - for stderr or inherit for the existing Python logging configuration"
+    ),
+    "XDG_CONFIG_HOME": Environment("user_scheduler", "systemd user unit directory"),
+    "UV_TOOL_DIR": Environment("updater", "Version-specific uv tool environment"),
+    "UV_TOOL_BIN_DIR": Environment("updater", "Version-specific uv launchers"),
     "PROCESSOR_ARCHITECTURE": Environment("install.ps1", "Windows architecture"),
     "PROCESSOR_ARCHITEW6432": Environment("install.ps1", "Native Windows architecture under emulation"),
     "ALLUSERSPROFILE": Environment("PS", "Clean mode session copy as ALLUSERSPROFILE", False),
@@ -187,6 +198,10 @@ ENVIRONMENT = {
     "DOT_BRIDGE_TS_DERP_WS_STOCK": Environment("tailnet_worker", "Stock relay mode, on", False),
     "DOT_BRIDGE_TS_OAUTH_FILE": Environment("tailnet_worker", "Fallback for DOT_BRIDGE_TS_CREDENTIAL_FILE", True),
     "DOT_BRIDGE_TS_TAG": Environment("tailnet_worker", "Tag selection, tag:dot-cloud-workers", False),
+    "DOT_BRIDGE_PRICING_BASIS": Environment(
+        "usage_sources",
+        "Bridge pricing: per-call (default), cumulative (legacy report), or base (legacy Desktop rate basis only)",
+    ),
     "DOT_BRIDGE_UV_ARGS": Environment("dot_bridge.ps1", "Internal argument channel for the launcher", False),
     "DOT_BRIDGE_WIRE_FILE": Environment("wire", "Wire override path", False),
     "DOT_BRIDGE_WORKER_EFFORT": Environment("supervise", "Worker override before general effort", False),
@@ -273,6 +288,30 @@ ENVIRONMENT = {
     "no_proxy": Environment("rootbox", "Proxy pass-through, literal case", False),
 }
 FILES = {
+    "uv/dot-bridge/.bridge-versions/": FileFamily(
+        "uv/dot-bridge/.bridge-versions/",
+        "Install",
+        "updater",
+        "Verified release directories, selection and interrupted-update recovery",
+    ),
+    "~/.local/state/dot_bridge/autostart/": FileFamily(
+        "~/.local/state/dot_bridge/autostart/",
+        "Profile",
+        "user_scheduler",
+        "Scheduled health check and registration receipt",
+    ),
+    "uv/.dot-bridge-install-*/": FileFamily(
+        "uv/.dot-bridge-install-*/", "Install", "upgrade_install", "Verified Windows bootstrap generations"
+    ),
+    "uv/.dot-bridge-active": FileFamily(
+        "uv/.dot-bridge-active", "Install", "upgrade_install", "Current Windows bootstrap generation"
+    ),
+    "uv/.dot-bridge-rollback/": FileFamily(
+        "uv/.dot-bridge-rollback/",
+        "Install",
+        "upgrade_install",
+        "Windows bootstrap transaction owner and launcher rollback plan",
+    ),
     "~/.cg_profiles.json": FileFamily(
         "~/.cg_profiles.json",
         "Profile",
@@ -778,6 +817,9 @@ FILES = {
         "D/pools/*/affinity.sqlite3*", "Gateway", "affinity", "Private routing state and journals"
     ),
     "D/pools/*/*.lock": FileFamily("D/pools/*/*.lock", "Gateway", "pool", "Conversation, retry and probe locks"),
+    "D/claude-profiles/{root-hash}.json": FileFamily(
+        "D/claude-profiles/{root-hash}.json", "Setup and client", "hosts", "Claude Code user config directory"
+    ),
     "D/workers/registry.json": FileFamily(
         "D/workers/registry.json", "Workers and cloud", "worker_plane", "Worker registry"
     ),
@@ -800,6 +842,11 @@ FILES = {
     "D/workers/strategies.json": FileFamily(
         "D/workers/strategies.json", "Workers and cloud", "worker_plane", "Strategy results"
     ),
+    "D/network-health.json": FileFamily(
+        "D/network-health.json", "Gateway", "network_health", "Latest credential-free TCP/TLS sample"
+    ),
+    "D/logs/bridge.log.lock": FileFamily("D/logs/bridge.log.lock", "Diagnostics", "rpc_log", "Log rotation lock"),
+    "D/logs/bridge.log": FileFamily("D/logs/bridge.log", "Diagnostics", "rpc_log", "Rotating diagnostic log"),
     "D/workers/drift.json": FileFamily(
         "D/workers/drift.json", "Workers and cloud", "worker_plane", "Protocol drift counts"
     ),
@@ -1448,6 +1495,10 @@ def _checked(name):
 
 
 class ProcessInputs:
+    def set(self, name, value):
+        env = inputs.get()
+        (os.environ if env is None else env)[_checked(name)] = value
+
     def get(self, name, default=None):
         env = inputs.get()
         return (os.environ if env is None else env).get(_checked(name), default)

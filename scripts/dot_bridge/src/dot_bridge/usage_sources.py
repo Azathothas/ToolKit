@@ -81,6 +81,29 @@ class UsageRecord:
     cache_known: bool = True
     measured_input: int | None = None
     legacy: bool = False
+    tier_tokens: dict | None = None
+
+    def cost(self, book):
+        if self.total != self.input + self.cached_input + self.cache_write + self.output:
+            return None
+        if isinstance(self.tier_tokens, dict) and self.tier_tokens:
+            from .pricing import merge_buckets
+
+            checked = {}
+            merge_buckets(checked, [{"tier_tokens": self.tier_tokens}])
+            buckets = checked.get("tier_tokens", {})
+            if buckets and sum(sum(b.values()) for b in buckets.values()) == self.total:
+                costs = [book.cost(self.model, ctx_tier=int(t), cache_write_1h=0, **b) for t, b in buckets.items()]
+                return sum(costs) if all(value is not None for value in costs) else None
+        return book.cost(
+            self.model,
+            input_tokens=self.input,
+            cache_read=self.cached_input,
+            cache_write=self.cache_write,
+            cache_write_1h=self.cache_write_1h,
+            output=self.output,
+            ctx_tier=self.ctx_tier or 0,
+        )
 
     def to_dict(self) -> dict[str, Any]:
         return {k: getattr(self, k) for k in self.__slots__}
@@ -617,6 +640,166 @@ def read_codex(homes: list[CodexHome], index: UsageIndex) -> CodexScan:
 # --------------------------------------------------------------------------- bridge ledger
 
 
+DOT_LEDGER_PLANES = frozenset({"worker", "dot_worker", "dot_worker_shared", "room"})
+
+
+def historical_peaks(home, rows):
+    """Join pre-bucket worker receipts by exact submission digest, within this home."""
+    missing = {
+        r["submission_digest"]
+        for r in rows
+        if r.get("submission_digest")
+        and r.get("input_tokens")
+        and r.get("model_calls") != 1
+        and not r.get("tier_tokens")
+        and r.get("peak_input_tokens") is None
+        and not r.get("context")
+    }
+    peaks = {}
+    if not missing:
+        return peaks
+    for path in (Path(home) / STATE_DIR_NAME / "agents").glob("*.json"):
+        if len(path.stem) != 64 or any(c not in "0123456789abcdef" for c in path.stem) or path.is_symlink():
+            continue
+        try:
+            turns = json.loads(path.read_bytes())["turns"]
+            for turn in turns:
+                confirmed = (turn.get("settings") or {}).get("confirmed") or {}
+                members = turn.get("submission_evidence") or {}
+                observed = {}
+                for name, receipt in members.items():
+                    key = response_digest(receipt.get("submission_id") or "")
+                    if key in missing:
+                        context = confirmed.get(name, {}).get("context") or {}
+                        observed.setdefault(key, []).append(context.get("peak_input_tokens"))
+                for key, values in observed.items():
+                    if all(type(v) is int and v >= 0 for v in values):
+                        peaks[key] = max(values)
+                        missing.discard(key)
+        except (OSError, TypeError, KeyError, AttributeError, ValueError):
+            continue
+        if not missing:
+            break
+    return peaks
+
+
+def bridge_record(rec, profile, peaks=None):
+    plane = str(rec.get("plane") or "unknown")
+    tkey = hash_id(rec.get("turn_id"))
+    skey = hash_id(rec.get("thread_id"))
+    raw_in = _int(rec.get("input_tokens"))
+    cached = 0 if rec.get("estimated_tokens") else min(_int(rec.get("cached_input_tokens")), raw_in)
+    cw = min(_int(rec.get("cache_write_tokens")), max(0, raw_in - cached))
+    inp = raw_in - cached - cw
+    out = _int(rec.get("output_tokens"))
+    if not (raw_in or out or rec.get("total_tokens")):
+        return None
+    context = rec.get("context")
+    peak = rec.get("peak_input_tokens")
+    if peak is None and isinstance(context, dict):
+        peak = context.get("peak_input_tokens")
+    if peak is None and peaks:
+        peak = peaks.get(rec.get("submission_digest"))
+    if type(peak) is not int or peak < 0:
+        peak = raw_in if rec.get("model_calls") == 1 else None
+    buckets = rec.get("tier_tokens")
+    basis = bridge_env.get("DOT_BRIDGE_PRICING_BASIS", "per-call")
+    if basis in ("cumulative", "base"):
+        peak, buckets = (raw_in if basis == "cumulative" else 0), None
+    elif basis != "per-call":
+        from .errors import ValidationError
+
+        raise ValidationError("DOT_BRIDGE_PRICING_BASIS accepts per-call, cumulative, or base.")
+    return UsageRecord(
+        ts=str(rec.get("ts") or ""),
+        source="bridge",
+        profile=str(rec.get("profile") or profile),
+        model=str(rec.get("model") or "").strip() or UNKNOWN_MODEL,
+        effort=str(rec["effort"]) if rec.get("effort") else None,
+        route=plane,
+        input=inp,
+        cached_input=cached,
+        cache_write=cw,
+        output=out,
+        reasoning=_int(rec["reasoning_tokens"]) if rec.get("reasoning_tokens") is not None else None,
+        total=_int(rec.get("total_tokens")) or raw_in + out,
+        response_key=rec.get("response_digest") or "",
+        legacy=not (rec.get("response_digest") or rec.get("submission_digest")),
+        cache_known=rec.get("cached_input_tokens") is not None and not rec.get("estimated_tokens"),
+        measured_input=rec.get("measured_input_tokens"),
+        session_key=skey,
+        turn_key=tkey,
+        ctx_tier=context_tier(peak) if peak is not None else 0 if rec.get("input_tokens") is not None else None,
+        tier_tokens=buckets,
+        estimated=bool(rec.get("estimated_tokens")),
+    )
+
+
+def month_bounds(ts: float) -> tuple[int, int]:
+    """(start, end) epoch seconds of the UTC calendar month holding `ts`."""
+    day = dt.datetime.fromtimestamp(ts, dt.UTC)
+    start = dt.datetime(day.year, day.month, 1, tzinfo=dt.UTC)
+    end = dt.datetime(day.year + (day.month == 12), day.month % 12 + 1, 1, tzinfo=dt.UTC)
+    return int(start.timestamp()), int(end.timestamp())
+
+
+def monthly_dot_estimate(home, start=None):
+    from .pricing import load_pricebook
+
+    start, end = month_bounds(time.time() if start is None else start)
+    from .errors import ValidationError
+
+    window = {"start": _iso_from_epoch(start), "end": _iso_from_epoch(end)}
+    try:
+        if bridge_env.get("DOT_BRIDGE_PRICING_BASIS", "per-call") not in ("per-call", "cumulative", "base"):
+            raise ValidationError("DOT_BRIDGE_PRICING_BASIS accepts per-call, cumulative, or base.")
+        book = load_pricebook(Path(home) / ".dot_bridge", offline=True)
+    except (ValidationError, OSError) as exc:
+        return {"cost_usd": None, "status": "unavailable", "window": window, "error": str(exc)}
+    costs = []
+    unpriced = False
+    # Resolve terminal replays before applying the window, as the usage report does.
+    rows = [
+        row
+        for row in AnalyticsLedger(Path(home)).read_records()
+        if row.get("plane") in DOT_LEDGER_PLANES
+        and not row.get("probe")
+        and (at := _epoch_from_iso(row.get("ts"))) is not None
+        and start <= at < end
+    ]
+    peaks = historical_peaks(home, rows)
+    without_tier_evidence = 0
+    for row in rows:
+        executed = row.get("status") in ("completed", "tool_pause") or any(
+            row.get(k) for k in ("turn_id", "model_calls", "server_duration_ms")
+        )
+        if row.get("usage_partial") or (
+            row.get("usage_known") is False and executed and row.get("status") != "started"
+        ):
+            unpriced = True
+        if rec := bridge_record(row, "default", peaks):
+            cost = rec.cost(book)
+            if cost is None:
+                unpriced = True
+            else:
+                costs.append(cost)
+                context = row.get("context")
+                if (
+                    row.get("model_calls") != 1
+                    and not row.get("tier_tokens")
+                    and row.get("peak_input_tokens") is None
+                    and not (isinstance(context, dict) and context.get("peak_input_tokens") is not None)
+                    and row.get("submission_digest") not in peaks
+                ):
+                    without_tier_evidence += 1
+    return {
+        "rows_without_tier_evidence": without_tier_evidence,
+        "cost_usd": round(sum(costs), 6) if costs else None,
+        "status": ("partial" if unpriced else "estimated") if costs else "unavailable",
+        "window": window,
+    }
+
+
 def read_bridge(codex_home: Path, profile: str) -> tuple[list[UsageRecord], ScanStats]:
     """Read all ledger usage. Only the combined report can remove matched responses."""
     stats = ScanStats()
@@ -625,42 +808,11 @@ def read_bridge(codex_home: Path, profile: str) -> tuple[list[UsageRecord], Scan
     stats.ledger_rows = ledger.read_records(scope=stats.scope)
     if not stats.ledger_rows and not stats.scope.get("segments") and not stats.scope.get("read_error"):
         stats.scope["missing"] = True
+    peaks = historical_peaks(codex_home, stats.ledger_rows)
     for rec in stats.ledger_rows:
         stats.files_total = 1
-        plane = str(rec.get("plane") or "unknown")
-        tkey = hash_id(rec.get("turn_id"))
-        skey = hash_id(rec.get("thread_id"))
-        raw_in = _int(rec.get("input_tokens"))
-        cached = 0 if rec.get("estimated_tokens") else min(_int(rec.get("cached_input_tokens")), raw_in)
-        cw = min(_int(rec.get("cache_write_tokens")), max(0, raw_in - cached))
-        inp = raw_in - cached - cw
-        out = _int(rec.get("output_tokens"))
-        if not (raw_in or out or rec.get("total_tokens")):
-            continue
-        records.append(
-            UsageRecord(
-                ts=str(rec.get("ts") or ""),
-                source="bridge",
-                profile=str(rec.get("profile") or profile),
-                model=str(rec.get("model") or "").strip() or UNKNOWN_MODEL,
-                effort=str(rec["effort"]) if rec.get("effort") else None,
-                route=plane,
-                input=inp,
-                cached_input=cached,
-                cache_write=cw,
-                output=out,
-                reasoning=_int(rec["reasoning_tokens"]) if rec.get("reasoning_tokens") is not None else None,
-                total=_int(rec.get("total_tokens")) or raw_in + out,
-                response_key=rec.get("response_digest") or "",
-                legacy=not (rec.get("response_digest") or rec.get("submission_digest")),
-                cache_known=rec.get("cached_input_tokens") is not None and not rec.get("estimated_tokens"),
-                measured_input=rec.get("measured_input_tokens"),
-                session_key=skey,
-                turn_key=tkey,
-                ctx_tier=context_tier(raw_in) if rec.get("input_tokens") is not None else None,
-                estimated=bool(rec.get("estimated_tokens")),
-            )
-        )
+        if record := bridge_record(rec, profile, peaks):
+            records.append(record)
     return records, stats
 
 

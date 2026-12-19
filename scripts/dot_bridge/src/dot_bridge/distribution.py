@@ -32,7 +32,9 @@ def resource(name: str) -> Path:
 def installed_command() -> Path:
     """Use the public shim recorded by uv, preserving the symlink on POSIX."""
     filename = "dot_bridge.exe" if os.name == "nt" else "dot_bridge"
-    receipt = Path(sys.prefix) / "uv-receipt.toml"
+    from .release_layout import install_root
+
+    receipt = install_root() / "uv-receipt.toml"
     if receipt.is_file():
         with receipt.open("rb") as stream:
             entries = tomllib.load(stream)["tool"]["entrypoints"]
@@ -84,4 +86,9 @@ def version_info() -> dict[str, str]:
     source = CHECKOUT.get("root") or vcs.get("requested_revision") or vcs.get("commit_id")
     if not source:
         source = url2pathname(url.path) if url.scheme == "file" else str(DIST.locate_file(""))
-    return {"version": __version__, "source": source, "install": "checkout" if CHECKOUT else "tool"}
+    return {
+        "version": __version__,
+        "source": source,
+        "install": "checkout" if CHECKOUT else "tool",
+        "launcher": str(installed_command().resolve()),
+    }

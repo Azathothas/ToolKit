@@ -1152,6 +1152,7 @@ def test_u02_join_prices_effective_model_and_raw_input(tmp_path, rollout_model, 
         status="completed",
         model="model-b",
         response_id="answer",
+        model_calls=1,
         usage=_u(raw_input, cached, 10),
     )
     prices = []

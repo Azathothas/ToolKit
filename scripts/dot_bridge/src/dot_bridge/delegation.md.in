@@ -39,6 +39,11 @@ It holds new worker requests until reset. Without a clock, it allows one probe a
 Use `force=true` on `agent_spawn` or `agent_send` to try once despite the local refusal. This can spend Dot credits.
 Check admission before resending. A refusal gives no remaining balance.
 
+Worker probes report turn totals in `confirmed.usage`.
+Read `last_call_usage` for the final request.
+Thread totals in `thread_total` include inherited history.
+Quota estimates cover the current UTC calendar month.
+
 ## Spawn
 
 ```text

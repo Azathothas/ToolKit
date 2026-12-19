@@ -289,7 +289,10 @@ class ExecWsProxy:
         self.writer.write({"ts": utc_now_ms_iso(), "kind": "connect", "conn": conn_id, "upstream": self.upstream_url})
 
         try:
-            upstream_ws = await ws_async_connect(
+            from .network import async_websocket
+
+            upstream_ws = await async_websocket(
+                ws_async_connect,
                 self.upstream_url,
                 open_timeout=15.0,
                 proxy=None,

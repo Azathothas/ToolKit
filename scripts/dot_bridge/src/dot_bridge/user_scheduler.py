@@ -1,0 +1,320 @@
+# SPDX-License-Identifier: 0BSD
+"""Per-user scheduler adapters and the standalone health check installed outside the uv environment."""
+
+import csv
+import hashlib
+import io
+import json
+import os
+import plistlib
+import subprocess
+import sys
+import tempfile
+import time
+import xml.etree.ElementTree as ET
+import zipfile
+from pathlib import Path
+from xml.sax.saxutils import escape
+
+TASK_NS = "http://schemas.microsoft.com/windows/2004/02/mit/task"
+
+
+def run(argv, *, check=True):
+    result = subprocess.run(argv, capture_output=True, text=True, errors="replace")
+    if check and result.returncode:
+        raise OSError(result.stderr.strip() or f"{argv[0]} exited {result.returncode}")
+    return result
+
+
+def user_id(home):
+    return "dot-bridge-" + hashlib.sha256(os.fsencode(os.path.normcase(str(home)))).hexdigest()[:24]
+
+
+def state_dir(name):
+    return (Path.home() / ".local/state") / "dot_bridge/autostart" / name
+
+
+def settings(home, launcher):
+    name = user_id(home)
+    path = state_dir(name)
+    python = Path(sys.base_prefix) / ("python.exe" if os.name == "nt" else "bin/python3")
+    from .registry import process as bridge_env
+
+    return {
+        "unit_config": bridge_env.get("XDG_CONFIG_HOME") or str(Path.home() / ".config"),
+        "name": name,
+        "home": str(home),
+        "launcher": str(launcher),
+        "python": str(python.absolute()),
+        "helper": str(path / "check.py"),
+    }
+
+
+def arguments(spec):
+    return [spec["python"], "-IB", spec["helper"], spec["home"], spec["launcher"]]
+
+
+def atomic(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as out:
+        tmp = Path(out.name)
+        try:
+            out.write(data)
+        except BaseException:
+            out.close()
+            tmp.unlink()
+            raise
+    try:
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def units(spec):
+    name = spec["name"]
+    command = arguments(spec)
+    if sys.platform == "darwin":
+        plist = {"Label": name, "ProgramArguments": command, "RunAtLoad": True, "StartInterval": 300}
+        return {Path.home() / f"Library/LaunchAgents/{name}.plist": plistlib.dumps(plist)}
+    root = Path(spec["unit_config"]) / "systemd/user"
+
+    def quote(value):
+        if any(ord(c) < 32 for c in value):
+            raise ValueError("Invalid control character in user unit path.")
+        return '"' + value.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%").replace("$", "$$") + '"'
+
+    line = " ".join(quote(a) for a in command)
+    return {
+        root
+        / (
+            name + ".service"
+        ): f"[Unit]\nDescription=dot_bridge gateway check\n[Service]\nType=oneshot\nExecStart={line}\n".encode(),
+        root / (name + ".timer"): (
+            b"[Unit]\nDescription=dot_bridge gateway schedule\n[Timer]\nOnStartupSec=5s\n"
+            b"OnUnitActiveSec=5min\n[Install]\nWantedBy=timers.target\n"
+        ),
+    }
+
+
+def win_xml(spec):
+    account, sid = next(csv.reader(io.StringIO(run(["whoami", "/user", "/fo", "csv", "/nh"]).stdout)))
+    exe, *args = arguments(spec)
+    return f"""<Task version="1.2" xmlns="{TASK_NS}">
+<RegistrationInfo><Description>{spec["name"]}</Description></RegistrationInfo>
+<Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{escape(account)}</UserId></LogonTrigger>
+<TimeTrigger><Repetition><Interval>PT5M</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition>
+<StartBoundary>2020-01-01T00:00:00</StartBoundary><Enabled>true</Enabled></TimeTrigger></Triggers>
+<Principals><Principal id="User"><UserId>{sid}</UserId><LogonType>InteractiveToken</LogonType>
+<RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+<Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+<DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+<StartWhenAvailable>true</StartWhenAvailable><Enabled>true</Enabled></Settings>
+<Actions Context="User"><Exec><Command>{escape(exe)}</Command>
+<Arguments>{escape(subprocess.list2cmdline(args))}</Arguments></Exec></Actions></Task>"""
+
+
+def task_xml(name):
+    # A missing task is distinct from a scheduler or access failure.
+    script = (
+        "$ErrorActionPreference='Stop'; $s=New-Object -ComObject Schedule.Service; $s.Connect(); "
+        "try { $s.GetFolder('\\').GetTask('" + name + "').Xml } catch { "
+        "if ($_.Exception.GetBaseException().HResult -eq -2147024894) { exit 3 }; throw }"
+    )
+    result = run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script], check=False)
+    if result.returncode == 3:
+        return None
+    if result.returncode:
+        raise OSError(result.stderr.strip())
+    return ET.fromstring(result.stdout)
+
+
+def fields(xml):
+    def get(path):
+        return xml.findtext(path, namespaces={"": TASK_NS})
+
+    return [
+        get(k)
+        for k in (
+            "RegistrationInfo/Description",
+            "Actions/Exec/Command",
+            "Actions/Exec/Arguments",
+            "Triggers/LogonTrigger/UserId",
+            "Triggers/TimeTrigger/Repetition/Interval",
+            "Principals/Principal/RunLevel",
+            "Principals/Principal/LogonType",
+            "Triggers/LogonTrigger/Enabled",
+            "Triggers/TimeTrigger/Enabled",
+            "Settings/Enabled",
+            "Principals/Principal/UserId",
+            "Triggers/TimeTrigger/StartBoundary",
+        )
+    ]
+
+
+def inspect(spec):
+    name = spec["name"]
+    if sys.platform == "win32":
+        actual = task_xml(name)
+        if actual is None:
+            return False, False
+        expected = fields(ET.fromstring(win_xml(spec)))
+        observed = fields(actual)
+        if observed[3]:
+            observed[3] = observed[3].casefold()
+        expected[3] = expected[3].casefold()
+        # The scheduler omits enabled=true and LeastPrivilege when exporting defaults.
+        for i, default in ((5, "LeastPrivilege"), (7, "true"), (8, "true"), (9, "true")):
+            observed[i] = observed[i] or default
+        return True, (
+            observed != expected
+            or len(actual.findall("{" + TASK_NS + "}Actions/*")) != 1
+            or len(actual.findall("{" + TASK_NS + "}Triggers/*")) != 2
+        )
+    files = units(spec)
+    present = any(path.exists() for path in files)
+    if sys.platform == "darwin":
+        live = run(["launchctl", "print", f"gui/{os.getuid()}/{name}"], check=False).returncode == 0
+    else:
+        timer = name + ".timer"
+        live = run(["systemctl", "--user", "is-enabled", timer], check=False).returncode == 0
+        live = live and run(["systemctl", "--user", "is-active", timer], check=False).returncode == 0
+    return present or live, not live or any(
+        not path.is_file() or path.read_bytes() != data for path, data in files.items()
+    )
+
+
+def enable(spec, existing):
+    name = spec["name"]
+    if sys.platform == "win32":
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "task.xml"
+            path.write_text(win_xml(spec), encoding="utf-16")
+            run(["schtasks.exe", "/Create", "/TN", name, "/XML", str(path), *(["/F"] if existing else [])])
+        return
+    files = units(spec)
+    for path, data in files.items():
+        atomic(path, data)
+    if sys.platform == "darwin":
+        domain = f"gui/{os.getuid()}"
+        if existing:
+            run(["launchctl", "bootout", f"{domain}/{name}"], check=False)
+        run(["launchctl", "bootstrap", domain, str(next(iter(files)))])
+    else:
+        run(["systemctl", "--user", "daemon-reload"])
+        run(["systemctl", "--user", "enable", "--now", name + ".timer"])
+
+
+def disable(spec):
+    name = spec["name"]
+    if sys.platform == "win32":
+        if task_xml(name) is not None:
+            run(["schtasks.exe", "/Delete", "/TN", name, "/F"])
+    else:
+        files = units(spec)
+        if sys.platform != "darwin" and any(path.exists() for path in files):
+            run(["systemctl", "--user", "disable", "--now", name + ".timer"])
+        for path in files:
+            path.unlink(missing_ok=True)
+        if sys.platform != "darwin":
+            run(["systemctl", "--user", "daemon-reload"])
+    root = state_dir(name)
+    for filename in ("check.py", "receipt.json", "failures.json"):
+        (root / filename).unlink(missing_ok=True)
+    if root.exists():
+        root.rmdir()
+    if root.parent.is_dir() and not any(root.parent.iterdir()):
+        try:
+            root.parent.rmdir()
+        except OSError:
+            pass  # Another profile may have registered concurrently.
+    if sys.platform == "darwin" and inspect(spec)[0]:
+        run(["launchctl", "bootout", f"gui/{os.getuid()}/{name}"])
+
+
+def missing_interpreter(launcher):
+    try:
+        with zipfile.ZipFile(launcher) as archive:
+            line = archive.read("__main__.py").splitlines()[0]
+        if line.startswith(b"#!"):
+            interpreter = Path(os.fsdecode(line[2:]).strip('"'))
+            if interpreter.is_absolute():
+                try:
+                    interpreter.stat()
+                except FileNotFoundError:
+                    return True
+    except (OSError, KeyError, IndexError, zipfile.BadZipFile):
+        pass
+    return False
+
+
+def check(home, launcher):
+    try:
+        spec = json.loads((state_dir(user_id(home)) / "receipt.json").read_bytes())
+    except FileNotFoundError:
+        return 0  # A queued invocation can outlive successful removal.
+    if spec["launcher"] != str(launcher) or spec["home"] != str(home) or user_id(home) != spec["name"]:
+        raise ValueError("Gateway registration identity changed.")
+    failures = state_dir(spec["name"]) / "failures.json"
+    permanent = False
+    try:
+        version = subprocess.run([launcher, "version", "--json"], capture_output=True, text=True, timeout=30)
+        if version.returncode:
+            detail = version.stderr.strip() or version.stdout.strip() or f"version exited {version.returncode}"
+            lower = detail.lower()
+            transient = any(
+                word in lower
+                for word in ("sharing violation", "being used", "access is denied", "winerror 32", "busy", "timed out")
+            )
+            permanent = not transient and (
+                "modulenotfounderror" in lower
+                or "no module named" in lower
+                or ("failed to canonicalize" in lower and missing_interpreter(launcher))
+                or "wrong install root" in lower
+            )
+            raise ValueError(detail)
+        if not json.loads(version.stdout)["version"]:
+            raise ValueError("Empty launcher version")
+    except (OSError, ValueError, TypeError, KeyError, subprocess.TimeoutExpired) as exc:
+        permanent = permanent or isinstance(exc, FileNotFoundError)
+        print(f"Gateway version probe failed: {exc}", file=sys.stderr)
+        if permanent:
+            now = time.time()
+            try:
+                previous = json.loads(failures.read_bytes())
+                count, first = int(previous["count"]), float(previous["first"])
+                if not (count >= 1 and 0 < first <= now):
+                    raise ValueError("invalid probe history")
+            except (FileNotFoundError, ValueError, KeyError, TypeError):
+                count, first = 0, now
+            atomic(failures, json.dumps({"count": count + 1, "first": first}).encode())
+            print(
+                "reinstall dot_bridge: uv tool install --force --python 3.13 "
+                '"git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.14#subdirectory=scripts/dot_bridge"',
+                file=sys.stderr,
+            )
+            if count + 1 >= 3 and now - first >= 1800:
+                disable(spec)
+        else:
+            failures.unlink(missing_ok=True)
+        return 1
+    failures.unlink(missing_ok=True)
+    if not home.is_dir():
+        print(f"Missing gateway profile {home}", file=sys.stderr)
+        return 1
+    try:
+        result = subprocess.run(
+            [launcher, "--codex-home", home, "gateway", "autostart", "check", "--json"],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        print(f"Gateway check failed: {exc}", file=sys.stderr)
+        return 1
+    sys.stdout.write(result.stdout)
+    sys.stderr.write(result.stderr)
+    return result.returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(check(*map(Path, sys.argv[1:])))

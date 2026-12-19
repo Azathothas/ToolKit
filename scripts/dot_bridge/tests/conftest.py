@@ -143,6 +143,10 @@ def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.delenv("DOT_BRIDGE_BASE_URL", raising=False)
     monkeypatch.delenv("DOT_BRIDGE_ASB_URL", raising=False)
     monkeypatch.delenv("DOT_BRIDGE_HTTP_TOKEN", raising=False)
+    # Never the host's Claude Code profile: a test run from a Claude Code session inherits CLAUDE_CONFIG_DIR,
+    # and Claude discovery would find and repair that real profile (rev-h10 B1, 2026-12-18).
+    for name in [n for n in os.environ if n.upper().startswith("CLAUDE")]:
+        monkeypatch.delenv(name, raising=False)
     # Wire overrides: never the host's wire.json, never a home bound by an earlier test's CLI run.
     from dot_bridge import wire
 

@@ -126,11 +126,15 @@ def make_httpx_client(
     Every response's Date header feeds the server clock offset (see note_server_date).
     """
     use_h2 = is_http2_available() if http2 is None else (http2 and is_http2_available())
-    return httpx.Client(
-        timeout=timeout,
-        follow_redirects=follow_redirects,
-        http2=use_h2,
-        event_hooks={"response": [_note_response_date]},
+    from .rpc_log import configure_client
+
+    return configure_client(
+        httpx.Client(
+            timeout=timeout,
+            follow_redirects=follow_redirects,
+            http2=use_h2,
+            event_hooks={"response": [_note_response_date]},
+        )
     )
 
 

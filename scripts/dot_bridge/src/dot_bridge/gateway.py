@@ -99,6 +99,9 @@ ENV_OVERRIDES = {
     "client_version": "DOT_BRIDGE_OAI_CLIENT_VERSION",
     "base_url": "DOT_BRIDGE_BASE_URL",
     "asb_url": "DOT_BRIDGE_ASB_URL",
+    "address_family": "DOT_BRIDGE_ADDRESS_FAMILY",
+    "log_level": "DOT_BRIDGE_LOG_LEVEL",
+    "diagnostic_log_file": "DOT_BRIDGE_LOG_FILE",
     "worker_spares": "DOT_BRIDGE_WORKER_SPARES",
     "worker_subagents": "DOT_BRIDGE_WORKER_SUBAGENTS",
 }
@@ -137,10 +140,16 @@ class GatewaySettings:
     worker_turn_timeout_s: float = DEFAULT_TURN_TIMEOUT_S
     log_model_names: tuple[str, ...] = ()
     dot_pool: str | None = None
+    address_family: str | None = None
+    log_level: str | None = None
+    diagnostic_log_file: str | None = None
 
     def serve_settings(self) -> dict[str, Any]:
         out = asdict(self)
         out.pop("codex_bin")
+        for key in ("address_family", "log_level", "diagnostic_log_file"):
+            if out[key] is None:
+                out.pop(key)
         if self.dot_pool is None:
             out.pop("dot_pool")
         if self.log_model_names:
@@ -159,7 +168,17 @@ class GatewaySettings:
 _SETTING_DEFAULTS = {
     f.name: f.default
     for f in fields(GatewaySettings)
-    if f.name not in ("mode", "port", "codex_bin", "log_model_names", "dot_pool")
+    if f.name
+    not in (
+        "mode",
+        "port",
+        "codex_bin",
+        "log_model_names",
+        "dot_pool",
+        "address_family",
+        "log_level",
+        "diagnostic_log_file",
+    )
 }
 
 
@@ -235,6 +254,9 @@ def gateway_settings(
     client_version: str | None = None,
     base_url: str | None = None,
     asb_url: str | None = None,
+    address_family: str | None = None,
+    log_level: str | None = None,
+    diagnostic_log_file: str | None = None,
     worker_spares: Any = None,
     worker_subagents: str | None = None,
     allow_codex_credits: Any = None,
@@ -351,12 +373,22 @@ def gateway_settings(
         client_version=client_version,
         base_url=base_url,
         asb_url=asb_url,
+        address_family=address_family,
+        log_level=log_level,
+        diagnostic_log_file=diagnostic_log_file,
         worker_spares=worker_spares,
         worker_subagents=worker_subagents,
     )
+    from .network import setting
+    from .rpc_log import LEVELS
+
     for name, var in ENV_OVERRIDES.items():
         raw = (env.get(var) or "").strip()
         if given[name] is None and raw:
+            if name == "address_family":
+                raw = setting(var, ("auto", "4", "6", "system"), "auto", raw)
+            elif name == "log_level":
+                raw = setting(var, LEVELS, "warning", raw)
             given[name] = raw
     for name in ("codex_cli_version", "desktop_version", "client_version"):
         if given[name] is not None:
@@ -364,6 +396,11 @@ def gateway_settings(
     for name in ("base_url", "asb_url"):
         if given[name] is not None:
             given[name] = _url_setting(name, given[name])
+    for key, choices in (("address_family", ("auto", "4", "6", "system")), ("log_level", LEVELS)):
+        if given[key] is not None:
+            given[key] = _choice_setting(key, given[key], choices)
+    if given["diagnostic_log_file"] is not None and not isinstance(given["diagnostic_log_file"], str):
+        raise ValidationError("Diagnostic log file must be a path.")
     if given["worker_spares"] is not None:
         given["worker_spares"] = _int_setting("workerSpares", given["worker_spares"], WORKER_SPARES_LIMITS)
     if given["worker_subagents"] is not None:
@@ -1564,6 +1601,8 @@ def manage(
     rotate_token: bool = False,
     expected_owner: str | None = None,
     if_idle: int | None = None,
+    maintenance: str | None = None,
+    expected_instance: str | None = None,
     **options: Any,
 ) -> dict[str, Any]:
     """Serialize lifecycle and token reads under the same per-home lock."""
@@ -1581,6 +1620,28 @@ def manage(
     root = home / ".dot_bridge"
     _ensure_private_dir(root)
     with FileLock(str(root / "gateway.lock"), timeout=30):
+        if maintenance:
+            from .distribution import installed_command
+
+            saved = _saved_settings(home)
+            if not saved.get("port") or not _wired(home, saved["port"]):
+                return {"refused": True, "reason": "gateway is no longer pinned"}
+            if _active(root):
+                owner = _read_record(root / "managed.json")
+                if (
+                    owner.get("install_launcher") != str(installed_command())
+                    or owner["port"] != saved["port"]
+                    or (expected_instance and owner["instance"] != expected_instance)
+                ):
+                    return {"refused": True, "reason": "gateway ownership changed"}
+                if maintenance == "health":
+                    proof = _probe(owner["port"], _reusable_token(root / "managed-token.txt"), owner["instance"])
+                    if proof is not False:
+                        return {"refused": True, "reason": "Gateway recovered or is temporarily busy."}
+                if maintenance == "start":
+                    return {"refused": True, "reason": "a gateway already owns this profile"}
+            elif action == "stop":
+                return {"refused": True, "reason": "owner exited"}
         if action == "stop":
             # Validate explicit requests independently of the provider and saved settings.
             if mode is not None or port is not None:
@@ -1861,7 +1922,10 @@ def manage(
             token = secrets.token_hex(32)
         # The provider auth command runs as the owner.
         token_private = bool(atomic_write_text(token_path, token, private=True))
+        from .distribution import installed_command
+
         record = dict(
+            install_launcher=str(installed_command()),
             version=RECORD_VERSION,
             code_version=checkout_version,
             instance=instance,
@@ -1985,7 +2049,9 @@ def add_idle_refresh_argument(parser: argparse.ArgumentParser) -> None:
 
 def add_gateway_arguments(parser: argparse.ArgumentParser) -> None:
     """`dot_bridge gateway` options, mirroring the settings cg_profile passes."""
-    parser.add_argument("action", choices=("start", "status", "stop", "token", "configure"))
+    parser.add_argument("action", choices=("start", "status", "stop", "token", "configure", "autostart"))
+    parser.add_argument("registration", nargs="?", choices=("enable", "disable", "status", "check"))
+    parser.add_argument("--dry-run", action="store_true", help="Preview autostart registration changes.")
     guard = parser.add_mutually_exclusive_group()
     guard.add_argument("--if-unused", action="store_true", help="Stop only an unused, unchanged managed gateway.")
     guard.add_argument(
@@ -2065,6 +2131,14 @@ def add_gateway_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def run_gateway_command(home: Path, args: argparse.Namespace) -> dict[str, Any]:
+    if args.action == "autostart":
+        from .autostart import registration
+
+        if not args.registration:
+            raise ValidationError("Choose gateway autostart enable, disable or status.")
+        return registration(home, args.registration, dry_run=args.dry_run)
+    if getattr(args, "registration", None) or getattr(args, "dry_run", False):
+        raise ValidationError("Registration options require gateway autostart.")
     pool = getattr(args, "dot_pool", None)
     disable = getattr(args, "no_dot_pool", False)
     if (pool is not None or disable) and args.action != "configure":
@@ -2092,7 +2166,7 @@ def run_gateway_command(home: Path, args: argparse.Namespace) -> dict[str, Any]:
         if args.action != "status":
             raise ValidationError("--owner-only requires gateway status.")
         return managed_owner(home)
-    return manage(
+    result = manage(
         home,
         args.action,
         args.mode,
@@ -2125,10 +2199,25 @@ def run_gateway_command(home: Path, args: argparse.Namespace) -> dict[str, Any]:
         codex_cli_version=args.codex_cli_version,
         desktop_version=args.desktop_version,
         client_version=args.client_version,
+        **{
+            key: getattr(args, key)
+            for key in ("address_family", "log_level", "diagnostic_log_file")
+            if getattr(args, key, None) is not None
+        },
         # The global --base-url / --asb-url options, when given, pin the gateway's URLs too.
         base_url=getattr(args, "base_url", None),
         asb_url=getattr(args, "asb_url", None),
     )
+
+    if args.action == "status":
+        from .network_health import last_sample
+
+        result.update(last_sample(home))
+    flags = {"address_family": "--address-family", "log_level": "--log-level", "diagnostic_log_file": "--log-file"}
+    supplied = [flag for key, flag in flags.items() if getattr(args, key, None) is not None]
+    if supplied and args.action in ("start", "configure", "status"):
+        result.setdefault("advisories", []).append("Gateway settings include global options: " + ", ".join(supplied))
+    return result
 
 
 if __name__ == "__main__":

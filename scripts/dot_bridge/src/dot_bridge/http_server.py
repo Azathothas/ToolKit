@@ -130,6 +130,8 @@ from .routes import DISPATCH, TEMPLATES
 from .runtime_env import detect_codex_cli_version
 from .sessions import clamp_timeout, parse_context_window_arg, parse_optional_int, validate_project_id
 from .upstream import circuits, current_deadline, request_deadline
+from .usage_sources import DOT_LEDGER_PLANES as DOT_LEDGER_PLANES
+from .usage_sources import month_bounds
 from .worker_plane import WorkerUnavailable, record_queue_wait, short_hash, worker_timings
 
 log = logging.getLogger(__name__)
@@ -159,8 +161,7 @@ DEFAULT_SSE_KEEPALIVE_SECONDS = 10.0
 # A recent capacity refusal puts new worker starts through the FIFO. It never disables Send.
 DOT_LIMIT_HOLD_S = 2.0
 SPEND_CACHE_S = 60.0
-# Ledger planes that spend Dot credits (analytics.jsonl `plane`).
-DOT_LEDGER_PLANES = frozenset({"dot_worker", "worker", "room"})
+
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "[::1]"})
 _PROFILE_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 _SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
@@ -682,7 +683,7 @@ class _ServerState:
     dot_limit_at: dict[Path, float] = field(default_factory=dict)
     usage_lock: threading.Lock = field(default_factory=threading.Lock)
     # home -> (monotonic time, month start, USD) of the last Dot spend estimate.
-    spend_cache: dict[str, tuple[float, int, float]] = field(default_factory=dict)
+    spend_cache: dict[str, tuple[float, int, dict]] = field(default_factory=dict)
     catalog_write_lock: threading.Lock = field(default_factory=threading.Lock)
 
     def _detach_idle_team(self, scope: str, *, ending: bool = False) -> list[Any] | None:
@@ -842,41 +843,24 @@ class _ServerState:
 
         An estimate for display, never a bill: Dot quota publishes no balance. Cached for a minute.
         """
+        return self.dot_spend_estimate(home, month_start)["cost_usd"] or 0.0
+
+    def dot_spend_estimate(self, home: Path, month_start: int) -> dict:
         key = str(home)
         now = time.monotonic()
         with self.usage_lock:
             hit = self.spend_cache.get(key)
         if hit is not None and hit[1] == month_start and now - hit[0] < SPEND_CACHE_S:
             return hit[2]
-        total = 0.0
         try:
-            from .analytics import AnalyticsLedger
-            from .pricing import load_pricebook
+            from .usage_sources import monthly_dot_estimate
 
-            book = load_pricebook(Path(home) / ".dot_bridge", offline=True)
-            for rec in AnalyticsLedger(Path(home)).read_records(since="32d"):
-                if rec.get("plane") not in DOT_LEDGER_PLANES:
-                    continue
-                try:
-                    ts = dt.datetime.fromisoformat(str(rec.get("ts") or "").replace("Z", "+00:00")).timestamp()
-                except ValueError:
-                    continue
-                if ts < month_start:
-                    continue
-                cost = book.cost(
-                    rec.get("model"),
-                    input_tokens=max(0, int(rec.get("input_tokens") or 0) - int(rec.get("cached_input_tokens") or 0)),
-                    cache_read=int(rec.get("cached_input_tokens") or 0),
-                    cache_write=int(rec.get("cache_write_tokens") or 0),
-                    cache_write_1h=0,
-                    output=int(rec.get("output_tokens") or 0),
-                )
-                total += cost or 0.0
-        except Exception:  # noqa: BLE001 - the estimate is display only; the route must still answer
-            total = 0.0
+            estimate = monthly_dot_estimate(home, month_start)
+        except Exception as exc:  # noqa: BLE001 - the estimate is display only; the route must still answer
+            estimate = {"cost_usd": None, "status": "unavailable", "error": str(exc)}
         with self.usage_lock:
-            self.spend_cache[key] = (now, month_start, total)
-        return total
+            self.spend_cache[key] = (now, month_start, estimate)
+        return estimate
 
     def usage_payload(self, home: Path, *, now: float | None = None) -> dict[str, Any]:
         """The body Codex's usage_url reader decodes (codex-api endpoint/usage.rs, codex 0.177.4):
@@ -886,10 +870,12 @@ class _ServerState:
         `ordinaryUsageAllowed: null`, never false, so Send stays enabled. Plane refusals are advisory.
         """
         start, end = month_bounds(time.time() if now is None else now)
-        used = self.dot_spend_usd(home, start)
+        estimate = self.dot_spend_estimate(home, start)
+        used = estimate["cost_usd"] or 0.0
         dot = dot_snapshot(home)
         return {
             "dot": dot,
+            "historical_estimate": estimate,
             "reached": dot["verified_block"],
             "usage_periods": [
                 {
@@ -1033,14 +1019,6 @@ class _SseWriter:
             self.receipt.send(self.handler._write_sse, encoded, event=kind)
         else:
             self.handler._write_sse(encoded, event=kind)
-
-
-def month_bounds(ts: float) -> tuple[int, int]:
-    """(start, end) epoch seconds of the UTC calendar month holding `ts`."""
-    day = dt.datetime.fromtimestamp(ts, dt.UTC)
-    start = dt.datetime(day.year, day.month, 1, tzinfo=dt.UTC)
-    end = dt.datetime(day.year + (day.month == 12), day.month % 12 + 1, 1, tzinfo=dt.UTC)
-    return int(start.timestamp()), int(end.timestamp())
 
 
 class _Route(Enum):

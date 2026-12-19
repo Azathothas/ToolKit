@@ -802,7 +802,9 @@ def _activity(rows, now):
             totals["room_completions" if plane == "room" else "worker_completions"] += 1
         elif status != "tool_pause":
             continue
-        if not row.get("response_digest") or row.get("estimated_tokens") or not row.get("usage_known"):
+        # Both exchange IDs support replay deduplication. Legacy unkeyed room estimates do not.
+        keyed = row.get("response_digest") or row.get("submission_digest")
+        if not keyed or row.get("estimated_tokens") or not row.get("usage_known"):
             totals["unmeasured"] += 1
             continue
         values = [row.get(k) for k in ("cached_input_tokens", "input_tokens", "output_tokens")]

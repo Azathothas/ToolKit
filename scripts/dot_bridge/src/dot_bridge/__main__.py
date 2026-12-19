@@ -33,6 +33,9 @@ def _ensure_streams() -> None:
 
 def cg_profile() -> int:
     """Run the packaged Windows profile manager against this installation."""
+    from .release_layout import forward
+
+    forward("cg_profile")
     _ensure_streams()
     if os.name != "nt":
         print("cg_profile requires Windows and PowerShell 7.5+.", file=sys.stderr)
@@ -50,6 +53,9 @@ def cg_profile() -> int:
 
 def run() -> None:
     """Console-script and `-m` entry: UTF-8 streams, Git Bash path conversion, then the CLI."""
+    from .release_layout import forward
+
+    forward("dot_bridge")
     _ensure_streams()
     try:
         # The local overview does not need the HTTP server or MCP runtime.

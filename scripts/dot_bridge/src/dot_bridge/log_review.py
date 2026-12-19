@@ -158,7 +158,9 @@ def codex_summary(path: Path, since: float | None) -> dict:
 
 
 def review(home: Path, since: str | None) -> dict:
-    from .worker_plane import read_drift
+    from .diagnostic_state import reported_log_path
+    from .drift import drift_details, read_drift
+    from .rpc_log import log_summary
 
     start = _parse_since_ts(since)
     cutoff = start.timestamp() if start else None
@@ -166,6 +168,8 @@ def review(home: Path, since: str | None) -> dict:
     return {
         "since": start.isoformat() if start else None,
         "failures": failure_summary(AnalyticsLedger(home).read_records(since=since)),
+        "diagnostic_log": log_summary(reported_log_path(home), cutoff),
+        "drift_labels": drift_details(home / ".dot_bridge" / "workers"),
         "drift": read_drift(home / ".dot_bridge" / "workers"),
         "gateway": gateway_summary(home / ".dot_bridge/gateway-access.jsonl", cutoff),
         "desktop": desktop_summary(Path(local) / "Packages", cutoff) if local else {"unavailable": "no LOCALAPPDATA"},

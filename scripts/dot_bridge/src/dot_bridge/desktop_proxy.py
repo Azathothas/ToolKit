@@ -119,10 +119,16 @@ def _request(conn: http.client.HTTPConnection, handler: BaseHTTPRequestHandler, 
     conn.endheaders(_body(handler, length, bool(transfers)), encode_chunked=bool(transfers))
 
 
-def _usage(response: http.client.HTTPResponse) -> dict[str, Any]:
+def _usage(response: http.client.HTTPResponse, first_byte=None) -> dict[str, Any]:
     if response.status != 200:
         return {}
-    data = response.read(MAX_USAGE + 1)
+    if first_byte is None:
+        data = response.read(MAX_USAGE + 1)
+    else:
+        data = response.read1(1)
+        if data:
+            first_byte()
+            data += response.read(MAX_USAGE)
     if len(data) > MAX_USAGE:
         return {}
     if response.getheader("Content-Encoding", "").lower() == "gzip":
@@ -134,7 +140,7 @@ def _usage(response: http.client.HTTPResponse) -> dict[str, Any]:
     return result if isinstance(result, dict) else {}
 
 
-def _relay(handler: BaseHTTPRequestHandler, response: http.client.HTTPResponse) -> None:
+def _relay(handler: BaseHTTPRequestHandler, response: http.client.HTTPResponse, first_byte=None) -> None:
     handler.send_response_only(response.status)
     for key, value in _headers(response.headers, {"content-length"}):
         handler.send_header(key, value)
@@ -151,6 +157,9 @@ def _relay(handler: BaseHTTPRequestHandler, response: http.client.HTTPResponse) 
     if not empty:
         # read1 returns a short SSE event as soon as it arrives.
         while data := response.read1(BLOCK):
+            if first_byte:
+                first_byte()
+                first_byte = None
             if chunked:
                 data = f"{len(data):x}\r\n".encode() + data + b"\r\n"
             handler.wfile.write(data)
@@ -164,7 +173,16 @@ def forward(
     quota: Callable[[], dict[str, Any]],
     log: Callable[[dict[str, Any]], None],
 ) -> None:
+    import logging
+
+    from . import network, rpc_log
+
+    row = token = None
     started = time.monotonic()
+
+    def first_byte():
+        row["first_byte_ms"] = network.elapsed(started)
+
     handler.close_connection = True
     method = handler.command
     target = handler.path
@@ -199,17 +217,35 @@ def forward(
         connection = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
         handler.connection.settimeout(600)
         conn = connection(parts.netloc, timeout=5 if patch else 20)
+        # Preserve http.client TLS verification, host headers and streaming semantics.
+        from .network import http_connection_socket
+
+        conn._create_connection = http_connection_socket
+        outgoing_path = parts.path + "/" + target[len(PREFIX) :]
+        if rpc_log.logger.isEnabledFor(logging.DEBUG):
+            row = rpc_log.request_record(outgoing_path.partition("?")[0], handler.headers)
+            row["connect_timeout_s"] = conn.timeout
+            token = network.observation.set(row)
         try:
             conn.connect()
+            if row and parts.scheme == "https" and row.get("tcp_started") is not None:
+                row["tls_ms"] = max(0, round(network.elapsed(row["tcp_started"]) - row["connect_ms"], 2))
             if conn.sock is not None and not patch:
                 conn.sock.settimeout(600)
-            _request(conn, handler, parts.path + "/" + target[len(PREFIX) :], patch)
+            _request(conn, handler, outgoing_path, patch)
+            headers_start = time.monotonic()
             with conn.getresponse() as response:
+                if row:
+                    row.update(
+                        status=response.status,
+                        http_version=f"HTTP/{response.version // 10}.{response.version % 10}",
+                        headers_ms=network.elapsed(headers_start),
+                    )
                 if not patch:
                     status = response.status
                     responding = True
-                    return _relay(handler, response)
-                upstream = _usage(response)
+                    return _relay(handler, response, first_byte if row else None)
+                upstream = _usage(response, first_byte if row else None)
                 if response.status == 200:
                     # Keep repeated fields including Set-Cookie, but drop validators and
                     # framing for the upstream representation once we replace the body.
@@ -231,13 +267,18 @@ def forward(
                     )
         except BadBody:
             return reply(400, b"Invalid request framing")
-        except (OSError, http.client.HTTPException, ValueError, EOFError, RecursionError, zlib.error):
+        except (OSError, http.client.HTTPException, ValueError, EOFError, RecursionError, zlib.error) as exc:
+            if row:
+                row["end"] = type(exc).__name__
             # Never include an exception string: it can contain the URL, headers, or body.
             if responding:
                 return
             if not patch:
                 return reply(502, b"Desktop API upstream unavailable")
         finally:
+            if token is not None:
+                network.observation.reset(token)
+                rpc_log.finish(row, started)
             conn.close()
         payload = dot_snapshot(upstream, quota(), int(time.time()))
         reply(200, json.dumps(payload).encode(), "application/json")

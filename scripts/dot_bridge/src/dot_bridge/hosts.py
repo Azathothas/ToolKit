@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: 0BSD
 """Codex checkout paths and explicit Claude host targets. Never infer a Dot profile from a Claude directory."""
 
+import hashlib
 import json
 import os
 import re
@@ -178,10 +179,10 @@ def _finish_uninstall(path, record, legacy_original):
         _atomic_write_bytes(path, raw + b"\n" if newline else raw.rstrip(b"\r\n"))
 
 
-def claude_entry(home, tool_set, default_effort=None):
-    local = build_mcp_server_entry(home, tool_set=tool_set, default_effort=default_effort)
+def claude_entry(home, tool_set, default_effort=None, *, command=None):
+    local = build_mcp_server_entry(home, command=command, tool_set=tool_set, default_effort=default_effort)
     args = local["args"]
-    if not CHECKOUT:
+    if command or not CHECKOUT:
         return {"type": "stdio", "command": local["command"], "args": args}
     # Direct argv avoids a second Windows command parser for checkout batch files.
     return {"type": "stdio", "command": sys.executable, "args": ["-P", "-m", "dot_bridge", *args]}
@@ -255,7 +256,18 @@ def find_claude_cli(explicit=None):
 
 
 def install_claude(
-    ctx, target, directory, scope, tool_set, uninstall, dry_run, *, default_effort=None, claude_cli=None
+    ctx,
+    target,
+    directory,
+    scope,
+    tool_set,
+    uninstall,
+    dry_run,
+    *,
+    default_effort=None,
+    claude_cli=None,
+    existing_only=False,
+    command=None,
 ):
     path = claude_path(target, directory, scope)
     home = ctx.codex_home
@@ -287,28 +299,45 @@ def install_claude(
         return servers
 
     def update():
+        existed = path.is_file()
+        raw = path.read_bytes() if existed else b""
         doc = _config(path)
         servers = read_servers(doc)
         current = servers.get(MCP_SERVER_NAME)
+        if existing_only and current is None:
+            raise ValidationError("The managed Claude entry was removed. Retry the update.")
         if current is not None:
             args = current.get("args") if isinstance(current, dict) else None
             if not isinstance(args, list) or not all(isinstance(a, str) for a in args) or "mcp" not in args:
                 raise ValidationError("Another launcher owns this Claude entry. Check its configuration first.")
             if args[:3] == ["-P", "-m", "dot_bridge"]:
                 args = args[3:]
-            elif not launcher_directory(current.get("command")):
+            elif not launcher_directory(current.get("command")) and not (
+                existing_only and current.get("command") in ("dot_bridge", "dot_bridge.exe", "dot_bridge.cmd")
+            ):
                 raise ValidationError("Another launcher owns this Claude entry. Check its configuration first.")
-            if args[:2] != ["--codex-home", str(home)]:
+            if (
+                len(args) < 2
+                or args[0] != "--codex-home"
+                or not Path(args[1]).is_absolute()
+                or Path(args[1]).resolve() != Path(home).resolve()
+                or any(a.split("=")[0] == "--codex-home" for a in args[2:])
+            ):
                 raise ValidationError("Claude entry belongs to a different Codex home.")
         selected = tool_set or "agents"
         if current and not uninstall and tool_set is None:
             selected = _configured_tool_set(args[args.index("mcp") + 1 :], "agents")
             out["tool_set_reason"] = f"Keeping {selected} from the existing entry because --tool-set was omitted."
-        entry = None if uninstall else claude_entry(home, selected, default_effort)
+        entry = None if uninstall else claude_entry(home, selected, default_effort, command=command)
+        if existing_only and entry is not None:
+            # Retain host settings and MCP arguments added to a managed entry.
+            entry = {**current, **entry, "args": args}
         out["entry"] = entry
         out["changed"] = entry != current
         # The dry run checks the same prerequisites as the real run.
-        cli = find_claude_cli(claude_cli) if target == "claude-code" else None
+        cli = (
+            find_claude_cli(claude_cli) if target == "claude-code" and not (existing_only and scope == "user") else None
+        )
         out["claude_cli"] = cli
         if out["changed"] and scope == "local":
             if not cli:
@@ -327,8 +356,6 @@ def install_claude(
                 )
         if dry_run or not out["changed"]:
             return out
-        existed = path.is_file()
-        raw = path.read_bytes() if existed else b""
         record = _read_install_record(path) if scope != "local" else None
         # Never restore an older document over settings edited by another Claude process.
         # Only use the previous bytes if the entire document still matches after removal.
@@ -351,9 +378,9 @@ def install_claude(
                 "pre_install_backup": backup.name if backup else None,
             }
         if cli and (not current or uninstall):
-            command = [cli["path"], "mcp", "remove" if uninstall else "add-json", "--scope", scope, MCP_SERVER_NAME]
+            cli_command = [cli["path"], "mcp", "remove" if uninstall else "add-json", "--scope", scope, MCP_SERVER_NAME]
             if not uninstall:
-                command.append(json.dumps(entry))
+                cli_command.append(json.dumps(entry))
             env = bridge_env.copy()
             folder = directory or env.get("CLAUDE_CONFIG_DIR")
             if folder:
@@ -363,7 +390,7 @@ def install_claude(
                 else:
                     env["CLAUDE_CONFIG_DIR"] = str(resolved)
             try:
-                subprocess.run(command, env=env, check=True, capture_output=True, timeout=30)
+                subprocess.run(cli_command, env=env, check=True, capture_output=True, timeout=30)
             except (OSError, subprocess.SubprocessError) as exc:
                 raise ValidationError("Claude MCP command failed. Check the selected scope and backup.") from exc
         else:
@@ -372,7 +399,15 @@ def install_claude(
             else:
                 servers.pop(MCP_SERVER_NAME, None)
             newline = "\n" if not existed or raw.endswith(b"\n") else ""
-            _atomic_write_text(path, json.dumps(doc, ensure_ascii=False, indent=2) + newline)
+            from .fileio import atomic_write_text
+
+            def check_original():
+                if path.is_file() != existed or (existed and path.read_bytes() != raw):
+                    raise ValidationError(f"Claude configuration changed during repair: {path}")
+
+            atomic_write_text(
+                path, json.dumps(doc, ensure_ascii=False, indent=2) + newline, before_replace=check_original
+            )
         applied = read_servers(_config(path))
         if MCP_SERVER_NAME in applied if uninstall else applied.get(MCP_SERVER_NAME) != entry:
             raise ValidationError(
@@ -389,7 +424,18 @@ def install_claude(
         return update()
     path.parent.mkdir(parents=True, exist_ok=True)
     with FileLock(str(path) + ".bridge.lock", timeout=10):
-        return update()
+        result = update()
+        if target == "claude-code" and scope == "user" and not existing_only:
+            from .fileio import atomic_write_text
+
+            root = _skill_root(home, target, directory).resolve()
+            key = hashlib.sha256(os.fsencode(os.path.normcase(str(root)))).hexdigest()
+            record = home / ".dot_bridge" / "claude-profiles" / (key + ".json")
+            if uninstall:
+                record.unlink(missing_ok=True)
+            else:
+                atomic_write_text(record, json.dumps(str(root)))
+        return result
 
 
 def claude_code_dirs(code_dirs, *, all_profiles=False, environ=None):
