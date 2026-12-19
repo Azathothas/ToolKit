@@ -369,7 +369,7 @@ WAIT_TEXT_DESCRIPTION = "false: UTF-8 total_bytes."
 
 
 def wait_description() -> str:
-    return "Read pending pages. UTF-8 total_bytes"
+    return "Read text pages. UTF-8 total_bytes"
 
 
 # These decisions must survive both structured and text-only compact projections.

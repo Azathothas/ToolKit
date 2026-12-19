@@ -2217,7 +2217,7 @@
     },
     {
       "name": "agent_wait",
-      "description": "Read pending pages. UTF-8 total_bytes",
+      "description": "Read text pages. UTF-8 total_bytes",
       "inputSchema": {
         "type": "object",
         "properties": {
