@@ -530,10 +530,11 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     )
     up.add_argument("--size", help="Explicit UML allocation such as 4v24g53d.")
     up.add_argument("--ram-percent", type=int, choices=(80, 90), help="UML guest RAM share (default: 80).")
-    up.add_argument(
+    enrollment = up.add_mutually_exclusive_group()
+    enrollment.add_argument(
         "--persistent-tailnet", action="store_true", default=None, help="Require persistent tagged UML enrollment."
     )
-    up.add_argument(
+    enrollment.add_argument(
         "--ephemeral-tailnet",
         dest="persistent_tailnet",
         action="store_false",

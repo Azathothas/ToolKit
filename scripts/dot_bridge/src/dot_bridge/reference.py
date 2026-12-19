@@ -1786,7 +1786,7 @@ Run `cloudenv verify --config-name "dot-bridge compute" --guest-inbox DIR` to co
 and obtain the guarded update command. A CA or inventory change requires a new publication. DIR supplies setup.sh,
 kit.pin, the three pinned Linux
 e2fsprogs binaries (debugfs, resize2fs, e2fsck), proxy-ca.pem and proxy-ca.sha256 (the expected DER
-fingerprint). Include podnet for the opt-in L2 router. The bake verifies these files and caches
+fingerprint). Include the pinned podnet binary when baking for the default L2 router. The bake verifies these files and caches
 the pinned kernel, image and alternate engines. Include guest-tools.json to attest guest-specific
 tool builds. It maps each R4/R5 tool name to its sha256 and first version line under `version`.
 Without it the bridge compares the binaries to the container publication. The bridge supplies
@@ -1813,8 +1813,9 @@ UML defaults to podnet `unix-eth:` with build `952bd393`. The previous pin `a12d
 Startup or egress failure selects passt automatically. Use `--net passt` to select it directly
 or `--plain` for the container.
 Configured Tailscale enrollment defaults to persistent. Select `--ephemeral-tailnet` for ephemeral enrollment
-or `--persistent-tailnet` to require enrollment even when credentials are absent. Compute enrollment uses a
-per-lease custom posture attribute for interrupted join recovery and requires device posture attribute write access.
+or `--persistent-tailnet` to require enrollment even when credentials are absent. Persistent enrollment uses device posture attribute write access to mark the node
+and device posture attribute read access to recover its ID after an interrupted join. Ephemeral enrollment
+uses the original single-use tagged request without a posture attribute.
 Both networks publish the guest SSH service on 127.0.0.1:2022. The launcher stores the podnet proxy
 settings under the lease with mode 0600. `--ram-percent 80` is the default and
 `--ram-percent 90` selects the larger allocation. CPU count follows affinity and quota.
