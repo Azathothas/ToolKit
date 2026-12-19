@@ -1336,6 +1336,7 @@ The room route and the Dot messaging commands share one transport.
 
 - To retry a room request through Responses or Chat, repeat its `Idempotency-Key` header or Codex turn metadata `turn_id`. The same principal, room and effective request share one submission. Reordering tools preserves the key. A cache hint, thread or session alone starts fresh work.
 - Completion comes from the room's live state. When the live view never shows the turn, a quiet period (6 s default) without a new or edited Dot message ends the wait.
+- One rule decides every room outcome: the delegation manager, project sessions, the HTTP routes, the Dot coordinator and keyed replay. A turn belongs to our post by reply linkage to the post's ID, never to a pagination cursor. A typed daily refusal linked to the post fails the turn even when a normal answer, another thread or a system notice comes first. Contradictory copies of one message never certify an answer; they return `room_outcome_uncertain`. A keyed receipt saves the refusal, including one with no reply message, so a retry with the same key returns it without posting again.
 - One room turn runs at a time (`room_turn_lock`). A background request that cannot get the lock in time fails fast with `room_busy` (HTTP 429 with a retry hint).
 - If delivery is uncertain, the bridge checks the request reference before retrying with the same key. An unresolved send returns `room_send_uncertain`.
 - The WebSocket (`/celsius/ws/user`) is preferred. Polling with jitter takes over when push drops. Page limits are capped at 32.
@@ -1563,7 +1564,7 @@ Cost is the API-equivalent list price. The sources in order are `.dot_bridge/pri
 
 `--raw` prints the redacted `/wham/usage` JSON. No output mode prints an email, user, account or workspace identifier. `sessions.json` and `analytics.jsonl` never store prompts, replies, emails or tokens.
 
-Check `server_notice` and `is_throttled` separately. A daily limit notice fails the room turn. Check `error_code` and `error` for details.
+Check `server_notice` and `is_throttled` separately. A daily limit notice fails the room turn. Check `error_code` and `error` for details. `server_notices` lists one code per notice message of the turn; `server_notice` is the daily code when present, otherwise the first.
 
 The bridge reports recent refusals in `agent_capabilities.quota.limits`. See the Dot worker refusals section for reset evidence and force options.
 
@@ -1691,6 +1692,7 @@ When a backend renames an endpoint, RPC or field, override it without a code cha
 | `pc_root_required`, `pc_root_refused` | `pc_readonly` needs a safe project folder |
 | `room_busy` | Another room turn holds the lock. HTTP 429. Retry. |
 | `room_send_uncertain` | The send may or may not be stored. It is reconciled. |
+| `room_outcome_uncertain` | Copies of one room message disagree on their notice. The turn is not reported as completed. Read the room before retrying. |
 | `dots_declined`, `dots_incomplete` | The room coordinator declined or returned a partial report |
 | `model_not_found` | The catalog lacks this model. Check `agent_capabilities`. |
 | `unsupported_effort` | The model or worker cannot use that effort. Dot workers refuse `ultra` and `persistent`. Check `agent_capabilities` for supported efforts. |
@@ -6290,6 +6292,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `room_failed` | `http_server` | `Inspect the redacted cause and operation status before retrying.` |
 | `room_forbidden` | `backend` | `Check the selected account and room sharing permissions.` |
 | `room_not_found` | `backend` | `Check the Dot identity and room access for this profile.` |
+| `room_outcome_uncertain` | `room_outcome` | `Read recent room messages before retrying. The turn was not certified.` |
 | `room_send_uncertain` | `backend` | `Read recent room messages before sending again.` |
 | `room_temporarily_unavailable` | `backend` | `Inspect the redacted cause and operation status before retrying.` |
 | `room_turn_ended` | `ws` | `Inspect the redacted cause and operation status before retrying.` |

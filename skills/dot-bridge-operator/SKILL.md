@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=7e89fbb9f5af33763d2bdef9f3bf14062777b2a4bc1b45c81b3cfe2ffb8195b0 -->
+<!-- bridge-sha256: PinnedSha256=f0ee48de30b2c4286cf727dcd5af991968c11de7f84e74c45942222534c68618 -->
 
 # dot-bridge-operator
 
@@ -2817,6 +2817,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `room_failed` | `http_server` | `Inspect the redacted cause and operation status before retrying.` |
 | `room_forbidden` | `backend` | `Check the selected account and room sharing permissions.` |
 | `room_not_found` | `backend` | `Check the Dot identity and room access for this profile.` |
+| `room_outcome_uncertain` | `room_outcome` | `Read recent room messages before retrying. The turn was not certified.` |
 | `room_send_uncertain` | `backend` | `Read recent room messages before sending again.` |
 | `room_temporarily_unavailable` | `backend` | `Inspect the redacted cause and operation status before retrying.` |
 | `room_turn_ended` | `ws` | `Inspect the redacted cause and operation status before retrying.` |
