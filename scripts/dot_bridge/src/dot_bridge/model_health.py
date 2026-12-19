@@ -129,6 +129,17 @@ def alternatives(health, rejected):
     return [model for model in order if model and model not in reasons], reasons
 
 
+def selected_default(home, preferred):
+    from .catalog import cached_models
+
+    health = default_health(home, preferred, cached_models(home))
+    if health["model_status"] == "refused":
+        candidates, _ = alternatives(health, {preferred: "refused"})
+        if candidates:
+            return candidates[0]
+    return health["effective_model"]
+
+
 def default_health(home, model, rows, *, on_refusal=False):
     key = dot_limits.scope(home)
     return _default_health(_row(home, key), time.time(), model, rows, key, on_refusal)

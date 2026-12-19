@@ -477,10 +477,13 @@ def plan(home: Path, target: str, port: int | None, *, prepare: bool) -> dict:
     # Replace the local provider's env_key with command authentication, retaining usage_url.
     del provider["env_key"]
     provider["auth"] = {"command": "cat", "args": [f"$HOME/{remote}/token"], "timeout_ms": 5000}
+    from .model_health import selected_default
+
+    model = selected_default(home, DEFAULT_MODEL)
     effort = "high"
     config = tomli_w.dumps(
         {
-            "model": DEFAULT_MODEL,
+            "model": model,
             "model_provider": "dot_bridge",
             "model_reasoning_effort": effort,
             "model_catalog_json": f"$HOME/{remote}/catalog.json",
@@ -505,7 +508,7 @@ def plan(home: Path, target: str, port: int | None, *, prepare: bool) -> dict:
     )
     serve = (
         f"{bridge} serve --host 127.0.0.1 --port {port} --token-file {_quote(str(token))} "
-        f"--default-plane worker --fallback-plane none --mcp-tool-set agents --default-model {DEFAULT_MODEL} "
+        f"--default-plane worker --fallback-plane none --mcp-tool-set agents --default-model {model} "
         f"--default-effort xhigh --log-file {_quote(str(root / 'gateway-access.jsonl'))}"
     )
     transfer = (
@@ -524,7 +527,7 @@ def plan(home: Path, target: str, port: int | None, *, prepare: bool) -> dict:
 python3 - <<'BRIDGE_SETUP' &&
 {inspect.getsource(reconcile)}
 {inspect.getsource(_install_remote)}
-_install_remote({", ".join(map(repr, args))}, model={DEFAULT_MODEL!r}, effort={effort!r})
+_install_remote({", ".join(map(repr, args))}, model={model!r}, effort={effort!r})
 BRIDGE_SETUP
 export CODEX_HOME="$HOME/{remote}" &&
 export CODEX_CA_CERTIFICATE="$CODEX_HOME/ca.pem" SSL_CERT_FILE="$CODEX_HOME/ca.pem"

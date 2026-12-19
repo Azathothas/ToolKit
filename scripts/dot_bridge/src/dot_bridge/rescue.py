@@ -171,6 +171,17 @@ def retry_key(row, member, number, tool):
     return hashlib.sha256(f"retry-{tool}:{row['id']}:{member}:{number}".encode()).hexdigest()[:24]
 
 
+def model_never_ran(turn, member):
+    info = ((turn.get("settings") or {}).get("confirmed") or {}).get(member, {})
+    diagnostics = info.get("diagnostics") or ({} if turn.get("parts") else turn.get("diagnostics")) or {}
+    return (
+        turn.get("turn") == 1
+        and info.get("status", turn.get("status")) == "failed"
+        and diagnostics.get("refused_before_execution") is True
+        and diagnostics.get("error_code") == "model_unavailable"
+    )
+
+
 def rejected(turn, member):
     evidence = turn.get("submission_evidence", {}).get(member, {})
     info = ((turn.get("settings") or {}).get("confirmed") or {}).get(member, {})
@@ -406,6 +417,9 @@ def observations(row, store):
                     elif retry["tool"] == "agent_spawn" and not retry["reusable"] and not row.get("held_workspace"):
                         batch_key = batch_key or retry["arguments"]["request_key"]
                         retry["arguments"]["request_key"] = batch_key
+                yield item
+                continue
+            if model_never_ran(t, h) and not body:
                 yield item
                 continue
             if rejected(t, h):

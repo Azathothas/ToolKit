@@ -832,8 +832,14 @@ def submit(folder, args, home):
         account = account_home(args) if args.account else Path(row["account"])
         values = provider(account)
         from .hosts import checked_model
+        from .model_health import selected_default
 
         model = args.model if args.model is not None else row["model"]
+        if args.model is None and (action == "run" or row.get("model_default")):
+            model = selected_default(account, model)
+            row["model_default"] = True
+        elif args.model is not None:
+            row["model_default"] = False
         effort = args.effort if args.effort is not None else row["effort"]
         _, level = checked_model(account, model, effort, explicit=args.effort is not None)
         binary = find_codex_binary(reject_batch_shims=True)

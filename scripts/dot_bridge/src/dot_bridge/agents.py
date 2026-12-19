@@ -4373,14 +4373,21 @@ class AgentTeam:
                 evidence = current["submissions"][number_key][helper]
                 attempts = evidence.setdefault("rejected_models", {})
                 if refusal is not None:
+                    refused_turn = getattr(refusal, "refused_turn_id", None)
+                    settled = refused_turn and refused_turn == evidence.get("turn_id")
                     if (
-                        evidence.get("state") not in ("prepared", "rejected")
-                        or "refused_attempt" in evidence  # Legacy marker without a model identity.
+                        "refused_attempt" in evidence
                         or selected in attempts
-                        or any(evidence.get(k) for k in ("admitted_at", "turn_id", "confirmed"))
+                        or not settled
+                        and (
+                            evidence.get("state") not in ("prepared", "rejected")
+                            or any(evidence.get(k) for k in ("admitted_at", "turn_id", "confirmed"))
+                        )
                     ):
                         return None
                     attempts[selected] = {"reason": model_health.rejection_reason(refusal)}
+                    if settled:
+                        attempts[selected]["turn_id"] = refused_turn
                     if message_id := evidence.get("client_message_id"):
                         attempts[selected]["client_message_id"] = message_id
                 candidates, reasons = model_health.alternatives(health, {m: a["reason"] for m, a in attempts.items()})
@@ -4410,7 +4417,8 @@ class AgentTeam:
                 generation = current.setdefault("generation_substitutions", per_member.copy())
                 generation[helper] = per_member[helper] = receipt
                 if refusal is not None:
-                    evidence.pop("client_message_id", None)
+                    for field in ("client_message_id", "turn_id", "admitted_at", "confirmed"):
+                        evidence.pop(field, None)
                     evidence["state"] = "prepared"
                 current.setdefault("helper_settings", {})[helper] = settings
                 current.setdefault("windows", {}).update(_window_receipts(current, dict(options, name=helper), catalog))
@@ -5817,6 +5825,18 @@ class AgentTeam:
         info = settings.setdefault("confirmed", {}).setdefault(member, {})
         info.setdefault("status", "failed")
         turn = dict(turn=number, status="failed", settings=settings, submission_evidence={member: evidence})
+        if rescue.model_never_ran(turn, member):
+            with self.lock:
+                current = self._reload(self._path(row["name"]), row["id"])
+                plan = current.get("captures", {}).get(str(number), {}).get(member)
+                if plan and not plan.get("items") and not self._collecting(current, plan):
+                    # Preserve the declaration and refusal receipt, but no output came due.
+                    evidence = current["submissions"][str(number)][member]
+                    evidence["outputs_not_due"] = list(plan["paths"])
+                    del current["captures"][str(number)][member]
+                    self._save(current)
+                    return False
+            return True
         self._repair_outputs(current, turn, member)
         return not batch or not info.get("artifacts") or bool(info.get("missing_outputs"))
 
@@ -5980,6 +6000,7 @@ class AgentTeam:
             info.get("status", turn["status"]) not in ACTIVE
             and (info.get("error_code") or turn.get("error_code")) != "not_submitted"
             and not rescue.rejected(turn, member)
+            and not rescue.model_never_ran(turn, member)
             and evidence.get("state") not in ("prepared", "rejected")
             and turn.get("follow_up") != "dropped"
         )

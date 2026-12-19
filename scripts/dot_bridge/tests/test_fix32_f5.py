@@ -4,8 +4,9 @@ from unittest.mock import Mock
 import pytest
 from conftest import write_auth_json
 from provider_harness import CATALOG, Harness, sse_events
-from test_fix_f import tool, wait_ready
+from test_fix_f import server, tool, wait_ready
 from test_round3_core import dispatcher as dispatcher
+from test_w3_c import managed as managed
 from test_worker_plane import done, notif
 
 from dot_bridge import asb, gateway, hedge, model_health, recovery
@@ -101,3 +102,56 @@ def test_capabilities_and_expiry(dispatcher, tmp_path, monkeypatch):
     assert MODEL in model_health.refused_models(home)
     clock.return_value += model_health.DEFAULT_REPROBE_S - model_health.TTL_S
     assert not model_health.refused_models(home)
+
+
+@pytest.mark.parametrize(
+    "items,safe", [([], True), ([{"item": {"userMessage": {}}}], True), ([{"item": {"commandExecution": {}}}], False)]
+)
+def test_managed_first_refusal_checks_turn_scoped_items(items, safe):
+    from types import SimpleNamespace
+
+    from dot_bridge.dots_workers import refused_empty_turn
+
+    client = Mock()
+    client.list_items.return_value = {"items": items}
+    refusal = asb._unwrap_asb_error(asb.RPC_METHODS["LIST_TURNS"], None, ERROR)
+    handle = SimpleNamespace(
+        status="failed", upstream_error=refusal, first_output_ms=None, partial_text="", turn_id="t"
+    )
+    assert refused_empty_turn(client, SimpleNamespace(thread_id="thread"), handle) is safe
+    handle.first_output_ms = 0
+    assert not refused_empty_turn(client, SimpleNamespace(thread_id="thread"), handle)
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_managed_spawn_terminal_model_refusal(tmp_path, managed, explicit):
+    from test_w3_c import answer_script
+
+    write_auth_json(tmp_path / "home")
+    managed.backend.get_wham_models = Mock(return_value={"models": CATALOG})
+    managed.asb.list_items = Mock(return_value={"items": []})
+    answer_script(managed.asb)
+    success = managed.asb.script
+
+    def script(thread, turn, text):
+        if managed.asb.added[-1]["model"] == MODEL:
+            failed = dict(id=turn, status="TURN_STATUS_FAILED", error=ERROR)
+            return [notif("turnCompleted", threadId=thread, turn=failed)]
+        return success(thread, turn, text)
+
+    managed.asb.script = script
+    d = server(tmp_path, managed, result_root=tmp_path)
+    try:
+        options = {"model": MODEL, "outputs": ["never.txt"], "allow_writes": True} if explicit else {}
+        result = tool(d, "spawn", name="test", environment="managed", effort="high", prompt="check", **options)
+        assert not result["isError"]
+        page = wait_ready(d, ["test"])[0]
+        if explicit:
+            assert page["error_code"] == "model_unavailable"
+            closed = tool(d, "close", name="test")["structuredContent"]
+            assert closed["status"] == "closed", closed
+        else:
+            assert page["status"] == "completed", page
+            assert len(managed.asb.added) == 2
+    finally:
+        d.close()
