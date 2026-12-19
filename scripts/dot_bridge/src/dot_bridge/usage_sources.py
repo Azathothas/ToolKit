@@ -35,19 +35,56 @@ from pathlib import Path
 from typing import Any
 
 from .analytics import STATE_DIR_NAME, AnalyticsLedger, response_digest
+from .credits import CODEX_CREDIT_NAMES
 from .fileio import atomic_write_text
 from .pricing import context_tier
 from .registry import process as bridge_env
 
 INDEX_SCHEMA_VERSION = 1
-CODEX_PARSER_VERSION = 4
-CLAUDE_PARSER_VERSION = 4
+CODEX_PARSER_VERSION = 5
+CLAUDE_PARSER_VERSION = 5
 CODEX_INDEX_FILENAME = "usage-index.json"
 CLAUDE_INDEX_FILENAME = "usage-index-claude.json"
 HASH_NAMESPACE = b"dot_bridge.usage.v1\x00"
 UNKNOWN_MODEL = "unknown"
 DECOMPRESS_TIMEOUT_SECONDS = 120
 _ROLLOUT_TYPES = (b'"token_usage_record"', b'"token_count"', b'"turn_context"', b'"session_meta"')
+
+
+_DOT_PLANES = {
+    "worker",
+    "dot_worker",
+    "dot_worker_shared",
+    "dot_coordinator",
+    "dot",
+    "room",
+    "dot_room",
+    "dots",
+    "forked_dot_thread",
+    "shared_dot_thread",
+    "dot_credits",
+}
+_CODEX_PLANES = CODEX_CREDIT_NAMES | {"codex-review", "codex-subagent", "codex_credits"}
+
+
+def credit_pool(rec):
+    # A gateway can use either backend. A configured pool digest proves neither.
+    event = getattr(rec, "event", {})
+    hints = (
+        rec.route,
+        event.get("billing_basis"),
+        event.get("route"),
+        event.get("provider"),
+        event.get("model_provider"),
+    )
+    dot = codex = False
+    for value in hints:
+        if isinstance(value, str):
+            dot |= value in _DOT_PLANES
+            codex |= value in _CODEX_PLANES
+    if dot == codex:
+        return "Unknown"
+    return "Dot" if dot else "Codex"
 
 
 def hash_id(value: Any) -> str:
@@ -83,6 +120,15 @@ class UsageRecord:
     legacy: bool = False
     tier_tokens: dict | None = None
 
+    @property
+    def payer(self) -> str:
+        """Estimate payer from the serving route first, then the rollout provider."""
+        if self.source == "claude":
+            return "claude"
+        if self.source == "codex" and self.route == "gateway":
+            return "dot"
+        return credit_pool(self).lower()
+
     def cost(self, book):
         if self.total != self.input + self.cached_input + self.cache_write + self.output:
             return None
@@ -106,7 +152,7 @@ class UsageRecord:
         )
 
     def to_dict(self) -> dict[str, Any]:
-        return {k: getattr(self, k) for k in self.__slots__}
+        return {k: getattr(self, k) for k in self.__slots__} | {"payer": self.payer}
 
 
 @dataclass
@@ -123,11 +169,11 @@ class ScanStats:
     warnings: list[str] = field(default_factory=list)
 
 
-def _iso_from_epoch(epoch: int) -> str:
+def _iso_from_epoch(epoch: float) -> str:
     return dt.datetime.fromtimestamp(epoch, tz=dt.UTC).isoformat().replace("+00:00", "Z")
 
 
-def _epoch_from_iso(raw: Any) -> int | None:
+def _epoch_from_iso(raw: Any) -> float | None:
     if not isinstance(raw, str) or not raw:
         return None
     try:
@@ -136,7 +182,7 @@ def _epoch_from_iso(raw: Any) -> int | None:
         return None
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=dt.UTC)
-    return int(parsed.timestamp())
+    return parsed.timestamp()
 
 
 def _int(val: Any) -> int:
@@ -404,12 +450,12 @@ def parse_rollout(data: bytes) -> dict[str, Any]:
         if epoch is None:
             bad += 1
             return
-        hour = epoch - epoch % 3600
+        # A reset can split two events in one turn, even within the same hour.
         inp = usage["input_tokens"]
         cached = min(usage["cached_input_tokens"], inp)
         cw = min(usage["cache_write_input_tokens"], max(0, inp - cached))
         tier = context_tier(inp)
-        key = (hour, tkey, mdl, effort, tier, digest, usage["cache_known"])
+        key = (epoch, tkey, mdl, effort, tier, digest, usage["cache_known"])
         b = buckets.get(key)
         if b is None:
             b = buckets[key] = [epoch, 0, 0, 0, 0, 0, 0]
@@ -944,11 +990,10 @@ def read_claude(dirs: list[ClaudeDir], index: UsageIndex) -> tuple[list[UsageRec
                     owner.add(key)
                 else:
                     stats.unkeyed += 1
-                hour = epoch - epoch % 3600
                 bkey = (
                     cdir.profile,
                     session or session_key,
-                    hour,
+                    epoch,
                     model,
                     side,
                     tier,
@@ -994,7 +1039,7 @@ def read_claude(dirs: list[ClaudeDir], index: UsageIndex) -> tuple[list[UsageRec
             requests=b[1],
             ctx_tier=tier,
         )
-        for (profile, session_key, _hour, model, side, tier, response, _key), b in buckets.items()
+        for (profile, session_key, _epoch, model, side, tier, response, _key), b in buckets.items()
     ]
     return records, stats
 

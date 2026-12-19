@@ -36,7 +36,6 @@ from .analytics import (
     failure_summary,
     quota_fields,
 )
-from .credits import CODEX_CREDIT_NAMES
 from .errors import BridgeError, ValidationError, redact_mapping
 from .pricing import PriceBook, load_pricebook
 from .profiles import ProfileContext, discover_profiles
@@ -50,7 +49,10 @@ from .usage_sources import (
     ScanStats,
     UsageIndex,
     UsageRecord,
+    _CODEX_PLANES,
+    _DOT_PLANES,
     _int,
+    credit_pool,
     discover_claude_dirs,
     hash_id,
     read_bridge,
@@ -82,6 +84,7 @@ GROUP_BY_CHOICES = (
     "status",
     "source",
     "route",
+    "payer",
     "profile",
     *ATTEMPT_GROUPS,
 )
@@ -288,9 +291,10 @@ class _AttemptUsage(UsageRecord):
     surface: str = ""
     client: str = ""
     event: dict[str, Any] = field(default_factory=dict, repr=False)
+    serving_profile: str = ""
 
     def to_dict(self):
-        return {key: getattr(self, key) for key in (*UsageRecord.__slots__, *ATTEMPT_GROUPS)}
+        return {key: getattr(self, key) for key in (*UsageRecord.__slots__, *ATTEMPT_GROUPS, "payer")}
 
 
 def _attempt_usage(records: list[UsageRecord], rows: list[dict[str, Any]], profile: str):
@@ -334,6 +338,7 @@ def _attempt_usage(records: list[UsageRecord], rows: list[dict[str, Any]], profi
             row.get("surface") or "",
             row.get("client") or "",
             row,
+            profile,
         )
         if row.get("winner") is False:
             attempt.requests, attempt.response_key = 0, ""
@@ -343,6 +348,8 @@ def _attempt_usage(records: list[UsageRecord], rows: list[dict[str, Any]], profi
 
 
 def group_key(rec: UsageRecord, by: str, tz: dt.tzinfo) -> tuple[str, str]:
+    if by == "payer":
+        return rec.payer, rec.payer.title()
     if by in ("host", "project"):
         value = getattr(rec, "event", {}).get("project_id" if by == "project" else by) or "unknown"
         return value, value
@@ -430,20 +437,6 @@ _TERMINAL = {
 _FAILURE = {"failed", "partial_failure", "timeout", "error"}
 
 
-_DOT_PLANES = {
-    "worker",
-    "dot_worker",
-    "dot_worker_shared",
-    "dot_coordinator",
-    "dot",
-    "room",
-    "dot_room",
-    "dots",
-    "forked_dot_thread",
-    "shared_dot_thread",
-    "dot_credits",
-}
-_CODEX_PLANES = CODEX_CREDIT_NAMES | {"codex-review", "codex-subagent", "codex_credits"}
 _HEDGE_DIGEST = _digest("attempt", "hedge")
 _PRIMARY_DIGEST = _digest("attempt", "primary")
 _ERROR_GROUPS = ("Limits", "Refused input", "Upstream faults", "Cancelled")
@@ -479,26 +472,6 @@ def _error_group(code, status):
     ):
         return "Limits"
     return "Refused input" if status == "refused" and code == "unknown" else "Upstream faults"
-
-
-def _credit(rec):
-    # A gateway can use either backend. A configured pool digest proves neither.
-    event = rec.event if isinstance(rec, _AttemptUsage) else {}
-    hints = (
-        rec.route,
-        event.get("billing_basis"),
-        event.get("route"),
-        event.get("provider"),
-        event.get("model_provider"),
-    )
-    dot = codex = False
-    for value in hints:
-        if isinstance(value, str):
-            dot |= value in _DOT_PLANES
-            codex |= value in _CODEX_PLANES
-    if dot == codex:
-        return "Unknown"
-    return "Dot" if dot else "Codex"
 
 
 def _ratio(a, b):
@@ -679,7 +652,7 @@ class _Views:
                     self.health["refused"] += status == "refused"
         turn = (rec.profile, rec.session_key, rec.turn_key) if rec.source == "codex" and rec.turn_key else None
         self.metrics.add(status, sample, partial, known, turn, rec.total, event)
-        credit = _credit(rec)
+        credit = credit_pool(rec)
         if credit == "Unknown" and rec.route == "gateway":
             self.gateway_tokens += rec.total
             if rec.source == "codex":
@@ -1179,7 +1152,7 @@ def _legacy_matches(records, attempts, rollouts, claims, origins, profile_counts
             and rec.cache_known
             and rec.input + rec.cached_input
             and rec.output
-            and _credit(rec) != "Unknown"
+            and credit_pool(rec) != "Unknown"
         ):
             continue
         at = _parse_ts(rec.ts)
@@ -1253,7 +1226,7 @@ def _cross_home_matches(records, rollouts, claims, candidates, *, since=None, un
         if not at or not logged or abs((at - logged).total_seconds()) > 5:
             continue
         claims[key] += 1
-        if (rec.route in _DOT_PLANES or rec.route in _CODEX_PLANES) and _credit(rec) != "Unknown":
+        if (rec.route in _DOT_PLANES or rec.route in _CODEX_PLANES) and credit_pool(rec) != "Unknown":
             pairs[key] = index, rec.route
     return {key: pair for key, pair in pairs.items() if claims[key] == 1}
 
