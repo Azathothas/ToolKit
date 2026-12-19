@@ -1,0 +1,11 @@
+{
+  "_fixture": {
+    "command": "dot_bridge watch-codex --once events.jsonl --json"
+  },
+  "records": [
+    {
+      "source": "1:events.jsonl",
+      "event": "DONE input=? cached=? output=?"
+    }
+  ]
+}

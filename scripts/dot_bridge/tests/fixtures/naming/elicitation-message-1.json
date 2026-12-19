@@ -1,0 +1,7 @@
+{
+  "_fixture": {
+    "command": "dot_bridge elicitation message-1 --json"
+  },
+  "message_id": "message-1",
+  "status": "pending"
+}

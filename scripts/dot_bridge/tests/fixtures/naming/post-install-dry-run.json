@@ -1,0 +1,107 @@
+{
+  "_fixture": {
+    "command": "dot_bridge post-install --dry-run --json"
+  },
+  "command": "post-install",
+  "codex_home": "profile",
+  "uninstall": false,
+  "codex_cli": {
+    "minimum": "0.177.4",
+    "selected": {
+      "path": "codex",
+      "version": "1.0",
+      "source": "fixture",
+      "reason": "pinned"
+    },
+    "compatible": true,
+    "candidates": [],
+    "private": null,
+    "notes": [],
+    "action": "none",
+    "confirm": false,
+    "error": null,
+    "message": "Codex CLI: codex 1.0 (fixture, compatible).",
+    "download": null
+  },
+  "mcp": {
+    "config_path": "profile/config.toml",
+    "status": "would update",
+    "changed": true,
+    "switching": null,
+    "action": "install"
+  },
+  "documents": {
+    "skills/dot-bridge/SKILL.md": {
+      "status": "missing",
+      "action": "install",
+      "path": "profile/skills/dot-bridge/SKILL.md",
+      "creates_folder": true,
+      "shared": false,
+      "problem": null,
+      "backup_path": null,
+      "actual": null,
+      "expected": "1a24f195d5bb6b9f02341ae351290a786d0c195352ffcf8f320275fbbf4460f2"
+    },
+    "skills/dot-bridge-operator/SKILL.md": {
+      "status": "missing",
+      "action": "install",
+      "path": "profile/skills/dot-bridge-operator/SKILL.md",
+      "creates_folder": true,
+      "shared": false,
+      "problem": null,
+      "backup_path": null,
+      "actual": null,
+      "expected": "7e89fbb9f5af33763d2bdef9f3bf14062777b2a4bc1b45c81b3cfe2ffb8195b0"
+    },
+    "skills/dot-bridge-cloud/SKILL.md": {
+      "status": "missing",
+      "action": "install",
+      "path": "profile/skills/dot-bridge-cloud/SKILL.md",
+      "creates_folder": true,
+      "shared": false,
+      "problem": null,
+      "backup_path": null,
+      "actual": null,
+      "expected": "787d7769f89d51e1efecfbf9e11b4d2303b81d79ebffcdc0e69dace9084145ff"
+    },
+    "skills/dot-bridge-remote/SKILL.md": {
+      "status": "missing",
+      "action": "install",
+      "path": "profile/skills/dot-bridge-remote/SKILL.md",
+      "creates_folder": true,
+      "shared": false,
+      "problem": null,
+      "backup_path": null,
+      "actual": null,
+      "expected": "bd845dc1d8da3ed49c3767ab71b48d5f1134a2a3e96b1e52a6d8101ce34f5b0e"
+    },
+    "skills/cg-profile/SKILL.md": {
+      "status": "missing",
+      "action": "install",
+      "path": "profile/skills/cg-profile/SKILL.md",
+      "creates_folder": true,
+      "shared": false,
+      "problem": null,
+      "backup_path": null,
+      "actual": null,
+      "expected": "7aeec756175c918e1b20c567bdad8fcc91d438561823bab76e37fc5c000e7c08"
+    },
+    "AGENTS.md": {
+      "status": "missing",
+      "action": "install",
+      "path": "profile/AGENTS.md",
+      "creates_folder": false,
+      "shared": false,
+      "problem": null,
+      "backup_path": null,
+      "actual": null,
+      "expected": "007ad18ec20bf374a3e504e2914adc57c3a69af4521e1be7da0d9bfe1f1f6613"
+    }
+  },
+  "sign_in": {
+    "action": "check",
+    "detail": "After setup, doctor checks sign-in."
+  },
+  "mode": "dry_run",
+  "exit_code": 0
+}

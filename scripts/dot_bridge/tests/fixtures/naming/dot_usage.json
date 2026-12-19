@@ -1,0 +1,77 @@
+{
+  "_fixture": {
+    "command": "dot_usage"
+  },
+  "success": {
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"plan_type\": \"pro\", \"rate_limit\": {\"allowed\": true, \"primary_window\": {\"used_percent\": 20}}}"
+      }
+    ],
+    "structuredContent": {
+      "plan_type": "pro",
+      "rate_limit": {
+        "allowed": true,
+        "primary_window": {
+          "used_percent": 20
+        }
+      }
+    },
+    "isError": false
+  },
+  "error": {
+    "content": [
+      {
+        "type": "text",
+        "text": "[validation_error] Unknown option arguments.unexpected_fixture_argument."
+      }
+    ],
+    "structuredContent": {
+      "error": "Unknown option arguments.unexpected_fixture_argument.",
+      "code": "validation_error",
+      "error_code": "validation_error"
+    },
+    "isError": true
+  },
+  "variants": [
+    {
+      "content": [
+        {
+          "type": "text",
+          "text": "{\"plan_type\": \"pro\", \"rate_limit\": {\"allowed\": true, \"primary_window\": {\"used_percent\": 20}}, \"plan_limit_history\": {}}"
+        }
+      ],
+      "structuredContent": {
+        "plan_type": "pro",
+        "rate_limit": {
+          "allowed": true,
+          "primary_window": {
+            "used_percent": 20
+          }
+        },
+        "plan_limit_history": {}
+      },
+      "isError": false
+    },
+    {
+      "content": [
+        {
+          "type": "text",
+          "text": "{\"plan_type\": \"pro\", \"rate_limit\": {\"allowed\": true, \"primary_window\": {\"used_percent\": 20}}, \"daily_token_breakdown\": {}}"
+        }
+      ],
+      "structuredContent": {
+        "plan_type": "pro",
+        "rate_limit": {
+          "allowed": true,
+          "primary_window": {
+            "used_percent": 20
+          }
+        },
+        "daily_token_breakdown": {}
+      },
+      "isError": false
+    }
+  ]
+}

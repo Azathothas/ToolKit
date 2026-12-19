@@ -1,0 +1,63 @@
+{
+  "_fixture": {
+    "command": "dot_list"
+  },
+  "success": {
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"dots\": [{\"name\": \"Example\", \"display_name\": \"Example\", \"id\": \"dot-1\", \"primary\": true, \"scope\": \"personal\", \"room_id\": \"room-1\"}]}"
+      }
+    ],
+    "structuredContent": {
+      "dots": [
+        {
+          "name": "Example",
+          "display_name": "Example",
+          "id": "dot-1",
+          "primary": true,
+          "scope": "personal",
+          "room_id": "room-1"
+        }
+      ]
+    },
+    "isError": false
+  },
+  "error": {
+    "content": [
+      {
+        "type": "text",
+        "text": "[validation_error] Unknown option arguments.unexpected_fixture_argument."
+      }
+    ],
+    "structuredContent": {
+      "error": "Unknown option arguments.unexpected_fixture_argument.",
+      "code": "validation_error",
+      "error_code": "validation_error"
+    },
+    "isError": true
+  },
+  "variants": [
+    {
+      "content": [
+        {
+          "type": "text",
+          "text": "{\"dots\": [{\"name\": \"Example\", \"display_name\": \"Example\", \"id\": \"dot-1\", \"primary\": true, \"scope\": \"personal\", \"room_id\": \"room-1\"}]}"
+        }
+      ],
+      "structuredContent": {
+        "dots": [
+          {
+            "name": "Example",
+            "display_name": "Example",
+            "id": "dot-1",
+            "primary": true,
+            "scope": "personal",
+            "room_id": "room-1"
+          }
+        ]
+      },
+      "isError": false
+    }
+  ]
+}

@@ -1,0 +1,34 @@
+{
+  "_fixture": {
+    "command": "dot_bridge use status --json"
+  },
+  "codex_home": "profile",
+  "backend": {
+    "backend": "codex",
+    "model_provider": "openai",
+    "auth_mode": null,
+    "provider_configured": false,
+    "usage_url": false,
+    "own_token": false,
+    "base_url": null,
+    "explicit_openai": false,
+    "local_catalog": "none",
+    "model": null,
+    "effort": null
+  },
+  "gateway_credit_policy": {
+    "saved": "dot_only",
+    "active": "inactive"
+  },
+  "summary": "codex",
+  "usage_passthrough": {
+    "configured": false,
+    "healthy": false
+  },
+  "catalog": {
+    "configured": "none",
+    "path": null
+  },
+  "issues": [],
+  "advisories": []
+}

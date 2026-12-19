@@ -1,0 +1,79 @@
+{
+  "_fixture": {
+    "command": "dot_bridge project status project-1 --json"
+  },
+  "session": {
+    "project_id": "project-1",
+    "created_at": "2024-01-02T12:00:00Z",
+    "turn_count": 1,
+    "total_tokens": 17,
+    "status": "active",
+    "thread_id": "thread-1",
+    "last_used": "2024-01-02T12:00:00Z"
+  },
+  "analytics": {
+    "turns": 1,
+    "attempts": 1,
+    "attempt_statuses": {
+      "completed": 1
+    },
+    "loser_tokens": 0,
+    "statuses": {
+      "completed": 1
+    },
+    "http_exchanges": 0,
+    "tool_pauses": 0,
+    "interrupted": 0,
+    "model_calls": null,
+    "unknown_model_call_rows": 1,
+    "unknown_usage_rows": 0,
+    "partial_usage_rows": 0,
+    "measured_input_tokens": 0,
+    "latency": {
+      "turn": {
+        "samples": 1,
+        "p50_ms": 240,
+        "p95_ms": 240
+      },
+      "http": {
+        "samples": 0,
+        "p50_ms": null,
+        "p95_ms": null
+      },
+      "model": {
+        "samples": 0,
+        "p50_ms": null,
+        "p95_ms": null
+      },
+      "first_output": {
+        "samples": 0,
+        "p50_ms": null,
+        "p95_ms": null
+      }
+    },
+    "refused": 0,
+    "completed": 1,
+    "failed": 0,
+    "cancelled": 0,
+    "failovers": 0,
+    "throttled_turns": 0,
+    "estimated_turns": 0,
+    "estimated_tokens": 0,
+    "legacy_rows": 0,
+    "input_tokens": 12,
+    "cached_input_tokens": null,
+    "cache_write_tokens": 0,
+    "output_tokens": 5,
+    "reasoning_tokens": null,
+    "unknown_reasoning_rows": 1,
+    "total_tokens": 17,
+    "cache_hit_rate_pct": null,
+    "avg_context_utilization_pct": null,
+    "max_context_utilization_pct": null,
+    "avg_wall_ms": 240.0,
+    "p95_wall_ms": 240,
+    "avg_server_duration_ms": null,
+    "p95_server_duration_ms": null,
+    "server_notices": {}
+  }
+}

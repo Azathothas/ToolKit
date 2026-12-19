@@ -1,0 +1,21 @@
+{
+  "_fixture": {
+    "command": "dot_bridge install --dry-run --json"
+  },
+  "changed": true,
+  "status": "would install",
+  "dest_dir": "bin",
+  "creates_folder": true,
+  "source_root": "tool",
+  "installed": [
+    "bin/dot_bridge",
+    "bin/dot_bridge.cmd",
+    "bin/dot_bridge.ps1",
+    "bin/dot_executor",
+    "bin/dot_executor.cmd",
+    "bin/dot_executor.ps1"
+  ],
+  "path_modified": false,
+  "dry_run": true,
+  "checkout_moves": []
+}
