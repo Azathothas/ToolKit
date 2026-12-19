@@ -227,6 +227,13 @@ class TurnEvidence:
             item.code, item.stamp = code, stamp
         item.daily = item.daily or code == DAILY
 
+    def add_messages(self, messages: list[dict[str, Any]]) -> None:
+        """Record normalized messages a wait returned for this turn (their typed rule is already applied)."""
+        for message in messages:
+            code = message.get("server_notice")
+            if isinstance(code, str) and code:
+                self._observe({"id": message.get("id"), "message_metadata": {"server_notice": code}}, None)
+
     def add_push(self, notice: PushNotice) -> None:
         if notice.code and notice not in self._pushes:
             self._pushes.append(notice)

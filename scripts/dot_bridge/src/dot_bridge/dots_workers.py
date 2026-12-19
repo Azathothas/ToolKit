@@ -532,6 +532,7 @@ def run_dots(bundle, home, row, prompt, assignments, stop, progress):
                 evidence=evidence,
             )
             # The shared verdict comes before any report: a refusal or contradictory copies end the run.
+            evidence.add_messages(replies)
             room_outcome.raise_for(evidence.outcome())
             for msg in replies:
                 if msg.get("id"):
