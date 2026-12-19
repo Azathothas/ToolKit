@@ -228,12 +228,15 @@ def tool_list_sizes():
     return sizes
 
 
-def tool_list_budgets(expected):
+def tool_list_budgets(expected, sizes=None):
     """R2: the default agents list must not grow, and the compute set keeps its own measured budget."""
     budgets = expected.get("tool_list_bytes", {})
     if missing := [mode for mode in TOOL_LIST_MODES if not isinstance(budgets.get(mode), int)]:
         raise ValueError(f"doc_contract.json tool_list_bytes lacks {missing}")
-    sizes = tool_list_sizes()
+    sizes = tool_list_sizes() if sizes is None else sizes
+    if unmeasured := [mode for mode in TOOL_LIST_MODES if mode not in sizes]:
+        # A dropped listing must fail, never pass as zero bytes.
+        raise ValueError(f"tools/list was not measured for {unmeasured}")
     for mode in TOOL_LIST_MODES:
-        if sizes.get(mode, 0) > budgets[mode]:
+        if sizes[mode] > budgets[mode]:
             raise ValueError(f"tools/list {mode} is {sizes[mode]} bytes, over its budget of {budgets[mode]}")
