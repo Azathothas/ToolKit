@@ -508,7 +508,9 @@ class TailscaleApi:
         self._bearer_until = self.clock() + max(60.0, lifetime - 120.0)
         return token
 
-    def mint_key(self, tag: str, *, expiry_s: int, description: str, persistent: bool = False) -> tuple[str, str]:
+    def mint_key(
+        self, tag: str, *, expiry_s: int, description: str, persistent: bool = False, enrollment_id: str | None = None
+    ) -> tuple[str, str]:
         """Mint one tagged key. A persistent node still consumes the key on first use."""
         if type(persistent) is not bool or not re.fullmatch(r"tag:[a-zA-Z][a-zA-Z0-9-]*", tag):
             raise ValueError("Expected one device tag and a boolean persistence setting.")
@@ -521,6 +523,10 @@ class TailscaleApi:
             "expirySeconds": int(expiry_s),
             "description": description,
         }
+        if enrollment_id is not None:
+            if not re.fullmatch(r"[0-9a-f]{32}", enrollment_id):
+                raise ValueError("Invalid enrollment reference.")
+            body["capabilities"]["devices"]["create"]["nodeAttributes"] = {"custom:computeEnrollment": enrollment_id}
         status, data = self._request("POST", "/tailnet/-/keys", "/tailnet/-/keys", body=body)
         key, kid = (data.get("key"), data.get("id")) if isinstance(data, dict) else (None, None)
         if (
@@ -546,6 +552,14 @@ class TailscaleApi:
 
     def delete_device(self, node_id: str) -> int:
         return self._request("DELETE", "/device/" + urllib.parse.quote(node_id), "/device/{id}")[0]
+
+    def enrollment_id(self, node_id: str) -> str | None:
+        status, data = self._request(
+            "GET", "/device/" + urllib.parse.quote(node_id, safe="") + "/attributes", "/device/{id}/attributes"
+        )
+        if status != 200 or not isinstance(data, dict) or not isinstance(data.get("attributes"), dict):
+            raise self._failure("api_verify", "Cannot verify guest enrollment attributes.")
+        return data["attributes"].get("custom:computeEnrollment")
 
     def device_status(self, node_id: str) -> int:
         return self._request("GET", "/device/" + urllib.parse.quote(node_id), "/device/{id}")[0]

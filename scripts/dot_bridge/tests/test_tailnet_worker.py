@@ -289,6 +289,10 @@ def test_api_errors_carry_route_and_status_only():
     api.mint_key(TAG, expiry_s=300, description="guest", persistent=True)
     create = json.loads(sent[-1][3])["capabilities"]["devices"]["create"]
     assert create == {"reusable": False, "ephemeral": False, "preauthorized": True, "tags": [TAG]}
+    marker = "a" * 32
+    api.mint_key(TAG, expiry_s=300, description="guest", enrollment_id=marker)
+    create = json.loads(sent[-1][3])["capabilities"]["devices"]["create"]
+    assert create["nodeAttributes"] == {"custom:computeEnrollment": marker}
     with pytest.raises(ValueError):
         api.mint_key("", expiry_s=300, description="guest", persistent=True)
     assert api.delete_device(NODE_ID) == 403

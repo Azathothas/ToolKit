@@ -330,7 +330,7 @@ def stop(manager, worker, row):
         if terminal_loss and row["compute"].get("guest_node"):
             from .compute_guest_tailnet import retire
 
-            retire(manager, worker, row)
+            retire(manager, worker, row, terminal=True)
     if row["compute"].get("checkpoint_required"):
         from .compute_checkpoint import copy_outputs, incomplete_final_copy, verified_final_copy
 

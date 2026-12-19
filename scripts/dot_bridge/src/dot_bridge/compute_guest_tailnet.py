@@ -2,6 +2,7 @@
 
 import json
 import re
+import secrets
 import time
 
 from . import compute_session
@@ -130,6 +131,7 @@ def enroll(manager, worker, row, route):
         )
     local(manager, worker, row)
     record = {
+        "enrollment_id": secrets.token_hex(16),
         "host_sha": tw.sha(host),
         "tag": cfg.tag,
         "persistent": persistent,
@@ -140,10 +142,19 @@ def enroll(manager, worker, row, route):
     }
     member["guest_node"] = record
     manager._store(worker, row)
-    kid, key = api.mint_key(cfg.tag, expiry_s=cfg.key_expiry_s, description="compute guest", persistent=persistent)
+    kid, key = api.mint_key(
+        cfg.tag,
+        expiry_s=cfg.key_expiry_s,
+        description="compute guest",
+        persistent=persistent,
+        enrollment_id=record["enrollment_id"],
+    )
     # Only the addressed guest's client receives the one-use credential on its encrypted session's stdin.
     # Never put it in a remote/local file, environment, argv, exception detail or lease receipt.
     try:
+        local(manager, worker, row)
+        record.update(key_id=kid, key_expires=time.time() + cfg.key_expiry_s)
+        manager._store(worker, row)
         ssh(
             [
                 "sh",
@@ -168,10 +179,10 @@ def enroll(manager, worker, row, route):
         and service._confirm_owned(current["node_id"], host, cfg.tag),
         "Unverified guest tailnet device.",
     )
-    ssh(["sync"])
     local(manager, worker, row)
     record.update(node_sha=tw.sha(current["node_id"]), device_ref=current["node_id"])
     manager._store(worker, row)
+    ssh(["sync"])
     return "joined"
 
 
@@ -210,7 +221,7 @@ def prepare_route(manager, worker, row, route):
     )
 
 
-def retire(manager, worker, row):
+def retire(manager, worker, row, *, terminal=False):
     record = row["compute"].get("guest_node")
     if not record or record.get("verified_gone"):
         return
@@ -224,7 +235,17 @@ def retire(manager, worker, row):
             for d in service.api.tagged_devices(record["tag"])
             if tw.sha(d.get("hostname") or "") == record["host_sha"]
         ]
-        if matches:
+        if matches and record.get("enrollment_id"):
+            owned = [
+                tw._device_id(d)
+                for d in matches
+                if service.api.enrollment_id(tw._device_id(d)) == record["enrollment_id"]
+            ]
+            require(len(owned) == 1, "Guest enrollment attribute unconfirmed.")
+            record.update(node_sha=tw.sha(owned[0]), device_ref=owned[0])
+            manager._store(worker, row)
+        elif matches:
+            require(not terminal, "Legacy guest enrollment has no independent device receipt.")
             from .compute_guest import direct
 
             reply = direct(manager, row, ["sh", "-c", '"$HOME/.dtn/bin/tailscale" status --json'])

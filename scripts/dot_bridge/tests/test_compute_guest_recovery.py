@@ -37,3 +37,77 @@ def test_renewal_precedes_slow_warning_after_ownership_read_failure(lease, monke
     now[0] = 995
     assert life.guest_deadline(manager, HANDLE, row, 1000, lambda: now[0]) == 2000
     assert any(c.args[0].endswith("/ResumeManagedEnvironment") for c in manager.asb.unary.call_args_list)
+
+
+@pytest.mark.parametrize("same", [True, False])
+def test_terminal_join_uses_registration_evidence(lease, monkeypatch, same):
+    service = Mock()
+    api = service.api
+    marker = "2" * 32
+    api.tagged_devices.return_value = [{"hostname": "lease", "nodeId": "n1"}]
+    api.enrollment_id.return_value = marker if same else "3" * 32
+    api.device_status.return_value = 404
+    service._delete_node.return_value = {"verified_gone": True}
+    monkeypatch.setattr(node, "workers", lambda manager: service)
+    monkeypatch.setattr(guest, "direct", lambda *_: pytest.fail("terminal guest read"))
+    record = {"host_sha": node.tw.sha("lease"), "tag": "tag:test", "enrollment_id": marker}
+    lease.row["compute"]["guest_node"] = record
+    lease.m._store(HANDLE, lease.row)
+    if same:
+        node.retire(lease.m, HANDLE, lease.row)
+        assert record["verified_gone"] and record["device_ref"] == "n1"
+    else:
+        with pytest.raises(BridgeError):
+            node.retire(lease.m, HANDLE, lease.row)
+        service._delete_node.assert_not_called()
+
+
+def test_interruption_after_join_before_status_read(lease, monkeypatch):
+    from test_compute_guest import NAME
+
+    row, manager = lease.row, lease.m
+    row["compute"].update(uml_identity={"name": NAME}, guest_options={"persistent": True})
+    manager._store(HANDLE, row)
+    service = Mock()
+    service.config = SimpleNamespace(
+        tag="tag:test",
+        tailbridge_url="https://fixture.invalid",
+        tailbridge_sha256="d" * 64,
+        fallback=None,
+        control_relay=None,
+        derp_ws_stock=False,
+        key_expiry_s=300,
+    )
+    api = service.api
+    service.require_api.return_value = api
+    api.tagged_devices.return_value = []
+    api.mint_key.return_value = ("key-id", "synthetic")
+    monkeypatch.setattr(node, "workers", lambda _: service)
+
+    def ssh(manager, worker, row, route, argv, **kwargs):
+        if "NATIVE=stock:" in str(argv):
+            body = b"NATIVE=stock:1,ids:1"
+        elif argv[0] == "python3":
+            body = json.dumps({"environment.sh": "e" * 64}).encode()
+        elif kwargs.get("input"):
+            marker = api.mint_key.call_args.kwargs["enrollment_id"]
+            assert marker == manager.record(worker)["compute"]["guest_node"]["enrollment_id"]
+            api.tagged_devices.return_value = [{"hostname": NAME, "nodeId": "node", "tags": ["tag:test"]}]
+            api.enrollment_id.return_value = marker
+            body = b""
+        elif "status --json" in str(argv):
+            raise ConnectionError("lost guest after registration")
+        else:
+            body = b""
+        return SimpleNamespace(returncode=0, stdout=body)
+
+    monkeypatch.setattr(session, "ssh", ssh)
+    with pytest.raises(ConnectionError):
+        node.enroll(manager, HANDLE, row, "portal")
+    saved = manager.record(HANDLE)
+    assert not saved["compute"]["guest_node"].get("node_sha")
+    service._delete_node.return_value = {"verified_gone": True}
+    api.device_status.return_value = 404
+    node.retire(manager, HANDLE, saved, terminal=True)
+    assert manager.record(HANDLE)["compute"]["guest_node"]["verified_gone"]
+    api.device_status.assert_called_once_with("node")

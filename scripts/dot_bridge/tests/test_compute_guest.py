@@ -96,6 +96,7 @@ def test_enroll_sends_only_a_one_use_key_to_the_guest_stdin(monkeypatch, persist
     manager = Mock()
     row = {"compute": {"uml_identity": {"name": NAME}, "guest_options": {"persistent": persistent}}}
     assert node.enroll(manager, HANDLE, row, "portal") == "joined"
+    assert api.mint_key.call_args.kwargs["enrollment_id"] == row["compute"]["guest_node"]["enrollment_id"]
     assert api.mint_key.call_args.kwargs["persistent"] is persistent
     assert len([1 for argv, stdin in calls if stdin == b"fixture-single-use"]) == 1
     assert all("fixture-single-use" not in str(argv) for argv, stdin in calls)
