@@ -64,7 +64,7 @@ Run `dot_bridge doctor --wire-test --json` for offline loopback checks in dispos
 Absent clients skip their suites. Check for `skipped` when neither is installed. Replays use inert functions.
 Check each case's kind, features, version and first refusal.
 
-Select the Dot provider for Desktop, Codex CLI and OpenAI checks. Verify the Dot-only gateway first.
+Select the Dot provider for ChatGPT Desktop, Codex CLI and OpenAI checks. Verify the Dot-only gateway first.
 Live MCP acceptance runs independently. Mixed checks can spend a Dot turn despite provider failures.
 To restore native Codex after finishing Dot work, run `dot_bridge use codex`."""
 
@@ -128,11 +128,11 @@ Contract reports response-header wait as server_ms.
 Use `dot_bridge contract --slow-limit 0` for functional checks alone.
 
 A local snapshot gives partial results. It cannot confirm authenticated health or account capacity.
-Cached Codex windows become stale after reset or one hour.
+Cached Codex credit limit windows become stale after reset or one hour.
 Check the version with `dot_bridge -V` or `dot_bridge --version`.
 
 Preview uses local catalog inputs. Apply can fetch a newer gateway catalog. Catalog repairs count as changes.
-Doctor explains Desktop fallback. A generic transport failure cannot establish a version refusal.
+Doctor explains the ASB client version fallback. A generic transport failure cannot establish a version refusal.
 
 Fleet uses the profile sandbox by default. Use `--sandbox workspace-write` to allow edits.
 The `--out` option selects report paths. Use `--skip-git-repo-check` only for a trusted directory.
@@ -297,7 +297,7 @@ ASSUMED for planning. One inventory sample reports no GPU (date and call unverif
 The bridge offers no GPU selector. Check the devices in the selected guest.
 For CPU PyTorch in a virtual environment, run `uv pip install torch --index-url https://download.pytorch.org/whl/cpu`.
 
-Check `docker info` inside the guest. Without a daemon, ask for a prepared image.
+Check `docker info` inside the container. Without a daemon, ask for a prepared image.
 MEASURED on a fork and draft with `ExecuteCommand`. Both ran rootless Docker `29.9.2` and Compose `v2.40.3`.
 Its socket linked `/var/run/docker.sock` to `/run/codex-docker/docker.sock`.
 
@@ -337,7 +337,7 @@ rootbox --image mcr.microsoft.com/playwright:v1.55.0-noble sh -ec 'npm ci && npx
 ```
 
 `--image` changes only the inner container. `--keep` retains a stopped container. Later calls still start fresh.
-Installed packages stay inside the box. Export workspace results before releasing the guest."""
+Installed packages stay inside the box. Export results from /workspace before stopping the lease."""
 
 
 # The original manuals mix generated sections with hand-written prose. Upgrade just the old
@@ -551,9 +551,9 @@ def manual_prose(text):
             "If close reports `uncertain_members`, call `agent_wait` before closing again.",
         ),
         (
-            "The platform permits one managed cloud container per account. "
+            "Bridge limit: one container fork slot per workspace on this Windows user. "
             "MCP processes in one profile share `$CODEX_HOME/.dot_bridge/managed-container.json`.",
-            "Profiles on the same account share a fork reservation under "
+            "Profiles for one workspace on this Windows user share a container fork reservation under "
             "`~/.dot_bridge/compute/{account}/fork/managed-container.json`. Each owned draft "
             "configuration has a separate slot.",
         ),
@@ -810,9 +810,9 @@ def manual_prose(text):
             "`DOT_BRIDGE_TS_CREDENTIAL_FILE`, its fallback `DOT_BRIDGE_TS_OAUTH_FILE` and the other tailnet variables",
         ),
         (
-            "- Desktop logs show worker traffic. Full picker, helper and sub-agent acceptance remains open. "
+            "- ChatGPT Desktop logs show worker traffic. Full picker, helper and sub-agent acceptance remains open. "
             "`TOOL-58` also tracks the pending Claude Code blind QA round and fresh-clone test.",
-            "- Desktop logs show worker traffic. `TOOL-58` tracks visible controls and the fresh-clone test."
+            "- ChatGPT Desktop logs show worker traffic. `TOOL-58` tracks visible controls and the fresh-clone test."
             " `TOOL-87` tracks blind trials separately.",
         ),
         (
@@ -1379,7 +1379,7 @@ FEATURES = [
     ("Provider and gateway", "Custom HTTP listen host, principal mapping and Host allowlist", "cli"),
     ("Provider and gateway", "Custom provider, endpoints, auth and default selection", "cli install_mcp"),
     ("Provider and gateway", "Signed-in mode and own credential alternative", "cli PS"),
-    ("Provider and gateway", "Experimental Desktop relay", "desktop_proxy gateway"),
+    ("Provider and gateway", "Experimental usage passthrough", "desktop_proxy gateway"),
     ("Provider and gateway", "Cloud model exposure", "cli"),
     ("Provider and gateway", "Hidden model exposure", "cli"),
     ("Provider and gateway", "Max models opt-out", "cli"),
@@ -1788,11 +1788,11 @@ rotations.
 COMPUTE = (
     """## Standalone compute and checkpoints
 
-Check the selected slot before you start. Export results before you stop the worker.
+Check the selected slot before you start. Export results before you stop the lease.
 
-Run `dot_bridge env start --json` and use the returned worker handle.
+Run `dot_bridge env start --json` and use the returned lease handle.
 
-The default verifies a managed Orbit fork without submitting a model turn. No model heartbeat is needed.
+The default starts a no-turn fork with a container. No model heartbeat is needed.
 
 Check `dot_bridge env status --worker HANDLE`, then `dot_bridge env exec --worker HANDLE -- echo OK`.
 
@@ -1817,7 +1817,7 @@ A completed worker can release its container. Use a new managed worker for fresh
 Attachment and inventory timings overlap. For writes, `rpc_ms` measures transfer.
 `staging_ms` covers preparation, verification, rename and cleanup.
 
-CLI handles survive exit. Use --draft for a temporary VM without approval or a snapshot.
+CLI handles survive exit. Use --draft for a container with no thread on your worker configuration.
 
 Doctor and `dot_bridge env gc` check pending cleanup and preserve running forks and drafts.
 Check `managed_slot` for the fork reservation, owner status and retry delay. Follow the recovery command.
@@ -1834,7 +1834,7 @@ It keeps the reservation when it cannot verify the draft. Retry `dot_bridge env 
 
 Check configuration.source and configuration.fallback in the start result. Drafts report owned:draft.
 
-The bridge reserves one fork slot per account and one draft slot per owned configuration across homes.
+Bridge limit: one container fork slot per workspace on this Windows user and one draft slot for each configuration.
 Each slot has its own cooldown.
 Use `dot_bridge env preflight --target pc` for redacted readiness without execution. A refusal exits nonzero.
 
@@ -1843,7 +1843,8 @@ The --proxy option on env start and tailnet join setup install a guest shell hel
 Run `dot_bridge cloudenv pool add 1` only when you want another configuration.
 Plan for persistent configurations. Stop their machines before removal.
 Contention never adds configurations automatically.
-Draft configurations are named dot-bridge vm-pool N. Provisioning reports tool availability for pip, pytest,
+Numbered worker configurations are named 'dot-bridge vm-pool N'. Each adds a draft slot.
+Provisioning reports tool availability for pip, pytest,
 cmake, node and uv as booleans.
 
 Use expect_input on a spawn or assignment to request a first-turn question. Answer via agent_send.

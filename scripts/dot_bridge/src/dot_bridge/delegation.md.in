@@ -238,7 +238,7 @@ agent_list()
 
 | Fact | Value |
 | --- | --- |
-| Containers | The bridge reserves one fork slot per account and one draft slot per owned configuration. A capacity refusal delays only that slot. Check `agent_list` for `assignment_status` and `queue_position`. |
+| Containers | Bridge limit: one container fork slot per workspace on this Windows user and one draft slot per owned configuration. MEASURED 2026-12-19 (forkprobe): two members of one workspace each ran two no-turn forks simultaneously. A capacity refusal delays only that slot. Check `agent_list` for `assignment_status` and `queue_position`. |
 | Machine | Check `cw-session-start --status` on the named worker. The base runs as `agent` without sudo. Use `uv` or install packages in a virtual environment. |
 | Configuration | The operator's cloud worker provides `cw-session-start`, `rootbox`, `/workspace/AGENTS.md` and skills in `~/.agents/skills`. Check `settings.confirmed.*.environment_config`. Check `source` and `fallback`. An unavailable explicit selection blocks admission. |
 | Direct commands | If the fork is busy, try `dot_bridge env start --draft` on the operator host. Check the returned handle and stop it with `dot_bridge env stop --worker HANDLE`. |

@@ -774,11 +774,11 @@ class ConfigService:
     def approve(self, config_id: str, cfg: dict[str, Any] | None = None) -> dict[str, Any]:
         """Approve the pending draft. Tries ApproveConfigDraft, then Begin/Complete (an operation)."""
         if not cfg or cfg.get("id") != config_id:
-            raise CloudEnvConfigError("No matching draft receipt. Review the edit in the Codex app.")
+            raise CloudEnvConfigError("No matching draft receipt. Review the edit in ChatGPT Desktop.")
         draft = _field(cfg, "draft") if isinstance(_field(cfg, "draft"), dict) else {}
         revision = _int(_field(draft, "revision"))
         if revision is None or revision < 1:
-            raise CloudEnvConfigError("Missing draft revision. Review the edit in the Codex app.")
+            raise CloudEnvConfigError("Missing draft revision. Review the edit in ChatGPT Desktop.")
         req: dict[str, Any] = {"environment_config_id": config_id, "expected_revision": revision}
         try:
             res = self._call("APPROVE_DRAFT", req, timeout=120.0)
@@ -798,14 +798,13 @@ class ConfigService:
             begin = self._call("BEGIN_APPROVAL", {**req, "idempotency_key": str(uuid.uuid4())}, timeout=120.0)
         except AsbRpcError as exc:
             raise CloudEnvConfigError(
-                "The draft could not be approved through the API. Approve it in the Codex app "
-                "(Settings > Environments > dot-bridge cloud worker).",
+                "API approval failed. Approve the worker configuration in ChatGPT Desktop settings.",
                 details={"approve": first.code, "begin": exc.code},
             ) from exc
         op = _field(begin, "operation") if isinstance(_field(begin, "operation"), dict) else {}
         op_id = str(op.get("id") or "")
         if not op_id:
-            raise CloudEnvConfigError("Missing approval operation. Review the edit in the Codex app.")
+            raise CloudEnvConfigError("Missing approval operation. Review the edit in ChatGPT Desktop.")
         self.wait_operation(op_id)
         res = self._call(
             "COMPLETE_APPROVAL", {"environment_config_id": config_id, "operation_id": op_id}, timeout=120.0

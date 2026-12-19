@@ -141,7 +141,7 @@ _LOG_MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}")
 DEFAULT_BIND_HOST = "127.0.0.1"
 DEFAULT_BIND_PORT = 18426
 MIB = 1024 * 1024
-MAX_BODY_BYTES = 64 * MIB  # serve --max-body-mib default; Codex Desktop replays whole histories
+MAX_BODY_BYTES = 64 * MIB  # serve --max-body-mib default; ChatGPT Desktop replays whole histories
 MAX_CONFIGURABLE_BODY_BYTES = 256 * MIB
 DEFAULT_RATE_LIMIT_PER_MIN = 600
 # Worker turns running on the server per profile. Spares and turns paused on client tools are not

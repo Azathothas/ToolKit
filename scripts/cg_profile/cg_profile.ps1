@@ -1,9 +1,9 @@
 <#
 .SYNOPSIS
-    Run the ChatGPT/Codex desktop app as several isolated profiles, one per account.
+    Run ChatGPT Desktop as several isolated profiles, one per sign-in. Several profiles can sign in as different members of one workspace.
 
 .DESCRIPTION
-    WHAT GOES WRONG WITHOUT IT. A second ChatGPT/Codex desktop instance started with
+    WHAT GOES WRONG WITHOUT IT. A second ChatGPT Desktop instance started with
     only --user-data-dir still falls back to %APPDATA%\Codex inside Electron because
     early-bootstrap overwrites app.setPath("userData") unless
     CODEX_ELECTRON_USER_DATA_PATH is set, and still shares ~/.codex (auth.json,
@@ -149,28 +149,28 @@ $script:CommandMap = @{
 }
 $script:CommandSpec = [ordered]@{
     'list' = @('[-Json]', 'Show profiles and running instances', 'list -Json')
-    'show' = @('PROFILE [-Json]', 'Show folders and account status', 'show demo -Json')
+    'show' = @('PROFILE [-Json]', 'Show the profile''s folders, signed-in email, plan and plan expiry', 'show demo -Json')
     'add' = @('[NAME] [-Email E] [-Alias A] [-UserDataDir DIR] [-CodexHomeDir DIR | -ShareCodexHome] [-SetEnv K=V] [-ProfileArgs ARGS] [-Notes TEXT] [-SeedFrom SRC]', 'Register a profile', 'add demo -Email demo@example.org -WhatIf')
     'set' = @('PROFILE [-Email E] [-Alias A] [-RemoveAlias A] [-SetEnv K=V] [-UnsetEnv K] [-ProfileArgs ARGS] [-Notes TEXT] [-UserDataDir DIR -Force] [-CodexHomeDir DIR | -ShareCodexHome | -IsolateCodexHome]', 'Change profile settings', 'set demo -Notes review -WhatIf')
     'alias' = @('PROFILE ALIAS... or -Alias A', 'Add shorthand names', 'alias demo blue -WhatIf')
     'unalias' = @('ALIAS... (search all profiles)', 'Remove aliases across all profiles', 'unalias blue -WhatIf')
     'rename' = @('OLD NEW', 'Rename the profile and update shortcuts', 'rename demo trial -WhatIf')
     'remove' = @('PROFILE [-PurgeData [-Force]]', 'Unregister a profile', 'remove trial -WhatIf')
-    'launch' = @('PROFILE [-Restart [-Force]] [-DryRun] [-NoVerify] [-NoSetup] [-AppArgs ARGS] [-AllowElevated] [-FromShortcut]', 'Start the selected desktop instance', 'launch demo -DryRun')
-    'stop' = @('PROFILE [-Force]', 'Close a running instance', 'stop demo -WhatIf')
-    'status' = @('[-Json]', 'List matching processes', 'status -Json')
-    'doctor' = @('', 'Inspect isolation, wiring and installed instructions', 'doctor')
+    'launch' = @('PROFILE [-Restart [-Force]] [-DryRun] [-NoVerify] [-NoSetup] [-AppArgs ARGS] [-AllowElevated] [-FromShortcut]', 'Start the profile''s instance: run setup if due, start its profile gateway, then the app', 'launch demo -DryRun')
+    'stop' = @('PROFILE [-Force]', 'Close a running instance and stop its profile gateway (other clients using that gateway lose it)', 'stop demo -WhatIf')
+    'status' = @('[-Json]', 'List running instances with their profile gateway and model provider', 'status -Json')
+    'doctor' = @('', 'Check isolation, bridge wiring, skills and the instruction block, profile gateway health, model provider, sign-in and plan expiry', 'doctor')
     'validate' = @('', 'Check configuration', 'validate')
     'edit' = @('', 'Validate edits before saving', 'edit -WhatIf')
-    'backup' = @('', 'Save a registry snapshot', 'backup -WhatIf')
-    'restore' = @('[N | FILE] (list if omitted)', 'List backups or restore a snapshot', 'restore')
+    'backup' = @('', 'Save a profiles file backup', 'backup -WhatIf')
+    'restore' = @('[N | FILE] (list if omitted)', 'List profiles file backups, or restore one', 'restore')
     'seed' = @('PROFILE [-SeedFrom SRC] [-Include ITEMS] [-Force]', 'Copy selected safe settings', 'seed demo -WhatIf')
     'shortcut' = @('PROFILE | -All [-Location Desktop|StartMenu|Both] [-Remove] [-Force]', 'Manage launch shortcuts', 'shortcut demo -WhatIf')
-    'discover' = @('[-Register]', 'Find existing profile folders', 'discover')
-    'install' = @('[-Profile NAMES] [-Destination DIR] [-AddToProfile [-FunctionName NAME]] [-DryRun]', 'Install launchers and refresh selected homes', 'install -Profile demo -DryRun')
+    'discover' = @('[-Register]', 'Find existing profile folders (adopt is the same command)', 'discover')
+    'install' = @('[-Profile NAMES] [-Destination DIR] [-AddToProfile [-FunctionName NAME]] [-DryRun]', 'Install launchers and point each selected profile home''s MCP entry and model provider at this installation', 'install -Profile demo -DryRun')
     'path' = @('PROFILE [-Json]', 'Show profile folders', 'path demo')
-    'backend' = @('PROFILE [status (default)|dots|codex] [-SignedIn | -OwnToken] [-NoRestart] [-DryRun] [-Json]', 'Inspect or switch the provider', 'backend demo status -Json')
-    'setup' = @('PROFILE [-DryRun] [-Json]', 'Refresh the bridge without launching the app', 'setup demo -DryRun')
+    'backend' = @('PROFILE [status (default)|dots|codex] [-OwnToken | -SignedIn] [-NoRestart] [-DryRun] [-Json]', 'Show or switch ChatGPT Desktop''s model provider: dots (profile gateway; Dot credits by default) or codex (its own OpenAI model provider; your plan''s Codex quota). A switch can restart the app', 'backend demo status -Json')
+    'setup' = @('PROFILE [-DryRun] [-Json]', 'Update this profile''s bridge wiring and profile gateway settings without starting the app or its gateway', 'setup demo -DryRun')
     'help' = @('', 'Show command help', 'help')
     'version' = @('', 'Show version and schema', 'version')
 }
@@ -211,17 +211,17 @@ $script:LaunchKeys = @('verifySeconds', 'via')
 $script:ProfileKeys = @('email', 'aliases', 'userDataDir', 'codexHomeDir', 'shareCodexHome', 'env', 'args', 'gateway', 'delegateEffort', 'setup', 'notes')
 # A profile's managed dot_bridge gateway. Operator ruling 2026-12-14: Dot credits always, never
 # Codex credits by default. mode defaults to worker (Dot credits); subagent spends Codex credits
-# and needs allowCodexCredits: true; a fallback is never subagent. dots-only is the deprecated
-# name of room.
+# and needs allowCodexCredits: true; a fallback is never subagent. dots-only is still accepted as an alias for room.
 $script:GatewayKeys = @('mode', 'port', 'fallback', 'maxBodyMiB', 'rateLimitPerMinute', 'defaultModel', 'defaultEffort', 'defaultContextWindow',
     'workerStrategy', 'workerMax', 'workerSpares', 'workerSubagents', 'workerEnvironment', 'exposeCloudModels', 'allowCodexCredits',
     'usagePassthrough', 'exposeMaxModels')
 $script:GatewayModes = @('worker', 'room', 'subagent')
 $script:GatewayDefaultMode = 'worker'
 $script:GatewayFallbacks = @('none', 'room')
-# The worker-plane choices of dot_bridge serve (gateway.py WORKER_* holds the same lists).
+# The worker strategies of dot_bridge serve (gateway.py WORKER_* holds the same lists).
 $script:GatewayStrategies = @('prewarm_orbit', 'fork', 'fork_full', 'direct_source', 'worker_tool_create')
 $script:GatewaySubagents = @('client', 'worker')
+# Choose client tools only or tools in the Dot worker container. For pc_readonly, use serve.
 $script:GatewayEnvironments = @('none', 'managed')
 $script:DelegateEfforts = @('low', 'medium', 'high', 'xhigh', 'max')
 $script:GatewayEfforts = $script:DelegateEfforts + @('ultra', 'persistent')
@@ -910,7 +910,7 @@ function Get-GatewayProblem($Gateway) {
     if ($Gateway.Contains('fallback')) {
         $f = $Gateway['fallback']
         if ($f -ceq 'subagent') { '.fallback: subagent is refused: a fallback never spends Codex credits (use none or room)' }
-        elseif ($f -isnot [string] -or $script:GatewayFallbacks -cnotcontains $f) { '.fallback: must be none or room' }
+        elseif ($f -isnot [string] -or $script:GatewayFallbacks -cnotcontains $f) { '.fallback: must be none or room. subagent is refused because Codex credits are never a fallback.' }
         elseif ($f -ceq $mode) { '.fallback: must differ from mode' }
     }
     foreach ($limit in @(
@@ -1483,7 +1483,7 @@ function New-AppCandidate([string]$Exe, [string]$Source, $Version, [string]$Inst
     }
 }
 
-# The installed MSIX packages that are the ChatGPT/Codex desktop app, read in a
+# The installed MSIX packages that are the ChatGPT Desktop, read in a
 # runspace of their own so -WhatIf never prints Appx module import lines and no
 # module leaks into a caller's session. Excludes framework packages such as
 # OpenAI.CodexPrimaryRuntime.*.
@@ -1609,7 +1609,7 @@ function Find-ChatGptApp($Cfg) {
     if ($script:AppCache) { return $script:AppCache }
     $pick = @(Find-ChatGptAppCandidates $Cfg) | Select-Object -First 1
     if (-not $pick) {
-        Stop-CannotRun "Could not find the ChatGPT/Codex desktop app. Install it, or set app.exePath in $($script:ConfigFile) (or pass -AppExe)."
+        Stop-CannotRun "Could not find the ChatGPT Desktop. Install it, or set app.exePath in $($script:ConfigFile) (or pass -AppExe)."
     }
     $script:AppCache = $pick
     return $pick
@@ -1714,7 +1714,7 @@ function Get-StableIconPath($App, [switch]$Refresh) {
 #endregion
 #region ---------------------------------------------------------------- processes
 
-# Main (browser) processes of the ChatGPT/Codex desktop app, with the --user-data-dir
+# Main (browser) processes of the ChatGPT Desktop, with the --user-data-dir
 # each was started with and all descendant PIDs (Chromium utilities, codex.exe
 # app-server/exec-server, codex-code-mode-host.exe, codex-computer-use-swift.exe).
 function Get-ChatGptInstances {
@@ -1875,8 +1875,8 @@ function Wait-SpecsExit([object[]]$Specs, [int]$Seconds) {
     return $false
 }
 
-# CloseMainWindow first. ChatGPT/Codex can keep running in the tray or hold codex.exe
-# workers alive, so a stop that must END the process needs -Force and cleans up the
+# CloseMainWindow first. ChatGPT Desktop can keep running in the tray or leave app-server
+# processes running. A stop that must end the process needs -Force and cleans up the
 # whole descendant tree belonging to that instance alone, verifying start time per PID.
 function Stop-ProfileInstances {
     [CmdletBinding(SupportsShouldProcess)]
@@ -2485,7 +2485,7 @@ function Format-Backend([string]$Backend) {
     }
 }
 
-# One line for status and doctor: the plane, its fallback, the port and its health.
+# One line for status and doctor: the default turn route, its fallback turn route, the port and its health.
 function Format-GatewayHealth($Health) {
     if (-not $Health) { return '' }
     $fallback = if (Get-ObjectProperty $Health 'fallback') { $Health.fallback } else { 'none' }
@@ -2583,7 +2583,7 @@ function Invoke-ProfileSetup {
     param($View, [switch]$Automatic, [object[]]$Running = @())
     if (Get-ObjectProperty $View 'UnmanagedDefault') {
         if ($Automatic) { return }
-        throw 'The alternate registry must include default to manage the stock home.'
+        throw 'The other profiles file must include the default profile to manage the default profile home.'
     }
     if (-not ($Automatic -or $DryRun -or $WhatIfPreference -or $PSCmdlet.ShouldProcess($View.Name, 'Set up dot_bridge'))) { return }
     if (-not $View.IsDefault -and $View.SharesCodexHome) {
@@ -2591,7 +2591,7 @@ function Invoke-ProfileSetup {
         throw 'This profile shares the default Codex home. Use setup default.'
     }
     if ($script:DelegateEfforts -cnotcontains $View.DelegateEffort) {
-        throw "Dot workers cannot use this delegateEffort. Choose one of $($script:DelegateEfforts -join ', ') before setup."
+        throw "This delegateEffort value is refused for Dot workers. Choose one of $($script:DelegateEfforts -join ', ') before setup."
     }
     $setupArgs = @('--codex-home', $View.EffectiveCodexDir, 'setup-profile', '--tool-set', 'agents', '--default-effort', $View.DelegateEffort)
     $configured = $null
@@ -2635,7 +2635,7 @@ function Invoke-ProfileSetup {
             $result.changed = $true
             $result.changes = @($result.changes) + 'stale gateway'
             $verb = if ($DryRun -or $WhatIfPreference) { 'Would stop' } else { 'Stopped' }
-            $result.notices = @($result.notices) + "$verb the unused managed gateway for this MCP-only profile."
+            $result.notices = @($result.notices) + "$verb the unused profile gateway for this MCP-only profile."
         }
     }
     if ($configured -and $configured.changed) {
@@ -2647,7 +2647,7 @@ function Invoke-ProfileSetup {
     $result | Add-Member -NotePropertyName usagePassthrough -NotePropertyValue $relay
     if ($Json -and -not $Automatic) { $result | ConvertTo-Json -Depth 6; return }
     $action = if (-not $result.changed) { 'no change' } elseif ($result.dry_run) { 'would update' } else { 'updated' }
-    $mode = if ($View.Gateway) { $result.backend } else { "MCP only, backend unchanged ($($result.backend))" }
+    $mode = if ($View.Gateway) { $result.backend } else { "MCP entry only, model provider unchanged ($($result.backend))" }
     $summary = "Setup '$($View.Name)' ($mode) $action"
     if ($result.changed) { $summary += " $($result.changes -join ', ')" }
     if (-not $Automatic -and $View.Gateway -and $result.backend -eq 'dots') {
@@ -3267,7 +3267,7 @@ function Invoke-Status($Cfg) {
         }
     }
     if ($Json) { ConvertTo-Json -InputObject @($rows) -Depth 3; return }
-    if (-not @($rows).Count) { Write-Note 'No ChatGPT/Codex desktop instances are running.'; return }
+    if (-not @($rows).Count) { Write-Note 'No ChatGPT Desktop instances are running.'; return }
     Write-Display ($rows | Format-Table -AutoSize | Out-String -Width 4096).TrimEnd()
     if (@($rows | Where-Object { $_.Console -like 'ATTACHED*' }).Count) {
         Write-Warn "An ATTACHED instance prints its log into that terminal and ends when it closes; 'doctor' says how to restart it detached."
@@ -3499,7 +3499,7 @@ function Set-ProfileShortcut {
         $s.WorkingDirectory = [IO.Path]::GetFullPath($HOME)
         $s.IconLocation = "$icon,0"
         $s.WindowStyle = 7
-        $s.Description = "ChatGPT/Codex desktop - profile $($View.Name)$(if ($View.Email) { " ($($View.Email))" })"
+        $s.Description = "ChatGPT Desktop - profile $($View.Name)$(if ($View.Email) { " ($($View.Email))" })"
         $s.Save()
         Write-Ok "Shortcut: $lnk"
     }
@@ -3606,7 +3606,7 @@ function Invoke-Doctor($Cfg, $ReadResult) {
     }
 
     $cands = @(Find-ChatGptAppCandidates $Cfg)
-    if (-not $cands.Count) { $fails++; Write-Bad 'ChatGPT/Codex desktop app not found (install it, or set app.exePath).' }
+    if (-not $cands.Count) { $fails++; Write-Bad 'ChatGPT Desktop not found (install it, or set app.exePath).' }
     else {
         $a = $cands[0]
         Write-Ok "App: v$($a.Version) via $($a.Source): $($a.Exe)"
@@ -3700,8 +3700,8 @@ function Invoke-Doctor($Cfg, $ReadResult) {
         if ($owners.Count -gt 1) {
             $names = ($owners | ForEach-Object { "'$($_.Name)'" }) -join ', '
             $distinctUsers = @($owners | Where-Object { $_.UserId } | ForEach-Object { $_.UserId.ToLowerInvariant() } | Select-Object -Unique)
-            $kind = if ($distinctUsers.Count -gt 1) { ' (shared workspace, different users)' } else { ' (identity collision: same account signed into multiple profiles)' }
-            Write-Warn "profiles $names decode to the same chatgpt_account_id$kind."
+            $kind = if ($distinctUsers.Count -gt 1) { ' (different members of one workspace share the container fork slot on this Windows user)' } else { ' (same workspace, no distinct members identified)' }
+            Write-Warn "profiles $names use the same workspace$kind."
         }
     }
     foreach ($i in $instances) {
@@ -3766,7 +3766,7 @@ function Invoke-Backend {
     if ($OwnToken -and $target -cne 'dots') { throw '-OwnToken applies to dots only.' }
     $preview = $DryRun -or $WhatIfPreference
     if (-not $preview -and $target -cne 'status' -and (Get-ObjectProperty $view 'UnmanagedDefault')) {
-        throw 'The alternate registry must include default to manage the stock home.'
+        throw 'The other profiles file must include the default profile to manage the default profile home.'
     }
     if ($target -cne 'status' -and -not $DryRun) {
         if (-not $PSCmdlet.ShouldProcess($name, "Switch backend to $target") -and -not $WhatIfPreference) { return }
@@ -4084,7 +4084,7 @@ function Assert-InstallPrerequisites($Cfg) {
         if (-not (Get-Command codex -CommandType Application -ErrorAction SilentlyContinue) -and
             -not [IO.File]::Exists("$env:LOCALAPPDATA/DotBridge/tools/codex.exe") -and
             -not @(Find-ChatGptAppCandidates $Cfg).Count) {
-            'Codex is missing. Install the Codex app from Microsoft Store or run npm install -g @openai/codex'
+            'Codex is missing. Install ChatGPT Desktop from Microsoft Store or run npm install -g @openai/codex'
         }
     )
     if ($missing.Count) { throw ($missing -join [Environment]::NewLine) }
@@ -4106,7 +4106,7 @@ function Get-InstallViews($Cfg) {
         $view = Get-ProfileView $Cfg $name
         if (-not $view.IsDefault -and $view.SharesCodexHome) { throw "'$name' shares the default home. Select -Profile default." }
         if ($view.UnmanagedDefault) {
-            throw 'The alternate registry must include default to manage the stock home.'
+            throw 'The other profiles file must include the default profile to manage the default profile home.'
         }
         $view
     }
@@ -4213,7 +4213,7 @@ function Invoke-Install {
 function Show-Help {
     $n = $script:ToolName
     $lines = @(
-        "$n - isolated profiles for the ChatGPT/Codex desktop app (Windows, PowerShell 7.5+)"
+        "$n - isolated profiles for the ChatGPT Desktop (Windows, PowerShell 7.5+)"
         ''
         'USAGE'
         "  $n [COMMAND] [PROFILE] [options]"
@@ -4226,9 +4226,9 @@ function Show-Help {
         '  Launch preview hides argument and environment values.'
         '  -NoSetup skips automatic setup on this launch.'
         '  -Profile selects homes for install. -WhatIf previews changes.'
-        '  dots: own-token authentication, passthrough off, Max entries on.'
-        '  -SignedIn uses ChatGPT auth. Also set gateway.usagePassthrough to true for the optional signed-in usage relay.'
-        '  backend codex selects Codex credits. A switch can restart the running app.'
+        '  dots: -OwnToken (default) uses the profile gateway with its own token (ChatGPT Desktop auth mode own_token), usage passthrough off, max model entries on.'
+        '  -SignedIn uses the app''s own ChatGPT sign-in (ChatGPT Desktop auth mode signed_in). Keep usage passthrough off unless you are testing: it can block Send.'
+        '  backend codex sends app turns to its OpenAI model provider (Codex credits). Dot workers started over MCP still spend Dot credits by default. A switch can restart the app.'
         ''
         'COMMON OPTIONS'
         '  -WhatIf, -Confirm    preview or confirm changes     -ConfigPath FILE   use another config file'

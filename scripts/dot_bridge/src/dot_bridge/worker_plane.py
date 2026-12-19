@@ -4968,7 +4968,8 @@ class WorkerPool:
         if holder is not None:
             gate.release()
             raise CloudEnvBusyError(
-                f"Managed cloud worker {holder[:12]} holds this account's fork slot. Close it "
+                f"Container Dot worker {holder[:12]} holds the container fork slot for this workspace "
+                "on this Windows user. Close it "
                 f"(`dot_bridge workers close {holder[:12]}` or agent_close) and retry in a few minutes: an "
                 "archived worker's container frees its slot only after it stops.",
                 retry_after=CLOUD_ENV_BUSY_RETRY_S,

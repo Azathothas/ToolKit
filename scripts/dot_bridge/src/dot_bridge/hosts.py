@@ -67,7 +67,7 @@ def checkout_moves(plan, source_root):
 def claude_host_dir(target, config_dir, desktop_dir):
     """One folder per target. Returns (folder, deprecations).
 
-    --claude-desktop-dir names the Chat-tab folder (the one Desktop Edit Config opens).
+    --claude-desktop-dir names the Chat-tab folder (the one Edit Config opens in Claude Desktop).
     --claude-config-dir names a Claude Code folder; for the Chat tab it is a deprecated alias.
     """
     notes = []
@@ -87,9 +87,9 @@ def claude_host_dir(target, config_dir, desktop_dir):
 def claude_path(target, directory, scope="user"):
     if target == "claude-desktop":
         if scope != "user":
-            raise ValidationError("Desktop Chat uses user scope.")
+            raise ValidationError("Claude Desktop Chat uses user scope.")
         if not directory:
-            raise ValidationError("Use --claude-desktop-dir with the folder opened by Desktop Edit Config.")
+            raise ValidationError("Use --claude-desktop-dir with the folder opened by Edit Config in Claude Desktop.")
         return Path(directory).expanduser().resolve() / "claude_desktop_config.json"
     if scope == "project":
         return Path.cwd() / ".mcp.json"

@@ -4,7 +4,7 @@
 Unit tests prove the bridge's own logic; this proves what a person sees. Each client is driven
 through its real entry point against a profile's home and its gateway:
 
-- desktop: the ChatGPT/Codex app's own bundled `codex.exe app-server` (found dynamically), spoken to
+- desktop: the ChatGPT Desktop's own bundled `codex.exe app-server` (found dynamically), spoken to
   over stdio JSON-RPC exactly as the app does (`initialize` as `codex_desktop` with `experimentalApi`).
   Checks the model picker (`model/list`), the configured model and its efforts, the context window,
   and the running app's composer log alongside `account/rateLimits/read`. `--live` runs one ephemeral thread whose turn
@@ -505,7 +505,7 @@ def _desktop(
         )
     exe = desktop_codex(codex_bin)
     if not exe:
-        report.run(client, "bundled_codex", lambda: (False, "the ChatGPT/Codex app's bundled codex was not found"))
+        report.run(client, "bundled_codex", lambda: (False, "the ChatGPT Desktop's bundled codex was not found"))
         return
     report.run(client, "bundled_codex", lambda: (True, "found the app's bundled codex"))
     work = disposable_dir(home)

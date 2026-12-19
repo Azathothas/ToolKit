@@ -1608,7 +1608,7 @@ def update_codex_provider_config(
         if configured_catalog is not None and not owned:
             if explicit:
                 raise ValidationError("An existing model_catalog_json belongs to the user.")
-            catalog_note = "kept the user's own model_catalog_json; the Desktop picker shows that file"
+            catalog_note = "kept the user's own model_catalog_json; the ChatGPT Desktop picker shows that file"
         else:
             rows = catalog_models if catalog_models else catalog_rows_for_home(resolved_home, expose_hidden_models)
             if not rows:
