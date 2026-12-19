@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close Dot workers or opt-in Codex workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=aa5a86805a1e649d8f83d06bdf00367ca92900d25aa2b029cd1fe9c93a98f230 -->
+<!-- bridge-sha256: PinnedSha256=d914951e061780195aae0ac609e5b1b3a475a00de6afc6b0bc6db9d21e52b66c -->
 
 # dot-bridge
 
@@ -34,7 +34,7 @@ dot_bridge needs Codex CLI 0.177.4 or newer. Check with `codex --version`. Packa
 
 Setup downloads Codex CLI 0.177.4 from GitHub (`openai/codex`). It verifies the SHA-256 digest. Windows uses `%LOCALAPPDATA%/DotBridge/tools/codex.exe`. Unix uses `~/.local/share/dot-bridge/tools/codex` by default. If you set `XDG_DATA_HOME`, Unix uses `$XDG_DATA_HOME/dot-bridge/tools/codex`.
 
-The default provider display name is "Dot Bridge". Monthly estimates use the API list price for the same tokens. Each measured prompt is priced at its context tier. `DOT_BRIDGE_PRICING_BASIS=base` restores the original Desktop rate basis. This estimate is for display only. Dot credits pay for Dot work. The estimate gives no remaining balance.
+The default provider display name is "Dot Bridge". Monthly estimates use the API list price for the same tokens. Each measured prompt is priced at its context tier. `DOT_BRIDGE_PRICING_BASIS=base` restores the original ChatGPT Desktop rate basis. This estimate is for display only. Dot credits pay for Dot work. The estimate gives no remaining balance.
 
 ## Client setup
 
@@ -504,7 +504,7 @@ Check `status` on short receipts. Detailed failures give `error_code`. Refusals 
 ## Version
 
 <!-- agent_spec:begin stamp -->
-Tool spec `32f68809337d`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
+Tool spec `ceeefefbace2`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
 <!-- agent_spec:end stamp -->
 
 By default, `agent_wait` includes answer pages, which can consume thousands of characters of context. Pass `include_text=false` for a short preview and read the answer with `agent_result`. If a receipt lists `files_incomplete`, use `allow_partial=true` with `extract_files` to recover files that open and close cleanly at the top level. Content inside a malformed or incomplete block is skipped. Execute `repair_call` to request the rest.
@@ -537,7 +537,7 @@ Text clients get the refusal code, stage and correlation. Check any retry fields
 
 ### agent_adopt
 
-`Take over orphan.`
+`Take orphan ownership.`
 
 While the owner lock remains held, recheck `agent_list` after one second. Once orphaned, call `agent_adopt` with the parent name. The bridge checks each interrupted turn and assignment. Use `agent_wait` while recovery follows active work.
 
@@ -569,7 +569,7 @@ Check availability for `expected_generation_id, name`.
 
 ### agent_capabilities
 
-`Check models/roots. refresh=true.`
+`Check models/roots (refresh=true).`
 
 The default reply covers direct workers. Check `status`, `unknown` and `stale` for incomplete checks.
 
@@ -745,7 +745,7 @@ Check availability for `ack, all, allow_partial, dest, expected_completion_id, e
 
 ### agent_send
 
-`Send turn (request_key optional).`
+`Send batch turn (request_key).`
 
 Suppose helpers `edge` and `copy` finished their first turn together. Each send returns a batch turn number (`turn_scope=batch`). Keep each helper name with the returned `turn`.
 
@@ -772,7 +772,7 @@ Check availability for `expected_generation_id, files, force, interrupt, message
 
 ### agent_spawn
 
-`Start Dot workers (Dot credits) or opt-in Codex workers. name+prompt or assignments (<first assignment>-batch). 4/spawn, 8 running/session, 2 forking/profile. Retry: request_key.`
+`Start Dot workers (Dot credits) or opt-in Codex workers: name+prompt or assignments (<first assignment>-batch). 4/spawn, 8 running/session, 2 forking/profile. Retry: request_key.`
 
 Use paths or inline objects for `files`. Worker network access is proxied unless disabled.
 
@@ -810,7 +810,7 @@ Check availability for `allow_writes, assignments, backend, context_window, effo
 
 ### agent_wait
 
-`Collect text pages. UTF-8 total_bytes.`
+`Collect pages. UTF-8 total_bytes.`
 
 After 60 seconds without a worker event following admission, `stream_status=no_events` flags silence. The turn can still finish. Its execution deadline stays in force. Check `counts` for completed, failed and cancelled members. `failed` includes `outputs_incomplete`. Count `needs_input` separately. Ignore questions with `question_current=false`.
 

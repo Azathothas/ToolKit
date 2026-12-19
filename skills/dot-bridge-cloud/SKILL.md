@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=474bc64f701b4c2d180fe9e9835c2d4d260cdc59de8d6fece63d71dc40ae7014 -->
+<!-- bridge-sha256: PinnedSha256=b498544622580e82153b2e8cd92ed26e72ad692b72ce5711430454b857d1916c -->
 
 # dot-bridge-cloud
 
@@ -34,7 +34,7 @@ dot_bridge needs Codex CLI 0.177.4 or newer. Check with `codex --version`. Packa
 
 Setup downloads Codex CLI 0.177.4 from GitHub (`openai/codex`). It verifies the SHA-256 digest. Windows uses `%LOCALAPPDATA%/DotBridge/tools/codex.exe`. Unix uses `~/.local/share/dot-bridge/tools/codex` by default. If you set `XDG_DATA_HOME`, Unix uses `$XDG_DATA_HOME/dot-bridge/tools/codex`.
 
-The default provider display name is "Dot Bridge". Monthly estimates use the API list price for the same tokens. Each measured prompt is priced at its context tier. `DOT_BRIDGE_PRICING_BASIS=base` restores the original Desktop rate basis. This estimate is for display only. Dot credits pay for Dot work. The estimate gives no remaining balance.
+The default provider display name is "Dot Bridge". Monthly estimates use the API list price for the same tokens. Each measured prompt is priced at its context tier. `DOT_BRIDGE_PRICING_BASIS=base` restores the original ChatGPT Desktop rate basis. This estimate is for display only. Dot credits pay for Dot work. The estimate gives no remaining balance.
 
 ## Managed worker on the gateway host
 

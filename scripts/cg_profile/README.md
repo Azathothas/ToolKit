@@ -376,7 +376,7 @@ Choose one target for `cg_profile backend NAME status`. A switch can restart a r
 - `status` shows a `Backend` column, and `doctor` names each gateway profile's backend.
 - Own-token mode turns off Remote Control and other account-linked features. Use `cg_profile backend NAME codex` to return to the built-in provider.
 - ⚠ Keep `gateway.usagePassthrough` off. This experimental signed-in relay can break workspace loading and block Send. `TOOL-58` records the live failure.
-- Only a healthy, matching gateway gets `CODEX_API_BASE_URL=http://127.0.0.1:PORT/backend-api` in the app environment. Both authentication modes require a healthy provider with matching billing settings. If only the optional usage relay is unavailable, signed-in launch warns and uses the normal Desktop API. The [bridge guide](../dot_bridge/README.md#desktop-acceptance) covers Max entries, WebSockets and remote control.
+- Only a healthy, matching gateway gets `CODEX_API_BASE_URL=http://127.0.0.1:PORT/backend-api` in the app environment. Both authentication modes require a healthy provider with matching billing settings. If only the optional usage relay is unavailable, signed-in launch warns and uses the normal backend-api endpoint. The [bridge guide](../dot_bridge/README.md#chatgpt-desktop-acceptance) covers Max entries, WebSockets and remote control.
 
 ## Launch mechanics and verification
 

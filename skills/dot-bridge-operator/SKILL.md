@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=5458f082976fb8d632d8110a75f793797a3bffab06275297a560284ea35524ec -->
+<!-- bridge-sha256: PinnedSha256=bd92ef5f03637c5eb2de9f6755565dbf2522ed8dfd0ab5cf7bba7eaf2e57d57b -->
 
 # dot-bridge-operator
 
@@ -34,7 +34,7 @@ dot_bridge needs Codex CLI 0.177.4 or newer. Check with `codex --version`. Packa
 
 Setup downloads Codex CLI 0.177.4 from GitHub (`openai/codex`). It verifies the SHA-256 digest. Windows uses `%LOCALAPPDATA%/DotBridge/tools/codex.exe`. Unix uses `~/.local/share/dot-bridge/tools/codex` by default. If you set `XDG_DATA_HOME`, Unix uses `$XDG_DATA_HOME/dot-bridge/tools/codex`.
 
-The default provider display name is "Dot Bridge". Monthly estimates use the API list price for the same tokens. Each measured prompt is priced at its context tier. `DOT_BRIDGE_PRICING_BASIS=base` restores the original Desktop rate basis. This estimate is for display only. Dot credits pay for Dot work. The estimate gives no remaining balance.
+The default provider display name is "Dot Bridge". Monthly estimates use the API list price for the same tokens. Each measured prompt is priced at its context tier. `DOT_BRIDGE_PRICING_BASIS=base` restores the original ChatGPT Desktop rate basis. This estimate is for display only. Dot credits pay for Dot work. The estimate gives no remaining balance.
 
 ## Gateway host
 
@@ -1812,7 +1812,7 @@ Check availability for `body, dot, include_personal, profile`.
 
 ### dot_supervise
 
-`Supervise 1-4 project sessions by project id, resume a job or inspect its status. Each writes to its own scratch folder. No automatic merges.Tests unavailable.`
+`Supervise 1-4 project sessions by project id, resume a job or inspect its status. Each writes to its own scratch folder. No automatic merges. Tests unavailable.`
 
 `dot_supervise({"action": "status", "job_id": "review"})`
 
@@ -1852,7 +1852,7 @@ Check availability for `include_breakdown, include_credits, include_history, inc
 
 ## HTTP dispatch
 
-Normal routes check Host and Origin. A principal must match the selected profile. The Desktop relay has its own guard.
+Normal routes check Host and Origin. A principal must match the selected profile. The backend-api relay has its own guard.
 
 An unsupported path returns 404. Reinitialize an expired MCP session. Honor retry delays on quota and rate refusals.
 
@@ -1900,8 +1900,8 @@ An unsupported path returns 404. Reinitialize an expired MCP session. Honor retr
 | `POST` | `/v1/messages` | `Bearer or x-api-key` | `Messages JSON or SSE, including ?beta=true` |
 | `POST` | `/v1/messages/count_tokens` | `Bearer or x-api-key` | `Estimated input count, no submission` |
 | `POST` | `/v1/responses` | `principal` | `Responses JSON or stream` |
-| `ANY` | `/backend-api/*` | `Desktop` | `Optional loopback relay before method lookup. Reject CONNECT and upgrades.` |
-| `GET` | `/backend-api/wham/usage` | `Desktop` | `Add the Dot estimate when the signed-in relay is available.` |
+| `ANY` | `/backend-api/*` | `ChatGPT Desktop` | `Optional loopback relay before method lookup. Reject CONNECT and upgrades.` |
+| `GET` | `/backend-api/wham/usage` | `ChatGPT Desktop` | `Add the Dot estimate when the signed-in relay is available.` |
 
 ## Service dependencies
 

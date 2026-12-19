@@ -1672,7 +1672,7 @@ class McpDispatcher:
                 ToolSpec(
                     "dot_supervise",
                     "Supervise 1-4 project sessions by project id, resume a job or inspect its "
-                    "status. Each writes to its own scratch folder. No automatic merges."
+                    "status. Each writes to its own scratch folder. No automatic merges. "
                     + ("Tests available." if bridge_env.get("DOT_BRIDGE_PODMAN") == "1" else "Tests unavailable."),
                     {
                         "action": {"type": "string", "enum": ["run", "resume", "status"]},

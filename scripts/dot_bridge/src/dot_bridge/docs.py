@@ -147,7 +147,7 @@ def facts(spec):
             f'The default provider display name is "{DEFAULT_MODEL_PROVIDER_NAME}". '
             "Monthly estimates use the API list price for the same tokens. "
             "Each measured prompt is priced at its context tier. "
-            "`DOT_BRIDGE_PRICING_BASIS=base` restores the original Desktop rate basis. "
+            "`DOT_BRIDGE_PRICING_BASIS=base` restores the original ChatGPT Desktop rate basis. "
             "This estimate is for display only. Dot credits pay for Dot work. The estimate gives no remaining balance."
         ),
         "post_install.needs_confirmation": NEEDS_CONFIRMATION,
@@ -963,7 +963,7 @@ def network_text(spec, *, manual=False):
     out = [
         "## HTTP dispatch",
         "Normal routes check Host and Origin. A principal must match "
-        "the selected profile. The Desktop relay has its own guard.",
+        "the selected profile. The backend-api relay has its own guard.",
         "An unsupported path returns 404. Reinitialize an expired MCP "
         "session. Honor retry delays on quota and rate refusals.",
         table(

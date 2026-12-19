@@ -2556,7 +2556,7 @@ function Set-DesktopApiEnvironment($View, $Health, $Environment) {
         (Get-ObjectProperty $Health 'usage_passthrough') -and (Get-ObjectProperty $Health 'passthrough_healthy')) {
         $Environment['CODEX_API_BASE_URL'] = "http://127.0.0.1:$port/backend-api"
     }
-    else { Write-Warn 'Desktop usage passthrough is unavailable. Send follows Codex usage.' }
+    else { Write-Warn 'ChatGPT Desktop usage passthrough is unavailable. Send follows Codex usage.' }
 }
 
 # A managed child can outlive its registry entry. A leftover file alone is
