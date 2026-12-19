@@ -3,7 +3,7 @@
 Admission states of a compute lease (row["compute"]["admission"]):
 - allocating: the draft exists; nothing is served.
 - certifying: the lease daemon runs; only compute proxy and known-host serve, for certification traffic.
-- admitted: one admission pass had every check R1-R8 pass. Only now are SSH and attach offered.
+- admitted: one admission pass verified all core checks. Only now are SSH and attach offered.
 - incomplete: an admission pass ended with a failed check. Nothing is offered; resume admission.
 A generation that was admitted once stays admitted; each session then needs a live proof (or, when the
 authority is unavailable, a recent proof bound to the same generation, portal, host key and boot).
@@ -215,6 +215,21 @@ R4_TOOLS = ("git", "jq", "curl", "python3", "rg", "tmux", "rsync", "nc")
 R5_TOOLS = ("node", "codex", "claude", "uv", "gh")
 
 
+GUEST_BASE_TOOLS = ("git", "jq", "curl", "python3", "tmux", "rsync", "nc")
+GUEST_CORE_CHECKS = ("R1", "R2", "R3", "R4", "R6", "R7", "R8")
+BASE_TLS_CLIENTS = ("curl", "python", "requests", "pip", "docker")
+
+
+def check_groups(member, checks):
+    guest = "guest_options" in member
+    required = GUEST_CORE_CHECKS + ("guest_tls", "guest_tailnet") if guest else tuple(f"R{i}" for i in range(1, 9))
+    core = {key: checks[key] for key in required if key in checks}
+    tools = {**checks.get("R4", {}).get("tools", {}), **checks.get("R5", {}).get("tools", {})}
+    if guest:
+        tools.update(checks.get("tool_tls", {}))
+    return core, tools
+
+
 def guest_checks(manager, worker, row, route, *, observe_check=observe):
     nonce = secrets.token_hex(16)
 
@@ -274,19 +289,17 @@ def guest_checks(manager, worker, row, route, *, observe_check=observe):
         port = str(compute_transport.port_number(row))
         tools.update(json.loads(command(["/usr/bin/python3", "-IB", "-c", TOOLS, expected, names, port, worker])))
 
-    def usable():
-        require(tools.get("manifest") is True, "Snapshot manifest unverified in the SSH session.")
-        declared = tools["tools"] if "guest_options" in row["compute"] else R4_TOOLS
-        bad = [
-            n for n in R4_TOOLS if n in declared and not (tools["tools"][n]["attested"] and tools["tools"][n]["ran"])
-        ]
-        require(not bad, "Required tools are missing, replaced or unusable: " + ",".join(bad))
+    def tool_result(name):
+        if not inventoried["ok"] or tools.get("manifest") is not True:
+            return {"ok": False, "reason": "inventory_unverified"}
+        item = tools.get("tools", {}).get(name, {})
+        fields = ("attested", "ran", "version") if name in R5_TOOLS else ("attested", "ran")
+        return {**item, "ok": all(item.get(field) is True for field in fields)}
 
-    def versions():
+    def require_tools(names):
         require(tools.get("manifest") is True, "Snapshot manifest unverified in the SSH session.")
-        declared = tools["tools"] if "guest_options" in row["compute"] else R5_TOOLS
-        bad = [n for n in R5_TOOLS if n in declared and not all(tools["tools"][n].values())]
-        require(not bad, "Agent CLI versions differ from the release manifest: " + ",".join(bad))
+        bad = [name for name in names if not results[name]["ok"]]
+        require(not bad, "Tools missing, replaced or unusable: " + ",".join(bad))
 
     def network():
         clock_check(lambda: clock_sample(manager, worker, row, route))
@@ -299,8 +312,15 @@ def guest_checks(manager, worker, row, route, *, observe_check=observe):
 
     checks = {"R3": observe_check(tmux)}
     inventoried = observe_check(inventory)
-    checks["R4"] = observe_check(usable) if inventoried["ok"] else inventoried
-    checks["R5"] = observe_check(versions) if inventoried["ok"] else inventoried
+    results = {name: tool_result(name) for name in R4_TOOLS + R5_TOOLS}
+    guest = "guest_options" in row["compute"]
+    base = GUEST_BASE_TOOLS if guest else R4_TOOLS
+    for key, names, required, observer in (
+        ("R4", R4_TOOLS, base, observe_check),
+        ("R5", R5_TOOLS, R5_TOOLS, observe if guest else observe_check),
+    ):
+        verdict = observer(lambda names=required: require_tools(names)) if inventoried["ok"] else inventoried
+        checks[key] = {**verdict, "tools": {name: results[name] for name in names}}
     checks["R6"] = observe_check(network)
     privilege = "sudo -n" if "guest_options" in row.get("compute", {}) else "rootbox"
     checks["R7"] = observe_check(
@@ -417,6 +437,7 @@ def derive(manager, worker, row):
     out = compute_lifecycle.projection(manager.home, worker, row)
     checks = {k: v for k, v in member.get("checks", {}).items() if k != "R8"}
     checks["R8"] = timer_check(member, row)
+    core, tools = check_groups(member, checks)
     routes = member.get("routes", {})
     requested = member["route_requested"]
     eligible = (*ENABLED, "tailnet") if (member.get("guest_node") or {}).get("node_sha") else ENABLED
@@ -427,6 +448,8 @@ def derive(manager, worker, row):
         route_requested=requested,
         route_chosen=chosen,
         checks=checks,
+        core_checks=core,
+        tool_checks=tools,
         routes=routes,
         route_reason="verified_order" if chosen else "no_verified_route",
         ssh_argv=None,
@@ -443,12 +466,13 @@ def derive(manager, worker, row):
     if out["short_grant"] or out["remaining_seconds"] <= compute_lifecycle.checkpoint_margin(row):
         out.update(state="degraded", reason="insufficient_lifetime", next_argv=pre + ["checkpoint", worker])
     elif not session_admitted(member):
-        # No session before one admission pass had every check pass.
+        # No session before one admission pass verified all core checks.
         out.update(state="degraded", reason="admission_incomplete", next_argv=pre + ["up", "--resume", worker])
     elif chosen:
         ok = (
             guest_checks_pass(member, checks)
-            and all(checks.get(f"R{i}", {}).get("ok") for i in range(1, 9))
+            and all(checks.get(key, {}).get("ok") for key in GUEST_CORE_CHECKS)
+            and ("guest_options" in member or checks.get("R5", {}).get("ok"))
             and all(r in available for r in ENABLED)
         )
         out.update(
@@ -468,7 +492,7 @@ def derive(manager, worker, row):
                 "error_class": check.get("error_class", "unknown"),
                 "detail": check.get("detail") or check.get("reason"),
             }
-            for name, check in checks.items()
+            for name, check in core.items()
             if not check.get("ok") and check.get("reason") != "skipped_unconfigured"
         ]
         if causes:
@@ -1066,15 +1090,18 @@ def certification(manager, worker, row):
                     if line.startswith("compute-tls-ok ")
                 )
                 require(
-                    verified_clients
-                    in (
-                        ["curl", "python", "requests", "node", "pip", "uv", "docker"],
-                        ["curl", "python", "requests", "node", "pip", "docker"],
-                    ),
+                    [name for name in verified_clients if name not in ("node", "uv")] == list(BASE_TLS_CLIENTS),
                     "Incomplete guest TLS drill.",
                 )
 
             checks["guest_tls"] = {**observed_check(tls), "clients": verified_clients}
+            checks["tool_tls"] = {
+                name + "_tls": {
+                    "ok": name in verified_clients,
+                    "reason": "verified" if name in verified_clients else "unverified",
+                }
+                for name in ("node", "uv")
+            }
             checks["guest_tailnet"] = observed_check(lambda: enroll(manager, worker, row, available[0]))
             if (
                 checks["guest_tailnet"]["ok"]
@@ -1135,7 +1162,7 @@ def wait_for_timer(manager, worker, timer):
 
 
 def commit(manager, worker, before):
-    """Admit the generation only if R1-R7 passed in this pass and R8 is affirmatively current now."""
+    """Admit the generation only with a complete core pass and a current profile timer."""
     row = current_observation(manager, worker, before)
     member = row["compute"]
     require(
@@ -1144,7 +1171,9 @@ def commit(manager, worker, before):
     )
     checks = {k: v for k, v in member.get("checks", {}).items() if k != "R8"}
     r8 = timer_check(member, row)
-    passed = all(checks.get(f"R{i}", {}).get("ok") for i in range(1, 8)) and r8["ok"]
+    passed = all(checks.get(key, {}).get("ok") for key in GUEST_CORE_CHECKS if key != "R8") and r8["ok"]
+    if "guest_options" not in member:
+        passed = passed and checks.get("R5", {}).get("ok")
     guest_passed = guest_checks_pass(member, checks)
     passed = passed and guest_passed
     if passed:
@@ -1171,6 +1200,7 @@ def commit(manager, worker, before):
         member["admission"] = "incomplete"
     withdraw(member, "certify")
     member["checks"] = {**checks, "R8": r8}
+    member["core_checks"], member["tool_checks"] = check_groups(member, member["checks"])
     manager._store(worker, row)
     return row
 
@@ -1433,6 +1463,17 @@ def connect(manager, args):
             derived = derive(manager, worker, snapshot)
             out = derived
             require(out["ssh_argv"], "Insufficient lifetime or no verified SSH route.")
+            command = getattr(args, "remote_command", None)
+            if "guest_options" in member and command and command[0] in (*R5_TOOLS, "rg"):
+                name = command[0]
+                tools = out["tool_checks"]
+                require(
+                    tools.get(name, {}).get("ok") is True,
+                    f"Install {name} in the guest image and publish its SHA-256 and version in guest-tools.json. "
+                    "Run compute up --resume to verify the inventory.",
+                )
+                if name in ("node", "uv"):
+                    require(tools.get(name + "_tls", {}).get("ok"), f"Repair {name} TLS trust and resume admission.")
             token = None if args.as_json else issue(member, "session")
             if token:
                 manager._store(worker, row)

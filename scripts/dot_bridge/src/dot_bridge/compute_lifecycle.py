@@ -32,6 +32,8 @@ def result(home, worker=None, *, state="observed", reason="lease_observed"):
         "route_reason": None,
         "routes": {},
         "checks": {},
+        "core_checks": {},
+        "tool_checks": {},
         "allocated_at": None,
         "requested_expires_at": None,
         "service_expires_at": None,

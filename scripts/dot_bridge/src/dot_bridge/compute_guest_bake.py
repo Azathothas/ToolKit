@@ -95,10 +95,10 @@ def inputs(folder=None):
         contents["proxy-ca.pem"] = (pem + "\n").encode("ascii")
         contents["proxy-ca.sha256"] = (expected + "\n").encode("ascii")
     if (folder / "guest-tools.json").exists():
-        from .compute_admission import R4_TOOLS, R5_TOOLS
+        from .compute_admission import GUEST_BASE_TOOLS, R4_TOOLS, R5_TOOLS
 
         tools = json.loads((folder / "guest-tools.json").read_bytes())
-        require(set(tools) == set(R4_TOOLS + R5_TOOLS), "Invalid guest tool inventory.")
+        require(set(GUEST_BASE_TOOLS) <= set(tools) <= set(R4_TOOLS + R5_TOOLS), "Invalid guest tool inventory.")
         for name, item in tools.items():
             require(
                 isinstance(item, dict)
