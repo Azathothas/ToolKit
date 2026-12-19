@@ -13,6 +13,7 @@ from . import compute_keys, compute_session
 from .catalog import read_home_config
 from .cloud_worker_env import BOUND_RECIPES
 from .compute_draft import local, operation, require
+from .compute_errors import Outcome, classify_failure
 from .compute_lifecycle import checkpoint_margin
 from .registry import process as bridge_env
 from .rendezvous import rdv_proxy, rdvlib
@@ -25,7 +26,7 @@ class WorkerUnavailable(Exception):
 # C10a can still dial directly or through an unauthenticated HTTP proxy. Its
 # installed relay predates proxy TLS. Inspect only the mode, never return a URL.
 LEGACY_PROXY = r"""
-host_port='([A-Za-z0-9.-]+(:[0-9]+)?|\[[0-9A-Fa-f:.]+\]:[0-9]+)'
+host_port='([A-Za-z0-9.-]+(:[0-9]+)?|\[[0-9A-Fa-f:.]+(%25[A-Za-z0-9._~-]+)?\]:[0-9]+)'
 for proxy in "${HTTPS_PROXY:-}" "${https_proxy:-}" "${HTTP_PROXY:-}" "${http_proxy:-}"; do
   [ -n "$proxy" ] || continue
   # Common unambiguous URLs can be classified without starting the compiler.
@@ -215,8 +216,10 @@ def prepare(manager, worker, authorized):
         if record and record["active"] and time.time() < record["expires"] <= deadline:
             try:
                 status, _ = rdvlib.status(record["lease"], record["token"], origin=record["origin"])
-            except (OSError, http.client.HTTPException) as exc:
-                raise WorkerUnavailable from exc
+            except Exception as exc:
+                if classify_failure(exc, scope="receipt") == Outcome.TRANSIENT:
+                    raise WorkerUnavailable from exc
+                raise
             if status == 200:
                 return record
             # The client-role status hides an absent lease behind the same refusal as an invalid token.
@@ -225,8 +228,10 @@ def prepare(manager, worker, authorized):
         if record:
             try:
                 _revoke(record, connecting=True)
-            except (ConnectionError, TimeoutError, http.client.HTTPException, URLError) as exc:
-                raise WorkerUnavailable from exc
+            except Exception as exc:
+                if classify_failure(exc, scope="receipt") == Outcome.TRANSIENT:
+                    raise WorkerUnavailable from exc
+                raise
         # Provisioning performs guest writes. Require fresh ownership and executable verification.
         with authority_check(manager, worker, row):
             _, grant = live_proof(manager, worker, row)
@@ -234,11 +239,18 @@ def prepare(manager, worker, authorized):
         deadline = min(deadline, shorten_grant(manager, worker, row, grant))
         ttl = min(43200, math.floor(deadline - time.time()) - 5)
         require(ttl >= max(60, checkpoint_margin(row)), "Insufficient time to mint a rendezvous lease.")
+        journal_error = None
         try:
             origin = rdvlib.base_url()
             minted = rdvlib.mint(origin=origin, ttl_s=ttl, max_legs=12, max_clients=16)
-        except (OSError, http.client.HTTPException, ValueError, KeyError, RuntimeError) as exc:
-            raise WorkerUnavailable from exc
+        except Exception as exc:
+            outcome = classify_failure(exc, scope="mint")
+            if outcome == Outcome.TRANSIENT or isinstance(exc, rdvlib.MissingOrigin):
+                raise WorkerUnavailable from exc
+            if not isinstance(exc, rdvlib.MintLedgerError):
+                raise
+            minted = exc.minted
+            journal_error = exc
         lease = minted["lease"]
         require(re.fullmatch(r"[a-f0-9]{32}\.[a-z0-9]+\.[a-f0-9]{32}", lease), "Invalid rendezvous handle.")
         endpoint = "wss" + origin[5:]
@@ -254,6 +266,8 @@ def prepare(manager, worker, authorized):
         )
         try:
             _save(directory, leaf, record)
+            if journal_error is not None:
+                raise journal_error
             require(time.time() < record["expires"] <= deadline, "Rendezvous expiry exceeds the compute lease.")
             require(
                 re.fullmatch(r"dbr1p\.[\w-]{43}", record["token"], re.ASCII)

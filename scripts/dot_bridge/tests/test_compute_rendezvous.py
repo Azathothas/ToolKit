@@ -533,11 +533,12 @@ def test_connect_negotiation_reserves_time_for_portal(monkeypatch):
     assert stopped.is_set()
 
 
-def test_legacy_ipv6_proxy_without_scratch(tmp_path):
+@pytest.mark.parametrize("host", ["2001:db8::1", "fe80::1%25eth0"])
+def test_legacy_ipv6_proxy_without_scratch(tmp_path, host):
     from test_compute_isolation import SH, posix
 
     env = {k: v for k, v in os.environ.items() if not k.upper().endswith("_PROXY")}
-    env.update(HTTPS_PROXY="http://[2001:db8::1]:8080", TMPDIR=posix(tmp_path / "missing"))
+    env.update(HTTPS_PROXY=f"http://[{host}]:8080", TMPDIR=posix(tmp_path / "missing"))
     result = subprocess.run([SH, "-c", route.LEGACY_PROXY], capture_output=True, text=True, env=env, check=True)
     assert result.stdout == "supported"
 
@@ -587,3 +588,29 @@ def test_revocation_local_store_failure_stops_fallback(lease, monkeypatch):  # n
     with pytest.raises(json.JSONDecodeError):
         session.proxy(lease.m, HANDLE, "rendezvous")
     authorize.assert_called_once()
+
+
+def test_mint_append_failure_retains_cleanup_receipt(lease, monkeypatch):  # noqa: F811
+    row = admitted_row(lease)
+    origin = "https://unit.invalid"
+    minted = {
+        "lease": "a" * 32 + ".abc." + "b" * 32,
+        "client_token": "dbr1p." + "x" * 43,
+        "container_token": "dbr1c." + "y" * 43,
+        "expires_at": int((time.time() + 600) * 1000),
+    }
+    with route.compute_keys.directory(lease.m.home, HANDLE, create=True):
+        pass
+    monkeypatch.setattr(admission, "live_proof", lambda *args: ({}, row["compute"]["grant"]))
+    monkeypatch.setattr(route.rdvlib, "base_url", lambda: origin)
+    monkeypatch.setattr(route.rdvlib, "_dpapi", lambda data, protect: data)
+    monkeypatch.setattr(route.rdvlib, "_req", lambda *args, **kw: (200, minted.copy()))
+    route.rdvlib.LEDGER.mkdir()
+    revoke = Mock(return_value=(503, {}))
+    monkeypatch.setattr(route.rdvlib, "revoke", revoke)
+    with pytest.raises(OSError):
+        route.prepare(lease.m, HANDLE, row)
+    with route.compute_keys.directory(lease.m.home, HANDLE) as directory:
+        pending = route._read(directory, "rdv-prod-3.dpapi")
+    assert pending["lease"] == minted["lease"] and pending["active"] is False
+    revoke.assert_called_once_with(minted["lease"], minted["client_token"], origin=origin)

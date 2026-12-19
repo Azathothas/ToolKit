@@ -91,9 +91,13 @@ def _dpapi(data: bytes, protect: bool) -> bytes:
 
 
 def load_store() -> dict:
-    if not STORE.exists():
-        return {}
-    return json.loads(_dpapi(bytes.fromhex(STORE.read_text().strip()), protect=False).decode())
+    try:
+        if not STORE.exists():
+            return {}
+        return json.loads(_dpapi(bytes.fromhex(STORE.read_text().strip()), protect=False).decode())
+    except Exception as exc:
+        exc.local_rendezvous_store = True
+        raise
 
 
 def save_store(store: dict) -> None:
@@ -103,12 +107,16 @@ def save_store(store: dict) -> None:
     tmp.replace(STORE)
 
 
+class MissingOrigin(ValueError):
+    """This optional rendezvous endpoint has not been configured."""
+
+
 def base_url() -> str:
     key = STORE_KEYS[target()]
     url = load_store().get(key)
     if not url:
         flag = {"next": " --next", "v0100": " --v0100"}.get(target(), " --prod")
-        raise ValueError(f"Missing rendezvous operator setting {key} ({flag.strip()})")
+        raise MissingOrigin(f"Missing rendezvous operator setting {key} ({flag.strip()})")
     return url.rstrip("/")
 
 
@@ -248,22 +256,46 @@ def _req(
             guard.timer.cancel()
 
 
+class MintLedgerError(OSError):
+    """The remote mint succeeded. The caller still owns this cleanup obligation."""
+
+    local_rendezvous_store = True
+
+    def __init__(self, minted):
+        super().__init__("Could not append the rendezvous mint receipt.")
+        self.minted = minted
+
+
+class MintReplyError(RuntimeError):
+    def __init__(self, status, detail):
+        super().__init__(f"mint failed: HTTP {status} {redact(str(detail))[:120]}")
+        self.status_code = status
+
+
 def mint(*, origin=None, **params) -> dict:
     """Mint a lease. The returned dict holds both tokens: keep it in memory, never print it."""
     body = {k: v for k, v in params.items() if v is not None}
     t = time.monotonic()
     code, out = _req("POST", "/v1/lease", body, admin=True, origin=origin)
     if code != 200 or not isinstance(out, dict):
-        raise RuntimeError(f"mint failed: HTTP {code} {redact(str(out))[:120]}")
+        raise MintReplyError(code, out)
     out["mint_seconds"] = round(time.monotonic() - t, 3)
-    STATE.mkdir(parents=True, exist_ok=True)
-    with LEDGER.open("a", encoding="utf-8") as f:
-        f.write(
-            json.dumps(
-                {"lease": out["lease"], "expires_at": out["expires_at"], "minted": int(time.time()), "worker": target()}
+    try:
+        STATE.mkdir(parents=True, exist_ok=True)
+        with LEDGER.open("a", encoding="utf-8") as f:
+            f.write(
+                json.dumps(
+                    {
+                        "lease": out["lease"],
+                        "expires_at": out["expires_at"],
+                        "minted": int(time.time()),
+                        "worker": target(),
+                    }
+                )
+                + "\n"
             )
-            + "\n"
-        )
+    except OSError as exc:
+        raise MintLedgerError(out) from exc
     return out
 
 
