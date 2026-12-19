@@ -2528,6 +2528,7 @@ dot_bridge compute up --ttl 2h --json
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--config, --config-name CONFIG_NAME` | `optional` | `Exact owned configuration name.` |
+| `--name NAME` | `optional` | `Local DNS alias for this guest, for example dev for dev.dbr.` |
 | `--net {passt,podnet}` | `optional` | `UML guest network (default: passt).` |
 | `--size SIZE` | `optional` | `Explicit UML allocation such as 4v24g53d.` |
 | `--ram-percent {80,90}` | `optional` | `UML guest RAM share (default: 80).` |
@@ -2535,7 +2536,7 @@ dot_bridge compute up --ttl 2h --json
 | `--plain` | `optional` | `Use the existing container SSH mode.` |
 | `--ttl TTL` | `optional, default 2h` | `Maximum lifetime from allocation, for example 90m.` |
 | `--output OUTPUT` | `optional, repeatable` | `Workspace-relative checkpoint output. Repeat for multiple paths.` |
-| `--route {auto,portal}` | `optional, default auto` | `Preferred SSH route.` |
+| `--route {auto,portal,tailnet}` | `optional, default auto` | `Preferred SSH route.` |
 | `--resume HANDLE` | `optional` | `Verify an existing compute allocation again.` |
 
 ### compute guest-up
@@ -2564,8 +2565,9 @@ dot_bridge compute ssh HANDLE -- id -un
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
+| `--host` | `optional` | `Connect to the certified container control plane.` |
 | `HANDLE` | `required` | `The compute lease handle.` |
-| `--route {auto,portal}` | `optional, default auto` | `Select a verified SSH route.` |
+| `--route {auto,portal,tailnet}` | `optional, default auto` | `Select a verified SSH route.` |
 
 ### compute attach
 
@@ -2578,7 +2580,7 @@ dot_bridge compute attach HANDLE
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `HANDLE` | `required` | `The compute lease handle.` |
-| `--route {auto,portal}` | `optional, default auto` | `Select a verified SSH route.` |
+| `--route {auto,portal,tailnet}` | `optional, default auto` | `Select a verified SSH route.` |
 
 ### compute proxy
 
@@ -2590,6 +2592,7 @@ dot_bridge compute proxy HANDLE.dbr
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
+| `--host` | `optional` | `Select the certified container listener.` |
 | `HANDLE` | `required` | `The compute lease handle, or HANDLE.dbr.` |
 
 ### compute known-host
@@ -3356,6 +3359,7 @@ dot_bridge cloudenv verify
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
+| `--guest-inbox GUEST_INBOX` | `optional` | `Compare this inbox to the dedicated compute publication.` |
 | `--config-name CONFIG_NAME` | `optional` | `Verify compute's own configuration ('dot-bridge compute').` |
 
 ### cloudenv offline
@@ -5414,7 +5418,9 @@ the first full admission or after the proof is dropped. Each connection's ProxyC
 and its KnownHostsCommand accepts that proof for 60 s. While the service cannot be reached, a proof up to
 300 s old is used, but only if it matches this lease, portal, host key and boot.
 A scoped retry uses `dot_bridge compute up --resume HANDLE --json`.
-This release offers the portal route only. The tailnet and exec-tunnel routes report `route_not_enabled`.
+The portal is the default. An enrolled guest also offers `--route tailnet` after its node, key,
+login and transfers pass verification. Automatic fallback probes before sending a user command.
+Use `compute ssh HANDLE --host` for an interactive session on the separately pinned container daemon.
 The platform's own sshd is never used.
 
 Prepare the dedicated bake with `cloudenv update --config-name "dot-bridge compute" --guest-inbox DIR`
@@ -5431,7 +5437,7 @@ lease. After a restart, `compute up --resume HANDLE` certifies its new listener 
 identity. Both `compute up` and `compute guest-up` take `--net`, `--size` and `--ram-percent`.
 Use `compute up --persistent-tailnet` for a single-use tagged key with a persistent node. The default
 enrollment, when the profile has tailnet API credentials, uses a single-use tagged ephemeral key.
-The guest hostname is reported under `guest_name`. Refresh `compute ssh-config` after a new lease
+Use `compute up --name dev` to reserve the local alias `dev.dbr`. The guest hostname is reported under `guest_name`. Refresh `compute ssh-config` after a new lease
 to use `<guest_name>.dbr` with stock SSH. The session, lifecycle and resume commands also accept the guest name.
 The Linux UML kit also has a container-side entry point, `guest-up ACTION --lease HANDLE`.
 Its actions are `up`, `stop`, `restart`, `kill`, `status` and `ident`. A planned restart syncs

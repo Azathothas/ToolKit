@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Manage cloud workers and snapshots. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check slot lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=70da9b5fa396cd3f3e06d0f6fdaf0262908e19b057a5e9eea69470d0c7f8f27f -->
+<!-- bridge-sha256: PinnedSha256=ac8b57f1ca52206e165ba8176289de514e11e51014c9df9529aebcedda2b8172 -->
 
 # dot-bridge-cloud
 
@@ -406,6 +406,7 @@ dot_bridge compute up --ttl 2h --json
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--config, --config-name CONFIG_NAME` | `optional` | `Exact owned configuration name.` |
+| `--name NAME` | `optional` | `Local DNS alias for this guest, for example dev for dev.dbr.` |
 | `--net {passt,podnet}` | `optional` | `UML guest network (default: passt).` |
 | `--size SIZE` | `optional` | `Explicit UML allocation such as 4v24g53d.` |
 | `--ram-percent {80,90}` | `optional` | `UML guest RAM share (default: 80).` |
@@ -413,7 +414,7 @@ dot_bridge compute up --ttl 2h --json
 | `--plain` | `optional` | `Use the existing container SSH mode.` |
 | `--ttl TTL` | `optional, default 2h` | `Maximum lifetime from allocation, for example 90m.` |
 | `--output OUTPUT` | `optional, repeatable` | `Workspace-relative checkpoint output. Repeat for multiple paths.` |
-| `--route {auto,portal}` | `optional, default auto` | `Preferred SSH route.` |
+| `--route {auto,portal,tailnet}` | `optional, default auto` | `Preferred SSH route.` |
 | `--resume HANDLE` | `optional` | `Verify an existing compute allocation again.` |
 
 ### compute guest-up
@@ -442,8 +443,9 @@ dot_bridge compute ssh HANDLE -- id -un
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
+| `--host` | `optional` | `Connect to the certified container control plane.` |
 | `HANDLE` | `required` | `The compute lease handle.` |
-| `--route {auto,portal}` | `optional, default auto` | `Select a verified SSH route.` |
+| `--route {auto,portal,tailnet}` | `optional, default auto` | `Select a verified SSH route.` |
 
 ### compute attach
 
@@ -456,7 +458,7 @@ dot_bridge compute attach HANDLE
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `HANDLE` | `required` | `The compute lease handle.` |
-| `--route {auto,portal}` | `optional, default auto` | `Select a verified SSH route.` |
+| `--route {auto,portal,tailnet}` | `optional, default auto` | `Select a verified SSH route.` |
 
 ### compute proxy
 
@@ -468,6 +470,7 @@ dot_bridge compute proxy HANDLE.dbr
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
+| `--host` | `optional` | `Select the certified container listener.` |
 | `HANDLE` | `required` | `The compute lease handle, or HANDLE.dbr.` |
 
 ### compute known-host
@@ -986,6 +989,7 @@ dot_bridge cloudenv verify
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
+| `--guest-inbox GUEST_INBOX` | `optional` | `Compare this inbox to the dedicated compute publication.` |
 | `--config-name CONFIG_NAME` | `optional` | `Verify compute's own configuration ('dot-bridge compute').` |
 
 ### cloudenv offline

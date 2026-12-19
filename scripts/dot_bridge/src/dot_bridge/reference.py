@@ -1776,7 +1776,9 @@ the first full admission or after the proof is dropped. Each connection's ProxyC
 and its KnownHostsCommand accepts that proof for 60 s. While the service cannot be reached, a proof up to
 300 s old is used, but only if it matches this lease, portal, host key and boot.
 A scoped retry uses `dot_bridge compute up --resume HANDLE --json`.
-This release offers the portal route only. The tailnet and exec-tunnel routes report `route_not_enabled`.
+The portal is the default. An enrolled guest also offers `--route tailnet` after its node, key,
+login and transfers pass verification. Automatic fallback probes before sending a user command.
+Use `compute ssh HANDLE --host` for an interactive session on the separately pinned container daemon.
 The platform's own sshd is never used.
 
 Prepare the dedicated bake with `cloudenv update --config-name "dot-bridge compute" --guest-inbox DIR`
@@ -1793,7 +1795,7 @@ lease. After a restart, `compute up --resume HANDLE` certifies its new listener 
 identity. Both `compute up` and `compute guest-up` take `--net`, `--size` and `--ram-percent`.
 Use `compute up --persistent-tailnet` for a single-use tagged key with a persistent node. The default
 enrollment, when the profile has tailnet API credentials, uses a single-use tagged ephemeral key.
-The guest hostname is reported under `guest_name`. Refresh `compute ssh-config` after a new lease
+Use `compute up --name dev` to reserve the local alias `dev.dbr`. The guest hostname is reported under `guest_name`. Refresh `compute ssh-config` after a new lease
 to use `<guest_name>.dbr` with stock SSH. The session, lifecycle and resume commands also accept the guest name.
 The Linux UML kit also has a container-side entry point, `guest-up ACTION --lease HANDLE`.
 Its actions are `up`, `stop`, `restart`, `kill`, `status` and `ident`. A planned restart syncs
