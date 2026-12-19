@@ -2,14 +2,14 @@
 name: cg-profile
 description: "Create and isolate Windows ChatGPT profiles, select a backend, set up MCP, install launchers, recover settings and verify shortcuts."
 ---
-<!-- bridge-sha256: PinnedSha256=7aeec756175c918e1b20c567bdad8fcc91d438561823bab76e37fc5c000e7c08 -->
+<!-- bridge-sha256: PinnedSha256=38e68ac30b2f23fef9cb9c70c81c9626aa22976b8ba0cab8c11bc497147179a6 -->
 
 # cg-profile
 
 Skip these skills for ordinary local work.
-Use dot-bridge for agent_spawn. Choose dot-bridge-operator for gateways. Choose dot-bridge-cloud for containers. Use dot-bridge-remote for remote setup. Choose cg-profile for Windows profiles.
+Use dot-bridge for agent_spawn. Choose dot-bridge-operator for gateways. Choose dot-bridge-cloud for leases, configurations and the tailnet. Use dot-bridge-remote for remote setup. Choose cg-profile for Windows profiles.
 
-Before delegation, check tools/list and agent_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. Workers use their own shell.
+Before delegation, check tools/list and agent_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. Dot workers use their own shell.
 
 Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.16#subdirectory=scripts/dot_bridge"`. Preview the upgrade and repairs with `dot_bridge update --dry-run`. Run `dot_bridge update` to upgrade and repair managed profiles. This includes Codex and Claude profiles. Forwarding PATH wrappers identify their launcher with `version --json`.
 
@@ -49,7 +49,7 @@ Verify paths and running instances. Shared homes share account state.
 
 
 Check `cg_profile backend demo status` before a switch. Dot mode uses the managed gateway.
-Codex mode uses Codex credits. A switch can restart the desktop app.
+The codex selection uses Codex credits. A switch can restart the desktop app.
 Use `cg_profile validate` before changes and `cg_profile doctor` after setup.
 
 Save a backup before editing. Use `cg_profile restore` to list recovery points.
@@ -78,7 +78,7 @@ cg_profile alias demo blue -WhatIf
 
 ### Profile backend
 
-Inspect or switch the provider. `backend PROFILE [status (default)\|dots\|codex] [-SignedIn \| -OwnToken] [-NoRestart] [-DryRun] [-Json]`.
+Show or switch ChatGPT Desktop's model provider: dots (profile gateway; Dot credits by default) or codex (its own OpenAI model provider; your plan's Codex quota). A switch can restart the app. `backend PROFILE [status (default)\|dots\|codex] [-OwnToken \| -SignedIn] [-NoRestart] [-DryRun] [-Json]`.
 
 ```powershell
 cg_profile backend demo status -Json
@@ -86,7 +86,7 @@ cg_profile backend demo status -Json
 
 ### Profile backup
 
-Save a registry snapshot. `backup`.
+Save a profiles file backup. `backup`.
 
 ```powershell
 cg_profile backup -WhatIf
@@ -94,7 +94,7 @@ cg_profile backup -WhatIf
 
 ### Profile discover
 
-Find existing profile folders. `discover [-Register]`. Aliases include `adopt`.
+Find existing profile folders (adopt is the same command). `discover [-Register]`. Aliases include `adopt`.
 
 ```powershell
 cg_profile discover
@@ -102,7 +102,7 @@ cg_profile discover
 
 ### Profile doctor
 
-Inspect isolation, wiring and installed instructions. `doctor`. Aliases include `check`.
+Check isolation, bridge wiring, skills and the instruction block, profile gateway health, model provider, sign-in and plan expiry. `doctor`. Aliases include `check`.
 
 ```powershell
 cg_profile doctor
@@ -126,7 +126,7 @@ cg_profile help
 
 ### Profile install
 
-Install launchers and refresh selected homes. `install [-Profile NAMES] [-Destination DIR] [-AddToProfile [-FunctionName NAME]] [-DryRun]`.
+Install launchers and point each selected profile home's MCP entry and model provider at this installation. `install [-Profile NAMES] [-Destination DIR] [-AddToProfile [-FunctionName NAME]] [-DryRun]`.
 
 ```powershell
 cg_profile install -Profile demo -DryRun
@@ -134,7 +134,7 @@ cg_profile install -Profile demo -DryRun
 
 ### Profile launch
 
-Start the selected desktop instance. `launch PROFILE [-Restart [-Force]] [-DryRun] [-NoVerify] [-NoSetup] [-AppArgs ARGS] [-AllowElevated] [-FromShortcut]`. Aliases include `open, run, start`.
+Start the profile's instance: run setup if due, start its profile gateway, then the app. `launch PROFILE [-Restart [-Force]] [-DryRun] [-NoVerify] [-NoSetup] [-AppArgs ARGS] [-AllowElevated] [-FromShortcut]`. Aliases include `open, run, start`.
 
 ```powershell
 cg_profile launch demo -DryRun
@@ -174,7 +174,7 @@ cg_profile rename demo trial -WhatIf
 
 ### Profile restore
 
-List backups or restore a snapshot. `restore [N \| FILE] (list if omitted)`.
+List profiles file backups, or restore one. `restore [N \| FILE] (list if omitted)`.
 
 ```powershell
 cg_profile restore
@@ -198,7 +198,7 @@ cg_profile set demo -Notes review -WhatIf
 
 ### Profile setup
 
-Refresh the bridge without launching the app. `setup PROFILE [-DryRun] [-Json]`.
+Update this profile's bridge wiring and profile gateway settings without starting the app or its gateway. `setup PROFILE [-DryRun] [-Json]`.
 
 ```powershell
 cg_profile setup demo -DryRun
@@ -214,7 +214,7 @@ cg_profile shortcut demo -WhatIf
 
 ### Profile show
 
-Show folders and account status. `show PROFILE [-Json]`. Aliases include `info`.
+Show the profile's folders, signed-in email, plan and plan expiry. `show PROFILE [-Json]`. Aliases include `info`.
 
 ```powershell
 cg_profile show demo -Json
@@ -222,7 +222,7 @@ cg_profile show demo -Json
 
 ### Profile status
 
-List matching processes. `status [-Json]`. Aliases include `ps`.
+List running instances with their profile gateway and model provider. `status [-Json]`. Aliases include `ps`.
 
 ```powershell
 cg_profile status -Json
@@ -230,7 +230,7 @@ cg_profile status -Json
 
 ### Profile stop
 
-Close a running instance. `stop PROFILE [-Force]`.
+Close a running instance and stop its profile gateway (other clients using that gateway lose it). `stop PROFILE [-Force]`.
 
 ```powershell
 cg_profile stop demo -WhatIf

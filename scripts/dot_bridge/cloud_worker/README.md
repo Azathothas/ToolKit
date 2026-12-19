@@ -44,7 +44,7 @@ decodes it and checks the SHA-256 before it continues. The rootless SSH groups h
 The measured base had no GPU. The bridge offers no GPU selector. Device availability on an unprobed guest remains unknown.
 For CPU PyTorch in a virtual environment, run `uv pip install torch --index-url https://download.pytorch.org/whl/cpu`.
 
-Check `docker info` inside the guest. If the daemon is unavailable, use a user installation or ask the operator for a prepared image.
+Check `docker info` inside the container. If the daemon is unavailable, use a user installation or ask the operator for a prepared image.
 One base image ran rootless Docker 29.9.2 with Compose v2.40.3.
 Its socket linked `/var/run/docker.sock` to `/run/codex-docker/docker.sock`.
 Pulls, builds, Compose and guest-local port publishing worked there. Test published ports inside the guest.
@@ -82,7 +82,7 @@ rootbox --image mcr.microsoft.com/playwright:v1.55.0-noble sh -ec 'npm ci && npx
 ```
 
 `--image` changes only the inner container. `--keep` retains a stopped container. Later calls still start fresh.
-Installed packages stay inside the box. Export workspace results before releasing the guest.
+Installed packages stay inside the box. Export results from /workspace before stopping the lease.
 
 ## The tailnet node
 
@@ -130,7 +130,7 @@ See `TOOL-57` for the onboarding tests and build times.
 
 1. `cloudenv build` starts an onboarding environment without a thread via `CreateOnboardingDraft`.
    The build shares the configuration's draft slot with standalone drafts.
-   Profiles share a separate managed fork slot per account.
+   Bridge limit: one container fork slot per workspace on this Windows user.
 2. `bootstrap` writes the installer with `WriteFile`, starts it under `setsid` and polls for completion.
    The container runs it as `agent` (uid 1000). Use `rootbox` for packages that need root.
 3. The bridge checks the setup report even if the installer exits successfully.

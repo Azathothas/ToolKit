@@ -2,12 +2,12 @@
 
 <!-- bridge-docs:begin index -->
 Skip these skills for ordinary local work.
-Use dot-bridge for agent_spawn. Choose dot-bridge-operator for gateways. Choose dot-bridge-cloud for containers. Use dot-bridge-remote for remote setup. Choose cg-profile for Windows profiles.
+Use dot-bridge for agent_spawn. Choose dot-bridge-operator for gateways. Choose dot-bridge-cloud for leases, configurations and the tailnet. Use dot-bridge-remote for remote setup. Choose cg-profile for Windows profiles.
 
-Before delegation, check tools/list and agent_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. Workers use their own shell.
+Before delegation, check tools/list and agent_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. Dot workers use their own shell.
 <!-- bridge-docs:end index -->
 
-Manages multiple isolated profiles of the Windows ChatGPT/Codex desktop app (`OpenAI.Codex`), one account per profile, from a single PowerShell script.
+Manages multiple isolated profiles of the Windows ChatGPT Desktop (`OpenAI.Codex`), one sign-in per profile (members of one workspace may use separate profiles), from a single PowerShell script.
 
 ⚠ **Use PowerShell 7.5 or later on Windows.** Older versions exit with code 1. On Linux or macOS, supported versions exit with code 2.
 PowerShell 7.5 introduced `ConvertFrom-Json -DateKind`, preventing date-like strings in notes or configuration values from silently mutating on rewrite.
@@ -16,8 +16,8 @@ PowerShell 7.5 introduced `ConvertFrom-Json -DateKind`, preventing date-like str
 
 ## How profile isolation works
 
-The ChatGPT/Codex desktop app splits its state between an Electron/Owl user-data directory and a Codex home directory (`CODEX_HOME`).
-By default, a new profile has its own app data and Codex home.
+ChatGPT Desktop splits its state between an Electron/Owl user-data directory and a profile home directory (`CODEX_HOME`).
+By default, a new profile has its own app data and profile home.
 
 | boundary | default app | isolated profile |
 | --- | --- | --- |
@@ -82,7 +82,7 @@ pwsh -NoProfile -File scripts/cg_profile/cg_profile.ps1 install -DryRun
 pwsh -NoProfile -File scripts/cg_profile/cg_profile.ps1 install
 ```
 
-The installer checks for uv and the Codex app or CLI. It installs the bridge launchers and runs [profile setup](#profile-setup) for each home with `auth.json`.
+The installer checks for uv and ChatGPT Desktop or CLI. It installs the bridge launchers and runs [profile setup](#profile-setup) for each home with `auth.json`.
 The stock home is `~/.codex`. With an alternate registry, include `default` explicitly to manage that home. Otherwise launch skips automatic setup there and explicit setup and backend changes refuse. Backend status and previews stay available.
 
 Review the first command's per-profile plan before running the second. `-WhatIf` gives the same preview. To limit both runs, append `-Profile NAME` or `-Profile NAME,OTHER` to each command. Use `default` for a shared home.
@@ -120,7 +120,7 @@ Sign in once in the new window. Run `cg_profile setup NAME` after sign-in. Use `
 | `cg_profile NAME` | launch a profile by name, alias, or email (shorthand for `launch NAME`) |
 | `launch NAME -NoSetup` | Skip automatic bridge setup for this launch. Set `"setup": "off"` in `profiles.NAME` to skip it on every launch, including shortcuts. The default is `"auto"`. Explicit setup, installation and a configured gateway operate independently. |
 | `launch NAME -DryRun` | display the executable, argument count and changed environment names. Both preview and `show` hide argument and environment values |
-| `launch NAME -Restart -Force` | stop a running instance and its `codex.exe` workers, then start fresh |
+| `launch NAME -Restart -Force` | stop a running instance and its ChatGPT Desktop app-server processes, then start fresh |
 | `launch NAME -AllowElevated` | permit launching from an elevated administrator shell |
 | `stop NAME [-Force]` | close a profile window cleanly, or terminate its full process tree with `-Force` |
 | `add [NAME] -Email E -Alias A` | register a new profile (omitting `NAME` derives one from `-Email`) |
@@ -140,7 +140,7 @@ Sign in once in the new window. Run `cg_profile setup NAME` after sign-in. Use `
 
 ### Default profile
 
-`default` represents the stock ChatGPT/Codex desktop installation using MSIX default app data and `~/.codex`.
+`default` represents the stock ChatGPT Desktop installation using MSIX default app data and `~/.codex`.
 For standard launches, `cg_profile` activates the MSIX package by its AppUserModelID (`<PackageFamily>!<AppId>`), matching the Windows Start Menu.
 That activation keeps the `web\Codex` user-data path and shares the same Dots device identity as Start Menu launches.
 When `default` scrubs registry variables, sets custom environment variables, uses `inherit` mode, or launches elevated with `-AllowElevated`, `cg_profile` starts `chatgpt-desktop.exe` with `ChatGPT.exe` in `argv[0]`.
@@ -453,7 +453,7 @@ Unit cases dot-source the script in a child process and stub native app discover
 pwsh -NoProfile -File scripts/cg_profile/tests/cg_profile.tests.ps1 -Live -Mutate
 ```
 
-⚠ **`-Live` starts the real ChatGPT/Codex desktop app with throwaway profiles** on a hidden Win32 desktop (`CreateDesktopW`).
+⚠ **`-Live` starts the real ChatGPT Desktop with throwaway profiles** on a hidden Win32 desktop (`CreateDesktopW`).
 Test windows stay in the background and never steal focus; pass `-ShowWindows` to watch them on the active desktop.
 Live cases verify `UserDataDir` and `CODEX_HOME` writes, post-launch read-back, `taskkill /T` survival, and job breakaway.
 They also test ConPTY terminal close (`cmd` and `direct`) and clean teardown of all `codex.exe` workers.
@@ -486,7 +486,7 @@ cg_profile alias demo blue -WhatIf
 
 ### Profile backend
 
-Inspect or switch the provider. `backend PROFILE [status (default)\|dots\|codex] [-SignedIn \| -OwnToken] [-NoRestart] [-DryRun] [-Json]`.
+Show or switch ChatGPT Desktop's model provider: dots (profile gateway; Dot credits by default) or codex (its own OpenAI model provider; your plan's Codex quota). A switch can restart the app. `backend PROFILE [status (default)\|dots\|codex] [-OwnToken \| -SignedIn] [-NoRestart] [-DryRun] [-Json]`.
 
 ```powershell
 cg_profile backend demo status -Json
@@ -494,7 +494,7 @@ cg_profile backend demo status -Json
 
 ### Profile backup
 
-Save a registry snapshot. `backup`.
+Save a profiles file backup. `backup`.
 
 ```powershell
 cg_profile backup -WhatIf
@@ -502,7 +502,7 @@ cg_profile backup -WhatIf
 
 ### Profile discover
 
-Find existing profile folders. `discover [-Register]`. Aliases include `adopt`.
+Find existing profile folders (adopt is the same command). `discover [-Register]`. Aliases include `adopt`.
 
 ```powershell
 cg_profile discover
@@ -510,7 +510,7 @@ cg_profile discover
 
 ### Profile doctor
 
-Inspect isolation, wiring and installed instructions. `doctor`. Aliases include `check`.
+Check isolation, bridge wiring, skills and the instruction block, profile gateway health, model provider, sign-in and plan expiry. `doctor`. Aliases include `check`.
 
 ```powershell
 cg_profile doctor
@@ -534,7 +534,7 @@ cg_profile help
 
 ### Profile install
 
-Install launchers and refresh selected homes. `install [-Profile NAMES] [-Destination DIR] [-AddToProfile [-FunctionName NAME]] [-DryRun]`.
+Install launchers and point each selected profile home's MCP entry and model provider at this installation. `install [-Profile NAMES] [-Destination DIR] [-AddToProfile [-FunctionName NAME]] [-DryRun]`.
 
 ```powershell
 cg_profile install -Profile demo -DryRun
@@ -542,7 +542,7 @@ cg_profile install -Profile demo -DryRun
 
 ### Profile launch
 
-Start the selected desktop instance. `launch PROFILE [-Restart [-Force]] [-DryRun] [-NoVerify] [-NoSetup] [-AppArgs ARGS] [-AllowElevated] [-FromShortcut]`. Aliases include `open, run, start`.
+Start the profile's instance: run setup if due, start its profile gateway, then the app. `launch PROFILE [-Restart [-Force]] [-DryRun] [-NoVerify] [-NoSetup] [-AppArgs ARGS] [-AllowElevated] [-FromShortcut]`. Aliases include `open, run, start`.
 
 ```powershell
 cg_profile launch demo -DryRun
@@ -582,7 +582,7 @@ cg_profile rename demo trial -WhatIf
 
 ### Profile restore
 
-List backups or restore a snapshot. `restore [N \| FILE] (list if omitted)`.
+List profiles file backups, or restore one. `restore [N \| FILE] (list if omitted)`.
 
 ```powershell
 cg_profile restore
@@ -606,7 +606,7 @@ cg_profile set demo -Notes review -WhatIf
 
 ### Profile setup
 
-Refresh the bridge without launching the app. `setup PROFILE [-DryRun] [-Json]`.
+Update this profile's bridge wiring and profile gateway settings without starting the app or its gateway. `setup PROFILE [-DryRun] [-Json]`.
 
 ```powershell
 cg_profile setup demo -DryRun
@@ -622,7 +622,7 @@ cg_profile shortcut demo -WhatIf
 
 ### Profile show
 
-Show folders and account status. `show PROFILE [-Json]`. Aliases include `info`.
+Show the profile's folders, signed-in email, plan and plan expiry. `show PROFILE [-Json]`. Aliases include `info`.
 
 ```powershell
 cg_profile show demo -Json
@@ -630,7 +630,7 @@ cg_profile show demo -Json
 
 ### Profile status
 
-List matching processes. `status [-Json]`. Aliases include `ps`.
+List running instances with their profile gateway and model provider. `status [-Json]`. Aliases include `ps`.
 
 ```powershell
 cg_profile status -Json
@@ -638,7 +638,7 @@ cg_profile status -Json
 
 ### Profile stop
 
-Close a running instance. `stop PROFILE [-Force]`.
+Close a running instance and stop its profile gateway (other clients using that gateway lose it). `stop PROFILE [-Force]`.
 
 ```powershell
 cg_profile stop demo -WhatIf
