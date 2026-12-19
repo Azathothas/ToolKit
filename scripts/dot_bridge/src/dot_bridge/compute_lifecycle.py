@@ -158,6 +158,38 @@ def renew_if_due(manager, worker, row, grant, now):
     return observed
 
 
+def guest_deadline(manager, worker, row, grant, clock):
+    """Deliver each threshold once per grant, retrying failures on the next tick."""
+    from .compute_admission import FAILURES
+    from .compute_guest import direct
+
+    member = row["compute"]
+    try:
+        grant = renew_if_due(manager, worker, row, grant, clock())
+    finally:
+        deadline = min(grant, row["create_at"] + member["ttl_seconds"])
+        for minutes in (30, 5):
+            now = clock()
+            if not member.get("uml_identity") or not 0 < deadline - now <= minutes * 60:
+                continue
+            key = str(minutes)
+            previous = member.get("deadline_warnings", {}).get(key, {})
+            if previous.get("deadline") == deadline and previous.get("delivered"):
+                continue
+            message = f"Compute lease ends at {utc(deadline)} (T-{minutes}m warning). Save declared outputs now."
+            try:
+                reply = direct(manager, row, ["sudo", "-n", "wall", message], timeout_ms=10000)
+                delivered = reply.get("exit_code") == 0
+            except FAILURES:
+                delivered = False
+            local(manager, worker, row)
+            member.setdefault("deadline_warnings", {})[key] = dict(deadline=deadline, at=now, delivered=delivered)
+            if delivered:
+                member["warned_deadline"] = deadline
+            manager._store(worker, row)
+    return grant
+
+
 def maintain(manager, worker, row, *, now=None):
     """Run under this lease's operation lock after fresh ownership checks."""
     from .compute_checkpoint import copy_outputs
@@ -172,8 +204,16 @@ def maintain(manager, worker, row, *, now=None):
     except FAILURES as exc:
         # A definitive refusal of the lease invalidates the last proof; an outage (typed or transport) keeps it.
         record_failure(manager, worker, row, exc)
+        from .compute_admission import unavailable
+
+        if "guest_options" in member and member.get("grant") and unavailable(exc):
+            guest_deadline(manager, worker, row, member["grant"], time.time if clock_override is None else lambda: now)
         raise
     local(manager, worker, row)
+    if "guest_options" in member:
+        clock = time.time if clock_override is None else lambda: clock_override
+        grant = guest_deadline(manager, worker, row, grant, clock)
+        now = clock()
     if "admission" in member:
         initial_deadline = min(grant, row["create_at"] + member["ttl_seconds"])
         proof_wall = (member.get("proof") or {}).get("wall", 0)
@@ -183,6 +223,24 @@ def maintain(manager, worker, row, *, now=None):
             and not member.get("replaced")
             and now - proof_wall >= 120
         ):
+            if "guest_options" in member and member.get("uml_identity") and not member.get("guest_stopped"):
+                from . import compute_guest, compute_session
+                from .compute_admission import admit
+
+                # Authenticate the allocation independently of the supervisor before asking it to repair.
+                proof(manager, worker, row, running=True)
+                try:
+                    observed = compute_guest.seen(manager, worker, row, "up")
+                    listener = member.get("ssh") or {}
+                    if any(observed.get(k) != listener.get(k) for k in ("pid", "birth", "port")):
+                        if admit(manager, worker, row):
+                            member["recovery_certifying"] = True
+                            manager._store(worker, row)
+                    else:
+                        compute_session.start_portal(manager, worker, row)
+                except FAILURES as exc:
+                    record_failure(manager, worker, row, exc)
+                    raise
             evidence = AdmissionEvidence.read(manager, worker, row)
             grant = evidence.apply(manager, worker, row, grant_cap=grant)
         elif grant != member.get("grant"):
@@ -206,26 +264,12 @@ def maintain(manager, worker, row, *, now=None):
         except FAILURES as exc:
             if "admission" in member:
                 record_failure(manager, worker, row, exc)
-            if "guest_options" in member:
-                renew_if_due(manager, worker, row, grant, now)
             raise
     else:
         checkpoint = member.get("checkpoint")
     if checkpoint:
         member["checkpoint"] = checkpoint
         manager._store(worker, row)
-    if "guest_options" in member:
-        grant = renew_if_due(manager, worker, row, grant, now)
-        deadline = min(grant, row["create_at"] + member["ttl_seconds"])
-        member["grant"] = grant
-        if member.get("uml_identity") and 0 < deadline - now <= 600 and member.get("warned_deadline") != deadline:
-            from .compute_guest import direct
-
-            manager._store(worker, row)
-            message = f"Compute lease ends at {utc(deadline)}. Save declared outputs now."
-            warning = direct(manager, row, ["sudo", "-n", "wall", message], timeout_ms=10000)
-            if warning.get("exit_code") == 0:
-                member["warned_deadline"] = deadline
     tick = time.time()
     next_copy = checkpoint["verified_at"] + 300 if checkpoint else tick
     margin_at = deadline - checkpoint_margin(row)
@@ -234,6 +278,11 @@ def maintain(manager, worker, row, *, now=None):
         next_due = min(next_due, margin_at)
     member["timer"] = dict(last_tick=tick, next_due=next_due)
     manager._store(worker, row)
+    if member.pop("recovery_certifying", False):
+        from .compute_admission import commit
+
+        manager._store(worker, row)
+        commit(manager, worker, row)
     return False
 
 
@@ -248,8 +297,8 @@ def reap_running(manager, worker, *, dry_run):
             return row.get("state") == "cleanup_pending" or undispatched(row)
         if not row["compute"].get("checkpoint_required"):
             return False
-        revision, status = proof(manager, worker, row)
-        if "guest_options" in row["compute"] and revision is None and status.get("phase") == "deleted":
+        _, status = proof(manager, worker, row)
+        if "guest_options" in row["compute"] and status.get("phase") == "deleted":
             if not dry_run:
                 row["state"] = "cleanup_pending"
                 manager._store(worker, row)
@@ -291,9 +340,11 @@ def projection(home, worker, row):
 
 
 def command(manager, action, worker, *, dry_run=False):
-    from .compute_session import GUEST_NAME, SUFFIX, resolve_handle
+    from .compute_session import GUEST_NAME, SUFFIX, resolve_handle, valid_alias
 
-    if isinstance(worker, str) and GUEST_NAME.fullmatch(worker.removesuffix(SUFFIX)):
+    if isinstance(worker, str) and (
+        GUEST_NAME.fullmatch(worker.removesuffix(SUFFIX)) or valid_alias(worker.removesuffix(SUFFIX))
+    ):
         worker = resolve_handle(manager, worker)
     if action == "reap" and worker is None:
         out = result(manager.home)

@@ -1408,7 +1408,7 @@ def test_timer_retains_shorter_grant_before_checkpoint_setup(lease, monkeypatch)
 
 
 @pytest.mark.parametrize("failure", ["guest_tls", "guest_tailnet"])
-def test_failed_guest_recertification_withdraws_authority(lease, failure):
+def test_failed_guest_recertification_withdraws_authority(lease, failure):  # noqa: F811
     row = admitted_row(lease, guest_options={}, guest_node={"node_sha": "existing-device"})
     member = row["compute"]
     for name in ("guest_tls", "guest_tailnet"):

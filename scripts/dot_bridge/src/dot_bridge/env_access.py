@@ -1549,6 +1549,10 @@ class Environments:
                     pass
         with self.lock:
             rows = {w: r for w, r in self.records().items() if not r.get("reservation_released")}
+            if (row.get("compute", {}).get("guest_options") or {}).get("alias") is not None:
+                from .compute_session import guest_aliases
+
+                guest_aliases({**rows, worker: row})
             legacy = self.legacy_slot.holder()
             if any("account" not in r for r in rows.values()) or (
                 legacy and (row["mode"] == "fork" or str(legacy.get("session", "")).startswith("env-"))
@@ -2463,6 +2467,12 @@ class Environments:
                 except FAILURES as exc:
                     if "admission" in row["compute"]:
                         record_failure(self, worker, row, exc)
+                        from .compute_admission import unavailable
+
+                        if unavailable(exc) and "guest_options" in row["compute"] and row["compute"].get("grant"):
+                            from .compute_lifecycle import guest_deadline
+
+                            guest_deadline(self, worker, row, row["compute"]["grant"], time.time)
                     raise
                 if row.get("state") != "running" or status.get("phase") == "deleted":
                     self._stop(worker, row)
@@ -2474,9 +2484,9 @@ class Environments:
                     try:
                         grant = grant_deadline(self, row)
                         if "guest_options" in member:
-                            from .compute_lifecycle import renew_if_due
+                            from .compute_lifecycle import guest_deadline
 
-                            grant = renew_if_due(self, worker, row, grant, time.time())
+                            grant = guest_deadline(self, worker, row, grant, time.time)
                     except FAILURES as exc:
                         record_failure(self, worker, row, exc)
                         raise

@@ -516,7 +516,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     from copy import deepcopy
 
     # The tailnet and exec-tunnel routes are reserved for a later increment (compute_transport.ROUTES).
-    routes = ("auto", "portal")
+    routes = ("auto", "portal", "tailnet")
     up = compute_actions.add_parser(
         "up",
         parents=[deepcopy(sub_globals)],
@@ -524,6 +524,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         help="Allocate an owned draft and verify its SSH routes.",
     )
     up.add_argument("--config", "--config-name", dest="config_name", help="Exact owned configuration name.")
+    up.add_argument("--name", help="Local DNS alias for this guest, for example dev for dev.dbr.")
     up.add_argument("--net", choices=("passt", "podnet"), help="UML guest network (default: passt).")
     up.add_argument("--size", help="Explicit UML allocation such as 4v24g53d.")
     up.add_argument("--ram-percent", type=int, choices=(80, 90), help="UML guest RAM share (default: 80).")
@@ -547,6 +548,10 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     guest.add_argument("--size", help="Explicit allocation such as 4v24g53d.")
     for verb, description in (("ssh", "Open SSH or run the command after --."), ("attach", "Attach to tmux main.")):
         session = compute_actions.add_parser(verb, parents=[sub_globals], help=description)
+        if verb == "ssh":
+            session.add_argument(
+                "--host", action="store_true", help="Connect to the certified container control plane."
+            )
         session.add_argument("handle", help="The compute lease handle.")
         session.add_argument("--route", choices=routes, default="auto", help="Select a verified SSH route.")
     proxy = compute_actions.add_parser(
@@ -554,6 +559,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         parents=[sub_globals],
         help="OpenSSH ProxyCommand used by compute ssh: copy stdio over the lease's owner portal.",
     )
+    proxy.add_argument("--host", action="store_true", help="Select the certified container listener.")
     proxy.add_argument("handle", help="The compute lease handle, or HANDLE.dbr.")
     known = compute_actions.add_parser(
         "known-host",
@@ -981,9 +987,11 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     cesub.add_parser(
         "build", help="Run the install in an onboarding environment and snapshot it.", parents=[sub_globals, ce_timeout]
     )
-    cesub.add_parser(
+    ce_verify = cesub.add_parser(
         "verify", help="Check the live config against the sources (exit 1 when not).", parents=[sub_globals]
-    ).add_argument("--config-name", help="Verify compute's own configuration ('dot-bridge compute').")
+    )
+    ce_verify.add_argument("--guest-inbox", help="Compare this inbox to the dedicated compute publication.")
+    ce_verify.add_argument("--config-name", help="Verify compute's own configuration ('dot-bridge compute').")
     p_ceoff = cesub.add_parser(
         "offline",
         help="The network-disabled config agent_spawn network=false forks onto: show it, or create it once.",
@@ -2913,7 +2921,10 @@ def main(argv: list[str] | None = None) -> int:
 
                     # stdout carries the SSH stream: report failures on stderr only.
                     try:
-                        proxy(manager, args.handle)
+                        if args.host:
+                            proxy(manager, args.handle, host_plane=True)
+                        else:
+                            proxy(manager, args.handle)
                         report, code = None, 0
                     except Exception as exc:
                         sys.stderr.write(f"dot_bridge compute proxy: {getattr(exc, 'code', type(exc).__name__)}\n")
@@ -2968,7 +2979,6 @@ def main(argv: list[str] | None = None) -> int:
                 return _run_tailnet(args, pctx, asb, backend)
             if args.command == "cloudenv":
                 from .cloud_worker_env import cloudenv_command
-
                 from .compute_guest_bake import requested
 
                 with requested(args):

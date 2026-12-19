@@ -1,0 +1,258 @@
+# ruff: noqa: F811
+"""Offline upgrade, repair and independent-route regressions for a private compute lease."""
+
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+from test_compute_draft import HANDLE, lease  # noqa: F401
+from test_compute_guest import NAME
+from test_compute_lifecycle import collection, zip_bytes
+
+from dot_bridge import cloud_worker_env as cloud
+from dot_bridge import compute_checkpoint as checkpoint
+from dot_bridge import compute_draft as draft
+from dot_bridge import compute_guest as guest
+from dot_bridge import compute_guest_bake as bake
+from dot_bridge import compute_guest_tailnet as node
+from dot_bridge import compute_lifecycle as life
+from dot_bridge import compute_session as session
+from dot_bridge.cli import _build_parser
+from dot_bridge.errors import AsbRpcError, BridgeError
+from dot_bridge.guest_kit import guest_up, trust
+
+
+def test_natural_deletion_preserves_copy_and_deletes_known_device(lease, monkeypatch):
+    f = lease
+    body = zip_bytes()
+    collection(f, body)
+    out, code = life.command(f.m, "checkpoint", HANDLE)
+    assert code == 0
+    archive = Path(out["checkpoint"]["path"])
+    row = f.m.record(HANDLE)
+    row["compute"].update(
+        guest_options={}, guest_node={"device_ref": "original", "node_sha": node.tw.sha("original"), "tag": "tag:test"}
+    )
+    f.m._store(HANDLE, row)
+    f.cfg.pop("draft", None)
+    f.m.service.status.return_value = {"phase": "deleted"}
+    f.service._call.side_effect = AsbRpcError("absent", rpc_code="NOT_FOUND", status_code=404)
+    workers = Mock()
+    workers._delete_node.return_value = {"verified_gone": True}
+    workers.api.device_status.return_value = 404
+    monkeypatch.setattr(node, "workers", lambda _: workers)
+    out, code = life.command(f.m, "down", HANDLE)
+    assert code == 0 and out["state"] == "released"
+    workers.api.device_status.assert_called_once_with("original")
+    assert archive.read_bytes() == body
+    assert json.loads(archive.with_name("retirement.json").read_bytes())["last_verified"] == out["checkpoint"]
+    assert f.m.record(HANDLE) is None
+    assert all(call.args[0] == "READ_ONBOARDING" for call in f.service._call.call_args_list)
+
+
+@pytest.mark.parametrize("lost", ["container", "tailnet"])
+def test_checkpoint_survives_one_route_loss(lease, monkeypatch, lost):
+    f = lease
+    body = zip_bytes()
+    digest = hashlib.sha256(body).hexdigest()
+    info = {"bytes": len(body), "files": 1, "sha256": digest}
+    f.row["compute"].update(guest_options={}, routes={"tailnet": {"ok": True}})
+    f.m._store(HANDLE, f.row)
+
+    def answer(argv):
+        if argv[0] == "sh":
+            return "/home/agent"
+        if argv[0] == "rm":
+            return ""
+        if argv[-1] == HANDLE:
+            return json.dumps(info)
+        return base64.b64encode(body).decode()
+
+    def direct(manager, row, argv, **kw):
+        if lost == "container":
+            raise ConnectionError("fixture outage")
+        return {"exit_code": 0, "stdout": answer(argv)}
+
+    def ssh(manager, worker, row, route, argv, **kw):
+        assert route == "tailnet" and lost == "container"
+        return SimpleNamespace(returncode=0, stdout=answer(argv).encode())
+
+    monkeypatch.setattr(guest, "direct", direct)
+    monkeypatch.setattr(session, "ssh", ssh)
+    receipt = checkpoint.copy_outputs(f.m, HANDLE, f.row)
+    assert receipt["sha256"] == digest and Path(receipt["path"]).read_bytes() == body
+
+
+@pytest.mark.parametrize("remaining", [1700, 250])
+def test_warning_and_renewal_before_failed_copy(lease, monkeypatch, remaining):
+    f = lease
+    f.row["create_at"] = 100
+    f.row["compute"].update(ttl_seconds=9000, guest_options={}, uml_identity={"name": NAME})
+    f.m._store(HANDLE, f.row)
+    events = []
+    monkeypatch.setattr(life, "grant_deadline", lambda *a: 2000)
+
+    def renew(*args):
+        events.append("renew")
+        return 2000
+
+    def warn(*args, **kw):
+        events.append("warn")
+        return {"exit_code": 0}
+
+    def copy(*args):
+        events.append("copy")
+        raise ConnectionError("fixture outage")
+
+    monkeypatch.setattr(life, "renew_if_due", renew)
+    monkeypatch.setattr(guest, "direct", warn)
+    monkeypatch.setattr(checkpoint, "copy_outputs", copy)
+    with pytest.raises(ConnectionError):
+        life.maintain(f.m, HANDLE, f.row, now=2000 - remaining)
+    assert events == ["renew", "warn"] + (["warn"] if remaining < 300 else []) + ["copy"]
+
+
+def test_alias_and_host_plane_entry_points(tmp_path):
+    parser = _build_parser()
+    assert parser.parse_args(["compute", "up", "--name", "dev"]).name == "dev"
+    assert parser.parse_args(["compute", "ssh", "dev.dbr", "--host"]).host
+    member = {"guest_options": {"alias": "dev"}, "uml_identity": {"name": NAME}}
+    records = json.loads(json.dumps({HANDLE: {"compute": member}}))
+    manager = Mock()
+    manager.records.return_value = records
+    for name in ("dev.dbr", NAME + ".dbr", HANDLE):
+        assert session.resolve_handle(manager, name) == HANDLE
+    assert "Host dev.dbr" in session.ssh_config(tmp_path, records)
+    with pytest.raises(BridgeError):
+        session.guest_aliases({**records, HANDLE[:-1] + "b": {"compute": member}})
+
+
+def test_actual_network_survives_manual_guest_up(lease, monkeypatch):
+    f = lease
+    f.row["compute"].update(guest_options={"net": "podnet"})
+    f.row["compute"]["publication"]["name"] = "dot-bridge compute"
+    f.m._store(HANDLE, f.row)
+    monkeypatch.setattr(draft, "access", Mock())
+    monkeypatch.setattr(guest, "prepare", Mock(return_value="f" * 64))
+    monkeypatch.setattr(guest, "reserve_allocation", Mock())
+    monkeypatch.setattr(guest.compute_keys, "fingerprint", lambda _: "verified")
+    monkeypatch.setattr(
+        guest,
+        "control",
+        Mock(return_value=dict(host_key="fixture", name=NAME, machine_id="a" * 32, network="passt", engine="one")),
+    )
+    cmd = SimpleNamespace(handle=HANDLE, net="podnet", size=None, ram_percent=80, guest_action="up")
+    out, _ = guest.command(f.m, cmd)
+    row = f.m.record(HANDLE)
+    assert life.projection(f.m.home, HANDLE, row)["guest_network"] == out["network"] == "passt"
+    assert row["compute"]["guest_options"]["net"] == "podnet"
+
+
+def test_inbox_rotation_changes_publication_decision(lease, monkeypatch):
+    f = lease
+    spec = cloud.build_spec()
+    assert cloud.published_manifest(f.m.asb, f.m.home, f.cfg, spec)
+    args = SimpleNamespace(
+        guest_inbox=f.m.home, cloudenv_verb="update", config_name="dot-bridge compute", no_wait=False
+    )
+    data = {"proxy-ca.pem": b"fixture-one"}
+    monkeypatch.setattr(bake, "inputs", lambda _: data)
+    receipt = f.m.home / ".dot_bridge/cloud-readiness.json"
+    with bake.requested(args):
+        assert cloud.published_manifest(f.m.asb, f.m.home, f.cfg, spec) is None
+        history = json.loads(receipt.read_text())
+        history["publications"][f.cfg["id"]]["guest_inbox"] = bake.desired_digest()
+        receipt.write_text(json.dumps(history))
+        assert cloud.published_manifest(f.m.asb, f.m.home, f.cfg, spec)
+    data["proxy-ca.pem"] = b"fixture-two"
+    with bake.requested(args):
+        assert cloud.published_manifest(f.m.asb, f.m.home, f.cfg, spec) is None
+
+
+def test_active_guest_remeasures_capacity(monkeypatch):
+    import sys
+
+    from dot_bridge.guest_kit import sizing
+
+    monkeypatch.setitem(sys.modules, "sizing", sizing)
+    allocation = {"cpus": 4, "mem_mib": 1024}
+    monkeypatch.setattr(sizing, "measure", lambda _: ((4, 2**31), {1, 2, 3, 4}))
+    assert guest_up.measured_cpus(allocation) == [1, 2, 3, 4]
+    monkeypatch.setattr(sizing, "measure", lambda _: ((2, 2**31), {1, 2}))
+    with pytest.raises(ValueError, match="limits fell"):
+        guest_up.measured_cpus(allocation)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX descriptor and file modes")
+def test_managed_files_repaired_and_linked_logs_refused(tmp_path):
+    from dot_bridge.guest_kit import managed, portal
+
+    path = tmp_path / "anchor"
+    path.write_bytes(b"fixture")
+    path.chmod(0o666)
+    assert trust.install(path, b"fixture") and path.stat().st_mode & 0o777 == 0o644
+    (tmp_path / ".dtn").mkdir(mode=0o700)
+    env = tmp_path / ".dtn/environment.sh"
+    env.write_bytes(b"PATH=/usr/bin")
+    saved = managed.reconcile(tmp_path, {}, b"fixture", False, True)
+    helper = env.parent / "ssh-user-bin/id"
+    helper.write_bytes(b"")
+    env.write_bytes(b"broken")
+    assert managed.reconcile(tmp_path, saved, b"fixture", False, True) == saved
+    assert hashlib.sha256(helper.read_bytes()).hexdigest() == saved["ssh-user-bin/id"]
+    assert helper.stat().st_mode & 0o777 == 0o700 and b"PATH=/usr/bin" in env.read_bytes()
+    os.link(path, tmp_path / "namespace.log")
+    with pytest.raises(ValueError):
+        portal.open_log(tmp_path, "namespace.log")
+    assert path.read_bytes() == b"fixture"
+
+
+def test_missing_passt_forward_is_recreated_before_trust(tmp_path, monkeypatch):
+    monkeypatch.setattr(guest_up, "INBOX", tmp_path)
+    monkeypatch.setattr(guest_up, "identity", lambda: {"name": NAME})
+    monkeypatch.setattr(guest_up, "ssh", Mock(return_value=SimpleNamespace(stdout="")))
+    started = Mock()
+    monkeypatch.setattr(guest_up, "start_forward", started)
+    # Checking the CA remains mandatory after repairing the forward.
+    with pytest.raises(FileNotFoundError):
+        guest_up.check_guest("passt", {})
+    started.assert_called_once()
+
+
+def test_timer_repairs_missing_supervisor_and_recertifies(lease, monkeypatch):
+    import time
+
+    from dot_bridge import compute_admission as admission
+
+    f = lease
+    now = time.time()
+    f.row["create_at"] = now
+    f.row["compute"].update(
+        ttl_seconds=7200,
+        grant=now + 7200,
+        guest_options={},
+        admission="admitted",
+        uml_identity={"name": NAME},
+        ssh={"port": 2022, "pid": 1, "birth": "old"},
+        checkpoint={"verified_at": now},
+        proof={"wall": now - 300},
+    )
+    f.m._store(HANDLE, f.row)
+    monkeypatch.setattr(life, "grant_deadline", lambda *a: now + 7200)
+    up = Mock(return_value={"pid": 2, "port": 2022, "birth": "new"})
+    monkeypatch.setattr(guest, "seen", up)
+    verify = Mock(return_value=True)
+    monkeypatch.setattr(admission, "admit", verify)
+    monkeypatch.setattr(admission, "commit", Mock())
+    evidence = Mock()
+    evidence.apply.return_value = now + 7200
+    monkeypatch.setattr(admission.AdmissionEvidence, "read", Mock(return_value=evidence))
+    life.maintain(f.m, HANDLE, f.row, now=now)
+    assert up.call_args.args[-1] == "up"
+    verify.assert_called_once()
+    admission.commit.assert_called_once()

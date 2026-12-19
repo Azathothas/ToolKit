@@ -90,7 +90,9 @@ def prefix(manager):
 def remote(manager, worker, row, route, argv, check=True, **kwargs):
     """One of compute's own commands over SSH (never a user command): guarded against platform state."""
     compute_session.require_no_platform_state(*argv)
-    result = compute_session.ssh(manager, worker, row, route, argv, capture_output=True, timeout=kwargs.pop("timeout", 100), **kwargs)
+    result = compute_session.ssh(
+        manager, worker, row, route, argv, capture_output=True, timeout=kwargs.pop("timeout", 100), **kwargs
+    )
     require(result.returncode == 0 or not check, "SSH command failed.")
     return result.stdout.decode().strip()
 
@@ -392,7 +394,8 @@ def derive(manager, worker, row):
     checks["R8"] = timer_check(member, row)
     routes = member.get("routes", {})
     requested = member["route_requested"]
-    available = [r for r in ORDER if r in ENABLED and routes.get(r, {}).get("ok")]
+    eligible = (*ENABLED, "tailnet") if (member.get("guest_node") or {}).get("node_sha") else ENABLED
+    available = [r for r in ORDER if r in eligible and routes.get(r, {}).get("ok")]
     chosen = next((r for r in available if requested in ("auto", r)), None)
     pre = prefix(manager)
     out.update(
@@ -659,7 +662,7 @@ def _authorize(manager, host, purpose):
             current
             and current.get("state") == "running"
             and _authority(current) == _authority(row)
-            and current["compute"].get("admission") == "admitted",
+            and session_admitted(current["compute"]),
             "Compute lease changed.",
         )
         live = current["compute"]
@@ -783,6 +786,8 @@ def admit(manager, worker, row):
         return False
     compute_session.setup(manager, worker, row)
     if uml:
+        member["guest_stopped"] = False
+        manager._store(worker, row)
         from . import compute_guest
 
         made = compute_guest.direct(
@@ -816,7 +821,7 @@ def certification(manager, worker, row):
     require(checks["R1"]["ok"], "Draft identity changed during setup.")
 
     def portal():
-        if not member["ssh"].get("origin"):
+        if "guest_options" in member or not member["ssh"].get("origin"):
             compute_session.start_portal(manager, worker, row)
 
     routes = {}
@@ -848,18 +853,67 @@ def certification(manager, worker, row):
             verified_clients = []
 
             def tls():
-                output = remote(manager, worker, row, available[0], ["sh", "-s"],
-                                input=(KIT / "tls_drill.sh").read_bytes(), timeout=300)
-                verified_clients.extend(line.removeprefix("compute-tls-ok ") for line in output.splitlines()
-                                        if line.startswith("compute-tls-ok "))
-                require(verified_clients == ["curl", "python", "requests", "node", "pip", "uv", "docker"],
-                        "Incomplete guest TLS drill.")
+                output = remote(
+                    manager,
+                    worker,
+                    row,
+                    available[0],
+                    ["sh", "-s", "--", member.get("guest_engine", "inproc")],
+                    input=(KIT / "tls_drill.sh").read_bytes(),
+                    timeout=300,
+                )
+                verified_clients.extend(
+                    line.removeprefix("compute-tls-ok ")
+                    for line in output.splitlines()
+                    if line.startswith("compute-tls-ok ")
+                )
+                require(
+                    verified_clients == ["curl", "python", "requests", "node", "pip", "uv", "docker"],
+                    "Incomplete guest TLS drill.",
+                )
 
             checks["guest_tls"] = {**observe(tls), "clients": verified_clients}
             checks["guest_tailnet"] = observe(lambda: enroll(manager, worker, row, available[0]))
+            if checks["guest_tailnet"]["ok"] and (member.get("guest_node") or {}).get("node_sha"):
+                from .compute_guest_tailnet import prepare_route
+
+                with tempfile.TemporaryDirectory() as tmp:
+                    wrong = Path(tmp) / "wrong"
+                    subprocess.run(
+                        [
+                            compute_keys.binary("ssh-keygen"),
+                            "-q",
+                            "-t",
+                            "ed25519",
+                            "-N",
+                            "",
+                            "-C",
+                            "",
+                            "-f",
+                            str(wrong),
+                        ],
+                        capture_output=True,
+                        check=True,
+                        timeout=20,
+                    )
+                    routes["tailnet"] = observe(
+                        lambda: certify(
+                            manager,
+                            worker,
+                            row,
+                            "tailnet",
+                            wrong,
+                            lambda: prepare_route(manager, worker, row, available[0]),
+                        )
+                    )
     else:
         checks.update({f"R{i}": dict(ok=False, at=time.time(), reason="no_verified_route") for i in range(3, 8)})
     local(manager, worker, row)
+    if "guest_options" in member and member.get("admission") == "admitted" and not guest_checks_pass(member, checks):
+        member["admission"] = "incomplete"
+        member["admission_revision"] = member.get("admission_revision", 0) + 1
+        member.pop("proof", None)
+        member.pop("tickets", None)
     member.update(routes=routes, checks=checks, checks_completed_at=time.time())
     manager._store(worker, row)
     return True
@@ -962,7 +1016,7 @@ def fenced(manager, worker):
 
 def launch(manager, args):
     worker = args.resume
-    if worker and compute_session.GUEST_NAME.fullmatch(worker.removesuffix(compute_session.SUFFIX)):
+    if worker and not worker.removesuffix(compute_session.SUFFIX).startswith("env-"):
         worker = compute_session.resolve_handle(manager, worker)
     out = compute_lifecycle.result(manager.home, state="refused", reason="allocation_refused")
     name = None
@@ -987,7 +1041,11 @@ def launch(manager, args):
                     size=size,
                     persistent=getattr(args, "persistent_tailnet", False),
                 )
-            elif any(getattr(args, k, None) for k in ("size", "net", "ram_percent", "persistent_tailnet")):
+                alias = getattr(args, "name", None)
+                if alias is not None:
+                    require(compute_session.valid_alias(alias), "Invalid compute alias. Use a lowercase DNS label.")
+                    request["guest_options"]["alias"] = alias
+            elif any(getattr(args, k, None) for k in ("size", "net", "ram_percent", "persistent_tailnet", "name")):
                 raise BridgeError("Guest settings require UML mode.", code="invalid_input")
             allocation = manager.start(draft=True, compute_config=name, compute_request=request)
             worker = allocation["worker"]
@@ -1058,19 +1116,44 @@ def connect(manager, args):
             snapshot = {**row, "compute": {**member, "grant": grant, "route_requested": args.route}}
             derived = derive(manager, worker, snapshot)
             out = derived
+            if getattr(args, "host", False):
+                require(member.get("host_ssh") and args.route in ("auto", "portal"), "No verified container SSH route.")
+                derived["execution_target"] = "container"
+                if derived["ssh_argv"]:
+                    derived["ssh_argv"] = [*prefix(manager), "ssh", worker, "--host", "--route", "portal"]
+                    derived["route_chosen"] = "portal"
+                    derived["next_argv"] = derived["ssh_argv"]
+                derived["attach_argv"] = None
             require(out["ssh_argv"], "Insufficient lifetime or no verified SSH route.")
             token = None if args.as_json else issue(member, "session")
             if token:
                 manager._store(worker, row)
-        routes = [
-            r for r in ORDER if r in ENABLED and args.route in ("auto", r) and member["routes"].get(r, {}).get("ok")
-        ]
         if args.as_json:
             return out, 0
-        # One enabled route: no fallback exists, so no preflight. Failover arrives with a second route.
-        require(len(routes) == 1, "No verified route.")
+        chosen = derived["route_chosen"]
         with compute_session.ticket(token):
-            return attach_or_run(manager, worker, member, grant, routes[0], args)
+            if (
+                not getattr(args, "host", False)
+                and args.route == "auto"
+                and chosen == "portal"
+                and (member.get("routes", {}).get("tailnet") or {}).get("ok")
+            ):
+                try:
+                    probe = compute_session.ssh(manager, worker, row, chosen, ["true"], timeout=20, capture_output=True)
+                except (subprocess.TimeoutExpired, ConnectionError):
+                    chosen = "tailnet"
+                else:
+                    if probe.returncode:
+                        require(
+                            probe.returncode == 255
+                            and any(
+                                text in probe.stderr.lower()
+                                for text in (b"connection timed out", b"connection refused", b"connection reset")
+                            ),
+                            "Portal preflight refused.",
+                        )
+                        chosen = "tailnet"
+            return attach_or_run(manager, worker, member, grant, chosen, args)
     except FAILURES as exc:
         reason = getattr(exc, "code", type(exc).__name__)
         if derived is not None and derived.get("reason") == "insufficient_lifetime":
@@ -1099,7 +1182,7 @@ def attach_or_run(manager, worker, member, grant, route, args):
         and current.get("state") == "running"
         and current["compute"].get("ssh") == member["ssh"]
         and current["compute"].get("routes") == member["routes"]
-        and current["compute"].get("admission") == "admitted"
+        and session_admitted(current["compute"])
         and not current["compute"].get("replaced"),
         "Compute session fenced.",
     )
@@ -1111,5 +1194,16 @@ def attach_or_run(manager, worker, member, grant, route, args):
     )
     attach = args.compute_action == "attach"
     command = ["tmux", "attach-session", "-t", "=main"] if attach else args.remote_command
-    proc = compute_session.ssh(manager, worker, current, route, command, tty=attach or not command)
+    host_plane = getattr(args, "host", False)
+    if host_plane:
+        require(member.get("host_ssh") and route == "portal", "No verified container SSH route.")
+    proc = compute_session.ssh(
+        manager,
+        worker,
+        current,
+        route,
+        command,
+        tty=attach or not command,
+        **({"host_plane": True} if host_plane else {}),
+    )
     return None, proc.returncode

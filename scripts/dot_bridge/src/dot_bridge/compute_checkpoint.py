@@ -10,6 +10,7 @@ import secrets
 import tempfile
 import time
 import zipfile
+from contextvars import ContextVar
 from pathlib import Path
 
 from . import compute_checkpoint_guest
@@ -54,6 +55,24 @@ def verify_archive(source, declared, count):
     source.seek(0)
 
 
+def incomplete_final_copy(manager, worker, row):
+    """Keep a local receipt even when cleanup removes the last lease registry row."""
+    compute = row["compute"]
+    receipt = {"reason": "guest_deleted", "final_copy": False, "last_verified": compute.get("checkpoint")}
+    home = manager.home.absolute()
+    with pinned_parent(
+        home, [".dot_bridge", "compute-output", worker, compute["generation"]], home.lstat(), create=True
+    ) as directory:
+        require(restrict_to_owner(directory.path), "Cannot protect checkpoint directory.")
+        with directory.stage("retirement.json", json.dumps(receipt, sort_keys=True).encode(), overwrite=True) as (
+            publish,
+            _,
+        ):
+            local(manager, worker, row, retiring=True)
+            publish()
+    return receipt
+
+
 def verified_final_copy(manager, worker, row):
     compute = row["compute"]
     receipt = compute.get("checkpoint")
@@ -92,12 +111,49 @@ with os.fdopen(fd,"rb") as source:
 """
 
 
-def run_in_target(manager, row, argv, **kwargs):
-    if "guest_options" in row["compute"]:
-        from .compute_guest import direct
+_export_route = ContextVar("guest_export_route", default=None)
+HOME_PROBE = ["sh", "-c", 'printf %s "$HOME"']
 
-        return direct(manager, row, argv, **kwargs)
-    return manager.service.execute(row["environment_id"], argv, **kwargs)
+
+def run_in_target(manager, row, argv, **kwargs):
+    member = row["compute"]
+    if "guest_options" not in member:
+        return manager.service.execute(row["environment_id"], argv, **kwargs)
+    from .compute_admission import FAILURES, unavailable
+    from .compute_guest import direct
+    from .compute_session import ssh
+
+    can_retry = (argv == HOME_PROBE or READ_RANGE in argv) and (member.get("routes", {}).get("tailnet") or {}).get("ok")
+    if _export_route.get() != "tailnet":
+        try:
+            reply = direct(manager, row, argv, **kwargs)
+        except FAILURES as exc:
+            if not can_retry or not unavailable(exc):
+                raise
+        else:
+            transport_lost = reply.get("exit_code") == 255 and any(
+                text in reply.get("stderr", "").lower()
+                for text in (
+                    "connection refused",
+                    "connection timed out",
+                    "no route to host",
+                    "connection reset by peer",
+                )
+            )
+            if not can_retry or not transport_lost:
+                return reply
+        _export_route.set("tailnet")
+    local(manager, member["generation"], row, retiring=True)
+    result = ssh(
+        manager,
+        member["generation"],
+        row,
+        "tailnet",
+        argv,
+        capture_output=True,
+        timeout=kwargs.get("timeout_ms", 60000) / 1000,
+    )
+    return dict(exit_code=result.returncode, stdout=result.stdout.decode("utf8"))
 
 
 def read_part(manager, worker, row, path, size):
@@ -128,6 +184,14 @@ def read_part(manager, worker, row, path, size):
 
 
 def copy_outputs(manager, worker, row):
+    reset = _export_route.set(None)
+    try:
+        return _copy_outputs(manager, worker, row)
+    finally:
+        _export_route.reset(reset)
+
+
+def _copy_outputs(manager, worker, row):
     compute = row["compute"]
     declared = paths(compute.get("outputs", ["outputs"]))
     proof(manager, worker, row, running=True)
@@ -135,7 +199,7 @@ def copy_outputs(manager, worker, row):
     from .compute_session import LEASE_DIR, guest_home, require_no_platform_state
 
     if "guest_options" in compute:
-        observed = run_in_target(manager, row, ["sh", "-c", 'printf %s "$HOME"'])
+        observed = run_in_target(manager, row, HOME_PROBE)
         home = observed["stdout"]
         require(
             observed.get("exit_code") == 0 and re.fullmatch(r"/home/[a-z_][a-z0-9_-]*", home),
