@@ -153,7 +153,17 @@ def command(manager, args):
                 require(re.fullmatch("[a-f0-9]{32}", observed["machine_id"]), "Invalid guest machine identity.")
                 require(re.fullmatch("[a-z0-9][a-z0-9-]{0,62}", observed["name"]), "Invalid guest name.")
                 previous = member.get("uml_identity")
-                require(previous in (None, observed), "The recorded UML identity changed.")
+                if previous is not None and previous != observed:
+                    from .compute_session import Replaced
+
+                    raise Replaced(
+                        "The recorded UML identity changed.",
+                        code="environment_replaced",
+                        details={
+                            "reason": "replaced",
+                            "changed": [k for k in observed if observed[k] != previous.get(k)],
+                        },
+                    )
                 member["uml_identity"] = observed
                 if args.guest_action in ("up", "restart"):
                     member["guest_stopped"] = False

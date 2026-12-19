@@ -1408,6 +1408,25 @@ def test_timer_retains_shorter_grant_before_checkpoint_setup(lease, monkeypatch)
     assert member["grant"] == now + 25 and "proof" not in member
 
 
+@pytest.mark.parametrize("source", ["guest_tls", "guest_tailnet", "routes"])
+def test_guest_recertification_outage_preserves_admission_evidence(lease, source):  # noqa: F811
+    row = admitted_row(lease, guest_options={}, guest_node={"node_sha": "existing"})
+    member = row["compute"]
+    admission.stamp(member, HANDLE, member["ssh"])
+    token = admission.issue(member, "session")
+    outage = {"ok": False, "error_class": "transient"}
+    if source == "routes":
+        member["routes"] = {"portal": outage, "tailnet": outage}
+        member["checks"]["R2"] = {"ok": False}
+    else:
+        member["checks"].update(guest_tls={"ok": True}, guest_tailnet={"ok": True})
+        member["checks"][source] = outage
+    lease.m._store(HANDLE, row)
+    after = admission.commit(lease.m, HANDLE, row)["compute"]
+    assert after.get("admission_revision", 0) == 0 and after["proof"] == member["proof"]
+    assert admission.valid_ticket(after, token)
+
+
 @pytest.mark.parametrize("failure", ["guest_tls", "guest_tailnet"])
 def test_failed_guest_recertification_withdraws_authority(lease, failure):  # noqa: F811
     row = admitted_row(lease, guest_options={}, guest_node={"node_sha": "existing-device"})

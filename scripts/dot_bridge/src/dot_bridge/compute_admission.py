@@ -1103,15 +1103,15 @@ def commit(manager, worker, before):
         member["admission"] = "admitted"
         member.setdefault("admitted_at", time.time())
     elif not guest_passed:
-        failures = [checks.get(key, {}) for key in ("guest_tls", "guest_tailnet") if not checks.get(key, {}).get("ok")]
-        if (
-            any(
-                check.get("error_class") != Outcome.TRANSIENT.value and check.get("reason") != "skipped_unconfigured"
-                for check in failures
-            )
-            or not failures
-        ):
-            if member.get("admission") == "admitted" and (member.get("proof") or member.get("tickets")):
+        # The route probes ran in place of the guest checks if no route survived.
+        if not checks.get("R2", {}).get("ok") and "guest_tls" not in checks:
+            observations = [r for r in member.get("routes", {}).values() if r.get("reason") != "route_not_enabled"]
+        else:
+            observations = [checks.get("guest_tls", {}), checks.get("guest_tailnet", {})]
+        failed = [r for r in observations if not r.get("ok") and r.get("reason") != "skipped_unconfigured"]
+        if not failed or any(r.get("error_class") != Outcome.TRANSIENT.value for r in failed):
+            # Older receipts and inconsistent enrollment bindings have no classified observation.
+            if member.get("admission") == "admitted" and (not failed or any("error_class" not in r for r in failed)):
                 record_failure(manager, worker, row, ConfirmedRefusal("Guest admission incomplete."))
             member["admission"] = "incomplete"
     elif member.get("admission") != "admitted":

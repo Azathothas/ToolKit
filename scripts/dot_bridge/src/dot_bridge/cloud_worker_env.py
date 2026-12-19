@@ -33,6 +33,7 @@ import base64
 import datetime as dt
 import gzip
 import hashlib
+import io
 import json
 import math
 import os
@@ -339,7 +340,10 @@ def render_install_script(sources: Sources, skill_dirs: tuple[str, ...] = SKILL_
         data = text.encode("utf-8")
         # Compress the largest relay source to stay within the publication budget.
         if name == "session.go":
-            b64 = "gz:" + base64.b64encode(gzip.compress(data, compresslevel=9, mtime=0)).decode("ascii")
+            payload = io.BytesIO()
+            with gzip.GzipFile(fileobj=payload, mode="wb", compresslevel=9, mtime=0) as stream:
+                stream.write(data)
+            b64 = "gz:" + base64.b64encode(payload.getvalue()).decode("ascii")
         else:
             b64 = base64.b64encode(data).decode("ascii")
         lines.append(f"{name} {mode} {hashlib.sha256(data).hexdigest()} {b64}")

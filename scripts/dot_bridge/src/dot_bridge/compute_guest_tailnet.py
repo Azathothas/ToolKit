@@ -169,6 +169,13 @@ def enroll(manager, worker, row, route):
             ],
             data=key.encode("ascii"),
         )
+    except Exception as exc:
+        # Journal a failed delivery before a second failure in key cleanup can mask it.
+        from .compute_admission import record_failure
+
+        if "admission" in member:
+            record_failure(manager, worker, row, exc)
+        raise
     finally:
         del key
         if kid:

@@ -540,9 +540,9 @@ def known_host(manager, host):
 
 
 def ssh_config(home, rows=None, route="auto"):
+    """An Include-able stanza: stock ssh, scp and rsync reach a lease as HANDLE.dbr with the pinned key."""
     if isinstance(rows, str):
         route, rows = rows, None
-    """An Include-able stanza: stock ssh, scp and rsync reach a lease as HANDLE.dbr with the pinned key."""
     from .compute_rendezvous import selected
 
     base = dot_bridge_argv(home)
