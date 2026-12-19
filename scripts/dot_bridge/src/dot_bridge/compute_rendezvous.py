@@ -23,13 +23,43 @@ class WorkerUnavailable(Exception):
 
 # C10a can still dial directly or through an unauthenticated HTTP proxy. Its
 # installed relay predates proxy TLS. Inspect only the mode, never return a URL.
-LEGACY_PROXY = """
+LEGACY_PROXY = r"""
 for proxy in "${HTTPS_PROXY:-}" "${https_proxy:-}" "${HTTP_PROXY:-}" "${http_proxy:-}"; do
-  case "$proxy" in
-    *'@'*) printf blocked; exit 0 ;;
-    ''|http://*) ;;
-    *) printf blocked; exit 0 ;;
-  esac
+  [ -n "$proxy" ] || continue
+  # Common unambiguous URLs can be classified without starting the compiler.
+  if [ "$(printf '%s' "$proxy" | wc -l)" -eq 0 ] &&
+     printf '%s' "$proxy" | LC_ALL=C grep -Eq '^https?://([A-Za-z0-9._~-]+@)?[A-Za-z0-9.-]+(:[0-9]+)?/?$'; then
+    case "$proxy" in
+      *'@'*|https://*) printf blocked ;;
+      *) printf supported ;;
+    esac
+    exit 0
+  fi
+  # Use the same net/url parser as the installed Go relay for all other inputs.
+  # A malformed earlier entry may be skipped by that parser.
+  work=$(mktemp -d) || { printf blocked; exit 0; }
+  trap 'rm -rf -- "$work"' 0
+  cat > "$work/select.go" <<'GO'
+package main
+import ("fmt"; "net/url"; "os")
+func main() {
+    for _, key := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"} {
+        if raw := os.Getenv(key); raw != "" {
+            p, err := url.Parse(raw)
+            if err != nil { continue }
+            if p.Scheme != "http" || p.Hostname() == "" || p.User != nil {
+                fmt.Print("blocked")
+                return
+            }
+            break
+        }
+    }
+    fmt.Print("supported")
+}
+GO
+  mode=$(GOTOOLCHAIN=local GOPROXY=off GO111MODULE=off sh "$HOME/.local/share/dot-bridge-cloud-worker/isolate.sh" \
+    "$work/state" go run "$work/select.go" 2>/dev/null) || mode=blocked
+  printf '%s' "$mode"; exit 0
 done
 printf supported
 """
@@ -101,6 +131,11 @@ def revoke_all(directory):
             _revoke(record)
 
 
+def needs_proxy_check(row):
+    previous = BOUND_RECIPES.get(row["compute"]["publication"]["recipe"])
+    return previous is not None and previous[0] == "a0baf7ad9107bba3"
+
+
 def _start(manager, worker, row, url, token, protocol, ttl):
     info = row["compute"]["ssh"]
     guest = compute_session.guest_home(manager, row)
@@ -128,7 +163,7 @@ def _start(manager, worker, row, url, token, protocol, ttl):
         if protocol == 2:
             args.append("-v0100")
         start = START
-        if row["compute"]["publication"]["recipe"] in BOUND_RECIPES:
+        if needs_proxy_check(row):
             # Recheck in the same environment inherited by the old relay.
             start = 'if [ "$(' + LEGACY_PROXY + ')" != supported ]; then printf blocked; exit 0; fi\n' + START
         if shell(manager, row, ["sh", "-c", start, "_", name, *args]) == "blocked":
@@ -164,7 +199,7 @@ def prepare(manager, worker, authorized):
         previous = BOUND_RECIPES.get(member["publication"]["recipe"])
         if previous and previous[0] == "e761c460f83a9dc8":
             raise WorkerUnavailable  # C9c has no ws-dial mode.
-        if previous and compute_session.shell(manager, row, ["sh", "-c", LEGACY_PROXY]) != "supported":
+        if needs_proxy_check(row) and compute_session.shell(manager, row, ["sh", "-c", LEGACY_PROXY]) != "supported":
             raise WorkerUnavailable
         record = _read(directory, leaf)
         if record and record["active"] and time.time() < record["expires"] <= deadline:

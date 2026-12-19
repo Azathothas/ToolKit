@@ -3,6 +3,7 @@
 import http.client
 import io
 import os
+import subprocess
 import urllib.error
 import urllib.request
 import time
@@ -424,3 +425,38 @@ def test_response_watchdog_interrupts_stalled_reader(monkeypatch):
     with pytest.raises(TimeoutError):
         handler.https_open(None)
     handler.timer.join(2)
+
+
+@pytest.mark.parametrize(
+    "first,second,expected",
+    [
+        ("http://selected.invalid:8080", "https://unused.invalid", "supported"),
+        ("https://selected.invalid", "http://unused.invalid:8080", "blocked"),
+        ("http://fixture@selected.invalid", "http://unused.invalid:8080", "blocked"),
+    ],
+)
+def test_legacy_relay_uses_first_effective_proxy(first, second, expected):
+    from test_compute_isolation import SH
+
+    env = {k: v for k, v in os.environ.items() if not k.upper().endswith("_PROXY")}
+    env.update(HTTPS_PROXY=first, HTTP_PROXY=second)
+    result = subprocess.run([SH, "-c", route.LEGACY_PROXY], capture_output=True, text=True, env=env, check=True)
+    assert result.stdout == expected
+
+
+def test_legacy_selector_skips_unparseable_url(tmp_path):
+    import shutil
+
+    from test_compute_isolation import SH, environment, posix
+
+    from dot_bridge import cloud_worker_env
+
+    if not shutil.which("go"):
+        pytest.skip("needs the legacy relay's Go toolchain")
+    share = tmp_path / ".local/share/dot-bridge-cloud-worker"
+    share.mkdir(parents=True)
+    shutil.copy2(cloud_worker_env.SOURCE_DIR / "isolate.sh", share)
+    env = {k: v for k, v in environment(tmp_path).items() if not k.upper().endswith("_PROXY")}
+    env.update(HOME=posix(tmp_path), HTTPS_PROXY="http://broken%zz", HTTP_PROXY="http://selected.invalid:80")
+    result = subprocess.run([SH, "-c", route.LEGACY_PROXY], capture_output=True, text=True, env=env, check=True)
+    assert result.stdout == "supported"
