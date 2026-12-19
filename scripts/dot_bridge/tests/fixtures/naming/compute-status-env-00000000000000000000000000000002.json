@@ -1,0 +1,40 @@
+{
+  "_fixture": {
+    "command": "dot_bridge compute status env-00000000000000000000000000000002 --json"
+  },
+  "schema": "compute/1",
+  "state": "observed",
+  "reason": "no_active_record",
+  "profile": "profile",
+  "handle": "env-00000000000000000000000000000002",
+  "class": null,
+  "backend": null,
+  "route_requested": null,
+  "route_chosen": null,
+  "route_reason": null,
+  "routes": {},
+  "checks": {},
+  "core_checks": {},
+  "tool_checks": {},
+  "allocated_at": null,
+  "requested_expires_at": null,
+  "service_expires_at": null,
+  "expires_at": null,
+  "remaining_seconds": null,
+  "short_grant": null,
+  "timer": null,
+  "checkpoint": null,
+  "worker": null,
+  "retry_after_s": null,
+  "ssh_argv": null,
+  "attach_argv": null,
+  "recovery_argv": null,
+  "worker_action_argv": null,
+  "next_argv": [
+    "tool/dot_bridge.cmd",
+    "--codex-home",
+    "profile",
+    "compute",
+    "ls"
+  ]
+}

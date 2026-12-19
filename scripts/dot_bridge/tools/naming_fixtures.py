@@ -285,6 +285,8 @@ def configured(stack):
                 secrets={},
                 install_script=build.install_script,
                 start_skill=build.start_skill,
+                # The compute line publishes the portals its spec asks for; the released spec has none.
+                **getattr(build, "portal_fields", dict)(),
             )
         )
     launcher = Path("launcher")
@@ -373,7 +375,7 @@ def configured(stack):
         "dot_bridge.exec_store._scan_linux_proc_env": lambda *a: [4200],
         "dot_bridge.exec_proxy.control_request": lambda *a: {"processes": []},
         "dot_bridge.owned_compute.compute_root": lambda *a: Path("slot"),
-        "dot_bridge.owned_compute.ConfigService.list": lambda *a: configs,
+        "dot_bridge.owned_compute.ConfigService.list": lambda *a, **kw: configs,
         "dot_bridge.owned_compute.read_selection": lambda home: configs[0]["id"],
         "dot_bridge.mcp_probe.httpx.Client": lambda **kw: nullcontext(SimpleNamespace(headers={})),
         "dot_bridge.mcp_probe.Peer.request": lambda self, method, params: {
@@ -492,7 +494,79 @@ def configured(stack):
     return server
 
 
-def render_cli(command):
+ABSENT = "env-" + "0" * 31 + "2"
+PENDING = "env-" + "0" * 31 + "3"
+# Compute-line read-only commands (0.2.0). Each runs against one seeded lease that waits for cleanup and one
+# handle with no record; the value is the exit code the command returns for that state.
+COMPUTE_CLI = {
+    f"compute status {ABSENT}": 0,
+    f"compute status {PENDING}": 1,
+    "compute reap --dry-run": 0,
+    f"compute reap {PENDING} --dry-run": 0,
+    # The guest control reply comes from a running guest; without a running lease both refuse the same way.
+    f"compute guest-up {ABSENT} status": 1,
+    f"compute guest-up {ABSENT} ident": 1,
+}
+COMPUTE_MCP = {
+    "compute_list": ({"offline": True}, []),
+    "compute_status": ({"lease": ABSENT}, [{"lease": PENDING}]),
+    "compute_reap": ({"dry_run": True}, [{"lease": PENDING, "dry_run": True}]),
+}
+
+
+def compute_line():
+    """True for a tree whose package has the compute lease commands (the 0.2.0 line)."""
+    import importlib.util
+
+    return importlib.util.find_spec("dot_bridge.compute_lifecycle") is not None
+
+
+def seeded_compute(stack):
+    """One lease row that waits for cleanup, written through the lease store, with the profile principal pinned at
+    its source (the auth file is never read)."""
+    import hashlib
+
+    from dot_bridge.env_access import Environments
+
+    account = hashlib.sha256(b"account").hexdigest()
+    principal = {
+        "profile": str(Path("profile").resolve()),
+        "principal": hashlib.sha256(b"principal").hexdigest(),
+        "account": account,
+    }
+    stack.enter_context(patch("dot_bridge.compute_draft.context", lambda manager: principal))
+    row = dict(
+        mode="draft",
+        created=1704196000,
+        create_at=1704196000,
+        state="cleanup_pending",
+        account=account,
+        owner=None,
+        create_intent=True,
+        environment_config_id="asenvcfg_unrestricted",
+        environment_id="environment-1",
+        draft_id="draft-1",
+        compute={
+            "schema": 1,
+            "class": "dot_draft",
+            "generation": PENDING,
+            "reservation": {"session": PENDING, "worker": PENDING},
+            "context": principal,
+            "ttl_seconds": 3600,
+            "grant": 1704200000,
+            "guest_options": {"net": "passt"},
+            "uml_identity": {"name": "fixture"},
+            "guest_net": "passt",
+            "guest_engine": "inproc",
+            "checkpoint": None,
+        },
+    )
+    store = Environments(Path("profile"), None, None)
+    store._store(PENDING, row)
+    stack.callback(store._store, PENDING, None)
+
+
+def render_cli(command, expect=0):
     argv = command.split()
     output = io.StringIO()
     with ExitStack() as stack, redirect_stdout(output):
@@ -525,6 +599,8 @@ def render_cli(command):
         return [json.loads(line) for line in output.getvalue().splitlines()]
     payload = json.loads(output.getvalue())
     if command in {"doctor", "doctor --local-only"} and code == 1 and payload.get("ok") is False:
+        return payload
+    if expect and code == expect:
         return payload
     if code:
         raise ValueError(f"{command} exited {code}: {payload}")
@@ -591,6 +667,26 @@ def render():
         if not refusal["isError"]:
             raise ValueError("PC target unexpectedly accepted env_read")
         records["env_read"]["value"]["pc_refusal"] = refusal
+        if compute_line():
+            with ExitStack() as seeded:
+                seeded_compute(seeded)
+                for command, expect in COMPUTE_CLI.items():
+                    key = re.sub(r"[^a-z0-9]+", "-", command).strip("-")
+                    if key in records:
+                        raise ValueError(f"Duplicate fixture name: {key}")
+                    records[key] = {"command": f"dot_bridge {command} --json", "value": render_cli(command, expect)}
+                    if expect:
+                        records[key]["exit_code"] = expect
+                for name, (args, variants) in COMPUTE_MCP.items():
+                    success = render_call(server, name, args)
+                    if success["isError"]:
+                        raise ValueError(f"{name}: {success}")
+                    error = render_call(server, name, {**args, "unexpected_fixture_argument": True})
+                    if not error["isError"]:
+                        raise ValueError(f"{name} accepted an unexpected argument")
+                    records[name] = {"command": name, "value": {"success": success, "error": error}}
+                    if variants:
+                        records[name]["value"]["variants"] = [render_call(server, name, a) for a in variants]
         records["tools-list"] = {"command": "tools/list", "value": server._handle_tools_list()}
         return records
 

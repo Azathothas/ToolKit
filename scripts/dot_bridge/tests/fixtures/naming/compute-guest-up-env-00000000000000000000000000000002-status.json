@@ -1,0 +1,8 @@
+{
+  "_fixture": {
+    "command": "dot_bridge compute guest-up env-00000000000000000000000000000002 status --json",
+    "exit_code": 1
+  },
+  "error": "Compute lease is unavailable.",
+  "code": "environment_unverified"
+}

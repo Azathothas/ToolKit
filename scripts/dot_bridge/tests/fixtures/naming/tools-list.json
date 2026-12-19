@@ -1837,6 +1837,563 @@
       }
     },
     {
+      "name": "env_ls",
+      "description": "List a directory in a cloud environment.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "worker": {
+            "type": "string",
+            "description": "An env_start handle, managed agent name, worker key or key-hash prefix."
+          },
+          "target": {
+            "type": "string",
+            "enum": [
+              "dot-workspace",
+              "pc"
+            ],
+            "description": "dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only; exec, read and write on the PC through the cloud relay would bypass the desktop guard and the Plane 3 recorder, so they are refused."
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "env_push",
+      "description": "Upload a file under the server's file root (chunked, sha256-verified).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "worker": {
+            "type": "string",
+            "description": "An env_start handle, managed agent name, worker key or key-hash prefix."
+          },
+          "target": {
+            "type": "string",
+            "enum": [
+              "dot-workspace",
+              "pc"
+            ],
+            "description": "dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only; exec, read and write on the PC through the cloud relay would bypass the desktop guard and the Plane 3 recorder, so they are refused."
+          },
+          "local": {
+            "type": "string"
+          },
+          "remote": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "local",
+          "remote"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "env_pull",
+      "description": "Download a remote file under the server's file root (chunked, sha256-verified).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "worker": {
+            "type": "string",
+            "description": "An env_start handle, managed agent name, worker key or key-hash prefix."
+          },
+          "target": {
+            "type": "string",
+            "enum": [
+              "dot-workspace",
+              "pc"
+            ],
+            "description": "dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only; exec, read and write on the PC through the cloud relay would bypass the desktop guard and the Plane 3 recorder, so they are refused."
+          },
+          "remote": {
+            "type": "string"
+          },
+          "local": {
+            "type": "string"
+          },
+          "force": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "remote",
+          "local"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "env_info",
+      "description": "Shell and working directory (docker=true adds daemon and disk use).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "worker": {
+            "type": "string",
+            "description": "An env_start handle, managed agent name, worker key or key-hash prefix."
+          },
+          "target": {
+            "type": "string",
+            "enum": [
+              "dot-workspace",
+              "pc"
+            ],
+            "description": "dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only; exec, read and write on the PC through the cloud relay would bypass the desktop guard and the Plane 3 recorder, so they are refused."
+          },
+          "docker": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "env_history",
+      "description": "Recent direct calls from the local audit log.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000,
+            "default": 50
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "compute_up",
+      "description": "Create a compute lease: a draft on a compute configuration with a guest (plain=true for none), then verify SSH routes and admission. No model turn. compute_down removes it. resume re-verifies a lease.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "config": {
+            "type": "string",
+            "description": "Owned compute configuration name."
+          },
+          "name": {
+            "type": "string",
+            "description": "Alias: dev gives dev.dbr."
+          },
+          "plain": {
+            "type": "boolean",
+            "description": "No guest."
+          },
+          "net": {
+            "type": "string",
+            "enum": [
+              "passt",
+              "podnet"
+            ]
+          },
+          "size": {
+            "type": "string",
+            "description": "For example 4v24g53d."
+          },
+          "ram_percent": {
+            "type": "integer",
+            "enum": [
+              80,
+              90
+            ]
+          },
+          "tailnet": {
+            "type": "string",
+            "enum": [
+              "persistent",
+              "ephemeral"
+            ]
+          },
+          "ttl": {
+            "type": "string",
+            "default": "2h"
+          },
+          "outputs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Checkpoint paths."
+          },
+          "route": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "portal",
+              "tailnet"
+            ],
+            "default": "auto"
+          },
+          "resume": {
+            "type": "string",
+            "description": "Lease handle, guest name or NAME.dbr."
+          },
+          "verbose": {
+            "type": "boolean",
+            "description": "Return the whole report."
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "compute_list",
+      "description": "List this profile's leases and the other cloud resources and bridge records it can see.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "offline": {
+            "type": "boolean",
+            "description": "Local records only."
+          },
+          "verbose": {
+            "type": "boolean",
+            "description": "Return the whole report."
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "compute_status",
+      "description": "Live proof, routes, checks, deadline and next step of one lease.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "lease": {
+            "type": "string",
+            "description": "Lease handle, guest name or NAME.dbr."
+          },
+          "verbose": {
+            "type": "boolean",
+            "description": "Return the whole report."
+          }
+        },
+        "required": [
+          "lease"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "compute_exec",
+      "description": "Run argv in an admitted lease over SSH (compute ssh). Returns exit_code, stdout and stderr (capped).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "lease": {
+            "type": "string",
+            "description": "Lease handle, guest name or NAME.dbr."
+          },
+          "argv": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          },
+          "route": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "portal",
+              "tailnet",
+              "rendezvous"
+            ],
+            "default": "auto"
+          },
+          "timeout_ms": {
+            "type": "integer",
+            "minimum": 1000,
+            "maximum": 600000
+          },
+          "output_bytes_cap": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 8388608
+          }
+        },
+        "required": [
+          "lease",
+          "argv"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "compute_push",
+      "description": "Upload a file under the server's file root to the lease; sha256 checked on both sides.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "lease": {
+            "type": "string",
+            "description": "Lease handle, guest name or NAME.dbr."
+          },
+          "local": {
+            "type": "string"
+          },
+          "remote": {
+            "type": "string"
+          },
+          "route": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "portal",
+              "tailnet",
+              "rendezvous"
+            ],
+            "default": "auto"
+          },
+          "timeout_ms": {
+            "type": "integer",
+            "minimum": 1000,
+            "maximum": 600000
+          }
+        },
+        "required": [
+          "lease",
+          "local",
+          "remote"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "compute_pull",
+      "description": "Download a lease file under the server's file root; sha256 checked on both sides.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "lease": {
+            "type": "string",
+            "description": "Lease handle, guest name or NAME.dbr."
+          },
+          "remote": {
+            "type": "string"
+          },
+          "local": {
+            "type": "string"
+          },
+          "force": {
+            "type": "boolean"
+          },
+          "route": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "portal",
+              "tailnet",
+              "rendezvous"
+            ],
+            "default": "auto"
+          },
+          "timeout_ms": {
+            "type": "integer",
+            "minimum": 1000,
+            "maximum": 600000
+          }
+        },
+        "required": [
+          "lease",
+          "remote",
+          "local"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "compute_extend",
+      "description": "Extend a lease to ttl from now and verify the service deadline.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "lease": {
+            "type": "string",
+            "description": "Lease handle, guest name or NAME.dbr."
+          },
+          "ttl": {
+            "type": "string",
+            "description": "For example 90m."
+          },
+          "verbose": {
+            "type": "boolean",
+            "description": "Return the whole report."
+          }
+        },
+        "required": [
+          "lease",
+          "ttl"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "compute_down",
+      "description": "Checkpoint a lease, delete its draft, guest node and record, and verify they are gone.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "lease": {
+            "type": "string",
+            "description": "Lease handle, guest name or NAME.dbr."
+          },
+          "verbose": {
+            "type": "boolean",
+            "description": "Return the whole report."
+          }
+        },
+        "required": [
+          "lease"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "compute_checkpoint",
+      "description": "Copy a lease's declared outputs to the profile as a sha256-verified ZIP.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "lease": {
+            "type": "string",
+            "description": "Lease handle, guest name or NAME.dbr."
+          },
+          "verbose": {
+            "type": "boolean",
+            "description": "Return the whole report."
+          }
+        },
+        "required": [
+          "lease"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "compute_reap",
+      "description": "Reconcile pending cleanup for one lease (every pending lease on stdio without lease).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "lease": {
+            "type": "string",
+            "description": "Lease handle, guest name or NAME.dbr."
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "verbose": {
+            "type": "boolean",
+            "description": "Return the whole report."
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
       "name": "dot_delegate_list",
       "description": "List recent one-shot background jobs in this profile.",
       "inputSchema": {

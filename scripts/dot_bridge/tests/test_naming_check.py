@@ -959,7 +959,7 @@ def test_checker_help_says_which_commands_write():
 
 
 def test_committed_trees_have_baselines_and_inventories():
-    for name in ("released", "dogfood", "c10a"):
+    for name in ("released", "dogfood", "c10a", "rel020"):
         assert (C.NAMING / f"baseline-{name}.json").exists(), name
         assert (C.NAMING / f"inventory-{name}.json").exists(), name
     assert list((C.PACKAGE / "tests/fixtures/naming").glob("*.json"))  # golden fixtures feed json_field
@@ -1101,7 +1101,8 @@ def test_released_fixture_keys_follow_applied_renames(tree):
 
 
 def test_released_golden_outputs():
-    assert C.main(["fixtures", "--tree", "released"]) == 0
+    # The fixtures of this checkout describe its own tree: released on main, rel020 on release/0.2.0.
+    assert C.main(["fixtures"]) == 0
 
 
 def test_fixture_writer_requires_matching_applied_rename_at_same_depth(tmp_path):
@@ -1148,3 +1149,97 @@ def test_replacing_snapshot_with_changed_formatter_still_checks_committed_fields
     assert C.compare_fixtures(tmp_path, {"sample": formatter}, {}, True) == 0
     assert C.compare_fixtures(tmp_path, {"sample": formatter}, {}, committed=previous) == 1
     assert C.compare_fixtures(tmp_path, {}, {}, committed=previous) == 1
+
+
+# ---------------------------------------------------------------------------------------------------- 0.2.0 tree
+# rel020 is release/0.2.0: the compute line with main merged, where the G02-G19 renames are applied.
+
+
+def test_rel020_is_a_registered_tree_with_its_own_files():
+    assert "rel020" in C.TREE_NAMES and "rel020" in X.TREES and "rel020" in C.FIXTURE_TREES
+    assert R.tree_reads(REG, "rel020") == ("rel020", "released", "dogfood", "c10a")
+    assert R.tree_lines(REG, "rel020") == ("rel020", "dogfood", "c10a")
+    assert R.baseline_base(REG, "rel020") == "release/0.2.0" and R.baseline_base(REG, "released") == "main"
+    assert R.tree_reads(REG, "released") == ("released",)
+    for name in ("baseline", "inventory"):
+        data = json.loads((C.NAMING / f"{name}-rel020.json").read_text(encoding="utf-8"))
+        assert data["tree"] == "rel020"
+
+
+def test_rel020_reads_the_sources_of_every_line_it_merges(tree):
+    relay = tree / "scripts/dot_bridge/cloud_worker/relay"
+    relay.mkdir(parents=True)
+    (relay / "main.go").write_text('package main\n\nconst header = "X-Dot-Plane"\n', encoding="utf-8")
+    merged = X.Tree("rel020", tree, dump=fake_dump(), dump_source="test dump")
+    X.set_scope(REG, merged)
+    released = X.Tree("released", tree, dump=fake_dump(), dump_source="test dump")
+    X.set_scope(REG, released)
+    go = [p.name for p in X.source_files(REG, "relay_protocol", merged)]
+    assert go == ["main.go"] and X.source_files(REG, "relay_protocol", released) == []  # compute-line pattern
+    assert [p.name for p in X.source_files(REG, "skill", merged)] == ["SKILL.md"]  # released-only pattern
+    # One file read once, although three tree names of the pattern map to the same root.
+    assert len(X.source_files(REG, "py_identifier", merged)) == len(X.source_files(REG, "py_identifier", released))
+
+
+def test_rel020_is_held_by_compute_line_entries_not_released_only_ones(tree):
+    readme_with(tree, "Boot the guest from the colab-vm kit.\n")
+    merged = S.scan(REG, X.Tree("rel020", tree, dump=fake_dump(), dump_source="test dump"))
+    released = scan_tree(tree)
+    assert hits(merged, "B-guest_kit-1") and not hits(released, "B-guest_kit-1")  # roots = [dogfood, c10a]
+    assert hits(released, "B-guest-1") and not hits(merged, "B-guest-1")  # roots = [released]
+
+
+def test_merged_tree_tables_name_known_trees():
+    reg = copy.deepcopy(REG)
+    reg["checker"]["tree_reads"] = {"rel020": ["released", "nowhere"], "ghost": ["released"]}
+    reg["checker"]["tree_lines"] = {"rel020": ["rel020"]}
+    errs = R.validate(reg, run_selfban=False)[0]
+    assert "[checker].tree_reads.rel020: nowhere is not another tree" in errs
+    assert "[checker].tree_reads: unknown tree ghost" in errs
+    assert "[checker].tree_lines.rel020: rel020 is not another tree" in errs
+
+
+def test_rename_targets_are_checked_against_the_tree_they_apply_to():
+    inventory = json.loads((C.NAMING / "inventory-rel020.json").read_text(encoding="utf-8"))["items"]
+    assert v3_errors(REG, inventory=inventory) == []  # RN-1902 and RN-1903 are applied: R2 built them
+    reg = copy.deepcopy(REG)
+    row = next(r for r in reg["renames"]["items"] if r["id"] == "RN-1903")
+    row["status"] = "proposed"
+    assert any("RN-1903" in e and "compute_status" in e for e in v3_errors(reg, inventory=inventory))
+    released = json.loads((C.NAMING / "inventory-released.json").read_text(encoding="utf-8"))["items"]
+    assert not any("RN-1903" in e for e in v3_errors(reg, inventory=released))
+
+
+def test_validate_reads_the_inventory_of_the_named_tree(capsys):
+    assert C.main(["validate", "--tree", "rel020", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["tree"] == "rel020"
+
+
+def test_rel020_capabilities_include_every_earlier_line():
+    """0.2.0 keeps every command, option, choice, MCP tool, property, error code, env var and state path of the
+    released line and of both compute lines (the additive rule)."""
+    merged = json.loads((C.NAMING / "inventory-rel020.json").read_text(encoding="utf-8"))["items"]
+    for name in ("released", "dogfood", "c10a"):
+        earlier = json.loads((C.NAMING / f"inventory-{name}.json").read_text(encoding="utf-8"))["items"]
+        for kind, items in earlier.items():
+            assert not set(items) - set(merged.get(kind, [])), (name, kind)
+
+
+def test_fixture_records_a_nonzero_exit_code(tmp_path):
+    outputs = {"refusal": {"command": "dot_bridge sample --json", "value": {"code": "x"}, "exit_code": 1}}
+    assert C.compare_fixtures(tmp_path, outputs, {}, write=True) == 0
+    saved = json.loads((tmp_path / "refusal.json").read_text(encoding="utf-8"))
+    assert saved["_fixture"] == {"command": "dot_bridge sample --json", "exit_code": 1}
+    outputs["refusal"]["exit_code"] = 0  # the same reply with another exit code is another contract
+    assert C.compare_fixtures(tmp_path, outputs, {}) == 1
+
+
+def test_compute_line_fixtures_cover_the_deferred_read_commands():
+    folder = Path(__file__).parent / "fixtures" / "naming"
+    commands = {json.loads(p.read_text(encoding="utf-8"))["_fixture"]["command"] for p in folder.glob("*.json")}
+    if "compute_status" not in commands and C.detect_tree(REG, C.REPO) != "rel020":
+        pytest.skip("the compute-line fixtures belong to the 0.2.0 tree")
+    for prefix in ("compute status", "compute guest-up", "compute reap"):
+        assert any(c.startswith(f"dot_bridge {prefix} ") for c in commands), prefix
+    assert {"guest-up", "status", "ident"} <= {w for c in commands if "guest-up" in c for w in c.split()}
+    assert {"compute_list", "compute_status", "compute_reap"} <= commands

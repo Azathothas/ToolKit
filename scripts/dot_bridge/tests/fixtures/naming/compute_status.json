@@ -1,0 +1,79 @@
+{
+  "_fixture": {
+    "command": "compute_status"
+  },
+  "success": {
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"schema\": \"compute/1\", \"state\": \"observed\", \"reason\": \"no_active_record\", \"handle\": \"env-00000000000000000000000000000002\", \"next\": {\"tool\": \"compute_list\", \"arguments\": {}}, \"exit_code\": 0}"
+      }
+    ],
+    "structuredContent": {
+      "schema": "compute/1",
+      "state": "observed",
+      "reason": "no_active_record",
+      "handle": "env-00000000000000000000000000000002",
+      "next": {
+        "tool": "compute_list",
+        "arguments": {}
+      },
+      "exit_code": 0
+    },
+    "isError": false
+  },
+  "error": {
+    "content": [
+      {
+        "type": "text",
+        "text": "[validation_error] Unknown option arguments.unexpected_fixture_argument."
+      }
+    ],
+    "structuredContent": {
+      "error": "Unknown option arguments.unexpected_fixture_argument.",
+      "code": "validation_error",
+      "error_code": "validation_error"
+    },
+    "isError": true
+  },
+  "variants": [
+    {
+      "content": [
+        {
+          "type": "text",
+          "text": "{\"schema\": \"compute/1\", \"state\": \"pending\", \"reason\": \"cleanup_pending\", \"handle\": \"env-00000000000000000000000000000003\", \"class\": \"dot_draft\", \"backend\": \"cloud\", \"allocated_at\": \"2024-01-02T11:46:40Z\", \"requested_expires_at\": \"2024-01-02T12:46:40Z\", \"service_expires_at\": \"2024-01-02T12:53:20Z\", \"expires_at\": \"2024-01-02T12:46:40Z\", \"remaining_seconds\": 2800, \"short_grant\": false, \"observed_at\": \"2024-01-02T12:00:00Z\", \"execution_target\": \"uml\", \"guest_name\": \"fixture\", \"guest_network\": \"passt\", \"guest_engine\": \"inproc\", \"next\": {\"tool\": \"compute_reap\", \"arguments\": {\"lease\": \"env-00000000000000000000000000000003\"}}, \"exit_code\": 1, \"error\": \"compute refused: cleanup_pending.\", \"code\": \"cleanup_pending\", \"error_code\": \"cleanup_pending\"}"
+        }
+      ],
+      "structuredContent": {
+        "schema": "compute/1",
+        "state": "pending",
+        "reason": "cleanup_pending",
+        "handle": "env-00000000000000000000000000000003",
+        "class": "dot_draft",
+        "backend": "cloud",
+        "allocated_at": "2024-01-02T11:46:40Z",
+        "requested_expires_at": "2024-01-02T12:46:40Z",
+        "service_expires_at": "2024-01-02T12:53:20Z",
+        "expires_at": "2024-01-02T12:46:40Z",
+        "remaining_seconds": 2800,
+        "short_grant": false,
+        "observed_at": "2024-01-02T12:00:00Z",
+        "execution_target": "uml",
+        "guest_name": "fixture",
+        "guest_network": "passt",
+        "guest_engine": "inproc",
+        "next": {
+          "tool": "compute_reap",
+          "arguments": {
+            "lease": "env-00000000000000000000000000000003"
+          }
+        },
+        "exit_code": 1,
+        "error": "compute refused: cleanup_pending.",
+        "code": "cleanup_pending",
+        "error_code": "cleanup_pending"
+      },
+      "isError": true
+    }
+  ]
+}

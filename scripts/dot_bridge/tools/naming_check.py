@@ -48,7 +48,9 @@ OUTCOMES = ("error", "warning", "pending", "review", "info")
 SHOW_CHOICES = ("failing", "error", "pending", "warning", "review", "info", "all", "none")
 RATCHETED = ("error", "pending")  # outcomes the baseline holds (pending too: red team M4)
 ENTRY_FIELDS = {k: str for k in ("fingerprint", "rule", "surface", "file", "symbol", "match", "reason")}
-TREE_NAMES = ("released", "dogfood", "c10a")
+TREE_NAMES = ("released", "dogfood", "c10a", "rel020")
+# Trees whose checkout carries golden fixtures of its own CLI and MCP replies (tests/fixtures/naming).
+FIXTURE_TREES = ("released", "rel020")
 LISTED = 50  # grown entries and accepted findings printed on stdout before "(all in --report)"
 
 
@@ -180,7 +182,7 @@ def git(root: Path, *args: str, timeout: int = 60) -> subprocess.CompletedProces
     )
 
 
-def baseline_at_base(reg: dict, path: Path, ref: str | None) -> tuple[dict | None, str]:
+def baseline_at_base(reg: dict, path: Path, ref: str | None, tree: str = "released") -> tuple[dict | None, str]:
     """The baseline as it was at the merge base of HEAD and REF (default [checker].baseline_base), and a label.
     ({} , label) when the file did not exist there; (None, why) when no comparison is possible."""
     folder = path.resolve().parent
@@ -189,7 +191,7 @@ def baseline_at_base(reg: dict, path: Path, ref: str | None) -> tuple[dict | Non
         if top.returncode != 0:
             return None, "not in a git checkout"
         rel = path.resolve().relative_to(Path(top.stdout.strip()).resolve()).as_posix()
-        refs = [ref] if ref else [reg.get("checker", {}).get("baseline_base", "main"), "origin/main"]
+        refs = [ref] if ref else [R.baseline_base(reg, tree), "origin/main"]
         base = None
         for r in refs:
             mb = git(folder, "merge-base", "HEAD", r)
@@ -237,7 +239,7 @@ def check_baseline(reg: dict, data: dict | None, path: Path, tree_name: str, ref
         if e["fingerprint"] in seen:
             out["problems"].append(f"entry {n} ({e['fingerprint']}): duplicate fingerprint")
         seen.add(e["fingerprint"])
-    old, label = baseline_at_base(reg, path, ref)
+    old, label = baseline_at_base(reg, path, ref, tree_name)
     if old is None:
         out["note"] = f"baseline growth not checked: {label}"
         return out
@@ -337,7 +339,7 @@ def resolve_tree(reg: dict, args) -> X.Tree:
         raise CannotRun(f"tree root {root} does not exist")
     name = args.tree or detect_tree(reg, root)
     if name not in TREE_NAMES:
-        raise CannotRun(f"--tree must be released, dogfood or c10a, not {name}")
+        raise CannotRun(f"--tree must be one of {', '.join(TREE_NAMES)}, not {name}")
     tree = X.Tree(name, root)
     X.set_scope(reg, tree)
     if getattr(args, "user_skills", None):
@@ -593,7 +595,9 @@ REGISTRY_PATH = REGISTRY
 
 def cmd_validate(args) -> int:
     reg = load_registry(REGISTRY_PATH)
-    inv_path = NAMING / "inventory-released.json"
+    # Rename targets must be new on the tree the renames apply to: this checkout's tree unless --tree names one.
+    tree = args.tree or detect_tree(reg, REPO)
+    inv_path = NAMING / f"inventory-{tree}.json"
     inventory = None
     if inv_path.exists():
         try:
@@ -607,9 +611,9 @@ def cmd_validate(args) -> int:
             raise CannotRun(f"--docs folder {doc_dir} does not exist")
         errs += R.check_docs(reg, doc_dir, HELP_AUDIT if HELP_AUDIT.exists() else None)
     if args.json:
-        print(json.dumps({"ok": not errs, "counts": counts, "errors": errs, "warnings": warns}, indent=1))
+        print(json.dumps({"ok": not errs, "tree": tree, "counts": counts, "errors": errs, "warnings": warns}, indent=1))
     else:
-        print(" ".join(f"{k}={v}" for k, v in counts.items()))
+        print(f"tree={tree} " + " ".join(f"{k}={v}" for k, v in counts.items()))
         for w in warns:
             print("WARN", w)
         for e in errs:
@@ -1106,12 +1110,13 @@ def missing_fixture_fields(old, new, reg):
     return missing
 
 
-def committed_fixture_changes(root, folder, reg):
-    """Compare changed or deleted fixtures against the original contracts, HEAD and its merge base."""
+def committed_fixture_changes(root, folder, reg, tree="released"):
+    """Compare changed or deleted fixtures against the original contracts, HEAD and its merge base with the tree's
+    baseline ref ([checker].tree_baseline_base, else baseline_base)."""
     relative = folder.resolve().relative_to(root).as_posix()
     # main first receives these contracts after their initial capture on the naming branch.
     revisions = {"HEAD", "4d7506ee7312254c4c477ffc1dfd21387c388c90"}
-    base = git(root, "merge-base", "HEAD", reg.get("checker", {}).get("baseline_base", "main"))
+    base = git(root, "merge-base", "HEAD", R.baseline_base(reg, tree))
     if base.returncode == 0:
         revisions.add(base.stdout.strip())
     for revision in sorted(revisions):
@@ -1134,7 +1139,8 @@ def compare_fixtures(folder, outputs, reg, write=False, committed=()):
     for name, rec in sorted(outputs.items()):
         value = rec["value"]
         payload = value if isinstance(value, dict) else {"records": value}
-        expected[name] = {"_fixture": {"command": rec["command"]}, **payload}
+        meta = {"command": rec["command"]} | ({"exit_code": rec["exit_code"]} if rec.get("exit_code") else {})
+        expected[name] = {"_fixture": meta, **payload}
     for name, prior in committed:
         if name not in expected:
             problems.append(f"{name}: committed fixture lost its producer")
@@ -1165,17 +1171,21 @@ def compare_fixtures(folder, outputs, reg, write=False, committed=()):
             (folder / f"{name}.json").write_text(
                 json.dumps(document, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n"
             )
-    print(f"{len(expected)} released fixtures {'written' if write else 'verified'}")
+    print(f"{len(expected)} fixtures {'written' if write else 'verified'}")
     return 0
 
 
 def cmd_fixtures(args) -> int:
-    if args.tree not in (None, "released"):
-        raise CannotRun("the golden fixture inputs describe the released line")
     root = Path(args.root).resolve() if args.root else REPO
+    reg = load_registry(REGISTRY_PATH)
+    tree = args.tree or detect_tree(reg, root)
+    if tree not in FIXTURE_TREES:
+        raise CannotRun(
+            f"golden fixtures describe the trees {', '.join(FIXTURE_TREES)} (each checkout its own replies), not {tree}"
+        )
     python = X.find_python(root)
     if not python:
-        raise CannotRun(f"cannot find the released package interpreter under {root}")
+        raise CannotRun(f"cannot find the {tree} package interpreter under {root}")
     with tempfile.TemporaryDirectory(prefix="naming-fixtures-") as tmp:
         out = Path(tmp) / "records.json"
         env = X.child_env()
@@ -1194,9 +1204,8 @@ def cmd_fixtures(args) -> int:
         if proc.returncode:
             raise CannotRun(f"fixture renderer exited {proc.returncode}: {proc.stderr[-1400:]}")
         outputs = json.loads(out.read_text(encoding="utf-8"))
-    reg = load_registry(REGISTRY_PATH)
     folder = Path(args.dir) if args.dir else root / "scripts/dot_bridge/tests/fixtures/naming"
-    committed = committed_fixture_changes(root, folder, reg) if not args.dir and (root / ".git").exists() else ()
+    committed = committed_fixture_changes(root, folder, reg, tree) if not args.dir and (root / ".git").exists() else ()
     return compare_fixtures(folder, outputs, reg, args.write, committed)
 
 
@@ -1241,6 +1250,12 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="DIR",
         help="Also check that the generated sections of the naming documents in DIR equal the registry.",
     )
+    v.add_argument(
+        "--tree",
+        choices=TREE_NAMES,
+        help="Check rename targets against this tree's committed inventory (default: the tree of this checkout, "
+        "detected as for scan).",
+    )
     v.add_argument("--json", action="store_true", help="Print one JSON object on stdout.")
 
     def tree_args(p):
@@ -1266,8 +1281,8 @@ def build_parser() -> argparse.ArgumentParser:
             "--baseline-base",
             metavar="REV",
             help="Compare the baseline with the one at the merge base of HEAD and REV (default "
-            "[checker].baseline_base, main): every added or raised entry needs its fields, a fingerprint that "
-            "recomputes and a real reason.",
+            "[checker].tree_baseline_base for the tree, else baseline_base, main): every added or raised entry "
+            "needs its fields, a fingerprint that recomputes and a real reason.",
         )
         src = p.add_mutually_exclusive_group()
         src.add_argument(
@@ -1416,7 +1431,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     fx = sub.add_parser(
         "fixtures",
-        help="Verify released CLI and MCP output against their golden fixtures.",
+        help="Verify this tree's CLI and MCP output against its golden fixtures (released, rel020).",
         description="Compare complete offline replies. Use --write to record reviewed changes.",
     )
     fx.add_argument("--tree", choices=TREE_NAMES, help="Registry name of the tree, as for scan.")

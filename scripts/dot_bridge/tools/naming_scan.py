@@ -161,7 +161,8 @@ class Scanner:
         self.tree = tree
         self.only = surfaces
         self.literals = R.upstream_literals(reg)
-        self.entries = [e for e in R.entries(reg) if not e.get("roots") or tree.name in e["roots"]]
+        lines = set(R.tree_lines(reg, tree.name))
+        self.entries = [e for e in R.entries(reg) if not e.get("roots") or lines & set(e["roots"])]
         self.entry_surfaces = {e["key"]: R.expand(reg, e.get("surfaces", [])) for e in self.entries}
         self.severity = {s["id"]: s.get("severity", "error") for s in reg.get("surface", [])}
         self.rules = {r["id"]: {**r, "enforce": R.rule_enforcement(r, tree.name)} for r in reg.get("rule", [])}

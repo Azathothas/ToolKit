@@ -228,6 +228,25 @@ def rule_enforcement(rule: dict, tree: str) -> str:
     return "strict" if tree in rule.get("strict_trees", []) else rule["enforce"]
 
 
+def tree_reads(reg: dict, tree: str) -> tuple:
+    """Tree names whose source patterns a tree reads under its own root: itself, and for a merged tree
+    ([checker].tree_reads) every line it merges."""
+    return (tree, *reg.get("checker", {}).get("tree_reads", {}).get(tree, []))
+
+
+def tree_lines(reg: dict, tree: str) -> tuple:
+    """Tree names whose tree-scoped entries (`roots = [...]`) hold a tree: itself, and for a merged tree
+    ([checker].tree_lines) the lines it continues."""
+    return (tree, *reg.get("checker", {}).get("tree_lines", {}).get(tree, []))
+
+
+def baseline_base(reg: dict, tree: str) -> str:
+    """The ref whose merge base with HEAD holds the previous baseline of a tree ([checker].tree_baseline_base, else
+    [checker].baseline_base)."""
+    checker = reg.get("checker", {})
+    return checker.get("tree_baseline_base", {}).get(tree) or checker.get("baseline_base", "main")
+
+
 def expand(reg: dict, surfaces: list, seen: tuple = ()) -> set:
     groups = reg.get("surface_groups", {})
     out: set = set()
@@ -709,6 +728,15 @@ def validate(
             errs.append(f"rule {ru['id']}: unknown strict tree")
         if ru.get("enforce") not in checker.get("enforce_levels", []):
             errs.append(f"rule {ru['id']}: bad enforce {ru.get('enforce')}")
+
+    for table in ("tree_reads", "tree_lines", "tree_branches", "tree_folders", "tree_baseline_base"):
+        for tree, value in checker.get(table, {}).items():
+            if tree not in reg.get("roots", {}):
+                errs.append(f"[checker].{table}: unknown tree {tree}")
+            if table in ("tree_reads", "tree_lines"):
+                for other in value:
+                    if other not in reg.get("roots", {}) or other == tree:
+                        errs.append(f"[checker].{table}.{tree}: {other} is not another tree")
 
     rn_ids = set()
     group_ids = {g["id"] for g in items(reg, "rename_groups")}

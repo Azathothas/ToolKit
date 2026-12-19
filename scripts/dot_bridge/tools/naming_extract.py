@@ -50,7 +50,7 @@ MARKER_MD = re.compile(r"<!--\s*naming:\s*(allow\s+(\S+)|off|on)(?:\s+--\s*(.*?)
 QUOTED_NAME = re.compile(r"(?<![\w'])'([A-Za-z_][\w.:/-]*)'(?![\w'])")
 SPAN = re.compile(r"`+[^`\n]*`+")
 ERROR_CLASS = re.compile(r"(Error|Exception|Failure|Refused|Exit)$")
-TREES = ("released", "dogfood", "c10a")
+TREES = ("released", "dogfood", "c10a", "rel020")
 
 
 def blank_spans(text: str) -> str:
@@ -113,6 +113,7 @@ class Tree:
     skipped: dict = field(default_factory=dict)  # surface -> files skipped as out of scope
     scope: tuple | None = None  # tree-relative path prefixes a tree scan may read ([checker].scope)
     never: tuple = ()  # tree-relative prefixes never read ([checker].never_scan)
+    reads: tuple = ()  # tree names whose source patterns this tree reads under its root ([checker].tree_reads)
     surface_of_file: dict = field(default_factory=dict)  # rel -> surface it was read under (Markdown)
     _py: dict | None = None
     _parsed: dict = field(default_factory=dict)  # resolved path -> PyFile, one parse per file
@@ -146,7 +147,7 @@ def brace_expand(pattern: str) -> list[str]:
 
 def _base_for(tree: Tree, prefix: str) -> Path | None:
     if prefix in TREES:
-        return tree.root if prefix == tree.name else None
+        return tree.root if prefix == tree.name or prefix in tree.reads else None
     if prefix == "user_skills":
         return tree.user_skills
     if prefix == "t57":
@@ -168,6 +169,7 @@ def set_scope(reg: dict, tree: Tree) -> None:
     if "scope" in checker:
         tree.scope = tuple(checker["scope"])
     tree.never = tuple(checker.get("never_scan", ()))
+    tree.reads = R.tree_reads(reg, tree.name)
 
 
 def source_files(reg: dict, surface_id: str, tree: Tree, sources: list | None = None) -> list[Path]:

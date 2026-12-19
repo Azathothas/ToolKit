@@ -52,9 +52,9 @@
       "kind": "gateway_pool",
       "name": "sample",
       "state": "configured",
-      "action": "dot_bridge --codex-home profile pool remove sample",
+      "action": "tool/dot_bridge.cmd --codex-home profile pool remove sample",
       "action_argv": [
-        "dot_bridge",
+        "tool/dot_bridge.cmd",
         "--codex-home",
         "profile",
         "pool",
@@ -64,15 +64,15 @@
       "selected": false,
       "member_count": 1,
       "action_shell": "powershell",
-      "action_cmd": "dot_bridge --codex-home profile pool remove sample"
+      "action_cmd": "tool/dot_bridge.cmd --codex-home profile pool remove sample"
     },
     {
       "kind": "gateway_pool",
       "name": "team",
       "state": "configured",
-      "action": "dot_bridge --codex-home profile pool remove team",
+      "action": "tool/dot_bridge.cmd --codex-home profile pool remove team",
       "action_argv": [
-        "dot_bridge",
+        "tool/dot_bridge.cmd",
         "--codex-home",
         "profile",
         "pool",
@@ -82,9 +82,10 @@
       "selected": false,
       "member_count": 2,
       "action_shell": "powershell",
-      "action_cmd": "dot_bridge --codex-home profile pool remove team"
+      "action_cmd": "tool/dot_bridge.cmd --codex-home profile pool remove team"
     }
   ],
   "errors": {},
+  "error_classes": {},
   "configurations_source": "skipped_offline"
 }

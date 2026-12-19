@@ -9,7 +9,8 @@ help, MCP text, error codes, docs and skills on it.
 | `help_audit.toml` | The judged help findings and their proposed texts. `validate` runs every proposed text through the registry (self-ban). |
 | `baseline-released.json` | Naming debt of the released line (this checkout), held by the ratchet. |
 | `baseline-dogfood.json`, `baseline-c10a.json` | Naming debt of the compute line (`compute-dogfood`, `compute-c10a`), held by the ratchet. |
-| `inventory-released.json`, `inventory-dogfood.json`, `inventory-c10a.json` | Every command, alias, option, choice value, MCP tool, property and enum value, error code, environment variable and state path of each line. A name may be renamed; it may never just disappear. |
+| `baseline-rel020.json` | Naming debt of the 0.2.0 tree (`release/0.2.0`, tree `rel020`): the compute line with main merged, where the G02-G19 renames are applied. |
+| `inventory-released.json`, `inventory-dogfood.json`, `inventory-c10a.json`, `inventory-rel020.json` | Every command, alias, option, choice value, MCP tool, property and enum value, error code, environment variable and state path of each line. A name may be renamed; it may never just disappear. |
 
 The checker is `scripts/dot_bridge/tools/naming_check.py`. It uses only the Python standard library (3.11 or later).
 `naming_registry.py`, `naming_extract.py`, `naming_scan.py` and `naming_dump.py` beside it are its parts.
@@ -22,13 +23,14 @@ Run Python isolated, from any folder. A `dot_bridge.py` in a parent folder canno
 python -I -B scripts/dot_bridge/tools/naming_check.py validate
 python -I -B scripts/dot_bridge/tools/naming_check.py scan
 python -I -B scripts/dot_bridge/tools/naming_check.py scan --tree dogfood --root C:/Users/AjamX/Downloads/ToolKit-wt/dogfood
+python -I -B scripts/dot_bridge/tools/naming_check.py scan --tree rel020 --root C:/Users/AjamX/Downloads/ToolKit-wt/rel020
 python -I -B scripts/dot_bridge/tools/naming_check.py scan --show error --report naming-report.txt
 ```
 
 | Command | What it does |
 | --- | --- |
-| `validate [--docs DIR] [--json]` | Checks the registry: schema, ids, prerequisites (no cycle), confusable pairs, regexes, renames (migration on every state or config rename, `approved` on every merge, registered MCP and error prefixes), fallbacks, credits statements, coverage of conflicts C1-C55, and the self-ban. `--docs` also checks the generated sections of the naming documents in DIR. |
-| `scan` | Scans one tree and applies the ratchet. Only reads (`--report FILE` writes the report). `--tree`, `--root`, `--baseline` pick the tree and its baseline. `--show failing\|error\|pending\|warning\|review\|info\|all\|none` picks what is listed. `--report FILE` also writes the report. `--diff BASE` lists review findings on lines changed since BASE. `--json` prints one object. `--surface S` limits the scan. `--user-skills DIR` adds installed skills and compares them with the repo copies; their error findings are not in the tree baseline, so give such a run its own `--baseline FILE`. `--t57 DIR` adds design documents, evidence and naming documents (warning and info only, never failing, allow markers and broken sources there included; slow: hundreds of evidence files). `--static` reads help and tables from the source with no runtime dump: it sees no MCP text and no parser choices and is held by its own `baseline-<tree>-static.json`. Without a venv, `--python` or `--dump`, and without `--static`, the scan cannot run (exit 2). `--baseline-base REV` picks the merge base the baseline is compared with (default `main`). |
+| `validate [--tree T] [--docs DIR] [--json]` | Checks the registry against the inventory of the tree the renames apply to (this checkout's tree unless `--tree` names one: a proposed rename whose target already exists there fails): schema, ids, prerequisites (no cycle), confusable pairs, regexes, renames (migration on every state or config rename, `approved` on every merge, registered MCP and error prefixes), fallbacks, credits statements, coverage of conflicts C1-C55, and the self-ban. `--docs` also checks the generated sections of the naming documents in DIR. |
+| `scan` | Scans one tree and applies the ratchet. Only reads (`--report FILE` writes the report). `--tree`, `--root`, `--baseline` pick the tree and its baseline. `--show failing\|error\|pending\|warning\|review\|info\|all\|none` picks what is listed. `--report FILE` also writes the report. `--diff BASE` lists review findings on lines changed since BASE. `--json` prints one object. `--surface S` limits the scan. `--user-skills DIR` adds installed skills and compares them with the repo copies; their error findings are not in the tree baseline, so give such a run its own `--baseline FILE`. `--t57 DIR` adds design documents, evidence and naming documents (warning and info only, never failing, allow markers and broken sources there included; slow: hundreds of evidence files). `--static` reads help and tables from the source with no runtime dump: it sees no MCP text and no parser choices and is held by its own `baseline-<tree>-static.json`. Without a venv, `--python` or `--dump`, and without `--static`, the scan cannot run (exit 2). `--baseline-base REV` picks the merge base the baseline is compared with (default `[checker].tree_baseline_base` of the tree, else `main`; `release/0.2.0` for `rel020`). |
 | `baseline --init --reason TEXT` | Writes the first baseline from the current error and pending findings, with the coverage (units per file and surface). Refused if the file exists. |
 | `baseline --shrink` | Removes or lowers entries that no longer match. Never adds. Refused on a partial scan (`--surface`, `--static`, `--t57`, `--user-skills`) and when units dropped since the coverage was recorded: then findings were lost, not fixed. |
 | `baseline --accept KEY [--all] --reason TEXT` | Adds the current error and pending findings of one fingerprint, or, with `--all`, of a rule id, entry key (`B-...`, `R-...`) or a glob of them. Lists every accepted finding with `file:line`. Never accepts a `strict` or `frozen` rule or `rename_applied`. |
@@ -36,7 +38,7 @@ python -I -B scripts/dot_bridge/tools/naming_check.py scan --show error --report
 | `baseline --rekey --reason TEXT` | Moves entries whose findings changed only heading, symbol or file (same rule, surface, match and count, paired one to one), keeping their reasons. |
 | `inventory [--write]` | Compares the tree's capabilities with its inventory file. Anything missing fails unless an applied rename (or an approved merge) explains it. `--write` saves the current inventory; `--inventory FILE` picks another one, for example the released inventory against the compute line before a merge. |
 | `dump --out FILE` | Writes the runtime dump of a tree, for `scan --dump FILE`. Exit 1 when a section failed. |
-| `fixtures [--write]` | Renders the released CLI and MCP read surfaces over synthetic inputs and compares complete JSON responses with `tests/fixtures/naming/`. Use `--write` to record reviewed changes. A removed field requires an applied field rename at its original depth. |
+| `fixtures [--write]` | Renders this checkout's CLI and MCP read surfaces over synthetic inputs and compares complete JSON responses with `tests/fixtures/naming/` (trees `released` and `rel020`: each checkout holds the replies of its own code). On the compute line it also renders the compute read commands against one seeded lease that waits for cleanup (`compute status`, `compute reap --dry-run`, `compute guest-up ... status|ident` refusals, MCP `compute_list`, `compute_status`, `compute_reap` dry run); a nonzero exit code is part of the contract (`_fixture.exit_code`). Use `--write` to record reviewed changes. A removed field requires an applied field rename at its original depth, also against the committed copy and the first capture. |
 | `docs --write DIR` | Rewrites only the generated sections of the naming documents in DIR. |
 
 Exit codes: 0 clean (warnings, pending, review and info may be printed); 1 failing findings; 2 cannot run (bad
@@ -52,7 +54,9 @@ Every `--reason` must be a real reason: at least `[checker].reason_min_chars` (1
 ## Where the text comes from
 
 - The registry decides what is scanned: each `[[surface]]` lists `sources` patterns per tree (`released`, `dogfood`,
-  `c10a`, `user_skills`, `t57`). A tree reads only the patterns of its own name, and only paths under
+  `c10a`, `user_skills`, `t57`). A tree reads only the patterns of its own name, plus, for a merged tree, the
+  patterns of each line in `[checker].tree_reads` under its own root (`rel020` reads `released`, `dogfood` and
+  `c10a`: skills and cg_profile as well as the relay sources), and only paths under
   `[checker].scope`: `scripts/dot_bridge`, `scripts/cg_profile`, the five skills (`dot-bridge`, `dot-bridge-cloud`,
   `dot-bridge-operator`, `dot-bridge-remote`, `cg-profile`) and `skills/AGENTS.md`, `skills/CAPABILITIES.md`. The
   repo-wide `docs/` folder is never read. History and evidence files (`[checker].info_paths`, `docs/HISTORY/**`
@@ -117,7 +121,8 @@ existing hits in the baseline, but they can never be accepted, added or raised; 
 - `scan` fails on an error or pending fingerprint the baseline does not hold, or on a count above the baseline.
   Fewer findings fail only through the coverage floor; `baseline --shrink` then records the lower count.
 - The baseline is checked on every scan: each entry has every field and a fingerprint that recomputes, its `tree` is
-  the scanned tree (else exit 2), and every entry added or raised since the merge base of HEAD and `main` has a real
+  the scanned tree (else exit 2), and every entry added or raised since the merge base of HEAD and `main` (for
+  `rel020`: `release/0.2.0`, `[checker].tree_baseline_base`) has a real
   reason and is not a `strict` or `frozen` rule. Grown entries are listed in the report (all of them in
   `--report FILE`), so a hand edit shows in review.
 - A count ratchet cannot see a swap inside one fingerprint: a word removed from one row and added to another row under
@@ -150,7 +155,8 @@ existing hits in the baseline, but they can never be accepted, added or raised; 
   holds it, never the whole paragraph, so an allowed phrase cannot hide a banned word in another sentence.
 - Identifiers: an upstream literal is allowed. Otherwise the identifier is split into word tokens (snake, kebab,
   camel, Pascal, dots, slashes) and the entry's `token` rule applies with its `allow_prev` and `allow_next`.
-- Entries with `roots` apply only to those trees.
+- Entries with `roots` apply only to those trees, and to a merged tree that continues one of them
+  (`[checker].tree_lines`: `rel020` takes the compute-line entries, not the released-only `B-guest-1`).
 
 ## Rules
 
@@ -184,11 +190,36 @@ A removal is explained only by an applied rename whose `from` names exactly that
 substring match) and whose `to` spelling is present. Not built yet: the `[enums]`, `[aliases]`, `[fallbacks]` and `[commands]`
 presence checks (items 1 to 4), because their rows still use proposed names.
 
+## A rename round on release/0.2.0 (G02-G19)
+
+Each group of `spec/RENAME-PLAN.md` runs on `release/0.2.0` (or a branch cut from it) as tree `rel020`. The checker
+detects the tree from the worktree path, the branch `release/0.2.0` or the folder name `rel020`; pass `--tree rel020`
+when the checkout sits elsewhere. Clear `CLAUDE*` and `RDV_*` from the environment first.
+
+1. Before editing: `validate`, `scan`, `inventory` and `fixtures` pass on the tree. Note the baseline count.
+2. Rename the code, help, docs, skills and tests of the group. In the same commit set `status = "applied"` on each
+   `[[renames]]` row of the group in `terms.toml`. From then on `rename_applied` fails wherever the old spelling is
+   still present (fixture keys included), the group's `after` rules turn strict, and `inventory` accepts the removal
+   of exactly the old names because the new ones are present.
+3. `validate --docs scripts/dot_bridge/naming/spec` must print `OK`; regenerate with `docs --write` if only the
+   generated tables changed.
+4. `inventory` must pass with zero unexplained removals. Then `inventory --write` records the renamed names (the
+   committed file is the floor of the next round).
+5. `fixtures`: a renamed JSON or MCP field must appear under its new key at the same depth; then `fixtures --write`.
+   A field that disappears without an applied rename fails, also against the committed copy and the first capture.
+6. `scan` must pass. Then `baseline --shrink` removes the debt the round fixed (never `--init` again). A new finding is
+   fixed, not accepted; if one must be held, `baseline --accept FINGERPRINT --reason TEXT` names why, and the round's
+   baseline diff shows it against `release/0.2.0`. `--rekey` moves entries whose heading or file changed.
+7. Run the checker's tests (`tests/test_naming_check.py`) and ruff on `tools/` before the focused suites of the group.
+
+A group that adds a capability (G19) marks its `kind = "additive"` rows applied once the new names exist in the tree;
+`validate` refuses a proposed rename whose target the tree already has.
+
 ## Add a term
 
 1. Add the `[[term]]` (or a `[phrases]` row) and its `[confusables]` pairs, and any `[enums]`, `[settings]`,
    `[commands]`, `[fallbacks]`, `[aliases]` or `[renames]` rows it needs.
 2. Run `naming_check.py validate`. It must print `OK`. Fix a self-ban hit by changing the new text.
-3. Run `naming_check.py scan` on each tree. Shrink the baselines when findings went away.
+3. Run `naming_check.py scan` on each tree (`rel020` on release/0.2.0). Shrink the baselines when findings went away.
 
 Validate the generated specification with `naming_check.py validate --docs scripts/dot_bridge/naming/spec`. Regenerate it with `naming_check.py docs --write scripts/dot_bridge/naming/spec`.
