@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=fe7c66ba05705b891cedfa0f53139e876fdba82fd97626c9c24f783dbf46df6b -->
+<!-- bridge-sha256: PinnedSha256=19e03ca0b943f89d07e9a0bf6aed363a400362fe709a72e17d21f4e6c0068b5f -->
 
 # dot-bridge-operator
 
@@ -2303,6 +2303,7 @@ It removes other bridge variables before setting the managed instance. The child
 | `LESS` | `env.sh` | `Pager settings` | `False` |
 | `LOCALAPPDATA` | `acceptance, hosts, log_review, runtime_env, PS` | `Packages, logs, executable lookup and protected paths / Clean mode session copy as LOCALAPPDATA` | `False` |
 | `LOGONSERVER` | `PS` | `Clean mode session copy as LOGONSERVER` | `False` |
+| `MSYSTEM` | `msys_paths` | `Git Bash environment for native launcher path conversion` | `False` |
 | `NO_COLOR` | `usage_table, PS` | `Output color` | `False` |
 | `NO_PROXY` | `rootbox` | `Proxy pass-through, literal case` | `False` |
 | `NPM_CONFIG_PREFIX` | `env.sh` | `Node prefix` | `False` |

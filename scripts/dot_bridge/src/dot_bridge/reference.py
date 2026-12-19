@@ -809,7 +809,7 @@ def manual_prose(text):
         ),
         (
             "Each account has one managed slot.",
-            "The bridge shares the account fork slot across profiles. Each owned configuration has a draft slot.",
+            "Profiles for the same workspace member share a fork slot. Each owned configuration has a draft slot.",
         ),
         (
             "Container egress uses a proxy. The stock base lacks CMake, Go and Rust.",
@@ -1801,16 +1801,18 @@ The platform's own sshd is never used.
 
 A waited update or verify of `dot-bridge compute` or `dot-bridge compute N` uses the packaged installer
 and release manifest by default. The bake fetches digest-pinned filesystem tools and the default podnet
-router, and uses the single public CA certificate configured in the snapshot's SSL_CERT_FILE.
+router. It pins the dedicated snapshot's environment-proxy-ca.crt or the single public CA in SSL_CERT_FILE.
+Each guest checks that pin against the approved publication before installing the CA.
 
 To select a CA from a bundle or override the packaged inputs, run
 `cloudenv verify --config-name "dot-bridge compute" --guest-inbox DIR` for the guarded update command.
-Supply debugfs, resize2fs, e2fsck, proxy-ca.pem and proxy-ca.sha256 (the expected DER fingerprint).
-DIR can also supply the pinned podnet binary and current or previously accepted setup.sh and kit.pin.
+Supply proxy-ca.pem and proxy-ca.sha256 together to select a different trust anchor.
+The filesystem tools are optional overrides. DIR can also supply pinned podnet, setup.sh and kit.pin.
 A CA or inventory change requires a new publication. The bake verifies the inputs and caches the pinned
-kernel, image and alternate engines. Include guest-tools.json to attest guest-specific
-tool builds. It maps each R4/R5 tool name to its sha256 and first version line under `version`.
-Without it the bridge compares the binaries to the container publication. The bridge supplies
+kernel, image and alternate engines. The packaged inventory identifies the stock disk by SHA-256.
+R4 verifies git, jq, curl, python3, tmux, rsync and nc against that disk and runs each one.
+R5 verifies the Node executable and its version. To attest the full tool set on a custom image,
+supply guest-tools.json with each R4/R5 executable's sha256 and first version line under `version`. The bridge supplies
 a fresh lease public key. The bake copies bubblewrap or extracts it from the distribution's verified package, then
 probes unprivileged namespaces.
 
@@ -1864,6 +1866,8 @@ The result gives the verified ZIP path and SHA-256. Publish finished guest files
 After a successful checkpoint, a running profile recovery service checks the deadline and schedules
 another copy within five minutes. Check the last tick in compute status. A failed final copy retains the lease.
 Use `dot_bridge compute down HANDLE --json` to checkpoint and retire a running draft.
+Progress goes to stderr. After an acknowledged discard, the command polls the original lease
+for up to six minutes for deletion and by-ID absence. A pending result includes the cause and recovery command.
 Use `dot_bridge compute reap HANDLE --dry-run` to inspect pending cleanup, then
 `dot_bridge compute reap HANDLE --json` to retry that handle. An absent row reports no active record.
 

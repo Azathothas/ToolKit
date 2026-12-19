@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close named MCP workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=8e6246935552cb7d93118188187fece471f3575504411d0391b07ee283c2def0 -->
+<!-- bridge-sha256: PinnedSha256=5de74f694b9256d044772abecbb1d7fd341063f9a555e1377bfad73c286aac32 -->
 
 # dot-bridge
 
@@ -569,7 +569,7 @@ Cached and refreshed replies list every catalog entry in `models`. Call `agent_c
 
 If cloud data is missing, `capability_cache.cloud_config_last_known` can show prior checks and ages. Partial lists preserve prior checks. The detailed reply puts history at the top level. Use only current `cloud_config_state` and `managed_slot.free` for managed forks.
 
-Use `agent_capabilities(slot_only=true)` for the account fork slot alone. Check `retry_after_s` before retrying. The slot check excludes drafts.
+Use `agent_capabilities(slot_only=true)` for the workspace member’s fork slot alone. Check `retry_after_s` before retrying. The slot check excludes drafts.
 
 Detailed replies give `freshness` by section. The catalog and capability caches have independent ages. A retry decision includes `retry_after_s`.
 

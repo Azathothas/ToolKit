@@ -128,11 +128,12 @@ def convert_argv(
         return list(argv)
     mapping = {value: to_windows_path(value, cygpath=cygpath) for value in _path_values(ns)}
     out: list[str] = []
+    transfer = ns.command == "env" and hasattr(ns, "local")
     for token in indexed:
-        if token is getattr(ns, "local", None):
+        if transfer and token is ns.local:
             out.append(to_windows_path(token, cygpath=cygpath))
             continue
-        if token is getattr(ns, "remote", None):
+        if transfer and token is ns.remote:
             # A native entry point invoked directly from Git Bash receives already
             # rewritten arguments. Undo only its own installation prefix on remote paths.
             remote = str(token)

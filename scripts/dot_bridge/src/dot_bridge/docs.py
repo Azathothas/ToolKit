@@ -488,7 +488,7 @@ def worker_help(name):
             "If cloud data is missing, `capability_cache.cloud_config_last_known` can show prior checks and ages. "
             "Partial lists preserve prior checks. The detailed reply puts history at the top level. "
             "Use only current `cloud_config_state` and `managed_slot.free` for managed forks.\n\n"
-            "Use `agent_capabilities(slot_only=true)` for the account fork slot alone. "
+            "Use `agent_capabilities(slot_only=true)` for the workspace member’s fork slot alone. "
             "Check `retry_after_s` before retrying. The slot check excludes drafts.\n\n"
             "Detailed replies give `freshness` by section. The catalog and capability caches have independent ages. "
             "A retry decision includes `retry_after_s`.\n\n"
