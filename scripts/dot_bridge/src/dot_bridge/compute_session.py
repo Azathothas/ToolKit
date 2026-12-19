@@ -12,6 +12,7 @@ from contextlib import contextmanager
 
 from . import compute_keys, compute_transport
 from .compute_draft import access, field, local, require
+from .compute_errors import ConfirmedRefusal
 from .compute_portal import lease_token
 from .errors import BridgeError
 
@@ -187,7 +188,7 @@ def isolation(manager, row):
     return identity(manager, row)
 
 
-class Replaced(BridgeError):
+class Replaced(ConfirmedRefusal):
     """The guest boot id or the lease host key differs from the admitted generation."""
 
 

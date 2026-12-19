@@ -23,7 +23,7 @@ from . import compute_checkpoint, compute_keys, compute_lifecycle, compute_sessi
 from .cloud_env import EnvService
 from .cloud_worker_env import COMPUTE_CONFIG_NAME, CloudEnvConfigError, compute_config_name, require_compute_config
 from .compute_draft import DispatchAuthorityChanged, LeaseRowChanged, check_row, local, operation, proof, require
-from .compute_errors import Outcome, classify_failure
+from .compute_errors import ConfirmedRefusal, Outcome, classify_failure
 from .errors import BridgeError
 from .upstream import current_deadline, request_deadline
 
@@ -635,7 +635,7 @@ class LeaseEnvironmentService(EnvService):
     def status(self, env_id, *, timeout=30.0):
         status = super().status(env_id, timeout=timeout)
         if status.get("phase") == "deleted":
-            self._refusal(BridgeError("Original compute draft was deleted."))
+            self._refusal(ConfirmedRefusal("Original compute draft was deleted."))
         return status
 
 
@@ -1000,8 +1000,10 @@ def allocation_recovery(manager, name):
     base = ["dot_bridge", "--codex-home", str(manager.home.resolve()), "cloudenv"]
     try:
         report, _ = cloudenv_command(manager.asb, manager.home, "verify", config_name=name)
-    except (CloudEnvConfigError, BridgeError):
-        return base + ["create", "--config-name", name, "--json"]
+    except Exception as exc:
+        outcome = classify_failure(exc)
+        action = "create" if outcome != Outcome.TRANSIENT and isinstance(exc, CloudEnvConfigError) else "verify"
+        return base + [action, "--config-name", name, "--json"]
     argv = report.get("next_argv") or base + ["verify", "--config-name", name]
     return argv if "--json" in argv else [*argv, "--json"]
 

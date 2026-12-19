@@ -14,6 +14,7 @@ from .cloud_worker_env import (
     published_manifest,
     verify,
 )
+from .compute_errors import ConfirmedRefusal
 from .errors import AsbRpcError, BridgeError, ObservationConflict
 
 
@@ -292,7 +293,7 @@ def record_deleted(manager, worker, row):
         and not member.get("replaced")
         and (row.get("state") == "running" or member.get("proof") or member.get("tickets"))
     ):
-        record_failure(manager, worker, row, BridgeError("Original compute draft was deleted."))
+        record_failure(manager, worker, row, ConfirmedRefusal("Original compute draft was deleted."))
 
 
 def retirement_proof(manager, worker, row):

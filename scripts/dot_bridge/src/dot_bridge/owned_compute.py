@@ -19,6 +19,7 @@ from .cloud_worker_env import (
     is_ready,
     read_selection,
 )
+from .compute_errors import ConfirmedRefusal
 from .container_lock import ContainerLock, compute_root
 from .dots_workers import worker_key
 from .env_access import Environments
@@ -55,7 +56,7 @@ def _lease_status(manager, handle, lease):
     with authority_check(manager, handle, lease, locked=False):
         status = manager.service.status(lease["environment_id"], timeout=10)
     if "admission" in lease.get("compute", {}) and status.get("phase") == "deleted":
-        refusal = BridgeError("Original compute draft was deleted.")
+        refusal = ConfirmedRefusal("Original compute draft was deleted.")
         AdmissionEvidence.failed(lease["compute"], refusal).commit_read(manager, handle, lease)
     return status
 

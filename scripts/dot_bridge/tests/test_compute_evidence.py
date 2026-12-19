@@ -514,6 +514,7 @@ ERRORS = [
     ("key", KeyError, Outcome.UNKNOWN),
     ("ledger", lambda: rendezvous.rdvlib.MintLedgerError({}), Outcome.UNKNOWN),
     ("unexpected", RuntimeError, Outcome.UNKNOWN),
+    ("other-bridge", lambda: BridgeError("opaque adapter error"), Outcome.UNKNOWN),
 ]
 DIRECT = tuple(
     "direct-env-" + method for method in ("execute", "read_file", "write_file", "read_directory", "info", "status")
@@ -529,6 +530,7 @@ ERROR_PATHS = (
     "mint",
     "receipt-status",
     "receipt-revoke",
+    "receipt-reconcile",
     "setup",
     "certification-owner",
 )
@@ -583,7 +585,7 @@ def test_error_at_entry(monkeypatch, path, name, make, outcome):
         scope = "file" if path.endswith(("file", "directory")) else "environment"
     elif path in ("portal-open", "certify-open", "portal-cookie", "portal-upgrade"):
         scope = "portal"
-    elif path in ("mint", "receipt-status", "receipt-revoke", "inventory-config"):
+    elif path in ("mint", "receipt-status", "receipt-revoke", "receipt-reconcile", "inventory-config"):
         scope = "inventory" if path == "inventory-config" else "mint"
     if scope == "file" and name in ("rpc-absent", "http-410"):
         outcome = Outcome.UNKNOWN
@@ -611,7 +613,7 @@ def test_error_at_entry(monkeypatch, path, name, make, outcome):
             api = SimpleNamespace(unary=fail)
             result = owned_compute.inventory(manager.home, None, api, configurations_only=True)
 
-        elif path in ("mint", "receipt-status", "receipt-revoke"):
+        elif path in ("mint", "receipt-status", "receipt-revoke", "receipt-reconcile"):
             monkeypatch.setattr(rendezvous, "time", clock)
             monkeypatch.setattr(rendezvous.compute_keys, "directory", lambda *a: nullcontext())
             monkeypatch.setattr(rendezvous.rdvlib, "base_url", lambda: "https://unit.invalid")
@@ -624,9 +626,20 @@ def test_error_at_entry(monkeypatch, path, name, make, outcome):
                 origin="https://unit.invalid",
             )
             monkeypatch.setattr(rendezvous, "_read", lambda *a: None if path == "mint" else receipt)
-            monkeypatch.setattr(
-                rendezvous.rdvlib, {"mint": "mint", "receipt-status": "status", "receipt-revoke": "revoke"}[path], fail
-            )
+            if path == "receipt-reconcile":
+                monkeypatch.setattr(rendezvous.rdvlib, "revoke", lambda *a, **kw: (403, {}))
+                monkeypatch.setattr(
+                    rendezvous.rdvlib,
+                    "load_store",
+                    lambda: dict.fromkeys(rendezvous.rdvlib.STORE_KEYS.values(), receipt["origin"]),
+                )
+            method = {
+                "mint": "mint",
+                "receipt-status": "status",
+                "receipt-revoke": "revoke",
+                "receipt-reconcile": "status",
+            }[path]
+            monkeypatch.setattr(rendezvous.rdvlib, method, fail)
             rendezvous.prepare(manager, HANDLE, row)
         else:
             run_actor(path, manager, monkeypatch, fail, raw=True)
@@ -638,7 +651,7 @@ def test_error_at_entry(monkeypatch, path, name, make, outcome):
     if path == "inventory-config":
         assert result["error_classes"]["configurations"] == outcome.value
     invalidated = outcome != Outcome.TRANSIENT if scope == "proof" else outcome == Outcome.REFUSED
-    if path in ("mint", "receipt-status", "receipt-revoke", "inventory-config"):
+    if path in ("mint", "receipt-status", "receipt-revoke", "receipt-reconcile", "inventory-config"):
         invalidated = False  # these replies have no binding to the compute authority
     saved = manager.record(HANDLE)["compute"]
     assert saved.get("admission_revision", 0) == int(invalidated)
@@ -664,7 +677,7 @@ def startup_call(site, f, patch, fail):
 
     if site in ("named", "config"):
         patch.setattr(f.service, "named_id" if site == "named" else "read", fail)
-        patch.setattr(admission, "allocation_recovery", lambda *a: [])
+        patch.setattr(cloud_worker_env, "cloudenv_command", fail)
         result, code = admission.launch(
             f.m, SimpleNamespace(resume=None, config_name=config, ttl="2h", route="auto", output=None)
         )

@@ -18,6 +18,10 @@ class Outcome(Enum):
     UNKNOWN = "unknown"
 
 
+class ConfirmedRefusal(BridgeError):
+    """A locally verified observation of revoked access or a replaced machine."""
+
+
 class InventoryReadError(BridgeError):
     """Preserve the inventory error behind the public verification diagnostic."""
 
@@ -115,10 +119,10 @@ def classify_failure(exc, *, scope="proof"):
         if exc.__cause__ is not None:
             return classify_failure(exc.__cause__, scope=scope)
         return Outcome.UNKNOWN
-    if (
-        scope == "proof"
-        and isinstance(exc, BridgeError)
-        and exc.code not in ("env_bad_response", "upstream_unavailable")
+    if scope == "proof" and (
+        isinstance(exc, ConfirmedRefusal)
+        or isinstance(exc, BridgeError)
+        and code in {"environment_unverified", "environment_replaced", "cloud_env_expired"}
     ):
         return Outcome.REFUSED
     return Outcome.UNKNOWN
