@@ -17,10 +17,13 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.wintypes as wt
+import http.client
 import json
 import os
 import random
 import re
+import socket
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -124,6 +127,51 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+class _DeadlineHTTPS(urllib.request.HTTPSHandler):
+    """Interrupt response headers and body together, even when bytes keep arriving."""
+
+    def __init__(self, deadline):
+        super().__init__()
+        self.deadline = deadline
+        self.timer = None
+
+    def https_open(self, req):
+        handler = self
+
+        class Connection(http.client.HTTPSConnection):
+            def getresponse(self):
+                sock = self.sock
+
+                def interrupt():
+                    try:
+                        sock.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+
+                handler.timer = threading.Timer(max(0, handler.deadline - time.monotonic()), interrupt)
+                handler.timer.daemon = True
+                handler.timer.start()
+                return super().getresponse()
+
+        return self.do_open(Connection, req, context=self._context)
+
+
+def _response_body(response, deadline):
+    if deadline is None:
+        return response.read()
+    parts = []
+    while time.monotonic() < deadline:
+        chunk = response.read1(65536)
+        if not chunk:
+            if time.monotonic() >= deadline:
+                break
+            if getattr(response, "length", None):
+                raise http.client.IncompleteRead(b"", response.length)
+            return b"".join(parts)
+        parts.append(chunk)
+    raise TimeoutError("Rendezvous preparation deadline expired.")
+
+
 def _req(
     method: str,
     path: str,
@@ -153,12 +201,27 @@ def _req(
     if not re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::[0-9]+)?", origin):
         raise ValueError("Invalid rendezvous HTTPS origin")
     r = urllib.request.Request(origin + path, data=data, method=method, headers=headers)
+    guard = _DeadlineHTTPS(deadline) if deadline is not None else None
+    handlers = [_NoRedirect()]
+    if guard:
+        handlers.append(guard)
+    opener = urllib.request.build_opener(*handlers)
+    if deadline is not None:
+        timeout = min(timeout, deadline - time.monotonic())
+        if timeout <= 0:
+            raise TimeoutError("Rendezvous preparation deadline expired.")
     try:
-        with urllib.request.build_opener(_NoRedirect()).open(r, timeout=timeout) as resp:
-            raw = resp.read()
+        try:
+            response = opener.open(r, timeout=timeout)
+        except urllib.error.HTTPError as error:
+            with error:
+                return error.code, _response_body(error.fp, deadline).decode(errors="replace").strip()
+        with response as resp:
+            raw = _response_body(resp, deadline)
             return resp.status, (json.loads(raw) if raw[:1] in (b"{", b"[") else raw.decode(errors="replace"))
-    except urllib.error.HTTPError as e:
-        return e.code, e.read().decode(errors="replace").strip()
+    finally:
+        if guard and guard.timer:
+            guard.timer.cancel()
 
 
 def mint(*, origin=None, **params) -> dict:

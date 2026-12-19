@@ -1,6 +1,10 @@
 """Offline route selection, admission fences and lease cleanup."""
 
+import http.client
+import io
 import os
+import urllib.error
+import urllib.request
 import time
 from contextlib import nullcontext
 from types import SimpleNamespace
@@ -362,3 +366,61 @@ def test_previous_bulk_relay_checks_proxy_before_reuse(lease, monkeypatch, verdi
         with pytest.raises(route.WorkerUnavailable):
             route.prepare(lease.m, HANDLE, row)
         route.rdvlib.status.assert_not_called()
+
+
+@pytest.mark.parametrize("error", [False, True])
+def test_slow_response_body_expires_before_portal_budget(monkeypatch, error):
+    from dot_bridge.upstream import request_deadline
+
+    clock = [100.0]
+
+    class Body(io.RawIOBase):
+        header = b"HTTP/1.1 200 OK\r\nContent-Length: 24\r\n\r\n"
+        data = b"{}" + b" " * 22
+
+        def readable(self):
+            return True
+
+        def readinto(self, buf):
+            if self.header:
+                size = min(len(self.header), len(buf))
+                buf[:size], self.header = self.header[:size], self.header[size:]
+                return size
+            if not self.data:
+                return 0
+            clock[0] += 25
+            buf[:1], self.data = self.data[:1], self.data[1:]
+            return 1
+
+    response = http.client.HTTPResponse(SimpleNamespace(makefile=lambda *a: io.BufferedReader(Body())))
+    response.begin()
+    opener = Mock(return_value=response)
+    if error:
+        opener.side_effect = urllib.error.HTTPError("https://fixture.invalid", 503, "Busy", {}, response)
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *a: SimpleNamespace(open=opener))
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    with request_deadline(310), pytest.raises(TimeoutError):
+        route.rdvlib.status("fixture", "fixture", origin="https://fixture.invalid")
+    assert clock[0] - 100 < session.BULK_CONNECT_SECONDS - session.SETUP_SECONDS - 60
+
+
+def test_response_watchdog_interrupts_stalled_reader(monkeypatch):
+    from threading import Event
+
+    stopped = Event()
+    handler = route.rdvlib._DeadlineHTTPS(time.monotonic() + 0.05)
+
+    def open_connection(factory, req, **kwargs):
+        conn = factory("fixture.invalid")
+        conn.sock = SimpleNamespace(shutdown=lambda how: stopped.set())
+        return conn.getresponse()
+
+    def read_headers(conn):
+        assert stopped.wait(2), "deadline did not interrupt the blocked response"
+        raise TimeoutError
+
+    monkeypatch.setattr(handler, "do_open", open_connection)
+    monkeypatch.setattr(http.client.HTTPSConnection, "getresponse", read_headers)
+    with pytest.raises(TimeoutError):
+        handler.https_open(None)
+    handler.timer.join(2)
