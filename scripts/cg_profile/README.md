@@ -292,7 +292,8 @@ See the [bridge guide](../dot_bridge/README.md#operator-diagnostics) for `watch-
 ### Provider names in another home
 
 If the CLI reports an empty provider name, run `dot_bridge doctor` with the affected home selected.
-Setup during launch, installation and updates repair missing or blank names in existing bridge tables.
+Routine launch setup preserves existing provider settings and can show a repair notice.
+Run `dot_bridge post-install` for that home to repair a missing or blank name. Updates also repair it.
 For a home without that table, remove unused provider overrides from the command.
 If you need partial overrides, include `-c model_providers.dot_bridge.name="Dot_Bridge"` as well.
 A parent folder's config may not supply the name. Selecting a different provider still leaves the overrides in place.
