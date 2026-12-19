@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Manage cloud workers and snapshots. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check slot lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=ac8b57f1ca52206e165ba8176289de514e11e51014c9df9529aebcedda2b8172 -->
+<!-- bridge-sha256: PinnedSha256=9f31cb13e2cc0b2181d3ea0e5da831b899c6f226617512e5e202153dabb124d2 -->
 
 # dot-bridge-cloud
 
@@ -407,10 +407,11 @@ dot_bridge compute up --ttl 2h --json
 | --- | --- | --- |
 | `--config, --config-name CONFIG_NAME` | `optional` | `Exact owned configuration name.` |
 | `--name NAME` | `optional` | `Local DNS alias for this guest, for example dev for dev.dbr.` |
-| `--net {passt,podnet}` | `optional` | `UML guest network (default: passt).` |
+| `--net {passt,podnet}` | `optional` | `UML guest network (default: podnet, with automatic passt fallback).` |
 | `--size SIZE` | `optional` | `Explicit UML allocation such as 4v24g53d.` |
 | `--ram-percent {80,90}` | `optional` | `UML guest RAM share (default: 80).` |
-| `--persistent-tailnet` | `optional` | `Enroll a persistent, single-use tagged UML node.` |
+| `--persistent-tailnet` | `optional` | `Require persistent tagged UML enrollment.` |
+| `--ephemeral-tailnet` | `optional` | `Select ephemeral tagged UML enrollment.` |
 | `--plain` | `optional` | `Use the existing container SSH mode.` |
 | `--ttl TTL` | `optional, default 2h` | `Maximum lifetime from allocation, for example 90m.` |
 | `--output OUTPUT` | `optional, repeatable` | `Workspace-relative checkpoint output. Repeat for multiple paths.` |

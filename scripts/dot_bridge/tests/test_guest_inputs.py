@@ -87,8 +87,20 @@ def test_failed_stop_prevents_restart(tmp_path, monkeypatch):
     assert requests == ["stop"]
 
 
-def test_router_failure_restarts_under_passt(tmp_path, monkeypatch):
-    (tmp_path / "settings.json").write_text('{"net":"podnet","size":null,"ram_percent":80,"ca_sha256":"test"}')
+@pytest.mark.parametrize("first_boot", [False, True])
+def test_router_failure_restarts_under_passt(tmp_path, monkeypatch, first_boot):
+    import sys
+
+    fingerprint = "c" * 64
+    if first_boot:
+        (tmp_path / "in").mkdir()
+        (tmp_path / "in/proxy-ca.pem").write_bytes(b"fixture")
+        monkeypatch.setitem(sys.modules, "trust", trust)
+        monkeypatch.setattr(trust, "anchor", lambda *_: None)
+    else:
+        (tmp_path / "settings.json").write_text(
+            '{"net":"podnet","size":null,"ram_percent":80,"ca_sha256":"' + fingerprint + '"}'
+        )
     (tmp_path / "allocation.json").write_text("{}")
     calls = []
 
@@ -103,7 +115,7 @@ def test_router_failure_restarts_under_passt(tmp_path, monkeypatch):
     monkeypatch.setattr(guest_up, "call", call)
     monkeypatch.setattr(guest_up, "spawn", lambda root: calls.append("spawn"))
     monkeypatch.setattr(guest_up.verify, "verify_kit", lambda *a, **kw: None)
-    args = SimpleNamespace(action="up", size=None, net=None, ram_percent=None, ca_sha256=None)
+    args = SimpleNamespace(action="up", size=None, net=None, ram_percent=None, ca_sha256=fingerprint)
     assert guest_up.lifecycle(tmp_path, args) == {"network": "passt"}
     assert calls == ["check", "spawn", "podnet", "kill", "spawn", "passt"]
 

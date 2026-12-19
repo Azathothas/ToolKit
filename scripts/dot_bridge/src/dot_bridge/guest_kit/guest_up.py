@@ -503,7 +503,7 @@ def lifecycle(root, args):
         if not re.fullmatch(r"[0-9a-f]{64}", args.ca_sha256 or ""):
             raise ValueError("expected independently supplied CA SHA-256")
         config = dict(
-            net=args.net or "passt", size=args.size, ram_percent=args.ram_percent or 80, ca_sha256=args.ca_sha256
+            net=args.net or "podnet", size=args.size, ram_percent=args.ram_percent or 80, ca_sha256=args.ca_sha256
         )
         if (root / "vm/root.ext4").exists():
             raise ValueError("existing guest disk lost its settings")

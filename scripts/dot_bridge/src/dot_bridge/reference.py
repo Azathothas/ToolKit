@@ -1758,7 +1758,8 @@ COMPUTE = (
 compute uses its own private configuration, `dot-bridge compute`, and never the shared worker
 configuration that managed workers and released bridges use. Create and publish it once with
 `dot_bridge cloudenv create --config-name "dot-bridge compute"`. Named cloudenv paths accept only this name.
-Start a UML draft with `dot_bridge compute up --ttl 2h --json`. Use `--plain` for the container SSH daemon. It allocates a draft on that
+Start a UML draft with `dot_bridge compute up --ttl 2h --json`. Use `--plain` for the container SSH daemon. It
+allocates a draft on that
 configuration, starts the lease's own key-only SSH daemon and the bundled relay, and runs the R1 to R8
 readiness checks over the owner portal. SSH is offered only after one pass in which all eight checks
 passed. R8 needs a current tick of the profile timer. The result includes the handle, the checks and a
@@ -1782,20 +1783,21 @@ Use `compute ssh HANDLE --host` for an interactive session on the separately pin
 The platform's own sshd is never used.
 
 Run `cloudenv verify --config-name "dot-bridge compute" --guest-inbox DIR` to compare the desired inbox
-and obtain the guarded update command. A CA or inventory change requires a new publication. DIR supplies setup.sh, kit.pin, the three pinned Linux
+and obtain the guarded update command. A CA or inventory change requires a new publication. DIR supplies setup.sh,
+kit.pin, the three pinned Linux
 e2fsprogs binaries (debugfs, resize2fs, e2fsck), proxy-ca.pem and proxy-ca.sha256 (the expected DER
 fingerprint). Include podnet for the opt-in L2 router. The bake verifies these files and caches
 the pinned kernel, image and alternate engines. Include guest-tools.json to attest guest-specific
 tool builds. It maps each R4/R5 tool name to its sha256 and first version line under `version`.
 Without it the bridge compares the binaries to the container publication. The bridge supplies
-a fresh lease public key. The bake copies bubblewrap or extracts it from the distribution's verified package, then probes unprivileged namespaces.
+a fresh lease public key. The bake copies bubblewrap or extracts it from the distribution's verified package, then
+probes unprivileged namespaces.
 
 On the PC, use `dot_bridge compute guest-up HANDLE ident` to inspect or manage an existing UML
 lease. After a restart, `compute up --resume HANDLE` certifies its new listener and the same guest
 identity. Both `compute up` and `compute guest-up` take `--net`, `--size` and `--ram-percent`.
-Use `compute up --persistent-tailnet` for a single-use tagged key with a persistent node. The default
-enrollment, when the profile has tailnet API credentials, uses a single-use tagged ephemeral key.
-Use `compute up --name dev` to reserve the local alias `dev.dbr`. The guest hostname is reported under `guest_name`. Refresh `compute ssh-config` after a new lease
+Use `compute up --name dev` to reserve the local alias `dev.dbr`. The guest hostname is reported under
+`guest_name`. Refresh `compute ssh-config` after a new lease
 to use `<guest_name>.dbr` with stock SSH. The session, lifecycle and resume commands also accept the guest name.
 The Linux UML kit also has a container-side entry point, `guest-up ACTION --lease HANDLE`.
 Its actions are `up`, `stop`, `restart`, `kill`, `status` and `ident`. A planned restart syncs
@@ -1807,8 +1809,13 @@ pinned podnet executable. Supply the expected certificate fingerprint with `--ca
 on first boot. The container needs Linux cgroup v2, taskset, Python 3.11+, OpenSSH and bubblewrap.
 The namespace gives the installer its own PID table and maps temporary files into the lease.
 
-`--net passt` is the default. `--net podnet` selects the 952bd393 build with passt fallback.
-Both publish the guest SSH service on 127.0.0.1:2022. The launcher stores the podnet proxy
+UML defaults to podnet `unix-eth:` with build `952bd393`. The previous pin `a12dee32` remains listed.
+Startup or egress failure selects passt automatically. Use `--net passt` to select it directly
+or `--plain` for the container.
+Configured Tailscale enrollment defaults to persistent. Select `--ephemeral-tailnet` for ephemeral enrollment
+or `--persistent-tailnet` to require enrollment even when credentials are absent. Compute enrollment uses a
+per-lease custom posture attribute for interrupted join recovery and requires device posture attribute write access.
+Both networks publish the guest SSH service on 127.0.0.1:2022. The launcher stores the podnet proxy
 settings under the lease with mode 0600. `--ram-percent 80` is the default and
 `--ram-percent 90` selects the larger allocation. CPU count follows affinity and quota.
 Disk is 90% of free workspace bytes, rounded down to whole decimal GB.

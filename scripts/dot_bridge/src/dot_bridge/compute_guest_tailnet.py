@@ -21,7 +21,8 @@ def enroll(manager, worker, row, route):
     try:
         api = service.require_api()
     except tw.TailnetUnavailable as exc:
-        if persistent or member.get("guest_node") or exc.reason != "oauth_file_not_configured":
+        optional = member["guest_options"].get("enrollment_optional", not persistent)
+        if not optional or member.get("guest_node") or exc.reason != "oauth_file_not_configured":
             raise
         return "unconfigured"
     cfg = service.config

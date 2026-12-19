@@ -67,7 +67,7 @@ def drill(profile, persistent):
                 "ttl_seconds": 7200,
                 "route": "auto",
                 "outputs": ["outputs"],
-                "guest_options": {"persistent": persistent, "net": "passt", "ram_percent": 80, "size": None},
+                "guest_options": {"persistent": persistent, "net": "podnet", "ram_percent": 80, "size": None},
             },
         )
         handle = lease["worker"]
@@ -133,7 +133,7 @@ def drill(profile, persistent):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", required=True)
-    parser.add_argument("--persistent-tailnet", action="store_true")
+    parser.add_argument("--persistent-tailnet", action=argparse.BooleanOptionalAction, default=True)
     args = parser.parse_args()
     for key in list(os.environ):
         if key.upper().startswith("CLAUDE"):

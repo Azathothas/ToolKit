@@ -49,6 +49,7 @@ def test_podnet_only_publishes_guest_ssh(tmp_path):
         "192.168.127.1",
     ]
     spec = podnet.route(args, tmp_path)
+    assert spec["guests"][0]["wire"] == f"unix-eth:{tmp_path / 'net.sock'}"
     assert json.loads(json.dumps(spec))["guests"][0]["publish"] == ["127.0.0.1:2022=192.168.127.2:22"]
     args[4] = "0.0.0.0/2022:22"
     with pytest.raises(ValueError):

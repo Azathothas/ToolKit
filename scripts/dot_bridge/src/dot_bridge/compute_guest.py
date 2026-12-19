@@ -302,7 +302,8 @@ def reserve_allocation(manager, worker, row, net, ram_percent, size):
         try:
             taken = {d.get("hostname") for d in service.require_api().tagged_devices(service.config.tag)}
         except TailnetUnavailable:
-            if member.get("guest_options", {}).get("persistent"):
+            options = member.get("guest_options", {})
+            if not options.get("enrollment_optional", not options.get("persistent")):
                 raise
             taken = set()
         with manager.lock:

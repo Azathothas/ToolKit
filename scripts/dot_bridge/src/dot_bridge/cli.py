@@ -525,11 +525,20 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     )
     up.add_argument("--config", "--config-name", dest="config_name", help="Exact owned configuration name.")
     up.add_argument("--name", help="Local DNS alias for this guest, for example dev for dev.dbr.")
-    up.add_argument("--net", choices=("passt", "podnet"), help="UML guest network (default: passt).")
+    up.add_argument(
+        "--net", choices=("passt", "podnet"), help="UML guest network (default: podnet, with automatic passt fallback)."
+    )
     up.add_argument("--size", help="Explicit UML allocation such as 4v24g53d.")
     up.add_argument("--ram-percent", type=int, choices=(80, 90), help="UML guest RAM share (default: 80).")
     up.add_argument(
-        "--persistent-tailnet", action="store_true", help="Enroll a persistent, single-use tagged UML node."
+        "--persistent-tailnet", action="store_true", default=None, help="Require persistent tagged UML enrollment."
+    )
+    up.add_argument(
+        "--ephemeral-tailnet",
+        dest="persistent_tailnet",
+        action="store_false",
+        default=None,
+        help="Select ephemeral tagged UML enrollment.",
     )
     up.add_argument("--plain", action="store_true", help="Use the existing container SSH mode.")
     up.add_argument("--ttl", default="2h", help="Maximum lifetime from allocation, for example 90m.")

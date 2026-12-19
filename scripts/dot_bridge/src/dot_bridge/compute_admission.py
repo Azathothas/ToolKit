@@ -377,7 +377,8 @@ def guest_checks_pass(member, checks):
     if "guest_options" not in member:
         return True
     enrollment = checks.get("guest_tailnet", {})
-    optional = not member["guest_options"].get("persistent") and not member.get("guest_node")
+    options = member["guest_options"]
+    optional = options.get("enrollment_optional", not options.get("persistent")) and not member.get("guest_node")
     enrolled = enrollment.get("ok") is True and bool((member.get("guest_node") or {}).get("node_sha"))
     skipped = optional and enrollment.get("reason") == "skipped_unconfigured"
     return checks.get("guest_tls", {}).get("ok") is True and (enrolled or skipped)
@@ -1066,16 +1067,20 @@ def launch(manager, args):
                     "Invalid guest size. Use a value such as 4v24g53d.",
                 )
                 request["guest_options"] = dict(
-                    net=getattr(args, "net", None) or "passt",
+                    net=getattr(args, "net", None) or "podnet",
                     ram_percent=getattr(args, "ram_percent", None) or 80,
                     size=size,
-                    persistent=getattr(args, "persistent_tailnet", False),
+                    persistent=getattr(args, "persistent_tailnet", None) is not False,
+                    enrollment_optional=getattr(args, "persistent_tailnet", None) is not True,
                 )
                 alias = getattr(args, "name", None)
                 if alias is not None:
                     require(compute_session.valid_alias(alias), "Invalid compute alias. Use a lowercase DNS label.")
                     request["guest_options"]["alias"] = alias
-            elif any(getattr(args, k, None) for k in ("size", "net", "ram_percent", "persistent_tailnet", "name")):
+            elif (
+                any(getattr(args, k, None) for k in ("size", "net", "ram_percent", "name"))
+                or getattr(args, "persistent_tailnet", None) is not None
+            ):
                 raise BridgeError("Guest settings require UML mode.", code="invalid_input")
             allocation = manager.start(draft=True, compute_config=name, compute_request=request)
             worker = allocation["worker"]

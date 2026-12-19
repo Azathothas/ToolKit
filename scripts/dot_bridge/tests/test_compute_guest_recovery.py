@@ -145,6 +145,30 @@ def test_host_plan_observes_its_own_route(lease, monkeypatch, host_ok, guest_ok)
     assert ssh.call_args.kwargs["host_plane"]
 
 
+@pytest.mark.parametrize(
+    "flag,network,persistent",
+    [([], "podnet", True), (["--net", "passt"], "passt", True), (["--ephemeral-tailnet"], "podnet", False)],
+)
+def test_allocation_defaults_keep_sizing_and_fallback(lease, monkeypatch, flag, network, persistent):
+    manager = lease.m
+    monkeypatch.setattr(admission, "selection", lambda *_: "fixture")
+    args = _build_parser().parse_args(["compute", "up", *flag])
+    start = Mock(side_effect=ConnectionError("fixture stops at allocation"))
+    monkeypatch.setattr(manager, "start", start)
+    admission.launch(manager, args)
+    options = start.call_args.kwargs["compute_request"]["guest_options"]
+    assert (options["net"], options["persistent"], options["ram_percent"], options["size"]) == (
+        network,
+        persistent,
+        80,
+        None,
+    )
+    from dot_bridge.guest_kit import sizing
+
+    plan = sizing.plan((2, 10 * 2**30, 20 * 10**9), {1, 3}, ram_percent=options["ram_percent"], size=options["size"])
+    assert (plan["cpu_list"], plan["mem_mib"], plan["disk_bytes"]) == ([1, 3], 8192, 18 * 10**9)
+
+
 @pytest.mark.parametrize("existing", [True, False])
 def test_start_old_portal_uses_private_handoff_only_on_first_use(lease, monkeypatch, existing):
     from contextlib import nullcontext
