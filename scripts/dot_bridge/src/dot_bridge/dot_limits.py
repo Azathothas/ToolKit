@@ -669,7 +669,18 @@ def _plane(home, rows, plane, code, now):
         remaining=None,
         reset_at=None,
     )
-    return result | retry | (_state(home, key, code, now) if key else {})
+    result.update(retry)
+    if key:
+        result.update(_state(home, key, code, now))
+    elif code == WORKER and last > success and MAX_LOCAL_BLOCK_SECONDS <= now - last <= 86400:
+        result["probe_due"] = True
+    if result.get("probe_due"):
+        result["probe_command"] = "dot_bridge workers probe"
+        if result["state"] == "unknown":
+            result["state"] = "probe_due"
+            result.pop("retry_after", None)
+            result.pop("retry_after_source", None)
+    return result
 
 
 def quota(home):
@@ -678,7 +689,7 @@ def quota(home):
     result = {"dot": "unknown", "reason": "Dot publishes no balance"}
     planes, _ = _planes(home, now, since=_stamp(now - 86400))
     for name, plane in planes.items():
-        if plane["state"] != "refused" and not plane.get("member"):
+        if plane["state"] not in ("refused", "probe_due") and not plane.get("member"):
             continue
         item = {
             key: plane[key]
@@ -701,6 +712,7 @@ def quota(home):
                 "daily",
                 "service_code",
                 "probe_due",
+                "probe_command",
             )
             if key in plane
         }
@@ -740,6 +752,7 @@ def snapshot(home, *, now=None, records=None):
     planes, rows = _planes(home, now, since="7d", scope=scope, records=records)
     refused = [p for p in planes.values() if p["state"] == "refused"]
     states = {p["state"] for p in planes.values()}
+    overall = "probe_due" if "probe_due" in states else "served" if "served" in states else "unknown"
     active = None
     try:
         root = home / ".dot_bridge" / "workers" / "registry.json"
@@ -751,7 +764,7 @@ def snapshot(home, *, now=None, records=None):
     return dict(
         provider="Dot",
         activity=activity,
-        state="refused" if refused else "served" if "served" in states else "unknown",
+        state="refused" if refused else overall,
         limit_type=refused[-1]["limit_type"] if refused else None,
         first_hit_at=min((p["first_hit_at"] for p in refused), default=None),
         last_refusal_at=max((p["last_refusal_at"] for p in refused), default=None),
