@@ -290,7 +290,7 @@ def configured(stack):
     launcher = Path("launcher")
     launcher.touch()
     skill = Path("SKILL.md")
-    skill.write_text("<!-- agent_spec:begin stamp -->\nTool spec `aabbcc`", encoding="utf-8")
+    skill.write_bytes(b"<!-- agent_spec:begin stamp -->\r\nTool spec `aabbcc`")
     from dot_bridge.updater import VERSIONS
 
     inactive = Path("tool") / VERSIONS / "dot-bridge-v0.9.0"
@@ -358,7 +358,13 @@ def configured(stack):
     completed.generation = "generation-1"
     completed.done_event.set()
     bundle.delegates._records[completed.id] = completed
+    # These snapshots describe the Windows client. Select its command formatting
+    # in the three formatters without changing pathlib or the host filesystem.
+    client_os = SimpleNamespace(**(vars(os) | {"name": "nt"}))
     for target, value in {
+        "dot_bridge.owned_compute.os": client_os,
+        "dot_bridge.remote_mcp.os": client_os,
+        "dot_bridge.install_mcp.os": client_os,
         "dot_bridge.profiles.resolve_profile": lambda **kw: ctx,
         "dot_bridge.cli.run_usage": partial(run_usage, now=clock, tz=dt.UTC),
         "socket.gethostname": lambda: "fixture-host",
@@ -616,10 +622,12 @@ def main():
         )
         output_path = os.path.normcase(os.path.realpath(destination))
 
+        rendering = True
+
         def offline(event, args):
             if event.startswith("socket.") or event in {"subprocess.Popen", "os.system", "os.startfile"}:
                 raise RuntimeError(f"Unexpected external operation: {event}")
-            if event == "open" and isinstance(args[0], (str, bytes)):
+            if rendering and event == "open" and isinstance(args[0], (str, bytes)):
                 path = Path(os.fsdecode(args[0]))
                 if str(path).lower() == os.devnull:
                     return
@@ -632,7 +640,11 @@ def main():
                     raise RuntimeError("Unexpected auth file outside the fixture home")
 
         sys.addaudithook(offline)
-        records = render()
+        try:
+            records = render()
+        finally:
+            # POSIX removes the scratch directory with fd-relative opens after restoring cwd.
+            rendering = False
     destination.write_text(json.dumps(records, ensure_ascii=False), encoding="utf-8")
 
 
