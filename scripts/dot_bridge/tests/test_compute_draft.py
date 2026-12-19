@@ -1066,7 +1066,9 @@ def test_target_computer_timeout_preserves_admission(lease):
 
 
 @pytest.mark.parametrize("partial", [False, True])
-@pytest.mark.parametrize("conflict", [{"versionRevision": "999"}, {"draft": {"baseVersionId": "other"}}])
+@pytest.mark.parametrize(
+    "conflict", [{"versionRevision": "999"}, {"draft": {"baseVersionId": "other"}}, {"is_owner": 1}]
+)
 def test_inventory_commits_matching_page(lease, monkeypatch, partial, conflict):
     from dot_bridge import owned_compute
 

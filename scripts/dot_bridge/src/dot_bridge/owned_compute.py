@@ -71,8 +71,8 @@ def _configuration_ownership(manager, handle, lease, configs):
         if cfg.get("id") != config:
             continue
         try:
+            require(field(cfg, "is_owner", True) is True, "Configuration owner changed.")
             for key, expected in (
-                ("is_owner", True),
                 ("share_settings", SHARE_PRIVATE),
                 ("version_id", version),
                 ("latest_ready_version_id", version),
