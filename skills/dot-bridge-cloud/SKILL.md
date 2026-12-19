@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Manage cloud workers and snapshots. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check slot lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=5159e188db8ad023dd3e84265a84fc4f0bb0396308498fe5acbd3bbe3c8cdb64 -->
+<!-- bridge-sha256: PinnedSha256=bfc726779be5445868f0bd2646806d36a8575a90697b95c3b1541f8a9877b6ac -->
 
 # dot-bridge-cloud
 
@@ -525,6 +525,31 @@ dot_bridge compute ls --json
 This profile inventory reads local journals and checks live bindings. Offline coverage skips configurations and live checks. Expect partial status even when local reads succeed.
 
 Run each action in its indicated session. On Windows use `action` in PowerShell or `action_cmd` in cmd.exe. Scripts can pass `action_argv` directly.
+
+### compute list
+
+`List profile resources, reservations and their management commands.`
+
+```sh
+dot_bridge compute list --offline
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `--offline` | `optional` | `Only inspect local records.` |
+
+### compute extend
+
+`Extend an owned compute lease and verify the service deadline.`
+
+```sh
+dot_bridge compute extend HANDLE --ttl 90m --json
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `HANDLE` | `required` | `Exact handle from this profile's compute inventory.` |
+| `--ttl TTL` | `required` | `Requested lifetime from now, for example 90m.` |
 
 ### compute status
 

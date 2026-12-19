@@ -480,12 +480,22 @@ BULK_CONNECT_SECONDS = 2 * SETUP_SECONDS + 120 + 60
 
 def proxy(manager, host, route="portal", *, host_plane=False):
     """Body of `compute proxy HOST`: bridge this process's stdio to the lease relay over the portal."""
+    from contextlib import nullcontext
+
     from .compute_admission import authorize
+    from .compute_lifecycle import warn_during_command
+    from .registry import process as bridge_env
     from .upstream import request_deadline
 
     deadline = time.monotonic() + SETUP_SECONDS
     with request_deadline(deadline):
         worker, row = authorize(manager, host, purpose="host-proxy" if host_plane else "proxy")
+
+    # A ticketed proxy runs under a foreground command which already watches the lease.
+    caller_ticket = bridge_env.get(TICKET_ENV)
+    warnings = nullcontext()
+    if not caller_ticket and "ttl_seconds" in row["compute"]:
+        warnings = warn_during_command(manager, worker)
     require(not host_plane or route == "portal", "No container route.")
     if route == "rendezvous":
         from . import compute_rendezvous
@@ -498,7 +508,8 @@ def proxy(manager, host, route="portal", *, host_plane=False):
 
             print("Rendezvous unavailable during setup. Opening the owner portal.", file=sys.stderr)
             return proxy(manager, host, "portal")
-        return compute_rendezvous.serve(record, manager.home, worker)
+        with warnings:
+            return compute_rendezvous.serve(record, manager.home, worker)
     require(route == "portal", "Unknown proxy transport.")
     info = row["compute"].get("ssh") or {}
     require(isinstance(info.get("origin"), str), "Lease portal is not started.")
@@ -513,19 +524,19 @@ def proxy(manager, host, route="portal", *, host_plane=False):
     except Exception as exc:
         from .compute_admission import AdmissionEvidence, ticket_entry
         from .compute_errors import Outcome, classify_failure
-        from .registry import process as bridge_env
 
         if classify_failure(exc, scope="portal") == Outcome.REFUSED:
             # This lookup only identifies the caller that held the operation lock at admission.
             # A ticket expiring during CONNECT must not make its child wait on the parent.
-            entry = ticket_entry(row["compute"], bridge_env.get(TICKET_ENV))
+            entry = ticket_entry(row["compute"], caller_ticket)
             evidence = AdmissionEvidence.failed(row["compute"], exc)
             if entry and entry["kind"] in ("certify", "host", "export"):
                 evidence.commit_certification_refusal(manager, worker, row)
             else:
                 evidence.commit_read(manager, worker, row)
         raise
-    compute_transport.pump(ws, *compute_transport.stdio())
+    with warnings:
+        compute_transport.pump(ws, *compute_transport.stdio())
 
 
 def known_host(manager, host):

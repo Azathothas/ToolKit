@@ -136,10 +136,11 @@ def control(manager, worker, row, action, *options):
 
 
 def command(manager, args):
+    from .compute_lifecycle import warn_during_command
     from .compute_session import resolve_handle
 
     worker = resolve_handle(manager, args.handle)
-    with operation(manager, worker):
+    with warn_during_command(manager, worker), operation(manager, worker):
         row = manager.record(worker)
         require(row and row.get("state") == "running", "Compute lease is unavailable.")
         member = row["compute"]

@@ -4,7 +4,10 @@ import argparse
 import hashlib
 import math
 import re
+import sys
+import threading
 import time
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -15,6 +18,14 @@ from .compute_errors import classify_failure
 from .env_access import _HANDLE, RECHECK_S
 from .errors import BridgeError, redact_text
 from .install_mcp import launcher_command
+
+CLOCK_CHECK_SCOPE = (
+    "Checks for clock jumps and known skew. A missing or stale offset sample leaves clock accuracy unverified."
+)
+
+
+class RenewalPrecondition(BridgeError):
+    """A local deadline guard prevented renewal."""
 
 
 def result(home, worker=None, *, state="observed", reason="lease_observed"):
@@ -155,7 +166,7 @@ def renew_if_due(manager, worker, row, grant, now):
     member = row["compute"]
     if not renewal_due(row, grant, now):
         return grant
-    from .compute_admission import FAILURES, authority_check, record_failure
+    from .compute_admission import authority_check
 
     previous = member.get("renewal", {})
     if previous.get("dispatched") and previous.get("observed_grant") == grant and "verified_grant" not in previous:
@@ -163,28 +174,177 @@ def renew_if_due(manager, worker, row, grant, now):
             observed = grant_deadline(manager, row)
         if observed != grant:
             return observed
+    return resume_grant(manager, worker, row, grant, now)
+
+
+def resume_grant(manager, worker, row, grant, now, *, before_dispatch=None):
+    from .compute_admission import FAILURES, authority_check
+
+    member = row["compute"]
     attempt = dict(attempt_at=now, observed_grant=grant, dispatched=False)
     try:
-        proof(manager, worker, row, running=True)
+        with authority_check(manager, worker, row):
+            proof(manager, worker, row, running=True)
         local(manager, worker, row)
+        if before_dispatch is not None:
+            before_dispatch()
         attempt["dispatched"] = True
         member["renewal"] = attempt
         manager._store(worker, row)
-        manager.asb.unary(
-            "EnvironmentService/ResumeManagedEnvironment", {"environment_id": row["environment_id"]}, timeout=20
-        )
-        observed = grant_deadline(manager, row)
+        with authority_check(manager, worker, row):
+            manager.asb.unary(
+                "EnvironmentService/ResumeManagedEnvironment", {"environment_id": row["environment_id"]}, timeout=20
+            )
+            observed = grant_deadline(manager, row)
     except FAILURES as exc:
         local(manager, worker, row)
         member["renewal"] = {**attempt, "failure_type": type(exc).__name__}
         manager._store(worker, row)
-        if "admission" in member:
-            record_failure(manager, worker, row, exc)
         raise
     local(manager, worker, row)
     member["renewal"]["verified_grant"] = observed
     manager._store(worker, row)
     return observed
+
+
+def compute_extend(manager, lease, ttl):
+    """Request at least ttl from this call. Return the compute/1 report and CLI exit code."""
+    from .cloud_worker_env import require_compute_config
+    from .compute_admission import CLOCK_SKEW_S, AdmissionEvidence, authority_check, seconds
+    from .compute_errors import stderr_detail
+    from .compute_session import resolve_handle
+    from .runtime_env import server_clock_offset
+
+    out = result(manager.home)
+    started = time.time()
+    start_tick = time.monotonic()
+    try:
+        duration = seconds(ttl)
+        worker = resolve_handle(manager, lease)
+        out["handle"] = worker
+        with operation(manager, worker):
+            row = manager.record(worker)
+            require(row is not None, "No active compute lease.")
+            member = local(manager, worker, row)
+            require(row.get("state") == "running" and not member.get("replaced"), "Lease is retired or replaced.")
+            require_compute_config((member.get("publication") or {}).get("name"))
+            allocated = row.get("create_at")
+            require(isinstance(allocated, (float, int)) and "ttl_seconds" in member, "Missing allocation lifetime.")
+            old_end = allocated + member["ttl_seconds"]
+            # The journal stores integer seconds from allocation. Round up by less than one second.
+            requested_ttl = max(member["ttl_seconds"], math.ceil(started - allocated + duration))
+            target = allocated + requested_ttl
+            utc(target)  # Validate the requested timestamp before dispatch.
+
+            def check_time(grant):
+                now = time.time()
+                if not (
+                    abs(server_clock_offset()) < CLOCK_SKEW_S
+                    and now >= allocated
+                    and abs(now - started - (time.monotonic() - start_tick)) < CLOCK_SKEW_S
+                ):
+                    raise RenewalPrecondition(
+                        "PC clock skew prevents verifying lease expiry. Synchronize the clock and retry.",
+                        code="clock_skew",
+                    )
+                if now >= min(old_end, grant):
+                    raise RenewalPrecondition("Compute lease has expired.", code="lease_expired")
+
+            check_time(old_end)
+            if member.get("ssh"):
+                evidence = AdmissionEvidence.read(manager, worker, row)
+                if evidence.failure is not None:
+                    evidence.apply(manager, worker, row)
+                    raise evidence.failure
+                grant = evidence.grant
+            else:
+                with authority_check(manager, worker, row):
+                    proof(manager, worker, row, running=True)
+                    grant = grant_deadline(manager, row)
+                evidence = AdmissionEvidence.partial(member, grant)
+            # Honor a shorter observed grant immediately, even if the local clock later blocks renewal.
+            if member.get("grant") is None or grant < member["grant"]:
+                AdmissionEvidence.partial(member, grant).apply(manager, worker, row)
+
+            def confirm_observation():
+                check_time(grant)
+                evidence.apply(manager, worker, row)
+
+            if grant < target:
+                check_time(grant)
+                grant = resume_grant(manager, worker, row, grant, started, before_dispatch=confirm_observation)
+            else:
+                confirm_observation()
+            AdmissionEvidence.partial(member, grant).apply(manager, worker, row, renew_grant=True)
+            check_time(grant)
+            member["ttl_seconds"] = requested_ttl
+            manager._store(worker, row)
+            out = projection(manager.home, worker, row)
+            out["clock_check_scope"] = CLOCK_CHECK_SCOPE
+            if out["short_grant"]:
+                detail = "The verified service grant ends before the requested deadline. Checkpoint before expiry."
+                out.update(
+                    state="degraded",
+                    reason="short_grant",
+                    detail=detail,
+                    error=detail,
+                    code="short_grant",
+                    error_code="short_grant",
+                    next_argv=out["next_argv"][:-2] + ["checkpoint", worker],
+                )
+                return out, 1
+            out.update(reason="lease_extended")
+            return out, 0
+    except Exception as exc:
+        out.update(
+            state="refused",
+            reason=getattr(exc, "code", type(exc).__name__),
+            detail=stderr_detail(str(exc)) or type(exc).__name__,
+            error_class="local_precondition" if isinstance(exc, RenewalPrecondition) else classify_failure(exc).value,
+            clock_check_scope=CLOCK_CHECK_SCOPE,
+        )
+        return out, 1
+
+
+def expiry_warning(row, deadline, now):
+    lead = 1800 if "guest_options" in row["compute"] else 600
+    if 0 < deadline - now <= lead:
+        return f"Compute lease ends at {utc(deadline)}. Save declared outputs now."
+    return None
+
+
+@contextmanager
+def warn_during_command(manager, worker):
+    """Observe journal changes while the foreground command owns stderr."""
+    stop = threading.Event()
+    last = None
+
+    def check():
+        nonlocal last
+        try:
+            row = manager.record(worker)
+            if row and row.get("state") == "running":
+                member = row["compute"]
+                deadline = min(member["grant"], row["create_at"] + member["ttl_seconds"])
+                warning = expiry_warning(row, deadline, time.time())
+                if warning and deadline != last:
+                    print(warning, file=sys.stderr, flush=True)
+                    last = deadline
+        except (BridgeError, KeyError, OSError, TypeError, ValueError):
+            pass  # Best-effort diagnostics must preserve the command's I/O and exit status.
+
+    def watch():
+        while not stop.wait(5):
+            check()
+
+    check()
+    watcher = threading.Thread(target=watch, daemon=True)
+    watcher.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        watcher.join()
 
 
 def warn_guest(manager, worker, row, grant, clock):
@@ -396,8 +556,10 @@ def projection(home, worker, row):
         deadline = min(member["grant"], row["create_at"] + member["ttl_seconds"])
         if "deadline_warnings" in member:
             out["deadline_warnings"] = member["deadline_warnings"]
-        if 0 < deadline - time.time() <= (1800 if "guest_options" in member else 600):
-            out["warning"] = f"Compute lease ends at {utc(deadline)}. Save declared outputs now."
+        now = time.time()
+        out.update(lifetime(row["create_at"], member["ttl_seconds"], member["grant"], now))
+        if warning := expiry_warning(row, deadline, now):
+            out["warning"] = warning
     out["checkpoint"] = member.get("checkpoint")
     if (
         row["compute"].get("replaced")
@@ -505,7 +667,7 @@ def command(manager, action, worker, *, dry_run=False):
         check_row(manager, worker, row)
         out = projection(manager.home, worker, row)
         if action in ("checkpoint", "down"):
-            with operation(manager, worker):
+            with warn_during_command(manager, worker), operation(manager, worker):
                 row = manager.record(worker)
                 if row is None:
                     out.update(state="refused" if action == "checkpoint" else "released", reason="no_active_record")
@@ -588,6 +750,11 @@ def command(manager, action, worker, *, dry_run=False):
         out["service_expires_at"] = utc(grant)
         if "ttl_seconds" in row["compute"]:
             out.update(lifetime(row.get("create_at"), row["compute"]["ttl_seconds"], grant, time.time()))
+            out.pop("warning", None)
+            if warning := expiry_warning(
+                row, min(grant, row["create_at"] + row["compute"]["ttl_seconds"]), time.time()
+            ):
+                out["warning"] = warning
             if out["short_grant"] or out["remaining_seconds"] <= checkpoint_margin(row):
                 out.update(state="degraded", reason="short_grant" if out["short_grant"] else "checkpoint_due")
                 out["next_argv"] = out["next_argv"][:-2] + ["checkpoint", worker]

@@ -180,6 +180,8 @@ OWNERS = {
             "compute status": "compute status HANDLE --json",
             "compute reap": "compute reap HANDLE --json",
             "compute down": "compute down HANDLE --json",
+            "compute extend": "compute extend HANDLE --ttl 90m --json",
+            "compute list": "compute list --offline",
             "compute ls": "compute ls --json",
             "workers": "workers list",
             "tailnet": "tailnet --help",

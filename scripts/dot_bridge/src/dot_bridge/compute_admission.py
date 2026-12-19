@@ -1270,7 +1270,7 @@ def launch(manager, args):
             worker = allocation["worker"]
         from .compute_maintenance import spawn
 
-        with operation(manager, worker):
+        with compute_lifecycle.warn_during_command(manager, worker), operation(manager, worker):
             row = manager.record(worker)
             require(row and row.get("state") == "running", "Compute lease is unavailable.")
             check_row(manager, worker, row)
@@ -1399,9 +1399,10 @@ def connect_host(manager, worker, args):
             > time.time() + compute_lifecycle.checkpoint_margin(current),
             "Insufficient container lease lifetime.",
         )
-        proc = compute_session.ssh(
-            manager, worker, current, "portal", args.remote_command, host_plane=True, tty=not args.remote_command
-        )
+        with compute_lifecycle.warn_during_command(manager, worker):
+            proc = compute_session.ssh(
+                manager, worker, current, "portal", args.remote_command, host_plane=True, tty=not args.remote_command
+            )
     return None, proc.returncode
 
 
@@ -1527,6 +1528,7 @@ def attach_or_run(manager, worker, member, grant, route, args):
     )
     attach = args.compute_action == "attach"
     command = ["tmux", "attach-session", "-t", "=main"] if attach else args.remote_command
-    with authority_check(manager, worker, current, locked=False) if route == "tailnet" else nullcontext():
+    authority = authority_check(manager, worker, current, locked=False) if route == "tailnet" else nullcontext()
+    with authority, compute_lifecycle.warn_during_command(manager, worker):
         proc = compute_session.ssh(manager, worker, current, route, command, tty=attach or not command)
     return None, proc.returncode
