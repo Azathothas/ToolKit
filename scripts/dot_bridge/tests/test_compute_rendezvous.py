@@ -130,7 +130,10 @@ def test_mint_reuse_revoke_and_guest_delivery(lease, tmp_path, monkeypatch, targ
     revoke.assert_called_once_with(first["lease"], first["token"], origin=base)
 
 
-@pytest.mark.parametrize("failure,rollback", [(OSError, 200), (route.WorkerUnavailable, 503), (BridgeError, 503)])
+@pytest.mark.parametrize(
+    "failure,rollback",
+    [(OSError, 200), (route.WorkerUnavailable, 503), (route.WorkerUnavailable, "tls_eof"), (BridgeError, 503)],
+)
 def test_failed_guest_launch_revokes_mint(lease, monkeypatch, failure, rollback):  # noqa: F811
     row = admitted_row(lease)
     with route.compute_keys.directory(lease.m.home, HANDLE, create=True):
@@ -145,7 +148,16 @@ def test_failed_guest_launch_revokes_mint(lease, monkeypatch, failure, rollback)
         "expires_at": int((time.time() + 600) * 1000),
     }
     monkeypatch.setattr(route.rdvlib, "mint", lambda **kwargs: minted)
-    revoke = Mock(return_value=(rollback, {}))
+    if rollback == "tls_eof":
+        response = http.client.HTTPResponse(
+            SimpleNamespace(makefile=lambda *a: io.BytesIO(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n"))
+        )
+        response.begin()
+        monkeypatch.setattr(response, "read1", Mock(side_effect=ssl.SSLEOFError()))
+        monkeypatch.setattr(urllib.request, "build_opener", lambda *a: SimpleNamespace(open=lambda *a, **k: response))
+        revoke = Mock(wraps=route.rdvlib.revoke)
+    else:
+        revoke = Mock(return_value=(rollback, {}))
     monkeypatch.setattr(route.rdvlib, "revoke", revoke)
     monkeypatch.setattr(route, "_start", Mock(side_effect=failure("launch refused")))
     if failure is route.WorkerUnavailable:
@@ -556,3 +568,22 @@ def test_portal_response_after_fallback_updates_sampled_admission(lease, monkeyp
     saved = lease.m.record(HANDLE)["compute"]
     assert saved.get("admission_revision", 0) == revision
     assert ("proof" in saved, bool(saved.get("tickets"))) == (revision == 0, revision == 0)
+
+
+def test_revocation_local_store_failure_stops_fallback(lease, monkeypatch):  # noqa: F811
+    import json
+
+    row = admitted_row(lease)
+    with route.compute_keys.directory(lease.m.home, HANDLE, create=True):
+        pass
+    receipt = dict(
+        active=False, expires=time.time() + 300, origin="https://fixture.invalid", token="fixture", lease="id"
+    )
+    monkeypatch.setattr(route, "_read", lambda *a: receipt.copy())
+    monkeypatch.setattr(route.rdvlib, "revoke", lambda *a, **kw: (403, {}))
+    monkeypatch.setattr(route.rdvlib, "load_store", Mock(side_effect=json.JSONDecodeError("local store", "{", 1)))
+    authorize = Mock(return_value=(HANDLE, row))
+    monkeypatch.setattr(admission, "authorize", authorize)
+    with pytest.raises(json.JSONDecodeError):
+        session.proxy(lease.m, HANDLE, "rendezvous")
+    authorize.assert_called_once()

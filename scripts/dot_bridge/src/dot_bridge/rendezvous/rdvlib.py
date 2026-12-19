@@ -237,6 +237,12 @@ def _req(
             except (json.JSONDecodeError, UnicodeDecodeError) as exc:
                 raise http.client.HTTPException("Invalid rendezvous JSON response.") from exc
             return resp.status, value
+    except (ConnectionError, TimeoutError, urllib.error.URLError):
+        raise
+    except OSError as exc:
+        # Only opening/reading the remote response is in this block. Local store
+        # and ledger errors must never turn into a retry on another transport.
+        raise http.client.HTTPException("Rendezvous transport interrupted.") from exc
     finally:
         if guard and guard.timer:
             guard.timer.cancel()

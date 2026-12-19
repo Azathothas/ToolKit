@@ -6,7 +6,6 @@ import math
 import os
 import re
 import secrets
-import ssl
 import time
 from urllib.error import URLError
 
@@ -226,7 +225,7 @@ def prepare(manager, worker, authorized):
         if record:
             try:
                 _revoke(record, connecting=True)
-            except (ConnectionError, TimeoutError, ssl.SSLEOFError, http.client.HTTPException, URLError) as exc:
+            except (ConnectionError, TimeoutError, http.client.HTTPException, URLError) as exc:
                 raise WorkerUnavailable from exc
         # Provisioning performs guest writes. Require fresh ownership and executable verification.
         with authority_check(manager, worker, row):
@@ -273,7 +272,6 @@ def prepare(manager, worker, authorized):
             except (
                 ConnectionError,
                 TimeoutError,
-                ssl.SSLEOFError,
                 URLError,
                 http.client.HTTPException,
                 WorkerUnavailable,
