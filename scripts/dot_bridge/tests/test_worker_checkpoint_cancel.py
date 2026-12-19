@@ -71,7 +71,7 @@ def test_interrupt_command(monkeypatch, tmp_path, cancelled):
     clock = [0.0]
     monkeypatch.setattr(workspace_turn, "time", SimpleNamespace(monotonic=lambda: clock[0]))
     monkeypatch.setattr(workspace_exec, "sys", SimpleNamespace(platform="win32"))
-    monkeypatch.setenv("SystemRoot", "C:/Windows")
+    monkeypatch.setenv("SYSTEMROOT", "C:/Windows")
     monkeypatch.setenv("DOT_BRIDGE_PODMAN", "1")
     specs, handler = workspace_tools(tmp_path, True)
     process = MagicMock(stdout=io.BytesIO(b"drained"))

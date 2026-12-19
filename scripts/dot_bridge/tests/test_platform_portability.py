@@ -330,6 +330,7 @@ def test_git_bash_launcher_passes_a_converted_home(tmp_path):
     posix = "/" + dest.drive[0].lower() + dest.as_posix()[2:]
     res = subprocess.run(
         [bash, str(ROOT / "dot_bridge"), "--json", "install", "--dest", posix, "--dry-run"],
+        env=dict(os.environ, UV_PROJECT_ENVIRONMENT=str(tmp_path / "launcher-venv"), UV_PYTHON=sys.executable),
         capture_output=True,
         text=True,
         encoding="utf-8",

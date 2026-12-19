@@ -776,9 +776,7 @@ def test_m3_accept_lists_findings_and_refuses_scope_debt(tree, tmp_path, capsys,
     assert run("baseline", "--init", "--reason", REASON) == 0
     readme_with(tree, "Start a standalone thing.\n\nCap the forks per account.\n")
     capsys.readouterr()
-    assert (
-        run("baseline", "--accept", "R-standalone", "--all", "--reason", "reviewed in this test") == 0
-    )
+    assert run("baseline", "--accept", "R-standalone", "--all", "--reason", "reviewed in this test") == 0
     out = capsys.readouterr().out
     assert "accepting 1 findings" in out and "scripts/dot_bridge/README.md:" in out
     assert run("baseline", "--accept", "no_account_scope", "--all", "--reason", REASON) == 1
