@@ -3,6 +3,7 @@
 # result, and makes it again only when this file or the pins change. The settings are settings.sh's.
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8
+# shellcheck source=pins
 . /build/pins
 printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d; chmod 755 /usr/sbin/policy-rc.d       # nothing is started during the build
 echo 'Acquire::Retries "5";' > /etc/apt/apt.conf.d/80retries

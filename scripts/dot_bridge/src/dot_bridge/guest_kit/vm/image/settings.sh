@@ -19,7 +19,7 @@ passwd -l agent >/dev/null; passwd -l root >/dev/null
 echo 'agent ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/90-agent; chmod 440 /etc/sudoers.d/90-agent
 grep -q '^agent:' /etc/subuid || { echo agent:100000:65536 >> /etc/subuid; echo agent:100000:65536 >> /etc/subgid; }
 mkdir -p /var/lib/systemd/linger; touch /var/lib/systemd/linger/agent
-install -d -m 700 -o agent -g agent /home/agent/.ssh; install -d -m 700 /root/.ssh
+install -d -m 700 -o agent -g agent "$(getent passwd agent | cut -d: -f6)/.ssh"; install -d -m 700 /root/.ssh
 # network: one interface with a fixed address behind the network program outside (net/)
 guest_prefix=192.168.127
 rm -f /etc/netplan/*; cat > /etc/netplan/50-dot-bridge-guest.yaml <<N
@@ -86,5 +86,7 @@ Components: main universe restricted multiverse
 Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
 S
 dpkg-query -W -f '${Package} ${Version}\n' > /etc/dot-bridge-guest-packages
+# Image-only cleanup of paths in the build root, including its unused boot files.
+# shellcheck disable=SC2115
 rm -rf /etc/ssh/ssh_host_* /var/log/*.log /var/log/apt /var/log/journal/* /tmp/* /var/tmp/* /root/.bash_history /var/cache/man/*/cat* /boot/* /run/* /etc/.resolv.conf.systemd-resolved.bak
 : > /etc/machine-id; rm -f /var/lib/dbus/machine-id /var/lib/systemd/random-seed

@@ -6,11 +6,13 @@ set -uo pipefail
 # `dot-bridge-guest-firstboot tailnet` (dot-bridge-guest-tailnet.service, once the network is there): joins the tailnet with a key left in the seed, which
 # is deleted. The node's state is on the machine's disk: later boots need no key.
 keys() {                                                         # keys on stdin, for root and agent: what is there stays, new ones are added once
-  local k h
+  local k h guest_home
+  guest_home=$(getent passwd agent | cut -d: -f6) || return 1
+  [[ -n $guest_home ]] || return 1
   while read -r k; do
-    for h in /root /home/agent; do [ -z "$k" ] || grep -qxF "$k" $h/.ssh/authorized_keys 2>/dev/null || { mkdir -p -m 700 $h/.ssh; echo "$k" >> $h/.ssh/authorized_keys; }; done
+    for h in /root "$guest_home"; do [ -z "$k" ] || grep -qxF "$k" "$h/.ssh/authorized_keys" 2>/dev/null || { install -d -m 700 "$h/.ssh"; echo "$k" >> "$h/.ssh/authorized_keys"; }; done
   done
-  chmod 600 /root/.ssh/authorized_keys /home/agent/.ssh/authorized_keys; chown -R agent:agent /home/agent/.ssh
+  chmod 600 /root/.ssh/authorized_keys "$guest_home"/.ssh/authorized_keys; chown -R agent:agent "$guest_home"/.ssh
 }
 if [ "${1:-}" = keys ]; then keys; exit 0; fi                    # `dot-bridge-guest up --keys` on a machine that runs
 S=/run/dot-bridge-guest-seed; D=$(sed -n 's/.*\bdot-bridge-guest\.seed=\([^ ]*\).*/\1/p' /proc/cmdline)

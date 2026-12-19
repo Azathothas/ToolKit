@@ -49,3 +49,16 @@ The account of the person is `agent`, uid 1000, sudo without a password, group d
 **What must not be in it** (`image/audit.sh` checks it, build.sh stops on a finding): SSH host keys, machine id, random seed, authorized keys,
 Tailscale state, Docker or containerd state, logs, passwords, tokens, tailnet addresses, names of hosts or people. The first boot
 makes the machine's own host keys (`ssh-keygen -A`) and machine id (systemd).
+
+
+## Installer directories
+
+Pass `--root DIR` and `--state-dir DIR` before the command, or set
+`DOT_BRIDGE_GUEST_ROOT` and `DOT_BRIDGE_GUEST_STATE_DIR`. Each parent gets a
+`dot-bridge-guest` subdirectory. Use the same directories for subsequent
+commands. Host paths passed to the kernel must be canonical absolute paths
+without whitespace. The default system installation uses the system data and
+runtime directories. An unprivileged installation uses the current user's home.
+`DOT_BRIDGE_GUEST_CONTENT` selects the optional host content directory.
+`DOT_BRIDGE_GUEST_EPHEMERAL=1` enables the disposable-host disk and memory
+defaults. An explicit `--sync` setting takes precedence.
