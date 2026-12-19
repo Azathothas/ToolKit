@@ -89,11 +89,11 @@ class Display:
         for line in textwrap.wrap(_text(value), self.width):
             self.line(line, tone)
 
-    def table(self, headers, rows, *, optional=(), label_min=12, highlight=False, sections=False):
+    def table(self, headers, rows, *, optional=(), label_min=12, highlight=False, sections=False, keep_unknown=False):
         """Budget for complete numeric fields. Only the leading label can shrink."""
         rows = [headers, *rows]
         widths = [max(_width(_text(s)) for s in column) for column in zip(*rows, strict=True)]
-        keep = [0] + [i for i in range(1, len(headers)) if any(r[i] != UNKNOWN for r in rows[1:])]
+        keep = [0] + [i for i in range(1, len(headers)) if keep_unknown or any(r[i] != UNKNOWN for r in rows[1:])]
         if "Write" in headers:
             index = headers.index("Write")
             if index in keep and all(r[index] in (UNKNOWN, "0") for r in rows[1:]):
@@ -285,7 +285,7 @@ class Display:
                 self.line("Older or incomplete rows lack a verified billing route.", "dim")
 
     def token_table(self, title, rows):
-        headers = [title, "Input", "Cached", "Write", "Output", "Reason", "Calls", "Tokens", "USD"]
+        headers = [title, "Input", "Cached", "Write", "Output", "Reasoning", "Calls", "Tokens", "USD"]
         cells = []
         for row in rows:
             calls = ("~" if row["estimated_calls"] else "") + _count(row["calls"])
@@ -311,7 +311,7 @@ class Display:
             return
         widths = [max(_width(value) for value in column) for column in zip(headers, *cells, strict=True)]
         if sum(widths) + len(headers) - 1 <= self.width:
-            self.table(headers, cells, label_min=widths[0])
+            self.table(headers, cells, label_min=widths[0], keep_unknown=True)
         else:
             for label, *values in cells:
                 self.line(label, "bold")

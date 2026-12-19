@@ -89,10 +89,12 @@ class Grouping:
     size: dt.timedelta
     quota: bool
     end: dt.datetime
-    tz: dt.tzinfo
+    tz: dt.tzinfo | None
     anchors: dict = field(default_factory=dict)
     accounts: dict = field(default_factory=dict)
     fields: dict = field(default_factory=dict)
+    account_labels: dict = field(default_factory=dict)
+    intervals: dict = field(default_factory=dict)
 
     @classmethod
     def options(cls, args, by, end, tz):
@@ -112,6 +114,19 @@ class Grouping:
                 levels.append("profile")
         return cls(levels, duration("12h" if window is None else window), align == "quota", end.astimezone(dt.UTC), tz)
 
+    def set_accounts(self, members, records):
+        """Preserve distinct ledger accounts even if one home has changed login."""
+        observed = {name: set() for name in members}
+        for rec in records:
+            values = observed.setdefault(member(rec), set())
+            if account := getattr(rec, "account", None):
+                values.add(account)
+        for i, (name, values) in enumerate(observed.items(), 1):
+            self.accounts[name] = f"Account {i}"
+            if len(values) > 1:
+                for j, account in enumerate(sorted(values), 1):
+                    self.account_labels[name, account] = f"Account {i}.{j}"
+
     def interval(self, rec):
         size = self.size
         anchor, alignment = self.end, "fixed"
@@ -120,9 +135,15 @@ class Grouping:
                 size = dt.timedelta(hours=5)
             anchor, alignment = self.anchors.get((member(rec), rec.payer)) or (self.end, "fixed-fallback")
         stamp = instant(rec.ts)
-        start = anchor + ((stamp - anchor) // size) * size
-        stop = start + size
-        return dict(
+        try:
+            start = anchor + ((stamp - anchor) // size) * size
+            stop = start + size
+        except OverflowError as exc:
+            raise ValidationError("Choose a shorter --window within the calendar range.") from exc
+        key = start, size, anchor, alignment
+        if key in self.intervals:
+            return self.intervals[key]
+        self.intervals[key] = dict(
             start=utc(start),
             end=utc(stop),
             start_local=start.astimezone(self.tz).isoformat(),
@@ -131,6 +152,7 @@ class Grouping:
             anchor=utc(anchor),
             seconds=int(size.total_seconds()),
         )
+        return self.intervals[key]
 
     def key(self, rec):
         fields = {}
@@ -138,7 +160,8 @@ class Grouping:
             if level == "window":
                 fields[level] = self.interval(rec)
             elif level == "account":
-                fields[level] = self.accounts[member(rec)]
+                name = member(rec)
+                fields[level] = self.account_labels.get((name, getattr(rec, "account", None)), self.accounts[name])
             elif level == "profile":
                 fields[level] = member(rec)
             else:
