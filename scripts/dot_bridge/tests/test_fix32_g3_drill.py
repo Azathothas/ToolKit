@@ -189,10 +189,14 @@ def test_control_interrupts_idle_stream_and_expires(drill, tmp_path, kind):
         staged.write_text("0")
         staged.replace(command)
         deadline = time.monotonic() + 2
-        while faults.status(tmp_path)[0]["active"] and time.monotonic() < deadline:
+        while time.monotonic() < deadline:
+            rows = faults.status(tmp_path)
+            if rows and not rows[0]["active"]:
+                break
             time.sleep(0.01)
+        else:
+            pytest.fail("The outage control did not publish an inactive status")
         switch.check()
-        assert not faults.status(tmp_path)[0]["active"]
 
 
 def offline_reads(asb, switch, monkeypatch):

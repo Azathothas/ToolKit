@@ -52,6 +52,8 @@ class ResourceHook(BuildHookInterface):
             "lease-sshd.py",
             "lease-sshd.conf",
             "relay/main.go",
+            "relay/session.go",
+            "relay/ws_dial.go",
             "relay/build.sh",
             "relay/dbrelay.sha256",
             "relay/go.mod",
@@ -62,6 +64,15 @@ class ResourceHook(BuildHookInterface):
             "userland.sh",
         ):
             sources[f"cloud_worker/{path}"] = worker / path
+        for path in (
+            "src/index.js",
+            "src/index-0.10.0.js",
+            "wrangler.jsonc",
+            "wrangler-next.jsonc",
+            "wrangler-v0100.jsonc",
+            "wrangler.template.jsonc",
+        ):
+            sources[f"rendezvous/worker/{path}"] = root / "rendezvous" / "worker" / path
         for name, source in sources.items():
             if source.is_symlink() or not source.is_file():
                 raise ValueError(f"Expected a regular package resource: {name}")

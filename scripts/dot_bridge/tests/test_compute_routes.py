@@ -1,3 +1,4 @@
+import copy
 import json
 import subprocess
 import time
@@ -1421,3 +1422,268 @@ def test_failed_guest_recertification_withdraws_authority(lease, failure):  # no
     saved = admission.commit(lease.m, HANDLE, row)["compute"]
     assert saved["admission"] == "incomplete" and not saved.get("tickets")
     assert saved["admission_revision"] == 1
+
+
+@pytest.mark.parametrize("purpose", ["status", "proxy"])
+def test_replacement_survives_same_generation_check_refresh(lease, monkeypatch, purpose):  # noqa: F811
+    from dot_bridge import compute_lifecycle as lifecycle
+
+    row = admitted_row(lease)
+
+    def replacement(*_):
+        current = lease.m.record(HANDLE)
+        current["compute"]["timer"]["last_tick"] += 1
+        current["compute"]["checks_completed_at"] += 1
+        lease.m._store(HANDLE, current)
+        raise session.Replaced("fixture replacement")
+
+    if purpose == "status":
+        monkeypatch.setattr(lifecycle, "grant_deadline", lambda *a: row["compute"]["grant"])
+        monkeypatch.setattr(session, "identity", replacement)
+        assert lifecycle.command(lease.m, "status", HANDLE)[1] == 1
+    else:
+        monkeypatch.setattr(admission, "live_proof", replacement)
+        with pytest.raises(session.Replaced):
+            admission.authorize(lease.m, HANDLE, purpose="proxy")
+    assert lease.m.record(HANDLE)["compute"]["replaced"]
+
+
+def test_status_shortens_grant_without_issuing_proof(lease, monkeypatch):  # noqa: F811
+    from dot_bridge import compute_lifecycle as lifecycle
+
+    admitted_row(lease)
+    short = time.time() + 25
+    monkeypatch.setattr(lifecycle, "grant_deadline", lambda *a: short)
+    monkeypatch.setattr(session, "identity", lambda *a: {"boot_id": "boot-1"})
+    assert lifecycle.command(lease.m, "status", HANDLE)[0]["reason"] == "insufficient_lifetime"
+    member = lease.m.record(HANDLE)["compute"]
+    assert member["grant"] == short and "proof" not in member
+
+
+def test_timer_keeps_checkpoint_after_replacement(lease, monkeypatch):  # noqa: F811
+    from dot_bridge import compute_checkpoint
+    from dot_bridge import compute_lifecycle as lifecycle
+
+    now = time.time()
+    checkpoint = {"verified_at": now - 400, "sha256": "original"}
+    admitted_row(lease, clock=now, checkpoint=checkpoint)
+    monkeypatch.setattr(lifecycle, "grant_deadline", lambda *a: now + 7000)
+    monkeypatch.setattr(admission, "live_proof", Mock(side_effect=session.Replaced("fixture replacement")))
+    copy = Mock(return_value={"verified_at": now})
+    monkeypatch.setattr(compute_checkpoint, "copy_outputs", copy)
+    for i in range(2):
+        lifecycle.maintain(lease.m, HANDLE, lease.m.record(HANDLE), now=now + i)
+    assert lease.m.record(HANDLE)["compute"]["checkpoint"] == checkpoint
+    copy.assert_not_called()
+
+
+def test_phase_retains_guest_exit_status():
+    manager = Mock()
+    manager.service.execute.return_value = {"exit_code": 23}
+    with pytest.raises(BridgeError) as caught, transport.route_phase("portal", "cleanup"):
+        session.shell(manager, {"environment_id": "fixture"}, ["false"])
+    assert caught.value.route_failure["returncode"] == 23
+
+
+def test_status_refusal_fences_inflight_success(lease, monkeypatch):  # noqa: F811
+    from dot_bridge import compute_lifecycle as lifecycle
+
+    row = admitted_row(lease)
+    monkeypatch.setattr(lifecycle, "grant_deadline", lambda *a: row["compute"]["grant"])
+
+    def observe(*_):
+        current = lease.m.record(HANDLE)
+        admission.record_failure(lease.m, HANDLE, current, BridgeError("revoked"))
+        return {"boot_id": "boot-1"}
+
+    monkeypatch.setattr(session, "identity", observe)
+    out, code = lifecycle.command(lease.m, "status", HANDLE)
+    assert code == 1 and out["ssh_argv"] is None
+    assert "proof" not in lease.m.record(HANDLE)["compute"]
+
+
+def test_status_discards_evidence_from_different_machine(lease, monkeypatch):  # noqa: F811
+    from dot_bridge import compute_lifecycle as lifecycle
+
+    row = admitted_row(lease)
+    monkeypatch.setattr(lifecycle, "grant_deadline", lambda *a: time.time() + 20)
+
+    def observe(*_):
+        current = lease.m.record(HANDLE)
+        current["environment_id"] = "different"
+        lease.m._store(HANDLE, current)
+        raise session.Replaced("old machine")
+
+    monkeypatch.setattr(session, "identity", observe)
+    assert lifecycle.command(lease.m, "status", HANDLE)[1] == 1
+    current = lease.m.record(HANDLE)["compute"]
+    assert not current.get("replaced") and current["grant"] == row["compute"]["grant"]
+
+
+def test_status_refused_ownership_keeps_guest_untouched(lease, monkeypatch):  # noqa: F811
+    from dot_bridge import compute_lifecycle as lifecycle
+
+    admitted_row(lease)
+    monkeypatch.setattr(lifecycle, "proof", Mock(side_effect=BridgeError("ownership changed")))
+    read = Mock(side_effect=AssertionError("guest access after ownership refusal"))
+    monkeypatch.setattr(session, "identity", read)
+    assert lifecycle.command(lease.m, "status", HANDLE)[1] == 1
+    read.assert_not_called()
+    assert lease.m.record(HANDLE)["compute"]["admission_revision"] == 1
+
+
+def test_owner_refusal_survives_status_check_refresh(lease, monkeypatch):  # noqa: F811
+    from dot_bridge import compute_lifecycle as lifecycle
+
+    row = admitted_row(lease)
+    admission.stamp(row["compute"], HANDLE, row["compute"]["ssh"])
+    lease.m._store(HANDLE, row)
+
+    def refuse(name, request):
+        assert name == "READ_ONBOARDING"
+        current = lease.m.record(HANDLE)
+        current["compute"]["checks_completed_at"] += 1
+        lease.m._store(HANDLE, current)
+        reply = copy.deepcopy(lease.reply)
+        reply["config"]["is_owner"] = False
+        return reply
+
+    monkeypatch.setattr(lease.service, "_call", refuse)
+    assert lifecycle.command(lease.m, "status", HANDLE)[1] == 1
+    member = lease.m.record(HANDLE)["compute"]
+    assert member["admission_revision"] == 1 and "proof" not in member
+
+
+def test_status_replacement_waits_for_due_checkpoint(lease, monkeypatch):  # noqa: F811
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from dot_bridge import compute_checkpoint, compute_draft, compute_lifecycle
+
+    started, observed = Event(), Event()
+    now = time.time()
+    row = admitted_row(lease, clock=now, checkpoint_required=True, checkpoint={"verified_at": now - 400})
+    admission.stamp(row["compute"], HANDLE, row["compute"]["ssh"])
+    lease.m._store(HANDLE, row)
+
+    def checkpoint(*_):
+        started.set()
+        assert observed.wait(5)
+        # Longer than the ordinary lock wait, scaled down for this test.
+        time.sleep(0.15)
+        return {"verified_at": now}
+
+    def identity(*_):
+        assert started.wait(5)
+        observed.set()
+        raise session.Replaced("Changed boot identity.")
+
+    def operation(manager, worker, wait=30):
+        return compute_draft.operation(manager, worker, -1 if wait < 0 else 0.02)
+
+    monkeypatch.setattr(compute_lifecycle, "operation", operation)
+    monkeypatch.setattr(admission, "operation", operation)
+    monkeypatch.setattr(compute_lifecycle, "grant_deadline", lambda *a: now + 7000)
+    monkeypatch.setattr(compute_checkpoint, "copy_outputs", checkpoint)
+    monkeypatch.setattr(session, "identity", identity)
+    with ThreadPoolExecutor(1) as pool:
+        tick = pool.submit(lease.m._check_lease, HANDLE, row)
+        assert started.wait(5)
+        assert compute_lifecycle.command(lease.m, "status", HANDLE)[1] == 1
+        assert not tick.result(timeout=5)
+    member = lease.m.record(HANDLE)["compute"]
+    assert member["replaced"] and "proof" not in member
+
+
+def test_status_retains_short_grant_when_success_is_fenced(lease, monkeypatch):  # noqa: F811
+    lifecycle = admission.compute_lifecycle
+    row = admitted_row(lease)
+    short = time.time() + 25
+
+    def refresh_checks(*_):
+        updated = lease.m.record(HANDLE)
+        updated["compute"]["checks_completed_at"] += 1
+        lease.m._store(HANDLE, updated)
+        return {"boot_id": row["compute"]["ssh"]["boot_id"]}
+
+    monkeypatch.setattr(lifecycle, "grant_deadline", lambda *a: short)
+    monkeypatch.setattr(session, "identity", refresh_checks)
+    result, code = lifecycle.command(lease.m, "status", HANDLE)
+    assert code == 1 and result["ssh_argv"] is None
+    member = lease.m.record(HANDLE)["compute"]
+    assert member["grant"] == short and "proof" not in member
+
+
+@pytest.mark.parametrize("denied", [True, False])
+def test_resume_first_guest_command_records_evidence(lease, monkeypatch, denied):  # noqa: F811
+    from dot_bridge.errors import AsbRpcError
+
+    row = admitted_row(lease)
+    member = row["compute"]
+    member["publication"]["name"] = "dot-bridge compute"
+    admission.stamp(member, HANDLE, member["ssh"])
+    admission.issue(member, "session")
+    lease.m._store(HANDLE, row)
+    monkeypatch.setattr("dot_bridge.compute_maintenance.spawn", lambda *_: None)
+    monkeypatch.setattr(admission.compute_lifecycle, "grant_deadline", lambda *_: member["grant"])
+    refusal = AsbRpcError("fixture refusal", method="ExecuteCommand", rpc_code="PERMISSION_DENIED", status_code=403)
+    lease.m.service.execute.side_effect = refusal if denied else TimeoutError()
+    _, code = admission.launch(lease.m, SimpleNamespace(resume=HANDLE, config_name=None))
+    assert code == 1
+    assert lease.m.service.execute.call_args.args[1] == ["mkdir", "-p", "/workspace/outputs"]
+    saved = lease.m.record(HANDLE)["compute"]
+    assert saved.get("admission_revision", 0) == int(denied)
+    assert ("proof" in saved, bool(saved.get("tickets"))) == (not denied, not denied)
+
+
+@pytest.mark.parametrize("action", ["checkpoint", "down", "reap", "reap-dry"])
+def test_lifecycle_refusal_invalidates_session(lease, monkeypatch, action):  # noqa: F811
+    from dot_bridge import compute_checkpoint, compute_lifecycle
+    from dot_bridge.errors import AsbRpcError
+
+    row = admitted_row(lease, checkpoint_required=True)
+    member = row["compute"]
+    admission.stamp(member, HANDLE, member["ssh"])
+    admission.issue(member, "session")
+    lease.m._store(HANDLE, row)
+    denied = AsbRpcError("fixture", method="ExecuteCommand", rpc_code="PERMISSION_DENIED", status_code=403)
+    if action in ("checkpoint", "down"):
+        monkeypatch.setattr(compute_checkpoint, "check_machine", lambda *a: None)
+        monkeypatch.setattr(session, "guest_home", lambda *a: "/home/agent")
+        lease.m.service.execute.side_effect = denied
+    else:
+        monkeypatch.setattr(compute_lifecycle, "grant_deadline", Mock(side_effect=denied))
+    out, code = compute_lifecycle.command(lease.m, action.split("-")[0], HANDLE, dry_run=action == "reap-dry")
+    assert code == 1 and out["reason"] == denied.code
+    saved = lease.m.record(HANDLE)["compute"]
+    assert saved["admission_revision"] == 1 and "proof" not in saved and "tickets" not in saved
+
+
+@pytest.mark.parametrize("expires_during_open", [False, True])
+def test_certification_child_refusal_fences_parent_store(lease, monkeypatch, expires_during_open):  # noqa: F811
+    from dot_bridge.compute_draft import LeaseRowChanged
+    from dot_bridge.errors import ValidationError
+
+    parent = admitted_row(lease)
+    member = parent["compute"]
+    admission.stamp(member, HANDLE, member["ssh"])
+    monkeypatch.setenv(session.TICKET_ENV, admission.issue(member, "certify"))
+    lease.m._store(HANDLE, parent)
+    refusal = ValidationError("owner portal refused")
+    refusal.status_code = 403
+    opened = stub_portal(monkeypatch)
+
+    def refuse(*args):
+        if expires_during_open:
+            clock = time.time() + admission.TICKET_TTL_S["certify"] + 1
+            monkeypatch.setattr(admission.time, "time", lambda: clock)
+        raise refusal
+
+    opened.side_effect = refuse
+    with lease.m._operation(HANDLE):
+        with pytest.raises(ValidationError, match="owner portal refused"):
+            session.proxy(lease.m, HANDLE)
+        with pytest.raises(LeaseRowChanged):
+            lease.m._store(HANDLE, parent)
+    saved = lease.m.record(HANDLE)["compute"]
+    assert saved["admission_revision"] == 1 and "proof" not in saved and "tickets" not in saved

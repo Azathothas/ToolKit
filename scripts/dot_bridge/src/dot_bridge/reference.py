@@ -1780,6 +1780,23 @@ A scoped retry uses `dot_bridge compute up --resume HANDLE --json`.
 The portal is the default. An enrolled guest also offers `--route tailnet` after its node, key,
 login and transfers pass verification. Automatic fallback probes before sending a user command.
 Use `compute ssh HANDLE --host` for an interactive session on the separately pinned container daemon.
+
+Interactive SSH defaults to the portal. For a bulk transfer, select the resumable Worker with
+`dot_bridge compute ssh HANDLE --route rendezvous`. For stock SSH, scp or rsync, save the output of
+`dot_bridge compute ssh-config --route rendezvous` and pass that file to OpenSSH with -F. To select
+rendezvous for auto sessions and generated stanzas in one profile, set `bulk_route = "rendezvous"` under
+`[dot_bridge.compute]` in its config.toml. Select --route portal to use the owner portal explicitly.
+The first bulk connection uses the admitted lease's remaining lifetime to mint a Worker lease. The
+operator's DPAPI store is under %USERPROFILE%/.dbr-rendezvous/state. RDV_STATE_DIR overrides it.
+RDV_WORKER=v0100 selects protocol 2 and the frozen Worker. The default build supports RDV_COALESCE=0
+and RDV_PROXY_DETACH=0 on the PC, -linger-park and -no-ready-cap on the guest, and READY_MS=0 on
+the Worker. A Worker setup outage before streaming falls back to a newly authorized portal connection.
+Wrapped bulk SSH allows 600 seconds to connect. Initial admission and preparation share 210 seconds.
+Pairing gets 120 seconds for four opens, backoff and a 35-second PC wait that covers the 30-second
+Worker wait. Fresh portal admission gets 210 seconds, with 60 seconds for startup and the handshake.
+After streaming starts, retry a failed transfer explicitly to avoid replaying a remote command.
+Retirement revokes the Worker lease and erases its local credentials.
+The tailnet and exec-tunnel routes report `route_not_enabled`.
 The platform's own sshd is never used.
 
 A waited update or verify of `dot-bridge compute` or `dot-bridge compute N` uses the packaged installer

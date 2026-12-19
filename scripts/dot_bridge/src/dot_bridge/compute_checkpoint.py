@@ -212,6 +212,23 @@ def read_part(manager, worker, row, path, size):
     return bytes(result)
 
 
+def check_machine(manager, worker, row):
+    from .compute_admission import FAILURES, record_failure, replaced_error
+    from .compute_session import identity
+
+    member = row["compute"]
+    if member.get("replaced"):
+        raise replaced_error(member)
+    try:
+        proof(manager, worker, row, running=True)
+        if member.get("ssh"):
+            identity(manager, row)
+    except FAILURES as exc:
+        if "admission" in member:
+            record_failure(manager, worker, row, exc)
+        raise
+
+
 def copy_outputs(manager, worker, row):
     reset = _export_route.set(None)
     try:
@@ -255,23 +272,25 @@ def clear_parts(cache):
 def _copy_outputs(manager, worker, row):
     compute = row["compute"]
     declared = paths(compute.get("outputs", ["outputs"]))
-    proof(manager, worker, row, running=True)
+    check_machine(manager, worker, row)
     token = secrets.token_hex(16)
+    from .compute_admission import authority_check
     from .compute_session import LEASE_DIR, guest_home, require_no_platform_state
 
-    guest = "guest_options" in compute
-    if guest or compute.get("routes", {}).get("portal", {}).get("ok"):
-        options = {} if guest else {"cwd": "/tmp", "timeout_ms": 45000, "output_bytes_cap": 8192}
-        observed = run_in_target(manager, row, HOME_PROBE, **options)
-        home = observed["stdout"].strip()
-        pattern = r"/home/[a-z_][a-z0-9_-]*" if guest else r"/[A-Za-z0-9_/-]+"
-        require(
-            observed.get("exit_code") == 0 and re.fullmatch(pattern, home) and ".." not in home,
-            "Guest home directory unverified.",
-        )
-    else:
-        home = guest_home(manager, row)
-    remote = f"{home}/{LEASE_DIR}/{worker}/checkpoint-{token}"
+    with authority_check(manager, worker, row):
+        guest = "guest_options" in compute
+        if guest or compute.get("routes", {}).get("portal", {}).get("ok"):
+            options = {} if guest else {"cwd": "/tmp", "timeout_ms": 45000, "output_bytes_cap": 8192}
+            observed = run_in_target(manager, row, HOME_PROBE, **options)
+            home = observed["stdout"].strip()
+            pattern = r"/home/[a-z_][a-z0-9_-]*" if guest else r"/[A-Za-z0-9_/-]+"
+            require(
+                observed.get("exit_code") == 0 and re.fullmatch(pattern, home) and ".." not in home,
+                "Guest home directory unverified.",
+            )
+        else:
+            home = guest_home(manager, row)
+        remote = f"{home}/{LEASE_DIR}/{worker}/checkpoint-{token}"
     require_no_platform_state(remote)
     script = Path(compute_checkpoint_guest.__file__).read_text(encoding="utf8")
     started = time.monotonic()
@@ -281,9 +300,10 @@ def _copy_outputs(manager, worker, row):
         dest.verify()
         require(restrict_to_owner(dest.path), "Cannot protect checkpoint directory.")
         require_no_platform_state(script, token, worker)
-        reply = run_in_target(
-            manager, row, ["python3", "-I", "-c", script, token, json.dumps(declared), worker], timeout_ms=180_000
-        )
+        with authority_check(manager, worker, row):
+            reply = run_in_target(
+                manager, row, ["python3", "-I", "-c", script, token, json.dumps(declared), worker], timeout_ms=180_000
+            )
         require(reply.get("exit_code") == 0, "Guest checkpoint collection failed.")
         try:
             info = json.loads(reply["stdout"])
@@ -317,7 +337,8 @@ def _copy_outputs(manager, worker, row):
                     expected = min(part, size - part * index)
 
                     def fetch(index=index, expected=expected):
-                        return read_part(manager, worker, row, remote + "/" + str(index), expected)
+                        with authority_check(manager, worker, row):
+                            return read_part(manager, worker, row, remote + "/" + str(index), expected)
 
                     block = cached_part(cache, index, expected, fetch, progress["hashes"]) if cache else fetch()
                     if cache and index == len(progress["hashes"]):
@@ -328,7 +349,7 @@ def _copy_outputs(manager, worker, row):
                     digest.update(block)
                 require(digest.hexdigest() == info["sha256"], "Checkpoint SHA-256 mismatch.")
                 verify_archive(stage, declared, info["files"])
-                proof(manager, worker, row, running=True)
+                check_machine(manager, worker, row)
                 with dest.stage(leaf, stage, overwrite=True) as (publish, _):
                     local(manager, worker, row)
                     publish()
@@ -352,9 +373,16 @@ def _copy_outputs(manager, worker, row):
             from .compute_admission import FAILURES
 
             try:
-                removed = run_in_target(manager, row, ["rm", "-rf", "--", remote], timeout_ms=20_000)
+                if compute.get("replaced"):
+                    raise BridgeError("Checkpoint machine replaced.", code="environment_replaced")
+                with authority_check(manager, worker, row):
+                    removed = run_in_target(manager, row, ["rm", "-rf", "--", remote], timeout_ms=20_000)
                 cleaned = removed.get("exit_code") == 0
-            except FAILURES:
+            except FAILURES as exc:
+                from .compute_admission import unavailable
+
+                if not unavailable(exc):
+                    raise
                 cleaned = False
         if not cleaned:
             receipt["staging_cleanup"] = "unconfirmed"

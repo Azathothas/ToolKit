@@ -1,6 +1,6 @@
 """SSH transports scoped to the authenticated environment and its lease daemon.
 
-Increment 2a ships the owner-portal route only. OpenSSH starts `dot_bridge compute proxy HANDLE` as its
+For the default transport, OpenSSH starts `dot_bridge compute proxy HANDLE` as its
 ProxyCommand; that process opens one portal WebSocket and copies bytes between it and its own stdio. The
 tailnet and exec-tunnel routes are reserved names (ROUTES) and are refused until they are implemented.
 """
@@ -18,7 +18,7 @@ from .compute_draft import require
 from .compute_portal import session_cookie
 from .errors import BridgeError
 
-# Route names in failover order. Only "portal" is implemented in this increment.
+# Admission routes in failover order. The optional bulk transport is selected after admission.
 ROUTES = ("portal", "tailnet", "tunnel")
 ENABLED = ("portal",)
 CHUNK = 1 << 20

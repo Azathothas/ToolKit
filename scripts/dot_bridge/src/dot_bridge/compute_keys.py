@@ -129,7 +129,10 @@ def erase(home, worker):
 
 def _erase_directory(home, worker, suffix, base):
     with directory(home, worker, suffix=suffix) as parent:
-        for name in ("client", "client.pub", "known_hosts", "portal-token"):
+        from .compute_rendezvous import RECORDS, revoke_all
+
+        revoke_all(parent)
+        for name in ("client", "client.pub", "known_hosts", "portal-token", *RECORDS):
             parent.verify()
             try:
                 info = parent.inspect(name)

@@ -68,6 +68,23 @@ RELEASE_FINGERPRINTS = {
 # Last released worker payload (0.1.12) and the preceding compute increment.
 RELEASE_WORKER = RELEASE_FINGERPRINTS["dot-bridge-v0.1.6"]
 PREVIOUS_COMPUTE_RECIPES = {"0e710a0dc3fe2c79", "5ab53c9723a4f562", "db0e0c3a10a48da0"}
+# Full install-script hash, release fingerprint and executable digest for bound leases.
+# These releases use the current manifest verifier and system-files inventory.
+BOUND_RECIPES = {
+    "37799a81b34f5766d121f3e564aa2b86d8827be551650a6680e107014177ae97": (
+        "db281d7dadd0fcb8",
+        "6f8236cd2aa8444998e74679b2defeffd6a5b5905d4a8a39f07a08d70cc5830a",
+    ),
+    "c2675f21eb0b158666ef42e9158e0c62e3fc44a82bbc8b02cab72e28f61770d7": (
+        "e761c460f83a9dc8",
+        "e14256189186b3350cd1f1130d78e510c4524ecd34d572053d3dbd857cfdc474",
+    ),
+    "439ae5ed642379ac1934184060fc118d07f144b316759f94a4a5a4774e3087ce": (
+        "a0baf7ad9107bba3",
+        "16d141457243208c1b5fbda008f2c9548a2d97c6ca7114fbfd2e145909a7cc5a",
+    ),
+}
+PREVIOUS_COMPUTE_RECIPES.update(fingerprint for fingerprint, _ in BOUND_RECIPES.values())
 POOL_PREFIX = "dot-bridge vm-pool"
 
 
@@ -149,6 +166,8 @@ PAYLOAD_FILES: tuple[tuple[str, str, str], ...] = (
     ("lease-sshd.py", "lease-sshd.py", "644"),
     ("lease-sshd.conf", "lease-sshd.conf", "644"),
     ("relay/main.go", "main.go", "644"),
+    ("relay/session.go", "session.go", "644"),
+    ("relay/ws_dial.go", "ws_dial.go", "644"),
     ("relay/go.mod", "go.mod", "644"),
     ("relay/build.sh", "build-relay.sh", "644"),
     ("relay/dbrelay.sha256", "dbrelay.sha256", "644"),
@@ -200,6 +219,10 @@ class CloudEnvConfigError(BridgeError):
         return name_update_calls(
             super().recovery, getattr(self, "config_name", None), getattr(self, "profile_home", None)
         )
+
+
+class CloudEnvConfigTimeout(CloudEnvConfigError):
+    local_deadline = True
 
 
 class _PublicationJournalPending(CloudEnvConfigError):
@@ -567,7 +590,7 @@ def _remaining(seconds):
         return seconds
     left = deadline - time.monotonic()
     if left <= 0:
-        raise CloudEnvConfigError("Cloud setup timed out. Check dot_bridge cloudenv verify.")
+        raise CloudEnvConfigTimeout("Cloud setup timed out. Check dot_bridge cloudenv verify.")
     return min(seconds, left)
 
 
@@ -681,7 +704,7 @@ class ConfigService:
         if end is not None:
             timeout = min(timeout, end - time.monotonic())
             if timeout <= 0:
-                raise CloudEnvConfigError("Cloud configuration lookup timed out. Retry the spawn.")
+                raise CloudEnvConfigTimeout("Cloud configuration lookup timed out. Retry the spawn.")
         timeout = _remaining(timeout)
         res = self.asb.unary(CONFIG_METHODS[name], request, timeout=timeout)
         # The caller must first capture a created draft so its finally block can discard it.
@@ -689,7 +712,7 @@ class ConfigService:
             _check_cancelled()
         return res if isinstance(res, dict) else {}
 
-    def list(self) -> list[dict[str, Any]]:
+    def list(self, *, on_page=None) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
         cursor = ""
         for _ in range(50):
@@ -713,6 +736,8 @@ class ConfigService:
                 )
             ):
                 raise CloudEnvConfigError("Incomplete cloud configuration listing. Run dot_bridge cloudenv show.")
+            if on_page is not None:
+                on_page(items)
             out.extend(items)
             if not cursor:
                 return out
@@ -901,7 +926,7 @@ class ConfigService:
                     details={"code": str(failure.get("code") or "unknown"), "operation_failed": True},
                 )
             if self.clock() >= end:
-                raise CloudEnvConfigError("Timed out waiting for the config build.")
+                raise CloudEnvConfigTimeout("Timed out waiting for the config build.")
             self.sleep(_remaining(min(15.0, end - self.clock())))
 
     def wait_ready(self, config_id: str, *, timeout_s: float = 1800.0, interval_s: float = 15.0) -> dict[str, Any]:
@@ -915,7 +940,7 @@ class ConfigService:
             if status in ("failed", "error"):
                 raise CloudEnvConfigError("The config build failed.", details={"status": status})
             if self.clock() >= end:
-                raise CloudEnvConfigError("Timed out waiting for a ready config version.", details={"status": status})
+                raise CloudEnvConfigTimeout("Timed out waiting for a ready config version.", details={"status": status})
             self.sleep(_remaining(min(interval_s, end - self.clock())))
 
 
@@ -1144,7 +1169,7 @@ def resolve(
         with request_deadline(end):
             res = _resolve_choice(asb, choice, origin, home)
         if time.monotonic() >= end:
-            raise CloudEnvConfigError("Cloud configuration lookup timed out. Retry the spawn.")
+            raise CloudEnvConfigTimeout("Cloud configuration lookup timed out. Retry the spawn.")
         if res.needs_setup:
             _require_publication(home)
         if origin != "default" and res.source == "fallback:base":
@@ -1277,8 +1302,8 @@ def local_summary(spec: ConfigSpec, sources: Sources | None = None) -> dict[str,
     }
 
 
-def guest_manifest(env, environment_id, *, expected=None, prior_recipe=None):
-    digest = prior_recipe[0] if prior_recipe else _read_text(SOURCE_DIR / "relay/dbrelay.sha256").split()[0]
+def guest_manifest(env, environment_id, *, expected=None, prior_recipe=None, relay_digest=None):
+    digest = prior_recipe[0] if prior_recipe else relay_digest or _read_text(SOURCE_DIR / "relay/dbrelay.sha256").split()[0]
     argv = [
         "/bin/sh",
         "-c",
@@ -1322,16 +1347,21 @@ def name_update_calls(value, name, home=None):
             argv = ["dot_bridge", "--codex-home", str(home.resolve()), "cloudenv", verb, "--config-name", name]
             return _display_command(argv)["action"]
 
+        if home is not None:
+            # Cleanup may already have supplied the name before it learned the profile.
+            named = re.compile(r'dot_bridge cloudenv (update|verify) --config-name "' + re.escape(name) + r'"')
+            value = named.sub(command, value)
         return _UPDATE_CALL.sub(command, value)
     if isinstance(value, list):
         if (
             all(isinstance(v, str) for v in value)
             and "cloudenv" in value
             and value[value.index("cloudenv") + 1 : value.index("cloudenv") + 2] in (["update"], ["verify"])
-            and "--config-name" not in value
         ):
             at = value.index("cloudenv") + 2
-            argv = [*value[:at], "--config-name", name, *value[at:]]
+            argv = list(value)
+            if "--config-name" not in argv:
+                argv[at:at] = ["--config-name", name]
             if home is not None and "--codex-home" not in argv and argv[0] == "dot_bridge":
                 argv[1:1] = ["--codex-home", str(home.resolve())]
             return argv
@@ -1917,7 +1947,7 @@ def _resume_snapshot(service, pending, config_id, timeout_s, *, observe=False):
             try:
                 manager.settle(worker, lease)
             except (BridgeError, OSError, Timeout):
-                build["cleanup"] = cleanup_report(lease, worker)
+                build["cleanup"] = cleanup_report(lease, worker, home=manager.home)
         _report_publication(
             build, service.asb, config_id, build.get("cleanup"), current=(lease or {}).get("environment_id")
         )
@@ -2325,7 +2355,7 @@ def _show_cleanup(result, asb, home, config_id, *, exclude=None):
         if exclude and row.get("environment_id") == exclude:
             continue
         if row.get("environment_config_id") == config_id and row.get("state") == "cleanup_pending":
-            cleanup = cleanup_report(row, worker)
+            cleanup = cleanup_report(row, worker, home=home)
             ref = _recovery_ref("lease", worker, row)
             cleanup.update(ref=ref, command=f'dot_bridge --codex-home "{home}" env gc --recheck {ref} --json')
             result.update(
@@ -2715,7 +2745,7 @@ def bootstrap(
         if current_deadline() is not None:
             left = min(left, current_deadline() - time.monotonic())
         if left <= 0:
-            raise CloudEnvConfigError("Timed out waiting for the install script. Check dot_bridge cloudenv verify.")
+            raise CloudEnvConfigTimeout("Timed out waiting for the install script. Check dot_bridge cloudenv verify.")
         return left
 
     env = EnvService(asb)
@@ -2781,7 +2811,7 @@ def bootstrap(
             _require_setup(result)
             return result
         if clock() >= end:
-            raise CloudEnvConfigError("Timed out waiting for the install script.", details={"state": state})
+            raise CloudEnvConfigTimeout("Timed out waiting for the install script.", details={"state": state})
         sleep(min(interval_s, remaining()))
 
 
@@ -2936,7 +2966,7 @@ def _snapshot_lease(asb, config_id, name=CONFIG_NAME):
                         raise
                     from .env_access import cleanup_report
 
-                    row["cleanup"] = cleanup_report(row, worker)
+                    row["cleanup"] = cleanup_report(row, worker, home=manager.home)
 
 
 def build_snapshot(asb: Any, config_id: str, *, timeout_s: float = 1800.0, sleep=time.sleep, clock=time.monotonic):

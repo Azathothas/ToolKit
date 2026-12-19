@@ -63,6 +63,8 @@ func main() {
 		if _, err = io.Copy(os.Stdout, conn); err != nil {
 			log.Fatal("lease stream interrupted")
 		}
+	case "ws-dial":
+		wsDial(os.Args[2:])
 	case "ws-serve":
 		wsServe(os.Args[2:])
 	default:
@@ -377,6 +379,10 @@ func writeFrame(w io.Writer, op byte, p []byte) error {
 }
 
 func readFrame(r *bufio.Reader) (byte, []byte, error) {
+	return readPeerFrame(r, true)
+}
+
+func readPeerFrame(r *bufio.Reader, expectMasked bool) (byte, []byte, error) {
 	var h [2]byte
 	if _, err := io.ReadFull(r, h[:]); err != nil {
 		return 0, nil, err
@@ -398,7 +404,7 @@ func readFrame(r *bufio.Reader) (byte, []byte, error) {
 		}
 		n = binary.BigEndian.Uint64(b[:])
 	}
-	if !masked || n > 4<<20 {
+	if masked != expectMasked || n > 4<<20 {
 		return 0, nil, errors.New("frame too large")
 	}
 	var mask [4]byte

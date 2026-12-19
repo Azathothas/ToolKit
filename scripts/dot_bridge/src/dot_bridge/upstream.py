@@ -29,7 +29,7 @@ def require_identity(response):
     """Check the wire representation before invoking any HTTP decoder."""
     if response.headers.get("content-encoding", "identity").strip().lower() != "identity":
         response.close()
-        raise BackendError("Unexpected upstream content encoding.")
+        raise BackendError("Unexpected upstream content encoding.", status_code=response.status_code)
 
 
 def diagnostic_bytes(response):
@@ -44,6 +44,9 @@ def diagnostic_bytes(response):
                 prefix.extend(chunk[: cap - len(prefix)])
                 if len(prefix) == cap:
                     break
+        except (httpx.HTTPError, OSError) as exc:
+            # The headers still identify the response even if its diagnostic body is truncated.
+            raise BackendError("Could not read upstream diagnostic.", status_code=response.status_code) from exc
         finally:
             response.close()
         return bytes(prefix)

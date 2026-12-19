@@ -274,3 +274,15 @@ def test_bound_journal_stays_pending_during_relocation(tmp_path, monkeypatch):
     monkeypatch.setattr(cwe, "_pending_record", read)
     path, pending, blocked = cwe.publication_journal(tmp_path, NAME, record["config"])
     assert blocked and path == scoped and pending == record
+
+
+def test_already_named_cleanup_includes_profile(tmp_path):
+    from dot_bridge.owned_compute import _display_command
+
+    name = NAME + " 2"
+    report = env.cleanup_report(approval_row(name))
+    formatted = cwe.name_update_calls(report, name, tmp_path)
+    argv = ["dot_bridge", "--codex-home", str(tmp_path), "cloudenv", "update", "--config-name", name]
+    assert formatted["next_call"] == _display_command(argv)["action"]
+    assert formatted["next_call"] in formatted["recovery"]
+    assert env.cleanup_report(approval_row(name), home=tmp_path) == formatted

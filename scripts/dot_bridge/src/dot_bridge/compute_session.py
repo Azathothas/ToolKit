@@ -8,10 +8,12 @@ import re
 import secrets
 import shlex
 import subprocess
+import time
 from contextlib import contextmanager
 
 from . import compute_keys, compute_transport
 from .compute_draft import access, field, local, require
+from .compute_errors import ConfirmedRefusal
 from .compute_portal import lease_token
 from .errors import BridgeError
 
@@ -133,7 +135,10 @@ def require_no_platform_state(*parts):
 def shell(manager, row, argv):
     require_no_platform_state(*argv)
     res = manager.service.execute(row["environment_id"], argv, cwd="/tmp", output_bytes_cap=8192, timeout_ms=45_000)
-    require(res.get("exit_code") == 0, "Lease guest operation refused.")
+    if res.get("exit_code") != 0:
+        failure = BridgeError("Lease guest operation refused.", code="environment_unverified")
+        failure.returncode = res.get("exit_code")
+        raise failure
     return res["stdout"].strip()
 
 
@@ -194,7 +199,7 @@ def isolation(manager, row):
     return identity(manager, row)
 
 
-class Replaced(BridgeError):
+class Replaced(ConfirmedRefusal):
     """The guest boot id or the lease host key differs from the admitted generation."""
 
 
@@ -298,6 +303,7 @@ def setup_container(manager, worker, row, platform_key, *, host_plane=False):
     require(seen.get("host_fingerprint") == host_pin, "Lease host key changed during setup.")
     boot = receipt.get("boot_id")
     require(isinstance(boot, str) and boot and boot == seen.get("boot_id"), "Guest boot identity unverified.")
+    same_machine(row["compute"], seen)
     local(manager, worker, row)
     compute_keys.pin(manager.home, worker, worker + ("-host" if host_plane else ""), host)
     require(type(seen.get("pid")) is int and isinstance(seen.get("birth"), str), "Lease daemon process unverified.")
@@ -464,20 +470,60 @@ def ticket(token):
         _TICKET.reset(reset)
 
 
-def proxy(manager, host, *, host_plane=False):
+# Bulk SSH banner budget: 210s initial authorization and setup, 120s pairing
+# (four 20s opens, 3s backoff and 35s PC wait including the 30s Worker wait),
+# 210s fresh portal authorization, and 60s for process startup, portal TLS and SSH.
+SETUP_SECONDS = 210
+BULK_CONNECT_SECONDS = 2 * SETUP_SECONDS + 120 + 60
+
+
+def proxy(manager, host, route="portal", *, host_plane=False):
     """Body of `compute proxy HOST`: bridge this process's stdio to the lease relay over the portal."""
     from .compute_admission import authorize
+    from .upstream import request_deadline
 
-    worker, row = authorize(manager, host, purpose="host-proxy" if host_plane else "proxy")
+    deadline = time.monotonic() + SETUP_SECONDS
+    with request_deadline(deadline):
+        worker, row = authorize(manager, host, purpose="host-proxy" if host_plane else "proxy")
+    require(not host_plane or route == "portal", "No container route.")
+    if route == "rendezvous":
+        from . import compute_rendezvous
+
+        try:
+            with request_deadline(deadline):
+                record = compute_rendezvous.prepare(manager, worker, row)
+        except compute_rendezvous.WorkerUnavailable:
+            import sys
+
+            print("Rendezvous unavailable during setup. Opening the owner portal.", file=sys.stderr)
+            return proxy(manager, host, "portal")
+        return compute_rendezvous.serve(record, manager.home, worker)
+    require(route == "portal", "Unknown proxy transport.")
     info = row["compute"].get("ssh") or {}
     require(isinstance(info.get("origin"), str), "Lease portal is not started.")
     with compute_keys.directory(manager.home, worker) as directory:
         token = portal_token(directory)
-    if host_plane:
-        require(row["compute"].get("host_ssh"), "Container plane has no certified listener.")
-        ws = compute_transport.portal_socket(manager.asb, info["origin"], token, host_plane=True)
-    else:
-        ws = compute_transport.portal_socket(manager.asb, info["origin"], token)
+    try:
+        if host_plane:
+            require(row["compute"].get("host_ssh"), "Container plane has no certified listener.")
+            ws = compute_transport.portal_socket(manager.asb, info["origin"], token, host_plane=True)
+        else:
+            ws = compute_transport.portal_socket(manager.asb, info["origin"], token)
+    except Exception as exc:
+        from .compute_admission import AdmissionEvidence, ticket_entry
+        from .compute_errors import Outcome, classify_failure
+        from .registry import process as bridge_env
+
+        if classify_failure(exc, scope="portal") == Outcome.REFUSED:
+            # This lookup only identifies the caller that held the operation lock at admission.
+            # A ticket expiring during CONNECT must not make its child wait on the parent.
+            entry = ticket_entry(row["compute"], bridge_env.get(TICKET_ENV))
+            evidence = AdmissionEvidence.failed(row["compute"], exc)
+            if entry and entry["kind"] == "certify":
+                evidence.commit_certification_refusal(manager, worker, row)
+            else:
+                evidence.commit_read(manager, worker, row)
+        raise
     compute_transport.pump(ws, *compute_transport.stdio())
 
 
@@ -492,9 +538,16 @@ def known_host(manager, host):
     return f"{host} {pinned}"
 
 
-def ssh_config(home, rows=None):
+def ssh_config(home, rows=None, route="auto"):
+    if isinstance(rows, str):
+        route, rows = rows, None
     """An Include-able stanza: stock ssh, scp and rsync reach a lease as HANDLE.dbr with the pinned key."""
+    from .compute_rendezvous import selected
+
     base = dot_bridge_argv(home)
+    proxy = [*base, "compute", "proxy"]
+    if selected(home, route) == "rendezvous":
+        proxy.extend(["--route", "rendezvous"])
     keys = (home.resolve() / ".dot_bridge" / "compute-ssh").as_posix()
     aliases = []
     for name, worker in sorted(guest_aliases(rows or {}).items()):
@@ -517,7 +570,7 @@ def ssh_config(home, rows=None):
             "    GlobalKnownHostsFile none",
             "    CheckHostIP no",
             "    KnownHostsCommand " + command_text([*base, "compute", "known-host"]).replace("%", "%%") + " %n",
-            "    ProxyCommand " + command_text([*base, "compute", "proxy"]).replace("%", "%%") + " %n",
+            "    ProxyCommand " + command_text(proxy).replace("%", "%%") + " %n",
             "    ClearAllForwardings yes",
             "    ControlMaster no",
             # A user ControlPath with a live master would otherwise skip this connection's proof.
@@ -539,9 +592,9 @@ def ssh(manager, worker, row, route, command, *, tty=False, identity=None, host_
 
 def ssh_invocation(manager, worker, row, route, command, *, tty=False, identity=None, host_plane=False):
     """The OpenSSH argv and environment (None: inherit) for one compute session."""
-    require(route in compute_transport.ROUTES, "Unverified compute SSH route.")
+    require(route == "rendezvous" or route in compute_transport.ROUTES, "Unverified compute SSH route.")
     enrolled = route == "tailnet" and row["compute"].get("guest_node", {}).get("node_sha")
-    if route not in compute_transport.ENABLED and not enrolled:
+    if route != "rendezvous" and route not in compute_transport.ENABLED and not enrolled:
         raise BridgeError(
             "This compute route is not available in this release.",
             code="route_not_enabled",
@@ -555,8 +608,11 @@ def ssh_invocation(manager, worker, row, route, command, *, tty=False, identity=
         client = directory.path / "client"
     host = worker + SUFFIX
     base = dot_bridge_argv(manager.home)
+    proxy = [*base, "compute", "proxy"]
+    if route == "rendezvous":
+        proxy.extend(["--route", route])
     options = [
-        "ProxyCommand=" + proxy_command([*base, "compute", "proxy", host]),
+        "ProxyCommand=" + proxy_command([*proxy, host]),
         # The per-lease pin is the source of truth; no known_hosts file is read or written.
         "KnownHostsCommand=" + proxy_command([*base, "compute", "known-host", host]),
         "UserKnownHostsFile=none",
@@ -569,7 +625,7 @@ def ssh_invocation(manager, worker, row, route, command, *, tty=False, identity=
         "BatchMode=yes",
         "PasswordAuthentication=no",
         "KbdInteractiveAuthentication=no",
-        "ConnectTimeout=30",
+        f"ConnectTimeout={BULK_CONNECT_SECONDS if route == 'rendezvous' else 30}",
         "ServerAliveInterval=20",
         "ClearAllForwardings=yes",
         "ControlMaster=no",
@@ -645,7 +701,9 @@ def transfer_probe(manager, worker, row, route):
         raise
     finally:
         try:
-            with compute_transport.route_phase(route, "cleanup"):
+            from .compute_admission import authority_check
+
+            with compute_transport.route_phase(route, "cleanup"), authority_check(manager, worker, row):
                 cleanup_argv = ["sh", "-c", CLEANUP_PROGRAM, "_", path]
                 if "guest_options" in row.get("compute", {}):
                     from .compute_guest import direct

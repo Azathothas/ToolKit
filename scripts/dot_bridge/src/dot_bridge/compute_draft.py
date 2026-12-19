@@ -2,8 +2,10 @@
 
 import hashlib
 import re
+from dataclasses import replace
 
 from .cloud_worker_env import (
+    BOUND_RECIPES,
     SHARE_PRIVATE,
     ConfigService,
     build_spec,
@@ -12,6 +14,7 @@ from .cloud_worker_env import (
     published_manifest,
     verify,
 )
+from .compute_errors import ConfirmedRefusal
 from .errors import AsbRpcError, BridgeError, ObservationConflict
 
 
@@ -112,7 +115,9 @@ def legacy_guest_relay(member):
 def lease_manifest(manager, row):
     member = row["compute"]
     recipe = prior_recipe(member)
-    options = {"prior_recipe": recipe} if recipe else {}
+    if not recipe:
+        return bound_manifest(manager.service, row["environment_id"], member["publication"])
+    options = {"prior_recipe": recipe}
     return guest_manifest(manager.service, row["environment_id"], expected=member["publication"]["manifest"], **options)
 
 
@@ -205,6 +210,16 @@ def identities(row):
     return draft, env
 
 
+def check_binding(obj, config, env, draft):
+    for key, value in (
+        ("environment_config_id", config),
+        ("environment_id", env),
+        ("thread_id", ""),
+        ("draft_id", draft),
+    ):
+        require(field(obj, key, value) == value, "Conflicting draft identity.")
+
+
 def proof(manager, worker, row, *, running=False):
     from .env_access import _verified_computers
 
@@ -218,12 +233,40 @@ def proof(manager, worker, row, *, running=False):
     service = ConfigService(manager.asb)
     cfg = service.read(config)
     spec = build_spec()
-    if prior_recipe(receipt):
-        from dataclasses import replace
-
-        # verify_publication independently hashes the live script against the pinned receipt.
+    published = receipt.get("publication")
+    require(isinstance(published, dict) and isinstance(published.get("recipe"), str), "Invalid compute publication.")
+    previous = BOUND_RECIPES.get(published["recipe"])
+    if previous:
+        script = field(cfg, "install_script")
+        require(isinstance(script, str), "Missing bound install script.")
+        spec = replace(spec, install_script=script)
+        require(spec.fingerprint == previous[0], "Stale or foreign compute publication.")
+    elif prior_recipe(receipt):
         spec = replace(spec, install_script=field(cfg, "install_script") or "")
-    approved = verify_publication(manager, config, cfg, receipt.get("publication"), spec)
+    approved = verify_publication(manager, config, cfg, published, spec)
+
+    def check_owner(obj):
+        require(
+            field(obj, "is_owner") is True
+            and field(obj, "share_settings") == SHARE_PRIVATE
+            and obj.get("id") == config
+            and field(obj, "version_id") == approved["version"]
+            and obj.get("status") == "ready"
+            and field(obj, "latest_ready_version_id") == approved["version"]
+            and str(field(obj, "version_revision")) == str(approved["revision"]),
+            "Draft owner, config or version changed.",
+        )
+
+    check_owner(cfg)
+    check_binding(cfg, config, env, draft)
+    current = cfg.get("draft")
+    if current is not None:
+        check_binding(current, config, env, draft)
+        require(
+            field(current, "id") == draft
+            and field(current, "base_version_id", approved["version"]) == approved["version"],
+            "The current config points to a replacement draft.",
+        )
     require(env not in _verified_computers(manager.backend), "Draft matches an account computer.")
     status = manager.service.status(env)
     if running:
@@ -233,13 +276,9 @@ def proof(manager, worker, row, *, running=False):
         )
     else:
         require(identity(status.get("phase")), "Missing original environment phase.")
-    current = cfg.get("draft")
-    if current is not None:
-        require(
-            field(current, "id") == draft
-            and field(current, "base_version_id", approved["version"]) == approved["version"],
-            "The current config points to a replacement draft.",
-        )
+        if status["phase"] == "deleted":
+            # Onboarding may time out after status has already confirmed deletion.
+            record_deleted(manager, worker, row)
     req = {"environment_config_id": config, "draft_id": draft}
     try:
         reply = service._call("READ_ONBOARDING", req)
@@ -259,35 +298,25 @@ def proof(manager, worker, row, *, running=False):
         raise
     live = field(reply, "config")
     info = field(live, "draft")
-    for obj in (cfg, live):
-        require(
-            field(obj, "is_owner") is True
-            and field(obj, "share_settings") == SHARE_PRIVATE
-            and obj.get("id") == config
-            and field(obj, "version_id") == approved["version"]
-            and obj.get("status") == "ready"
-            and field(obj, "latest_ready_version_id") == approved["version"]
-            and str(field(obj, "version_revision")) == str(approved["revision"]),
-            "Draft owner, config or version changed.",
-        )
+    check_owner(live)
     require(
         field(live, "environment_id") == env
         and field(info, "id") == draft
         and field(info, "base_version_id") == approved["version"],
         "Draft allocation changed.",
     )
-    for obj in (reply, cfg, live, info, current if current is not None else {}):
-        for key, value in (
-            ("environment_config_id", config),
-            ("environment_id", env),
-            ("thread_id", ""),
-            ("draft_id", draft),
-        ):
-            require(field(obj, key, value) == value, "Conflicting draft identity.")
+    for obj in (reply, live, info):
+        check_binding(obj, config, env, draft)
     rev = field(info, "revision")
     require(re.fullmatch("[0-9]{1,20}", str(rev)) and int(rev) < 2**64, "Invalid draft revision.")
     local(manager, worker, row, retiring=not running)
     return int(rev), status
+
+
+def bound_manifest(service, env, publication):
+    previous = BOUND_RECIPES.get(publication.get("recipe"))
+    options = {"relay_digest": previous[1]} if previous else {}
+    return guest_manifest(service, env, expected=publication["manifest"], **options)
 
 
 def access(manager, worker, row, *, refresh_guest=False):
@@ -303,7 +332,27 @@ def access(manager, worker, row, *, refresh_guest=False):
     return pin
 
 
+def record_deleted(manager, worker, row):
+    from .compute_admission import record_failure
+
+    member = row["compute"]
+    if (
+        "admission" in member
+        and not member.get("replaced")
+        and (row.get("state") == "running" or member.get("proof") or member.get("tickets"))
+    ):
+        record_failure(manager, worker, row, ConfirmedRefusal("Original compute draft was deleted."))
+
+
+def retirement_proof(manager, worker, row):
+    from .compute_admission import authority_check
+
+    with authority_check(manager, worker, row):
+        return proof(manager, worker, row)
+
+
 def stop(manager, worker, row):
+    from .compute_admission import authority_check
     from .env_access import lifecycle
 
     if undispatched(row):
@@ -351,7 +400,7 @@ def stop(manager, worker, row):
                 row["compute"].update(checkpoint=receipt, final_copy=True)
             manager._store(worker, row)
 
-    rev, status = proof(manager, worker, row)
+    rev, status = retirement_proof(manager, worker, row)
     if not terminal_loss and row["compute"].get("guest_node"):
         from .compute_guest_tailnet import retire
 
@@ -365,17 +414,21 @@ def stop(manager, worker, row):
             row["discard_revision"] = rev
             manager._store(worker, row)
             local(manager, worker, row)
-            ConfigService(manager.asb)._call(
-                "DISCARD_ONBOARDING",
-                dict(
-                    environment_config_id=row["environment_config_id"],
-                    draft_id=row["draft_id"],
-                    expected_revision=rev,
-                ),
-            )
+            with authority_check(manager, worker, row):
+                ConfigService(manager.asb)._call(
+                    "DISCARD_ONBOARDING",
+                    dict(
+                        environment_config_id=row["environment_config_id"],
+                        draft_id=row["draft_id"],
+                        expected_revision=rev,
+                    ),
+                )
             row["discard_ack"] = True
             manager._store(worker, row)
-        status = manager._wait(row["environment_id"], starting=False)
+        with authority_check(manager, worker, row):
+            status = manager._wait(row["environment_id"], starting=False)
+        if status.get("phase") == "deleted":
+            record_deleted(manager, worker, row)
     require(status.get("phase") == "deleted", "Original draft deletion is unconfirmed.")
     if "guest_options" in row["compute"]:
         absent_revision, terminal = proof(manager, worker, row)

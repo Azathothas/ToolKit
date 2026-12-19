@@ -1,0 +1,49 @@
+// dbr-rendezvous wrangler config TEMPLATE. Copy it to wrangler.<name>.jsonc and fill in the <placeholders>, or use
+// the three ready configs beside it (wrangler.jsonc = production, wrangler-next.jsonc = staging,
+// wrangler-v0100.jsonc = the frozen 0.10.0 fallback). None of them commits an account id, zone, route or hostname:
+// - Account: wrangler's own login (`wrangler login`, OAuth), or CLOUDFLARE_ACCOUNT_ID plus CLOUDFLARE_API_TOKEN in
+//   the environment. Prefer that to an `account_id` line; if one is needed, fill <account-id> at deploy time and never
+//   commit the filled file.
+// - Hostname: workers.dev (`workers_dev: true`). The full hostname is read back at deploy time and kept in the
+//   operator's DPAPI store (client/scripts/rdv.py), never in git.
+// - Secret: MINT_KEY, set with `wrangler secret put MINT_KEY` over stdin (rdv.py does this). Never in a var.
+// - A custom domain or zone route is optional. If one is wanted, generate this block at deploy time from env (for
+//   example RDV_ROUTE_PATTERN) and keep it out of git:
+//   "routes": [{ "pattern": "<host.example>", "custom_domain": true }],
+//
+// Placeholders (fill at deploy time from env or operator config; never commit real values):
+//   <worker-name>         the script name, e.g. dbr-rendezvous / dbr-rendezvous-next / dbr-rendezvous-v0100
+//   <account-id>          only if not using wrangler login: "account_id": "<account-id>" (or env CLOUDFLARE_ACCOUNT_ID)
+//   <zone-name>           only for a zone route: "routes": [{ "pattern": "<hostname>/*", "zone_name": "<zone-name>" }]
+//   <hostname>            only for a custom domain: "routes": [{ "pattern": "<hostname>", "custom_domain": true }]
+//   workers.dev hostname  never written anywhere; rdv.py reads it from the deploy output into the DPAPI store
+{
+  "name": "<worker-name>",                      // e.g. dbr-rendezvous (production), dbr-rendezvous-next (staging)
+  // "account_id": "<account-id>",              // optional; prefer wrangler login or env CLOUDFLARE_ACCOUNT_ID
+  // "routes": [{ "pattern": "<hostname>", "custom_domain": true }],   // optional; or { "pattern": "<hostname>/*", "zone_name": "<zone-name>" }
+  "main": "src/index.js",                       // src/index-0.10.0.js for the frozen 0.10.0 fallback
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": { "enabled": false },        // nothing is logged: no invocation logs, no tail
+  "limits": { "cpu_ms": 300000 },
+  "durable_objects": {
+    "bindings": [{ "name": "LEASE", "class_name": "Lease" }],
+    // Production: deferred, so a busy 0.10.0 or 0.10.1 object is not cut by a deploy for up to 30 min.
+    // Staging uses { "mode": "immediate" }. Omit it on the frozen 0.10.0 fallback.
+    "code_update_strategy": { "mode": "deferred", "max_delay": 1800 }
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Lease"] }],   // append only; never edit or remove a tag
+  "vars": {
+    // 0.10.0 keys, kept (protocol 2/1 paths)
+    "MAX_TTL_S": "43200", "DEFAULT_TTL_S": "1800", "MAX_LEGS": "32", "DEFAULT_LEGS": "16",
+    "DEFAULT_PAIR_IDLE_S": "900", "DEFAULT_LEASE_IDLE_S": "3600", "CLIENT_WAIT_MS": "30000",
+    "CHECK_MS": "120000", "PC_DEAD_MS": "90000", "CREDIT_WINDOW_BYTES": "4194304", "EOF_GRACE_MS": "3000",
+    "MAX_LEG_BUFFERED_BYTES": "25165824", "MAX_BUFFERED_BYTES": "50331648",
+    // 0.10.1 keys (protocol 3); omit on the frozen 0.10.0 fallback
+    "WINDOW_BYTES": "8388608", "PARK_MS": "45000", "STALL_MS": "4000", "HEALTHY_MS": "2000",
+    "READY_MS": "3000",          // 0 turns the pairing ready check off (fallback)
+    "READY_TRIES": "3",
+    "PAUSE": "0"                 // "1" = kill switch: everything but /healthz answers 503
+  }
+}

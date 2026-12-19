@@ -5,7 +5,6 @@ import hashlib
 import math
 import re
 import time
-from contextlib import nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -293,8 +292,7 @@ def maintain(manager, worker, row, *, now=None):
             evidence = AdmissionEvidence.read(manager, worker, row)
             grant = evidence.apply(manager, worker, row, grant_cap=grant)
         elif grant != member.get("grant"):
-            member["grant"] = grant
-            manager._store(worker, row)
+            AdmissionEvidence.partial(member, grant).apply(manager, worker, row, renew_grant=True)
     deadline = grant
     if "ttl_seconds" in member:
         deadline = min(grant, row["create_at"] + member["ttl_seconds"])
@@ -307,11 +305,15 @@ def maintain(manager, worker, row, *, now=None):
         return True
     previous = (member.get("checkpoint") or {}).get("verified_at", 0)
     due = min(previous + 300, deadline - checkpoint_margin(row))
+    if member.get("replaced"):
+        member["timer"] = dict(last_tick=now, next_due=min(deadline, now + RECHECK_S))
+        manager._store(worker, row)
+        return False
     if due <= now and (previous < deadline - checkpoint_margin(row) or previous + 300 <= now):
         try:
             checkpoint = copy_outputs(manager, worker, row)
         except FAILURES as exc:
-            if "admission" in member:
+            if "admission" in member and getattr(exc, "admission_recorded_for", None) != worker:
                 record_failure(manager, worker, row, exc)
             raise
     else:
@@ -337,7 +339,9 @@ def maintain(manager, worker, row, *, now=None):
 
 def reap_running(manager, worker, *, dry_run):
     """Check the original grant under the handle lock before requesting retirement."""
-    with nullcontext() if dry_run else operation(manager, worker):
+    from .compute_admission import authority_check, shorten_grant
+
+    with operation(manager, worker):
         row = manager.record(worker)
         if row is None:
             return False
@@ -346,13 +350,16 @@ def reap_running(manager, worker, *, dry_run):
             return row.get("state") == "cleanup_pending" or undispatched(row)
         if not row["compute"].get("checkpoint_required"):
             return False
-        _, status = proof(manager, worker, row)
-        if "guest_options" in row["compute"] and status.get("phase") == "deleted":
-            if not dry_run:
-                row["state"] = "cleanup_pending"
-                manager._store(worker, row)
-            return True
-        deadline = grant_deadline(manager, row)
+        with authority_check(manager, worker, row):
+            _, status = proof(manager, worker, row)
+            if status.get("phase") == "deleted":
+                if not dry_run:
+                    row["state"] = "cleanup_pending"
+                    manager._store(worker, row)
+                return True
+            deadline = grant_deadline(manager, row)
+        if "admission" in row["compute"]:
+            deadline = shorten_grant(manager, worker, row, deadline)
         if "ttl_seconds" in row["compute"]:
             deadline = min(deadline, row["create_at"] + row["compute"]["ttl_seconds"])
         local(manager, worker, row)
@@ -383,6 +390,12 @@ def projection(home, worker, row):
         if 0 < deadline - time.time() <= (1800 if "guest_options" in member else 600):
             out["warning"] = f"Compute lease ends at {utc(deadline)}. Save declared outputs now."
     out["checkpoint"] = member.get("checkpoint")
+    if (
+        row["compute"].get("replaced")
+        and row["compute"].get("checkpoint_required")
+        and not row["compute"].get("final_copy")
+    ):
+        out["output_obligation"] = "unrecovered_output"
     timer = row["compute"].get("timer")
     if isinstance(timer, dict) and type(timer.get("last_tick")) in (int, float):
         out["timer"] = {**timer, "live": 0 <= time.time() - timer["last_tick"] <= RECHECK_S * 2}
@@ -391,6 +404,45 @@ def projection(home, worker, row):
         out.update(state="pending", reason="cleanup_pending", recovery_argv=prefix + ["reap", worker])
     out["next_argv"] = out["recovery_argv"] or prefix + ["status", worker]
     return out
+
+
+def status_observation(manager, worker, row):
+    from . import compute_session
+    from .compute_admission import (
+        FAILURES,
+        AdmissionEvidence,
+        observation_failure,
+    )
+
+    member = row["compute"]
+    failures = []
+    grant = None
+    try:
+        proof(manager, worker, row, running=True)
+    except FAILURES as exc:
+        failures.append(exc)
+    else:
+        try:
+            grant = grant_deadline(manager, row)
+        except FAILURES as exc:
+            failures.append(exc)
+        if member.get("ssh"):
+            try:
+                compute_session.same_machine(member, compute_session.identity(manager, row))
+            except FAILURES as exc:
+                failures.append(exc)
+    failure = observation_failure(failures)
+    evidence = AdmissionEvidence.partial(member, grant, failure)
+    current, _ = evidence.commit_read(manager, worker, row)
+    if failure and not current["compute"].get("replaced"):
+        raise failure
+    return current
+
+
+def admission_status(manager, worker, row):
+    from .compute_admission import derive
+
+    return derive(manager, worker, status_observation(manager, worker, row))
 
 
 def command(manager, action, worker, *, dry_run=False):
@@ -483,7 +535,12 @@ def command(manager, action, worker, *, dry_run=False):
                 and row["compute"].get("checkpoint_required")
                 and not row["compute"].get("final_copy")
             ):
-                _, status = proof(manager, worker, row)
+                from .compute_draft import retirement_proof
+
+                with operation(manager, worker):
+                    current = manager.record(worker)
+                    require(current == row, "Compute lease changed.")
+                    _, status = retirement_proof(manager, worker, current)
                 if status.get("phase") == "deleted":
                     out["reason"] = "unrecovered_output"
             return out, int(out["state"] == "pending")
@@ -493,24 +550,20 @@ def command(manager, action, worker, *, dry_run=False):
 
             out = derive(manager, worker, row)
             return out, 1
-        proof(manager, worker, row, running=True)
-        grant = grant_deadline(manager, row)
-        local(manager, worker, row)
         if row["compute"].get("admission") in ("admitted", "certifying", "incomplete"):
-            from . import compute_session
-            from .compute_admission import derive
-
-            if row["compute"].get("ssh") and not row["compute"].get("replaced"):
-                try:
-                    compute_session.same_machine(row["compute"], compute_session.identity(manager, row))
-                except compute_session.Replaced as exc:
-                    from .compute_admission import record_failure
-
-                    record_failure(manager, worker, row, exc)
-
-            snapshot = {**row, "compute": {**row["compute"], "grant": grant}}
-            out = derive(manager, worker, snapshot)
+            out = admission_status(manager, worker, row)
             return out, int(out["state"] != "ready")
+        if "admission" in row["compute"]:
+            row = status_observation(manager, worker, row)
+            if row["compute"].get("replaced"):
+                from .compute_admission import derive
+
+                return derive(manager, worker, row), 1
+            grant = row["compute"]["grant"]
+        else:
+            proof(manager, worker, row, running=True)
+            grant = grant_deadline(manager, row)
+            local(manager, worker, row)
         out["service_expires_at"] = utc(grant)
         if "ttl_seconds" in row["compute"]:
             out.update(lifetime(row.get("create_at"), row["compute"]["ttl_seconds"], grant, time.time()))

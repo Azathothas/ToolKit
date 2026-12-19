@@ -1,0 +1,128 @@
+"""Classify failures at compute authority boundaries without relying on message text."""
+
+import errno
+import http.client
+import socket
+import subprocess
+from enum import Enum
+from urllib.error import HTTPError, URLError
+
+import httpx
+
+from .errors import AsbRpcError, AuthError, BackendError, BridgeError, CloudEnvExpiredError, ObservationConflict
+
+
+class Outcome(Enum):
+    REFUSED = "definitive_refusal"
+    TRANSIENT = "transient"
+    UNKNOWN = "unknown"
+
+
+class ConfirmedRefusal(BridgeError):
+    """A locally verified observation of revoked access or a replaced machine."""
+
+
+class InventoryReadError(BridgeError):
+    """Preserve the inventory error behind the public verification diagnostic."""
+
+
+DENIED_RPC = {"7", "16", "PERMISSION_DENIED", "UNAUTHENTICATED"}
+ABSENT_RPC = {"5", "NOT_FOUND"}
+REJECTED_RPC = {
+    "3",
+    "6",
+    "9",
+    "11",
+    "12",
+    "INVALID_ARGUMENT",
+    "ALREADY_EXISTS",
+    "FAILED_PRECONDITION",
+    "OUT_OF_RANGE",
+    "UNIMPLEMENTED",
+}
+
+
+def definitive_rpc_refusal(exc):
+    rpc = str(getattr(exc, "rpc_code", "") or "").upper()
+    return rpc in DENIED_RPC or rpc in ABSENT_RPC or rpc in REJECTED_RPC
+
+
+def classify_failure(exc, *, scope="proof"):
+    """Classify an exception or HTTP error status for the sampled resource."""
+    if scope == "local" or getattr(exc, "local_rendezvous_store", False) or isinstance(exc, ObservationConflict):
+        return Outcome.UNKNOWN
+    if isinstance(exc, InventoryReadError) and exc.__cause__ is not None:
+        return classify_failure(exc.__cause__, scope=scope)
+    status = getattr(exc, "status_code", None) or getattr(getattr(exc, "response", None), "status_code", None)
+    if isinstance(exc, int):
+        status = exc
+    elif isinstance(exc, HTTPError):
+        status = exc.code
+    rpc = str(getattr(exc, "rpc_code", "") or "").upper()
+    code = getattr(exc, "code", None)
+    if isinstance(exc, AuthError) and code in {"refresh_busy", "refresh_timeout"} and not status and not rpc:
+        return Outcome.TRANSIENT
+    if isinstance(exc, (AuthError, CloudEnvExpiredError)) or rpc in DENIED_RPC or status in (401, 403):
+        return Outcome.REFUSED
+    if rpc in ABSENT_RPC or status in (404, 410):
+        return Outcome.UNKNOWN if scope == "file" else Outcome.REFUSED
+    if rpc in REJECTED_RPC:
+        return Outcome.REFUSED if scope == "proof" else Outcome.UNKNOWN
+    if rpc in {
+        "4",
+        "8",
+        "10",
+        "13",
+        "14",
+        "DEADLINE_EXCEEDED",
+        "RESOURCE_EXHAUSTED",
+        "ABORTED",
+        "INTERNAL",
+        "UNAVAILABLE",
+    }:
+        return Outcome.TRANSIENT
+    if code in {
+        "timeout_error",
+        "cloud_env_connecting",
+        "cloud_env_offline",
+        "cloud_env_busy",
+        "upstream_unavailable",
+        "turn_timeout",
+    } or getattr(exc, "local_deadline", False):
+        return Outcome.TRANSIENT
+    if isinstance(status, int):
+        if status in (408, 409, 425, 429) or 500 <= status < 600:
+            return Outcome.TRANSIENT
+        return Outcome.UNKNOWN
+    if isinstance(
+        exc,
+        (
+            TimeoutError,
+            ConnectionError,
+            httpx.TransportError,
+            subprocess.TimeoutExpired,
+            URLError,
+            http.client.HTTPException,
+        ),
+    ):
+        return Outcome.TRANSIENT
+    if isinstance(exc, socket.gaierror) and exc.errno == socket.EAI_AGAIN:
+        return Outcome.TRANSIENT
+    if isinstance(exc, OSError) and exc.errno in (
+        errno.ENETUNREACH,
+        errno.EHOSTUNREACH,
+        errno.ENETDOWN,
+        errno.ETIMEDOUT,
+    ):
+        return Outcome.TRANSIENT
+    if isinstance(exc, (AsbRpcError, BackendError)):
+        if exc.__cause__ is not None:
+            return classify_failure(exc.__cause__, scope=scope)
+        return Outcome.UNKNOWN
+    if scope == "proof" and (
+        isinstance(exc, ConfirmedRefusal)
+        or isinstance(exc, BridgeError)
+        and code in {"environment_unverified", "environment_replaced", "cloud_env_expired"}
+    ):
+        return Outcome.REFUSED
+    return Outcome.UNKNOWN

@@ -10,7 +10,16 @@ import shlex
 import time
 from collections import Counter
 
-from .cloud_worker_env import ConfigService, _field, _pending_record, _snapshot_pending, is_ready, read_selection
+from .cloud_worker_env import (
+    SHARE_PRIVATE,
+    ConfigService,
+    _field,
+    _pending_record,
+    _snapshot_pending,
+    is_ready,
+    read_selection,
+)
+from .compute_errors import ConfirmedRefusal
 from .container_lock import ContainerLock, compute_root
 from .dots_workers import worker_key
 from .env_access import Environments
@@ -41,15 +50,67 @@ def _display_command(argv):
     return dict(action=powershell, action_shell="powershell", action_cmd=cmd)
 
 
+def _lease_status(manager, handle, lease):
+    from .compute_admission import AdmissionEvidence, authority_check
+
+    with authority_check(manager, handle, lease, locked=False):
+        status = manager.service.status(lease["environment_id"], timeout=10)
+    if "admission" in lease.get("compute", {}) and status.get("phase") == "deleted":
+        refusal = ConfirmedRefusal("Original compute draft was deleted.")
+        AdmissionEvidence.failed(lease["compute"], refusal).commit_read(manager, handle, lease)
+    return status
+
+
+def _configuration_ownership(manager, handle, lease, configs):
+    from .compute_admission import AdmissionEvidence
+    from .compute_draft import check_binding, field, require
+
+    config, env, draft = (lease.get(k) for k in ("environment_config_id", "environment_id", "draft_id"))
+    published = lease["compute"]["publication"]
+    version = published.get("version")
+    for cfg in configs:
+        if cfg.get("id") != config:
+            continue
+        try:
+            require(field(cfg, "is_owner", True) is True, "Configuration owner changed.")
+            for key, expected in (
+                ("share_settings", SHARE_PRIVATE),
+                ("version_id", version),
+                ("latest_ready_version_id", version),
+                ("name", published.get("name")),
+                ("status", "ready"),
+            ):
+                if expected is not None:
+                    require(field(cfg, key, expected) == expected, "Configuration ownership or publication changed.")
+            revision = published.get("revision")
+            require(str(field(cfg, "version_revision", revision)) == str(revision), "Configuration revision changed.")
+            check_binding(cfg, config, env, draft)
+            current = cfg.get("draft")
+            if current is not None:
+                check_binding(current, config, env, draft)
+                require(
+                    field(current, "id", draft) == draft and field(current, "base_version_id", version) == version,
+                    "Configuration draft changed.",
+                )
+        except BridgeError as refusal:
+            AdmissionEvidence.failed(lease["compute"], refusal).commit_read(manager, handle, lease)
+            return True
+    return False
+
+
 def inventory(home, backend, asb, *, offline=False, configurations_only=False):
     root = home / ".dot_bridge"
     rows = []
     errors = {}
+    error_classes = {}
 
     def read(source, load, default):
         try:
             return load()
-        except (BridgeError, OSError, ValueError, KeyError, TypeError) as exc:
+        except Exception as exc:
+            from .compute_errors import classify_failure
+
+            error_classes[source] = classify_failure(exc, scope="inventory").value
             errors[source] = getattr(exc, "code", "unreadable")
             return default
 
@@ -73,7 +134,27 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
         }
         selected_id = selection
         local_ids.add(pending.get("config"))
-        configs = read("configurations", lambda: ConfigService(asb).list(), [])
+        samples = read("leases", lambda: manager.records(errors=errors), {})
+        candidates = {
+            handle: lease
+            for handle, lease in samples.items()
+            if account
+            and lease.get("account") == account.name
+            and "admission" in lease.get("compute", {})
+            and lease.get("environment_config_id")
+        }
+
+        def observe(page):
+            for handle, lease in tuple(candidates.items()):
+                if read(
+                    "configuration ownership " + handle,
+                    lambda handle=handle, lease=lease: _configuration_ownership(manager, handle, lease, page),
+                    False,
+                ):
+                    del candidates[handle]
+
+        configs = read("configurations", lambda: ConfigService(asb).list(on_page=observe), [])
+        observe(configs)
         owned_matches = [
             cfg for cfg in configs if selection and selection == cfg.get("name") and _field(cfg, "is_owner") is True
         ]
@@ -100,7 +181,13 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
         for row in rows:
             if row["action_argv"]:
                 row.update(_display_command(row["action_argv"]))
-        return dict(status="partial" if errors else "complete", configurations=rows, count=len(rows), errors=errors)
+        return dict(
+            status="partial" if errors else "complete",
+            configurations=rows,
+            count=len(rows),
+            errors=errors,
+            error_classes=error_classes,
+        )
 
     bindings = {}
     agents = {}
@@ -240,7 +327,7 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
         current = False
         if not offline and lease.get("environment_id") and account and lease.get("account") == account.name:
             status = read(
-                "lease " + handle, lambda lease=lease: manager.service.status(lease["environment_id"], timeout=10), {}
+                "lease " + handle, lambda handle=handle, lease=lease: _lease_status(manager, handle, lease), {}
             )
             current = bool(status.get("phase"))
             phase = status.get("phase") or phase
@@ -390,5 +477,6 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
         ),
         resources=rows,
         errors=errors,
+        error_classes=error_classes,
         configurations_source="skipped_offline" if offline else "profile-linked service configurations",
     )

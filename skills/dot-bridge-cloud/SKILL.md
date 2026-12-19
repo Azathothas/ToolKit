@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Manage cloud workers and snapshots. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check slot lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=4129512fe45820537d3ca251fe78bef27d168d18e17c16b7566b4dc817118b92 -->
+<!-- bridge-sha256: PinnedSha256=e4ac5cb08c826c85446a13fa74b7a1d7e771412cce88dfbf277767cda9718746 -->
 
 # dot-bridge-cloud
 
@@ -446,7 +446,7 @@ dot_bridge compute ssh HANDLE -- id -un
 | --- | --- | --- |
 | `--host` | `optional` | `Connect to the certified container control plane.` |
 | `HANDLE` | `required` | `The compute lease handle.` |
-| `--route {auto,portal,tailnet}` | `optional, default auto` | `Select a verified SSH route.` |
+| `--route {auto,portal,tailnet,rendezvous}` | `optional, default auto` | `Select a verified SSH route.` |
 
 ### compute attach
 
@@ -459,11 +459,11 @@ dot_bridge compute attach HANDLE
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `HANDLE` | `required` | `The compute lease handle.` |
-| `--route {auto,portal,tailnet}` | `optional, default auto` | `Select a verified SSH route.` |
+| `--route {auto,portal,tailnet,rendezvous}` | `optional, default auto` | `Select a verified SSH route.` |
 
 ### compute proxy
 
-`OpenSSH ProxyCommand used by compute ssh: copy stdio over the lease's owner portal.`
+`OpenSSH ProxyCommand for the lease owner portal or the optional rendezvous route.`
 
 ```sh
 dot_bridge compute proxy HANDLE.dbr
@@ -472,6 +472,7 @@ dot_bridge compute proxy HANDLE.dbr
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--host` | `optional` | `Select the certified container listener.` |
+| `--route {portal,rendezvous}` | `optional, default portal` | `route` |
 | `HANDLE` | `required` | `The compute lease handle, or HANDLE.dbr.` |
 
 ### compute known-host
@@ -493,6 +494,10 @@ dot_bridge compute known-host HANDLE.dbr
 ```sh
 dot_bridge compute ssh-config
 ```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `--route {auto,portal,tailnet,rendezvous}` | `optional, default auto` | `route` |
 
 ### compute ls
 

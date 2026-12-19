@@ -17,6 +17,7 @@ from dot_bridge import cloud_worker_env as cloud
 from dot_bridge import compute_draft as compute
 from dot_bridge import compute_portal
 from dot_bridge import env_access as env
+from dot_bridge.cloud_worker_env import ConfigService
 from dot_bridge.errors import BridgeError
 
 HANDLE = "env-" + "a" * 32
@@ -1016,3 +1017,180 @@ def test_existing_plain_publication_selects_bound_relay(lease, monkeypatch):
     monkeypatch.setattr(f.m, "_wait", lambda *a, **kw: {"phase": "deleted"})
     retired, code = life.command(f.m, "down", HANDLE)
     assert code == 0 and retired["retirement"]["lease_absent"]
+
+
+@pytest.mark.parametrize("revision", ["9cdc862", "fbac9fc", "8f44097"])
+def test_bound_recipe_survives_install(lease, monkeypatch, tmp_path, revision):
+    import io
+    import subprocess
+    import sys
+    import zipfile
+
+    # Render with both the sources and payload list actually shipped at the revision.
+    project = "scripts/dot_bridge"
+    archive = subprocess.check_output(
+        ["git", "archive", "--format=zip", revision, project + "/cloud_worker", project + "/src"]
+    )
+    zipfile.ZipFile(io.BytesIO(archive)).extractall(tmp_path)
+    previous = tmp_path / project
+    script = (
+        "import sys,json; from pathlib import Path; sys.path.insert(0,sys.argv[1]); "
+        "from dot_bridge.cloud_worker_env import build_spec; s=build_spec(Path(sys.argv[2])); "
+        "print(json.dumps([s.install_script,s.start_skill]))"
+    )
+    install, start = json.loads(
+        subprocess.check_output([sys.executable, "-IB", "-c", script, previous / "src", previous / "cloud_worker"])
+    )
+    recipe = hashlib.sha256(install.encode()).hexdigest()
+    lease.cfg.update(install_script=install, start_skill=start)
+    lease.row["compute"]["publication"]["recipe"] = recipe
+    lease.m._store(HANDLE, lease.row)
+    assert lease.m.target(HANDLE).env_id == "env-id"
+    digest = (previous / "cloud_worker/relay/dbrelay.sha256").read_text().split()[0]
+    assert any(digest in call.args[1] for call in lease.m.service.execute.call_args_list)
+    configs = [dict(lease.cfg, name=name, draft=None) for name in (cloud.CONFIG_NAME, "dot-bridge vm-pool 2")]
+    configs[1]["id"] = "asenvcfg_pool"
+    selector = cloud.ConfigService(Mock())
+    monkeypatch.setattr(selector, "list", lambda: configs)
+    assert selector.draft_candidates() == [cfg["id"] for cfg in configs]
+    monkeypatch.setattr(lease.m, "_wait", lambda *a, **kw: {"phase": "deleted"})
+    assert lease.m.stop(HANDLE)["phase"] == "deleted"
+
+
+def test_retirement_keeps_deleted_observation_when_onboarding_times_out(lease):
+    row = lease.row
+    row["compute"].update(admission="admitted", proof={"nonce": "old"}, tickets={"old": {}})
+    lease.m._store(HANDLE, row)
+    lease.m.service.status.return_value = {"phase": "deleted"}
+    lease.service._call.side_effect = TimeoutError("onboarding unavailable")
+    with pytest.raises(TimeoutError), lease.m._operation(HANDLE):
+        compute.retirement_proof(lease.m, HANDLE, row)
+    member = lease.m.record(HANDLE)["compute"]
+    assert member["admission_revision"] == 1
+    assert "proof" not in member and "tickets" not in member
+
+
+@pytest.mark.parametrize(
+    "code,invalidates", [("PERMISSION_DENIED", True), ("UNAVAILABLE", False), ("NOT_FOUND", False)]
+)
+def test_bound_environment_read_refusal(lease, code, invalidates):
+    from dot_bridge.errors import AsbRpcError
+
+    lease.row["compute"].update(admission="admitted", proof={"nonce": "sample"}, tickets={"sample": {}})
+    lease.m._store(HANDLE, lease.row)
+    target = lease.m.target(HANDLE)
+    access = env.EnvAccess(lease.m.home, lease.m.asb, target)
+    lease.m.asb.unary.side_effect = AsbRpcError("fixture read", rpc_code=code)
+    with pytest.raises(AsbRpcError):
+        access.service.read_file(target.env_id, "/workspace/sample")
+    member = lease.m.record(HANDLE)["compute"]
+    assert member.get("admission_revision", 0) == int(invalidates)
+    assert ("proof" in member) == ("tickets" in member) == (not invalidates)
+
+
+@pytest.mark.parametrize("observation", ["deleted", "foreign", "draft", "absent"])
+def test_live_inventory_fences_only_explicit_lease_evidence(lease, monkeypatch, observation):
+    from dot_bridge import owned_compute
+
+    row = lease.row
+    row["compute"].update(admission="admitted", proof={"nonce": "sample"}, tickets={"sample": {}})
+    lease.m._store(HANDLE, row)
+    monkeypatch.setattr(owned_compute, "Environments", lambda *args: lease.m)
+    monkeypatch.setattr(owned_compute, "compute_root", lambda *args: lease.m.home / row["account"])
+    monkeypatch.setattr(owned_compute, "ConfigService", lambda *args: lease.service)
+    config = {"id": row["environment_config_id"]}
+    if observation == "deleted":
+        lease.m.service.status.return_value = {"phase": "deleted"}
+    elif observation == "foreign":
+        config["is_owner"] = False
+    elif observation == "draft":
+        config["draft"] = {"id": "another-draft"}
+    lease.service.list.return_value = [] if observation == "absent" else [config]
+    owned_compute.inventory(lease.m.home, lease.backend, lease.m.asb, configurations_only=observation != "deleted")
+    member = lease.m.record(HANDLE)["compute"]
+    assert member.get("admission_revision", 0) == int(observation != "absent")
+    assert ("proof" in member) == ("tickets" in member) == (observation == "absent")
+
+
+def _sample_admission(lease):
+    row = lease.row
+    row["compute"].update(admission="admitted", proof={"nonce": "sample"}, tickets={"sample": {}})
+    lease.m._store(HANDLE, row)
+
+
+def _assert_sample(lease, invalidated):
+    member = lease.m.record(HANDLE)["compute"]
+    assert member.get("admission_revision", 0) == int(invalidated)
+    assert ("proof" in member) == ("tickets" in member) == (not invalidated)
+
+
+@pytest.mark.parametrize("status", [403, 401, 503])
+def test_direct_environment_http_decoder(lease, monkeypatch, status):
+    from dot_bridge.asb import AsbClient
+    from dot_bridge.errors import AsbRpcError, AuthError, UpstreamForbidden
+    from dot_bridge.upstream import retry_operation
+
+    _sample_admission(lease)
+    target = lease.m.target(HANDLE)
+    transport = httpx.MockTransport(
+        lambda req: httpx.Response(status, json={"error": {"code": "PERMISSION_DENIED"}} if status == 403 else {})
+    )
+    with httpx.Client(transport=transport) as http:
+        adapter = AsbClient(lease.m.asb.auth, http_client=http)
+        monkeypatch.setattr(adapter, "_headers", lambda **kw: ({}, "fixture"))
+        target.service.asb = adapter
+        with retry_operation(), pytest.raises({401: AuthError, 403: UpstreamForbidden, 503: AsbRpcError}[status]):
+            target.service.read_file(target.env_id, "/workspace/file")
+    _assert_sample(lease, status != 503)
+
+
+def test_target_computer_timeout_preserves_admission(lease):
+    _sample_admission(lease)
+    lease.backend.list_computers.side_effect = TimeoutError("inventory")
+    with pytest.raises((BridgeError, TimeoutError)):
+        lease.m.target(HANDLE)
+    _assert_sample(lease, False)
+
+
+@pytest.mark.parametrize("partial", [False, True])
+@pytest.mark.parametrize(
+    "conflict", [{"versionRevision": "999"}, {"draft": {"baseVersionId": "other"}}, {"is_owner": 1}]
+)
+def test_inventory_commits_matching_page(lease, monkeypatch, partial, conflict):
+    from dot_bridge import owned_compute
+
+    # Other inventory tests substitute the service at import time. Exercise the real page decoder here.
+    monkeypatch.setattr(owned_compute, "ConfigService", ConfigService)
+    _sample_admission(lease)
+    monkeypatch.setattr(owned_compute, "Environments", lambda *args: lease.m)
+    monkeypatch.setattr(owned_compute, "compute_root", lambda *args: lease.m.home / lease.row["account"])
+    first = {"data": [{"id": lease.row["environment_config_id"], **conflict}], "next_cursor": "more" if partial else ""}
+    lease.m.asb.unary.side_effect = [first, TimeoutError("next page")]
+    result = owned_compute.inventory(lease.m.home, lease.backend, lease.m.asb, configurations_only=True)
+    assert lease.m.asb.unary.call_count == (2 if partial else 1)
+    assert ("configurations" in result["errors"]) == partial
+    _assert_sample(lease, True)
+
+
+@pytest.mark.parametrize("body_failure", ["encoding", "disconnect"])
+def test_direct_environment_keeps_refusal_headers(lease, monkeypatch, body_failure):
+    from dot_bridge.asb import AsbClient
+    from dot_bridge.errors import BackendError
+
+    class BrokenBody(httpx.SyncByteStream):
+        def __iter__(self):
+            raise httpx.ReadError("interrupted error body")
+            yield  # pragma: no cover
+
+    _sample_admission(lease)
+    target = lease.m.target(HANDLE)
+    headers = {"content-encoding": "unexpected"} if body_failure == "encoding" else {}
+    transport = httpx.MockTransport(lambda req: httpx.Response(403, headers=headers, stream=BrokenBody()))
+    with httpx.Client(transport=transport) as http:
+        adapter = AsbClient(lease.m.asb.auth, http_client=http)
+        monkeypatch.setattr(adapter, "_headers", lambda **kw: ({}, "fixture"))
+        target.service.asb = adapter
+        with pytest.raises(BackendError) as caught:
+            target.service.read_file(target.env_id, "/workspace/file")
+    assert caught.value.status_code == 403
+    _assert_sample(lease, True)

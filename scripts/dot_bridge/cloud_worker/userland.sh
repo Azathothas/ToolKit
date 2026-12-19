@@ -29,7 +29,7 @@ TAG=tag:dot-cloud-workers
 mkdir -p "$BIN" "$OPT" "$SHARE/installed" "$STATE" "$CACHE" || exit 1
 # Every tool this setup runs keeps its own config, caches and data in compute's state directory, never in
 # the platform's dot directories (Go writes telemetry on every invocation otherwise).
-account_xdg_config=${XDG_CONFIG_HOME:-}
+account_xdg_config=${XDG_CONFIG_HOME:-$HOME/.config}
 . "$CW_DIR/isolate.sh" && cw_isolate "$STATE/xdg" || exit 1
 # Marks the start of this bake, so a check can list anything written since in the platform's directories.
 : > "$STATE/bake-started"
@@ -157,8 +157,12 @@ git_defaults() { # only where the account has no value; never a name or an email
     k=${kv%%=*} v=${kv#*=}
     # Written to ~/.gitconfig explicitly: --global would otherwise edit the platform's XDG git config when
     # only that file exists. Git reads both.
-    XDG_CONFIG_HOME=$account_xdg_config git config --get "$k" >/dev/null 2>&1 && continue
-    [ "$?" -eq 1 ] || return 1
+    # Suppress repository discovery while retaining the system, account and command scopes.
+    if GIT_DIR=/dev/null XDG_CONFIG_HOME="$account_xdg_config" git config --includes --get "$k" >/dev/null; then
+      continue
+    else
+      [ "$?" -eq 1 ] || return 1
+    fi
     # A symlinked ~/.gitconfig may point into the platform's XDG config; Git writes through the link.
     [ -L "$HOME/.gitconfig" ] && continue
     git config --file "$HOME/.gitconfig" "$k" "$v"
@@ -167,7 +171,7 @@ git_defaults() { # only where the account has no value; never a name or an email
 
 compute_tools() {
   build=$(mktemp -d)
-  cp "$CW_DIR"/main.go "$CW_DIR"/go.mod "$CW_DIR"/dbrelay.sha256 "$build/"
+  cp "$CW_DIR"/main.go "$CW_DIR"/session.go "$CW_DIR"/ws_dial.go "$CW_DIR"/go.mod "$CW_DIR"/dbrelay.sha256 "$build/"
   (cd "$build" && sh "$CW_DIR/build-relay.sh")
   install -m 755 "$build/dbrelay" "$BIN/dbrelay"
   install -m 644 "$CW_DIR/lease-sshd.conf" "$CW_DIR/lease-sshd.py" "$CW_DIR/isolate.sh" "$SHARE/"
