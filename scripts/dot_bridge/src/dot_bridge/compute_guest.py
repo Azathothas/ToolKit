@@ -76,7 +76,8 @@ for name,digest in json.loads(sys.argv[2]).items():
     info=path.lstat()
     if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o022 or info.st_uid != os.getuid():
         raise ValueError("invalid guest kit file")
-    if hashlib.sha256(path.read_bytes()).hexdigest()!=digest: raise ValueError("guest kit changed")
+    allowed = digest if isinstance(digest, list) else [digest]
+    if hashlib.sha256(path.read_bytes()).hexdigest() not in allowed: raise ValueError("guest kit changed")
 import runpy
 sys.argv=[str(root/"guest_up.py"),*sys.argv[3:],"--lease",sys.argv[1]]
 runpy.run_path(str(root/"guest_up.py"))["main"](receipt=True)
@@ -90,6 +91,14 @@ def control(manager, worker, row, action, *options):
     )
     local(manager, worker, row)
     hashes = {name: hashlib.sha256(data).hexdigest() for name, data in payload().items()}
+    from .compute_draft import DUAL_PLANE_RECIPE
+
+    if (row["compute"].get("publication") or {}).get("recipe") == DUAL_PLANE_RECIPE:
+        for name, digest in {
+            "portal.py": "4eb1bc2e99eb4eb8a604db95db36a4c47432b8cee1d595ea57e1063db2b354c9",
+            "guest_up.py": "d51aa911eb96c9df262400016f23ac30b380e4c00dbd7b11d0db9591f29c067e",
+        }.items():
+            hashes[name] = [hashes[name], digest]
     argv = ["python3", "-IB", "-c", VERIFY, worker, json.dumps(hashes), action, *options]
     data = json.loads(execute(manager, row, argv, 2100 if action in {"up", "restart"} else 180))
     require(isinstance(data, dict), "Invalid guest kit response.")

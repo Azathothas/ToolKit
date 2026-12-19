@@ -245,10 +245,10 @@ def setup(manager, worker, row):
     if "guest_options" in row["compute"]:
         platform_key = access(manager, worker, row, refresh_guest=True)
         from . import compute_guest
-        from .compute_draft import prior_recipe
+        from .compute_draft import legacy_guest_relay
 
         compute_guest.setup(manager, worker, row, platform_key)
-        if prior_recipe(row["compute"]):
+        if legacy_guest_relay(row["compute"]):
             return
         return setup_container(manager, worker, row, platform_key, host_plane=True)
     return setup_container(manager, worker, row, access(manager, worker, row))
@@ -256,7 +256,20 @@ def setup(manager, worker, row):
 
 def setup_container(manager, worker, row, platform_key, *, host_plane=False):
     public = compute_keys.identity(manager.home, worker)
-    receipt = json.loads(shell(manager, row, ["sh", "-c", START, "_", worker, public]))
+    from .compute_draft import prior_recipe
+
+    if prior_recipe(row["compute"]):
+        from .cloud_worker_env import SOURCE_DIR
+
+        source = (SOURCE_DIR / "lease-sshd.py").read_text(encoding="utf8")
+        original = (
+            "from pathlib import Path\n"
+            '__file__ = str(Path.home() / ".local/share/dot-bridge-cloud-worker/lease-sshd.py")\n'
+        )
+        argv = ["/usr/bin/python3", "-IB", "-c", original + source, worker, public]
+    else:
+        argv = ["sh", "-c", START, "_", worker, public]
+    receipt = json.loads(shell(manager, row, argv))
     host = receipt["host_key"]
     host_pin = compute_keys.fingerprint(host)
     if host_plane:
@@ -314,11 +327,11 @@ def start_portal(manager, worker, row):
     port = compute_transport.port_number(row)
     info = row["compute"]["ssh"]
     if "guest_options" in row["compute"]:
-        from .compute_draft import prior_recipe
+        from .compute_draft import legacy_guest_relay
         from .compute_guest import KIT, execute
 
         host_options = []
-        if not prior_recipe(row["compute"]):
+        if not legacy_guest_relay(row["compute"]):
             endpoint = row["compute"]["host_ssh"]
             host_options = [str(endpoint["port"]), str(endpoint["pid"]), endpoint["birth"]]
         execute(

@@ -38,6 +38,32 @@ def private_dir(path):
     return path
 
 
+def open_log(root, name):
+    with_directory = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    directory = os.open(root, with_directory)
+    try:
+        parent = os.fstat(directory)
+        if parent.st_uid != os.getuid() or parent.st_mode & 0o022:
+            raise ValueError("unsafe log directory")
+        flags = os.O_APPEND | os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        fd = os.open(name, flags, 0o600, dir_fd=directory)
+        try:
+            info = os.fstat(fd)
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_nlink != 1
+                or info.st_uid != os.getuid()
+                or info.st_mode & 0o077
+            ):
+                raise ValueError("unsafe lease log")
+            return os.fdopen(fd, "ab")
+        except BaseException:
+            os.close(fd)
+            raise
+    finally:
+        os.close(directory)
+
+
 def write(path, value):
     fd, temp = tempfile.mkstemp(dir=path.parent)
     try:
@@ -139,7 +165,7 @@ def start(handle, client):
         argv = [SSHD, "-f", str(config)]
         subprocess.run([*argv, "-t"], check=True, stdin=subprocess.DEVNULL)
         if not probe(port, pub):
-            with (work / "sshd.log").open("ab") as log:
+            with open_log(work, "sshd.log") as log:
                 proc = subprocess.Popen(
                     [*argv, "-D", "-e"],
                     stdin=subprocess.DEVNULL,
