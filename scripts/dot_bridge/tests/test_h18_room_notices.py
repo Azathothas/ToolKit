@@ -17,6 +17,7 @@ THROUGHPUT = "orbit_subagent_throughput_limit"
         ([DAILY, THROUGHPUT], []),
         ([THROUGHPUT, DAILY], []),
         ([THROUGHPUT, DAILY, "third_notice"], []),
+        ([THROUGHPUT, DAILY, THROUGHPUT], []),
         ([None, DAILY], []),
         ([DAILY, None], []),
         ([None], []),
@@ -60,7 +61,8 @@ def test_room_batch(tmp_path, rows, push, project):
     else:
         assert (result["status"], result["complete"], result.get("error_code")) == ("completed", True, None)
         assert result["text"] == "reply"
-    assert set(result.get("server_notices", [])) == notices
+    expected = [code for code in push if code not in rows] + [code for code in rows if code]
+    assert result.get("server_notices", []) == expected
 
 
 @pytest.mark.parametrize("reverse", [False, True])

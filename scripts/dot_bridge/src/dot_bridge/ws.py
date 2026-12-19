@@ -755,13 +755,14 @@ def _push_notice(ev: PushEvent) -> _PushNotice:
 
 def _post_notices(messages, pushes, root, *, legacy_direct=False):
     accepted = {m["id"] for m in messages if m.get("is_from_dot") and isinstance(m.get("id"), str)}
-    codes = [
+    push_codes = [
         notice.code
         for notice in pushes
         if _matches_turn(notice.references, root, accepted, scoped=False, legacy_direct=legacy_direct)
     ]
-    codes.extend(m["server_notice"] for m in messages if m.get("server_notice"))
-    return list(dict.fromkeys(codes))
+    # A GET can repeat a push or contain several distinct messages with the same notice.
+    message_codes = [m["server_notice"] for m in messages if m.get("server_notice")]
+    return [code for code in dict.fromkeys(push_codes) if code not in message_codes] + message_codes
 
 
 def primary_room_notice(codes):
@@ -1261,7 +1262,7 @@ def wait_for_room_turn(
         observed = _post_notices(result.messages, snap.push_notices, message_id)
         if snap.server_notice and not snap.push_notices:
             observed.insert(0, snap.server_notice)
-        result.server_notices = list(dict.fromkeys([*prior_notices, *observed]))
+        result.server_notices = [code for code in prior_notices if code not in observed] + observed
         result.server_notice = primary_room_notice(result.server_notices)
         result.reply_range_verified = complete
         result.error_code = code
