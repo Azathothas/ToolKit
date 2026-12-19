@@ -17,6 +17,8 @@ class ResourceHook(BuildHookInterface):
         for resource in ("setup.sh", "kit.pin", "IMAGE-CONTRACT.md", "image/build.sh", "net/build.sh"):
             if not (vm / resource).is_file():
                 raise ValueError(f"Missing guest VM resource: {resource}")
+        if not (vm.parent / "stock-tools.json").is_file():
+            raise ValueError("Missing stock-tools.json. Restore the packaged guest inventory before building.")
         if (root / "src/dot_bridge/data").is_dir():
             return  # Building the self-contained sdist.
         sources = {

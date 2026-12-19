@@ -452,4 +452,13 @@ def test_stock_guest_readiness_and_ssh_use_measured_release_tools(lease, monkeyp
     report = admission.derive(lease.m, HANDLE, committed)
     assert (report["state"] == "ready") == ready
     assert bool(report["ssh_argv"]) == ready
+    if damaged:
+        assert damaged in report["detail"] and report["error_class"] == "definitive_refusal"
     assert report["engine_fallback"] == {"preferred": "inproc", "selected": "smp"}
+
+
+def test_staged_guest_ca_must_match_published_pin(lease, monkeypatch):
+    monkeypatch.setattr(guest, "execute", Mock(side_effect=["1" * 64, "2" * 64]))
+    monkeypatch.setattr(guest.compute_keys, "identity", lambda *a: "fixture-public")
+    with pytest.raises(BridgeError, match="CA pin differs"):
+        guest.prepare(lease.m, HANDLE, lease.row, "podnet")

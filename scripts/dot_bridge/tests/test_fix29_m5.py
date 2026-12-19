@@ -224,7 +224,10 @@ def test_no_workspace_sharing_endpoints():
         r"\b\w*Service/\w*shar(?:e|ing)|\b\w*Shar(?:e|ing)\w*Service/"
     )
 
-    anchor = "/usr/local/share/ca-certificates/compute-proxy.crt"
+    anchors = {
+        "/usr/local/share/ca-certificates/compute-proxy.crt",
+        "/usr/local/share/ca-certificates/environment-proxy-ca.crt",
+    }
 
     def endpoint_violations(tree):
         local_paths = {
@@ -235,7 +238,7 @@ def test_no_workspace_sharing_endpoints():
             and node.func.id == "Path"
             and len(node.args) == 1
             and isinstance(node.args[0], ast.Constant)
-            and node.args[0].value == anchor
+            and node.args[0].value in anchors
         }
         return [
             node.lineno
@@ -246,8 +249,9 @@ def test_no_workspace_sharing_endpoints():
             and forbidden.search(node.value)
         ]
 
-    assert not endpoint_violations(ast.parse(f"Path({anchor!r})"))
-    assert endpoint_violations(ast.parse(f"request({anchor!r})"))
+    for anchor in anchors:
+        assert not endpoint_violations(ast.parse(f"Path({anchor!r})"))
+        assert endpoint_violations(ast.parse(f"request({anchor!r})"))
     for path in package.rglob("*.py"):
         violations = endpoint_violations(ast.parse(path.read_text(encoding="utf-8")))
         assert not violations, (path, violations)

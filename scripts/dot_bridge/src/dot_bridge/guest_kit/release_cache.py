@@ -91,6 +91,9 @@ def bake_router(directory, manifest):
     target.chmod(0o700)
 
 
+PLATFORM_CA = Path("/usr/local/share/ca-certificates/environment-proxy-ca.crt")
+
+
 def default_inputs(directory, tool_pins):
     base = "https://github.com/PodUtils/static-pkgs/releases/download/e2fsprogs-1.47.4.2/"
     for name in ("debugfs", "e2fsck", "resize2fs"):
@@ -104,8 +107,7 @@ def default_inputs(directory, tool_pins):
     if not (directory / "proxy-ca.pem").exists():
         # Use the dedicated snapshot's configured public trust anchor. A bundle
         # with multiple anchors requires an explicit operator selection.
-        platform_ca = Path("/usr/local/share/ca-certificates/environment-proxy-ca.crt")
-        source = platform_ca if platform_ca.is_file() else os.environ.get("SSL_CERT_FILE")
+        source = PLATFORM_CA if PLATFORM_CA.is_file() else os.environ.get("SSL_CERT_FILE")
         if not source or not Path(source).is_file():
             raise ValueError(
                 "Missing proxy-ca.pem. Supply proxy-ca.pem and its DER proxy-ca.sha256 with --guest-inbox."

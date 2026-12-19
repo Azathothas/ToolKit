@@ -162,6 +162,46 @@ def boot(network, config):
     return check_guest(network, config)
 
 
+def retire_legacy_forward():
+    """Retire the previous release's exact SSH client in this lease's PID namespace."""
+    import signal
+
+    if os.getpid() > 2 or Path.cwd() != LEASE or Path("/kit") != HERE:
+        raise RuntimeError("cannot verify the guest proxy namespace")
+    ssh_binary = Path("/usr/bin/ssh")
+    before = [
+        str(ssh_binary),
+        *ssh_client.strict_options(LEASE / "known_hosts"),
+        "-i",
+        str(VM / "key"),
+        "-p",
+        "2022",
+        "-o",
+        "ExitOnForwardFailure=yes",
+        "-fNT",
+        "-R",
+    ]
+    for proc in Path("/proc").iterdir():
+        if not proc.name.isdecimal():
+            continue
+        try:
+            fd = os.pidfd_open(int(proc.name))
+        except ProcessLookupError:
+            continue
+        try:
+            if not (proc / "exe").samefile(ssh_binary):
+                continue
+            argv = os.fsdecode((proc / "cmdline").read_bytes()).rstrip("\0").split("\0")
+            if argv[:-2] == before and argv[-1] == "root@127.0.0.1" and argv[-2].startswith("127.0.0.1:3128:"):
+                signal.pidfd_send_signal(fd, signal.SIGTERM)
+                return True
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            continue
+        finally:
+            os.close(fd)
+    return False
+
+
 def start_forward():
     from urllib.parse import urlsplit
 
@@ -172,7 +212,8 @@ def start_forward():
         raise ValueError("passt requires an HTTP forward proxy without URL credentials")
     # Retire only the master bound to our lease-private control socket.
     control_path = str(LEASE / "proxy-ssh.sock")
-    if Path(control_path).is_socket():
+    retired_master = Path(control_path).is_socket()
+    if retired_master:
         retired = subprocess.run(
             ["/usr/bin/ssh", "-F", "/dev/null", "-S", control_path, "-O", "exit", "root@127.0.0.1"],
             capture_output=True,
@@ -191,6 +232,11 @@ def start_forward():
                     pass
                 else:
                     raise RuntimeError("guest proxy master refused to retire")
+    elif ssh("ss -Hltn 'sport = :3128'", capture_output=True, text=True, timeout=5).stdout.strip():
+        retired_master = retire_legacy_forward()
+        if not retired_master:
+            raise RuntimeError("guest proxy port 3128 is occupied by an unverified listener")
+    if retired_master:
         until = time.monotonic() + 10
         while ssh("ss -Hltn 'sport = :3128'", capture_output=True, text=True, timeout=5).stdout.strip():
             if time.monotonic() >= until:
@@ -293,7 +339,7 @@ def supervisor():
                         if active:
                             verify.verify_kit(INBOX, podnet=active == "podnet")
                             check_capacity()
-                            if active == "passt" and (LEASE / "proxy-ssh.sock").is_socket():
+                            if active == "passt":
                                 identity()
                                 start_forward()
                             reply = check_guest(active, settings)
@@ -417,13 +463,14 @@ def spawn(root):
             "--setenv",
             "DOT_BRIDGE_GUEST_HOME",
             str(VM),
-            # Older pinned installers default to this path under HOME. Both paths
-            # refer to the same lease-private disk in the mount namespace.
-            "--bind",
-            str(root / "vm"),
-            str(LEASE / ".colab-vm"),
         ]
     )
+    # The original private installer defaults to a fixed directory beneath HOME.
+    # Mount the compatibility path only for its accepted digest.
+    import hashlib
+
+    if hashlib.sha256((root / "in/setup.sh").read_bytes()).hexdigest() != verify.read_pins()["PIN_SETUP_SH"]:
+        argv.extend(["--bind", str(root / "vm"), str(LEASE / ".colab-vm")])
     for tool in ("debugfs", "e2fsck", "resize2fs"):
         argv.extend(["--ro-bind", str(root / "in" / tool), "/tools/" + tool])
     # Pass proxy settings through the environment so their values are absent from the process command line.

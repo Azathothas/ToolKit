@@ -11,6 +11,7 @@ from pathlib import Path
 
 from .cloud_worker_env import compute_config_name
 from .compute_draft import require
+from .errors import BridgeError, redact_text
 from .guest_kit.verify import accepted, read_pins
 
 _active = ContextVar("compute_guest_bake", default=None)
@@ -25,7 +26,10 @@ VM = Path(__file__).with_name("guest_kit") / "vm"
 
 
 def inputs(folder=None):
-    pins = read_pins()
+    try:
+        pins = read_pins()
+    except FileNotFoundError as exc:
+        raise BridgeError("Missing pins.env. Reinstall the guest package.", code="environment_unverified") from exc
     required = {
         "setup.sh": "SETUP_SH",
         "kit.pin": "KIT_PIN",
@@ -54,7 +58,9 @@ def inputs(folder=None):
         require(hashlib.sha256(data).hexdigest() in allowed, "Guest bake digest mismatch: " + name)
         contents[name] = data
     # This inventory was measured from the pristine, digest-verified release disk.
-    stock = json.loads((VM.parent / "stock-tools.json").read_bytes())
+    stock_file = VM.parent / "stock-tools.json"
+    require(stock_file.is_file(), "Missing stock-tools.json. Reinstall the guest package.")
+    stock = json.loads(stock_file.read_bytes())
     images = [
         line.split()[1]
         for line in contents["kit.pin"].decode("ascii").splitlines()
@@ -169,7 +175,8 @@ else:
 (stage/"bwrap").chmod(0o700)
 subprocess.run([str(stage/"bwrap"),"--unshare-user","--unshare-pid","--ro-bind","/","/","--proc","/proc",
                 "--dev","/dev","--","/usr/bin/true"],check=True)
-subprocess.run([sys.executable,"-IB","-c",sys.argv[3],"--bake",str(stage),sys.argv[4]],check=True)
+result=subprocess.run([sys.executable,"-IB","-c",sys.argv[3],"--bake",str(stage),sys.argv[4]])
+if result.returncode: sys.exit(result.returncode)
 if target.exists():
     import ctypes
     if target.resolve(strict=True) != target or not target.is_dir():
@@ -200,8 +207,6 @@ def inject(service, lease, config_id):
 
     def exec_checked(argv, timeout=120):
         result = service.execute(env, argv, cwd="/workspace", timeout_ms=timeout * 1000)
-        from .errors import redact_text
-
         detail = redact_text(result.get("stderr") or "").strip().splitlines()
         require(
             result.get("exit_code") == 0, "Guest snapshot input staging failed. " + (detail[-1][:300] if detail else "")

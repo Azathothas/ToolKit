@@ -168,6 +168,7 @@ def test_default_bake_materializes_snapshot_inputs(tmp_path, monkeypatch):
         check=True,
         env=conf_env,
     )
+    monkeypatch.setattr(release_cache, "PLATFORM_CA", tmp_path / "absent.crt")
     monkeypatch.setenv("SSL_CERT_FILE", str(ca))
     pins = {name: digest(name.encode()) for name in ("debugfs", "resize2fs", "e2fsck")}
 
@@ -205,3 +206,9 @@ def test_stock_inventory_binds_executables_to_unbooted_image():
         "version": "v24.24.0",
     }
     assert set(declared) == {"git", "jq", "curl", "python3", "tmux", "rsync", "nc", "node"}
+
+
+def test_guest_home_setting_has_no_legacy_alias():
+    legacy = codecs.decode("PBYNO_IZ_UBZR", "rot13")
+    for file in (bake.VM / "setup.sh", bake.VM.parent / "ssh_client.py", bake.VM.parent / "guest_up.py"):
+        assert legacy not in file.read_text()
