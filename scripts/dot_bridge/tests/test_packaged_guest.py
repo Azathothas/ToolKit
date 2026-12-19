@@ -194,6 +194,21 @@ def test_partial_inbox_uses_pinned_release_tools_and_names_missing_ca(tmp_path):
         bake.inputs(tmp_path)
 
 
+def test_bake_names_missing_packaged_helper(tmp_path, monkeypatch):
+    monkeypatch.setattr(bake, "CACHE_PROGRAM", tmp_path / "release_cache.py")
+    with pytest.raises(BridgeError, match=r"Missing release_cache\.py.*Reinstall"):
+        bake.inputs()
+
+
+def test_bake_names_unavailable_pinned_asset(tmp_path, monkeypatch):
+    def unavailable(url, destination):
+        raise subprocess.CalledProcessError(22, "curl")
+
+    monkeypatch.setattr(release_cache, "download", unavailable)
+    with pytest.raises(ValueError, match=r"debugfs-x86_64-Linux-full .*22.*pinned release and retry"):
+        release_cache.default_inputs(tmp_path, {})
+
+
 def test_stock_inventory_binds_executables_to_unbooted_image():
     import json
 

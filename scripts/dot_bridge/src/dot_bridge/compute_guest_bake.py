@@ -24,9 +24,11 @@ def inbox_args():
 
 
 VM = Path(__file__).with_name("guest_kit") / "vm"
+CACHE_PROGRAM = VM.parent / "release_cache.py"
 
 
 def inputs(folder=None):
+    require(CACHE_PROGRAM.is_file(), "Missing release_cache.py. Reinstall the guest package.")
     try:
         pins = read_pins()
     except FileNotFoundError as exc:
@@ -220,7 +222,7 @@ def inject(service, lease, config_id):
                 service.write_file(env, f"{stage}/{name}.{count}", data[offset : offset + 512 * 1024])
                 count += 1
             manifest[name] = [hashlib.sha256(data).hexdigest(), count]
-        cache_program = Path(__file__).with_name("guest_kit").joinpath("release_cache.py").read_text(encoding="utf8")
+        cache_program = CACHE_PROGRAM.read_text(encoding="utf8")
         tool_pins = {name: read_pins()["PIN_" + name.upper()] for name in ("debugfs", "e2fsck", "resize2fs")}
         exec_checked(
             ["python3", "-IB", "-c", FINISH, stage, json.dumps(manifest), cache_program, json.dumps(tool_pins)],

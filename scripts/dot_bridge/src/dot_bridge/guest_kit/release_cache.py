@@ -61,6 +61,20 @@ def download(url, destination):
     )
 
 
+def fetch_release(url, destination, alternate=None):
+    sources = (url, alternate) if alternate else (url,)
+    for source in sources:
+        try:
+            download(source, destination)
+            return
+        except FileNotFoundError as exc:
+            raise ValueError("Missing /usr/bin/curl. Restore curl in the build environment and retry.") from exc
+        except subprocess.CalledProcessError as exc:
+            status = exc.returncode
+    asset = url.rsplit("/", 1)[-1]
+    raise ValueError(f"Could not fetch {asset} (curl exit {status}). Check access to the pinned release and retry.")
+
+
 def bake_router(directory, manifest):
     rows = [line[len("podnet=") :].split() for line in manifest.splitlines() if line.startswith("podnet=")]
     if not rows:
@@ -79,12 +93,7 @@ def bake_router(directory, manifest):
         raise ValueError("invalid alternate podnet release")
     target = directory / "podnet"
     if not target.exists():
-        try:
-            download(primary, target)
-        except subprocess.CalledProcessError:
-            if not any(alternates):
-                raise
-            download(alternates[0], target)
+        fetch_release(primary, target, next(iter(alternates), None))
     with target.open("rb") as stream:
         if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
             raise ValueError("podnet verification failed")
@@ -99,7 +108,7 @@ def default_inputs(directory, tool_pins):
     for name in ("debugfs", "e2fsck", "resize2fs"):
         path = directory / name
         if not path.exists():
-            download(base + name + "-x86_64-Linux-full", path)
+            fetch_release(base + name + "-x86_64-Linux-full", path)
         with path.open("rb") as stream:
             if hashlib.file_digest(stream, "sha256").hexdigest() != tool_pins[name]:
                 raise ValueError("guest filesystem tool digest mismatch: " + name)
@@ -137,7 +146,7 @@ def bake(directory):
     for url, digest in entries.items():
         file = cache / digest
         if not file.exists():
-            download(url, file)
+            fetch_release(url, file)
         with file.open("rb") as stream:
             if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
                 raise ValueError("release verification failed")
