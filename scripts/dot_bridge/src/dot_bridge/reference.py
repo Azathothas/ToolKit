@@ -1782,12 +1782,16 @@ login and transfers pass verification. Automatic fallback probes before sending 
 Use `compute ssh HANDLE --host` for an interactive session on the separately pinned container daemon.
 The platform's own sshd is never used.
 
-Run `cloudenv verify --config-name "dot-bridge compute" --guest-inbox DIR` to compare the desired inbox
-and obtain the guarded update command. A CA or inventory change requires a new publication. DIR supplies setup.sh,
-kit.pin, the three pinned Linux
-e2fsprogs binaries (debugfs, resize2fs, e2fsck), proxy-ca.pem and proxy-ca.sha256 (the expected DER
-fingerprint). Include the pinned podnet binary when baking for the default L2 router. The bake verifies these files
-and caches the pinned kernel, image and alternate engines. Include guest-tools.json to attest guest-specific
+A waited update or verify of `dot-bridge compute` or `dot-bridge compute N` uses the packaged installer
+and release manifest by default. The bake fetches digest-pinned filesystem tools and the default podnet
+router, and uses the single public CA certificate configured in the snapshot's SSL_CERT_FILE.
+
+To select a CA from a bundle or override the packaged inputs, run
+`cloudenv verify --config-name "dot-bridge compute" --guest-inbox DIR` for the guarded update command.
+Supply debugfs, resize2fs, e2fsck, proxy-ca.pem and proxy-ca.sha256 (the expected DER fingerprint).
+DIR can also supply the pinned podnet binary and current or previously accepted setup.sh and kit.pin.
+A CA or inventory change requires a new publication. The bake verifies the inputs and caches the pinned
+kernel, image and alternate engines. Include guest-tools.json to attest guest-specific
 tool builds. It maps each R4/R5 tool name to its sha256 and first version line under `version`.
 Without it the bridge compares the binaries to the container publication. The bridge supplies
 a fresh lease public key. The bake copies bubblewrap or extracts it from the distribution's verified package, then

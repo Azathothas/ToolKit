@@ -1271,7 +1271,7 @@ def connect(manager, args):
             # derive already chose the checkpoint recovery; keep its reason and action.
             out = {**derived, "state": "refused", "ssh_argv": None, "attach_argv": None}
             return out, 1
-        out = {**out, "state": "refused", "reason": reason, "detail": str(exc)[:400] or None, "ssh_argv": None, "attach_argv": None}
+        out = dict(out, state="refused", reason=reason, detail=str(exc)[:400] or None, ssh_argv=None, attach_argv=None)
         out["next_argv"] = recovery(manager, worker, reason)
         return out, 1
 

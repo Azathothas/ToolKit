@@ -1,0 +1,638 @@
+diff --git a/conf.c b/conf.c
+index 51bfb5a..85fb18d 100644
+--- a/conf.c
++++ b/conf.c
+@@ -1377,7 +1377,9 @@ static void conf_nat(const char *arg, struct in_addr *addr4,
+ static void conf_open_files(struct ctx *c)
+ {
+ 	if (c->mode != MODE_PASTA && c->fd_tap == -1) {
+-		c->fd_tap_listen = sock_unix(c->sock_path);
++		c->fd_tap_listen = sock_unix(c->sock_path,
++					     c->seqpacket ? SOCK_SEQPACKET :
++							    SOCK_STREAM);
+ 
+ 		if (c->mode == MODE_VU && strcmp(c->repair_path, "none")) {
+ 			if (!*c->repair_path &&
+@@ -1388,7 +1390,8 @@ static void conf_open_files(struct ctx *c)
+ 				     c->repair_path);
+ 				c->fd_repair_listen = -1;
+ 			} else {
+-				c->fd_repair_listen = sock_unix(c->repair_path);
++				c->fd_repair_listen = sock_unix(c->repair_path,
++								SOCK_STREAM);
+ 			}
+ 		} else {
+ 			c->fd_repair_listen = -1;
+@@ -1404,7 +1407,7 @@ static void conf_open_files(struct ctx *c)
+ 
+ 	c->fd_control = -1;
+ 	if (*c->control_path) {
+-		c->fd_control_listen = sock_unix(c->control_path);
++		c->fd_control_listen = sock_unix(c->control_path, SOCK_STREAM);
+ 		if (c->fd_control_listen < 0) {
+ 			die_perror("Couldn't open control socket %s",
+ 				   c->control_path);
+@@ -1574,6 +1577,9 @@ void conf(struct ctx *c, int argc, char **argv)
+ 		{"splice-only",	no_argument,		&c->splice_only, 1 },
+ 		{"freebind",	no_argument,		&c->freebind,	1 },
+ 		{"no-map-gw",	no_argument,		&no_map_gw,	1 },
++		{"seqpacket",	no_argument,		&c->seqpacket,	1 },
++		{"no-namespaces", no_argument,		&c->no_namespaces, 1 },
++		{"fence",	no_argument,		&c->fence,	1 },
+ 		{"ipv4-only",	no_argument,		NULL,		'4' },
+ 		{"ipv6-only",	no_argument,		NULL,		'6' },
+ 		{"one-off",	no_argument,		NULL,		'1' },
+diff --git a/flow.c b/flow.c
+index 91cabfc..51b3c70 100644
+--- a/flow.c
++++ b/flow.c
+@@ -507,6 +507,49 @@ struct flowside *flow_initiate_sa(union flow *flow, uint8_t pif,
+ 	return ini;
+ }
+ 
++/**
++ * fence_closed() - Is this destination one that the guest must not reach?
++ * @c:		Execution context
++ * @proto:	Protocol (IP L4 protocol number)
++ * @ini:	Flow address information of the initiating side
++ *
++ * The private, shared, link-local, loopback and multicast ranges: what lies
++ * around the host (including the metadata service), not behind
++ * it. Only the resolver (--dns-forward) is exempt.
++ */
++bool fence_closed(const struct ctx *c, uint8_t proto,
++		  const struct flowside *ini)
++{
++	static const struct { uint32_t net; uint8_t bits; } v4[] = {
++		{ 0x00000000,  8 }, { 0x0a000000,  8 }, { 0x64400000, 10 },
++		{ 0x7f000000,  8 }, { 0xa9fe0000, 16 }, { 0xac100000, 12 },
++		{ 0xc0000000, 24 }, { 0xc0a80000, 16 }, { 0xc6120000, 15 },
++		{ 0xe0000000,  3 },
++	};
++	const struct in_addr *a4 = inany_v4(&ini->oaddr);
++	const uint8_t *a6 = ini->oaddr.a6.s6_addr;
++	unsigned int i;
++	uint32_t a;
++
++	if ((proto == IPPROTO_UDP || proto == IPPROTO_TCP) &&
++	    ini->oport == 53 &&
++	    (inany_equals4(&ini->oaddr, &c->ip4.dns_match) ||
++	     inany_equals6(&ini->oaddr, &c->ip6.dns_match)))
++		return false;
++
++	if (!a4)	/* global unicast only, without 64:ff9b:: and 6to4 */
++		return (a6[0] & 0xe0) != 0x20 ||
++		       (a6[0] == 0x20 && a6[1] == 0x02);
++
++	a = ntohl(a4->s_addr);
++	for (i = 0; i < ARRAY_SIZE(v4); i++) {
++		if (!((a ^ v4[i].net) >> (32 - v4[i].bits)))
++			return true;
++	}
++
++	return false;
++}
++
+ /**
+  * flow_target() - Determine where flow should forward to, and move to TGT
+  * @c:		Execution context
+@@ -539,6 +582,10 @@ struct flowside *flow_target(const struct ctx *c, union flow *flow,
+ 
+ 	switch (f->pif[INISIDE]) {
+ 	case PIF_TAP:
++		if (c->fence && fence_closed(c, proto, ini)) {
++			flow_dbg(flow, "Closed by the fence");
++			return NULL;
++		}
+ 		memcpy(f->tap_omac, MAC_UNDEF, ETH_ALEN);
+ 		tgtpif = fwd_nat_from_tap(c, proto, ini, tgt);
+ 		break;
+diff --git a/flow_table.h b/flow_table.h
+index e4ff6f7..dbf8a79 100644
+--- a/flow_table.h
++++ b/flow_table.h
+@@ -211,6 +211,8 @@ const struct flowside *flow_target_af(union flow *flow, uint8_t pif,
+ 				      sa_family_t af,
+ 				      const void *saddr, in_port_t sport,
+ 				      const void *daddr, in_port_t dport);
++bool fence_closed(const struct ctx *c, uint8_t proto,
++		  const struct flowside *ini);
+ struct flowside *flow_target(const struct ctx *c, union flow *flow,
+ 			     int rule_hint, uint8_t proto);
+ 
+diff --git a/icmp.c b/icmp.c
+index aeeb039..3a8a8d1 100644
+--- a/icmp.c
++++ b/icmp.c
+@@ -17,6 +17,7 @@
+ #include <net/if.h>
+ #include <netinet/ip.h>
+ #include <netinet/ip_icmp.h>
++#include <linux/errqueue.h>
+ #include <stdio.h>
+ #include <limits.h>
+ #include <stdint.h>
+@@ -62,6 +63,79 @@ static struct icmp_ping_flow *ping_at_sidx(flow_sidx_t sidx)
+ 	return &flow->ping;
+ }
+ 
++/**
++ * icmp_sock_error() - Pass ICMP errors about our echo requests to the guest
++ * @c:		Execution context
++ * @s:		Ping socket
++ * @pingf:	Ping flow of this socket
++ *
++ * Return: number of errors read from the queue
++ *
++ * #syscalls recvmsg setsockopt
++ */
++static int icmp_sock_error(const struct ctx *c, int s,
++			   const struct icmp_ping_flow *pingf)
++{
++	const struct flowside *ini = &pingf->f.side[INISIDE];
++	const struct in_addr *dst = inany_v4(&ini->oaddr);
++	const struct in_addr *guest = inany_v4(&ini->eaddr);
++	struct {
++		struct icmphdr icmp4h;
++		struct iphdr ip4h;
++		char data[548];
++	} __attribute__((packed, aligned(__alignof__(max_align_t)))) msg;
++	int count = 0;
++
++	if (!dst || !guest)
++		return 0;
++
++	while (1) {
++		char ctl[CMSG_SPACE(sizeof(struct sock_extended_err) +
++				    sizeof(struct sockaddr_in6)) + 64];
++		struct iovec iov = { msg.data, sizeof(msg.data) };
++		struct msghdr mh = {
++			.msg_iov = &iov, .msg_iovlen = 1,
++			.msg_control = ctl, .msg_controllen = sizeof(ctl),
++		};
++		const struct sock_extended_err *ee = NULL;
++		const struct sockaddr_in *from;
++		struct cmsghdr *h;
++		ssize_t n;
++
++		n = recvmsg(s, &mh, MSG_ERRQUEUE | MSG_DONTWAIT);
++		if (n < 0)
++			return count;
++		count++;
++
++		for (h = CMSG_FIRSTHDR(&mh); h; h = CMSG_NXTHDR(&mh, h)) {
++			if (h->cmsg_level == IPPROTO_IP &&
++			    h->cmsg_type == IP_RECVERR)
++				ee = (void *)CMSG_DATA(h);
++		}
++
++		if (!ee || ee->ee_origin != SO_EE_ORIGIN_ICMP ||
++		    (size_t)n < sizeof(struct icmphdr))
++			continue;
++
++		from = (const void *)SO_EE_OFFENDER(ee);
++		if (from->sin_family != AF_INET)
++			continue;
++
++		memset(&msg.icmp4h, 0, sizeof(msg.icmp4h));
++		msg.icmp4h.type = ee->ee_type;
++		msg.icmp4h.code = ee->ee_code;
++		if (ee->ee_type == ICMP_DEST_UNREACH &&
++		    ee->ee_code == ICMP_FRAG_NEEDED)
++			msg.icmp4h.un.frag.mtu = htons(ee->ee_info);
++
++		tap_push_ip4h(&msg.ip4h, *guest, *dst, n, IPPROTO_ICMP);
++		((struct icmphdr *)msg.data)->un.echo.id = htons(ini->eport);
++		tap_icmp4_send(c, from->sin_addr, *guest, &msg,
++			       pingf->f.tap_omac,
++			       sizeof(msg) - sizeof(msg.data) + n);
++	}
++}
++
+ /**
+  * icmp_sock_handler() - Handle new data from ICMP or ICMPv6 socket
+  * @c:		Execution context
+@@ -86,6 +160,12 @@ void icmp_sock_handler(const struct ctx *c, union epoll_ref ref,
+ 
+ 	n = recvfrom(ref.fd, buf, sizeof(buf), 0, &sr.sa, &sl);
+ 	if (n < 0) {
++		int e = errno;
++
++		if (icmp_sock_error(c, ref.fd, pingf) || e == EHOSTUNREACH)
++			return;
++
++		errno = e;
+ 		flow_perror_ratelimit(pingf, now, "recvfrom() error");
+ 		return;
+ 	}
+@@ -204,6 +284,7 @@ static struct icmp_ping_flow *icmp_ping_new(const struct ctx *c,
+ 	pingf = FLOW_SET_TYPE(flow, flowtype, ping);
+ 
+ 	pingf->seq = -1;
++	pingf->ttl = 0;
+ 
+ 	pingf->sock = flowside_sock_l4(c, EPOLL_TYPE_PING, PIF_HOST, tgt, false);
+ 
+@@ -217,6 +298,12 @@ static struct icmp_ping_flow *icmp_ping_new(const struct ctx *c,
+ 	if (pingf->sock > FD_REF_MAX)
+ 		goto cancel;
+ 
++	/* For traceroute: what a router on the way says about our packets */
++	if (af == AF_INET &&
++	    setsockopt(pingf->sock, IPPROTO_IP, IP_RECVERR, &((int){ 1 }),
++		       sizeof(int)))
++		debug_perror("ping: no IP_RECVERR");
++
+ 	flow_epollid_set(&pingf->f, EPOLLFD_ID_DEFAULT);
+ 	if (flow_epoll_set(&pingf->f, EPOLL_CTL_ADD, EPOLLIN, pingf->sock,
+ 			   TGTSIDE) < 0) {
+@@ -245,12 +332,14 @@ cancel:
+  * @saddr:	Source address
+  * @daddr:	Destination address
+  * @data:	Single packet with ICMP/ICMPv6 header
++ * @ttl:	TTL or hop limit of the packet
+  * @now:	Current timestamp
+  *
+  * Return: count of consumed packets (always 1, even if malformed)
+  */
+ unsigned int icmp_tap_handler(const struct ctx *c, uint8_t pif, sa_family_t af,
+ 			      const void *saddr, const void *daddr,
++			      uint8_t ttl,
+ 			      struct iov_tail *data,
+ 			      const struct timespec *now)
+ {
+@@ -325,7 +414,16 @@ unsigned int icmp_tap_handler(const struct ctx *c, uint8_t pif, sa_family_t af,
+ 	msh.msg_controllen = 0;
+ 	msh.msg_flags = 0;
+ 
+-	if (sendmsg(pingf->sock, &msh, MSG_NOSIGNAL) < 0) {
++	if (af == AF_INET && ttl && ttl != pingf->ttl) {
++		if (setsockopt(pingf->sock, IPPROTO_IP, IP_TTL,
++			       &((int){ ttl }), sizeof(int)))
++			debug_perror("ping: no IP_TTL");
++		pingf->ttl = ttl;
++	}
++
++	/* An error about an earlier packet fails this call, too: once more */
++	if (sendmsg(pingf->sock, &msh, MSG_NOSIGNAL) < 0 &&
++	    sendmsg(pingf->sock, &msh, MSG_NOSIGNAL) < 0) {
+ 		flow_warn_perror_ratelimit(pingf, now,
+ 					   "failed to relay request to socket");
+ 	} else {
+diff --git a/icmp.h b/icmp.h
+index 55569c2..dba8241 100644
+--- a/icmp.h
++++ b/icmp.h
+@@ -17,6 +17,7 @@ void icmp_sock_handler(const struct ctx *c, union epoll_ref ref,
+ 		       const struct timespec *now);
+ unsigned int icmp_tap_handler(const struct ctx *c, uint8_t pif, sa_family_t af,
+ 			      const void *saddr, const void *daddr,
++			      uint8_t ttl,
+ 			      struct iov_tail *data,
+ 			      const struct timespec *now);
+ void icmp_init(void);
+diff --git a/icmp_flow.h b/icmp_flow.h
+index 3af98be..914f6d3 100644
+--- a/icmp_flow.h
++++ b/icmp_flow.h
+@@ -21,6 +21,7 @@ struct icmp_ping_flow {
+ 	struct flow_common f;
+ 
+ 	int seq;
++	uint8_t ttl;	/* as last set on the socket, 0: not yet */
+ 	int sock;
+ 	time_t ts;
+ };
+diff --git a/isolation.c b/isolation.c
+index 9cd299f..0bb8a24 100644
+--- a/isolation.c
++++ b/isolation.c
+@@ -396,6 +396,9 @@ void isolate_user(const struct ctx *c, uid_t uid, gid_t gid, bool use_userns,
+ {
+ 	uint64_t ns_caps = 0;
+ 
++	if (c->no_namespaces)
++		use_userns = false;
++
+ 	/* First set our UID & GID in the original namespace */
+ 	if (setgroups(0, NULL)) {
+ 		/* If we don't have CAP_SETGID, this will EPERM */
+@@ -499,6 +502,13 @@ int isolate_prefork(struct ctx *c)
+ 	if (!c->foreground || c->mode != MODE_PASTA)
+ 		flags |= CLONE_NEWPID;
+ 
++	if (c->no_namespaces) {	/* refused there anyway: seccomp and no capabilities */
++		conf_resolv_watch(c);
++		clamp_caps();
++		drop_caps_ep_except(0);
++		return 0;
++	}
++
+ 	if (unshare(flags)) {
+ 		err_perror("Failed to detach isolating namespaces");
+ 		return -errno;
+diff --git a/passt.h b/passt.h
+index f98daca..2b93ea4 100644
+--- a/passt.h
++++ b/passt.h
+@@ -240,6 +240,9 @@ struct ip6_ctx {
+  * @host_lo_to_ns_lo:	Map host loopback addresses to ns loopback addresses
+  * @freebind:		Allow binding of non-local addresses for forwarding
+  * @chroot_fallback:	Use chroot() in case pivot_root() fails
++ * @seqpacket:		Guest on SOCK_SEQPACKET: one frame per message, no length
++ * @no_namespaces:	Run where unshare() is refused, with seccomp and no caps
++ * @fence:		Guest can't reach private, shared, link-local addresses
+  * @low_wmem:		Low probed net.core.wmem_max
+  * @low_rmem:		Low probed net.core.rmem_max
+  * @no_bindtodevice:	Unprivileged SO_BINDTODEVICE not available
+@@ -332,6 +335,9 @@ struct ctx {
+ 	int host_lo_to_ns_lo;
+ 	int freebind;
+ 	bool chroot_fallback;
++	int seqpacket;
++	int no_namespaces;
++	int fence;
+ 
+ 	int low_wmem;
+ 	int low_rmem;
+diff --git a/tap.c b/tap.c
+index 235b2f5..12dd081 100644
+--- a/tap.c
++++ b/tap.c
+@@ -100,6 +100,8 @@ static PACKET_POOL_NOINIT(pool_tap6, TAP_MSGS_IP6);
+ 
+ #define TAP_SEQS		128 /* Different L4 tuples in one batch */
+ 
++#define SEQPACKET_ROOM		(65536UL + 64) /* For one frame of any size */
++
+ /**
+  * tap_l2_max_len() - Maximum frame size (including L2 header) for current mode
+  * @c:		Execution context
+@@ -145,6 +147,8 @@ void tap_send_single(const struct ctx *c, const void *data, size_t l2len)
+ 	switch (c->mode) {
+ 	case MODE_PASST:
+ 		iov[iovcnt] = IOV_OF_LVALUE(vnet_len);
++		if (c->seqpacket)
++			iov[iovcnt].iov_len = 0;
+ 		iovcnt++;
+ 		/* fall through */
+ 	case MODE_PASTA:
+@@ -495,6 +499,45 @@ static size_t tap_send_frames_passt(const struct ctx *c,
+ 	return i / bufs_per_frame;
+ }
+ 
++/**
++ * tap_send_frames_seqpacket() - Send frames to the guest, one message for each
++ * @c:			Execution context
++ * @iov:		Array of buffers, each containing one frame
++ * @bufs_per_frame:	Number of buffers (iovec entries) per frame
++ * @nframes:		Number of frames to send
++ *
++ * Return: number of frames successfully sent
++ *
++ * #syscalls:passt sendmmsg
++ */
++static size_t tap_send_frames_seqpacket(const struct ctx *c,
++					const struct iovec *iov,
++					size_t bufs_per_frame, size_t nframes)
++{
++	static struct mmsghdr mm[UIO_MAXIOV];
++	size_t done = 0;
++
++	while (done < nframes) {
++		size_t n = MIN(nframes - done, (size_t)UIO_MAXIOV), i;
++		int rc;
++
++		for (i = 0; i < n; i++) {
++			mm[i].msg_hdr = (struct msghdr){
++				.msg_iov = (void *)(iov + (done + i) *
++						    bufs_per_frame),
++				.msg_iovlen = bufs_per_frame,
++			};
++		}
++
++		rc = sendmmsg(c->fd_tap, mm, n, MSG_NOSIGNAL | MSG_DONTWAIT);
++		if (rc <= 0)
++			break;
++		done += rc;
++	}
++
++	return done;
++}
++
+ /**
+  * tap_send_frames() - Send out multiple prepared frames
+  * @c:			Execution context
+@@ -523,7 +566,12 @@ size_t tap_send_frames(const struct ctx *c, const struct iovec *iov,
+ 		m = tap_send_frames_pasta(c, iov, bufs_per_frame, nframes);
+ 		break;
+ 	case MODE_PASST:
+-		m = tap_send_frames_passt(c, iov, bufs_per_frame, nframes);
++		if (c->seqpacket)
++			m = tap_send_frames_seqpacket(c, iov, bufs_per_frame,
++						      nframes);
++		else
++			m = tap_send_frames_passt(c, iov, bufs_per_frame,
++						  nframes);
+ 		break;
+ 	case MODE_VU:
+ 		/* fall through */
+@@ -536,7 +584,8 @@ size_t tap_send_frames(const struct ctx *c, const struct iovec *iov,
+ 		      nframes - m, nframes);
+ 
+ 	pcap_multiple(iov, bufs_per_frame, m,
+-		      c->mode == MODE_PASST ? sizeof(uint32_t) : 0);
++		      c->mode == MODE_PASST && !c->seqpacket ?
++		      sizeof(uint32_t) : 0);
+ 
+ 	return m;
+ }
+@@ -805,7 +854,7 @@ resume:
+ 			tap_packet_debug(iph, NULL, NULL, 0, NULL, 1);
+ 
+ 			icmp_tap_handler(c, PIF_TAP, AF_INET,
+-					 &iph->saddr, &iph->daddr,
++					 &iph->saddr, &iph->daddr, iph->ttl,
+ 					 &data, now);
+ 			continue;
+ 		}
+@@ -1074,7 +1123,7 @@ resume:
+ 			tap_packet_debug(NULL, ip6h, NULL, proto, NULL, 1);
+ 
+ 			icmp_tap_handler(c, PIF_TAP, AF_INET6,
+-					 saddr, daddr, &data, now);
++					 saddr, daddr, 0, &data, now);
+ 			continue;
+ 		}
+ 
+@@ -1263,6 +1312,58 @@ void tap_sock_reset(struct ctx *c)
+ 		vu_cleanup(c->vdev);
+ }
+ 
++/**
++ * tap_seqpacket_input() - Handler for frames on a SOCK_SEQPACKET socket
++ * @c:		Execution context
++ * @now:	Current timestamp
++ *
++ * #syscalls:passt recvmmsg
++ */
++static void tap_seqpacket_input(struct ctx *c, const struct timespec *now)
++{
++	static struct mmsghdr mm[sizeof(pkt_buf) / SEQPACKET_ROOM];
++	static struct iovec iov[ARRAY_SIZE(mm)];
++	int n, i;
++
++	tap_flush_pools();
++
++	for (i = 0; i < (int)ARRAY_SIZE(mm); i++) {
++		iov[i].iov_base = pkt_buf + i * SEQPACKET_ROOM;
++		iov[i].iov_len = SEQPACKET_ROOM;
++		mm[i].msg_hdr = (struct msghdr){ .msg_iov = &iov[i],
++						 .msg_iovlen = 1 };
++	}
++
++	do {
++		n = recvmmsg(c->fd_tap, mm, ARRAY_SIZE(mm), MSG_DONTWAIT, NULL);
++	} while ((n < 0) && errno == EINTR);
++
++	if (n < 0) {
++		if (errno != EAGAIN && errno != EWOULDBLOCK) {
++			err_perror("Receive error on guest connection, reset");
++			tap_sock_reset(c);
++		}
++		return;
++	}
++
++	for (i = 0; i < n; i++) {
++		struct iov_tail data;
++
++		if (!mm[i].msg_len) {	/* the other end is gone */
++			tap_sock_reset(c);
++			return;
++		}
++
++		if (mm[i].msg_len < sizeof(struct ethhdr))
++			continue;
++
++		data = IOV_TAIL_FROM_BUF(iov[i].iov_base, mm[i].msg_len, 0);
++		tap_add_packet(c, &data, now);
++	}
++
++	tap_handler(c, now);
++}
++
+ /**
+  * tap_passt_input() - Handler for new data on the socket to qemu
+  * @c:		Execution context
+@@ -1345,8 +1446,12 @@ void tap_handler_passt(struct ctx *c, uint32_t events,
+ 		return;
+ 	}
+ 
+-	if (events & EPOLLIN)
+-		tap_passt_input(c, now);
++	if (events & EPOLLIN) {
++		if (c->seqpacket)
++			tap_seqpacket_input(c, now);
++		else
++			tap_passt_input(c, now);
++	}
+ }
+ 
+ /**
+diff --git a/tap.h b/tap.h
+index b335933..fb0544e 100644
+--- a/tap.h
++++ b/tap.h
+@@ -59,7 +59,8 @@ static inline struct iovec tap_hdr_iov(const struct ctx *c,
+ {
+ 	return (struct iovec){
+ 		.iov_base = thdr,
+-		.iov_len = c->mode == MODE_PASST ? sizeof(*thdr) : 0,
++		.iov_len = c->mode == MODE_PASST && !c->seqpacket ?
++			   sizeof(*thdr) : 0,
+ 	};
+ }
+ 
+diff --git a/tcp.c b/tcp.c
+index 5dca2b1..90b43c4 100644
+--- a/tcp.c
++++ b/tcp.c
+@@ -2289,7 +2289,10 @@ static void tcp_rst_no_conn(const struct ctx *c, int af,
+ 		rsth->seq = th->ack_seq;
+ 	} else {
+ 		size_t dlen = l4len - th->doff * 4UL;
+-		uint32_t ack = ntohl(th->seq) + dlen;
++		/* SYN and FIN take a sequence number, too: without it the
++		 * other side takes our RST for an old one
++		 */
++		uint32_t ack = ntohl(th->seq) + dlen + th->syn + th->fin;
+ 
+ 		rsth->ack_seq = htonl(ack);
+ 		rsth->ack = 1;
+@@ -2353,7 +2356,13 @@ unsigned int tcp_tap_handler(const struct ctx *c, uint8_t pif, sa_family_t af,
+ 
+ 	/* New connection from tap */
+ 	if (!flow) {
+-		if (opts && th->syn && !th->ack)
++		struct flowside to = { .oport = ntohs(th->dest) };
++
++		if (c->fence)
++			inany_from_af(&to.oaddr, af, daddr);
++
++		if (opts && th->syn && !th->ack &&
++		    !(c->fence && fence_closed(c, IPPROTO_TCP, &to)))
+ 			tcp_conn_from_tap(c, af, saddr, daddr, th,
+ 					  opts, optlen, now);
+ 		else
+diff --git a/udp.c b/udp.c
+index bfac8bf..318c361 100644
+--- a/udp.c
++++ b/udp.c
+@@ -1070,6 +1070,9 @@ unsigned int udp_tap_handler(const struct ctx *c, uint8_t pif, sa_family_t af,
+ 	if (!(uflow = udp_at_sidx(tosidx))) {
+ 		char sstr[INET6_ADDRSTRLEN], dstr[INET6_ADDRSTRLEN];
+ 
++		if (c->fence)	/* each thing the guest looks for around it */
++			return 1;
++
+ 		warn_ratelimit(now, "Dropping datagram with no flow %s %s:%hu -> %s:%hu",
+ 			       pif_name(pif),
+ 			       inet_ntop(af, saddr, sstr, sizeof(sstr)), src,
+diff --git a/util.c b/util.c
+index 053dd80..5e55ad2 100644
+--- a/util.c
++++ b/util.c
+@@ -229,9 +229,9 @@ int sock_l4_dualstack_any(const struct ctx *c, enum epoll_type type,
+  *
+  * Return: socket descriptor on success, won't return on failure
+  */
+-int sock_unix(char *sock_path)
++int sock_unix(char *sock_path, int type)
+ {
+-	int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
++	int fd = socket(AF_UNIX, type | SOCK_CLOEXEC, 0);
+ 	struct sockaddr_un addr = {
+ 		.sun_family = AF_UNIX,
+ 	};
+@@ -250,7 +250,7 @@ int sock_unix(char *sock_path)
+ 					UNIX_SOCK_PATH, i))
+ 			die_perror("Can't build UNIX domain socket path");
+ 
+-		ex = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC,
++		ex = socket(AF_UNIX, type | SOCK_NONBLOCK | SOCK_CLOEXEC,
+ 			    0);
+ 		if (ex < 0)
+ 			die_perror("Failed to check for UNIX domain conflicts");
+diff --git a/util.h b/util.h
+index 0f187ad..843616d 100644
+--- a/util.h
++++ b/util.h
+@@ -151,7 +151,7 @@ int sock_l4(const struct ctx *c, enum epoll_type type,
+ 	    bool exclusive);
+ int sock_l4_dualstack_any(const struct ctx *c, enum epoll_type type,
+ 			  in_port_t port, const char *ifname);
+-int sock_unix(char *sock_path);
++int sock_unix(char *sock_path, int type);
+ void sock_probe_features(struct ctx *c);
+ long timespec_diff_ms(const struct timespec *a, const struct timespec *b);
+ int64_t timespec_diff_us(const struct timespec *a, const struct timespec *b);

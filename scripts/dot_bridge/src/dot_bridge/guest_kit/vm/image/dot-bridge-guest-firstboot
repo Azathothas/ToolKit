@@ -1,0 +1,51 @@
+#!/bin/bash
+# dot-bridge-guest-firstboot - at each boot, before the network: takes over what the runtime outside gives (dot-bridge-guest.seed=DIR on the kernel's
+# command line, a directory of the runtime, read through hostfs): name, keys, mounts. The first boot also makes the machine's own
+# SSH host keys. Nothing here is needed later: the machine keeps it all on its own disk.
+set -uo pipefail
+# `dot-bridge-guest-firstboot tailnet` (dot-bridge-guest-tailnet.service, once the network is there): joins the tailnet with a key left in the seed, which
+# is deleted. The node's state is on the machine's disk: later boots need no key.
+keys() {                                                         # keys on stdin, for root and agent: what is there stays, new ones are added once
+  local k h guest_home
+  guest_home=$(getent passwd agent | cut -d: -f6) || return 1
+  [[ -n $guest_home ]] || return 1
+  while read -r k; do
+    for h in /root "$guest_home"; do [ -z "$k" ] || grep -qxF "$k" "$h/.ssh/authorized_keys" 2>/dev/null || { install -d -m 700 "$h/.ssh"; echo "$k" >> "$h/.ssh/authorized_keys"; }; done
+  done
+  chmod 600 /root/.ssh/authorized_keys "$guest_home"/.ssh/authorized_keys; chown -R agent:agent "$guest_home"/.ssh
+}
+if [ "${1:-}" = keys ]; then keys; exit 0; fi                    # `dot-bridge-guest up --keys` on a machine that runs
+S=/run/dot-bridge-guest-seed; D=$(sed -n 's/.*\bdot-bridge-guest\.seed=\([^ ]*\).*/\1/p' /proc/cmdline)
+if [ "${1:-}" = tailnet ]; then
+  S=/run/dot-bridge-guest-seed-rw; mkdir -p $S; mount -t hostfs -o "$D/rw" none $S || exit 1; rc=0
+  if [ -s $S/ts-key ]; then
+    for _ in 1 2 3; do tailscale up --auth-key="file:$S/ts-key" --ssh --hostname="$(hostname)" --accept-dns=false --timeout=60s && { rc=0; break; }; rc=1; sleep 3; done
+    rm -f $S/ts-key
+  fi
+  for _ in $(seq 30); do tailscale ip -4 >/dev/null 2>&1 && break; tailscale status --peers=false 2>&1 | grep -q 'Logged out' && break; sleep 0.5; done      # it may just be starting
+  if tailscale ip -4 > $S/tailnet-ip.new 2>/dev/null; then mv $S/tailnet-ip.new $S/tailnet-ip; else rm -f $S/tailnet-ip $S/tailnet-ip.new; fi      # outside they read it at any moment
+  umount $S; exit $rc
+fi
+if [ "${1:-}" = alive ]; then                                    # dot-bridge-guest-alive.service: a sign of life every 10 s, without a process for it
+  S=/run/dot-bridge-guest-alive; mkdir -p $S; mountpoint -q $S || mount -t hostfs -o "$D/rw" none $S || exit 1
+  exec {w}<> <(:); while :; do echo "$EPOCHSECONDS" > $S/alive; read -r -t 10 -u "$w" _ || true; done
+fi
+mkdir -p $S; mount -t hostfs -o "ro,$D" none $S || exit 0
+if [ -s $S/hostname ]; then
+  n=$(cat $S/hostname); [ "$(cat /etc/hostname 2>/dev/null)" = "$n" ] || echo "$n" > /etc/hostname
+  hostname "$n"; grep -qE "^127\.0\.1\.1[[:space:]]+$n( |\$)" /etc/hosts || { sed -i '/^127\.0\.1\.1[[:space:]]/d' /etc/hosts; printf '%d.%d.%d.%d %s\n' 127 0 1 1 "$n" >> /etc/hosts; }
+fi
+M=/lib/modules/$(uname -r)                                      # what is built into this kernel: so that `modprobe overlay` says yes
+if [ -s $S/modules/modules.builtin ] && ! cmp -s $S/modules/modules.builtin "$M/modules.builtin"; then
+  mkdir -p "$M"; cp $S/modules/modules.builtin* "$M/"; : > "$M/modules.order"; depmod "$(uname -r)"
+fi
+A=/etc/apt/sources.list.d/ubuntu.sources
+if [ -s $S/mirror ] && [ -f $A ] && [ ! -e /etc/apt/.dot-bridge-guest-mirror ]; then      # once: later it is the user's file
+  m=$(cat $S/mirror); sed -i -E "s#http://(archive|security)\.ubuntu\.com/ubuntu/?#$m#g" $A; touch /etc/apt/.dot-bridge-guest-mirror
+fi
+keys < $S/authorized_keys
+[ -s /etc/ssh/ssh_host_ed25519_key ] || ssh-keygen -A >/dev/null
+if [ -s $S/mounts ]; then                                       # HOST-DIRECTORY PLACE, one a line: directories of the runtime
+  while read -r d p; do [ -n "$p" ] || continue; mkdir -p "$p"; mountpoint -q "$p" || mount -t hostfs -o "$d" none "$p"; done < $S/mounts
+fi
+umount $S; exit 0

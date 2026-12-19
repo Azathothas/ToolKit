@@ -383,8 +383,13 @@ def spawn(root):
             "HOME",
             str(LEASE),
             "--setenv",
-            "COLAB_VM_HOME",
+            "DOT_BRIDGE_GUEST_HOME",
             str(VM),
+            # Older pinned installers default to this path under HOME. Both paths
+            # refer to the same lease-private disk in the mount namespace.
+            "--bind",
+            str(root / "vm"),
+            str(LEASE / ".colab-vm"),
         ]
     )
     for tool in ("debugfs", "e2fsck", "resize2fs"):

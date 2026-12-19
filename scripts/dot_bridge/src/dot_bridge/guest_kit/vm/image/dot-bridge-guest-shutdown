@@ -1,0 +1,6 @@
+#!/bin/sh
+# dot-bridge-guest-shutdown - the last thing in a shutdown (systemd-shutdown calls it with reboot, poweroff or halt): tells the runtime outside
+# which of them it is, so that dot-bridge-guest starts the machine again after a reboot and leaves it off after the others.
+d=$(sed -n 's/.*\bdot-bridge-guest\.seed=\([^ ]*\).*/\1/p' /proc/cmdline); [ -n "$d" ] || exit 0
+mkdir -p /run/dot-bridge-guest-end && mount -t hostfs -o "$d/rw" none /run/dot-bridge-guest-end && echo "$1" > /run/dot-bridge-guest-end/end
+exit 0

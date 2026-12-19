@@ -81,6 +81,6 @@ def strict_options(known):
 if __name__ == "__main__":
     # This entry point replaces ssh inside the installer's mount namespace. OpenSSH
     # takes the first value of each -o setting, so its later defaults cannot undo the pin.
-    directory = Path(os.environ["COLAB_VM_HOME"]).parent
+    directory = Path(os.environ.get("DOT_BRIDGE_GUEST_HOME") or os.environ["COLAB_VM_HOME"]).parent
     known = pin(directory, host_key(directory / "in/debugfs", directory / "vm/root.ext4"))
     os.execv("/usr/bin/ssh", ["ssh", *strict_options(known), *sys.argv[1:]])

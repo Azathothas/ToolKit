@@ -1,0 +1,14 @@
+[Unit]
+Description=What makes this machine this one: its name, its keys, its size
+Documentation=file:/usr/local/sbin/dot-bridge-guest-firstboot
+DefaultDependencies=no
+After=local-fs.target systemd-remount-fs.service
+Before=sysinit.target ssh.service systemd-networkd.service docker.service
+ConditionKernelCommandLine=dot-bridge-guest.seed
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/dot-bridge-guest-firstboot
+TimeoutStartSec=60
+[Install]
+WantedBy=sysinit.target

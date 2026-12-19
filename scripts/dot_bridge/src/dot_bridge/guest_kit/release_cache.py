@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import ssl
 import subprocess
 import sys
 from pathlib import Path
@@ -33,38 +34,109 @@ def releases(manifest):
     return entries
 
 
+PODNET_URL = (
+    "https://github.com/Azathothas/ToolKit/releases/download/dbr-guest-deps-20261219/podnet-x86_64-unknown-linux-musl"
+)
+
+
+def download(url, destination):
+    subprocess.run(
+        [
+            "/usr/bin/curl",
+            "--fail",
+            "--silent",
+            "--show-error",
+            "--location",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "--max-time",
+            "600",
+            "-o",
+            str(destination),
+            url,
+        ],
+        check=True,
+    )
+
+
+def bake_router(directory, manifest):
+    rows = [line[len("podnet=") :].split() for line in manifest.splitlines() if line.startswith("podnet=")]
+    if not rows:
+        return  # Earlier manifests supply the optional router through the inbox.
+    if len(rows) != 1 or len(rows[0]) != 2:
+        raise ValueError("invalid podnet manifest entry")
+    digest, primary = rows[0]
+    if primary != PODNET_URL or not re.fullmatch("[a-f0-9]{64}", digest):
+        raise ValueError("invalid podnet release")
+    alternates = [line[len("podnet-alt=") :] for line in manifest.splitlines() if line.startswith("podnet-alt=")]
+    if len(alternates) > 1 or any(
+        not re.fullmatch(r"https://github\.com/PodUtils/podos/releases/download/[\w.-]+/[\w.-]+", url)
+        for url in alternates
+        if url
+    ):
+        raise ValueError("invalid alternate podnet release")
+    target = directory / "podnet"
+    if not target.exists():
+        try:
+            download(primary, target)
+        except subprocess.CalledProcessError:
+            if not any(alternates):
+                raise
+            download(alternates[0], target)
+    with target.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+            raise ValueError("podnet verification failed")
+    target.chmod(0o700)
+
+
+def default_inputs(directory, tool_pins):
+    base = "https://github.com/PodUtils/static-pkgs/releases/download/e2fsprogs-1.47.4.2/"
+    for name in ("debugfs", "e2fsck", "resize2fs"):
+        path = directory / name
+        if not path.exists():
+            download(base + name + "-x86_64-Linux-full", path)
+        with path.open("rb") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != tool_pins[name]:
+                raise ValueError("guest filesystem tool digest mismatch: " + name)
+        path.chmod(0o700)
+    if not (directory / "proxy-ca.pem").exists():
+        # Use the dedicated snapshot's configured public trust anchor. A bundle
+        # with multiple anchors requires an explicit operator selection.
+        source = os.environ.get("SSL_CERT_FILE")
+        if not source:
+            raise ValueError("no snapshot proxy CA configured; supply --guest-inbox")
+        pem = Path(source).read_text(encoding="ascii").strip()
+        if not re.fullmatch(r"-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----", pem):
+            raise ValueError("select one public proxy CA using --guest-inbox")
+        der = ssl.PEM_cert_to_DER_cert(pem)
+        result = subprocess.run(
+            ["openssl", "x509", "-checkend", "0", "-noout", "-ext", "basicConstraints"],
+            input=pem.encode("ascii"),
+            capture_output=True,
+            check=True,
+        )
+        if b"CA:TRUE" not in result.stdout:
+            raise ValueError("expected a valid snapshot CA")
+        (directory / "proxy-ca.pem").write_text(pem + "\n", encoding="ascii")
+        (directory / "proxy-ca.sha256").write_text(hashlib.sha256(der).hexdigest() + "\n", encoding="ascii")
+
+
 def bake(directory):
-    entries = releases((directory / "kit.pin").read_text())
+    manifest = (directory / "kit.pin").read_text()
+    entries = releases(manifest)
+    bake_router(directory, manifest)
     cache = directory / "releases"
     cache.mkdir(mode=0o700)
     for url, digest in entries.items():
         file = cache / digest
         if not file.exists():
-            subprocess.run(
-                [
-                    "/usr/bin/curl",
-                    "--fail",
-                    "--silent",
-                    "--show-error",
-                    "--location",
-                    "--proto",
-                    "=https",
-                    "--proto-redir",
-                    "=https",
-                    "--max-time",
-                    "600",
-                    "-o",
-                    str(file),
-                    url,
-                ],
-                check=True,
-            )
+            download(url, file)
         with file.open("rb") as stream:
             if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
                 raise ValueError("release verification failed")
-    disk_line = next(
-        line for line in (directory / "kit.pin").read_text().splitlines() if line.startswith("file=root.ext4.zst ")
-    )
+    disk_line = next(line for line in manifest.splitlines() if line.startswith("file=root.ext4.zst "))
     disk = cache / disk_line.split()[1]
     if shutil.which("zstd"):
         with subprocess.Popen(["zstd", "-dcq", "--long=27", str(disk)], stdout=subprocess.PIPE) as decoder:
@@ -108,7 +180,9 @@ def serve(argv):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] == "--bake":
+    if len(sys.argv) in {3, 4} and sys.argv[1] == "--bake":
+        if len(sys.argv) == 4:
+            default_inputs(Path(sys.argv[2]), json.loads(sys.argv[3]))
         bake(Path(sys.argv[2]))
     else:
         serve(sys.argv[1:])

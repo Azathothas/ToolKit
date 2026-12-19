@@ -107,7 +107,17 @@ def stage(handle, public, payload, net):
         for name, key in files.items():
             try:
                 with source(name) as stream:
-                    put(inbox, name, stream, pins["PIN_" + key], 0o700)
+                    digest = pins["PIN_" + key]
+                    if key in {"SETUP_SH", "KIT_PIN"}:
+                        accepted = {digest, pins.get("PIN_" + key + "_PREVIOUS")}
+                        if key == "SETUP_SH":
+                            accepted.add(pins.get("PIN_SETUP_SH_PACKAGED_V1"))
+                        actual = hashlib.file_digest(stream, "sha256").hexdigest()
+                        if actual not in accepted:
+                            raise ValueError("incorrect guest artifact: " + name)
+                        digest = actual
+                        stream.seek(0)
+                    put(inbox, name, stream, digest, 0o700)
             except FileNotFoundError:
                 if name != "podnet":
                     raise
