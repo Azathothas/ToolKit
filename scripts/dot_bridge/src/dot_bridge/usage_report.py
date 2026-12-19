@@ -622,6 +622,7 @@ class _Views:
         self.unknown_codes = 0
         self.coverage = Counter()
         self.gateway_tokens = 0
+        self.rollout_payers = Counter()
         self.invalid_dates = 0
         self.contradictions = 0
 
@@ -680,6 +681,14 @@ class _Views:
         turn = (rec.profile, rec.session_key, rec.turn_key) if rec.source == "codex" and rec.turn_key else None
         self.metrics.add(status, sample, partial, known, turn, rec.total, event)
         credit = _credit(rec)
+        if provider := rec.rollout_provider:
+            # Keep the verified pool view separate. A gateway may have an explicit paid backend.
+            payer, basis = credit, "ledger"
+            if provider == "openai" and event is None:
+                payer, basis = "Codex", "provider"
+            elif provider == "dot_bridge" and rec.route == "gateway" and event is None:
+                payer, basis = "Dot", "provider default"
+            self.rollout_payers[provider, payer, basis] += rec.total
         if credit == "Unknown" and rec.route == "gateway":
             self.gateway_tokens += rec.total
             if rec.source == "codex":
@@ -849,6 +858,10 @@ class _Views:
             missing_usage_rows=self.metrics.unknown_usage,
             model_count=len(models),
             gateway_tokens=self.gateway_tokens,
+            rollout_payers=[
+                dict(provider=provider, payer=payer, basis=basis, tokens=tokens)
+                for (provider, payer, basis), tokens in sorted(self.rollout_payers.items())
+            ],
             summary=dict(
                 self.metrics.report(total, total),
                 sessions=len(self.sessions) or None,
@@ -1493,6 +1506,7 @@ def collect(
                     rec,
                     profile=original.profile,
                     source=original.source,
+                    rollout_provider=original.rollout_provider,
                     session_key=original.session_key,
                     turn_key=original.turn_key,
                     model=original.model if rec.model == UNKNOWN_MODEL else rec.model,
@@ -2152,6 +2166,13 @@ def run_usage(
         parts = ["\n".join(display.lines), render_analytics(collected.ledger_rows, group, style)]
     else:
         parts = [display.render(data, title, selected_by, view, args.limit if by == "session" else None, show_notes)]
+    if data["rollout_payers"]:
+        parts.append(
+            "\n".join(
+                f"Rollout payer {row['payer']} via {row['provider']} ({row['basis']})  {row['tokens']:,} tokens"
+                for row in data["rollout_payers"]
+            )
+        )
     if show_notes and quota:
         parts.append(render_quota(quota, style, tz=tz, now=now))
     if args.credits:

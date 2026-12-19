@@ -40,7 +40,7 @@ from .pricing import context_tier
 from .registry import process as bridge_env
 
 INDEX_SCHEMA_VERSION = 1
-CODEX_PARSER_VERSION = 4
+CODEX_PARSER_VERSION = 5
 CLAUDE_PARSER_VERSION = 4
 CODEX_INDEX_FILENAME = "usage-index.json"
 CLAUDE_INDEX_FILENAME = "usage-index-claude.json"
@@ -82,6 +82,7 @@ class UsageRecord:
     measured_input: int | None = None
     legacy: bool = False
     tier_tokens: dict | None = None
+    rollout_provider: str | None = None
 
     def cost(self, book):
         if self.total != self.input + self.cached_input + self.cache_write + self.output:
@@ -527,6 +528,7 @@ def parse_rollout(data: bytes) -> dict[str, Any]:
     return {
         "session_key": session_key,
         "route": _route_for_session(meta),
+        "provider": meta.get("model_provider") if meta.get("model_provider") in ("dot_bridge", "openai") else None,
         "gateway": str(meta.get("model_provider") or "") == "dot_bridge",
         "turn_keys": sorted(turn_keys),
         "response_keys": [key[5] for key, _ in ordered],
@@ -614,6 +616,7 @@ def read_codex(homes: list[CodexHome], index: UsageIndex) -> CodexScan:
                         model=mdl,
                         effort=eff,
                         route=route,
+                        rollout_provider=entry.get("provider"),
                         input=inp,
                         cached_input=cached,
                         cache_write=cw,
