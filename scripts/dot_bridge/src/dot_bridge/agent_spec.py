@@ -52,7 +52,7 @@ QUEUE_TIMEOUT_DEFAULT_S = 300
 # A managed tool loop runs much longer than a text answer (QA round 3: slow turns died at 240 s).
 MANAGED_TIMEOUT_DEFAULT_S = 900
 SPAWN_TIMEOUT_MAX_S = 1800
-TIMEOUT_DESCRIPTION = "Post-admission model seconds"
+TIMEOUT_DESCRIPTION = "Post-admission model seconds."
 TURN_CLOCK = (
     "The timeout starts at admission or after staging, whichever comes later. "
     "It sets an approximate limit on model time. Cancellation and cleanup can take longer."
@@ -360,7 +360,7 @@ def client_platform() -> str:
 
 
 TURN_RULE = "Turn numbers count across the batch."
-SEND_DESCRIPTION = "Send a new batch turn."
+SEND_DESCRIPTION = "Send batch turn. Optional request_key."
 LIST_DESCRIPTION = "List workers and unread turns."
 
 
@@ -509,14 +509,14 @@ QUESTION_RULE = (
     + "\n"
     + client_platform()
 )
-_RESULT_OPTIONS = "Read batch turn/member_turn. last_completed last_successful all ack=delivery. "
+_RESULT_OPTIONS = "Read batch turn/member_turn. last_completed=finished last_successful all ack=delivery. "
 RESULT_DESCRIPTION = _RESULT_OPTIONS + "Save full_answer/page_only. Check eof/hashes."
 REMOTE_RESULT_DESCRIPTION = (
     _RESULT_OPTIONS + "file_output_disabled? Get extract_files content. Save full_answer/page_only."
 )
 ADOPT_DESCRIPTION = "Take ownership of an orphan."
-CLOSE_DESCRIPTION = "Close & archive by name."
-CAPABILITIES_DESCRIPTION = "Check roots & models. refresh=true."
+CLOSE_DESCRIPTION = "Close and archive by name."
+CAPABILITIES_DESCRIPTION = "Check models and roots. refresh=true."
 
 
 def fork_observations(ledger):

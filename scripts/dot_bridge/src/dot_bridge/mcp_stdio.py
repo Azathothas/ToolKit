@@ -408,6 +408,7 @@ def advertisements(specs, *, http: bool, workspace: bool, remote_files: bool, su
             item = batch["items"]
             fields = {
                 **item["properties"],
+                "context_window": {"$ref": "#/properties/context_window"},
                 "files": {"$ref": "#/properties/files"},
                 "name": {"$ref": "#/properties/name"},
             }
