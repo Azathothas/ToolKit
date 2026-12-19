@@ -1,0 +1,11 @@
+#!/bin/bash
+# dot-bridge-guest-machine - what a person has to know about this machine, shown at each login (/etc/update-motd.d/55-dot-bridge-guest-machine). The runtime outside
+# writes it, because only its owner knows the end: rw/expires and rw/notice of the seed, at any moment.
+S=/run/dot-bridge-guest-alive; exp=$(head -c 100 $S/expires 2>/dev/null); n=$(hostname); printf -v now '%(%s)T' -1; echo
+if [ -n "$exp" ] && end=$(date -u -d "$exp" +%s 2>/dev/null); then
+  l=$((end - now)); at=$(date -u -d "@$end" '+%Y-%m-%d %H:%M UTC')
+  if [ $l -gt 0 ]; then echo " $n: $((l / 3600))h $((l % 3600 / 60))m left. It ends at $at."; else echo " $n: its planned end was $at. It can go at any moment."; fi
+  echo " Nothing on it survives the end: push your work."
+fi
+[ ! -s $S/notice ] || { echo -n ' '; head -c 1000 $S/notice; }
+echo

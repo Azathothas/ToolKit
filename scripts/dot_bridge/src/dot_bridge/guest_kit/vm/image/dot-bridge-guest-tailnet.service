@@ -1,0 +1,11 @@
+[Unit]
+Description=Join the tailnet with the key that the runtime outside gives once
+Documentation=file:/usr/local/sbin/dot-bridge-guest-firstboot
+After=tailscaled.service network-online.target
+Wants=tailscaled.service network-online.target
+ConditionKernelCommandLine=dot-bridge-guest.seed
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/dot-bridge-guest-firstboot tailnet
+[Install]
+WantedBy=multi-user.target

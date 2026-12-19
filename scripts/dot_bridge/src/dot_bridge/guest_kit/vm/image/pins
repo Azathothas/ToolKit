@@ -1,0 +1,12 @@
+# what the image is made of. One key=value per line; build.sh reads it.
+ubuntu_release=release-20261213
+# its squashfs: the tar of the same release has lost the files' capabilities (ping, snap-confine)
+ubuntu_sha256=6f33fe7aa33633f47161453cafe9d77bc1041f595773b1bde7c5d566fd0f49c4
+# Node's LTS line, from NodeSource's archive (the newest of it at the build)
+node_major=24
+# Docker's and Tailscale's own archives
+docker_ce=5:29.10.2-1~ubuntu.24.04~noble
+containerd=2.4.3-1~ubuntu.24.04~noble
+buildx=0.39.1-1~ubuntu.24.04~noble
+compose=5.8.1-1~ubuntu.24.04~noble
+tailscale=1.106.6
