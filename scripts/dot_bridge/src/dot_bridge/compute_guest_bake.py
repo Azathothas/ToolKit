@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 
+from .cloud_worker_env import compute_config_name
 from .compute_draft import require
 from .guest_kit.verify import read_pins
 
@@ -80,9 +81,9 @@ def requested(args):
         return
     require(
         args.cloudenv_verb in {"update", "verify"}
-        and args.config_name == "dot-bridge compute"
+        and compute_config_name(args.config_name)
         and not getattr(args, "no_wait", False),
-        "A guest inbox requires a waited update of the dedicated dot-bridge compute configuration.",
+        "A guest inbox requires a waited update of a dedicated dot-bridge compute configuration.",
     )
     token = _active.set(inputs(Path(folder)))
     directory = _folder.set(str(Path(folder).resolve()))
@@ -153,7 +154,7 @@ def inject(service, lease, config_id):
         return
     require(
         lease
-        and lease.get("config_name") == "dot-bridge compute"
+        and compute_config_name(lease.get("config_name"))
         and lease.get("environment_config_id") == config_id
         and lease.get("snapshot") is True,
         "Guest bake lost its dedicated snapshot binding.",

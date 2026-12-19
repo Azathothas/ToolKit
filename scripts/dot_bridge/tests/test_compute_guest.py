@@ -36,6 +36,18 @@ def test_publish_never_stages_private_inputs_on_shared_configuration(tmp_path):
         pytest.fail("entered a shared configuration bake")
 
 
+def test_numbered_compute_configuration_takes_the_guest_bake(tmp_path, monkeypatch):
+    monkeypatch.setattr(bake, "inputs", lambda _: {"proxy-ca.pem": b"fixture"})
+    for name in ("dot-bridge compute", "dot-bridge compute 2", "dot-bridge compute 9999"):
+        args = SimpleNamespace(guest_inbox=tmp_path, cloudenv_verb="update", config_name=name, no_wait=False)
+        with bake.requested(args):
+            assert bake.desired_digest()
+    for name in ("dot-bridge compute 0", "dot-bridge compute x", "dot-bridge cloud worker"):
+        args = SimpleNamespace(guest_inbox=tmp_path, cloudenv_verb="update", config_name=name, no_wait=False)
+        with pytest.raises(BridgeError), bake.requested(args):
+            pytest.fail("entered a bake for " + name)
+
+
 def test_corrupt_kit_refused_before_any_bake(tmp_path):
     (tmp_path / "setup.sh").write_bytes(b"changed")
     with pytest.raises(BridgeError, match="digest mismatch"):
