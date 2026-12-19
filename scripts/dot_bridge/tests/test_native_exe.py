@@ -90,3 +90,25 @@ def test_acceptance_rejects_bad_header_before_any_launch(tmp_path, monkeypatch, 
     [check] = report.checks
     assert check.check == ("bundled_codex" if desktop else "codex_binary")
     assert check.ok is False and "no executable header" in check.detail
+
+
+@windows
+def test_wire_rejection_skips_only_the_bad_candidate(tmp_path, monkeypatch):
+    rejected = tmp_path / "codex.exe"
+    rejected.write_text("plain text")
+    other = tmp_path / "claude.exe"
+    other.write_bytes(pe_header())
+    candidates = {"codex-cli": rejected, "claude-code": other}
+    monkeypatch.setattr(acceptance, "_wire_binary", lambda client: (candidates[client], "path"))
+    started = []
+
+    def probe(argv, **kwargs):
+        started.append(argv)
+        return subprocess.CompletedProcess(argv, 1, b"")
+
+    monkeypatch.setattr(subprocess, "run", probe)
+    checks = {row["client"]: row for row in acceptance.run_wire_test()["checks"]}
+    assert checks["codex-cli"]["status"] == "fail"
+    assert "no executable header" in checks["codex-cli"]["detail"]
+    assert started == [[str(other), "--version"]]
+    assert "Version probe failed" in checks["claude-code"]["detail"]
