@@ -258,6 +258,32 @@ Run `dot_bridge usage --source bridge --view health` for errors, trends, throttl
 Health reads the ledger. Check `gateway-access.jsonl` or your access log for early refusals.
 Look for `503 upstream_unavailable` on retries. Those requests do not enter the turn count.
 
+For both payers by member and model, run the first command. The next two select
+12-hour Dot windows and 5-hour Codex windows separately.
+
+```powershell
+dot_bridge usage --all-profiles --by window --align quota --then-by payer --then-by model
+dot_bridge usage --all-profiles --by window --window 12h --align quota --payer dot --then-by model
+dot_bridge usage --all-profiles --by window --window 5h --align quota --payer codex --then-by model
+```
+
+Use `--by payer` for totals. The estimate uses the serving ledger route first.
+Otherwise it assigns `dot_bridge` rollouts to Dot, other Codex rollouts to
+Codex and direct Claude transcripts to Claude. The pool view still flags
+unmatched gateway traffic. Use `--source all` to include Claude.
+
+Quota grouping separates serving profiles and payers. Codex uses the five-hour
+WHAM reset (cached offline). Dot uses the midpoint between a worker refusal
+and the first observed recovery. The 12-hour span is a reporting choice.
+Both grids project one anchor across history. A fixed fallback ends at
+`--until` or now. Omit `--align quota` for fixed windows of any duration.
+Try `--window 24h --then-by account --then-by model` with `--by window`.
+Window reports count events from the start up to the exclusive end, show
+occupied intervals in UTC and local time, and clip counts to the selected
+range. Relative starts count back from the report end. Add `--json` for
+exact counts and alignment. Calls marked `~` use requests where model calls
+were unrecorded. Member totals use the serving home when a ledger matches.
+
 Choose a grouping instead with `dot_bridge usage --by effort` or `dot_bridge usage --by status`.
 Use either `--by` or `--view`. The default window spans 30 days. Monthly groups default to all time.
 An `--until` date includes that local day. Hour rows include the date.
@@ -1083,8 +1109,8 @@ MANUAL_ROWS = (
         "| `usage` | Quota panel,",
         "| `usage` | Overview by model, day and credit pool. Add `--notes` for details. |\n"
         "| `usage --view` | Choose `overview`, `activity` or `health`. |\n"
-        "| `usage --by` | Group by model, day, hour, month, session, effort, status, source, route, profile, "
-        "account, pool, surface or client. |",
+        "| `usage --by` | Group by window, payer, model, day, hour, month, session, effort, status, source, route, "
+        "profile, account, pool, surface or client. |",
     ),
     (
         "| `cloud_env_busy` | The account's one container",

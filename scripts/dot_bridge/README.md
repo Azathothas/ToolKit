@@ -1475,7 +1475,7 @@ The proxy binds loopback only, rejects browser `Origin` headers (HTTP 403), chec
 | --- | --- |
 | `usage` | Overview by model, day and credit pool. Add `--notes` for details. |
 | `usage --view` | Choose `overview`, `activity` or `health`. |
-| `usage --by` | Group by model, day, hour, month, session, effort, status, source, route, profile, account, pool, surface or client. |
+| `usage --by` | Group by window, payer, model, day, hour, month, session, effort, status, source, route, profile, account, pool, surface or client. |
 | `usage --source` | `codex`, `bridge`, `claude` or `all`. The default is Codex rollouts plus the bridge ledger. |
 | `usage --include-claude` | Adds Claude Code transcripts from `~/.claude` and `~/claude-profiles/*/.claude` |
 | `usage --offline` | No network: no quota panel and no price refresh |
@@ -1509,6 +1509,32 @@ Use `dot_bridge usage --view activity` for the calendar, peak day, longest strea
 Run `dot_bridge usage --source bridge --view health` for errors, trends, throttling, hedging and slow models.
 Health reads the ledger. Check `gateway-access.jsonl` or your access log for early refusals.
 Look for `503 upstream_unavailable` on retries. Those requests do not enter the turn count.
+
+For both payers by member and model, run the first command. The next two select
+12-hour Dot windows and 5-hour Codex windows separately.
+
+```powershell
+dot_bridge usage --all-profiles --by window --align quota --then-by payer --then-by model
+dot_bridge usage --all-profiles --by window --window 12h --align quota --payer dot --then-by model
+dot_bridge usage --all-profiles --by window --window 5h --align quota --payer codex --then-by model
+```
+
+Use `--by payer` for totals. The estimate uses the serving ledger route first.
+Otherwise it assigns `dot_bridge` rollouts to Dot, other Codex rollouts to
+Codex and direct Claude transcripts to Claude. The pool view still flags
+unmatched gateway traffic. Use `--source all` to include Claude.
+
+Quota grouping separates serving profiles and payers. Codex uses the five-hour
+WHAM reset (cached offline). Dot uses the midpoint between a worker refusal
+and the first observed recovery. The 12-hour span is a reporting choice.
+Both grids project one anchor across history. A fixed fallback ends at
+`--until` or now. Omit `--align quota` for fixed windows of any duration.
+Try `--window 24h --then-by account --then-by model` with `--by window`.
+Window reports count events from the start up to the exclusive end, show
+occupied intervals in UTC and local time, and clip counts to the selected
+range. Relative starts count back from the report end. Add `--json` for
+exact counts and alignment. Calls marked `~` use requests where model calls
+were unrecorded. Member totals use the serving home when a ledger matches.
 
 Choose a grouping instead with `dot_bridge usage --by effort` or `dot_bridge usage --by status`.
 Use either `--by` or `--view`. The default window spans 30 days. Monthly groups default to all time.
@@ -2458,8 +2484,12 @@ dot_bridge usage
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--by {model,day,hour,month,session,effort,status,source,route,profile,account,pool,surface,client}` | `at most one in group 1` | `Show a detailed table grouped by this key.` |
+| `--by {model,day,hour,month,session,effort,status,source,route,payer,window,profile,account,pool,surface,client}` | `at most one in group 1` | `Show a detailed table grouped by this key.` |
 | `--view {overview,activity,health}` | `at most one in group 1` | `Select a report (default: overview).` |
+| `--then-by {window,payer,model,profile,account}` | `optional, repeatable` | `Add a grouping level to one of these keys (repeatable).` |
+| `--window WINDOW` | `optional` | `Fixed window length, e.g. 5h, 12h (default), 24h or 30m.` |
+| `--align {fixed,quota}` | `optional` | `End at --until or now, or use per-member Codex resets and Dot recoveries.` |
+| `--payer {dot,codex,claude}` | `optional` | `Filter by estimated payer.` |
 | `--notes` | `optional` | `Expand data notes, ledger limits and quota details.` |
 | `--since SINCE` | `optional` | `Window start: 24h, 7d, 30m, 2026-12-01 (local day) or ISO-8601.` |
 | `--until UNTIL` | `optional` | `Window end (exclusive; a date includes that whole local day).` |
@@ -2467,7 +2497,7 @@ dot_bridge usage
 | `--include-claude` | `optional` | `Also read Claude Code transcripts.` |
 | `--wire {messages}` | `optional` | `Filter bridge usage by wire. Session grouping uses Claude transcripts.` |
 | `--claude-dir CLAUDE_DIR` | `optional, repeatable` | `Claude config or projects dir (repeatable; default: auto-discover).` |
-| `--all-profiles` | `optional` | `Read rollouts of every discovered cg_profile.` |
+| `--all-profiles` | `optional` | `Combine discovered profiles and show member totals.` |
 | `--offline` | `optional` | `No network: no quota panel, no pricing refresh.` |
 | `--refresh-pricing` | `optional` | `Re-fetch the LiteLLM price list now.` |
 | `--server` | `optional` | `Show the /wham daily per-model usage breakdown.` |
@@ -2488,8 +2518,12 @@ dot_bridge analytics
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--by {model,day,hour,month,session,effort,status,source,route,profile,account,pool,surface,client}` | `at most one in group 1` | `Show a detailed table grouped by this key.` |
+| `--by {model,day,hour,month,session,effort,status,source,route,payer,window,profile,account,pool,surface,client}` | `at most one in group 1` | `Show a detailed table grouped by this key.` |
 | `--view {overview,activity,health}` | `at most one in group 1` | `Select a report (default: overview).` |
+| `--then-by {window,payer,model,profile,account}` | `optional, repeatable` | `Add a grouping level to one of these keys (repeatable).` |
+| `--window WINDOW` | `optional` | `Fixed window length, e.g. 5h, 12h (default), 24h or 30m.` |
+| `--align {fixed,quota}` | `optional` | `End at --until or now, or use per-member Codex resets and Dot recoveries.` |
+| `--payer {dot,codex,claude}` | `optional` | `Filter by estimated payer.` |
 | `--notes` | `optional` | `Expand data notes, ledger limits and quota details.` |
 | `--since SINCE` | `optional` | `Window start: 24h, 7d, 30m, 2026-12-01 (local day) or ISO-8601.` |
 | `--until UNTIL` | `optional` | `Window end (exclusive; a date includes that whole local day).` |
@@ -2497,7 +2531,7 @@ dot_bridge analytics
 | `--include-claude` | `optional` | `Also read Claude Code transcripts.` |
 | `--wire {messages}` | `optional` | `Filter bridge usage by wire. Session grouping uses Claude transcripts.` |
 | `--claude-dir CLAUDE_DIR` | `optional, repeatable` | `Claude config or projects dir (repeatable; default: auto-discover).` |
-| `--all-profiles` | `optional` | `Read rollouts of every discovered cg_profile.` |
+| `--all-profiles` | `optional` | `Combine discovered profiles and show member totals.` |
 | `--offline` | `optional` | `No network: no quota panel, no pricing refresh.` |
 | `--refresh-pricing` | `optional` | `Re-fetch the LiteLLM price list now.` |
 | `--server` | `optional` | `Show the /wham daily per-model usage breakdown.` |
@@ -2523,8 +2557,12 @@ dot_bridge stats
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--by {model,day,hour,month,session,effort,status,source,route,profile,account,pool,surface,client}` | `at most one in group 1` | `Show a detailed table grouped by this key.` |
+| `--by {model,day,hour,month,session,effort,status,source,route,payer,window,profile,account,pool,surface,client}` | `at most one in group 1` | `Show a detailed table grouped by this key.` |
 | `--view {overview,activity,health}` | `at most one in group 1` | `Select a report (default: overview).` |
+| `--then-by {window,payer,model,profile,account}` | `optional, repeatable` | `Add a grouping level to one of these keys (repeatable).` |
+| `--window WINDOW` | `optional` | `Fixed window length, e.g. 5h, 12h (default), 24h or 30m.` |
+| `--align {fixed,quota}` | `optional` | `End at --until or now, or use per-member Codex resets and Dot recoveries.` |
+| `--payer {dot,codex,claude}` | `optional` | `Filter by estimated payer.` |
 | `--notes` | `optional` | `Expand data notes, ledger limits and quota details.` |
 | `--since SINCE` | `optional` | `Window start: 24h, 7d, 30m, 2026-12-01 (local day) or ISO-8601.` |
 | `--until UNTIL` | `optional` | `Window end (exclusive; a date includes that whole local day).` |
@@ -2532,7 +2570,7 @@ dot_bridge stats
 | `--include-claude` | `optional` | `Also read Claude Code transcripts.` |
 | `--wire {messages}` | `optional` | `Filter bridge usage by wire. Session grouping uses Claude transcripts.` |
 | `--claude-dir CLAUDE_DIR` | `optional, repeatable` | `Claude config or projects dir (repeatable; default: auto-discover).` |
-| `--all-profiles` | `optional` | `Read rollouts of every discovered cg_profile.` |
+| `--all-profiles` | `optional` | `Combine discovered profiles and show member totals.` |
 | `--offline` | `optional` | `No network: no quota panel, no pricing refresh.` |
 | `--refresh-pricing` | `optional` | `Re-fetch the LiteLLM price list now.` |
 | `--server` | `optional` | `Show the /wham daily per-model usage breakdown.` |
