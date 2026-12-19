@@ -1093,7 +1093,7 @@ def launch(manager, args):
         reason = getattr(exc, "code", type(exc).__name__)
         if worker:
             end_certification(manager, worker)
-        out.update(reason=reason, ssh_argv=None, attach_argv=None)
+        out.update(reason=reason, detail=str(exc)[:400] or None, ssh_argv=None, attach_argv=None)
         if worker and foreign:
             # A lease on another configuration cannot be resumed; its cleanup stays available.
             out.update(handle=worker, next_argv=prefix(manager) + ["down", worker])
@@ -1170,7 +1170,7 @@ def connect(manager, args):
             # derive already chose the checkpoint recovery; keep its reason and action.
             out = {**derived, "state": "refused", "ssh_argv": None, "attach_argv": None}
             return out, 1
-        out = {**out, "state": "refused", "reason": reason, "ssh_argv": None, "attach_argv": None}
+        out = {**out, "state": "refused", "reason": reason, "detail": str(exc)[:400] or None, "ssh_argv": None, "attach_argv": None}
         out["next_argv"] = recovery(manager, worker, reason)
         return out, 1
 
