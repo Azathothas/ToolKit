@@ -15,7 +15,17 @@ from dot_bridge import compute_lifecycle as lifecycle
 from dot_bridge import compute_session as session
 from dot_bridge.errors import BridgeError
 
-EVENTS = ("authority_error", "proof", "grant", "replacement", "revocation", "timer_refresh", "outage", "throttle")
+EVENTS = (
+    "authority_error",
+    "proof",
+    "grant",
+    "replacement",
+    "revocation",
+    "ownership_refusal",
+    "timer_refresh",
+    "outage",
+    "throttle",
+)
 
 
 class LeaseStore:
@@ -45,17 +55,17 @@ class Expected:
     replaced: bool = False
     grant: int = 7000
 
-    def observe(self, event, revision, prior_grant):
+    def observe(self, event, revision, prior_grant, *, status=False):
         if self.replaced or (revision != self.revision and event != "replacement"):
             return False
-        if event in ("authority_error", "revocation", "replacement"):
+        if event in ("authority_error", "revocation", "ownership_refusal", "replacement"):
             self.revision += 1
             self.proof = False
             self.replaced = event == "replacement"
             return False
         if event == "grant":
             self.grant = min(self.grant, 600)
-        if event in ("proof", "timer_refresh"):
+        if event in ("proof", "timer_refresh") and not status:
             self.proof = True
             if prior_grant == self.grant:
                 self.grant = 7000
@@ -78,6 +88,8 @@ def observation(event, now):
         return {"boot_id": "boot"}, now + 7000
     if event == "replacement":
         raise session.Replaced("different fixture machine")
+    if event == "ownership_refusal":
+        raise BridgeError("Compute ownership refused.")
     if event == "revocation":
         raise BridgeError("refused")
     if event == "authority_error":
@@ -90,7 +102,7 @@ def observation(event, now):
     raise outage
 
 
-@pytest.mark.parametrize("path", ["stock", "timer"])
+@pytest.mark.parametrize("path", ["stock", "timer", "status", "recertification"])
 @pytest.mark.parametrize("restart", [False, True], ids=["continuous", "reopened"])
 @pytest.mark.parametrize("first", EVENTS)
 def test_ordered_evidence(tmp_path, monkeypatch, path, restart, first):
@@ -120,6 +132,8 @@ def exercise_schedule(monkeypatch, path, restart, now, first, others):
         generation=HANDLE,
         ssh={"boot_id": "boot"},
         checkpoint={"verified_at": now},
+        checks={f"R{i}": {"ok": True} for i in range(1, 8)},
+        timer={"last_tick": now},
     )
     admission.stamp(member, HANDLE, {"boot_id": "boot"})
     member["proof"]["wall"] -= 121
@@ -142,7 +156,7 @@ def exercise_schedule(monkeypatch, path, restart, now, first, others):
         expected.observe(event, revision, grant)
         expected.check(store, now, schedule)
 
-    def during_read(*args):
+    def interleave():
         for event in others:
             sampled.append(event)
             store = reopen()
@@ -151,10 +165,13 @@ def exercise_schedule(monkeypatch, path, restart, now, first, others):
                 nested.setattr(admission, "live_proof", lambda *a, event=event: observation(event, now))
                 evidence = admission.AdmissionEvidence.read(store, HANDLE, sample)
             delivery = (event, evidence, expected.revision, expected.grant)
-            if path == "timer":
+            if path in ("timer", "recertification"):
                 deferred.append(delivery)
             else:
                 deliver(*delivery)
+
+    def during_read(*args):
+        interleave()
         return observation(first, now)
 
     monkeypatch.setattr(admission, "live_proof", during_read)
@@ -165,6 +182,37 @@ def exercise_schedule(monkeypatch, path, restart, now, first, others):
         except (BridgeError, TimeoutError):
             allowed = False
         assert allowed == expected.observe(first, 0, 7000), schedule
+    elif path == "status":
+
+        def owner(*args, **kwargs):
+            interleave()
+            if first in ("authority_error", "ownership_refusal", "revocation", "throttle"):
+                observation(first, now)
+
+        def identity(*args):
+            if first in ("grant", "outage"):
+                raise TimeoutError()
+            return observation(first, now)[0]
+
+        monkeypatch.setattr(lifecycle, "proof", owner)
+        monkeypatch.setattr(lifecycle, "grant_deadline", lambda *a: now + (600 if first == "grant" else 7000))
+        monkeypatch.setattr(session, "identity", identity)
+        monkeypatch.setattr(admission, "derive", lambda m, w, r: r["compute"])
+        try:
+            projected = lifecycle.admission_status(manager, HANDLE, manager.record(HANDLE))
+        except (BridgeError, TimeoutError):
+            assert expected.revision != 0 or first not in ("proof", "timer_refresh", "replacement"), schedule
+        else:
+            assert projected.get("replaced") or (expected.revision == 0 and first in ("proof", "timer_refresh")), (
+                schedule
+            )
+        expected.observe(first, 0, 7000, status=True)
+    elif path == "recertification":
+        try:
+            admission.commit(manager, HANDLE, manager.record(HANDLE))
+        except (BridgeError, TimeoutError):
+            assert first not in ("proof", "timer_refresh"), schedule
+        expected.observe(first, 0, 7000)
     else:
         lifecycle.maintain(manager, HANDLE, manager.record(HANDLE), now=now)
         expected.observe(first, 0, 7000)
