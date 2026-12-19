@@ -187,6 +187,38 @@ def proof(manager, worker, row, *, running=False):
         spec = replace(spec, install_script=script)
         require(spec.fingerprint == previous[0], "Stale or foreign compute publication.")
     approved = verify_publication(manager, config, cfg, published, spec)
+
+    def check_owner(obj):
+        require(
+            field(obj, "is_owner") is True
+            and field(obj, "share_settings") == SHARE_PRIVATE
+            and obj.get("id") == config
+            and field(obj, "version_id") == approved["version"]
+            and obj.get("status") == "ready"
+            and field(obj, "latest_ready_version_id") == approved["version"]
+            and str(field(obj, "version_revision")) == str(approved["revision"]),
+            "Draft owner, config or version changed.",
+        )
+
+    def check_binding(obj):
+        for key, value in (
+            ("environment_config_id", config),
+            ("environment_id", env),
+            ("thread_id", ""),
+            ("draft_id", draft),
+        ):
+            require(field(obj, key, value) == value, "Conflicting draft identity.")
+
+    check_owner(cfg)
+    check_binding(cfg)
+    current = cfg.get("draft")
+    if current is not None:
+        check_binding(current)
+        require(
+            field(current, "id") == draft
+            and field(current, "base_version_id", approved["version"]) == approved["version"],
+            "The current config points to a replacement draft.",
+        )
     require(env not in _verified_computers(manager.backend), "Draft matches an account computer.")
     status = manager.service.status(env)
     if running:
@@ -196,13 +228,9 @@ def proof(manager, worker, row, *, running=False):
         )
     else:
         require(identity(status.get("phase")), "Missing original environment phase.")
-    current = cfg.get("draft")
-    if current is not None:
-        require(
-            field(current, "id") == draft
-            and field(current, "base_version_id", approved["version"]) == approved["version"],
-            "The current config points to a replacement draft.",
-        )
+        if status["phase"] == "deleted":
+            # Onboarding may time out after status has already confirmed deletion.
+            record_deleted(manager, worker, row)
     req = {"environment_config_id": config, "draft_id": draft}
     try:
         reply = service._call("READ_ONBOARDING", req)
@@ -220,31 +248,15 @@ def proof(manager, worker, row, *, running=False):
         raise
     live = field(reply, "config")
     info = field(live, "draft")
-    for obj in (cfg, live):
-        require(
-            field(obj, "is_owner") is True
-            and field(obj, "share_settings") == SHARE_PRIVATE
-            and obj.get("id") == config
-            and field(obj, "version_id") == approved["version"]
-            and obj.get("status") == "ready"
-            and field(obj, "latest_ready_version_id") == approved["version"]
-            and str(field(obj, "version_revision")) == str(approved["revision"]),
-            "Draft owner, config or version changed.",
-        )
+    check_owner(live)
     require(
         field(live, "environment_id") == env
         and field(info, "id") == draft
         and field(info, "base_version_id") == approved["version"],
         "Draft allocation changed.",
     )
-    for obj in (reply, cfg, live, info, current if current is not None else {}):
-        for key, value in (
-            ("environment_config_id", config),
-            ("environment_id", env),
-            ("thread_id", ""),
-            ("draft_id", draft),
-        ):
-            require(field(obj, key, value) == value, "Conflicting draft identity.")
+    for obj in (reply, live, info):
+        check_binding(obj)
     rev = field(info, "revision")
     require(re.fullmatch("[0-9]{1,20}", str(rev)) and int(rev) < 2**64, "Invalid draft revision.")
     local(manager, worker, row, retiring=not running)
@@ -286,10 +298,7 @@ def retirement_proof(manager, worker, row):
     from .compute_admission import authority_check
 
     with authority_check(manager, worker, row):
-        rev, status = proof(manager, worker, row)
-    if status.get("phase") == "deleted":
-        record_deleted(manager, worker, row)
-    return rev, status
+        return proof(manager, worker, row)
 
 
 def stop(manager, worker, row):

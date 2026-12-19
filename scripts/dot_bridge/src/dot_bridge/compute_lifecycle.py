@@ -10,7 +10,7 @@ from pathlib import Path
 
 from filelock import Timeout
 
-from .compute_draft import check_row, field, local, operation, proof, record_deleted, require, undispatched
+from .compute_draft import check_row, field, local, operation, proof, require, undispatched
 from .env_access import _HANDLE, RECHECK_S
 from .errors import BridgeError
 
@@ -217,7 +217,6 @@ def reap_running(manager, worker, *, dry_run):
         with authority_check(manager, worker, row):
             _, status = proof(manager, worker, row)
             if status.get("phase") == "deleted":
-                record_deleted(manager, worker, row)
                 if not dry_run:
                     row["state"] = "cleanup_pending"
                     manager._store(worker, row)

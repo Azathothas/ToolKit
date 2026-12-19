@@ -968,3 +968,16 @@ def test_bound_recipe_survives_install(lease, monkeypatch, tmp_path, revision):
     assert selector.draft_candidates() == [cfg["id"] for cfg in configs]
     monkeypatch.setattr(lease.m, "_wait", lambda *a, **kw: {"phase": "deleted"})
     assert lease.m.stop(HANDLE)["phase"] == "deleted"
+
+
+def test_retirement_keeps_deleted_observation_when_onboarding_times_out(lease):
+    row = lease.row
+    row["compute"].update(admission="admitted", proof={"nonce": "old"}, tickets={"old": {}})
+    lease.m._store(HANDLE, row)
+    lease.m.service.status.return_value = {"phase": "deleted"}
+    lease.service._call.side_effect = TimeoutError("onboarding unavailable")
+    with pytest.raises(TimeoutError), lease.m._operation(HANDLE):
+        compute.retirement_proof(lease.m, HANDLE, row)
+    member = lease.m.record(HANDLE)["compute"]
+    assert member["admission_revision"] == 1
+    assert "proof" not in member and "tickets" not in member
