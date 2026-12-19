@@ -588,6 +588,11 @@ def ssh(manager, worker, row, route, command, *, tty=False, identity=None, host_
     )
     if env is not None:
         kwargs["env"] = env
+    if kwargs.get("capture_output") and "stdin" not in kwargs and kwargs.get("input") is None:
+        # A captured call is a noninteractive probe: it must never read the caller's stdin (a stdio MCP server's
+        # input, or a terminal). Interactive `compute ssh` and `attach` capture nothing and keep their stdin.
+        kwargs.pop("input", None)
+        kwargs["stdin"] = subprocess.DEVNULL
     return subprocess.run(argv, **kwargs)
 
 

@@ -1504,12 +1504,13 @@ def attach_or_run(manager, worker, member, grant, route, args):
     )
     attach = args.compute_action == "attach"
     command = ["tmux", "attach-session", "-t", "=main"] if attach else args.remote_command
-    # R2 hook (compute_calls.run): a caller without a terminal passes subprocess options in args.capture and
-    # reads the finished process from args.completed. The CLI never sets args.capture.
+    # R2 hook (compute_calls): a caller without a terminal passes a runner in args.capture. It gets this session's
+    # OpenSSH argv and environment, runs the one process with bounded memory and no inherited stdin, and the
+    # finished process is left in args.completed. The CLI never sets args.capture.
     capture = getattr(args, "capture", None)
     with authority_check(manager, worker, current, locked=False) if route == "tailnet" else nullcontext():
         if capture is not None:
-            proc = compute_session.ssh(manager, worker, current, route, command, **capture)
+            proc = capture(*compute_session.ssh_invocation(manager, worker, current, route, command))
             args.completed = proc
         else:
             proc = compute_session.ssh(manager, worker, current, route, command, tty=attach or not command)
