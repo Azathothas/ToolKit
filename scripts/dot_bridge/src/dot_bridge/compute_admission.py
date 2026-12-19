@@ -15,7 +15,7 @@ import secrets
 import subprocess
 import tempfile
 import time
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -575,6 +575,20 @@ def record_failure(manager, worker, row, exc):
         AdmissionEvidence.failed(row["compute"], exc).apply(manager, worker, row)
 
 
+@contextmanager
+def authority_check(manager, worker, row, *, locked=True):
+    """Publish a failed lease-authority observation before its caller handles the exception."""
+    try:
+        yield
+    except FAILURES as exc:
+        if "admission" in row["compute"] and getattr(exc, "admission_recorded_for", None) != worker:
+            if locked:
+                record_failure(manager, worker, row, exc)
+            else:
+                AdmissionEvidence.failed(row["compute"], exc).commit_read(manager, worker, row)
+        raise
+
+
 def prove(manager, worker, row):
     """Compute SSH already holds the operation lock while it reads and commits its proof."""
     return AdmissionEvidence.read(manager, worker, row).for_session(manager, worker, row)
@@ -796,7 +810,8 @@ def admit(manager, worker, row):
         record_failure(manager, worker, row, exc)
         raise
     AdmissionEvidence.partial(member, grant).apply(manager, worker, row, renew_grant=True)
-    compute_session.shell(manager, row, ["mkdir", "-p", "/workspace/outputs"])
+    with authority_check(manager, worker, row):
+        compute_session.shell(manager, row, ["mkdir", "-p", "/workspace/outputs"])
     member["checkpoint_required"] = True
     manager._store(worker, row)
     if grant < row["create_at"] + member["ttl_seconds"] or min(

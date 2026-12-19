@@ -1596,3 +1596,25 @@ def test_status_retains_short_grant_when_success_is_fenced(lease, monkeypatch): 
     assert code == 1 and result["ssh_argv"] is None
     member = lease.m.record(HANDLE)["compute"]
     assert member["grant"] == short and "proof" not in member
+
+
+@pytest.mark.parametrize("denied", [True, False])
+def test_resume_first_guest_command_records_evidence(lease, monkeypatch, denied):  # noqa: F811
+    from dot_bridge.errors import AsbRpcError
+
+    row = admitted_row(lease)
+    member = row["compute"]
+    member["publication"]["name"] = "dot-bridge compute"
+    admission.stamp(member, HANDLE, member["ssh"])
+    admission.issue(member, "session")
+    lease.m._store(HANDLE, row)
+    monkeypatch.setattr("dot_bridge.compute_maintenance.spawn", lambda *_: None)
+    monkeypatch.setattr(admission.compute_lifecycle, "grant_deadline", lambda *_: member["grant"])
+    refusal = AsbRpcError("fixture refusal", method="ExecuteCommand", rpc_code="PERMISSION_DENIED", status_code=403)
+    lease.m.service.execute.side_effect = refusal if denied else TimeoutError()
+    _, code = admission.launch(lease.m, SimpleNamespace(resume=HANDLE, config_name=None))
+    assert code == 1
+    assert lease.m.service.execute.call_args.args[1] == ["mkdir", "-p", "/workspace/outputs"]
+    saved = lease.m.record(HANDLE)["compute"]
+    assert saved.get("admission_revision", 0) == int(denied)
+    assert ("proof" in saved, bool(saved.get("tickets"))) == (not denied, not denied)
