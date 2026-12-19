@@ -360,7 +360,7 @@ def client_platform() -> str:
 
 
 TURN_RULE = "Turn numbers count across the batch."
-SEND_DESCRIPTION = "Send batch turn [request_key]"
+SEND_DESCRIPTION = "Send a batch turn [request_key]"
 LIST_DESCRIPTION = "List workers & unread turns"
 
 
@@ -516,7 +516,7 @@ REMOTE_RESULT_DESCRIPTION = (
 )
 ADOPT_DESCRIPTION = "Take ownership of an orphan"
 CLOSE_DESCRIPTION = "Close by name to archive"
-CAPABILITIES_DESCRIPTION = "Check roots/models: refresh=true"
+CAPABILITIES_DESCRIPTION = "Get roots & models (refresh=true)"
 
 
 def fork_observations(ledger):

@@ -40,7 +40,7 @@
       "problem": null,
       "backup_path": null,
       "actual": null,
-      "expected": "aea44d1fdb6dff5ad807e97fb56e1e85ef28b4ac3cd63720018edf3b84254aae"
+      "expected": "bae580b60b98b890daca7c985dcdf88553ca94fbe4f361f6f90deb50eb232fcc"
     },
     "skills/dot-bridge-operator/SKILL.md": {
       "status": "missing",
