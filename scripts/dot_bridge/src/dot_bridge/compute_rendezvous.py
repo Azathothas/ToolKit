@@ -1,5 +1,6 @@
 """Optional bulk transport for an already admitted compute lease."""
 
+import http.client
 import json
 import math
 import os
@@ -205,7 +206,7 @@ def prepare(manager, worker, authorized):
         if record and record["active"] and time.time() < record["expires"] <= deadline:
             try:
                 status, _ = rdvlib.status(record["lease"], record["token"], origin=record["origin"])
-            except OSError as exc:
+            except (OSError, http.client.HTTPException) as exc:
                 raise WorkerUnavailable from exc
             if status == 200:
                 return record
@@ -215,7 +216,7 @@ def prepare(manager, worker, authorized):
         if record:
             try:
                 _revoke(record, connecting=True)
-            except (ConnectionError, TimeoutError, URLError) as exc:
+            except (ConnectionError, TimeoutError, http.client.HTTPException, URLError) as exc:
                 raise WorkerUnavailable from exc
         # Provisioning performs guest writes. Require fresh ownership and executable verification.
         try:
@@ -230,7 +231,7 @@ def prepare(manager, worker, authorized):
         try:
             origin = rdvlib.base_url()
             minted = rdvlib.mint(origin=origin, ttl_s=ttl, max_legs=12, max_clients=16)
-        except (OSError, ValueError, KeyError, RuntimeError) as exc:
+        except (OSError, http.client.HTTPException, ValueError, KeyError, RuntimeError) as exc:
             raise WorkerUnavailable from exc
         lease = minted["lease"]
         require(re.fullmatch(r"[a-f0-9]{32}\.[a-z0-9]+\.[a-f0-9]{32}", lease), "Invalid rendezvous handle.")
@@ -256,8 +257,16 @@ def prepare(manager, worker, authorized):
             _start(manager, worker, row, f"{endpoint}/v1/c/{lease}", minted["container_token"], protocol, ttl)
             record["active"] = True
             _save(directory, leaf, record)
-        except Exception:
-            _revoke(record)
+        except Exception as original:
+            # Preserve local and ownership refusals from either step. A transient
+            # rollback leaves the protected receipt eligible for reconciliation.
+            try:
+                _revoke(record, connecting=True)
+            except (ConnectionError, TimeoutError, URLError, http.client.HTTPException, WorkerUnavailable):
+                pass
+            except Exception:
+                if isinstance(original, WorkerUnavailable):
+                    raise
             raise
         return record
 

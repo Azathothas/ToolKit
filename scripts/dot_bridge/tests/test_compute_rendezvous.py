@@ -4,9 +4,9 @@ import http.client
 import io
 import os
 import subprocess
+import time
 import urllib.error
 import urllib.request
-import time
 from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -129,7 +129,8 @@ def test_mint_reuse_revoke_and_guest_delivery(lease, tmp_path, monkeypatch, targ
     revoke.assert_called_once_with(first["lease"], first["token"], origin=base)
 
 
-def test_failed_guest_launch_revokes_mint(lease, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("failure,rollback", [(OSError, 200), (route.WorkerUnavailable, 503), (BridgeError, 503)])
+def test_failed_guest_launch_revokes_mint(lease, monkeypatch, failure, rollback):  # noqa: F811
     row = admitted_row(lease)
     with route.compute_keys.directory(lease.m.home, HANDLE, create=True):
         pass
@@ -143,11 +144,25 @@ def test_failed_guest_launch_revokes_mint(lease, monkeypatch):  # noqa: F811
         "expires_at": int((time.time() + 600) * 1000),
     }
     monkeypatch.setattr(route.rdvlib, "mint", lambda **kwargs: minted)
-    revoke = Mock(return_value=(200, {}))
+    revoke = Mock(return_value=(rollback, {}))
     monkeypatch.setattr(route.rdvlib, "revoke", revoke)
-    monkeypatch.setattr(route, "_start", Mock(side_effect=OSError))
-    with pytest.raises(OSError):
-        route.prepare(lease.m, HANDLE, row)
+    monkeypatch.setattr(route, "_start", Mock(side_effect=failure("launch refused")))
+    if failure is route.WorkerUnavailable:
+        authorize = Mock(return_value=(HANDLE, row))
+        monkeypatch.setattr(admission, "authorize", authorize)
+        monkeypatch.setattr(session, "portal_token", lambda *a: "fixture")
+        monkeypatch.setattr(session.compute_transport, "portal_socket", Mock())
+        monkeypatch.setattr(session.compute_transport, "stdio", lambda: (None, None))
+        pump = Mock()
+        monkeypatch.setattr(session.compute_transport, "pump", pump)
+        session.proxy(lease.m, HANDLE, "rendezvous")
+        assert authorize.call_count == 2
+        pump.assert_called_once()
+    else:
+        with pytest.raises(failure, match="launch refused"):
+            route.prepare(lease.m, HANDLE, row)
+    with route.compute_keys.directory(lease.m.home, HANDLE) as directory:
+        assert route._read(directory, "rdv-prod-3.dpapi")["active"] is False
     revoke.assert_called_once_with(minted["lease"], minted["client_token"], origin="https://unit.invalid")
 
 
@@ -234,7 +249,8 @@ def test_observed_provisioning_grant_survives_refusal(lease, monkeypatch):  # no
     assert lease.m.record(HANDLE)["compute"]["grant"] == short
 
 
-def test_interrupted_setup_preserves_pending_revoke_and_reaches_portal(lease, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("truncated", [False, True])
+def test_interrupted_setup_preserves_pending_revoke_and_reaches_portal(lease, monkeypatch, truncated):  # noqa: F811
     row = admitted_row(lease)
     with route.compute_keys.directory(lease.m.home, HANDLE, create=True):
         pass
@@ -243,7 +259,14 @@ def test_interrupted_setup_preserves_pending_revoke_and_reaches_portal(lease, mo
     )
     monkeypatch.setattr(route, "_read", lambda *a: record.copy())
     monkeypatch.setattr(route, "_save", Mock(side_effect=AssertionError("overwrote pending record")))
-    monkeypatch.setattr(route.rdvlib, "revoke", Mock(return_value=(503, {})))
+    if truncated:
+        response = http.client.HTTPResponse(
+            SimpleNamespace(makefile=lambda *a: io.BytesIO(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n{}"))
+        )
+        response.begin()
+        monkeypatch.setattr(urllib.request, "build_opener", lambda *a: SimpleNamespace(open=lambda *a, **k: response))
+    else:
+        monkeypatch.setattr(route.rdvlib, "revoke", Mock(return_value=(503, {})))
     authorize = Mock(return_value=(HANDLE, row))
     monkeypatch.setattr(admission, "authorize", authorize)
     monkeypatch.setattr(session, "portal_token", lambda *a: "fixture")
