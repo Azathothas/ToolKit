@@ -61,6 +61,7 @@ def facts(spec):
     from .errors import CLOUD_ENV_BUSY_RETRY_S
     from .input_staging import CONNECT_S, STEP_S, TOTAL_S
     from .install_mcp import DEFAULT_MODEL_PROVIDER_NAME, DEFAULT_TOOL_TIMEOUT_SEC
+    from .mcp_compute import OPERATIONS as COMPUTE_OPERATIONS
     from .mcp_stdio import DESTRUCTIVE_GATED_TOOLS
     from .post_install import NEEDS_CONFIRMATION
     from .runtime_env import MIN_CODEX_CLI_VERSION
@@ -90,6 +91,7 @@ def facts(spec):
         "tools.full_compute": sum(n.startswith("compute_") for n in full),
         "tools.compute": len(mode_tools(spec, "stdio/compute")),
         "tools.compute_mutating": [n for n in mode_tools(spec, "stdio/compute") if n in DESTRUCTIVE_GATED_TOOLS],
+        "tools.compute_operations": list(COMPUTE_OPERATIONS),
         "tools.agent_read": read,
         "tools.agent_review": [n for n in order if n not in read],
         "tools.destructive": [n for n in grouped if n in DESTRUCTIVE_GATED_TOOLS],

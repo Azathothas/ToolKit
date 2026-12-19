@@ -600,6 +600,10 @@ class McpDispatcher:
         leases = [lease for lease in self._standalone.values() if lease.owner == scope]
         if leases and not ending:
             return None
+        from .mcp_compute import detach_compute  # R2: compute ownership keeps a session and ends with it
+
+        if not detach_compute(self, scope, ending=ending):
+            return None
         for lease in leases:
             del self._standalone[lease.worker]
         return leases

@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Manage cloud workers and snapshots. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check slot lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=21eccf537465fe9cb68b86a5111379369127194c94cc07a8e6c488b0ca8b8781 -->
+<!-- bridge-sha256: PinnedSha256=7ab7b0071dd2a7194c4ba411daca2818fbf5e46b133c2c809e22f8714f3175f5 -->
 
 # dot-bridge-cloud
 
@@ -156,7 +156,7 @@ tools, with no Dot worker and no model turn. The `full` set serves them too.
 Each `compute_*` tool runs the code of its CLI command, with the same admission checks, evidence and refusals.
 
 Call `compute_up(ttl="2h")` for a lease: a draft on the compute configuration with a guest by default.
-It returns the compute/1 report without null fields. Check `state`, `reason` and `next`, the next MCP call.
+It returns the compute/1 report without null fields. Check `state`, `reason` and `next`, the next MCP call. When `next` lists `missing`, supply those arguments.
 Pass the returned `handle` as `lease`. A guest name or NAME.dbr works too.
 `compute_exec` runs argv over SSH like `compute ssh LEASE -- CMD` and returns the exit code, stdout and stderr.
 `compute_push` and `compute_pull` move one file under the server's file root.
@@ -165,7 +165,16 @@ The guest and the bridge each compute the sha256. A mismatch keeps nothing and r
 Always finish with `compute_down`; `retirement.lease_absent` confirms the record is gone.
 In a build without `compute extend`, `compute_extend` returns the reason `compute_not_built`.
 
-Over HTTP a session reaches only the leases it created.
+A requested operation (`compute_up`, `compute_extend` and `compute_down`) that ends with a nonzero CLI exit code
+is an MCP error. For a short grant the error names the deadline that now applies and the next step.
+A read stays an observation: a degraded `compute_status` or a partial `compute_list` reports `exit_code`.
+OpenSSH runs with no inherited stdin; uploads send only the file. Output and transfers are streamed and capped.
+An OpenSSH transport failure (`transport_failure`) returns one redacted diagnostic line.
+
+Over HTTP the tools need an initialized MCP session: send its Mcp-Session-Id header.
+A session reaches only the leases it created, and replies list only its own leases and audit rows.
+A session that owns a compute lease is not evicted for capacity. When it ends, the lease keeps running
+under its own lifetime; the compute CLI on the gateway host still reaches it.
 HTTP needs `--enable-destructive-tools` for the set's mutating tools: `compute_down`, `compute_exec`, `compute_extend`, `compute_pull`, `compute_push`, `compute_up`, `env_exec`, `env_pull`, `env_push`, `env_start`, `env_stop` and `env_write`.
 The other tools of the set only read.
 
