@@ -812,7 +812,8 @@ def run_room_turn(
                     on_progress=on_progress,
                 )
                 # The shared verdict decides; the receipt keeps what recovery needs to repeat it.
-                verified = result.reply_range_verified
+                # A completed result proves its range; a refusal keeps the range it verified.
+                verified = result.complete or result.reply_range_verified
                 refused = result.error_code == dot_limits.DAILY
                 uncertain = result.error_code == room_outcome.UNCERTAIN
                 if journal and journal.replaying and journal.replay_count is None and not uncertain:
