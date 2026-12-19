@@ -505,14 +505,9 @@ class AdmissionEvidence:
 
     def commit_read(self, manager, worker, sampled, *, session=False):
         """Fence a read made outside the operation lock and publish its evidence before returning."""
-        with operation(manager, worker, wait=-1 if self.definitive else 30):
-            current = current_observation(
-                manager,
-                worker,
-                sampled,
-                replacement=isinstance(self.failure, compute_session.Replaced),
-                refusal=self.definitive,
-            )
+        shorter = self.grant is not None and self.previous_grant is not None and self.grant < self.previous_grant
+        with operation(manager, worker, wait=-1 if self.definitive or shorter else 30):
+            current = current_observation(manager, worker, sampled, evidence=self)
             if not session and current["compute"].get("replaced"):
                 return current, current["compute"].get("grant")
             if session:
@@ -631,7 +626,9 @@ def _authority(row):
     return {**row, "compute": member}
 
 
-def current_observation(manager, worker, sampled, *, replacement=False, observed_grant=None, refusal=False):
+def current_observation(manager, worker, sampled, *, replacement=False, observed_grant=None, evidence=None):
+    if evidence is not None:
+        replacement = isinstance(evidence.failure, compute_session.Replaced)
     current = manager.record(worker)
     states = ("running", "cleanup_pending") if replacement else ("running",)
     require(current and current.get("state") in states, "Compute lease changed.")
@@ -644,8 +641,12 @@ def current_observation(manager, worker, sampled, *, replacement=False, observed
     )
     if observed_grant is not None:
         shorten_grant(manager, worker, current, observed_grant)
-    if not (replacement or refusal):
-        require(_authority(current) == _authority(sampled), "Compute lease changed.")
+    valid = replacement or (evidence is not None and evidence.definitive) or _authority(current) == _authority(sampled)
+    if not valid and evidence is not None and evidence.grant is not None:
+        # A changed check fences a successful read. Its independently observed
+        # shorter deadline still binds this machine at the sampled revision.
+        AdmissionEvidence.partial(sampled["compute"], evidence.grant).apply(manager, worker, current)
+    require(valid, "Compute lease changed.")
     return current
 
 

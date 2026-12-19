@@ -1577,3 +1577,22 @@ def test_status_replacement_waits_for_due_checkpoint(lease, monkeypatch):  # noq
         assert not tick.result(timeout=5)
     member = lease.m.record(HANDLE)["compute"]
     assert member["replaced"] and "proof" not in member
+
+
+def test_status_retains_short_grant_when_success_is_fenced(lease, monkeypatch):  # noqa: F811
+    lifecycle = admission.compute_lifecycle
+    row = admitted_row(lease)
+    short = time.time() + 25
+
+    def refresh_checks(*_):
+        updated = lease.m.record(HANDLE)
+        updated["compute"]["checks_completed_at"] += 1
+        lease.m._store(HANDLE, updated)
+        return {"boot_id": row["compute"]["ssh"]["boot_id"]}
+
+    monkeypatch.setattr(lifecycle, "grant_deadline", lambda *a: short)
+    monkeypatch.setattr(session, "identity", refresh_checks)
+    result, code = lifecycle.command(lease.m, "status", HANDLE)
+    assert code == 1 and result["ssh_argv"] is None
+    member = lease.m.record(HANDLE)["compute"]
+    assert member["grant"] == short and "proof" not in member
