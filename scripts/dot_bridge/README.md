@@ -2532,8 +2532,8 @@ dot_bridge compute up --ttl 2h --json
 | `--net {passt,podnet}` | `optional` | `UML guest network (default: podnet, with automatic passt fallback).` |
 | `--size SIZE` | `optional` | `Explicit UML allocation such as 4v24g53d.` |
 | `--ram-percent {80,90}` | `optional` | `UML guest RAM share (default: 80).` |
-| `--persistent-tailnet` | `optional` | `Require persistent tagged UML enrollment.` |
-| `--ephemeral-tailnet` | `optional` | `Select ephemeral tagged UML enrollment.` |
+| `--persistent-tailnet` | `at most one in group 1` | `Require persistent tagged UML enrollment.` |
+| `--ephemeral-tailnet` | `at most one in group 1` | `Select ephemeral tagged UML enrollment.` |
 | `--plain` | `optional` | `Use the existing container SSH mode.` |
 | `--ttl TTL` | `optional, default 2h` | `Maximum lifetime from allocation, for example 90m.` |
 | `--output OUTPUT` | `optional, repeatable` | `Workspace-relative checkpoint output. Repeat for multiple paths.` |
@@ -5429,8 +5429,8 @@ Run `cloudenv verify --config-name "dot-bridge compute" --guest-inbox DIR` to co
 and obtain the guarded update command. A CA or inventory change requires a new publication. DIR supplies setup.sh,
 kit.pin, the three pinned Linux
 e2fsprogs binaries (debugfs, resize2fs, e2fsck), proxy-ca.pem and proxy-ca.sha256 (the expected DER
-fingerprint). Include the pinned podnet binary when baking for the default L2 router. The bake verifies these files and caches
-the pinned kernel, image and alternate engines. Include guest-tools.json to attest guest-specific
+fingerprint). Include the pinned podnet binary when baking for the default L2 router. The bake verifies these files
+and caches the pinned kernel, image and alternate engines. Include guest-tools.json to attest guest-specific
 tool builds. It maps each R4/R5 tool name to its sha256 and first version line under `version`.
 Without it the bridge compares the binaries to the container publication. The bridge supplies
 a fresh lease public key. The bake copies bubblewrap or extracts it from the distribution's verified package, then
@@ -5456,8 +5456,9 @@ UML defaults to podnet `unix-eth:` with build `952bd393`. The previous pin `a12d
 Startup or egress failure selects passt automatically. Use `--net passt` to select it directly
 or `--plain` for the container.
 Configured Tailscale enrollment defaults to persistent. Select `--ephemeral-tailnet` for ephemeral enrollment
-or `--persistent-tailnet` to require enrollment even when credentials are absent. Persistent enrollment uses device posture attribute write access to mark the node
-and device posture attribute read access to recover its ID after an interrupted join. Ephemeral enrollment
+or `--persistent-tailnet` to require enrollment even when credentials are absent.
+Persistent enrollment uses device posture attribute write access to mark the node and device posture attribute read
+access to recover its ID after an interrupted join. Ephemeral enrollment
 uses the original single-use tagged request without a posture attribute.
 Both networks publish the guest SSH service on 127.0.0.1:2022. The launcher stores the podnet proxy
 settings under the lease with mode 0600. `--ram-percent 80` is the default and
