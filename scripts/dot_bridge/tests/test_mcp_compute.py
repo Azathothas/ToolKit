@@ -897,3 +897,113 @@ def test_install_mcp_accepts_the_compute_tool_set(tmp_path):
     assert cli._build_parser().parse_args(["install-mcp", "--tool-set", "compute", "--dry-run"]).tool_set == "compute"
     with pytest.raises(Exception, match="agents, full or compute"):
         install_mcp._configured_tool_set(["--tool-set", "legacy"], "agents")
+
+
+def stock_guest_lease(f, monkeypatch, *, damaged=None):
+    """A stock guest admitted by R1's certification and commit, with no agent CLIs unless `damaged` says otherwise."""
+    from dot_bridge import compute_guest as guest_mod
+    from dot_bridge import compute_guest_bake as bake
+    from dot_bridge import compute_guest_tailnet as node
+
+    row = admitted_row(
+        f,
+        guest_options={"persistent": True},
+        guest_node={"device_ref": "owned", "node_sha": node.tw.sha("owned"), "tag": "tag:test"},
+        guest_engine="smp",
+        guest_net="podnet",
+    )
+    declared = json.loads(bake.inputs()["guest-tools.json"])
+    actual = {n: dict(item, ran=True) for n, item in declared.items()}
+    actual.pop("node")
+    if damaged:
+        actual[damaged]["sha256"] = "0" * 64
+
+    def remote(manager, worker, row, route, argv, **kwargs):
+        if argv[0] == "python3":
+            return json.dumps(actual)
+        if argv[:2] == ["sh", "-s"]:
+            return "\n".join("compute-tls-ok " + client for client in admission.BASE_TLS_CLIENTS)
+        return "nonce"
+
+    monkeypatch.setattr(guest_mod, "execute", lambda *a: json.dumps(declared))
+    monkeypatch.setattr(admission.secrets, "token_hex", lambda _: "nonce")
+    monkeypatch.setattr(admission, "clock_check", lambda sample: None)
+    monkeypatch.setattr(session, "ssh", lambda *a, **kw: SimpleNamespace(returncode=0, stdout=b"detached", stderr=b""))
+    monkeypatch.setattr(admission, "remote", remote)
+    monkeypatch.setattr(admission, "proof", Mock())
+    monkeypatch.setattr(admission, "certify", Mock())
+    monkeypatch.setattr(node, "enroll", Mock())
+    monkeypatch.setattr(admission.subprocess, "run", Mock())
+    admission.certification(f.m, HANDLE, row)
+    row["compute"]["timer"]["last_tick"] = admission.time.time()
+    monkeypatch.setattr(admission, "live_proof", Mock(return_value=({"boot_id": "boot-1"}, row["compute"]["grant"])))
+    row["compute"]["admission"] = "certifying"
+    f.m._store(HANDLE, row)
+    committed = admission.commit(f.m, HANDLE, f.m.record(HANDLE))
+    monkeypatch.setattr(compute_lifecycle, "grant_deadline", lambda *a: row["compute"]["grant"])
+    # The MCP exec channel: the same pins and process fakes as ready_lease.
+    monkeypatch.setattr(session.compute_keys, "binary", lambda name: name)
+    monkeypatch.setattr(session.compute_keys, "read_pins", lambda directory: {HANDLE: None})
+    monkeypatch.setattr(session.compute_keys, "directory", lambda *a, **k: nullcontext(SimpleNamespace(path=f.m.home)))
+    monkeypatch.setattr(session, "identity", lambda *a: {"boot_id": "boot-1"})
+    guest = Guest()
+    monkeypatch.setattr(compute_calls, "_spawn", guest.spawn, raising=False)
+    monkeypatch.setattr(mcp_compute, "environments", lambda dispatcher, ctx: f.m)
+    return committed, guest
+
+
+def test_stock_guest_core_and_tool_checks_reach_mcp_like_the_cli(lease, monkeypatch):  # noqa: F811
+    """R1 through R2: compute_status and the admission report carry core_checks and tool_checks on stdio and HTTP."""
+    f = lease
+    committed, guest = stock_guest_lease(f, monkeypatch)
+    cli, cli_code = compute_lifecycle.command(f.m, "status", HANDLE)
+    assert cli_code == 0 and cli["state"] == "ready", cli.get("detail")
+    core = {k: v["ok"] for k, v in cli["core_checks"].items()}
+    tools = {k: v["ok"] for k, v in cli["tool_checks"].items()}
+    assert core and all(core.values())
+    assert {"git", "tmux", "nc"} <= {k for k, ok in tools.items() if ok}
+    assert not any(tools[n] for n in (*admission.R5_TOOLS, "node_tls", "uv_tls"))
+    # The stored admission evidence is what status derives.
+    assert {k: v["ok"] for k, v in committed["compute"]["tool_checks"].items()} == tools
+
+    d = server(f.m.home)
+    try:
+        status, failed = call(d, "compute_status", lease=HANDLE)
+        assert not failed and status["state"] == "ready" and status["exit_code"] == 0
+        assert status["core_checks"] == core and status["tool_checks"] == tools
+        assert all(isinstance(v, bool) for v in status["checks"].values() if not isinstance(v, dict))
+        full, _ = call(d, "compute_status", lease=HANDLE, verbose=True)
+        assert full["tool_checks"]["codex"] == cli["tool_checks"]["codex"]
+        assert full["core_checks"].keys() == cli["core_checks"].keys()
+
+        ran, failed = call(d, "compute_exec", lease=HANDLE, argv=["hostname"])
+        assert not failed and ran["exit_code"] == 0 and guest.calls[-1] == ["hostname"]
+        calls = len(guest.calls)
+        refused, failed = call(d, "compute_exec", lease=HANDLE, argv=["codex"])
+        assert failed and "Install codex" in refused["error"] and "guest-tools.json" in refused["error"]
+        assert len(guest.calls) == calls
+    finally:
+        d.close()
+
+    # HTTP replies keep their explicit field list and carry the same verdicts (compute_up returns this report too).
+    over_http = mcp_compute.compact(cli, cli_code, http=True)
+    assert over_http["core_checks"] == core and over_http["tool_checks"] == tools
+    assert over_http["checks"]["tool_tls"] == {"node_tls": False, "uv_tls": False}
+    up = mcp_compute.compact(admission.derive(f.m, HANDLE, committed), 0, http=True, operation=True)
+    assert up["core_checks"] == core and up["tool_checks"] == tools and "error" not in up
+
+
+def test_stock_guest_core_failure_is_reported_through_mcp(lease, monkeypatch):  # noqa: F811
+    f = lease
+    stock_guest_lease(f, monkeypatch, damaged="git")
+    d = server(f.m.home)
+    try:
+        status, failed = call(d, "compute_status", lease=HANDLE)
+        assert not failed and status["state"] == "degraded" and status["exit_code"] == 1
+        assert status["core_checks"]["R4"] is False and status["tool_checks"]["git"] is False
+        refused, failed = call(d, "compute_exec", lease=HANDLE, argv=["hostname"])
+        assert failed
+    finally:
+        d.close()
+    over_http = mcp_compute.compact(compute_lifecycle.command(f.m, "status", HANDLE)[0], 1, http=True)
+    assert over_http["core_checks"]["R4"] is False and over_http["tool_checks"]["git"] is False

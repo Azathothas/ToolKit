@@ -87,6 +87,8 @@ HTTP_FIELDS = (
     "route_reason",
     "routes",
     "checks",
+    "core_checks",
+    "tool_checks",
     "allocated_at",
     "requested_expires_at",
     "service_expires_at",
@@ -120,6 +122,8 @@ HTTP_HISTORY_FIELDS = (
     "truncated",
 )
 TEXT_FIELDS = ("detail", "warning", "error")
+# Verdict groups: each check reduced to its boolean `ok` (core_checks gate READY; tool_checks gate single commands).
+VERDICT_FIELDS = ("routes", "checks", "core_checks", "tool_checks")
 
 LEASE = {"type": "string", "description": "Lease handle, guest name or NAME.dbr."}
 VERBOSE = {"type": "boolean", "description": "Return the whole report."}
@@ -261,10 +265,15 @@ def next_call(argv):
     return {"command": shlex.join(["dot_bridge", *argv])}
 
 
-def _verdicts(group):
-    return (
-        {k: v.get("ok") if isinstance(v, dict) else v for k, v in group.items()} if isinstance(group, dict) else group
-    )
+def _verdicts(group, nested=False):
+    """Booleans for a verdict group. A nested group without `ok` (checks.tool_tls) keeps its members' verdicts."""
+    if not isinstance(group, dict):
+        return group
+    return {
+        k: (v.get("ok") if "ok" in v else _verdicts(v, True)) if isinstance(v, dict) else v
+        for k, v in group.items()
+        if isinstance(v, dict) or not nested
+    }
 
 
 def _http_project(out):
@@ -274,7 +283,7 @@ def _http_project(out):
         value = out.get(key)
         if value in (None, {}, [], ""):
             continue
-        if key in ("routes", "checks"):
+        if key in VERDICT_FIELDS:
             value = _verdicts(value)
         elif key in HTTP_NESTED:
             value = {k: value[k] for k in HTTP_NESTED[key] if isinstance(value, dict) and k in value} or None
@@ -296,7 +305,7 @@ def compact(report, code, *, verbose=False, http=False, operation=False):
             for key in ARGV_KEYS:
                 out.pop(key, None)
             out = {k: v for k, v in out.items() if v not in (None, {}, [], "")}
-            for key in ("routes", "checks"):
+            for key in VERDICT_FIELDS:
                 if key in out:
                     out[key] = _verdicts(out[key])
             if isinstance(out.get("results"), list):
