@@ -165,6 +165,16 @@ def identities(row):
     return draft, env
 
 
+def check_binding(obj, config, env, draft):
+    for key, value in (
+        ("environment_config_id", config),
+        ("environment_id", env),
+        ("thread_id", ""),
+        ("draft_id", draft),
+    ):
+        require(field(obj, key, value) == value, "Conflicting draft identity.")
+
+
 def proof(manager, worker, row, *, running=False):
     from .env_access import _verified_computers
 
@@ -200,20 +210,11 @@ def proof(manager, worker, row, *, running=False):
             "Draft owner, config or version changed.",
         )
 
-    def check_binding(obj):
-        for key, value in (
-            ("environment_config_id", config),
-            ("environment_id", env),
-            ("thread_id", ""),
-            ("draft_id", draft),
-        ):
-            require(field(obj, key, value) == value, "Conflicting draft identity.")
-
     check_owner(cfg)
-    check_binding(cfg)
+    check_binding(cfg, config, env, draft)
     current = cfg.get("draft")
     if current is not None:
-        check_binding(current)
+        check_binding(current, config, env, draft)
         require(
             field(current, "id") == draft
             and field(current, "base_version_id", approved["version"]) == approved["version"],
@@ -256,7 +257,7 @@ def proof(manager, worker, row, *, running=False):
         "Draft allocation changed.",
     )
     for obj in (reply, live, info):
-        check_binding(obj)
+        check_binding(obj, config, env, draft)
     rev = field(info, "revision")
     require(re.fullmatch("[0-9]{1,20}", str(rev)) and int(rev) < 2**64, "Invalid draft revision.")
     local(manager, worker, row, retiring=not running)

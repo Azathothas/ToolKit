@@ -1023,3 +1023,58 @@ def test_live_inventory_fences_only_explicit_lease_evidence(lease, monkeypatch, 
     member = lease.m.record(HANDLE)["compute"]
     assert member.get("admission_revision", 0) == int(observation != "absent")
     assert ("proof" in member) == ("tickets" in member) == (observation == "absent")
+
+
+def _sample_admission(lease):
+    row = lease.row
+    row["compute"].update(admission="admitted", proof={"nonce": "sample"}, tickets={"sample": {}})
+    lease.m._store(HANDLE, row)
+
+
+def _assert_sample(lease, invalidated):
+    member = lease.m.record(HANDLE)["compute"]
+    assert member.get("admission_revision", 0) == int(invalidated)
+    assert ("proof" in member) == ("tickets" in member) == (not invalidated)
+
+
+@pytest.mark.parametrize("status", [403, 401, 503])
+def test_direct_environment_http_decoder(lease, monkeypatch, status):
+    from dot_bridge.asb import AsbClient
+    from dot_bridge.errors import AsbRpcError, AuthError, UpstreamForbidden
+    from dot_bridge.upstream import retry_operation
+
+    _sample_admission(lease)
+    target = lease.m.target(HANDLE)
+    transport = httpx.MockTransport(
+        lambda req: httpx.Response(status, json={"error": {"code": "PERMISSION_DENIED"}} if status == 403 else {})
+    )
+    with httpx.Client(transport=transport) as http:
+        adapter = AsbClient(lease.m.asb.auth, http_client=http)
+        monkeypatch.setattr(adapter, "_headers", lambda **kw: ({}, "fixture"))
+        target.service.asb = adapter
+        with retry_operation(), pytest.raises({401: AuthError, 403: UpstreamForbidden, 503: AsbRpcError}[status]):
+            target.service.read_file(target.env_id, "/workspace/file")
+    _assert_sample(lease, status != 503)
+
+
+def test_target_computer_timeout_preserves_admission(lease):
+    _sample_admission(lease)
+    lease.backend.list_computers.side_effect = TimeoutError("inventory")
+    with pytest.raises((BridgeError, TimeoutError)):
+        lease.m.target(HANDLE)
+    _assert_sample(lease, False)
+
+
+@pytest.mark.parametrize("partial", [False, True])
+@pytest.mark.parametrize("conflict", [{"versionRevision": "999"}, {"draft": {"baseVersionId": "other"}}])
+def test_inventory_commits_matching_page(lease, monkeypatch, partial, conflict):
+    from dot_bridge import owned_compute
+
+    _sample_admission(lease)
+    monkeypatch.setattr(owned_compute, "Environments", lambda *args: lease.m)
+    monkeypatch.setattr(owned_compute, "compute_root", lambda *args: lease.m.home / lease.row["account"])
+    first = {"data": [{"id": lease.row["environment_config_id"], **conflict}], "next_cursor": "more" if partial else ""}
+    lease.m.asb.unary.side_effect = [first, TimeoutError("next page")]
+    result = owned_compute.inventory(lease.m.home, lease.backend, lease.m.asb, configurations_only=True)
+    assert ("configurations" in result["errors"]) == partial
+    _assert_sample(lease, True)

@@ -708,7 +708,7 @@ class ConfigService:
             _check_cancelled()
         return res if isinstance(res, dict) else {}
 
-    def list(self) -> list[dict[str, Any]]:
+    def list(self, *, on_page=None) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
         cursor = ""
         for _ in range(50):
@@ -732,6 +732,8 @@ class ConfigService:
                 )
             ):
                 raise CloudEnvConfigError("Incomplete cloud configuration listing. Run dot_bridge cloudenv show.")
+            if on_page is not None:
+                on_page(items)
             out.extend(items)
             if not cursor:
                 return out
