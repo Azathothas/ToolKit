@@ -461,7 +461,10 @@ def rule_status_lines(reg: dict, res: S.ScanResult) -> list[str]:
     for r in reg.get("rule", []):
         status = res.rule_status.get(r["id"], "not run")
         after = f" after {','.join(r['after'])}" if r.get("after") else ""
-        out.append(f"  {r['id']:30} enforce={r['enforce']:8}{after:16} findings={per.get(r['id'], 0):5d}  {status}")
+        out.append(
+            f"  {r['id']:30} enforce={R.rule_enforcement(r, res.tree.name):8}{after:16} "
+            f"findings={per.get(r['id'], 0):5d}  {status}"
+        )
     out.append(
         f"  {'banned and retired entries':30} {len(S.R.entries(reg))} entries, "
         f"findings={sum(v for k, v in per.items() if k.startswith(('B-', 'R-'))):5d}  run"

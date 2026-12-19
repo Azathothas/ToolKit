@@ -121,7 +121,7 @@ existing hits in the baseline, but they can never be accepted, added or raised; 
 - A count ratchet cannot see a swap inside one fingerprint: a word removed from one row and added to another row under
   the same heading keeps the count, and passes.
 - The baselines were re-recorded on 2026-12-19 by the round 6 checker (scope, new surfaces, mentions, pending), with
-  `no_account_scope` held as `frozen` debt.
+  `no_account_scope` strict on the released tree and frozen on the compute lines.
 
 ## Allow markers
 

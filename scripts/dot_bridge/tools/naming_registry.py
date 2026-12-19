@@ -222,6 +222,10 @@ def items(reg: dict, table: str) -> list:
     return reg.get(table, {}).get("items", [])
 
 
+def rule_enforcement(rule: dict, tree: str) -> str:
+    return "strict" if tree in rule.get("strict_trees", []) else rule["enforce"]
+
+
 def expand(reg: dict, surfaces: list, seen: tuple = ()) -> set:
     groups = reg.get("surface_groups", {})
     out: set = set()
@@ -699,6 +703,8 @@ def validate(
         for s in expand(reg, ru.get("surfaces", [])):
             if s not in surfaces:
                 errs.append(f"rule {ru['id']}: unknown surface {s}")
+        if any(tree not in reg["roots"] for tree in ru.get("strict_trees", [])):
+            errs.append(f"rule {ru['id']}: unknown strict tree")
         if ru.get("enforce") not in checker.get("enforce_levels", []):
             errs.append(f"rule {ru['id']}: bad enforce {ru.get('enforce')}")
 
