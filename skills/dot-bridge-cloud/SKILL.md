@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Manage cloud workers and snapshots. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check slot lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=9f31cb13e2cc0b2181d3ea0e5da831b899c6f226617512e5e202153dabb124d2 -->
+<!-- bridge-sha256: PinnedSha256=b941381e6bc938e29d541150cc6f5aef95db5008cba1588006a871e25369bcab -->
 
 # dot-bridge-cloud
 
@@ -410,8 +410,8 @@ dot_bridge compute up --ttl 2h --json
 | `--net {passt,podnet}` | `optional` | `UML guest network (default: podnet, with automatic passt fallback).` |
 | `--size SIZE` | `optional` | `Explicit UML allocation such as 4v24g53d.` |
 | `--ram-percent {80,90}` | `optional` | `UML guest RAM share (default: 80).` |
-| `--persistent-tailnet` | `optional` | `Require persistent tagged UML enrollment.` |
-| `--ephemeral-tailnet` | `optional` | `Select ephemeral tagged UML enrollment.` |
+| `--persistent-tailnet` | `at most one in group 1` | `Require persistent tagged UML enrollment.` |
+| `--ephemeral-tailnet` | `at most one in group 1` | `Select ephemeral tagged UML enrollment.` |
 | `--plain` | `optional` | `Use the existing container SSH mode.` |
 | `--ttl TTL` | `optional, default 2h` | `Maximum lifetime from allocation, for example 90m.` |
 | `--output OUTPUT` | `optional, repeatable` | `Workspace-relative checkpoint output. Repeat for multiple paths.` |
