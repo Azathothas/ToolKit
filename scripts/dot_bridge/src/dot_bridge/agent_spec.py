@@ -345,7 +345,7 @@ def spawn_description() -> str:
         f"Start {'+'.join(SOLO_INPUTS)}/{BATCH_INPUT}: <first assignment>-batch. "
         "Dot credits; opt-in Codex workers. "
         f"{MAX_ASSIGNMENTS}/spawn, {MAX_RUNNING_WORKERS} running/session, "
-        f"{fork_concurrency()} forking/profile. No reply? Reuse request_key"
+        f"{fork_concurrency()} forking/profile. Lost reply? Reuse request_key"
     )
 
 
@@ -510,9 +510,9 @@ QUESTION_RULE = (
     + client_platform()
 )
 _RESULT_OPTIONS = "Read batch/member turn. last_completed=finished last_successful all ack=delivery. "
-RESULT_DESCRIPTION = _RESULT_OPTIONS + "Save full_answer/page_only (eof/hashes)."
+RESULT_DESCRIPTION = _RESULT_OPTIONS + "Save full_answer/page_only. eof/hashes"
 REMOTE_RESULT_DESCRIPTION = (
-    _RESULT_OPTIONS + "file_output_disabled? Get extract_files content. Save full_answer/page_only."
+    _RESULT_OPTIONS + "file_output_disabled? extract_files -> content. Save full_answer/page_only"
 )
 ADOPT_DESCRIPTION = "Take ownership of an orphan"
 CLOSE_DESCRIPTION = "Close by name to archive"

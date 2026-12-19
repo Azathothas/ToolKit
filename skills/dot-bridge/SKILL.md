@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close Dot workers or opt-in Codex workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=3af4ac79a97106ef3495a7da19e15c50fb48a1924d9e58787781e916ed2873a5 -->
+<!-- bridge-sha256: PinnedSha256=4ffc74b2e47c865774f9a8ac25dd0d1249538f3984c2f4c0e0212f62b3a25102 -->
 
 # dot-bridge
 
@@ -504,7 +504,7 @@ Check `status` on short receipts. Detailed failures give `error_code`. Refusals 
 ## Version
 
 <!-- agent_spec:begin stamp -->
-Tool spec `5ac311d7497c`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
+Tool spec `84a34e6c3509`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
 <!-- agent_spec:end stamp -->
 
 By default, `agent_wait` includes answer pages, which can consume thousands of characters of context. Pass `include_text=false` for a short preview and read the answer with `agent_result`. If a receipt lists `files_incomplete`, use `allow_partial=true` with `extract_files` to recover files that open and close cleanly at the top level. Content inside a malformed or incomplete block is skipped. Execute `repair_call` to request the rest.
@@ -653,7 +653,7 @@ Check availability for `compact, current, expected_generation_id, generation_id,
 
 ### agent_result
 
-Read batch/member turn. last_completed=finished last_successful all ack=delivery. Save full_answer/page_only (eof/hashes).
+Read batch/member turn. last_completed=finished last_successful all ack=delivery. Save full_answer/page_only. eof/hashes
 
     === FILE: hello.py ===
     print(1)
@@ -772,7 +772,7 @@ Check availability for `expected_generation_id, files, force, interrupt, message
 
 ### agent_spawn
 
-`Start name+prompt/assignments: <first assignment>-batch. Dot credits; opt-in Codex workers. 4/spawn, 8 running/session, 2 forking/profile. No reply? Reuse request_key`
+`Start name+prompt/assignments: <first assignment>-batch. Dot credits; opt-in Codex workers. 4/spawn, 8 running/session, 2 forking/profile. Lost reply? Reuse request_key`
 
 Use paths or inline objects for `files`. Worker network access is proxied unless disabled.
 

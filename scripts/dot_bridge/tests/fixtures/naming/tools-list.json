@@ -1864,7 +1864,7 @@
     },
     {
       "name": "agent_spawn",
-      "description": "Start name+prompt/assignments: <first assignment>-batch. Dot credits; opt-in Codex workers. 4/spawn, 8 running/session, 2 forking/profile. No reply? Reuse request_key",
+      "description": "Start name+prompt/assignments: <first assignment>-batch. Dot credits; opt-in Codex workers. 4/spawn, 8 running/session, 2 forking/profile. Lost reply? Reuse request_key",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2271,7 +2271,7 @@
     },
     {
       "name": "agent_result",
-      "description": "Read batch/member turn. last_completed=finished last_successful all ack=delivery. Save full_answer/page_only (eof/hashes).",
+      "description": "Read batch/member turn. last_completed=finished last_successful all ack=delivery. Save full_answer/page_only. eof/hashes",
       "inputSchema": {
         "type": "object",
         "properties": {
