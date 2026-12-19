@@ -1197,21 +1197,49 @@ def build_docs(reg: dict, help_audit: Path | None = None) -> dict[str, str]:
     sites = items(reg, "g03_site_decisions")
     if sites:
         lines.append("### G03 per-site decisions\n")
-        lines.append("R is 06a48fa7 and D is 2fd57546. A question blocks the rename at that site.\n")
+        lines.append(
+            "R is 06a48fa7 and D is 2fd57546. Each row specifies a proposed migration. "
+            "A question blocks the rename at that site. Carry the listed observations when available. "
+            "Keep the canonical recovery text for a code and the caller-specific next action together. "
+            "Retry instructions apply after the stated checks. They do not authorize replay of a submitted operation.\n"
+        )
+        lines.extend(rule + "\n" for rule in reg["g03_site_decisions"].get("recovery_rules", []))
+        site_rows = []
+        for row in sites:
+            outcome = row.get("code") or row.get("decision", "")
+            if question := row.get("question"):
+                outcome = " ".join(
+                    part for part in (outcome, question, row.get("proposal"), row.get("default")) if part
+                )
+            site_rows.append(
+                [
+                    row["file"],
+                    str(row["R"] or "—"),
+                    str(row["D"] or "—"),
+                    row["old"],
+                    row.get("check", row["predicate"]),
+                    row.get("caller"),
+                    outcome,
+                    row.get("carry"),
+                    " ".join(filter(None, (row.get("recovery"), row.get("action")))),
+                    row.get("retry"),
+                ]
+            )
         lines.append(
             _table(
-                ["File", "R", "D", "Old code", "Predicate", "Decision or blocking question"],
                 [
-                    [
-                        row["file"],
-                        str(row["R"] or "—"),
-                        str(row["D"] or "—"),
-                        row["old"],
-                        row["predicate"],
-                        row.get("code") or row.get("decision") or row["question"],
-                    ]
-                    for row in sites
+                    "File",
+                    "R",
+                    "D",
+                    "Old code",
+                    "Failed check",
+                    "Call path",
+                    "Decision or question",
+                    "Fields to carry",
+                    "Recovery and next action",
+                    "Retry",
                 ],
+                site_rows,
             )
         )
     checks = items(reg, "rename_target_checks")
