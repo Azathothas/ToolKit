@@ -224,21 +224,38 @@ def test_no_workspace_sharing_endpoints():
         r"\b\w*Service/\w*shar(?:e|ing)|\b\w*Shar(?:e|ing)\w*Service/"
     )
 
-    def endpoint_literal(value):
-        if value == "/usr/local/share/ca-certificates/compute-proxy.crt":
-            return False
-        return forbidden.search(value)
+    anchor = "/usr/local/share/ca-certificates/compute-proxy.crt"
 
-    assert not endpoint_literal("/usr/local/share/ca-certificates/compute-proxy.crt")
+    def endpoint_violations(tree):
+        local_paths = {
+            node.args[0]
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "Path"
+            and len(node.args) == 1
+            and isinstance(node.args[0], ast.Constant)
+            and node.args[0].value == anchor
+        }
+        return [
+            node.lineno
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and node not in local_paths
+            and forbidden.search(node.value)
+        ]
+
+    assert not endpoint_violations(ast.parse(f"Path({anchor!r})"))
+    assert endpoint_violations(ast.parse(f"request({anchor!r})"))
     for path in package.rglob("*.py"):
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if isinstance(node, ast.Constant) and isinstance(node.value, str):
-                assert not endpoint_literal(node.value), (path, node.lineno)
+        violations = endpoint_violations(ast.parse(path.read_text(encoding="utf-8")))
+        assert not violations, (path, violations)
     for path in package.parent.parent.rglob("wire.json"):
         assert not forbidden.search(path.read_text(encoding="utf-8")), path
     assert not forbidden.search(json.dumps(wire.DEFAULT_WIRE.values))
     for path in ("/wham/shared_threads", "/conversation/share", "/share/create", "/shared_conversations"):
-        assert endpoint_literal(path)
+        assert forbidden.search(path)
         with pytest.raises(wire.WireError):
             wire.parse_wire({"version": 1, "backend": {"paths": {"dots": path}}})
     with pytest.raises(wire.WireError):

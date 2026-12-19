@@ -2202,6 +2202,14 @@ def _create_compute(asb, service, home, spec, wait, timeout_s, show_ids, *, expe
                 raise _PublicationJournalPending("Run dot_bridge cloudenv update.")
             journal.rename(pending)
         if unfinished or not published or not verify(cfg, spec)["ok"]:
+            if (
+                _desired_inbox()
+                and not unfinished
+                and (cfg.get("draft") or (hasattr(asb, "auth") and _slot_busy(asb, home, cfg, config_id)))
+            ):
+                raise CloudEnvBusyError(
+                    "The compute draft is occupied. Retry the guest bake after retirement.", retry_after=120
+                )
             if not all(checks[k] for k in ("owned", "private", "provider_caas", "no_secrets")):
                 raise CloudEnvConfigError("The compute configuration must be owned, private, CAAS and secret-free.")
             if not created and verb == "create" and not (checks["content_current"] and checks["portal_current"]):
@@ -2269,10 +2277,13 @@ def _publish(service, config_id, spec, pending, timeout_s):
         return cfg
 
     intent = _pending_record(pending)
-    if intent and intent.get("guest_inbox") != _desired_inbox():
-        raise CloudEnvConfigError("Pending snapshot requires the original guest inbox.")
+    desired = _desired_inbox()
+    if intent and desired is not None and intent.get("guest_inbox") != desired:
+        raise CloudEnvConfigError("Pending snapshot targets another guest inbox.")
     if resumed := _resume_snapshot(service, pending, config_id, timeout_s):
         return resumed
+    if intent and intent.get("guest_inbox") != desired:
+        raise CloudEnvConfigError("Rebuilding the pending snapshot requires the original guest inbox.")
     if hasattr(service.asb, "auth"):
         from .container_lock import ContainerLock, compute_root
         from .env_access import Environments

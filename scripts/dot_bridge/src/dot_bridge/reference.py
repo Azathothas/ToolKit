@@ -1781,8 +1781,8 @@ login and transfers pass verification. Automatic fallback probes before sending 
 Use `compute ssh HANDLE --host` for an interactive session on the separately pinned container daemon.
 The platform's own sshd is never used.
 
-Prepare the dedicated bake with `cloudenv update --config-name "dot-bridge compute" --guest-inbox DIR`
-and the update's existing revision guard. DIR supplies setup.sh, kit.pin, the three pinned Linux
+Run `cloudenv verify --config-name "dot-bridge compute" --guest-inbox DIR` to compare the desired inbox
+and obtain the guarded update command. A CA or inventory change requires a new publication. DIR supplies setup.sh, kit.pin, the three pinned Linux
 e2fsprogs binaries (debugfs, resize2fs, e2fsck), proxy-ca.pem and proxy-ca.sha256 (the expected DER
 fingerprint). Include podnet for the opt-in L2 router. The bake verifies these files and caches
 the pinned kernel, image and alternate engines. Include guest-tools.json to attest guest-specific
