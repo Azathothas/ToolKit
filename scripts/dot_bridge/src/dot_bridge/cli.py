@@ -515,7 +515,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     compute_actions = compute.add_subparsers(dest="compute_action", required=True)
     from copy import deepcopy
 
-    # The tailnet and exec-tunnel routes are reserved for a later increment (compute_transport.ROUTES).
+    # Tailnet requires a certified guest enrollment. Exec-tunnel remains reserved.
     routes = ("auto", "portal", "tailnet")
     up = compute_actions.add_parser(
         "up",

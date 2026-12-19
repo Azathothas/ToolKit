@@ -1781,7 +1781,7 @@ The portal is the default. An enrolled guest also offers `--route tailnet` after
 login and transfers pass verification. Automatic fallback probes before sending a user command.
 Use `compute ssh HANDLE --host` for an interactive session on the separately pinned container daemon.
 
-Interactive SSH defaults to the portal. For a bulk transfer, select the resumable Worker with
+For a bulk transfer, select the resumable Worker with
 `dot_bridge compute ssh HANDLE --route rendezvous`. For stock SSH, scp or rsync, save the output of
 `dot_bridge compute ssh-config --route rendezvous` and pass that file to OpenSSH with -F. To select
 rendezvous for auto sessions and generated stanzas in one profile, set `bulk_route = "rendezvous"` under
@@ -1796,7 +1796,7 @@ Pairing gets 120 seconds for four opens, backoff and a 35-second PC wait that co
 Worker wait. Fresh portal admission gets 210 seconds, with 60 seconds for startup and the handshake.
 After streaming starts, retry a failed transfer explicitly to avoid replaying a remote command.
 Retirement revokes the Worker lease and erases its local credentials.
-The tailnet and exec-tunnel routes report `route_not_enabled`.
+The exec-tunnel route remains reserved. Tailnet requires a verified enrolled guest.
 The platform's own sshd is never used.
 
 A waited update or verify of `dot-bridge compute` or `dot-bridge compute N` uses the packaged installer
