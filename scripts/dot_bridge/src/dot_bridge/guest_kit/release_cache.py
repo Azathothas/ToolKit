@@ -33,38 +33,77 @@ def releases(manifest):
     return entries
 
 
+PODNET_URL = (
+    "https://github.com/Azathothas/ToolKit/releases/download/dbr-guest-deps-20261219/podnet-x86_64-unknown-linux-musl"
+)
+
+
+def download(url, destination):
+    subprocess.run(
+        [
+            "/usr/bin/curl",
+            "--fail",
+            "--silent",
+            "--show-error",
+            "--location",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "--max-time",
+            "600",
+            "-o",
+            str(destination),
+            url,
+        ],
+        check=True,
+    )
+
+
+def bake_router(directory, manifest):
+    rows = [line[len("podnet=") :].split() for line in manifest.splitlines() if line.startswith("podnet=")]
+    if not rows:
+        return  # Earlier manifests supply the optional router through the inbox.
+    if len(rows) != 1 or len(rows[0]) != 2:
+        raise ValueError("invalid podnet manifest entry")
+    digest, primary = rows[0]
+    if primary != PODNET_URL or not re.fullmatch("[a-f0-9]{64}", digest):
+        raise ValueError("invalid podnet release")
+    alternates = [line[len("podnet-alt=") :] for line in manifest.splitlines() if line.startswith("podnet-alt=")]
+    if len(alternates) > 1 or any(
+        not re.fullmatch(r"https://github\.com/PodUtils/podos/releases/download/[\w.-]+/[\w.-]+", url)
+        for url in alternates
+        if url
+    ):
+        raise ValueError("invalid alternate podnet release")
+    target = directory / "podnet"
+    if not target.exists():
+        try:
+            download(primary, target)
+        except subprocess.CalledProcessError:
+            if not any(alternates):
+                raise
+            download(alternates[0], target)
+    with target.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+            raise ValueError("podnet verification failed")
+    target.chmod(0o700)
+
+
 def bake(directory):
-    entries = releases((directory / "kit.pin").read_text())
+    manifest = (directory / "kit.pin").read_text()
+    entries = releases(manifest)
+    bake_router(directory, manifest)
     cache = directory / "releases"
     cache.mkdir(mode=0o700)
     for url, digest in entries.items():
         file = cache / digest
         if not file.exists():
-            subprocess.run(
-                [
-                    "/usr/bin/curl",
-                    "--fail",
-                    "--silent",
-                    "--show-error",
-                    "--location",
-                    "--proto",
-                    "=https",
-                    "--proto-redir",
-                    "=https",
-                    "--max-time",
-                    "600",
-                    "-o",
-                    str(file),
-                    url,
-                ],
-                check=True,
-            )
+            download(url, file)
         with file.open("rb") as stream:
             if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
                 raise ValueError("release verification failed")
-    disk_line = next(
-        line for line in (directory / "kit.pin").read_text().splitlines() if line.startswith("file=root.ext4.zst ")
-    )
+    disk_line = next(line for line in manifest.splitlines() if line.startswith("file=root.ext4.zst "))
     disk = cache / disk_line.split()[1]
     if shutil.which("zstd"):
         with subprocess.Popen(["zstd", "-dcq", "--long=27", str(disk)], stdout=subprocess.PIPE) as decoder:
