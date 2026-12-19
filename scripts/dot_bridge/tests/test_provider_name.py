@@ -32,3 +32,6 @@ def test_other_home_partial_override_advice(tmp_path, capsys):
     main(["--codex-home", str(home), "doctor", "--json"])
     assert "model_providers.dot_bridge.name" in " ".join(json.loads(capsys.readouterr().out)["advisories"])
     assert not (home / "config.toml").exists()
+    first = install_mcp.setup_profile(home)
+    assert plan["provider_advice"] in first["notices"]
+    assert plan["provider_advice"] not in install_mcp.setup_profile(home)["notices"]

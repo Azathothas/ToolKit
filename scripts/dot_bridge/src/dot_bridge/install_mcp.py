@@ -999,7 +999,7 @@ def _setup_local(
         changes.append("MCP")
     if not dots:
         changes.extend(mcp["provider_changes"])
-        if mcp.get("provider_advice"):
+        if mcp["mcp_changed"] and mcp.get("provider_advice"):
             notices.append(mcp["provider_advice"])
     if mcp["switching"]:
         notices.append(mcp["switching"])
