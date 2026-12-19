@@ -2958,11 +2958,13 @@ class ManagedRecovery:
         self.stop = stop
         self.tasks = {}
         self.cursor = 0
+        self.next_wake = 0.0
 
     def run(self):
         while not self.stop.is_set():
+            self.next_wake = time.time() + RECHECK_S
             self.tick()
-            if self.stop.wait(RECHECK_S):
+            if self.stop.wait(max(0, self.next_wake - time.time())):
                 break
 
     def tick(self):
@@ -3029,6 +3031,20 @@ class ManagedRecovery:
             rows = list(manager.records(errors={}).items())
         except BridgeError:
             return started
+        now = time.time()
+        for _, row in rows:
+            member = row.get("compute") or {}
+            grant = member.get("grant")
+            if (
+                row.get("state") == "running"
+                and "guest_options" in member
+                and not member.get("replaced")
+                and isinstance(grant, (float, int))
+                and now < grant < row["create_at"] + member["ttl_seconds"]
+            ):
+                # Leave another ownership-checked attempt before this short grant ends,
+                # including when the current probe is pending or its response was lost.
+                self.next_wake = min(self.next_wake, now + max(0.05, (grant - now) / 2))
         if rows:
             offset = self.cursor % len(rows)
             capacity = self.LEASE_BATCH - sum(scope == "lease" for scope, _ in self.tasks)

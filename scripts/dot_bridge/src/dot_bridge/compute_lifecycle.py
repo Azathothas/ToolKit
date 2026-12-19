@@ -220,7 +220,7 @@ def guest_deadline(manager, worker, row, grant, clock):
         grant = renew_if_due(manager, worker, row, grant, clock())
     except FAILURES as exc:
         # Reserve the final seconds for retrying the ownership proof.
-        if unavailable(exc) and grant - clock() > 20:
+        if unavailable(exc) and grant - clock() > RECHECK_S + 20:
             warn_guest(manager, worker, row, grant, clock)
         raise
     warn_guest(manager, worker, row, grant, clock)
