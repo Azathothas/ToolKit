@@ -589,7 +589,14 @@ REGISTRY_PATH = REGISTRY
 
 def cmd_validate(args) -> int:
     reg = load_registry(REGISTRY_PATH)
-    errs, warns, counts = R.validate(reg, HELP_AUDIT if HELP_AUDIT.exists() else None)
+    inv_path = NAMING / "inventory-released.json"
+    inventory = None
+    if inv_path.exists():
+        try:
+            inventory = json.loads(inv_path.read_text(encoding="utf-8")).get("items")
+        except (OSError, ValueError) as exc:
+            raise CannotRun(f"cannot read inventory {inv_path}: {exc}") from exc
+    errs, warns, counts = R.validate(reg, HELP_AUDIT if HELP_AUDIT.exists() else None, inventory=inventory)
     if args.docs:
         doc_dir = Path(args.docs)
         if not doc_dir.is_dir():

@@ -114,6 +114,7 @@ KNOWN_TABLES = {
     "commands",
     "decisions",
     "coverage",
+    "inventory",
 }
 KNOWN_TERM_FIELDS = set(TERM_REQ) | {
     "id",
@@ -509,8 +510,12 @@ def registry_strings(reg: dict) -> list[tuple[str, str, str]]:
 # ------------------------------------------------------------------------------------------------------------------
 
 
-def validate(reg: dict, help_audit: Path | None = None, run_selfban: bool = True) -> tuple[list[str], list[str], dict]:
-    """Registry errors, warnings and counts. run_selfban=False skips the slow self-ban pass (tests of other checks)."""
+def validate(
+    reg: dict, help_audit: Path | None = None, run_selfban: bool = True, inventory: dict | None = None
+) -> tuple[list[str], list[str], dict]:
+    """Registry errors, warnings and counts. run_selfban=False skips the slow self-ban pass (tests of other checks).
+    `inventory` (the items of a committed inventory-<tree>.json) adds the runtime names of the tree to the rename
+    target check (RT-07)."""
     errs: list[str] = []
     warns: list[str] = unknown_parts(reg)
     meta = reg.get("meta", {})
@@ -859,7 +864,138 @@ def validate(reg: dict, help_audit: Path | None = None, run_selfban: bool = True
         "help_findings": nfind,
         "self_ban_hits": selfban,
     }
+    findings = load(help_audit).get("finding", []) if help_audit is not None and help_audit.exists() else []
+    v3_errs, nreq = spec_v3_checks(reg, findings, inventory)
+    errs += v3_errs
+    counts["help_findings"] = len(findings)
+    counts["help_findings_with_requires"] = nreq
+    counts["self_ban_hits"] = selfban
     return errs, warns, counts
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# Spec v3 checks (naming round 6: r6/checks/validate.py), ported
+# ------------------------------------------------------------------------------------------------------------------
+
+RN_TARGET_SURFACES = {"mcp_tool", "cli_name", "error_code", "env_var", "http_header", "skill", "config_key"}
+ENV_NAME = re.compile(r"\bDOT_BRIDGE_[A-Z0-9_]+\b")
+
+
+def rename_target_names(reg: dict) -> dict[str, str]:
+    """Names that exist only after a rename: {name: rename id}. Used by the help `requires` check (RT-16)."""
+    today_text = "\n".join({v for rn in items(reg, "renames") for v in rn.get("from", [])})
+    out: dict[str, str] = {}
+    for rn in items(reg, "renames"):
+        if rn.get("surface") not in RN_TARGET_SURFACES or rn.get("status") == "applied":
+            continue
+        for v in rn.get("to", []):
+            head = re.split(r" \(", v)[0].strip()
+            cands = set() if rn.get("kind") == "additive" else set(re.findall(r"--[a-z][a-z0-9-]+", head))
+            if rn["surface"] == "http_header":
+                head = head.split(":")[0]
+            if "|" not in head and not re.search(r"\b[A-Z]{3,}\b", head) and "=" not in head:
+                cands.add(head)
+            for c in cands:
+                if rn["surface"] == "skill" and " " in c:
+                    continue  # skill text phrases are canonical terms, not new names
+                if len(c) < 5 or not (c.startswith("--") or re.search(r"[_\- ]", c) or rn["surface"] == "config_key"):
+                    continue
+                if re.search(r"(?<![\w-])" + re.escape(c) + r"(?![\w-])", today_text):
+                    continue  # the same spelling exists today
+                out.setdefault(c, rn["id"])
+    return out
+
+
+def _runtime_names(inventory: dict | None) -> dict[str, set]:
+    """Today's names of a tree by rename surface, from its committed inventory: MCP tools, error codes, environment
+    variables, and option strings (with and without their command path)."""
+    inv = inventory or {}
+    opts = set()
+    for item in inv.get("options", []):
+        opts.add(item)
+        opts.add(item.split()[-1])
+    return {
+        "mcp_tool": set(inv.get("mcp_tools", [])),
+        "error_code": set(inv.get("error_codes", [])),
+        "env_var": set(inv.get("env_vars", [])),
+        "cli_name": opts | set(inv.get("commands", [])),
+    }
+
+
+def spec_v3_checks(reg: dict, findings: list, inventory: dict | None = None) -> tuple[list[str], int]:
+    """The checks spec v3 added to the round 6 validator: a rename target that already exists today (RT-07, from
+    [inventory] and, when given, the tree's runtime inventory); one setting, one stem; no lease class value says
+    Dot (decision D05); a help text that names a future name requires its rename (RT-16). Returns (errors, number of
+    help findings that carry requires)."""
+    errs: list[str] = []
+    rn_ids = {rn.get("id") for rn in items(reg, "renames")}
+    inventory_env = set(reg.get("inventory", {}).get("env_vars", []))
+    runtime = _runtime_names(inventory)
+    from_by_surface: dict = {}
+    for rn in items(reg, "renames"):
+        for v in rn.get("from", []):
+            from_by_surface.setdefault((rn.get("surface"), v), rn.get("id"))
+    for rn in items(reg, "renames"):
+        own_from = " ".join(rn.get("from", []))
+        surface = rn.get("surface")
+        for v in rn.get("to", []):
+            for name in ENV_NAME.findall(v) if surface in RN_TARGET_SURFACES else []:
+                if name in inventory_env and name not in own_from:
+                    errs.append(f"rename {rn.get('id')}: target {name} already exists today ([inventory].env_vars)")
+                elif name in runtime["env_var"] and name not in own_from and name not in inventory_env:
+                    errs.append(f"rename {rn.get('id')}: target {name} already exists today (runtime inventory)")
+            other = from_by_surface.get((surface, v))
+            if other and other != rn.get("id"):
+                errs.append(f"rename {rn.get('id')}: target {v!r} already exists today (it is the old name of {other})")
+            if inventory is not None and rn.get("status") != "applied" and not rn.get("merge"):
+                head = re.split(r" \(", v)[0].strip()
+                generic = set(reg.get("checker", {}).get("error_generic", []))  # shared by design
+                if (
+                    surface in ("mcp_tool", "error_code")
+                    and head in runtime[surface] - generic
+                    and head not in own_from
+                ):
+                    errs.append(f"rename {rn.get('id')}: target {head!r} already exists today (runtime inventory)")
+                if surface == "cli_name":
+                    for flag in re.findall(r"--[a-z][a-z0-9-]+", head):
+                        path = head.split(flag)[0].strip()
+                        name = f"{path} {flag}".strip() if path else flag
+                        if name in runtime["cli_name"] and flag not in own_from:
+                            errs.append(
+                                f"rename {rn.get('id')}: target {name!r} already exists today (runtime inventory)"
+                            )
+    for st in items(reg, "settings"):
+        stem = tokens(st.get("stem", ""))
+        if st.get("stem_exception"):
+            continue
+        for key in ("flag", "env_var", "cg_profile_key", "config_key", "json_field"):
+            val = st.get(key, "")
+            if not val or (key == "flag" and "--" not in val):
+                continue
+            toks = tokens(val)
+            if not any(toks[i : i + len(stem)] == stem for i in range(len(toks) - len(stem) + 1)):
+                errs.append(
+                    f"setting {st.get('stem')}: {key} {val!r} does not carry the stem (add stem_exception with a "
+                    "reason, or rename)"
+                )
+    enums = {e["id"]: e for e in items(reg, "enums")}
+    lc = enums.get("lease_class")
+    for v in lc["values"] if lc else []:
+        if {"dot", "dots"} & set(tokens(v["value"])):
+            errs.append(
+                f"enum lease_class.{v['value']}: a lease class is named by launch path, never by a Dot (decision D05)"
+            )
+    nreq = 0
+    targets = rename_target_names(reg) if findings else {}
+    for f in findings:
+        req = set(f.get("requires", []))
+        nreq += bool(req)
+        for r in sorted(req - rn_ids):
+            errs.append(f"help finding {f['id']}: requires {r} is not a rename id")
+        for name, rid in targets.items():
+            if rid not in req and re.search(r"(?<![\w-])" + re.escape(name) + r"(?![\w-])", f.get("proposed", "")):
+                errs.append(f'help finding {f["id"]}: names {name!r}, a target of {rid}, without requires = ["{rid}"]')
+    return errs, nreq
 
 
 STARTS_RESOURCE = ("fork", "draft", "container", "build draft", "no-turn fork", "guest")
@@ -1011,12 +1147,16 @@ def build_docs(reg: dict, help_audit: Path | None = None) -> dict[str, str]:
         )
     blocks["glossary_enums"] = "\n".join(lines)
     rows = [
-        [d["id"], d["question"], d["proposal"], d["default"], ", ".join(d.get("affects", []))]
+        [
+            d["id"],
+            d["question"],
+            d.get("decision", d["default"]),
+            d.get("decided", "open"),
+            ", ".join(d.get("affects", [])),
+        ]
         for d in items(reg, "decisions")
     ]
-    blocks["glossary_decisions"] = _table(
-        ["Id", "Question", "Proposal", "Default until confirmed", "Renames affected"], rows
-    )
+    blocks["glossary_decisions"] = _table(["Id", "Question", "Decision", "Decided by", "Renames affected"], rows)
     lines = []
     renames = items(reg, "renames")
     for g in sorted(items(reg, "rename_groups"), key=lambda x: x["order"]):
@@ -1045,7 +1185,7 @@ def build_docs(reg: dict, help_audit: Path | None = None) -> dict[str, str]:
         waits = f" Waits for: {', '.join(g['requires'])}." if g.get("requires") else ""
         lines.append(f"Branch: {g['branch']}." + waits)
         lines.append("")
-        lines.append(_table(["Id", "Surface", "From", "To", "Requires", "Migration (kept forever)", "Notes"], rows))
+        lines.append(_table(["Id", "Surface", "From", "To", "Requires", "One-time migration", "Notes"], rows))
         lines.append("")
     blocks["rename_tables"] = "\n".join(lines).rstrip() + "\n"
     mig: dict = {}
@@ -1053,7 +1193,8 @@ def build_docs(reg: dict, help_audit: Path | None = None) -> dict[str, str]:
         if rn.get("migration"):
             mig.setdefault(rn["migration"], []).append(rn["id"])
     blocks["rename_migrations"] = _table(
-        ["Migration (reader kept forever)", "Renames"], [[k, ", ".join(v)] for k, v in sorted(mig.items())]
+        ["One-time migration (on update and first start, idempotent, with a backup)", "Renames"],
+        [[k, ", ".join(v)] for k, v in sorted(mig.items())],
     )
     rows = [
         [
@@ -1141,12 +1282,35 @@ def build_docs(reg: dict, help_audit: Path | None = None) -> dict[str, str]:
         lines = []
         for area in dict.fromkeys(f["area"] for f in findings):
             rows = [
-                [f["id"], f["lines"], f["where"], f["current"], f["proposed"], f["why"], f.get("ref", "")]
+                [
+                    f["id"],
+                    f["lines"],
+                    f["where"],
+                    f["current"],
+                    f["proposed"],
+                    f["why"],
+                    ", ".join(f.get("requires", [])) or "G01",
+                    f.get("ref", ""),
+                ]
                 for f in findings
                 if f["area"] == area
             ]
             lines.append(f"#### {area}\n")
-            lines.append(_table(["Id", "Lines", "Where", "Current text (exact)", "Proposed text", "Why", "Ref"], rows))
+            lines.append(
+                _table(
+                    [
+                        "Id",
+                        "Lines",
+                        "Where",
+                        "Current text (exact)",
+                        "Proposed text",
+                        "Why",
+                        "Requires (G01 = 0.1.x patch)",
+                        "Ref",
+                    ],
+                    rows,
+                )
+            )
             lines.append("")
         blocks["help_findings"] = "\n".join(lines).rstrip() + "\n"
     return blocks

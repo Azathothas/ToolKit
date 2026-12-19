@@ -972,3 +972,86 @@ def test_compute_line_has_no_drift_beyond_its_baseline(name, capsys):
         pytest.skip(f"{name} tree not present at {root}")
     code = C.main(["scan", "--tree", name, "--root", str(root), "--show", "failing"])
     assert code == 0, capsys.readouterr().out[-4000:]
+
+
+# ---------------------------------------------------------------------------------------------------- spec v3 port
+# The checks spec v3 added to the round 6 validator (r6/checks/validate.py), ported into naming_registry.
+
+
+AUDIT = R.load(C.HELP_AUDIT)["finding"]
+
+
+def v3_errors(reg: dict, findings: list | None = None, inventory: dict | None = None) -> list:
+    return R.spec_v3_checks(reg, AUDIT if findings is None else findings, inventory)[0]
+
+
+def test_v3_registry_passes_and_counts_requires():
+    errs, nreq = R.spec_v3_checks(REG, AUDIT, json.loads((C.NAMING / "inventory-released.json").read_text())["items"])
+    assert errs == [] and nreq == 23 and len(AUDIT) == 115
+
+
+def test_v3_rename_target_already_exists():  # RT-07
+    reg = copy.deepcopy(REG)
+    rn = next(r for r in reg["renames"]["items"] if r["id"] == "RN-0706")
+    rn["to"] = ["DOT_BRIDGE_SUPERVISE_EFFORT", "DOT_BRIDGE_SUPERVISE_SESSION_EFFORT"]
+    assert any("RN-0706" in e and "already exists today" in e for e in v3_errors(reg))
+    reg = copy.deepcopy(REG)
+    rn = next(r for r in reg["renames"]["items"] if r["id"] == "RN-0702")
+    rn["to"] = ["--backend-api-url", "fork_concurrency"]
+    assert any("RN-0702" in e and "old name of RN-0703" in e for e in v3_errors(reg))
+
+
+def test_v3_rename_target_in_the_parser_dump():  # RT-07, against the tree's runtime inventory
+    reg = copy.deepcopy(REG)
+    rn = next(r for r in reg["renames"]["items"] if r["id"] == "RN-0201")
+    rn["to"] = ["dot_project_run"] + rn["to"][1:]  # an MCP tool that exists today, not one RN-0201 moves
+    inv = {"mcp_tools": ["dot_project_run"], "options": ["gateway --quiet"], "error_codes": [], "env_vars": []}
+    assert any("RN-0201" in e and "runtime inventory" in e for e in v3_errors(reg, inventory=inv))
+    assert not [e for e in v3_errors(REG, inventory=inv) if "runtime inventory" in e]
+
+
+def test_v3_help_requires():  # RT-16
+    audit = copy.deepcopy(AUDIT)
+    next(x for x in audit if x["id"] == "P10").pop("requires")
+    assert any("help finding P10" in e and "RN-0201" in e for e in v3_errors(REG, audit))
+    audit = copy.deepcopy(AUDIT)
+    audit[0]["requires"] = ["RN-9999"]
+    assert any("RN-9999 is not a rename id" in e for e in v3_errors(REG, audit))
+    ok = [dict(AUDIT[0], id="X1", proposed="List the Dots of the member this profile is signed in as.")]
+    ok[0].pop("requires", None)
+    assert not [e for e in v3_errors(REG, ok) if "X1" in e]
+
+
+def test_v3_one_setting_one_stem():  # RT-07
+    reg = copy.deepcopy(REG)
+    next(s for s in reg["settings"]["items"] if s["stem"] == "spawn_effort")["env_var"] = "DOT_BRIDGE_DEFAULT_EFFORT"
+    assert any("setting spawn_effort" in e and "stem" in e for e in v3_errors(reg))
+
+
+def test_v3_lease_class_never_says_dot():  # decision D05
+    reg = copy.deepcopy(REG)
+    en = next(e for e in reg["enums"]["items"] if e["id"] == "lease_class")
+    en["values"].append({"value": "dot_draft", "status": "defined", "help": "x"})
+    assert any("never by a Dot" in e for e in v3_errors(reg))
+
+
+def test_v3_banned_entries_desktop_and_agents_md():  # decision D03, RT-17
+    lits = R.upstream_literals(REG)
+    desk = next(e for e in R.entries(REG) if e["key"] == "B-chatgpt_desktop-2")
+    assert R.entry_hits(REG, desk, "Open the Codex app.", "cli_help", lits)
+    assert not R.entry_hits(REG, desk, "Open ChatGPT Desktop.", "cli_help", lits)
+    agent = next(e for e in R.entries(REG) if e["key"] == "B-agent-1")
+    assert not R.entry_hits(REG, agent, "Remove the managed AGENTS.md block.", "cli_help", lits)
+    assert R.entry_hits(REG, agent, "Stop the managed agent.", "cli_help", lits)
+
+
+def test_v3_split_error_codes_have_prefixes():  # RT-01
+    reg = copy.deepcopy(REG)
+    next(r for r in reg["renames"]["items"] if r["id"] == "RN-0301")["to"][1] = "capacity_cooldown"
+    assert any("RN-0301" in e and "no registered prefix" in e for e in R.validate(reg, run_selfban=False)[0])
+
+
+def test_v3_registry_keeps_frozen_until_g01():
+    rule = next(r for r in REG["rule"] if r["id"] == "no_account_scope")
+    assert rule["enforce"] == "frozen" and rule["strict_when"] == "G01"
+    assert "frozen" in REG["checker"]["enforce_levels"] and "dot_computer" in REG["checker"]["error_prefixes"]
