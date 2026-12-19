@@ -9,10 +9,10 @@ import secrets
 import tempfile
 import time
 import zipfile
-from pathlib import Path
 
 from . import compute_checkpoint_guest
 from .compute_draft import local, proof, require
+from .distribution import resource
 from .errors import BridgeError
 from .fileio import restrict_to_owner
 from .result_files import _check_conflicts, check_relative, pinned_parent
@@ -107,7 +107,7 @@ def copy_outputs(manager, worker, row):
     with authority_check(manager, worker, row):
         remote = f"{guest_home(manager, row)}/{LEASE_DIR}/{worker}/checkpoint-{token}"
     require_no_platform_state(remote)
-    script = Path(compute_checkpoint_guest.__file__).read_text(encoding="utf8")
+    script = resource("guest_kit/checkpoint.py").read_text(encoding="utf8")
     started = time.monotonic()
     home = manager.home.absolute()
     dirs = [".dot_bridge", "compute-output", worker, compute["generation"]]
