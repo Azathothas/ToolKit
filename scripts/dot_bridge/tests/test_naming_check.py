@@ -1055,3 +1055,33 @@ def test_v3_registry_keeps_frozen_until_g01():
     rule = next(r for r in REG["rule"] if r["id"] == "no_account_scope")
     assert rule["enforce"] == "frozen" and rule["strict_when"] == "G01"
     assert "frozen" in REG["checker"]["enforce_levels"] and "dot_computer" in REG["checker"]["error_prefixes"]
+
+
+def test_released_golden_outputs():
+    assert C.main(["fixtures", "--tree", "released"]) == 0
+
+
+def test_fixture_writer_requires_matching_applied_rename_at_same_depth(tmp_path):
+    original = {"command": "sample", "value": {"rows": [{"message": "hello"}, {"worker": "identity"}]}}
+    current = copy.deepcopy(original)
+    current["value"]["rows"][1] = {"holder": "identity"}
+    assert C.compare_fixtures(tmp_path, {"sample": original}, {}, True) == 0
+    rename = {"from": ["worker"], "to": ["holder"], "status": "proposed", "surface": "json_field"}
+    registry = {"renames": {"items": [rename]}}
+    assert C.compare_fixtures(tmp_path, {"sample": current}, registry, True) == 1
+    assert C.compare_fixtures(tmp_path, {"sample": original}, registry) == 0
+    rename["status"] = "applied"
+    assert C.missing_fixture_fields(original["value"], {"rows": [{"message": "hello"}], "holder": "identity"}, registry)
+    assert C.compare_fixtures(tmp_path, {"sample": current}, registry, True) == 0
+    assert C.compare_fixtures(tmp_path, {"sample": current}, registry) == 0
+    current["value"]["rows"].reverse()
+    assert C.compare_fixtures(tmp_path, {"sample": current}, registry) == 1
+    assert C.compare_fixtures(tmp_path, {}, registry, True) == 1
+
+
+def test_replacing_snapshot_with_changed_formatter_still_checks_committed_fields(tmp_path):
+    formatter = {"command": "sample", "value": {"holder": "sample"}}
+    previous = [("sample", {"_fixture": {"command": "sample"}, "worker": "sample"})]
+    assert C.compare_fixtures(tmp_path, {"sample": formatter}, {}, True) == 0
+    assert C.compare_fixtures(tmp_path, {"sample": formatter}, {}, committed=previous) == 1
+    assert C.compare_fixtures(tmp_path, {}, {}, committed=previous) == 1
