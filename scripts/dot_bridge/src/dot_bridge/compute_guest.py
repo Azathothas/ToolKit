@@ -101,6 +101,12 @@ def control(manager, worker, row, action, *options):
     hashes = {name: hashlib.sha256(data).hexdigest() for name, data in payload().items()}
     from .compute_draft import DUAL_PLANE_RECIPE, prior_recipe
 
+    # This staged file is checked during lifecycle operations. Certification sends the
+    # current TLS drill over SSH, including for leases staged by the preceding release.
+    hashes["tls_drill.sh"] = [
+        hashes["tls_drill.sh"],
+        "d43dbef10cd5fe1cb5987842572a58f5bb55b3dfb597c693cf1ff9fde8dd0ee5",
+    ]
     if prior_recipe(row["compute"]):
         # Existing published leases can still carry the preceding staged kit.
         # Fresh bakes and the TLS admission command use the current release pins.
@@ -111,7 +117,8 @@ def control(manager, worker, row, action, *options):
             "tls_drill.sh": "0aa05fb70064723b2546003bcaa9e6665f052b59afaf36054754c8be73ed2244",
             "verify.py": "383045d7f4b53790dc0d65852d618b1ad88d2d455826ea85e02b2ec97522be9d",
         }.items():
-            hashes[name] = [hashes[name], previous]
+            allowed = hashes[name]
+            hashes[name] = [*(allowed if isinstance(allowed, list) else [allowed]), previous]
 
     if (row["compute"].get("publication") or {}).get("recipe") == DUAL_PLANE_RECIPE:
         for name, digest in {
@@ -393,7 +400,7 @@ else:
 
 def tool_inventory(manager, worker, row, route, names):
     """Compare the actual UML binaries to the operator's publication, independent of guest state."""
-    from .compute_admission import remote
+    from .compute_admission import GUEST_BASE_TOOLS, remote
 
     manifest_sha = row["compute"]["publication"]["manifest"]
     read = """
@@ -419,24 +426,28 @@ for name in sys.argv[1:]:
     path=shutil.which(name)
     if not path:
         tools[name]={}; continue
-    with open(path,"rb") as f: digest=hashlib.file_digest(f,"sha256").hexdigest()
-    cmd=subprocess.run([path,flags.get(name,"--version")],capture_output=True,text=True,timeout=30)
-    ran=cmd.returncode==0
-    if name=="nc": ran=subprocess.run([path,"-z","-w","5","127.0.0.1","22"]).returncode==0
-    tools[name]=dict(sha256=digest,ran=ran,version=((cmd.stdout+cmd.stderr).strip().splitlines() or [""])[0][:160])
+    try:
+        with open(path,"rb") as f: digest=hashlib.file_digest(f,"sha256").hexdigest()
+        cmd=subprocess.run([path,flags.get(name,"--version")],capture_output=True,text=True,timeout=30)
+        ran=cmd.returncode==0
+        if name=="nc": ran=subprocess.run([path,"-z","-w","5","127.0.0.1","22"]).returncode==0
+        tools[name]=dict(sha256=digest,ran=ran,version=((cmd.stdout+cmd.stderr).strip().splitlines() or [""])[0][:160])
+    except (OSError, UnicodeError, subprocess.TimeoutExpired):
+        tools[name]={"ran":False}
 print(json.dumps(tools))
 """
-    baseline = {"git", "jq", "curl", "python3", "tmux", "rsync", "nc", "node"}
-    require(baseline <= expected.keys() <= set(names), "Invalid published UML tool set.")
-    actual = json.loads(remote(manager, worker, row, route, ["python3", "-IB", "-c", probe, *expected]))
+    require(set(GUEST_BASE_TOOLS) <= expected.keys() <= set(names), "Invalid published UML tool set.")
+    actual = json.loads(
+        remote(manager, worker, row, route, ["python3", "-IB", "-c", probe, *names], timeout=30 * len(names) + 30)
+    )
     return {
         "manifest": True,
         "tools": {
             n: dict(
-                attested=expected[n]["sha256"] == actual[n].get("sha256"),
-                ran=actual[n].get("ran") is True,
-                version=expected[n]["version"] == actual[n].get("version"),
+                attested=n in expected and expected[n]["sha256"] == actual.get(n, {}).get("sha256"),
+                ran=actual.get(n, {}).get("ran") is True,
+                version=n in expected and expected[n]["version"] == actual.get(n, {}).get("version"),
             )
-            for n in expected
+            for n in names
         },
     }

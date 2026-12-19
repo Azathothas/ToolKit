@@ -419,7 +419,9 @@ def test_passt_forward_retires_only_lease_control_master(monkeypatch, tmp_path):
     assert str(tmp_path / "proxy-ssh.sock") in open_forward.call_args.args
 
 
-@pytest.mark.parametrize("damaged,ready", [(None, True), ("git", False), ("node", False)])
+@pytest.mark.parametrize(
+    "damaged,ready", [(None, True), ("git", False), ("node", True), ("absent", True), ("full", True)]
+)
 def test_stock_guest_readiness_and_ssh_use_measured_release_tools(lease, monkeypatch, damaged, ready):
     from test_compute_routes import admitted_row, args_for
 
@@ -428,39 +430,88 @@ def test_stock_guest_readiness_and_ssh_use_measured_release_tools(lease, monkeyp
     row = admitted_row(
         lease,
         guest_options={"persistent": True},
-        guest_node={"node_sha": "fixture"},
+        guest_node={"device_ref": "owned", "node_sha": node.tw.sha("owned"), "tag": "tag:test"},
         guest_engine="smp",
         guest_net="podnet",
     )
     declared = json.loads(bake.inputs()["guest-tools.json"])
+    if damaged == "full":
+        declared.update({n: {"sha256": "1" * 64, "version": "fixture"} for n in ("rg", "codex", "claude", "uv", "gh")})
     actual = {n: dict(item, ran=True) for n, item in declared.items()}
-    if damaged:
+    if damaged == "absent":
+        del actual["node"]
+    elif damaged in ("git", "node"):
         actual[damaged]["sha256"] = "0" * 64
     monkeypatch.setattr(guest, "execute", lambda *a: json.dumps(declared))
-    monkeypatch.setattr(admission, "remote", lambda *a, **kw: json.dumps(actual) if a[4][0] == "python3" else "nonce")
     monkeypatch.setattr(admission.secrets, "token_hex", lambda _: "nonce")
     monkeypatch.setattr(admission, "clock_check", lambda sample: None)
     monkeypatch.setattr(session, "ssh", lambda *a, **kw: SimpleNamespace(returncode=0, stdout=b"detached", stderr=b""))
-    row["compute"]["checks"].update(
-        admission.guest_checks(lease.m, HANDLE, row, "portal"), guest_tls={"ok": True}, guest_tailnet={"ok": True}
-    )
-    lease.m._store(HANDLE, row)
+
+    def remote(manager, worker, row, route, argv, **kwargs):
+        if argv[0] == "python3":
+            return json.dumps(actual)
+        if argv[:2] == ["sh", "-s"]:
+            clients = list(admission.BASE_TLS_CLIENTS)
+            if damaged == "full":
+                clients += ["node", "uv"]
+            return "\n".join("compute-tls-ok " + client for client in clients)
+        return "nonce"
+
+    monkeypatch.setattr(admission, "remote", remote)
+    monkeypatch.setattr(admission, "proof", Mock())
+    monkeypatch.setattr(admission, "certify", Mock())
+    monkeypatch.setattr(node, "enroll", Mock())
+    monkeypatch.setattr(admission.subprocess, "run", Mock())
+    admission.certification(lease.m, HANDLE, row)
+    row["compute"]["timer"]["last_tick"] = admission.time.time()
     monkeypatch.setattr(admission, "live_proof", Mock(return_value=({"boot_id": "boot-1"}, row["compute"]["grant"])))
     row["compute"]["admission"] = "certifying"
     lease.m._store(HANDLE, row)
     committed = admission.commit(lease.m, HANDLE, lease.m.record(HANDLE))
     report = admission.derive(lease.m, HANDLE, committed)
-    assert (report["state"] == "ready") == ready
+    assert (report["state"] == "ready") == ready, report.get("causes")
     assert bool(report["ssh_argv"]) == ready
     ssh = Mock(return_value=SimpleNamespace(returncode=0))
     monkeypatch.setattr(session, "ssh", ssh)
-    connected, status = admission.connect(lease.m, args_for(command=["id", "-un"]))
+    connected, status = admission.connect(lease.m, args_for(command=["hostname"]))
     assert (status == 0) == ready
     if ready:
-        assert connected is None and ssh.call_args.args[-1] == ["id", "-un"]
+        assert connected is None and ssh.call_args.args[-1] == ["hostname"]
     else:
         ssh.assert_not_called()
-    if damaged:
+    if damaged in ("absent", "full", "node"):
+        assert committed["compute"]["tool_checks"] == report["tool_checks"]
+        assert all(v["ok"] for v in report["core_checks"].values())
+        assert all(report["tool_checks"][n]["ok"] == (damaged == "full") for n in admission.R5_TOOLS)
+        agent, status = admission.connect(lease.m, args_for(command=["codex"]))
+        if damaged == "full":
+            assert status == 0 and ssh.call_args.args[-1] == ["codex"]
+        else:
+            assert status == 1 and "Install codex" in agent["detail"]
+    if damaged == "absent":
+        workers = Mock()
+        devices = {"owned"}
+        workers._delete_node.side_effect = lambda record: {
+            "verified_gone": devices.remove(record["device_ref"]) is None
+        }
+        workers.api.device_status.side_effect = lambda device: 200 if device in devices else 404
+        monkeypatch.setattr(node, "workers", lambda _: workers)
+        def draft_rpc(method, request):
+            if method == "DISCARD_ONBOARDING":
+                lease.m.service.status.return_value = {"phase": "deleted"}
+                lease.cfg.pop("draft", None)
+                return {}
+            assert method == "READ_ONBOARDING"
+            if lease.m.service.status.return_value["phase"] == "deleted":
+                raise AsbRpcError("absent", rpc_code="NOT_FOUND", status_code=404)
+            return lease.reply
+
+        lease.service._call.side_effect = draft_rpc
+        lease.m._wait = Mock(return_value={"phase": "deleted"})
+        released, code = life.command(lease.m, "down", HANDLE)
+        assert code == 0 and released["state"] == "released", released.get("detail")
+        assert not devices and lease.m.record(HANDLE) is None
+    if damaged == "git":
         assert damaged in report["detail"] and report["error_class"] == "definitive_refusal"
     assert report["engine_fallback"] == {"preferred": "inproc", "selected": "smp"}
 
