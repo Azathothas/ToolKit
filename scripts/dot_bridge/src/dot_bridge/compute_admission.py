@@ -834,15 +834,17 @@ def certification(manager, worker, row):
             check=True,
             timeout=20,
         )
-        # Hooks: the tailnet and exec-tunnel routes are certified here once they are implemented.
         prepare = {"portal": portal}
+        if "guest_options" in member and (member.get("guest_node") or {}).get("node_sha"):
+            # The existing forward can certify independently while the portal is down.
+            prepare["tailnet"] = lambda: None
         for route in ORDER:
-            if route in ENABLED:
+            if route in prepare:
                 routes[route] = observe(lambda r=route: certify(manager, worker, row, r, wrong, prepare[r]))
             else:
                 routes[route] = {"ok": False, "at": time.time(), "reason": "route_not_enabled"}
     available = [route for route in ORDER if routes[route]["ok"]]
-    complete = all(route in available for route in ENABLED)
+    complete = bool(available) if "guest_options" in member else all(route in available for route in ENABLED)
     checks["R2"] = dict(ok=complete, at=time.time(), reason="verified" if complete else "route_unverified")
     if complete:
         checks.update(guest_checks(manager, worker, row, available[0]))
@@ -874,7 +876,11 @@ def certification(manager, worker, row):
 
             checks["guest_tls"] = {**observe(tls), "clients": verified_clients}
             checks["guest_tailnet"] = observe(lambda: enroll(manager, worker, row, available[0]))
-            if checks["guest_tailnet"]["ok"] and (member.get("guest_node") or {}).get("node_sha"):
+            if (
+                checks["guest_tailnet"]["ok"]
+                and not routes["tailnet"]["ok"]
+                and (member.get("guest_node") or {}).get("node_sha")
+            ):
                 from .compute_guest_tailnet import prepare_route
 
                 with tempfile.TemporaryDirectory() as tmp:
@@ -1062,6 +1068,10 @@ def launch(manager, args):
                 foreign = not compute_config_name(bound)
                 require_compute_config(bound)
                 require(args.config_name in (None, bound), "--config differs from the lease's configuration.")
+                require(
+                    getattr(args, "name", None) in (None, (row["compute"].get("guest_options") or {}).get("alias")),
+                    "--name differs from the original lease alias.",
+                )
             require(not row["compute"].get("replaced"), "The lease machine was replaced.")
             timer = spawn(manager.home)
             checked = admit(manager, worker, row)
@@ -1181,6 +1191,7 @@ def attach_or_run(manager, worker, member, grant, route, args):
         current
         and current.get("state") == "running"
         and current["compute"].get("ssh") == member["ssh"]
+        and current["compute"].get("host_ssh") == member.get("host_ssh")
         and current["compute"].get("routes") == member["routes"]
         and session_admitted(current["compute"])
         and not current["compute"].get("replaced"),

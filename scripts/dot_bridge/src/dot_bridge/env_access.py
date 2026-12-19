@@ -2462,21 +2462,35 @@ class Environments:
                     return True
                 from .compute_admission import FAILURES, record_failure
 
+                member = row["compute"]
+                clocked_guest = row.get("state") == "running" and "guest_options" in member and member.get("grant")
+                deadline_failure = None
+                if clocked_guest and not member.get("replaced"):
+                    from .compute_lifecycle import grant_deadline, renew_if_due, renewal_due, warn_guest
+
+                    warn_guest(self, worker, row, member["grant"], time.time)
+                    if renewal_due(row, member["grant"], time.time()):
+                        try:
+                            observed = grant_deadline(self, row)
+                            renewed = renew_if_due(self, worker, row, observed, time.time())
+                            local(self, worker, row)
+                            member["grant"] = renewed
+                            self._store(worker, row)
+                        except FAILURES as exc:
+                            if getattr(exc, "admission_recorded_for", None) != worker:
+                                record_failure(self, worker, row, exc)
+                            deadline_failure = exc
                 try:
                     _, status = proof(self, worker, row)
                 except FAILURES as exc:
                     if "admission" in row["compute"]:
                         record_failure(self, worker, row, exc)
-                        from .compute_admission import unavailable
-
-                        if unavailable(exc) and "guest_options" in row["compute"] and row["compute"].get("grant"):
-                            from .compute_lifecycle import guest_deadline
-
-                            guest_deadline(self, worker, row, row["compute"]["grant"], time.time)
                     raise
                 if row.get("state") != "running" or status.get("phase") == "deleted":
                     self._stop(worker, row)
                     return True
+                if deadline_failure is not None:
+                    raise deadline_failure
                 member = row["compute"]
                 if "admission" in member and not member.get("checkpoint_required"):
                     from .compute_lifecycle import grant_deadline

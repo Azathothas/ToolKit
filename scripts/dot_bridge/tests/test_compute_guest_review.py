@@ -114,7 +114,7 @@ def test_warning_and_renewal_before_failed_copy(lease, monkeypatch, remaining):
     monkeypatch.setattr(checkpoint, "copy_outputs", copy)
     with pytest.raises(ConnectionError):
         life.maintain(f.m, HANDLE, f.row, now=2000 - remaining)
-    assert events == ["renew", "warn"] + (["warn"] if remaining < 300 else []) + ["copy"]
+    assert events == ["warn"] + (["warn"] if remaining < 300 else []) + ["renew", "copy"]
 
 
 def test_alias_and_host_plane_entry_points(tmp_path):
@@ -256,3 +256,130 @@ def test_timer_repairs_missing_supervisor_and_recertifies(lease, monkeypatch):
     assert up.call_args.args[-1] == "up"
     verify.assert_called_once()
     admission.commit.assert_called_once()
+
+
+def test_unenrolled_export_resumes_verified_blocks(lease, monkeypatch):
+    f = lease
+    payload = zip_bytes(data=b"fixture" * 64)
+    part = 64
+    monkeypatch.setattr(checkpoint.compute_checkpoint_guest, "PART", part)
+    manifest = dict(bytes=len(payload), files=1, sha256=hashlib.sha256(payload).hexdigest())
+    f.row["compute"].update(guest_options={}, routes={})
+    f.m._store(HANDLE, f.row)
+
+    def direct(manager, row, argv, **kw):
+        return {"exit_code": 0, "stdout": "/home/agent" if argv[0] == "sh" else json.dumps(manifest)}
+
+    monkeypatch.setattr(guest, "direct", direct)
+    reads = []
+
+    def read(manager, worker, row, path, size):
+        index = int(path.rsplit("/", 1)[1])
+        reads.append(index)
+        if reads == [0, 1]:
+            raise ConnectionError("interrupted")
+        return payload[index * part : index * part + size]
+
+    monkeypatch.setattr(checkpoint, "read_part", read)
+    with pytest.raises(ConnectionError):
+        checkpoint.copy_outputs(f.m, HANDLE, f.row)
+    saved = f.m.record(HANDLE)
+    assert len(saved["compute"]["copy_progress"]["hashes"]) == 1
+    result = checkpoint.copy_outputs(f.m, HANDLE, saved)
+    assert reads.count(0) == 1 and reads.count(1) == 2
+    assert Path(result["path"]).read_bytes() == payload
+    assert not (f.m.record(HANDLE)["compute"]).get("copy_progress")
+
+
+@pytest.mark.parametrize("remaining", [1700, 250])
+def test_warning_delivered_despite_transient_ownership_read(lease, monkeypatch, remaining):
+    import time
+
+    f = lease
+    now = time.time()
+    f.row.update(create_at=now - 60)
+    f.row["compute"].update(
+        guest_options={}, admission="admitted", grant=now + remaining, ttl_seconds=7200, uml_identity={"name": NAME}
+    )
+    f.m._store(HANDLE, f.row)
+    monkeypatch.setattr(life, "grant_deadline", lambda *_: f.row["compute"]["grant"])
+    monkeypatch.setattr(draft, "proof", Mock(side_effect=ConnectionError("probe")))
+    wall = Mock(return_value={"exit_code": 0})
+    monkeypatch.setattr(guest, "direct", wall)
+    with pytest.raises(ConnectionError):
+        f.m._check_lease(HANDLE, f.row)
+    assert any(call.args[0].endswith("/ResumeManagedEnvironment") for call in f.m.asb.unary.call_args_list)
+    receipt = f.m.record(HANDLE)["compute"]["deadline_warnings"]
+    assert all(v["delivered"] for v in receipt.values())
+    assert set(receipt) == ({"30", "5"} if remaining < 300 else {"30"})
+
+
+def test_host_session_uses_only_verified_container_pin(lease, monkeypatch):
+    from contextlib import nullcontext
+
+    manager = lease.m
+    row = lease.row
+    row["compute"].update(
+        guest_options={}, ssh={"host_key": "guest"}, host_ssh={"host_key": "container"}, guest_node={}
+    )
+    pins = {HANDLE: "guest", HANDLE + "-host": "container"}
+    monkeypatch.setattr(session.compute_keys, "directory", lambda *_: nullcontext(SimpleNamespace(path=manager.home)))
+    monkeypatch.setattr(session.compute_keys, "read_pins", lambda *_: dict(pins))
+    argv, _ = session.ssh_invocation(manager, HANDLE, row, "portal", [], tty=True, host_plane=True)
+    assert "-tt" in argv and "HostKeyAlias=" + HANDLE + "-host" in argv
+    assert any(s.startswith("ProxyCommand=") and "--host" in s for s in argv)
+    pins[HANDLE + "-host"] = "guest"
+    with pytest.raises(BridgeError, match="pin differs"):
+        session.ssh_invocation(manager, HANDLE, row, "portal", [], host_plane=True)
+
+
+def test_terminal_device_retirement_precedes_archive_io_error(lease, monkeypatch):
+    f = lease
+    f.row["compute"].update(guest_options={}, guest_node={"device_ref": "fixture"}, checkpoint_required=True)
+    f.m._store(HANDLE, f.row)
+    f.cfg.pop("draft", None)
+    f.m.service.status.return_value = {"phase": "deleted"}
+    f.service._call.side_effect = AsbRpcError("absent", rpc_code="NOT_FOUND", status_code=404)
+    retire = Mock()
+    monkeypatch.setattr(node, "retire", retire)
+    monkeypatch.setattr(checkpoint, "incomplete_final_copy", Mock(side_effect=OSError("fixture disk error")))
+    with pytest.raises(OSError):
+        draft.stop(f.m, HANDLE, f.row)
+    retire.assert_called_once()
+    assert f.m.record(HANDLE)["state"] == "cleanup_pending"
+
+
+def test_update_rebakes_only_changed_guest_inbox(lease, monkeypatch):
+    from dataclasses import replace
+
+    f = lease
+    spec = replace(cloud.build_spec(), name=cloud.COMPUTE_CONFIG_NAME)
+    f.cfg.update(name=spec.name)
+    f.cfg.pop("draft", None)
+    history_path = f.m.home / ".dot_bridge/cloud-readiness.json"
+    history = json.loads(history_path.read_bytes())
+    receipt = history["publications"][f.cfg["id"]]
+    receipt["name"] = spec.name
+    history_path.write_text(json.dumps(history))
+    service = Mock()
+    service.find_named.return_value = [f.cfg]
+    service.wait_ready.return_value = f.cfg
+    builds = []
+
+    def publish(service, config, spec, pending, timeout):
+        builds.append(bake.desired_digest())
+        receipt.update(guest_inbox=builds[-1])
+        history_path.write_text(json.dumps(history))
+        return f.cfg, {"published": True}
+
+    monkeypatch.setattr(cloud, "_publish", publish)
+    monkeypatch.setattr(cloud, "_slot_busy", lambda *a: False)
+    source = {"proxy-ca.pem": b"first"}
+    monkeypatch.setattr(bake, "inputs", lambda _: source)
+    args = SimpleNamespace(guest_inbox=f.m.home, cloudenv_verb="update", config_name=spec.name, no_wait=False)
+    for contents in (b"first", b"first", b"rotated"):
+        source["proxy-ca.pem"] = contents
+        with bake.requested(args):
+            cloud._create_compute(f.m.asb, service, f.m.home, spec, True, 90, False, verb="update")
+    assert len(set(builds)) == len(builds) == 2
+    service.update.assert_not_called()  # the installed recipe stayed identical

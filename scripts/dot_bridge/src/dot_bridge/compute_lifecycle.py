@@ -135,59 +135,78 @@ def checkpoint_margin(row):
     return max(60, 2 * receipt.get("duration_seconds", 0))
 
 
+def renewal_due(row, grant, now):
+    member = row["compute"]
+    requested = row["create_at"] + member["ttl_seconds"]
+    lead = max(1800, checkpoint_margin(row)) if "guest_options" in member else 600
+    previous = member.get("renewal", {})
+    just_attempted = grant in (previous.get("observed_grant"), previous.get("verified_grant")) and (
+        0 <= now - previous.get("attempt_at", 0) < 60
+    )
+    return grant < requested and 0 < grant - now <= lead and not just_attempted
+
+
 def renew_if_due(manager, worker, row, grant, now):
     """Renew a short service grant only within the user's requested lifetime."""
     member = row["compute"]
-    requested = row["create_at"] + member["ttl_seconds"]
-    if grant >= requested or not 0 < grant - now <= 600:
+    if not renewal_due(row, grant, now):
         return grant
-    previous = member.get("renewal", {})
-    if previous.get("observed_grant") == grant and 0 <= now - previous["attempt_at"] < 60:
-        return grant
-    proof(manager, worker, row, running=True)
-    local(manager, worker, row)
-    member["renewal"] = dict(attempt_at=now, observed_grant=grant)
-    manager._store(worker, row)
-    manager.asb.unary(
-        "EnvironmentService/ResumeManagedEnvironment", {"environment_id": row["environment_id"]}, timeout=20
-    )
-    observed = grant_deadline(manager, row)
+    from .compute_admission import FAILURES, record_failure
+
+    attempt = dict(attempt_at=now, observed_grant=grant)
+    try:
+        proof(manager, worker, row, running=True)
+        local(manager, worker, row)
+        member["renewal"] = attempt
+        manager._store(worker, row)
+        manager.asb.unary(
+            "EnvironmentService/ResumeManagedEnvironment", {"environment_id": row["environment_id"]}, timeout=20
+        )
+        observed = grant_deadline(manager, row)
+    except FAILURES as exc:
+        local(manager, worker, row)
+        member["renewal"] = {**attempt, "failure_type": type(exc).__name__}
+        manager._store(worker, row)
+        if "admission" in member:
+            record_failure(manager, worker, row, exc)
+        raise
     local(manager, worker, row)
     member["renewal"]["verified_grant"] = observed
     manager._store(worker, row)
     return observed
 
 
-def guest_deadline(manager, worker, row, grant, clock):
+def warn_guest(manager, worker, row, grant, clock):
     """Deliver each threshold once per grant, retrying failures on the next tick."""
     from .compute_admission import FAILURES
     from .compute_guest import direct
 
     member = row["compute"]
-    try:
-        grant = renew_if_due(manager, worker, row, grant, clock())
-    finally:
-        deadline = min(grant, row["create_at"] + member["ttl_seconds"])
-        for minutes in (30, 5):
-            now = clock()
-            if not member.get("uml_identity") or not 0 < deadline - now <= minutes * 60:
-                continue
-            key = str(minutes)
-            previous = member.get("deadline_warnings", {}).get(key, {})
-            if previous.get("deadline") == deadline and previous.get("delivered"):
-                continue
-            message = f"Compute lease ends at {utc(deadline)} (T-{minutes}m warning). Save declared outputs now."
-            try:
-                reply = direct(manager, row, ["sudo", "-n", "wall", message], timeout_ms=10000)
-                delivered = reply.get("exit_code") == 0
-            except FAILURES:
-                delivered = False
-            local(manager, worker, row)
-            member.setdefault("deadline_warnings", {})[key] = dict(deadline=deadline, at=now, delivered=delivered)
-            if delivered:
-                member["warned_deadline"] = deadline
-            manager._store(worker, row)
-    return grant
+    deadline = min(grant, row["create_at"] + member["ttl_seconds"])
+    for minutes in (30, 5):
+        now = clock()
+        if not member.get("uml_identity") or not 0 < deadline - now <= minutes * 60:
+            continue
+        key = str(minutes)
+        previous = member.get("deadline_warnings", {}).get(key, {})
+        if previous.get("deadline") == deadline and previous.get("delivered"):
+            continue
+        message = f"Compute lease ends at {utc(deadline)} (T-{minutes}m warning). Save declared outputs now."
+        try:
+            reply = direct(manager, row, ["sudo", "-n", "wall", message], timeout_ms=10000)
+            delivered = reply.get("exit_code") == 0
+        except FAILURES:
+            delivered = False
+        local(manager, worker, row)
+        member.setdefault("deadline_warnings", {})[key] = dict(deadline=deadline, at=now, delivered=delivered)
+        if delivered:
+            member["warned_deadline"] = deadline
+        manager._store(worker, row)
+
+
+def guest_deadline(manager, worker, row, grant, clock):
+    warn_guest(manager, worker, row, grant, clock)
+    return renew_if_due(manager, worker, row, grant, clock())
 
 
 def maintain(manager, worker, row, *, now=None):
@@ -207,7 +226,7 @@ def maintain(manager, worker, row, *, now=None):
         from .compute_admission import unavailable
 
         if "guest_options" in member and member.get("grant") and unavailable(exc):
-            guest_deadline(manager, worker, row, member["grant"], time.time if clock_override is None else lambda: now)
+            warn_guest(manager, worker, row, member["grant"], time.time if clock_override is None else lambda: now)
         raise
     local(manager, worker, row)
     if "guest_options" in member:
@@ -219,7 +238,7 @@ def maintain(manager, worker, row, *, now=None):
         proof_wall = (member.get("proof") or {}).get("wall", 0)
         if (
             now < initial_deadline
-            and member["admission"] == "admitted"
+            and (member["admission"] == "admitted" or member.get("guest_repair_pending"))
             and not member.get("replaced")
             and now - proof_wall >= 120
         ):
@@ -232,13 +251,24 @@ def maintain(manager, worker, row, *, now=None):
                 try:
                     observed = compute_guest.seen(manager, worker, row, "up")
                     listener = member.get("ssh") or {}
-                    if any(observed.get(k) != listener.get(k) for k in ("pid", "birth", "port")):
+                    if member.get("guest_repair_pending") or any(
+                        observed.get(k) != listener.get(k) for k in ("pid", "birth", "port")
+                    ):
+                        member["guest_repair_pending"] = True
+                        manager._store(worker, row)
                         if admit(manager, worker, row):
+                            member.pop("guest_repair_pending", None)
                             member["recovery_certifying"] = True
                             manager._store(worker, row)
                     else:
                         compute_session.start_portal(manager, worker, row)
                 except FAILURES as exc:
+                    from .compute_admission import unavailable
+
+                    if member.get("guest_repair_pending") and not unavailable(exc):
+                        local(manager, worker, row)
+                        member.pop("guest_repair_pending")
+                        manager._store(worker, row)
                     record_failure(manager, worker, row, exc)
                     raise
             evidence = AdmissionEvidence.read(manager, worker, row)
@@ -326,7 +356,9 @@ def projection(home, worker, row):
         out["guest_network"] = member.get("guest_net")
     if "ttl_seconds" in member and isinstance(member.get("grant"), (int, float)):
         deadline = min(member["grant"], row["create_at"] + member["ttl_seconds"])
-        if 0 < deadline - time.time() <= 600:
+        if "deadline_warnings" in member:
+            out["deadline_warnings"] = member["deadline_warnings"]
+        if 0 < deadline - time.time() <= (1800 if "guest_options" in member else 600):
             out["warning"] = f"Compute lease ends at {utc(deadline)}. Save declared outputs now."
     out["checkpoint"] = member.get("checkpoint")
     timer = row["compute"].get("timer")

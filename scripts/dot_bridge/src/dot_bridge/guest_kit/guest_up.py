@@ -30,6 +30,10 @@ class PodnetUnavailable(RuntimeError):
     """The optional router could not start or provide verified HTTPS egress."""
 
 
+class GuestStopped(RuntimeError):
+    """The owned namespace is alive but its recorded guest kernel has exited."""
+
+
 def run(*argv, **kwargs):
     return subprocess.run(argv, check=True, **kwargs)
 
@@ -72,9 +76,13 @@ def measured_cpus(allocation):
 def check_capacity():
     allocation = json.loads((LEASE / "allocation.json").read_bytes())
     intended = measured_cpus(allocation)
-    pid = int((VM / "run/linux.pid").read_text())
-    process = Path("/proc") / str(pid)
-    if not (process / "exe").samefile(VM / "bin/linux"):
+    try:
+        pid = int((VM / "run/linux.pid").read_text())
+        process = Path("/proc") / str(pid)
+        owns_kernel = (process / "exe").samefile(VM / "bin/linux")
+    except FileNotFoundError as exc:
+        raise GuestStopped("guest kernel stopped") from exc
+    if not owns_kernel:
         raise ValueError("running guest kernel ownership changed")
     if set(intended) != os.sched_getaffinity(pid):
         raise ValueError("guest affinity changed; restart with the recorded disk")
@@ -301,6 +309,8 @@ def call(root, action):
                 raise TimeoutError("guest supervisor did not exit")
         finally:
             os.close(fd)
+    if result.get("error") == "GuestStopped":
+        raise GuestStopped("guest kernel stopped")
     if result.get("error") == "PodnetUnavailable":
         raise PodnetUnavailable("podnet egress or startup failed")
     if "error" in result:
@@ -458,6 +468,10 @@ def lifecycle(root, args):
             if result.get("state") != "idle":
                 return result
             call(root, "kill")
+    except GuestStopped:
+        if action != "up":
+            raise
+        call(root, "kill")
     except PodnetUnavailable:
         if action != "up":
             raise
