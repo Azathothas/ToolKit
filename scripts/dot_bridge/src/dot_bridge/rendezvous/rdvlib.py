@@ -240,7 +240,11 @@ def _req(
                 try:
                     detail = _response_body(error.fp, deadline).decode(errors="replace").strip()
                 except (OSError, http.client.HTTPException):
-                    # The status arrived before the diagnostic body was interrupted.
+                    from dot_bridge.compute_errors import Outcome, classify_failure
+
+                    if classify_failure(error, scope="receipt") != Outcome.REFUSED:
+                        raise
+                    # A missing diagnostic cannot override an explicit refusal in the headers.
                     detail = ""
                 return error.code, detail
         with response as resp:

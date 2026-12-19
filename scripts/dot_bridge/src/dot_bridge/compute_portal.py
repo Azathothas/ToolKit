@@ -29,7 +29,7 @@ def session_cookie(asb, origin, *, transport=None):
         request = httpx.Request("POST", origin + "/_portals/native-session", headers={"Authorization": bearer})
         reply = client.send(request, stream=True)
         reply.close()  # Session authorization uses only the status and Set-Cookie headers.
-        cookie = client.cookies.get("__Host-portals_native_0")
+        cookie = client.cookies.get("__Host-portals_native_0") if reply.status_code == 204 else None
         if reply.status_code != 204 or not cookie:
             error = ValidationError(f"Portal session refused (HTTP {reply.status_code}).")
             error.status_code = reply.status_code

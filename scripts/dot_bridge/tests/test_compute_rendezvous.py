@@ -408,8 +408,8 @@ def test_previous_bulk_relay_checks_proxy_before_reuse(lease, monkeypatch, verdi
         route.rdvlib.status.assert_not_called()
 
 
-@pytest.mark.parametrize("error", [False, True])
-def test_slow_response_body_expires_before_portal_budget(monkeypatch, error):
+@pytest.mark.parametrize("status", [200, 503, 403])
+def test_slow_response_body_expires_before_portal_budget(monkeypatch, status):
     from dot_bridge.upstream import request_deadline
 
     clock = [100.0]
@@ -435,12 +435,16 @@ def test_slow_response_body_expires_before_portal_budget(monkeypatch, error):
     response = http.client.HTTPResponse(SimpleNamespace(makefile=lambda *a: io.BufferedReader(Body())))
     response.begin()
     opener = Mock(return_value=response)
-    if error:
-        opener.side_effect = urllib.error.HTTPError("https://fixture.invalid", 503, "Busy", {}, response)
+    if status != 200:
+        opener.side_effect = urllib.error.HTTPError("https://fixture.invalid", status, "fixture", {}, response)
     monkeypatch.setattr(urllib.request, "build_opener", lambda *a: SimpleNamespace(open=opener))
     monkeypatch.setattr(time, "monotonic", lambda: clock[0])
-    with request_deadline(310), pytest.raises(TimeoutError):
-        route.rdvlib.status("fixture", "fixture", origin="https://fixture.invalid")
+    with request_deadline(310):
+        if status == 403:
+            assert route.rdvlib.status("fixture", "fixture", origin="https://fixture.invalid") == (403, "")
+        else:
+            with pytest.raises(TimeoutError):
+                route.rdvlib.status("fixture", "fixture", origin="https://fixture.invalid")
     assert clock[0] - 100 < session.BULK_CONNECT_SECONDS - session.SETUP_SECONDS - 60
 
 
