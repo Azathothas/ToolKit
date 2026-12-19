@@ -22,8 +22,8 @@ def accepted(pins, key):
     values = {pins["PIN_" + key]}
     if key in {"SETUP_SH", "KIT_PIN"} and "PIN_" + key + "_PREVIOUS" in pins:
         values.add(pins["PIN_" + key + "_PREVIOUS"])
-    if key == "SETUP_SH" and "PIN_SETUP_SH_PACKAGED_V1" in pins:
-        values.add(pins["PIN_SETUP_SH_PACKAGED_V1"])
+    if key == "SETUP_SH":
+        values.update(value for name, value in pins.items() if name.startswith("PIN_SETUP_SH_PACKAGED_"))
     return values
 
 

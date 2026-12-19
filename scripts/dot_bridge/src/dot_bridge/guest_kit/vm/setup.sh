@@ -24,7 +24,6 @@ done
 if [[ -n ${DOT_BRIDGE_GUEST_ROOT:-} ]]; then
   DOT_BRIDGE_GUEST_HOME=$(realpath -m -- "$DOT_BRIDGE_GUEST_ROOT")/dot-bridge-guest
 fi
-DOT_BRIDGE_GUEST_HOME=${DOT_BRIDGE_GUEST_HOME:-${COLAB_VM_HOME:-}}
 # Kernel command lines and the mount table use unescaped path fields.
 for path in "${DOT_BRIDGE_GUEST_HOME:-}" "${DOT_BRIDGE_GUEST_STATE_DIR:-}"; do
   [[ -z $path || $path =~ ^/[a-zA-Z0-9_./-]+$ && $path != / && $(realpath -m -- "$path") == "$path" ]] ||

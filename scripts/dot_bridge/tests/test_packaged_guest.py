@@ -90,12 +90,8 @@ def test_offline_check(tmp_path):
     (kit / "kit.pin").write_text("\n".join(rows) + "\n")
     stopped = check()
     assert stopped.returncode == 1 and "switched off" in stopped.stdout and "another one" not in stopped.stdout
-    for variables in (
-        {"COLAB_VM_HOME": str(vm)},
-        {"DOT_BRIDGE_GUEST_HOME": str(vm), "COLAB_VM_HOME": "invalid"},
-    ):
-        checked = check(options=["--state-dir", state], **variables)
-        assert checked.returncode == 1 and "switched off" in checked.stdout
+    checked = check(options=["--state-dir", state], DOT_BRIDGE_GUEST_HOME=str(vm))
+    assert checked.returncode == 1 and "switched off" in checked.stdout
     (vm / "bin/linux").write_bytes(b"changed")
     assert "linux is another one" in check().stdout
     (vm / "bin/linux").write_bytes(b"linux")
@@ -127,9 +123,6 @@ def test_vm_tree_contains_no_operator_identity():
     for file in bake.VM.rglob("*"):
         if file.is_file():
             source = file.read_text()
-            if file == bake.VM / "setup.sh":
-                # The installer may read the legacy variable only in its fallback expression.
-                source = source.replace("${DOT_BRIDGE_GUEST_HOME:-${COLAB_VM_HOME:-}}", "", 1)
             assert not banned.search(str(file.relative_to(bake.VM)) + "\n" + source), file.name
             if file.name == "packages.txt":
                 # This is dpkg-query output. Exclude the version column only.

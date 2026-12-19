@@ -69,7 +69,7 @@ sys_step() { # sys_step NAME: a root step with set -e, logged
   return "$step_rc"
 }
 
-# Debian packages for a development container, from host.sh BASE_PACKAGES and vps-setup's basic
+# Debian packages for a development container, from the base and development
 # level, without the host services (ssh server, chrony, auditd, ...).
 APT_PACKAGES='sudo ca-certificates curl wget git build-essential pkg-config cmake ninja-build jq ripgrep
 fd-find tmux unzip zip xz-utils zstd bzip2 rsync openssh-client iproute2 iputils-ping bind9-dnsutils
