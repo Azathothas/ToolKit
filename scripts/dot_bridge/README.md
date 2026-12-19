@@ -3334,7 +3334,7 @@ dot_bridge cloudenv update
 | `--no-wait` | `optional` | `Return before the new version is ready.` |
 | `--show-ids` | `optional` | `Print raw config and version ids.` |
 | `--config-name CONFIG_NAME` | `optional` | `Update compute's own configuration ('dot-bridge compute'); never the shared one.` |
-| `--guest-inbox GUEST_INBOX` | `optional` | `Directory of pinned private UML inputs for the dedicated compute bake.` |
+| `--guest-inbox GUEST_INBOX` | `optional` | `Override the packaged guest bake inputs for the dedicated compute configuration.` |
 | `--if-release IF_RELEASE` | `optional` | `Require the published revision offered by cloudenv verify.` |
 
 ### cloudenv build
@@ -5424,9 +5424,13 @@ Use `compute ssh HANDLE --host` for an interactive session on the separately pin
 The platform's own sshd is never used.
 
 Run `cloudenv verify --config-name "dot-bridge compute" --guest-inbox DIR` to compare the desired inbox
-and obtain the guarded update command. A CA or inventory change requires a new publication. DIR supplies setup.sh, kit.pin, the three pinned Linux
+and obtain the guarded update command. A CA or inventory change requires a new publication. A waited update or verify of this dedicated
+configuration uses the packaged guest installer and release manifest by default. The default bake
+fetches digest-pinned filesystem tools and uses the dedicated snapshot's configured single public
+CA certificate in SSL_CERT_FILE. For a CA bundle, select one CA with the inbox override.
+DIR can override setup.sh and kit.pin with matching current or previously accepted versions. It supplies the three pinned Linux
 e2fsprogs binaries (debugfs, resize2fs, e2fsck), proxy-ca.pem and proxy-ca.sha256 (the expected DER
-fingerprint). Include podnet for the opt-in L2 router. The bake verifies these files and caches
+fingerprint). Include podnet for the opt-in L2 router, or let the packaged manifest fetch the pinned router. The bake verifies these files and caches
 the pinned kernel, image and alternate engines. Include guest-tools.json to attest guest-specific
 tool builds. It maps each R4/R5 tool name to its sha256 and first version line under `version`.
 Without it the bridge compares the binaries to the container publication. The bridge supplies

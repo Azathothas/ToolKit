@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Manage cloud workers and snapshots. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check slot lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=ac8b57f1ca52206e165ba8176289de514e11e51014c9df9529aebcedda2b8172 -->
+<!-- bridge-sha256: PinnedSha256=4c9de6a308deef679fdf3386ce99e189b88aa4497c675965272bbd41a7adbdf5 -->
 
 # dot-bridge-cloud
 
@@ -964,7 +964,7 @@ dot_bridge cloudenv update
 | `--no-wait` | `optional` | `Return before the new version is ready.` |
 | `--show-ids` | `optional` | `Print raw config and version ids.` |
 | `--config-name CONFIG_NAME` | `optional` | `Update compute's own configuration ('dot-bridge compute'); never the shared one.` |
-| `--guest-inbox GUEST_INBOX` | `optional` | `Directory of pinned private UML inputs for the dedicated compute bake.` |
+| `--guest-inbox GUEST_INBOX` | `optional` | `Override the packaged guest bake inputs for the dedicated compute configuration.` |
 | `--if-release IF_RELEASE` | `optional` | `Require the published revision offered by cloudenv verify.` |
 
 ### cloudenv build

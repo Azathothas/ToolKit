@@ -981,7 +981,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         "--config-name", help="Update compute's own configuration ('dot-bridge compute'); never the shared one."
     )
     ce_update.add_argument(
-        "--guest-inbox", help="Directory of pinned private UML inputs for the dedicated compute bake."
+        "--guest-inbox", help="Override the packaged guest bake inputs for the dedicated compute configuration."
     )
     ce_update.add_argument("--if-release", help="Require the published revision offered by cloudenv verify.")
     cesub.add_parser(
