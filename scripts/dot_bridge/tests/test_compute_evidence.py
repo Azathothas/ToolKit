@@ -1,24 +1,33 @@
 """Admission evidence interleavings. Only the authority and lease storage are simulated."""
 
+import errno
+import hashlib
 import http.client
 import itertools
 import json
+import socket
+import subprocess
 from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
+from urllib.error import HTTPError, URLError
 
 import httpx
 import pytest
-from test_compute_draft import HANDLE
+from test_compute_draft import HANDLE, lease  # noqa: F401
+from test_compute_lifecycle import collection, zip_bytes
+from test_compute_routes import admitted_row
 
-from dot_bridge import asb, env_access, owned_compute
+from dot_bridge import asb, compute_portal, env_access, owned_compute
 from dot_bridge import compute_admission as admission
 from dot_bridge import compute_checkpoint as checkpoint
 from dot_bridge import compute_draft as draft
 from dot_bridge import compute_lifecycle as lifecycle
 from dot_bridge import compute_rendezvous as rendezvous
 from dot_bridge import compute_session as session
+from dot_bridge.cloud_worker_env import CloudEnvConfigTimeout
 from dot_bridge.compute_errors import Outcome, classify_failure
 from dot_bridge.errors import AuthError, BackendError, BridgeError, UpstreamForbidden
 
@@ -346,7 +355,7 @@ def run_actor(path, manager, monkeypatch, during_read, *, raw=False):
                     monkeypatch.setattr(admission, "authorize", prepared)
                     monkeypatch.setattr(rendezvous, "prepare", unavailable)
                 session.proxy(manager, HANDLE + ".dbr", transport)
-        elif path in ("portal-open", "certify-open"):
+        elif path in ("portal-open", "certify-open", "portal-cookie", "portal-upgrade"):
             row["compute"]["ssh"]["origin"] = "https://fixture.chatgpt.site"
             token = admission.issue(row["compute"], "certify" if path == "certify-open" else "session")
             manager._store(HANDLE, row)
@@ -356,7 +365,7 @@ def run_actor(path, manager, monkeypatch, during_read, *, raw=False):
             monkeypatch.setattr(session.compute_keys, "directory", lambda *a: nullcontext())
             monkeypatch.setattr(session, "portal_token", lambda directory: "fixture")
 
-            def open_portal(*args):
+            def open_portal(*args, **kwargs):
                 try:
                     during_read()
                 except BridgeError as exc:
@@ -365,7 +374,15 @@ def run_actor(path, manager, monkeypatch, during_read, *, raw=False):
                     raise
                 finished()
 
-            monkeypatch.setattr(session.compute_transport, "portal_socket", open_portal)
+            if path in ("portal-cookie", "portal-upgrade"):
+                transport = session.compute_transport
+                socket = transport.portal_socket
+                monkeypatch.setattr(
+                    transport, "session_cookie", open_portal if path == "portal-cookie" else lambda *a: "fixture"
+                )
+                monkeypatch.setattr(transport, "portal_socket", lambda *args: socket(*args, connector=open_portal))
+            else:
+                monkeypatch.setattr(session.compute_transport, "portal_socket", open_portal)
             session.proxy(manager, HANDLE, "portal")
         elif path == "rendezvous":
             monkeypatch.setattr(rendezvous.compute_keys, "directory", lambda *a: nullcontext())
@@ -466,6 +483,19 @@ def http_status(code):
 ERRORS = [
     ("rpc-denied", lambda: asb.AsbRpcError("fixture", rpc_code=7), Outcome.REFUSED),
     ("rpc-absent", lambda: asb.AsbRpcError("fixture", rpc_code="NOT_FOUND"), Outcome.REFUSED),
+    ("rpc-denied-503", lambda: asb.AsbRpcError("fixture", rpc_code=7, status_code=503), Outcome.REFUSED),
+    ("urllib-403", lambda: HTTPError("https://unit.invalid", 403, "", {}, None), Outcome.REFUSED),
+    ("mint-503", lambda: rendezvous.rdvlib.MintReplyError(503, ""), Outcome.TRANSIENT),
+    ("env-expired", lambda: asb.CloudEnvExpiredError("expired"), Outcome.REFUSED),
+    ("dns-again", lambda: socket.gaierror(socket.EAI_AGAIN, "DNS"), Outcome.TRANSIENT),
+    ("network-down", lambda: OSError(errno.ENETUNREACH, "unreachable"), Outcome.TRANSIENT),
+    ("url-error", lambda: URLError(ConnectionResetError()), Outcome.TRANSIENT),
+    ("process-timeout", lambda: subprocess.TimeoutExpired(["fixture"], 1), Outcome.TRANSIENT),
+    ("refresh-timeout", lambda: AuthError("timeout", code="refresh_timeout"), Outcome.TRANSIENT),
+    ("refresh-busy", lambda: AuthError("refresh locked", code="refresh_busy"), Outcome.TRANSIENT),
+    ("upstream-circuit", lambda: BridgeError("open", code="upstream_unavailable"), Outcome.TRANSIENT),
+    ("transition-timeout", lambda: BridgeError("wait", code="timeout_error"), Outcome.TRANSIENT),
+    ("config-timeout", lambda: CloudEnvConfigTimeout("lookup"), Outcome.TRANSIENT),
     ("rpc-unavailable", lambda: asb.AsbRpcError("fixture", rpc_code=14), Outcome.TRANSIENT),
     ("rpc-decoder", lambda: asb.AsbRpcError("malformed reply", status_code=200), Outcome.UNKNOWN),
     ("rpc-transport", lambda: _wrapped(httpx.ConnectError("dropped")), Outcome.TRANSIENT),
@@ -491,6 +521,8 @@ DIRECT = tuple(
 ERROR_PATHS = (
     *ACTORS,
     *DIRECT,
+    "portal-cookie",
+    "portal-upgrade",
     "portal-open",
     "certify-open",
     "inventory-config",
@@ -549,7 +581,7 @@ def test_error_at_entry(monkeypatch, path, name, make, outcome):
     scope = "proof"
     if path.startswith("direct-env-"):
         scope = "file" if path.endswith(("file", "directory")) else "environment"
-    elif path in ("portal-open", "certify-open"):
+    elif path in ("portal-open", "certify-open", "portal-cookie", "portal-upgrade"):
         scope = "portal"
     elif path in ("mint", "receipt-status", "receipt-revoke", "inventory-config"):
         scope = "inventory" if path == "inventory-config" else "mint"
@@ -578,7 +610,7 @@ def test_error_at_entry(monkeypatch, path, name, make, outcome):
             monkeypatch.setattr(owned_compute, "compute_root", lambda *a: Path("account"))
             api = SimpleNamespace(unary=fail)
             result = owned_compute.inventory(manager.home, None, api, configurations_only=True)
-            assert "configurations" in result["errors"]
+
         elif path in ("mint", "receipt-status", "receipt-revoke"):
             monkeypatch.setattr(rendezvous, "time", clock)
             monkeypatch.setattr(rendezvous.compute_keys, "directory", lambda *a: nullcontext())
@@ -603,9 +635,398 @@ def test_error_at_entry(monkeypatch, path, name, make, outcome):
         if not calls:
             raise
     assert calls, path
+    if path == "inventory-config":
+        assert result["error_classes"]["configurations"] == outcome.value
     invalidated = outcome != Outcome.TRANSIENT if scope == "proof" else outcome == Outcome.REFUSED
     if path in ("mint", "receipt-status", "receipt-revoke", "inventory-config"):
         invalidated = False  # these replies have no binding to the compute authority
     saved = manager.record(HANDLE)["compute"]
     assert saved.get("admission_revision", 0) == int(invalidated)
     assert ("proof" in saved, bool(saved.get("tickets"))) == (not invalidated, not invalidated)
+
+
+# Several entry points share one guard around multiple, differently typed adapters.
+# Inject below that guard as well, using the temporary production ledger.
+def startup_call(site, f, patch, fail):
+    from dot_bridge import cloud_worker_env, worker_plane
+
+    sampled = f.m.record(HANDLE)
+    config = cloud_worker_env.COMPUTE_CONFIG_NAME
+    patch.setattr(env_access, "compute_root", lambda *a: f.m.home / sampled["account"])
+    patch.setattr(env_access, "secrets", SimpleNamespace(token_hex=lambda n: HANDLE[4:]))
+    patch.setattr(worker_plane, "WorkerPool", lambda *a, **kw: SimpleNamespace(close=lambda: None))
+    f.service.named_id.return_value = f.cfg["id"]
+    f.service.read.return_value = {"name": config}
+    patch.setattr(cloud_worker_env, "ConfigService", lambda _: f.service)
+    patch.setattr(draft, "publication", lambda *a: sampled["compute"]["publication"])
+    patch.setattr(f.m, "settle", lambda *a: None)
+    patch.setattr(f.m, "release_owner", lambda: None)
+
+    if site in ("named", "config"):
+        patch.setattr(f.service, "named_id" if site == "named" else "read", fail)
+        patch.setattr(admission, "allocation_recovery", lambda *a: [])
+        result, code = admission.launch(
+            f.m, SimpleNamespace(resume=None, config_name=config, ttl="2h", route="auto", output=None)
+        )
+        return result["error_class"]
+
+    def launch(pool, worker, row, root, cancel):
+        row.update(sampled)
+        return f.slot, None
+
+    patch.setattr(f.m, "_launch", launch)
+    # End the startup budget immediately after an injected polling error.
+    clock = [0]
+    patch.setattr(
+        env_access,
+        "time",
+        SimpleNamespace(time=lifecycle.time.time, monotonic=lambda: clock[0], sleep=lambda seconds: None),
+    )
+
+    def interrupted(*args, **kwargs):
+        clock[0] = 300
+        fail()
+
+    if site == "access":
+        patch.setattr(draft, "access", fail)
+    else:
+        patch.setattr(f.m.service, site, interrupted)
+    f.m.start(draft=True, compute_config=config, compute_request={"ttl_seconds": 7200, "outputs": [], "route": "auto"})
+
+
+def guest_check_call(site, f, patch, fail):
+    row = f.m.record(HANDLE)
+    patch.setattr(admission, "proof", lambda *a, **kw: None)
+    patch.setattr(admission, "certify", lambda *a: None)
+    patch.setattr(admission, "subprocess", SimpleNamespace(run=lambda *a, **kw: None, DEVNULL=-1))
+    patch.setattr(session.compute_keys, "binary", lambda name: name)
+    # Skip sibling checks so their independent verdicts cannot overwrite this observation.
+    observe = admission.observe
+    check = {"tmux": "tmux", "tools": "inventory", "clock": "network", "network": "network", "user": "<lambda>"}[site]
+
+    def selected(fn, *, on_failure=None):
+        if fn.__name__ == check:
+            return observe(fn, on_failure=on_failure)
+        return {"ok": True}
+
+    patch.setattr(admission, "observe", selected)
+    patch.setattr(admission, "clock_check", (lambda sample: sample()) if site == "clock" else lambda *a: None)
+    patch.setattr(admission, "clock_sample", fail)
+    patch.setattr(admission, "remote", fail)
+    admission.certification(f.m, HANDLE, row)
+
+
+def creation_call(site, f, patch, fail):
+    from dot_bridge import cloud_worker_env
+
+    row = f.m.record(HANDLE)
+    f.cfg.pop("draft", None)
+    patch.setattr(f.m, "_claim", lambda *a: f.slot)
+    patch.setattr(env_access, "draft_mutex", lambda *a: nullcontext())
+    patch.setattr(cloud_worker_env, "ConfigService", lambda _: f.service)
+    patch.setattr(f.service, "read" if site == "config" else "_call", fail)
+    f.m._launch(None, HANDLE, row, f.m.home, None)
+
+
+def setup_call(site, f, patch, fail):
+    row = f.m.record(HANDLE)
+    patch.setattr(lifecycle, "grant_deadline", lambda *a: row["compute"]["grant"])
+    patch.setattr(session, "access", fail if site == "access" else lambda *a: "platform")
+    patch.setattr(session.compute_keys, "identity", lambda *a: "public")
+    patch.setattr(session.compute_keys, "fingerprint", lambda *a: "daemon")
+    patch.setattr(session, "identity", fail)
+
+    def shell(manager, row, argv):
+        if argv[0] == "mkdir":
+            return ""
+        if argv[2] == session.START:
+            if site == "start":
+                fail()
+            return json.dumps(dict(host_key="key", handle=HANDLE, fingerprint="daemon", port=2000))
+        if site == "host":
+            fail()
+        return "key daemon"
+
+    patch.setattr(session, "shell", shell)
+    admission.admit(f.m, HANDLE, row)
+
+
+def certification_call(site, f, patch, fail):
+    row = f.m.record(HANDLE)
+    patch.setattr(admission, "proof", lambda *a, **kw: None)
+    patch.setattr(
+        admission,
+        "subprocess",
+        SimpleNamespace(run=lambda *a, **kw: None, DEVNULL=-1, TimeoutExpired=subprocess.TimeoutExpired),
+    )
+    patch.setattr(session.compute_keys, "binary", lambda name: name)
+    now = [0]
+    patch.setattr(admission, "time", SimpleNamespace(time=lifecycle.time.time, monotonic=lambda: now[0]))
+    phases = iter(("login", "nonce", "wrong-key", "positive", "upload", "download"))
+    payload = []
+
+    def ssh(manager, worker, row, route, argv, **kwargs):
+        phase = next(phases)
+        if phase == site:
+            now[0] += 31
+            fail()
+        if phase == "wrong-key":
+            return subprocess.CompletedProcess([], 255, b"", b"Permission denied (publickey)")
+        if phase == "upload":
+            payload.append(kwargs["input"])
+            output = hashlib.sha256(payload[0]).hexdigest().encode()
+        elif phase == "download":
+            output = payload[0]
+        else:
+            output = b"agent" if phase == "login" else argv[-1].encode()
+        return subprocess.CompletedProcess([], 0, output, b"")
+
+    patch.setattr(session, "ssh", ssh)
+    patch.setattr(session, "identity", fail if site == "identity" else lambda *a: {})
+    patch.setattr(session, "shell", fail)
+    admission.certification(f.m, HANDLE, row)
+
+
+def portal_setup_call(site, f, patch, fail):
+    row = f.m.record(HANDLE)
+    row["compute"]["ssh"].update(pid=42, birth="1")
+    row["compute"]["ssh"].pop("origin")
+    f.m._store(HANDLE, row)
+    patch.setattr(admission, "proof", lambda *a, **kw: None)
+    patch.setattr(admission, "certify", lambda m, w, r, route, key, prepare: prepare())
+    patch.setattr(admission, "subprocess", SimpleNamespace(run=lambda *a, **kw: None, DEVNULL=-1))
+    patch.setattr(session.compute_keys, "binary", lambda name: name)
+    with session.compute_keys.directory(f.m.home, HANDLE, create=True):
+        pass
+    reads = {
+        "origin": (session, "origin", "https://unit.invalid"),
+        "identity": (session, "identity", {}),
+        "home": (session, "guest_home", "/home/agent"),
+        "write": (session, "write_guest", None),
+        "relay": (session, "shell", ""),
+    }
+    for name, (module, attr, value) in reads.items():
+        patch.setattr(module, attr, fail if name == site else lambda *a, value=value: value)
+    admission.certification(f.m, HANDLE, row)
+
+
+def ownership_call(site, f, patch, fail):
+    module, attr = {
+        "config": (f.service, "read"),
+        "computer": (f.backend, "list_computers"),
+        "status": (f.m.service, "status"),
+        "onboarding": (f.service, "_call"),
+        "manifest": (draft, "bound_manifest"),
+        "pin": (compute_portal, "host_key_pin"),
+    }[site]
+    patch.setattr(module, attr, fail)
+    f.m.target(HANDLE)
+
+
+def proof_call(site, f, patch, fail):
+    row = f.m.record(HANDLE)
+    member = row["compute"]
+    reads = {
+        "ownership": (admission, "proof", None),
+        "manifest": (draft, "bound_manifest", None),
+        "pin": (compute_portal, "host_key_pin", member["portal_host_key"]),
+        "identity": (session, "identity", member["ssh"]),
+        "grant": (lifecycle, "grant_deadline", member["grant"]),
+        "origin": (session, "origin", member["ssh"]["origin"]),
+    }
+    for name, (module, attr, result) in reads.items():
+        patch.setattr(module, attr, fail if name == site else lambda *a, result=result, **kw: result)
+    patch.setattr(asb, "retry_rpc", lambda task, **kw: task())
+    admission.prove(f.m, HANDLE, row)
+
+
+def checkpoint_call(site, f, patch, fail):
+    row = f.m.record(HANDLE)
+    collection(f, zip_bytes())
+    checked = []
+
+    def proof(*a, **kw):
+        checked.append(1)
+        if site == "owner" or (site == "prepublish" and len(checked) == 2):
+            fail()
+
+    patch.setattr(checkpoint, "proof", proof)
+    patch.setattr(session, "identity", fail if site == "identity" else lambda *a: {})
+    execute = f.m.service.execute.side_effect
+
+    def run(env, argv, **kwargs):
+        if (site == "collect" and argv[0] == "python3") or (site == "cleanup" and argv[0] == "rm"):
+            fail()
+        return execute(env, argv, **kwargs)
+
+    f.m.service.execute.side_effect = run
+    if site == "read":
+        patch.setattr(f.m.service, "read_file", fail)
+    if site == "home":
+        patch.setattr(session, "guest_home", fail)
+    checkpoint.copy_outputs(f.m, HANDLE, row)
+
+
+def provisioning_call(site, f, patch, fail):
+    row = f.m.record(HANDLE)
+    row["compute"]["ssh"].update(pid=42, birth="1")
+    f.m._store(HANDLE, row)
+    patch.setattr(rendezvous.compute_keys, "directory", lambda *a: nullcontext())
+    patch.setattr(rendezvous, "_read", lambda *a: None)
+    patch.setattr(rendezvous, "_save", lambda *a: None)
+    patch.setattr(rendezvous, "needs_proxy_check", lambda *a: site == "selector")
+    patch.setattr(session, "guest_home", fail if site == "home" else lambda *a: "/home/agent")
+    patch.setattr(rendezvous.rdvlib, "base_url", lambda: "https://unit.invalid")
+    patch.setattr(rendezvous.rdvlib, "revoke", lambda *a, **kw: (200, {}))
+    patch.setattr(
+        rendezvous.rdvlib,
+        "mint",
+        lambda **kw: {
+            "lease": "a" * 32 + ".ab." + "b" * 32,
+            "expires_at": int((admission.time.time() + 180) * 1000),
+            "client_token": "dbr1p." + "p" * 43,
+            "container_token": "dbr1c." + "c" * 43,
+        },
+    )
+    patch.setattr(admission, "live_proof", fail if site == "proof" else lambda *a: ({}, row["compute"]["grant"]))
+    patch.setattr(session, "write_guest", fail if site == "write" else lambda *a: None)
+
+    def shell(m, row, argv):
+        if (
+            site == "selector"
+            or (site == "stage" and "umask" in argv[2])
+            or (site == "start" and "setsid" in argv[2])
+            or (site == "cleanup" and argv[0] == "rm")
+        ):
+            fail()
+        return ""
+
+    patch.setattr(session, "shell", shell)
+    rendezvous.prepare(f.m, HANDLE, row)
+
+
+def retirement_call(site, f, patch, fail):
+    row = f.m.record(HANDLE)
+    if site == "final-copy":
+        row["compute"]["checkpoint_required"] = True
+        f.m._store(HANDLE, row)
+        patch.setattr(checkpoint, "proof", fail)
+        return draft.stop(f.m, HANDLE, row)
+    row["compute"]["checkpoint_required"] = False
+    f.m._store(HANDLE, row)
+    patch.setattr(draft, "proof", lambda *a, **kw: (1, {"phase": "running"}))
+    patch.setattr(f.service, "_call", fail if site == "discard" else lambda *a, **kw: {})
+    patch.setattr(f.m, "_wait", fail)
+    draft.stop(f.m, HANDLE, row)
+
+
+def status_call(site, f, patch, fail):
+    row = f.m.record(HANDLE)
+    patch.setattr(lifecycle, "proof", lambda *a, **kw: None)
+    patch.setattr(lifecycle, "grant_deadline", fail if site == "grant" else lambda *a: row["compute"]["grant"])
+    patch.setattr(session, "identity", fail if site == "identity" else lambda *a: row["compute"]["ssh"])
+    lifecycle.status_observation(f.m, HANDLE, row)
+
+
+def grant_call(site, f, patch, fail):
+    row = f.m.record(HANDLE)
+    patch.setattr(lifecycle, "grant_deadline", fail)
+    if site in ("reap", "reap-dry"):
+        row["compute"]["checkpoint_required"] = True
+        f.m._store(HANDLE, row)
+        patch.setattr(lifecycle, "proof", lambda *a: (1, {"phase": "running"}))
+        lifecycle.reap_running(f.m, HANDLE, dry_run=site == "reap-dry")
+    elif site == "admit":
+        admission.admit(f.m, HANDLE, row)
+    elif site == "maintain":
+        lifecycle.maintain(f.m, HANDLE, row)
+    else:
+        patch.setattr(draft, "proof", lambda *a, **kw: (1, {"phase": "running"}))
+        row["compute"]["checkpoint_required"] = False
+        f.m._store(HANDLE, row)
+        f.m._check_lease(HANDLE, row)
+
+
+SITES = {
+    startup_call: ("named", "config", "status", "info", "access"),
+    guest_check_call: ("tmux", "tools", "clock", "network", "user"),
+    creation_call: ("config", "create"),
+    setup_call: ("access", "start", "host", "identity"),
+    certification_call: ("identity", "login", "nonce", "wrong-key", "positive", "upload", "download", "cleanup"),
+    portal_setup_call: ("origin", "identity", "home", "write", "relay"),
+    ownership_call: ("config", "computer", "status", "onboarding", "manifest", "pin"),
+    proof_call: ("ownership", "manifest", "pin", "identity", "grant", "origin"),
+    checkpoint_call: ("owner", "identity", "home", "collect", "read", "prepublish", "cleanup"),
+    provisioning_call: ("selector", "proof", "home", "stage", "write", "start", "cleanup"),
+    retirement_call: ("final-copy", "discard", "deletion"),
+    status_call: ("grant", "identity"),
+    grant_call: ("admit", "maintain", "timer-owner", "reap", "reap-dry"),
+}
+
+
+@pytest.mark.parametrize("call,site", [(call, site) for call, sites in SITES.items() for site in sites])
+@pytest.mark.parametrize("name,make,outcome", ERRORS, ids=[item[0] for item in ERRORS])
+def test_error_at_nested_read(lease, monkeypatch, call, site, name, make, outcome):  # noqa: F811
+    row = admitted_row(lease)
+    member = row["compute"]
+    admission.stamp(member, HANDLE, member["ssh"])
+    admission.issue(member, "session")
+    lease.m._store(HANDLE, row)
+    error = make()
+    assert classify_failure(error) == outcome
+    observed = []
+
+    def fail(*args, **kwargs):
+        observed.append(1)
+        raise error
+
+    try:
+        result = call(site, lease, monkeypatch, fail)
+    except Exception:
+        if not observed:
+            raise
+    assert observed
+    preallocation = call is startup_call and site in ("named", "config")
+    if preallocation:
+        assert result == outcome.value
+    invalidated = not preallocation and outcome != Outcome.TRANSIENT
+    saved = lease.m.record(HANDLE)["compute"]
+    assert saved.get("admission_revision", 0) == int(invalidated)
+    assert ("proof" in saved, bool(saved.get("tickets"))) == (not invalidated, not invalidated)
+
+
+@pytest.mark.parametrize("name,make,outcome", ERRORS, ids=[item[0] for item in ERRORS])
+def test_post_mint_journal_failure(lease, monkeypatch, name, make, outcome):  # noqa: F811
+    row = admitted_row(lease)
+    member = row["compute"]
+    admission.stamp(member, HANDLE, member["ssh"])
+    admission.issue(member, "session")
+    lease.m._store(HANDLE, row)
+    with rendezvous.compute_keys.directory(lease.m.home, HANDLE, create=True):
+        pass
+    minted = {
+        "lease": "a" * 32 + ".ab." + "b" * 32,
+        "expires_at": int((row["create_at"] + 300) * 1000),
+        "client_token": "dbr1p." + "p" * 43,
+        "container_token": "dbr1c." + "c" * 43,
+    }
+    error = make()
+    assert classify_failure(error, scope="local") == Outcome.UNKNOWN
+    monkeypatch.setattr(admission, "live_proof", lambda *a: ({}, member["grant"]))
+    monkeypatch.setattr(rendezvous.rdvlib, "base_url", lambda: "https://unit.invalid")
+    monkeypatch.setattr(rendezvous.rdvlib, "_req", lambda *a, **kw: (200, minted.copy()))
+    monkeypatch.setattr(rendezvous.rdvlib, "_dpapi", lambda data, protect: data)
+    journal = Mock()
+    journal.open.side_effect = error
+    monkeypatch.setattr(rendezvous.rdvlib, "LEDGER", journal)
+    revoke = Mock(return_value=(503, {}))
+    monkeypatch.setattr(rendezvous.rdvlib, "revoke", revoke)
+    with pytest.raises(rendezvous.rdvlib.MintLedgerError) as caught:
+        rendezvous.prepare(lease.m, HANDLE, row)
+    assert caught.value.__cause__ is error
+    assert classify_failure(caught.value, scope="mint") == Outcome.UNKNOWN
+    revoke.assert_called_once_with(minted["lease"], minted["client_token"], origin="https://unit.invalid")
+    with rendezvous.compute_keys.directory(lease.m.home, HANDLE) as directory:
+        pending = rendezvous._read(directory, "rdv-prod-3.dpapi")
+    assert pending["active"] is False and pending["lease"] == minted["lease"]
+    assert lease.m.record(HANDLE)["compute"] == member
