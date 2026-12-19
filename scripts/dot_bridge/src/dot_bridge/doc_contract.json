@@ -2619,5 +2619,12 @@
     "scripts/dot_bridge/src/dot_bridge/workspace_exec.py environment": "tc29vUXBS+q1PbOUE4gBJarnNwLmNowGKjPVf0rxi4k=",
     "scripts/dot_bridge/src/dot_bridge/workspace_exec.py names": "XfStuE11TooRAmCkg9dTjN1QLwUZu4rxvXrEdVUPalw=",
     "scripts/dot_bridge/src/dot_bridge/ws.py errors": "CACypVpsi6YwAjR0sZYeyGbcFuWPXNCbMBW6qJsQGI0="
+  },
+  "tool_list_bytes": {
+    "_measure": "max over doc_spec.listings() modes of len(json.dumps({'tools': tools}).encode()) per transport/tool set",
+    "stdio/agents": 8022,
+    "http/agents": 8040,
+    "stdio/compute": 13810,
+    "http/compute": 13810
   }
 }

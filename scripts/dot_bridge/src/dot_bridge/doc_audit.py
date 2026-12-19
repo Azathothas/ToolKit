@@ -211,3 +211,29 @@ def audit(spec):
             raise ValueError(f"Unreviewed failure {name}")
     if sorted(spec.errors) != expected["errors"]:
         raise ValueError("Failure registry lost entries")
+    tool_list_budgets(expected)
+
+
+TOOL_LIST_MODES = ("stdio/agents", "http/agents", "stdio/compute", "http/compute")
+
+
+def tool_list_sizes():
+    """The largest tools/list body in bytes per transport and tool set, over every server option."""
+    from .doc_spec import listings
+
+    sizes = {}
+    for mode, tools in listings():
+        key = mode.split(" ")[0]
+        sizes[key] = max(sizes.get(key, 0), len(json.dumps({"tools": tools}).encode()))
+    return sizes
+
+
+def tool_list_budgets(expected):
+    """R2: the default agents list must not grow, and the compute set keeps its own measured budget."""
+    budgets = expected.get("tool_list_bytes", {})
+    if missing := [mode for mode in TOOL_LIST_MODES if not isinstance(budgets.get(mode), int)]:
+        raise ValueError(f"doc_contract.json tool_list_bytes lacks {missing}")
+    sizes = tool_list_sizes()
+    for mode in TOOL_LIST_MODES:
+        if sizes.get(mode, 0) > budgets[mode]:
+            raise ValueError(f"tools/list {mode} is {sizes[mode]} bytes, over its budget of {budgets[mode]}")
