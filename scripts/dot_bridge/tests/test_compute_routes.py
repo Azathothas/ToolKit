@@ -16,6 +16,7 @@ from dot_bridge import compute_keys as keys
 from dot_bridge import compute_session as session
 from dot_bridge import compute_transport as transport
 from dot_bridge.errors import BridgeError
+from dot_bridge.install_mcp import launcher_command
 
 ORIGIN = "https://lease.chatgpt.site"
 REAL_CLOCK_SAMPLE = admission.clock_sample
@@ -24,7 +25,7 @@ HOST_KEY = None
 
 def parse(argv):
     """A next_argv must be a command this CLI accepts (after the program name)."""
-    assert argv[0] == "dot_bridge"
+    assert argv[0] == launcher_command()
     return cli._build_parser().parse_args(argv[1:])
 
 
@@ -555,7 +556,7 @@ def test_refused_allocation_offers_the_exact_configuration_action(tmp_path, monk
     assert code == 1 and out["next_argv"][-4:] == ["create", "--config-name", cwe.COMPUTE_CONFIG_NAME, "--json"]
     parse(out["next_argv"])
     offered = [
-        "dot_bridge",
+        launcher_command(),
         "--codex-home",
         str(tmp_path),
         "cloudenv",
@@ -577,7 +578,7 @@ def test_ready_line_names_handle_route_command_and_expiry():
         "class": "dot_draft",
         "route_chosen": "portal",
         "expires_at": "2026-12-18T10:00:00Z",
-        "ssh_argv": ["dot_bridge", "--codex-home", "C:/p", "compute", "ssh", HANDLE, "--route", "portal"],
+        "ssh_argv": [launcher_command(), "--codex-home", "C:/p", "compute", "ssh", HANDLE, "--route", "portal"],
     }
     line = admission.ready_line(out)
     assert line.startswith(f"READY {HANDLE} dot_draft portal | ")

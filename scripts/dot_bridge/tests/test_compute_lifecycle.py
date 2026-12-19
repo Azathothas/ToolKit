@@ -14,6 +14,7 @@ from dot_bridge import compute_checkpoint as checkpoint
 from dot_bridge import compute_checkpoint_guest as guest
 from dot_bridge import compute_lifecycle as lifecycle
 from dot_bridge import env_access
+from dot_bridge.install_mcp import launcher_command
 
 OTHER = "env-" + "b" * 32
 
@@ -193,7 +194,7 @@ def test_parser_failure_carries_recovery_argv(tmp_path, capsys):
     code = cli.main(["--codex-home", str(tmp_path), "compute", "status", "--json"])
     report = json.loads(capsys.readouterr().out)
     assert code == 2 and report["handle"] is None and report["schema"] == "compute/1"
-    assert report["next_argv"] == ["dot_bridge", "--codex-home", str(tmp_path.resolve()), "compute", "ls"]
+    assert report["next_argv"] == [launcher_command(), "--codex-home", str(tmp_path.resolve()), "compute", "ls"]
 
 
 def test_lost_final_copy_blocks_retry_before_discard(lease, monkeypatch):  # noqa: F811
@@ -283,3 +284,34 @@ def test_timer_invalidates_the_proof_on_a_definitive_refusal(lease):  # noqa: F8
     with pytest.raises(lifecycle.BridgeError) as caught:
         lifecycle.maintain(lease.m, HANDLE, row)
     assert "proof" not in lease.m.record(HANDLE)["compute"], str(caught.value)
+
+
+def test_down_rechecks_only_confirmed_cleanup_wait(monkeypatch):
+    from dot_bridge import compute_lifecycle as lifecycle
+
+    replies = iter(
+        [({"handle": HANDLE, "detail": "Waiting for absence", "cleanup_wait": True}, 1), ({"state": "released"}, 0)]
+    )
+    actions = []
+
+    def command(manager, action, worker):
+        actions.append((action, worker))
+        return next(replies)
+
+    monkeypatch.setattr(lifecycle, "command", command)
+    monkeypatch.setattr(lifecycle.time, "sleep", lambda _: None)
+    messages = []
+    assert lifecycle.down(None, HANDLE, messages.append) == ({"state": "released"}, 0)
+    assert actions == [("down", HANDLE), ("reap", HANDLE)] and "Waiting for absence" in messages
+
+
+def test_existing_profile_timer_prevents_second_spawn(tmp_path, monkeypatch):
+    from filelock import FileLock
+
+    from dot_bridge import compute_maintenance
+
+    directory = tmp_path / ".dot_bridge/env"
+    directory.mkdir(parents=True)
+    with FileLock(str(directory / "compute-timer.lock")):
+        monkeypatch.setattr(compute_maintenance.subprocess, "Popen", lambda *a, **kw: pytest.fail("duplicate timer"))
+        assert compute_maintenance.spawn(tmp_path) is None

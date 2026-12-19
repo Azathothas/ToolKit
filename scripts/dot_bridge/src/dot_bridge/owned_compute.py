@@ -26,6 +26,7 @@ from .env_access import Environments
 from .errors import BridgeError
 from .fork_ledger import ForkLedger
 from .gateway import _saved_settings
+from .install_mcp import launcher_command
 from .profiles import _pool_entries, validate_pool_name
 from .status import _local_record
 from .worker_plane import WorkerRegistry, _parse_registry, key_hash, managed_worker_block, standalone_blocks_managed
@@ -41,6 +42,8 @@ def _display_command(argv):
     powershell = " ".join(
         word if plain(word) else "'" + re.sub(r"['\u2018-\u201b]", lambda m: "'" + m[0], word) + "'" for word in argv
     )
+    if not plain(argv[0]):
+        powershell = "& " + powershell
     if any(any(ch in word for ch in '%!"\r\n') for word in argv):
         # cmd expands percent variables even inside double quotes. Keep these literals in PowerShell.
         encoded = base64.b64encode(powershell.encode("utf-16-le")).decode("ascii")
@@ -115,7 +118,7 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
             return default
 
     def entry(kind, name, state, command=None, **extra):
-        argv = ["dot_bridge", "--codex-home", str(home), *command] if command else None
+        argv = [launcher_command(), "--codex-home", str(home), *command] if command else None
         row = dict(kind=kind, name=name, state=state, action=None, action_argv=argv, **extra)
         rows.append(row)
         return row

@@ -53,6 +53,7 @@ from filelock import FileLock, Timeout
 
 from .distribution import resource
 from .errors import AsbRpcError, BridgeError, CloudEnvBusyError, ValidationError
+from .install_mcp import launcher_command
 from .registry import process as bridge_env
 from .upstream import current_deadline, request_deadline
 from .wire import CONFIG_ID as _CONFIG_ID
@@ -1363,7 +1364,7 @@ def name_update_calls(value, name, home=None):
             verb = match[1]
             if home is None:
                 return f'dot_bridge cloudenv {verb} --config-name "{name}"'
-            argv = ["dot_bridge", "--codex-home", str(home.resolve()), "cloudenv", verb, "--config-name", name]
+            argv = [launcher_command(), "--codex-home", str(home.resolve()), "cloudenv", verb, "--config-name", name]
             return _display_command(argv)["action"]
 
         if home is not None:
@@ -1383,6 +1384,8 @@ def name_update_calls(value, name, home=None):
                 argv[at:at] = ["--config-name", name]
             if home is not None and "--codex-home" not in argv and argv[0] == "dot_bridge":
                 argv[1:1] = ["--codex-home", str(home.resolve())]
+            if argv[0] == "dot_bridge":
+                argv[0] = launcher_command()
             return argv
         return [name_update_calls(v, name, home) for v in value]
     if isinstance(value, dict):
@@ -2639,7 +2642,7 @@ def _cloudenv_command(
             if config_name is not None:
                 from .owned_compute import _display_command
 
-                args = ["dot_bridge", "--codex-home", str(home.resolve()), "cloudenv"]
+                args = [launcher_command(), "--codex-home", str(home.resolve()), "cloudenv"]
                 if report.get("upgrade_available"):
                     args += ["update", "--config-name", config_name, "--if-release", report["upgrade_revision"]]
                 elif (

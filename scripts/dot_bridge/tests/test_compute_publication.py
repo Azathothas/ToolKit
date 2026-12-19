@@ -12,6 +12,7 @@ from test_w3_c import Compute, FakeBackend
 from dot_bridge import cloud_worker_env as cwe
 from dot_bridge import env_access as env
 from dot_bridge.errors import BridgeError
+from dot_bridge.install_mcp import launcher_command
 
 NAME = cwe.COMPUTE_CONFIG_NAME
 NAMED = f'--config-name "{NAME}"'
@@ -69,15 +70,15 @@ def test_compute_publication_errors_and_reports_name_compute(tmp_path, monkeypat
     from dot_bridge.owned_compute import _display_command
 
     def command(verb):
-        return _display_command(["dot_bridge", "--codex-home", str(tmp_path), "cloudenv", verb, "--config-name", NAME])[
-            "action"
-        ]
+        return _display_command(
+            [launcher_command(), "--codex-home", str(tmp_path), "cloudenv", verb, "--config-name", NAME]
+        )["action"]
 
     assert command("update") in str(caught.value)
     assert command("update") in caught.value.details["cleanup"]["recovery"]
     assert caught.value.details["cleanup"]["next_call"] == command("update")
     assert command("update") in caught.value.recovery and command("verify") in caught.value.recovery
-    argv = ["dot_bridge", "--codex-home", "x", "cloudenv", "update", "--if-release", "d"]
+    argv = [launcher_command(), "--codex-home", "x", "cloudenv", "update", "--if-release", "d"]
     monkeypatch.setattr(
         cwe, "_create_compute", Mock(return_value={"next_call": "dot_bridge cloudenv update", "next_argv": argv})
     )
@@ -238,7 +239,7 @@ def test_numbered_compute_conflict_scopes_verify_advice(tmp_path, monkeypatch):
     with pytest.raises(cwe.CloudEnvConfigError) as caught:
         cwe.cloudenv_command(Mock(), tmp_path, "update", config_name=name)
     command = _display_command(
-        ["dot_bridge", "--codex-home", str(tmp_path), "cloudenv", "verify", "--config-name", name]
+        [launcher_command(), "--codex-home", str(tmp_path), "cloudenv", "verify", "--config-name", name]
     )
     assert command["action"] in str(caught.value) and command["action"] in caught.value.recovery
 
@@ -282,7 +283,7 @@ def test_already_named_cleanup_includes_profile(tmp_path):
     name = NAME + " 2"
     report = env.cleanup_report(approval_row(name))
     formatted = cwe.name_update_calls(report, name, tmp_path)
-    argv = ["dot_bridge", "--codex-home", str(tmp_path), "cloudenv", "update", "--config-name", name]
+    argv = [launcher_command(), "--codex-home", str(tmp_path), "cloudenv", "update", "--config-name", name]
     assert formatted["next_call"] == _display_command(argv)["action"]
     assert formatted["next_call"] in formatted["recovery"]
     assert env.cleanup_report(approval_row(name), home=tmp_path) == formatted

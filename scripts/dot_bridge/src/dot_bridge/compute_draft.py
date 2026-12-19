@@ -294,8 +294,12 @@ def proof(manager, worker, row, *, running=False):
             and exc.status_code in (None, 200, 404)
             and not exc.__cause__
         ):
-            if "guest_options" in row["compute"]:
-                require(current is None, "The configuration still references the original guest draft.")
+            if "guest_options" in row["compute"] and current is not None:
+                raise BridgeError(
+                    "The configuration still references the original guest draft.",
+                    code="environment_unverified",
+                    details={"cleanup_wait": True},
+                ) from exc
             local(manager, worker, row, retiring=not running)
             return None, status
         raise
@@ -430,17 +434,30 @@ def stop(manager, worker, row):
                 )
             row["discard_ack"] = True
             manager._store(worker, row)
-        with authority_check(manager, worker, row):
-            status = manager._wait(row["environment_id"], starting=False)
+        try:
+            with authority_check(manager, worker, row):
+                status = manager._wait(row["environment_id"], starting=False)
+        except BridgeError as exc:
+            from .compute_errors import Outcome, classify_failure
+
+            if row.get("discard_ack") and classify_failure(exc) == Outcome.TRANSIENT:
+                raise BridgeError(
+                    "Discard acknowledged. Waiting for the original environment to stop.",
+                    code=exc.code,
+                    details={"cleanup_wait": True},
+                ) from exc
+            raise
         if status.get("phase") == "deleted":
             record_deleted(manager, worker, row)
     require(status.get("phase") == "deleted", "Original draft deletion is unconfirmed.")
     if "guest_options" in row["compute"]:
         absent_revision, terminal = retirement_proof(manager, worker, row)
-        require(
-            absent_revision is None and terminal.get("phase") == "deleted",
-            "Waiting for by-ID absence of the original guest draft.",
-        )
+        if absent_revision is not None or terminal.get("phase") != "deleted":
+            raise BridgeError(
+                "Waiting for by-ID absence of the original guest draft.",
+                code="environment_unverified",
+                details={"cleanup_wait": True},
+            )
     if "admission" in row["compute"]:
         from .compute_keys import erase
 

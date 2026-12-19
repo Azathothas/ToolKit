@@ -24,7 +24,8 @@ from .cloud_env import EnvService
 from .cloud_worker_env import COMPUTE_CONFIG_NAME, CloudEnvConfigError, compute_config_name, require_compute_config
 from .compute_draft import DispatchAuthorityChanged, LeaseRowChanged, check_row, local, operation, proof, require
 from .compute_errors import ConfirmedRefusal, Outcome, classify_failure
-from .errors import BridgeError
+from .errors import BridgeError, redact_text
+from .install_mcp import launcher_command
 from .upstream import current_deadline, request_deadline
 
 ORDER = compute_transport.ROUTES
@@ -75,12 +76,12 @@ def observe(fn, *, on_failure=None):
             "reason": getattr(exc, "details", {}).get("reason") or getattr(exc, "code", type(exc).__name__),
             "error_class": error_class,
             # Bridge messages are fixed text; other exceptions report only their type.
-            "detail": str(exc)[:200] if isinstance(exc, BridgeError) else type(exc).__name__,
+            "detail": redact_text(str(exc))[:200] if isinstance(exc, BridgeError) else type(exc).__name__,
         }
 
 
 def prefix(manager):
-    return ["dot_bridge", "--codex-home", str(manager.home.resolve()), "compute"]
+    return [launcher_command(), "--codex-home", str(manager.home.resolve()), "compute"]
 
 
 def remote(manager, worker, row, route, argv, check=True, **kwargs):
@@ -89,7 +90,12 @@ def remote(manager, worker, row, route, argv, check=True, **kwargs):
     result = compute_session.ssh(
         manager, worker, row, route, argv, capture_output=True, timeout=kwargs.pop("timeout", 100), **kwargs
     )
-    require(result.returncode == 0 or not check, "SSH command failed.")
+    if check and result.returncode:
+        lines = redact_text((result.stderr or b"").decode(errors="replace")).strip().splitlines()
+        raise BridgeError(
+            f"SSH command failed (exit {result.returncode}). " + (lines[-1][:240] if lines else ""),
+            code="environment_unverified",
+        )
     return result.stdout.decode().strip()
 
 
@@ -265,12 +271,16 @@ def guest_checks(manager, worker, row, route, *, observe_check=observe):
 
     def usable():
         require(tools.get("manifest") is True, "Snapshot manifest unverified in the SSH session.")
-        bad = [n for n in R4_TOOLS if not (tools["tools"][n]["attested"] and tools["tools"][n]["ran"])]
+        declared = tools["tools"] if "guest_options" in row["compute"] else R4_TOOLS
+        bad = [
+            n for n in R4_TOOLS if n in declared and not (tools["tools"][n]["attested"] and tools["tools"][n]["ran"])
+        ]
         require(not bad, "Required tools are missing, replaced or unusable: " + ",".join(bad))
 
     def versions():
         require(tools.get("manifest") is True, "Snapshot manifest unverified in the SSH session.")
-        bad = [n for n in R5_TOOLS if not all(tools["tools"][n].values())]
+        declared = tools["tools"] if "guest_options" in row["compute"] else R5_TOOLS
+        bad = [n for n in R5_TOOLS if n in declared and not all(tools["tools"][n].values())]
         require(not bad, "Agent CLI versions differ from the release manifest: " + ",".join(bad))
 
     def network():
@@ -428,6 +438,23 @@ def derive(manager, worker, row):
         out["next_argv"] = out["ssh_argv"] if ok else pre + ["up", "--resume", worker]
     else:
         out.update(state="degraded", reason="no_verified_route", next_argv=pre + ["up", "--resume", worker])
+    if out["reason"] in {"admission_incomplete", "readiness_stale", "no_verified_route"}:
+        causes = [
+            {
+                "check": name,
+                "reason": check.get("reason"),
+                "error_class": check.get("error_class", "unknown"),
+                "detail": check.get("detail") or check.get("reason"),
+            }
+            for name, check in checks.items()
+            if not check.get("ok") and check.get("reason") != "skipped_unconfigured"
+        ]
+        if causes:
+            out.update(
+                causes=causes,
+                error_class=causes[0]["error_class"],
+                detail=", ".join(f"{cause['check']} ({cause['detail']})" for cause in causes),
+            )
     return out
 
 
@@ -1007,7 +1034,7 @@ def certification(manager, worker, row):
                     worker,
                     row,
                     available[0],
-                    ["sh", "-s", "--", member.get("guest_engine", "inproc")],
+                    ["sh", "-s", "--", member.get("guest_engine", "inproc"), member.get("guest_ca_sha256", "")],
                     input=(KIT / "tls_drill.sh").read_bytes(),
                     timeout=300,
                 )
@@ -1017,7 +1044,11 @@ def certification(manager, worker, row):
                     if line.startswith("compute-tls-ok ")
                 )
                 require(
-                    verified_clients == ["curl", "python", "requests", "node", "pip", "uv", "docker"],
+                    verified_clients
+                    in (
+                        ["curl", "python", "requests", "node", "pip", "uv", "docker"],
+                        ["curl", "python", "requests", "node", "pip", "docker"],
+                    ),
                     "Incomplete guest TLS drill.",
                 )
 
@@ -1154,7 +1185,7 @@ def allocation_recovery(manager, name):
     """The exact configuration action for a refused allocation (create, or the offered guarded update)."""
     from .cloud_worker_env import cloudenv_command
 
-    base = ["dot_bridge", "--codex-home", str(manager.home.resolve()), "cloudenv"]
+    base = [launcher_command(), "--codex-home", str(manager.home.resolve()), "cloudenv"]
     try:
         report, _ = cloudenv_command(manager.asb, manager.home, "verify", config_name=name)
     except Exception as exc:
@@ -1174,7 +1205,12 @@ def fenced(manager, worker):
 def launch(manager, args):
     worker = args.resume
     if worker and not worker.removesuffix(compute_session.SUFFIX).startswith("env-"):
-        worker = compute_session.resolve_handle(manager, worker)
+        try:
+            worker = compute_session.resolve_handle(manager, worker)
+        except BridgeError as exc:
+            out = compute_lifecycle.result(manager.home, state="refused", reason=exc.code)
+            out.update(error_class=classify_failure(exc).value, detail=redact_text(str(exc))[:400])
+            return out, 1
     out = compute_lifecycle.result(manager.home, state="refused", reason="allocation_refused")
     name = None
     foreign = False
@@ -1251,7 +1287,7 @@ def launch(manager, args):
         out.update(
             reason=reason,
             error_class=classify_failure(exc).value,
-            detail=str(exc)[:400] or None,
+            detail=redact_text(str(exc))[:400] or None,
             ssh_argv=None,
             attach_argv=None,
         )
@@ -1425,7 +1461,14 @@ def connect(manager, args):
             # derive already chose the checkpoint recovery; keep its reason and action.
             out = {**derived, "state": "refused", "ssh_argv": None, "attach_argv": None}
             return out, 1
-        out = dict(out, state="refused", reason=reason, detail=str(exc)[:400] or None, ssh_argv=None, attach_argv=None)
+        out = dict(
+            out,
+            state="refused",
+            reason=reason,
+            detail=redact_text(str(exc))[:400] or None,
+            ssh_argv=None,
+            attach_argv=None,
+        )
         out["next_argv"] = recovery(manager, worker, reason)
         return out, 1
 
@@ -1436,7 +1479,9 @@ def ready_line(out):
 
     command = _display_command(out["ssh_argv"])["action"]
     kind = out.get("class") or "dot_draft"
-    return f"READY {out['handle']} {kind} {out['route_chosen']} | {command} | expires {out['expires_at']}"
+    fallback = out.get("engine_fallback")
+    engine = f" | kernel fallback {fallback['preferred']} to {fallback['selected']}" if fallback else ""
+    return f"READY {out['handle']} {kind} {out['route_chosen']} | {command} | expires {out['expires_at']}{engine}"
 
 
 def attach_or_run(manager, worker, member, grant, route, args):

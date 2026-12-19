@@ -11,12 +11,14 @@ from pathlib import Path
 from filelock import Timeout
 
 from .compute_draft import check_row, field, local, operation, proof, require, undispatched
+from .compute_errors import classify_failure
 from .env_access import _HANDLE, RECHECK_S
-from .errors import BridgeError
+from .errors import BridgeError, redact_text
+from .install_mcp import launcher_command
 
 
 def result(home, worker=None, *, state="observed", reason="lease_observed"):
-    prefix = ["dot_bridge", "--codex-home", str(home.resolve()), "compute"]
+    prefix = [launcher_command(), "--codex-home", str(home.resolve()), "compute"]
     return {
         "schema": "compute/1",
         "state": state,
@@ -62,9 +64,11 @@ def input_failure(argv, exc):
         out = result(ctx.codex_home, state="refused", reason=exc.code)
     except (argparse.ArgumentError, BridgeError, OSError, ValueError):
         out = result(Path.cwd(), state="refused", reason=exc.code)
-        out.update(profile=None, next_argv=["dot_bridge", "compute", "--help"])
+        out.update(profile=None, next_argv=[launcher_command(), "compute", "--help"])
     out.update(
-        error=str(exc),
+        error=redact_text(str(exc)),
+        detail=redact_text(str(exc)),
+        error_class=classify_failure(exc).value,
         **{
             key: exc.details[key]
             for key in ("argument", "expected", "pre_admission", "rejected_value")
@@ -382,6 +386,9 @@ def projection(home, worker, row):
         out["execution_target"] = "uml"
         out["guest_name"] = (member.get("uml_identity") or {}).get("name")
         out["guest_network"] = member.get("guest_net")
+        out["guest_engine"] = member.get("guest_engine")
+        if out["guest_engine"] in {"smp", "one", "qemu"}:
+            out["engine_fallback"] = {"preferred": "inproc", "selected": out["guest_engine"]}
         for name in ("host_setup", "host_route"):
             if name in member:
                 out[name] = member[name]
@@ -453,14 +460,24 @@ def command(manager, action, worker, *, dry_run=False):
     if isinstance(worker, str) and (
         GUEST_NAME.fullmatch(worker.removesuffix(SUFFIX)) or valid_alias(worker.removesuffix(SUFFIX))
     ):
-        worker = resolve_handle(manager, worker)
+        try:
+            worker = resolve_handle(manager, worker)
+        except BridgeError as exc:
+            out = result(manager.home, state="refused", reason=exc.code)
+            out.update(error_class=classify_failure(exc).value, detail=redact_text(str(exc))[:400])
+            return out, 1
     if action == "reap" and worker is None:
         out = result(manager.home)
         errors = {}
         try:
             rows = manager.records(errors=errors)
         except BridgeError as exc:
-            out.update(state="refused", reason=exc.code)
+            out.update(
+                state="refused",
+                reason=exc.code,
+                detail=redact_text(str(exc))[:400],
+                error_class=classify_failure(exc).value,
+            )
             return out, 1
         items = []
         for handle, row in rows.items():
@@ -475,7 +492,9 @@ def command(manager, action, worker, *, dry_run=False):
             out["next_argv"] = next((item["next_argv"] for item, code in items if code), out["next_argv"])
         return out, int(failed)
     if not isinstance(worker, str) or not _HANDLE.fullmatch(worker):
-        return result(manager.home, state="refused", reason="invalid_handle"), 2
+        out = result(manager.home, state="refused", reason="invalid_handle")
+        out.update(error_class="definitive_refusal", detail="Use a compute handle or an existing guest alias.")
+        return out, 2
     out = result(manager.home, worker)
     try:
         row = manager.record(worker)
@@ -583,5 +602,20 @@ def command(manager, action, worker, *, dry_run=False):
         out.update(
             state="pending" if out["recovery_argv"] else "refused",
             reason=getattr(exc, "code", "environment_unverified"),
+            detail=redact_text(str(exc))[:400],
+            error_class=classify_failure(exc).value,
+            cleanup_wait=getattr(exc, "details", {}).get("cleanup_wait", False),
         )
         return out, 1
+
+
+def down(manager, worker, progress):
+    """Wait only for confirmed deletion to propagate. Revalidate ownership on every poll."""
+    deadline = time.monotonic() + 360
+    progress("Checkpointing and retiring the compute lease.")
+    report, code = command(manager, "down", worker)
+    while code and report.get("cleanup_wait") and time.monotonic() < deadline:
+        progress(report["detail"])
+        time.sleep(min(5, max(0, deadline - time.monotonic())))
+        report, code = command(manager, "reap", report["handle"])
+    return report, code

@@ -2926,6 +2926,12 @@ def main(argv: list[str] | None = None) -> int:
                         sys.stdout.write(ready_line(report) + "\n")
                         sys.stdout.flush()
                         report = None
+                elif args.compute_action == "down":
+                    from .compute_lifecycle import down
+
+                    report, code = down(
+                        manager, args.handle, lambda message: print(message, file=sys.stderr, flush=True)
+                    )
                 elif args.compute_action == "guest-up":
                     from .compute_guest import command as guest_command
 
