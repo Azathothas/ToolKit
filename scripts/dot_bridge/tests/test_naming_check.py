@@ -279,7 +279,9 @@ def test_upstream_literals_do_not_false_positive(tree):
     line = next(i for i, ln in enumerate(README.splitlines(), 1) if ln.startswith("The auth field"))
     for rule in ("R-account", "R-managed", "R-plane"):
         assert not [f for f in hits(res, rule, surface="prose") if f.line == line], rule
-    assert not [f for f in res.findings if f.match == "account_id"]
+    # Only the code-font rule may name account_id: it is an upstream literal, never a retired word (red team M5).
+    assert not [f for f in res.findings if f.match == "account_id" and f.rule != "upstream_identifier_code_font"]
+    assert hits(res, "upstream_identifier_code_font", match="account_id", outcome="error")
 
 
 def test_code_span_is_a_pending_mention_not_an_error(tree):
@@ -418,11 +420,15 @@ def cli(tree: Path, tmp_path: Path, *extra: str) -> int:
 
 def test_ratchet_fails_on_new_and_passes_on_baseline(tree, tmp_path, capsys):
     assert cli(tree, tmp_path, "scan", "--show", "none") == 1  # no baseline yet: every error finding is new
-    assert cli(tree, tmp_path, "baseline", "--init", "--reason", "test debt") == 0
-    assert cli(tree, tmp_path, "baseline", "--init", "--reason", "again") == 2  # never overwrites a baseline
+    assert cli(tree, tmp_path, "baseline", "--init", "--reason", "seeded test debt of the fixture tree") == 0
+    assert (
+        cli(tree, tmp_path, "baseline", "--init", "--reason", "again, a second first baseline") == 2
+    )  # never overwrites a baseline
     assert cli(tree, tmp_path, "scan", "--show", "none") == 0
     data = json.loads((tmp_path / "baseline.json").read_text(encoding="utf-8"))
-    assert data["schema"] == C.BASELINE_SCHEMA and all(e["reason"] == "test debt" for e in data["entries"])
+    assert data["schema"] == C.BASELINE_SCHEMA and all(
+        e["reason"] == "seeded test debt of the fixture tree" for e in data["entries"]
+    )
 
     readme = tree / "scripts/dot_bridge/README.md"
     readme.write_text("\n\n\n" + README, encoding="utf-8")  # unrelated line shift: fingerprints hold
@@ -439,7 +445,10 @@ def test_ratchet_fails_on_new_and_passes_on_baseline(tree, tmp_path, capsys):
     )
     assert cli(tree, tmp_path, "scan", "--show", "none") == 1  # same fingerprint, higher count
 
-    assert cli(tree, tmp_path, "baseline", "--accept", "R-managed", "--reason", "accepted in test") == 0
+    # A rule-wide accept needs --all (red team M3); a short reason is refused.
+    assert cli(tree, tmp_path, "baseline", "--accept", "R-managed", "--reason", "accepted in test") == 2
+    assert cli(tree, tmp_path, "baseline", "--accept", "R-managed", "--all", "--reason", "ok") == 2
+    assert cli(tree, tmp_path, "baseline", "--accept", "R-managed", "--all", "--reason", "accepted in test") == 0
     assert cli(tree, tmp_path, "scan", "--show", "none") == 0
     readme.write_text(README.replace("Start a managed worker for the job.", "Start a worker."), encoding="utf-8")
     assert cli(tree, tmp_path, "scan", "--show", "none") == 0  # fewer findings never fail
@@ -452,13 +461,16 @@ def test_ratchet_fails_on_new_and_passes_on_baseline(tree, tmp_path, capsys):
 
 
 def test_new_allow_marker_fails_until_accepted(tree, tmp_path):
-    assert cli(tree, tmp_path, "baseline", "--init", "--reason", "test debt") == 0
+    assert cli(tree, tmp_path, "baseline", "--init", "--reason", "seeded test debt of the fixture tree") == 0
     sample = tree / "scripts/dot_bridge/src/dot_bridge/sample.py"
     sample.write_text(
         SAMPLE_PY + "x_managed = 3  # naming: allow managed -- fixture: second marker\n", encoding="utf-8"
     )
     assert cli(tree, tmp_path, "scan", "--show", "none") == 1
-    assert cli(tree, tmp_path, "baseline", "--accept", "allow_marker", "--reason", "reviewed") == 0
+    assert cli(tree, tmp_path, "baseline", "--accept", "allow_marker", "--reason", "reviewed") == 2
+    assert (
+        cli(tree, tmp_path, "baseline", "--accept", "allow_marker", "--all", "--reason", "reviewed marker in test") == 0
+    )
     assert cli(tree, tmp_path, "scan", "--show", "none") == 0
 
 
@@ -473,7 +485,7 @@ def test_diff_lists_review_findings_on_changed_lines(tree, tmp_path, capsys):
     git("-c", "user.name=t", "-c", "user.email=t@example.org", "commit", "-q", "-m", "base")
     readme = tree / "scripts/dot_bridge/README.md"
     readme.write_text(README + "\nThe host answers.\n", encoding="utf-8")
-    assert cli(tree, tmp_path, "baseline", "--init", "--reason", "test debt") == 0
+    assert cli(tree, tmp_path, "baseline", "--init", "--reason", "seeded test debt of the fixture tree") == 0
     capsys.readouterr()
     assert cli(tree, tmp_path, "scan", "--diff", "HEAD", "--json") == 0  # review findings never fail
     out = json.loads(capsys.readouterr().out)
@@ -542,6 +554,392 @@ def test_static_fallback_reads_help_from_source(tmp_path):
     assert any("static fallback" in n for n in res.notes)
 
 
+# ---------------------------------------------------------------------------------------------------- round 6 red team
+# Each test seeds one case of the round 6 red team report (redteam-checker.md, redteam-spec.md RT-17) and shows it
+# now fails, or that a legitimate case still passes.
+
+
+def write(root: Path, rel: str, text: str) -> Path:
+    p = root / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text, encoding="utf-8")
+    return p
+
+
+def readme_with(tree: Path, extra: str) -> None:
+    write(tree, "scripts/dot_bridge/README.md", README + "\n" + extra)
+
+
+def baseline_entries(tmp_path: Path) -> list:
+    return json.loads((tmp_path / "baseline.json").read_text(encoding="utf-8"))["entries"]
+
+
+REASON = "seeded test debt of the fixture tree"
+SEEDED = len(README.splitlines())  # lines after this are what a test appended
+
+
+def test_h1_hand_edited_baseline_fails(tree, tmp_path, capsys):
+    assert cli(tree, tmp_path, "baseline", "--init", "--reason", REASON) == 0
+    path = tmp_path / "baseline.json"
+    clean = path.read_text(encoding="utf-8")
+    readme_with(tree, "A standalone thing.\n")
+    assert cli(tree, tmp_path, "scan", "--show", "none") == 1
+    data = json.loads(clean)
+    capsys.readouterr()
+    res = scan_tree(tree)
+    fp = next(f.fingerprint for f in res.findings if f.rule == "R-standalone")
+    data["entries"].append({"fingerprint": fp, "count": 1})  # the red team's hand edit: no other field
+    path.write_text(json.dumps(data), encoding="utf-8")
+    assert cli(tree, tmp_path, "scan", "--show", "none") == 1
+    assert "missing or bad" in capsys.readouterr().out
+    data["entries"][-1] = dict(data["entries"][0], fingerprint=fp)  # every field, but the fingerprint lies
+    path.write_text(json.dumps(data), encoding="utf-8")
+    assert cli(tree, tmp_path, "scan", "--show", "none") == 1
+    assert "does not recompute" in capsys.readouterr().out
+    data = json.loads(clean)
+    data["tree"] = "dogfood"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    assert cli(tree, tmp_path, "scan", "--show", "none") == 2  # a baseline of another tree is refused
+
+
+def test_h1_growth_since_merge_base_needs_a_real_reason(tree, tmp_path, capsys):
+    import subprocess
+
+    def git(*a):
+        subprocess.run(["git", "-C", str(tree), "-c", "user.name=t", "-c", "user.email=t@example.org", *a], check=True)
+
+    dump = tmp_path / "dump.json"
+    dump.write_text(json.dumps(fake_dump()), encoding="utf-8")
+    base = tree / "baseline.json"
+    args = ["--root", str(tree), "--tree", "released", "--dump", str(dump), "--baseline", str(base)]
+    args += ["--baseline-base", "HEAD"]
+    assert C.main(["baseline", *args, "--init", "--reason", REASON]) == 0
+    git("init", "-q")
+    git("add", ".")
+    git("commit", "-q", "-m", "base")
+    readme_with(tree, "A standalone thing.\n")
+    fp = next(f.fingerprint for f in scan_tree(tree).findings if f.rule == "R-standalone")
+    f = next(f for f in scan_tree(tree).findings if f.fingerprint == fp)
+    data = json.loads(base.read_text(encoding="utf-8"))
+    entry = {k: getattr(f, k) for k in ("fingerprint", "rule", "surface", "file", "symbol", "match")}
+    data["entries"].append(dict(entry, count=1, reason=" "))
+    base.write_text(json.dumps(data), encoding="utf-8")
+    capsys.readouterr()
+    assert C.main(["scan", *args, "--show", "none"]) == 1
+    out = capsys.readouterr().out
+    assert "is not a real reason" in out and "BASELINE GROWTH (1 entries" in out
+    data["entries"][-1]["reason"] = "the operator accepted this standalone mention on review"
+    base.write_text(json.dumps(data), encoding="utf-8")
+    assert C.main(["scan", *args, "--show", "none"]) == 0
+    assert "R-standalone" in capsys.readouterr().out.split("BASELINE GROWTH")[1]  # grown entries are listed
+
+
+def test_h2_marker_syntax_in_code_span_or_fence_is_text(tree):
+    readme_with(
+        tree,
+        "Write `<!-- naming: off -- reason -->` to skip a block.\n\n```\n<!-- naming: off -- quoted -->\n```\n\n"
+        "Each managed worker runs in a VM.\n",
+    )
+    res = scan_tree(tree)
+    assert not [m for m in hits(res, "allow_marker") if m.match == "off" and m.line > SEEDED]
+    assert [f for f in hits(res, "R-managed", surface="prose") if "Each managed worker" in f.context]
+
+
+def test_h2_off_without_on_is_an_error_and_does_not_blind(tree):
+    readme_with(tree, "<!-- naming: off -- quoting upstream output -->\n\nEach managed worker runs in a VM.\n")
+    res = scan_tree(tree)
+    assert (
+        hits(res, "allow_marker_valid", outcome="error") and "unclosed off" in hits(res, "allow_marker_valid")[0].match
+    )
+    assert [f for f in hits(res, "R-managed", surface="prose") if "Each managed worker" in f.context]
+
+
+def test_h2_a_longer_off_region_is_a_new_fingerprint(tree, tmp_path):
+    assert cli(tree, tmp_path, "baseline", "--init", "--reason", REASON) == 0
+    write(
+        tree,
+        "scripts/dot_bridge/README.md",
+        README.replace("| managed | account |\n", "| managed | account |\n| vm |\n"),
+    )
+    assert cli(tree, tmp_path, "scan", "--show", "none") == 1
+    write(tree, "scripts/dot_bridge/README.md", README.replace("<!-- naming: on -->\n", ""))
+    assert cli(tree, tmp_path, "scan", "--show", "none") == 1  # deleting the on: an unclosed off (strict)
+
+
+def test_h3_unclosed_fence_fails_and_the_rest_is_still_read(tree):
+    readme_with(tree, "```text\n\n## Later\n\nEach Dot worker runs in a VM and holds one account.\n")
+    res = scan_tree(tree)
+    assert hits(res, "extraction_coverage", outcome="error", level="strict")
+    assert [f for f in hits(res, "R-vm", surface="prose") if f.symbol == "Later"]
+
+
+def test_h3_unparseable_python_fails(tree):
+    write(tree, "scripts/dot_bridge/src/dot_bridge/broken.py", "def broken(:\n    pass\n")
+    res = scan_tree(tree)
+    assert [f for f in hits(res, "extraction_coverage") if f.file.endswith("broken.py") and "does not parse" in f.match]
+
+
+def test_h3_a_failed_dump_section_exits_2(tree, tmp_path):
+    broken = fake_dump()
+    broken["dump_errors"] = ["mcp: RuntimeError: listings failed"]
+    dump = tmp_path / "dump.json"
+    dump.write_text(json.dumps(broken), encoding="utf-8")
+    assert cli(tree, tmp_path, "scan", "--show", "none") == 2
+
+
+def test_h3_coverage_drop_fails_until_recorded(tree, tmp_path, capsys):
+    assert cli(tree, tmp_path, "baseline", "--init", "--reason", REASON) == 0
+    assert "coverage" in json.loads((tmp_path / "baseline.json").read_text(encoding="utf-8"))
+    write(tree, "skills/dot-bridge/SKILL.md", "# Skill\n" + "\n\n".join(f"Line {i} of the skill." for i in range(40)))
+    assert cli(tree, tmp_path, "baseline", "--coverage", "--reason", "the skill grew in this test case") == 0
+    write(tree, "skills/dot-bridge/SKILL.md", "# Skill\n")
+    capsys.readouterr()
+    assert cli(tree, tmp_path, "scan", "--show", "none") == 1
+    assert "COVERAGE DROPS" in capsys.readouterr().out
+    assert cli(tree, tmp_path, "baseline", "--shrink") == 1  # a drop is not a fix: shrink refuses
+    assert cli(tree, tmp_path, "baseline", "--coverage", "--reason", "the skill was cut down on purpose") == 0
+    assert cli(tree, tmp_path, "scan", "--show", "none") == 0
+
+
+def test_h4_quoted_words_that_are_not_identifiers_fail(tree):
+    readme_with(tree, "Each fork holds one `account` and one `VM`.\n")
+    dump = fake_dump()
+    dump["cli"][1]["args"][0]["help"] = "Forks per 'account' in one 'VM'."
+    res = S.scan(REG, X.Tree("released", tree, dump=dump, dump_source="test dump"))
+    assert hits(res, "R-account", surface="prose", match="account", outcome="error")
+    assert hits(res, "R-vm", surface="cli_help", match="VM", outcome="error")
+    spans = [f for f in hits(res, "R-managed") if f.match == "managed_slot" and f.surface == "prose"]
+    assert spans and all(f.outcome == "pending" for f in spans)  # a real identifier a rename will change
+
+
+def test_h5_json_keys_messages_py_prose_tables_and_scripts(tree):
+    write(
+        tree,
+        "scripts/dot_bridge/src/dot_bridge/seed_out.py",
+        "def main(_emit):\n"
+        '    _emit({"vm_count": 1, "account_slots": 2, "managed": True}, as_json=True)\n'
+        '    print("Started a managed worker in a VM for this account.")\n'
+        '    raise ValueError("No managed slot is free in this VM.")\n',
+    )
+    write(tree, "scripts/dot_bridge/src/dot_bridge/capabilities.py", 'CAP = "Managed slots, env start, VM pool."\n')
+    write(tree, "scripts/dot_bridge/install.ps1", "Write-Host 'Pick the managed account for this VM.'\n")
+    write(tree, "skills/AGENTS.md", "Use a managed worker in a VM.\n")
+    write(tree, "scripts/dot_bridge/tests/fixtures/naming/seed.json", '{"account_slots": 1, "account_id": "x"}\n')
+    dump = fake_dump()
+    dump["tables"]["ENVIRONMENT"]["DOT_BRIDGE_OK"]["purpose"] = "Caps the forks per account in a VM."
+    res = S.scan(REG, X.Tree("released", tree, dump=dump, dump_source="test dump"))
+    by = {(f.surface, f.file.rsplit("/", 1)[-1]) for f in res.findings if f.rule.startswith(("R-", "B-"))}
+    assert ("json_field", "seed_out.py") in by and ("cli_message", "seed_out.py") in by
+    assert ("prose", "capabilities.py") in by and ("script_text", "install.ps1") in by
+    assert ("skill", "AGENTS.md") in by and ("json_field", "seed.json") in by
+    assert hits(res, "R-account", surface="table_text")
+    assert not [f for f in res.findings if f.match == "account_id" and f.rule.startswith("R-")]
+
+
+def test_h6_shared_options_per_path_and_exact_renames(tree, tmp_path, capsys):
+    dump = fake_dump()
+    dump["cli"][1]["shared_args"] = [{"opts": ["--json"], "dest": "as_json", "choices": None}]
+    inv = C.inventory_of(dump)
+    assert "gateway --json" in inv["options"]  # a shared parent option is listed under each path
+    reg = copy.deepcopy(REG)
+    reg["renames"]["items"].append(
+        {"id": "RN-1099", "group": "G10", "term": "dot", "surface": "cli_name", "from": ["list"], "to": ["dot list"]}
+        | {"status": "applied"}
+    )
+    now = {"commands": ["dot list"], "options": []}
+    assert C.explained("list", reg, "commands", now) == "RN-1099"
+    assert C.explained("backups list", reg, "commands", now) is None  # no substring match
+    assert C.explained("list", reg, "commands", {"commands": []}) is None  # the new spelling must exist
+    assert C.explained("exec-recorder --listen", reg, "options", now) is None
+
+
+def test_m1_no_runtime_dump_without_static_exits_2(tree, tmp_path):
+    assert C.main(["scan", "--root", str(tree), "--show", "none"]) == 2  # no venv, no --dump, no --static
+    args = C.build_parser().parse_args(["scan", "--root", str(tree), "--static"])
+    t = C.resolve_tree(REG, args)
+    assert C.default_baseline(t, args).name == "baseline-released-static.json"
+
+
+def test_m2_shrink_refuses_partial_scans(tree, tmp_path):
+    assert cli(tree, tmp_path, "baseline", "--init", "--reason", REASON) == 0
+    assert cli(tree, tmp_path, "baseline", "--shrink", "--surface", "prose") == 2
+    base = ["baseline", "--root", str(tree), "--tree", "released", "--static"]
+    assert C.main([*base, "--baseline", str(tmp_path / "baseline.json"), "--shrink"]) == 2
+
+
+def test_m3_accept_lists_findings_and_refuses_frozen_and_renames(tree, tmp_path, capsys):
+    assert cli(tree, tmp_path, "baseline", "--init", "--reason", REASON) == 0
+    readme_with(tree, "Start a standalone thing.\n\nCap the forks per account.\n")
+    capsys.readouterr()
+    assert (
+        cli(tree, tmp_path, "baseline", "--accept", "R-standalone", "--all", "--reason", "reviewed in this test") == 0
+    )
+    out = capsys.readouterr().out
+    assert "accepting 1 findings" in out and "scripts/dot_bridge/README.md:" in out
+    assert cli(tree, tmp_path, "baseline", "--accept", "no_account_scope", "--all", "--reason", REASON) == 1
+    assert "never accepted" in capsys.readouterr().out
+    fp = next(f.fingerprint for f in scan_tree(tree).findings if f.rule == "limit_kind" and "Cap the" in f.context)
+    assert cli(tree, tmp_path, "baseline", "--accept", fp, "--reason", "one fingerprint, reviewed") == 0
+    assert cli(tree, tmp_path, "baseline", "--accept", fp, "--reason", "   ") == 2
+
+
+def test_m4_pending_findings_are_ratcheted(tree, tmp_path):
+    assert cli(tree, tmp_path, "baseline", "--init", "--reason", REASON) == 0
+    grown = fake_dump()
+    grown["tables"]["ENVIRONMENT"]["SEED_FORK_LIMIT"] = {"reader": "x", "purpose": "Caps forks."}
+    grown["errors"]["ERROR_CODES"]["SeedForkBusy"] = "Busy."
+    (tmp_path / "dump.json").write_text(json.dumps(grown), encoding="utf-8")
+    assert cli(tree, tmp_path, "scan", "--show", "none") == 1
+    res = S.scan(REG, X.Tree("released", tree, dump=grown, dump_source="test dump"))
+    assert hits(res, "env_var_prefix", match="SEED_FORK_LIMIT", outcome="pending")
+    assert hits(res, "error_code_case", match="SeedForkBusy", outcome="error")
+
+
+def test_m5_multi_word_literals_need_their_owner(tree):
+    readme_with(
+        tree,
+        "Bridge managed settings decide the fork slots.\n\n"
+        "The account_id names the workspace member.\n\nAn EnvironmentConfig is the running container.\n",
+    )
+    res = scan_tree(tree)
+    assert [f for f in hits(res, "R-managed", surface="prose") if "Bridge managed settings" in f.context]
+    assert not [f for f in hits(res, "R-managed", surface="prose") if "Claude Code managed" in f.context]
+    pairs = {f.match for f in hits(res, "upstream_wrong_pairing", outcome="review")}
+    assert {"account_id", "EnvironmentConfig"} <= pairs
+
+
+def test_m6_heading_rename_rekeys_and_duplicate_constants_do_not_move_help(tree, tmp_path, capsys):
+    assert cli(tree, tmp_path, "baseline", "--init", "--reason", REASON) == 0
+    write(tree, "scripts/dot_bridge/README.md", README.replace("## Words", "## Words and names"))
+    assert cli(tree, tmp_path, "scan", "--show", "none") == 1
+    capsys.readouterr()
+    assert cli(tree, tmp_path, "baseline", "--rekey", "--reason", "heading renamed in this test") == 0
+    assert "->" in capsys.readouterr().out
+    assert cli(tree, tmp_path, "scan", "--show", "none") == 0
+    loc = X.Locator(
+        {
+            "a.py": X.PyFile("a.py", [], [], [], [], [], [("Run the gateway.", 3)], [], [], [], {}),
+            "b.py": X.PyFile("b.py", [], [], [], [], [], [("Run the gateway.", 9)], [], [], [], {}),
+        }
+    )
+    assert loc.text("Run the gateway.", near="b.py") == ("b.py", 9)
+
+
+def test_m7_t57_never_fails(tree, tmp_path):
+    t57 = tmp_path / "t57"
+    write(t57, "naming/r4/NAMING-RULES.md", "Quote `<!-- naming: off -->` here.\n\n<!-- naming: off -- quoted -->\nx\n")
+    write(t57, "compute/DESIGN.md", "Each managed worker runs in a VM.\n\n```\nunclosed\n")
+    res = S.scan(REG, X.Tree("released", tree, dump=fake_dump(), dump_source="test dump", t57=t57))
+    assert not [f for f in res.findings if f.file.startswith("t57/") and f.outcome == "error"]
+    assert [f for f in res.findings if f.file.startswith("t57/")]
+
+
+def test_l1_marker_on_the_physical_line_of_wrapped_help(tree):
+    src = (
+        "import argparse\np = argparse.ArgumentParser()\np.add_argument(\n    '--x',\n    help=(\n"
+        "        'First line of help. '\n        'Second line names the account.'MARK\n    ),\n)\n"
+    )
+    dump = fake_dump()
+    dump["cli"][1]["args"].append(dict(dump["cli"][1]["args"][0], opts=["--x"], dest="x", choices=None))
+    dump["cli"][1]["args"][-1]["help"] = "First line of help. Second line names the account."
+    write(tree, "scripts/dot_bridge/src/dot_bridge/cli.py", src.replace("MARK", ""))
+    res = S.scan(REG, X.Tree("released", tree, dump=dump, dump_source="test dump"))
+    found = [f for f in hits(res, "R-account", surface="cli_help") if "Second line" in f.context]
+    assert [f.line for f in found] == [7]  # the physical line of the word, not the first line of the constant
+    write(tree, "scripts/dot_bridge/src/dot_bridge/cli.py", src.replace("MARK", "  # naming: allow account -- test"))
+    res = S.scan(REG, X.Tree("released", tree, dump=dump, dump_source="test dump"))
+    assert not [f for f in hits(res, "R-account", surface="cli_help") if "Second line" in f.context]
+
+
+def test_l2_word_marker_does_not_silence_a_frozen_rule(tree):
+    readme_with(tree, "<!-- naming: allow account -- seeded word marker -->\nCap the forks per account.\n")
+    res = scan_tree(tree)
+    assert [f for f in hits(res, "no_account_scope") if f.line > SEEDED]
+    assert not [f for f in hits(res, "R-account", surface="prose") if f.line > SEEDED]
+
+
+def test_l3_unknown_marker_word_is_reported(tree):
+    readme_with(tree, "<!-- naming: allow acount -- seeded typo -->\nPick an account.\n")
+    res = scan_tree(tree)
+    assert [f for f in hits(res, "allow_marker_valid", outcome="error") if "acount" in f.match]
+
+
+def test_l4_unicode_look_alikes_and_hidden_characters(tree):
+    readme_with(
+        tree, "Pick the \u0430ccount in a V\u041c.\n\nOne acc\u200bount per profile.\n\nStart a managed\u00a0worker.\n"
+    )
+    res = scan_tree(tree)
+    assert len(hits(res, "mixed_script_word")) >= 3
+    assert len([f for f in hits(res, "R-account", surface="prose") if f.line > SEEDED]) >= 2
+    assert [f for f in hits(res, "R-vm", surface="prose") if f.line > SEEDED]
+    assert [f for f in hits(res, "B-dot_worker-1", surface="prose") if f.line > SEEDED]
+
+
+def test_l6_surface_limits_markers_and_diff_with_show_none(tree, tmp_path, capsys):
+    res = S.scan(REG, X.Tree("released", tree, dump=fake_dump(), dump_source="test dump"), {"prose"})
+    assert not hits(res, "allow_marker")
+    assert C.show_set(["none"], True) == {"review"}
+
+
+def test_l7_tree_detected_by_folder_name(tmp_path):
+    root = make_tree(tmp_path / "dogfood")
+    assert C.detect_tree(REG, root) == "dogfood"
+
+
+def test_rt17_docs_folder_is_out_of_scope_and_history_is_info(tree):
+    write(tree, "docs/conventions/wsl.md", "Each managed worker runs in a VM for this account.\n")
+    reg = copy.deepcopy(REG)
+    reg["checker"]["scope"] = reg["checker"]["scope"] + ["docs/HISTORY/"]
+    next(s for s in reg["surface"] if s["id"] == "prose")["sources"].append("released/docs/**/*.md")
+    write(tree, "docs/HISTORY/old.md", "Each managed worker runs in a VM.\n")
+    res = scan_tree(tree, reg)
+    assert not [f for f in res.findings if f.file.startswith("docs/") and f.outcome != "info"]
+    assert not [f for f in res.findings if f.file.startswith("docs/conventions")]
+    assert any("out of scope" in n for n in res.notes)
+
+
+def test_rt17_strict_fails_even_when_baselined(tree, tmp_path):
+    reg_file = tmp_path / "terms.toml"
+    text = C.REGISTRY.read_text(encoding="utf-8").replace(
+        'enforce = "frozen"\nenforce_was', 'enforce = "strict"\nenforce_was'
+    )
+    reg_file.write_text(text, encoding="utf-8")
+    base = ["--registry", str(reg_file)]
+    dump = tmp_path / "dump.json"
+    dump.write_text(json.dumps(fake_dump()), encoding="utf-8")
+    common = ["--root", str(tree), "--tree", "released", "--dump", str(dump), "--baseline", str(tmp_path / "b.json")]
+    assert C.main([*base, "baseline", *common, "--init", "--reason", REASON]) == 0
+    assert C.main([*base, "scan", *common, "--show", "none"]) == 1  # 'per account' in README: strict, never held
+
+
+def test_rt17_n5_worker_holding_a_lease_handle_fails(tree):
+    write(
+        tree,
+        "scripts/dot_bridge/src/dot_bridge/seed_lease.py",
+        "import secrets\n\n\ndef make():\n    worker = 'env-' + secrets.token_hex(16)\n    lease = 'env-' + 'a' * 32\n"
+        "    return {'worker': f'env-{lease}', 'lease': lease}\n",
+    )
+    write(tree, "scripts/dot_bridge/tests/test_seed.py", "def test_x():\n    run(worker='env-' + 'b' * 32)\n")
+    res = scan_tree(tree)
+    found = {(f.file.rsplit("/", 1)[-1], f.line) for f in hits(res, "lease_handle_in_worker", outcome="error")}
+    assert found == {("seed_lease.py", 5), ("seed_lease.py", 7), ("test_seed.py", 2)}
+
+
+def test_checker_help_says_which_commands_write():
+    text = C.build_parser().format_help()
+    assert "Read-only except baseline and docs --write" not in text and "inventory --write" in text
+    sub = C.build_parser()._subparsers._group_actions[0].choices
+    assert "own baseline" in sub["scan"].format_help() and "partial scan" in sub["baseline"].format_help()
+    assert "never fail" in sub["scan"].format_help()
+
+
+def test_committed_trees_have_baselines_and_inventories():
+    for name in ("released", "dogfood", "c10a"):
+        assert (C.NAMING / f"baseline-{name}.json").exists(), name
+        assert (C.NAMING / f"inventory-{name}.json").exists(), name
+    assert list((C.PACKAGE / "tests/fixtures/naming").glob("*.json"))  # golden fixtures feed json_field
+
+
 # ---------------------------------------------------------------------------------------------------- this checkout
 
 
@@ -562,4 +960,15 @@ def test_this_checkout_keeps_every_capability(capsys):
     """No command, option, choice, MCP tool, error code, environment variable or state path of this tree may
     disappear from the committed inventory without an applied rename."""
     code = C.main(["inventory"])
+    assert code == 0, capsys.readouterr().out[-4000:]
+
+
+@pytest.mark.parametrize("name", ["dogfood", "c10a"])
+def test_compute_line_has_no_drift_beyond_its_baseline(name, capsys):
+    """The compute line's gate (red team L7): its committed baseline holds its tree. Skipped where that worktree is
+    not checked out (another PC)."""
+    root = Path(REG["roots"].get(name, ""))
+    if not (root / "scripts/dot_bridge/.venv").exists():
+        pytest.skip(f"{name} tree not present at {root}")
+    code = C.main(["scan", "--tree", name, "--root", str(root), "--show", "failing"])
     assert code == 0, capsys.readouterr().out[-4000:]
