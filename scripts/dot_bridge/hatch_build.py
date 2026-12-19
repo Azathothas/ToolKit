@@ -11,6 +11,12 @@ from hatchling.builders.hooks.plugin.interface import BuildHookInterface
 class ResourceHook(BuildHookInterface):
     def initialize(self, version, build_data):
         root = Path(self.root)
+        vm = root / "src/dot_bridge/guest_kit/vm"
+        # Both targets include the package tree. Check before the early return
+        # so a wheel built from an incomplete sdist fails at build time.
+        for resource in ("setup.sh", "kit.pin", "IMAGE-CONTRACT.md", "image/build.sh", "net/build.sh"):
+            if not (vm / resource).is_file():
+                raise ValueError(f"Missing guest VM resource: {resource}")
         if (root / "src/dot_bridge/data").is_dir():
             return  # Building the self-contained sdist.
         sources = {

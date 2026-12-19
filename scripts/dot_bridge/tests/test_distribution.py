@@ -59,7 +59,15 @@ def test_wheel_without_checkout(tmp_path):
     vm = Path("dot_bridge/guest_kit/vm")
     source = ROOT / "src" / vm
     files = [f for f in source.rglob("*") if f.is_file()]
-    assert {"setup.sh", "IMAGE-CONTRACT.md", "kit.pin", "alt.pin", "pin.sh", "settings.sh", "passt-dot-bridge-guest.patch"} <= {f.name for f in files}
+    assert {
+        "setup.sh",
+        "IMAGE-CONTRACT.md",
+        "kit.pin",
+        "alt.pin",
+        "pin.sh",
+        "settings.sh",
+        "passt-dot-bridge-guest.patch",
+    } <= {f.name for f in files}
     (sdist,) = tmp_path.glob("*.tar.gz")
     with zipfile.ZipFile(wheel) as archive, tarfile.open(sdist) as tar:
         for file in files:

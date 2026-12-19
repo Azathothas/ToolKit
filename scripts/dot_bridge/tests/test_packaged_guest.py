@@ -1,0 +1,174 @@
+"""Offline checks for the shipped installer and snapshot inputs."""
+
+import hashlib
+import os
+import re
+import shutil
+import ssl
+import subprocess
+from types import SimpleNamespace
+
+import pytest
+
+from dot_bridge import compute_guest_bake as bake
+from dot_bridge.errors import BridgeError
+from dot_bridge.guest_kit import release_cache, verify
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def test_current_packaged_inputs():
+    args = SimpleNamespace(cloudenv_verb="update", config_name="dot-bridge compute")
+    with bake.requested(args):
+        assert bake.desired_digest()
+        assert bake.inbox_args() == []
+    assert bake.desired_digest() is None
+    for file, label in (("setup.sh", "SETUP_SH"), ("kit.pin", "KIT_PIN")):
+        assert digest(bake.inputs()[file]) == verify.read_pins()["PIN_" + label]
+
+
+def test_explicit_override_and_previous_pins(tmp_path, monkeypatch):
+    pins = verify.read_pins()
+    pem = "-----BEGIN CERTIFICATE-----\nYQ==\n-----END CERTIFICATE-----"
+    (tmp_path / "proxy-ca.pem").write_text(pem)
+    (tmp_path / "proxy-ca.sha256").write_text(digest(ssl.PEM_cert_to_DER_cert(pem)))
+    for name in ("resize2fs", "debugfs", "e2fsck"):
+        data = name.encode()
+        pins["PIN_" + name.upper()] = digest(data)
+        (tmp_path / name).write_bytes(data)
+    monkeypatch.setattr(bake, "read_pins", lambda: pins)
+    assert bake.inputs(tmp_path)["kit.pin"] == bake.inputs()["kit.pin"]
+    previous = b"previous installer"
+    pins["PIN_SETUP_SH_PREVIOUS"] = digest(previous)
+    (tmp_path / "setup.sh").write_bytes(previous)
+    assert bake.inputs(tmp_path)["setup.sh"] == previous
+    (tmp_path / "setup.sh").write_bytes(b"unlisted")
+    with pytest.raises(BridgeError, match="digest mismatch"):
+        bake.inputs(tmp_path)
+
+
+@pytest.mark.skipif(os.name != "posix" or not shutil.which("bash"), reason="requires Linux shell tools")
+def test_offline_check(tmp_path):
+    kit, root, state = (tmp_path / name for name in ("kit", "root", "state"))
+    kit.mkdir()
+    script = kit / "setup.sh"
+    shutil.copyfile(bake.VM / script.name, script)
+    curl = kit / "curl"
+    curl.write_text('#!/bin/sh\ntouch "$FETCH_CALLED"\nexit 1\n')
+    curl.chmod(0o755)
+    env = dict(os.environ, PATH=str(kit) + os.pathsep + os.environ["PATH"], FETCH_CALLED=str(tmp_path / "fetch"))
+
+    def check():
+        return subprocess.run(
+            ["bash", script, "--root", root, "--state-dir", state, "check"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+
+    first = check()
+    assert first.returncode == 1 and first.stdout.strip() == "drift not installed"
+    assert not root.exists()
+    vm = root / "dot-bridge-guest"
+    (vm / "bin").mkdir(parents=True)
+    (vm / "conf").touch()
+    (state / vm.name).mkdir(parents=True)
+    (state / vm.name / "off").touch()
+    shutil.copyfile(script, vm / vm.name)
+    rows = []
+    for name in ("linux", "passt"):
+        (vm / "bin" / name).write_bytes(name.encode())
+        rows.append(f"file={name} {digest(name.encode())} -")
+    (kit / "kit.pin").write_text("\n".join(rows) + "\n")
+    stopped = check()
+    assert stopped.returncode == 1 and "switched off" in stopped.stdout and "another one" not in stopped.stdout
+    (vm / "bin/linux").write_bytes(b"changed")
+    assert "linux is another one" in check().stdout
+    (vm / "bin/linux").write_bytes(b"linux")
+    (state / vm.name / "off").unlink()
+    for name, command in (("ssh", "exit 0"), ("pgrep", "echo 2")):
+        shim = kit / name
+        shim.write_text("#!/bin/sh\n" + command + "\n")
+        shim.chmod(0o755)
+    # The supervisor probe checks both the PID and its command line.
+    with subprocess.Popen(["bash", "-c", "exec -a _run sleep 30"]) as supervisor:
+        try:
+            (state / vm.name / "super.pid").write_text(str(supervisor.pid))
+            healthy = check()
+            assert healthy.returncode == 0 and healthy.stdout.startswith("ok ")
+        finally:
+            supervisor.terminate()
+    assert not (tmp_path / "fetch").exists()
+
+
+def test_vm_tree_contains_no_operator_identity():
+    banned = re.compile(
+        r"colab|vps-setup|codatalab|[\w-]+\.ts\.net\b|[\w-]+\.(?:internal|lan)\b|"
+        r"/home/[a-z][a-z0-9_-]*/|/Users/|[a-z]:\\Users\\|/mnt/[a-z]/Users/|-----BEGIN [A-Z ]*PRIVATE KEY-----|"
+        r"ssh-(?:ed25519|rsa)\s+[A-Za-z0-9+/]{40,}|tskey-[a-z]+-[A-Za-z0-9]{8,}|"
+        r"\b(?:AKIA[A-Z0-9]{16}|\d{12})\b",
+        re.I,
+    )
+    ip = re.compile(r"(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])")
+    for file in bake.VM.rglob("*"):
+        if file.is_file():
+            source = file.read_text()
+            assert not banned.search(str(file.relative_to(bake.VM)) + "\n" + source), file.name
+            if file.name == "packages.txt":
+                # This is dpkg-query output. Exclude the version column only.
+                source = "\n".join(line.split()[0] for line in source.splitlines() if line)
+            assert not ip.search(source), file.name
+
+
+def test_default_bake_refuses_corrupt_tool(tmp_path, monkeypatch):
+    monkeypatch.setattr(release_cache, "download", lambda url, path: path.write_bytes(b"changed"))
+    with pytest.raises(ValueError, match="digest mismatch"):
+        release_cache.default_inputs(tmp_path, {"debugfs": digest(b"expected")})
+
+
+def test_default_bake_materializes_snapshot_inputs(tmp_path, monkeypatch):
+    openssl = shutil.which("openssl")
+    if not openssl:
+        pytest.skip("OpenSSL unavailable")
+    ca = tmp_path / "fixture.pem"
+    subprocess.run(
+        [
+            openssl,
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-days",
+            "1",
+            "-subj",
+            "/CN=Fixture",
+            "-addext",
+            "basicConstraints=critical,CA:TRUE",
+            "-keyout",
+            os.devnull,
+            "-out",
+            ca,
+        ],
+        capture_output=True,
+        check=True,
+    )
+    monkeypatch.setenv("SSL_CERT_FILE", str(ca))
+    pins = {name: digest(name.encode()) for name in ("debugfs", "resize2fs", "e2fsck")}
+
+    def download(url, path):
+        assert url.endswith("/" + path.name + "-x86_64-Linux-full")
+        path.write_bytes(path.name.encode())
+
+    monkeypatch.setattr(release_cache, "download", download)
+    release_cache.default_inputs(tmp_path, pins)
+    assert (tmp_path / "proxy-ca.pem").read_bytes() == ca.read_bytes()
+    fingerprint = digest(ssl.PEM_cert_to_DER_cert(ca.read_text()))
+    assert (tmp_path / "proxy-ca.sha256").read_text().strip() == fingerprint
+    (tmp_path / "proxy-ca.pem").unlink()
+    ca.write_bytes(ca.read_bytes() * 2)
+    with pytest.raises(ValueError, match="select one"):
+        release_cache.default_inputs(tmp_path, pins)

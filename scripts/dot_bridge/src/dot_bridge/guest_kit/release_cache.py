@@ -113,7 +113,9 @@ def default_inputs(directory, tool_pins):
         der = ssl.PEM_cert_to_DER_cert(pem)
         result = subprocess.run(
             ["openssl", "x509", "-checkend", "0", "-noout", "-ext", "basicConstraints"],
-            input=pem.encode("ascii"), capture_output=True, check=True,
+            input=pem.encode("ascii"),
+            capture_output=True,
+            check=True,
         )
         if b"CA:TRUE" not in result.stdout:
             raise ValueError("expected a valid snapshot CA")
