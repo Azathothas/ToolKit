@@ -23,6 +23,7 @@ import httpx
 from websockets.exceptions import WebSocketException
 
 from . import compute_checkpoint, compute_keys, compute_lifecycle, compute_session, compute_transport
+from .cloud_env import EnvService
 from .cloud_worker_env import COMPUTE_CONFIG_NAME, CloudEnvConfigError, compute_config_name, require_compute_config
 from .compute_draft import DispatchAuthorityChanged, LeaseRowChanged, check_row, local, operation, proof, require
 from .errors import BridgeError
@@ -601,6 +602,39 @@ def authority_check(manager, worker, row, *, locked=True):
             else:
                 AdmissionEvidence.failed(row["compute"], exc).commit_read(manager, worker, row)
         raise
+
+
+class LeaseEnvironmentService(EnvService):
+    """Bind direct environment requests to the compute lease resolved for this target."""
+
+    def __init__(self, manager, worker, row):
+        super().__init__(manager.asb)
+        self.manager = manager
+        self.worker = worker
+        self.row = row
+
+    def _refusal(self, exc):
+        AdmissionEvidence.failed(self.row["compute"], exc).commit_read(self.manager, self.worker, self.row)
+
+    def _unary(self, method, request, *, timeout):
+        from .errors import AsbRpcError
+
+        try:
+            return super()._unary(method, request, timeout=timeout)
+        except AsbRpcError as exc:
+            # A missing user file or a failed command is not evidence of lease revocation.
+            code = str(exc.rpc_code).upper()
+            denied = code in ("7", "PERMISSION_DENIED", "16", "UNAUTHENTICATED") or exc.status_code in (401, 403)
+            absent = code in ("5", "NOT_FOUND") or exc.status_code in (404, 410)
+            if denied or (absent and "path" not in request):
+                self._refusal(exc)
+            raise
+
+    def status(self, env_id, *, timeout=30.0):
+        status = super().status(env_id, timeout=timeout)
+        if status.get("phase") == "deleted":
+            self._refusal(BridgeError("Original compute draft was deleted."))
+        return status
 
 
 def prove(manager, worker, row):

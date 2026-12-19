@@ -981,3 +981,21 @@ def test_retirement_keeps_deleted_observation_when_onboarding_times_out(lease):
     member = lease.m.record(HANDLE)["compute"]
     assert member["admission_revision"] == 1
     assert "proof" not in member and "tickets" not in member
+
+
+@pytest.mark.parametrize(
+    "code,invalidates", [("PERMISSION_DENIED", True), ("UNAVAILABLE", False), ("NOT_FOUND", False)]
+)
+def test_bound_environment_read_refusal(lease, code, invalidates):
+    from dot_bridge.errors import AsbRpcError
+
+    lease.row["compute"].update(admission="admitted", proof={"nonce": "sample"}, tickets={"sample": {}})
+    lease.m._store(HANDLE, lease.row)
+    target = lease.m.target(HANDLE)
+    access = env.EnvAccess(lease.m.home, lease.m.asb, target)
+    lease.m.asb.unary.side_effect = AsbRpcError("fixture read", rpc_code=code)
+    with pytest.raises(AsbRpcError):
+        access.service.read_file(target.env_id, "/workspace/sample")
+    member = lease.m.record(HANDLE)["compute"]
+    assert member.get("admission_revision", 0) == int(invalidates)
+    assert ("proof" in member) == ("tickets" in member) == (not invalidates)

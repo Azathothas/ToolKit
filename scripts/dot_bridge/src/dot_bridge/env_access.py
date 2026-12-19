@@ -32,7 +32,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from contextvars import ContextVar, copy_context
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -125,6 +125,7 @@ class Target:
     worker: str | None = None
     started: float | None = None
     mode: str | None = None
+    service: EnvService | None = field(default=None, repr=False, compare=False)
 
     @property
     def label(self) -> str:
@@ -532,7 +533,7 @@ class EnvAccess:
         if not 1024 <= int(chunk_bytes) <= MEASURED_MAX_SINGLE_IO_BYTES:
             raise ValidationError("chunk_bytes must be between 1 KiB and 32 MiB (the measured single-call limit).")
         self.home = home
-        self.service = EnvService(asb)
+        self.service = target.service or EnvService(asb)
         self.target = target
         self.chunk_bytes = int(chunk_bytes)
         self.timings = {}
@@ -956,6 +957,8 @@ def open_target(
             fresh.discard()
             raise BridgeError("Managed attachment changed.", code="environment_unverified")
         fresh.refresh = refresh
+        if current.service is not None:
+            access.service = current.service
         access.attachment = fresh
         access.timings = measured
 
@@ -1299,7 +1302,7 @@ class Environments:
             action = "Call env_status with this worker." if owner else "Run dot_bridge env status --worker HANDLE."
             raise BridgeError(f"This lease is not running. {action}", code="cloud_env_expired")
         if "compute" in row:
-            from .compute_admission import authority_check
+            from .compute_admission import LeaseEnvironmentService, authority_check
             from .compute_draft import access, local
 
             with authority_check(self, worker, row, locked=operation_locked):
@@ -1308,7 +1311,10 @@ class Environments:
                 attachment.bind((worker, row), lambda: bool(local(self, worker, row)))
                 # Each new operation obtains fresh live reads. Never reuse a legacy attachment cache entry.
                 attachment.proof = {}
-            return Target("worker", row["environment_id"], worker=worker, started=row["created"], mode="draft")
+            service = LeaseEnvironmentService(self, worker, row) if "admission" in row["compute"] else None
+            return Target(
+                "worker", row["environment_id"], worker=worker, started=row["created"], mode="draft", service=service
+            )
         held = self._reservation(row).holder()
         if not held or held.get("session") != worker or held.get("worker") != worker:
             raise BridgeError("Lease owner unverified. Run dot_bridge env gc.", code="environment_unverified")
@@ -3149,11 +3155,14 @@ def executor_preflight(home, backend, asb, *, target=None, worker=None):
                 rows = {}
             busy = managed_reservation_status(home, backend, asb, rows)
             return result("cloud_env_busy", busy["retry_after_s"]) if busy else result()
+        service = EnvService(asb)
         if kind == "pc":
             env_id = computer_environment(backend, "user")
         else:
-            env_id = resolve_target(home, backend, asb, target=target, worker=worker).env_id
-        status = EnvService(asb).status(env_id)
+            selected = resolve_target(home, backend, asb, target=target, worker=worker)
+            env_id = selected.env_id
+            service = selected.service or service
+        status = service.status(env_id)
         if status.get("failure") == "caas_session_limit_reached":
             return result("cloud_env_busy", 5)
         if status.get("status") == "connected" and status.get("phase") == "running" and not status.get("failure"):

@@ -257,6 +257,9 @@ class EnvService:
     def __init__(self, asb: Any) -> None:
         self.asb = asb
 
+    def _unary(self, method, request, *, timeout):
+        return self.asb.unary(method, request, timeout=timeout)
+
     def execute(
         self,
         env_id: str,
@@ -274,7 +277,7 @@ class EnvService:
             req["cwd"] = cwd
         if output_bytes_cap:
             req["output_bytes_cap"] = int(output_bytes_cap)
-        res = self.asb.unary(
+        res = self._unary(
             RPC_METHODS["EXECUTE_COMMAND"],
             req,
             timeout=staging_step(
@@ -297,7 +300,7 @@ class EnvService:
         return out
 
     def read_file(self, env_id: str, path: str, *, timeout: float = 120.0) -> bytes:
-        res = self.asb.unary(RPC_METHODS["READ_FILE"], {"environment_id": env_id, "path": path}, timeout=timeout)
+        res = self._unary(RPC_METHODS["READ_FILE"], {"environment_id": env_id, "path": path}, timeout=timeout)
         raw = _field(res, "data_base64")
         if not isinstance(raw, str) or res.get("dataBase64", raw) != raw:
             raise BridgeError("ReadFile omitted or contradicted the payload. Retry env read.", code="env_bad_response")
@@ -312,14 +315,14 @@ class EnvService:
     def _write(self, env_id: str, path: str, data: bytes, timeout: float) -> None:
         req = {"environment_id": env_id, "path": path, "data_base64": base64.b64encode(data).decode("ascii")}
         try:
-            self.asb.unary(RPC_METHODS["WRITE_FILE"], req, timeout=timeout)
+            self._unary(RPC_METHODS["WRITE_FILE"], req, timeout=timeout)
         except AsbRpcError as exc:
             if str(exc.rpc_code).upper() in ("7", "PERMISSION_DENIED"):
                 exc.details = {**exc.details, "write_access_lost": True}
             raise
 
     def read_directory(self, env_id: str, path: str) -> list[dict[str, Any]]:
-        res = self.asb.unary(RPC_METHODS["READ_DIRECTORY"], {"environment_id": env_id, "path": path}, timeout=60.0)
+        res = self._unary(RPC_METHODS["READ_DIRECTORY"], {"environment_id": env_id, "path": path}, timeout=60.0)
         entries = _field(res, "entries")
         values = entries.get("values") if isinstance(entries, dict) else entries
         out = []
@@ -335,7 +338,7 @@ class EnvService:
         return sorted(out, key=lambda e: (e["type"] != "dir", e["name"]))
 
     def status(self, env_id: str, *, timeout: float = 30.0) -> dict[str, Any]:
-        res = self.asb.unary(
+        res = self._unary(
             RPC_METHODS["READ_ENVIRONMENT_STATUSES"],
             {"environment_ids": {"values": [env_id]}},
             timeout=staging_target(env_id, timeout),
@@ -372,7 +375,7 @@ class EnvService:
         return connection_status(out)
 
     def info(self, env_id: str) -> dict[str, Any]:
-        res = self.asb.unary(RPC_METHODS["READ_ENVIRONMENT_INFO"], {"environment_id": env_id}, timeout=30.0)
+        res = self._unary(RPC_METHODS["READ_ENVIRONMENT_INFO"], {"environment_id": env_id}, timeout=30.0)
         shell = _field(res, "shell") if isinstance(_field(res, "shell"), dict) else {}
         cwd = str(_field(res, "cwd") or "")
         return {"shell": shell.get("name"), "shell_path": shell.get("path"), "cwd": cwd.removeprefix("file://")}
