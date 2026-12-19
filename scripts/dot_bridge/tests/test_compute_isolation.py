@@ -95,7 +95,8 @@ def test_relay_build_keeps_go_state_in_its_build_directory(tmp_path):
 
 
 @pytest.mark.parametrize("explicit_xdg", [True, False])
-def test_git_defaults_preserve_existing_xdg_preference(tmp_path, explicit_xdg):
+@pytest.mark.parametrize("system_preference", [True, False])
+def test_git_defaults_preserve_existing_xdg_preference(tmp_path, explicit_xdg, system_preference):
     home = tmp_path / "home"
     home.mkdir()
     xdg = tmp_path / "account-config" if explicit_xdg else home / ".config"
@@ -113,15 +114,19 @@ def test_git_defaults_preserve_existing_xdg_preference(tmp_path, explicit_xdg):
         "STATE": posix(tmp_path / "state"),
         "GIT_CONFIG_NOSYSTEM": "1",
     }
+    if system_preference:
+        system = tmp_path / "system.config"
+        system.write_text("[pull]\n    ff = false\n")
+        env.pop("GIT_CONFIG_NOSYSTEM")
+        env["GIT_CONFIG_SYSTEM"] = posix(system)
     if not explicit_xdg:
         env.pop("XDG_CONFIG_HOME")
     repo = tmp_path / "repo"
     subprocess.run(["git", "init", "-q", repo], env=env, check=True)
     subprocess.run(["git", "config", "--local", "pull.ff", "false"], env=env, cwd=repo, check=True)
     subprocess.run([SH, "-ec", head + defaults + "\ngit_defaults"], env=env, cwd=repo, check=True)
-    assert (
-        subprocess.check_output(["git", "config", "--get", "pull.ff"], env=env, cwd=home, text=True).strip() == "only"
-    )
+    effective = subprocess.check_output(["git", "config", "--get", "pull.ff"], env=env, cwd=home, text=True)
+    assert effective.strip() == ("false" if system_preference else "only")
     pref = subprocess.check_output(["git", "config", "--get", "init.defaultBranch"], env=env, cwd=home, text=True)
     assert pref.strip() == "stable" and config.read_bytes() == before
 

@@ -69,8 +69,12 @@ RELEASE_FINGERPRINTS = {
 RELEASE_WORKER = RELEASE_FINGERPRINTS["dot-bridge-v0.1.6"]
 PREVIOUS_COMPUTE_RECIPES = {"0e710a0dc3fe2c79", "5ab53c9723a4f562", "db0e0c3a10a48da0"}
 # Full install-script hash, release fingerprint and executable digest for bound leases.
-# Both releases use the current manifest verifier and system-files inventory.
+# These releases use the current manifest verifier and system-files inventory.
 BOUND_RECIPES = {
+    "37799a81b34f5766d121f3e564aa2b86d8827be551650a6680e107014177ae97": (
+        "db281d7dadd0fcb8",
+        "6f8236cd2aa8444998e74679b2defeffd6a5b5905d4a8a39f07a08d70cc5830a",
+    ),
     "c2675f21eb0b158666ef42e9158e0c62e3fc44a82bbc8b02cab72e28f61770d7": (
         "e761c460f83a9dc8",
         "e14256189186b3350cd1f1130d78e510c4524ecd34d572053d3dbd857cfdc474",

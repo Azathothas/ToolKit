@@ -932,7 +932,7 @@ def test_compute_publication_uses_named_journal(lease, at_allocation):
         verify()
 
 
-@pytest.mark.parametrize("revision", ["9cdc862", "fbac9fc"])
+@pytest.mark.parametrize("revision", ["9cdc862", "fbac9fc", "8f44097"])
 def test_bound_recipe_survives_install(lease, monkeypatch, tmp_path, revision):
     import io
     import subprocess

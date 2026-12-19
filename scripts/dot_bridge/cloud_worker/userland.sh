@@ -157,17 +157,12 @@ git_defaults() { # only where the account has no value; never a name or an email
     k=${kv%%=*} v=${kv#*=}
     # Written to ~/.gitconfig explicitly: --global would otherwise edit the platform's XDG git config when
     # only that file exists. Git reads both.
-    found=
-    for config in "$HOME/.gitconfig" "$account_xdg_config/git/config"; do
-      [ -f "$config" ] || continue
-      if git config --includes --file "$config" --get "$k" >/dev/null; then
-        found=1
-        break
-      else
-        [ "$?" -eq 1 ] || return 1
-      fi
-    done
-    [ -z "$found" ] || continue
+    # Suppress repository discovery while retaining the system, account and command scopes.
+    if GIT_DIR=/dev/null XDG_CONFIG_HOME="$account_xdg_config" git config --includes --get "$k" >/dev/null; then
+      continue
+    else
+      [ "$?" -eq 1 ] || return 1
+    fi
     # A symlinked ~/.gitconfig may point into the platform's XDG config; Git writes through the link.
     [ -L "$HOME/.gitconfig" ] && continue
     git config --file "$HOME/.gitconfig" "$k" "$v"
