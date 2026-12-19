@@ -29,7 +29,7 @@ from dot_bridge import compute_rendezvous as rendezvous
 from dot_bridge import compute_session as session
 from dot_bridge.cloud_worker_env import CloudEnvConfigTimeout
 from dot_bridge.compute_errors import Outcome, classify_failure
-from dot_bridge.errors import AuthError, BackendError, BridgeError, UpstreamForbidden
+from dot_bridge.errors import AuthError, BackendError, BridgeError, CloudEnvExpiredError, UpstreamForbidden
 
 EVENTS = (
     "authority_error",
@@ -486,7 +486,7 @@ ERRORS = [
     ("rpc-denied-503", lambda: asb.AsbRpcError("fixture", rpc_code=7, status_code=503), Outcome.REFUSED),
     ("urllib-403", lambda: HTTPError("https://unit.invalid", 403, "", {}, None), Outcome.REFUSED),
     ("mint-503", lambda: rendezvous.rdvlib.MintReplyError(503, ""), Outcome.TRANSIENT),
-    ("env-expired", lambda: asb.CloudEnvExpiredError("expired"), Outcome.REFUSED),
+    ("env-expired", lambda: CloudEnvExpiredError("expired"), Outcome.REFUSED),
     ("dns-again", lambda: socket.gaierror(socket.EAI_AGAIN, "DNS"), Outcome.TRANSIENT),
     ("network-down", lambda: OSError(errno.ENETUNREACH, "unreachable"), Outcome.TRANSIENT),
     ("url-error", lambda: URLError(ConnectionResetError()), Outcome.TRANSIENT),
