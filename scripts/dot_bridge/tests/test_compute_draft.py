@@ -999,3 +999,27 @@ def test_bound_environment_read_refusal(lease, code, invalidates):
     member = lease.m.record(HANDLE)["compute"]
     assert member.get("admission_revision", 0) == int(invalidates)
     assert ("proof" in member) == ("tickets" in member) == (not invalidates)
+
+
+@pytest.mark.parametrize("observation", ["deleted", "foreign", "draft", "absent"])
+def test_live_inventory_fences_only_explicit_lease_evidence(lease, monkeypatch, observation):
+    from dot_bridge import owned_compute
+
+    row = lease.row
+    row["compute"].update(admission="admitted", proof={"nonce": "sample"}, tickets={"sample": {}})
+    lease.m._store(HANDLE, row)
+    monkeypatch.setattr(owned_compute, "Environments", lambda *args: lease.m)
+    monkeypatch.setattr(owned_compute, "compute_root", lambda *args: lease.m.home / row["account"])
+    monkeypatch.setattr(owned_compute, "ConfigService", lambda *args: lease.service)
+    config = {"id": row["environment_config_id"]}
+    if observation == "deleted":
+        lease.m.service.status.return_value = {"phase": "deleted"}
+    elif observation == "foreign":
+        config["is_owner"] = False
+    elif observation == "draft":
+        config["draft"] = {"id": "another-draft"}
+    lease.service.list.return_value = [] if observation == "absent" else [config]
+    owned_compute.inventory(lease.m.home, lease.backend, lease.m.asb, configurations_only=observation != "deleted")
+    member = lease.m.record(HANDLE)["compute"]
+    assert member.get("admission_revision", 0) == int(observation != "absent")
+    assert ("proof" in member) == ("tickets" in member) == (observation == "absent")

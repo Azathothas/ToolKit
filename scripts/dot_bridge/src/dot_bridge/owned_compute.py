@@ -10,7 +10,15 @@ import shlex
 import time
 from collections import Counter
 
-from .cloud_worker_env import ConfigService, _field, _pending_record, _snapshot_pending, is_ready, read_selection
+from .cloud_worker_env import (
+    SHARE_PRIVATE,
+    ConfigService,
+    _field,
+    _pending_record,
+    _snapshot_pending,
+    is_ready,
+    read_selection,
+)
 from .container_lock import ContainerLock, compute_root
 from .dots_workers import worker_key
 from .env_access import Environments
@@ -39,6 +47,36 @@ def _display_command(argv):
     else:
         cmd = " ".join(word if plain(word) else '"' + word + '"' for word in argv)
     return dict(action=powershell, action_shell="powershell", action_cmd=cmd)
+
+
+def _lease_status(manager, handle, lease):
+    from .compute_admission import AdmissionEvidence, authority_check
+
+    with authority_check(manager, handle, lease, locked=False):
+        status = manager.service.status(lease["environment_id"], timeout=10)
+    if "admission" in lease.get("compute", {}) and status.get("phase") == "deleted":
+        refusal = BridgeError("Original compute draft was deleted.")
+        AdmissionEvidence.failed(lease["compute"], refusal).commit_read(manager, handle, lease)
+    return status
+
+
+def _configuration_ownership(manager, handle, lease, configs):
+    from .compute_admission import AdmissionEvidence
+
+    for cfg in configs:
+        if cfg.get("id") != lease["environment_config_id"]:
+            continue
+        published = lease["compute"]["publication"]
+        draft = cfg.get("draft") or {}
+        if (
+            _field(cfg, "is_owner") is False
+            or _field(cfg, "share_settings") not in (None, SHARE_PRIVATE)
+            or _field(cfg, "version_id") not in (None, published.get("version"))
+            or (lease.get("draft_id") and _field(draft, "id") not in (None, lease["draft_id"]))
+        ):
+            refusal = BridgeError("The listed configuration conflicts with the compute lease.")
+            AdmissionEvidence.failed(lease["compute"], refusal).commit_read(manager, handle, lease)
+            break
 
 
 def inventory(home, backend, asb, *, offline=False, configurations_only=False):
@@ -73,7 +111,20 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
         }
         selected_id = selection
         local_ids.add(pending.get("config"))
+        samples = read("leases", lambda: manager.records(errors=errors), {})
         configs = read("configurations", lambda: ConfigService(asb).list(), [])
+        for handle, lease in samples.items():
+            if (
+                account
+                and lease.get("account") == account.name
+                and "admission" in lease.get("compute", {})
+                and lease.get("environment_config_id")
+            ):
+                read(
+                    "configuration ownership " + handle,
+                    lambda handle=handle, lease=lease: _configuration_ownership(manager, handle, lease, configs),
+                    None,
+                )
         owned_matches = [
             cfg for cfg in configs if selection and selection == cfg.get("name") and _field(cfg, "is_owner") is True
         ]
@@ -240,7 +291,7 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
         current = False
         if not offline and lease.get("environment_id") and account and lease.get("account") == account.name:
             status = read(
-                "lease " + handle, lambda lease=lease: manager.service.status(lease["environment_id"], timeout=10), {}
+                "lease " + handle, lambda handle=handle, lease=lease: _lease_status(manager, handle, lease), {}
             )
             current = bool(status.get("phase"))
             phase = status.get("phase") or phase

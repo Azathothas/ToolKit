@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 from test_compute_draft import HANDLE
 
-from dot_bridge import asb, env_access
+from dot_bridge import asb, env_access, owned_compute
 from dot_bridge import compute_admission as admission
 from dot_bridge import compute_checkpoint as checkpoint
 from dot_bridge import compute_draft as draft
@@ -131,15 +131,31 @@ ACTORS = (
     "reap-dry",
     "target",
     "pending-status",
+    "inventory",
     "forget",
     "gc",
 )
-OUTSIDE_LOCK = {"target", "stock", "status", "ssh-config", "known-host", "portal-fallback"}
+OUTSIDE_LOCK = {
+    "inventory-config",
+    "direct-env",
+    "inventory",
+    "target",
+    "stock",
+    "status",
+    "ssh-config",
+    "known-host",
+    "portal-fallback",
+}
 
 
-@pytest.mark.parametrize("path", ACTORS)
 @pytest.mark.parametrize("restart", [False, True], ids=["continuous", "reopened"])
-@pytest.mark.parametrize("first", EVENTS)
+@pytest.mark.parametrize(
+    ("path", "first"),
+    [
+        *itertools.product(ACTORS, EVENTS),
+        *itertools.product(("inventory-config", "direct-env"), ("proof", "ownership_refusal")),
+    ],
+)
 def test_ordered_evidence(tmp_path, monkeypatch, path, restart, first):
     # Use the production reader, commit rule, stock authorization and timer scheduling.
     # A stock read releases the lease lock. Competing stock readers can also *sample*
@@ -333,6 +349,29 @@ def run_actor(path, manager, monkeypatch, during_read):
             monkeypatch.setattr(checkpoint, "check_machine", lambda *a: None)
             monkeypatch.setattr(session, "guest_home", guest_read)
             checkpoint.copy_outputs(manager, HANDLE, row)
+        elif path == "inventory-config":
+            row["environment_config_id"] = "config"
+            manager._store(HANDLE, row)
+            try:
+                during_read()
+                owner = True
+            except BridgeError:
+                owner = False
+            owned_compute._configuration_ownership(manager, HANDLE, row, [{"id": "config", "is_owner": owner}])
+        elif path == "direct-env":
+
+            def unary(*args, **kwargs):
+                try:
+                    during_read()
+                except BridgeError as exc:
+                    raise asb.AsbRpcError("refusal", rpc_code="PERMISSION_DENIED") from exc
+                return {"exit_code": 0, "stdout": ""}
+
+            manager.asb = SimpleNamespace(unary=unary)
+            admission.LeaseEnvironmentService(manager, HANDLE, row).execute("fixture", ["pwd"])
+        elif path == "inventory":
+            manager.service = SimpleNamespace(status=guest_read)
+            owned_compute._lease_status(manager, HANDLE, row)
         elif path == "target":
             monkeypatch.setattr(draft, "access", guest_read)
             env_access.Environments.target(manager, HANDLE)
