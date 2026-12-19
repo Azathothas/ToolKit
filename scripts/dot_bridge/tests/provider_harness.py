@@ -87,11 +87,11 @@ class Harness:
         self.server: Any = None
         self.start()
 
-    def _pool(self, pctx: Any, bundle: Any) -> Any:
+    def _pool(self, pctx: Any, bundle: Any, *, asb=None) -> Any:
         pool = make_pool(
             pctx.codex_home,
             self.backend,
-            self.asb,
+            self.asb if asb is None else asb,
             source_originators=("orbit_cca", "orbit_cca_web"),
             tool_deadline_s=900,
             # As production's default_pool_factory: the gateway's Codex-credit opt-in reaches the pool.

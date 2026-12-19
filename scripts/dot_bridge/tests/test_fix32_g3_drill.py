@@ -332,9 +332,7 @@ def test_lost_tool_ack_drop_resume(gateway, drill, monkeypatch, over_bound):
     factory = h._pool
 
     def member_pool(ctx, bundle):
-        with monkeypatch.context() as m:
-            m.setattr(h, "asb", members[ctx.name])
-            return factory(ctx, bundle)
+        return factory(ctx, bundle, asb=members[ctx.name])
 
     h.config["worker_pool_factory"] = member_pool
     h.start()

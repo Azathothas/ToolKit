@@ -223,6 +223,7 @@ def test_no_workspace_sharing_endpoints():
         r"/(?:[\w-]+[-_])?shar(?:e|ing)[\w-]*(?:thread|chat|conversation|link)|"
         r"\b\w*Service/\w*shar(?:e|ing)|\b\w*Shar(?:e|ing)\w*Service/"
     )
+
     def endpoint_literal(value):
         if value == "/usr/local/share/ca-certificates/compute-proxy.crt":
             return False
