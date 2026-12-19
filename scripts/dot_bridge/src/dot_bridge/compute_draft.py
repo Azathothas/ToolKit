@@ -84,7 +84,9 @@ def verify_publication(manager, config_id, cfg, published, spec):
 DUAL_PLANE_RECIPE = "435ef46e460bca190cd67a57532172450b74f3496b260fa71dfa005e68f7cd63"
 GUEST_DEFAULTS_RECIPE = "b411075cc9f26f5f8e30cfef06171bd8c30bfc318256968bf1ae38ee270dda9b"
 GUEST_KIT_RECIPE = "0e863d2e6c9bee1350848fdc827c306566ae7447a6a019814c91295c57aeee16"
+PREVIOUS_GUEST_RECIPE = "4e527ee30173d3684e0ba66c27b5846f7e0013b467501a089ba68e5eafa575f0"
 PRIOR_LEASE_RECIPES = {
+    PREVIOUS_GUEST_RECIPE: (BOUND_RECIPES[PREVIOUS_GUEST_RECIPE][1], True),
     GUEST_KIT_RECIPE: (BOUND_RECIPES[GUEST_KIT_RECIPE][1], True),
     GUEST_DEFAULTS_RECIPE: ("8294bf522806f1d91618bf6802ac6f8c29b50b14ca13192ab8d068ca800e3c19", True),
     DUAL_PLANE_RECIPE: ("8294bf522806f1d91618bf6802ac6f8c29b50b14ca13192ab8d068ca800e3c19", True),
@@ -110,6 +112,7 @@ def prior_recipe(member):
 def legacy_guest_relay(member):
     return bool(prior_recipe(member)) and member["publication"]["recipe"] not in (
         DUAL_PLANE_RECIPE,
+        PREVIOUS_GUEST_RECIPE,
         GUEST_DEFAULTS_RECIPE,
         GUEST_KIT_RECIPE,
     )

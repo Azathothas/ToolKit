@@ -74,6 +74,10 @@ PREVIOUS_COMPUTE_RECIPES = {"0e710a0dc3fe2c79", "5ab53c9723a4f562", "db0e0c3a10a
 # Full install-script hash, release fingerprint and executable digest for bound leases.
 # These releases use the current manifest verifier and system-files inventory.
 BOUND_RECIPES = {
+    "4e527ee30173d3684e0ba66c27b5846f7e0013b467501a089ba68e5eafa575f0": (
+        "8025bc5231d5c5e3",
+        "ab9b36750607acc1c33fed4d451a2de1446ceb87a0c47b43bb5acd9e489dc875",
+    ),
     "2e057bba32baa4b304f9dc5d6bc4a140076020816e82ef6c04351974cfb059e9": (
         "47a3a4482a64697d",
         "6f8236cd2aa8444998e74679b2defeffd6a5b5905d4a8a39f07a08d70cc5830a",

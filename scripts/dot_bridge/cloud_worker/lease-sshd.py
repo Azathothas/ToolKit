@@ -82,16 +82,12 @@ PROXY_URL = re.compile(r"https?://[A-Za-z0-9.\-]+(?::[0-9]{1,5})?/?")
 NO_PROXY = re.compile(r"[A-Za-z0-9.,*:/\-\[\]]{1,4096}")
 
 
-def session_environment(source=Path("/proc/1/environ")):
+def session_environment(source=None):
     """The platform's proxy and CA settings for lease sessions, as validated data for sshd SetEnv.
 
     The daemon passes them to every session; nothing is sourced or evaluated as shell code."""
-    found = {}
-    for entry in source.read_bytes().split(b"\0"):
-        name, _, value = entry.partition(b"=")
-        name, value = name.decode("ascii", "replace"), value.decode("ascii", "replace")
-        if name in PROXY_NAMES + CA_NAMES + ("PATH",) and value and name not in found:
-            found[name] = value
+    environment = os.environ if source is None else source
+    found = {name: environment[name] for name in PROXY_NAMES + CA_NAMES + ("PATH",) if environment.get(name)}
     out = {}
     # PATH: the platform runtime PATH plus the user's tool directories, so a non-login `ssh host cmd`
     # resolves the same attested binaries (python3, node, codex, uv) as the bake did. Validated entries only.

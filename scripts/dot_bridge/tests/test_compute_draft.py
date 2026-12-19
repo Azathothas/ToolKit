@@ -1020,7 +1020,7 @@ def test_existing_plain_publication_selects_bound_relay(lease, monkeypatch):
     assert code == 0 and retired["retirement"]["lease_absent"]
 
 
-@pytest.mark.parametrize("revision", ["9cdc862", "fbac9fc", "8f44097", "be3034ec", "39792de9"])
+@pytest.mark.parametrize("revision", ["9cdc862", "fbac9fc", "8f44097", "be3034ec", "39792de9", "2fd57546"])
 def test_bound_recipe_survives_install(lease, monkeypatch, tmp_path, revision):
     import io
     import subprocess

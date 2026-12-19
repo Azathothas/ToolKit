@@ -113,25 +113,20 @@ def test_session_environment_is_validated_data(tmp_path, monkeypatch):
     module = lease_sshd_module(monkeypatch)
     ca = tmp_path / "ca.pem"
     ca.write_text("x")
-    environ = tmp_path / "environ"
-    environ.write_bytes(
-        b"\0".join(
-            [
-                b"HTTPS_PROXY=http://proxy.internal:3128",
-                b"HTTP_PROXY=http://proxy.internal:3128; rm -rf ~",
-                b"NO_PROXY=localhost,127.0.0.1,.internal",
-                b"SSL_CERT_FILE=" + str(ca).replace("\\", "/").encode(),
-                b"REQUESTS_CA_BUNDLE=/nonexistent/ca.pem",
-                b"PATH=/opt/runtime/bin:/usr/bin",
-            ]
-        )
-    )
+    environ = {
+        "HTTPS_PROXY": "http://proxy.internal:3128",
+        "HTTP_PROXY": "http://proxy.internal:3128; rm -rf ~",
+        "NO_PROXY": "localhost,127.0.0.1,.internal",
+        "SSL_CERT_FILE": ca.as_posix(),
+        "REQUESTS_CA_BUNDLE": "/nonexistent/ca.pem",
+        "PATH": "/opt/runtime/bin:/usr/bin",
+    }
     env = module.session_environment(environ)
     assert env["HTTPS_PROXY"] == "http://proxy.internal:3128"
     assert "HTTP_PROXY" not in env and "REQUESTS_CA_BUNDLE" not in env
     # The platform runtime PATH reaches non-login sessions, so tools resolve to the attested binaries.
     assert env["PATH"].endswith("/opt/runtime/bin:/usr/bin")
-    environ.write_bytes(b"PATH=/usr/bin:relative/dir")
+    environ["PATH"] = "/usr/bin:relative/dir"
     assert "PATH" not in module.session_environment(environ)
     assert env["NO_PROXY"] == "localhost,127.0.0.1,.internal"
 
@@ -326,3 +321,12 @@ def test_rendered_installer_and_embedded_programs_never_name_platform_state():
     }
     for name, text in texts.items():
         assert not compute_session.PLATFORM_STATE.search(text), name
+
+
+def test_sshd_gets_allowlisted_settings_from_launcher(monkeypatch):
+    module = lease_sshd_module(monkeypatch)
+    monkeypatch.setenv("HTTPS_PROXY", "https://fixture.example:443")
+    monkeypatch.setenv("OTHER_PRIVATE_SETTING", "fixture")
+    env = module.session_environment()
+    assert env.get("HTTPS_PROXY") == "https://fixture.example:443"
+    assert "OTHER_PRIVATE_SETTING" not in env
