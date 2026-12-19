@@ -6,6 +6,7 @@ import hashlib
 import ipaddress
 import json
 import os
+import re
 import stat
 import tempfile
 from pathlib import Path
@@ -102,6 +103,43 @@ def route(argv, run):
     return dict(networks={"out": "process"}, control=f"unix:{run}/podnet-route.ctl", guests=[guest])
 
 
+_PLAIN = re.compile(r"[A-Za-z0-9_./][A-Za-z0-9_./:=+@-]*")
+
+
+def block_yaml(data, indent=0):
+    """The route file in podnet's own block form: podnet's YAML reader refuses flow collections, so JSON
+    is not accepted. Only keys and plain scalars that need no quoting are written; anything else is refused."""
+    pad = " " * indent
+    lines = []
+    for key, value in data.items():
+        if not isinstance(key, str) or not _PLAIN.fullmatch(key):
+            raise ValueError("unsafe podnet route key")
+        if isinstance(value, dict):
+            lines.append(f"{pad}{key}:")
+            lines.append(block_yaml(value, indent + 2).rstrip("\n"))
+        elif isinstance(value, list):
+            lines.append(f"{pad}{key}:")
+            for item in value:
+                if isinstance(item, dict):
+                    body = block_yaml(item, indent + 4).rstrip("\n").splitlines()
+                    lines.append(f"{pad}  - {body[0].lstrip()}")
+                    lines.extend(body[1:])
+                else:
+                    lines.append(f"{pad}  - {_scalar(item)}")
+        else:
+            lines.append(f"{pad}{key}: {_scalar(value)}")
+    return "\n".join(lines) + "\n"
+
+
+def _scalar(value):
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        raise ValueError("unsafe podnet route value")
+    text = str(value)
+    if not _PLAIN.fullmatch(text):
+        raise ValueError("unsafe podnet route value")
+    return text
+
+
 def main():
     import sys
 
@@ -118,7 +156,7 @@ def main():
         raise ValueError("unsafe podnet settings")
     proxy = proxy_settings(json.loads(settings.read_bytes())["https_proxy"])["https_proxy"]
     cfg = run / "podnet-route.yml"
-    atomic_data(run, cfg.name, json.dumps(route(sys.argv[1:], run)).encode())
+    atomic_data(run, cfg.name, block_yaml(route(sys.argv[1:], run)).encode())
     binary = vm.parent / "in" / "podnet"
     pins = dict(
         line.split("=", 1)
