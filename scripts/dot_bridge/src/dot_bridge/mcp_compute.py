@@ -1,0 +1,644 @@
+# SPDX-License-Identifier: 0BSD
+"""MCP tool set `compute`: compute_* tools beside env_*, for agents without a shell.
+
+Every compute_* handler calls the compute CLI's own code through compute_calls, so admission, evidence, error
+classification and refusals are the CLI's. Results are the CLI's compute/1 report, compacted: no null fields, check
+and route verdicts as booleans, and the next step as an MCP call instead of a command line (verbose=true keeps the
+full report on stdio). env_ls, env_push, env_pull, env_info and env_history call the env CLI's EnvAccess verbs.
+
+Error policy. A requested operation (compute_up, compute_extend, compute_down) that the CLI ends with a nonzero
+exit code is an MCP error: a short grant, a degraded admission or pending cleanup all name the effective deadline and
+the next step. A read (compute_status, compute_list) is an error only when it is refused; a degraded lease or a
+partial inventory is a usable observation, reported with its exit code (and `status: partial` for the inventory).
+
+Ownership. Over stdio the user owns the profile, so every lease of the profile is reachable, as on the CLI. Over
+HTTP the tools need an initialized MCP session (Mcp-Session-Id), and a session reaches only the leases it created:
+the name it gave is resolved once, checked, and the action receives that canonical handle. HTTP replies carry an
+explicit field list at every level: no profile paths, command lines, audit rows or errors of other sessions.
+"""
+
+import json
+import shlex
+
+from . import compute_calls
+from .errors import BridgeError, ValidationError
+
+INSTRUCTIONS = (
+    "For compute only: leases you drive yourself, with no Dot worker and no model turn, so no model tokens. "
+    "Whether container time counts against a quota is not measured. Bridge limits: one draft per configuration, "
+    "and one container fork at a time per workspace on this Windows user. "
+    "compute_up creates a lease (a draft, with a guest by default); compute_exec, compute_push and compute_pull use "
+    "it; compute_down removes it. env_start(draft=true) gives a lease without SSH; env_stop removes it. "
+    "Stop every lease you start."
+)
+# Mirrored in mcp_stdio.DESTRUCTIVE_GATED_TOOLS: on by default on stdio, HTTP needs --enable-destructive-tools.
+DESTRUCTIVE = frozenset(
+    {
+        "compute_up",
+        "compute_exec",
+        "compute_push",
+        "compute_pull",
+        "compute_extend",
+        "compute_down",
+        "env_push",
+        "env_pull",
+    }
+)
+TOOLS = (
+    "compute_up",
+    "compute_list",
+    "compute_status",
+    "compute_exec",
+    "compute_push",
+    "compute_pull",
+    "compute_extend",
+    "compute_down",
+)
+ENV_PARITY = ("env_ls", "env_push", "env_pull", "env_info", "env_history")
+OPERATIONS = ("compute_up", "compute_extend", "compute_down")
+ARGV_KEYS = ("ssh_argv", "attach_argv", "recovery_argv", "worker_action_argv", "next_argv")
+NEXT_TOOLS = {
+    "ls": "compute_list",
+    "list": "compute_list",
+    "status": "compute_status",
+    "ssh": "compute_exec",
+    "attach": "compute_exec",
+    "extend": "compute_extend",
+    "down": "compute_down",
+}
+FAILED_STATES = ("refused", "pending")
+# The only compute/1 fields an HTTP client receives, and the only keys of their nested objects.
+HTTP_FIELDS = (
+    "schema",
+    "state",
+    "reason",
+    "handle",
+    "class",
+    "backend",
+    "route_requested",
+    "route_chosen",
+    "route_reason",
+    "routes",
+    "checks",
+    "allocated_at",
+    "requested_expires_at",
+    "service_expires_at",
+    "expires_at",
+    "remaining_seconds",
+    "short_grant",
+    "retry_after_s",
+    "timer",
+    "checkpoint",
+    "retirement",
+    "detail",
+    "warning",
+    "error_class",
+)
+HTTP_NESTED = {
+    "timer": ("last_tick", "next_due", "live"),
+    "checkpoint": ("sha256", "bytes", "files", "copied_at"),
+    "retirement": ("phase", "lease_absent"),
+}
+HTTP_ROW_FIELDS = ("kind", "name", "state", "mode")
+HTTP_HISTORY_FIELDS = (
+    "ts",
+    "verb",
+    "target_kind",
+    "ok",
+    "error_code",
+    "duration_ms",
+    "exit_code",
+    "bytes",
+    "parts",
+    "truncated",
+)
+TEXT_FIELDS = ("detail", "warning", "error")
+
+LEASE = {"type": "string", "description": "Lease handle, guest name or NAME.dbr."}
+VERBOSE = {"type": "boolean", "description": "Return the whole report."}
+TIMEOUT = {"type": "integer", "minimum": 1000, "maximum": compute_calls.MAX_TIMEOUT_MS}
+
+
+def environments(dispatcher, ctx):
+    """The CLI's lease manager for the calling profile."""
+    from .env_access import Environments
+
+    bundle = dispatcher._get_clients(ctx.profile_ctx)
+    return Environments(ctx.profile_ctx.codex_home, bundle.backend, bundle.asb)
+
+
+def _owners(dispatcher):
+    return dispatcher.__dict__.setdefault("_compute_owners", {})
+
+
+def http_owner(dispatcher, ctx):
+    """None on stdio. Over HTTP the session scope, refused unless the request belongs to an initialized session."""
+    if ctx.http_client is None:
+        return None
+    scope = dispatcher._env_owner(ctx)
+    try:
+        _principal, session = json.loads(scope)
+    except (TypeError, ValueError):
+        session = None
+    if not isinstance(session, str) or not session:
+        raise BridgeError(
+            "Compute and env lease tools over HTTP need an initialized MCP session. Call initialize and send its "
+            "Mcp-Session-Id header with every request.",
+            code="session_not_found",
+        )
+    return scope
+
+
+def _authorize(dispatcher, ctx, manager, lease):
+    """The name the action receives: as given on stdio, the checked canonical handle over HTTP."""
+    owner = http_owner(dispatcher, ctx)
+    if owner is None:
+        return lease
+    from .compute_session import resolve_handle
+
+    try:
+        handle = resolve_handle(manager, lease)
+    except BridgeError:
+        handle = None
+    with dispatcher._team_lock:
+        if handle is None or _owners(dispatcher).get(handle) != owner:
+            raise BridgeError(
+                "Unknown compute lease in this session. Use the MCP session that created it, or the compute CLI "
+                "on the gateway host.",
+                code="unknown_id",
+            )
+    return handle
+
+
+def _remember(dispatcher, ctx, report, handle=None):
+    owner = http_owner(dispatcher, ctx)
+    handle = handle or report.get("handle")
+    if owner is not None and handle:
+        with dispatcher._team_lock:
+            if report.get("state") == "released":
+                _owners(dispatcher).pop(handle, None)
+            else:
+                _owners(dispatcher)[handle] = owner
+
+
+def detach_compute(dispatcher, scope, *, ending):
+    """Session eviction and finalization, under the dispatcher's team lock.
+
+    A session that still owns a compute lease is not evicted for capacity (False). When it ends, its ownership is
+    forgotten (True): the lease keeps running under its own timer and TTL, and the compute CLI still reaches it."""
+    owners = _owners(dispatcher)
+    held = [handle for handle, owner in owners.items() if owner == scope]
+    if held and not ending:
+        return False
+    for handle in held:
+        del owners[handle]
+    return True
+
+
+def next_call(argv):
+    """The MCP form of a compute/1 next_argv. An MCP call that needs more input names it in `missing`; a step with
+    no MCP tool is the command without the launcher and profile path."""
+    if not argv:
+        return None
+    if "compute" in argv:
+        at = argv.index("compute")
+        verb, rest = argv[at + 1] if len(argv) > at + 1 else "", argv[at + 2 :]
+        remote = rest[rest.index("--") + 1 :] if "--" in rest else []
+        rest = rest[: rest.index("--")] if "--" in rest else rest
+        if verb == "up" and "--resume" in rest[:-1]:
+            return {"tool": "compute_up", "arguments": {"resume": rest[rest.index("--resume") + 1]}}
+        tool = NEXT_TOOLS.get(verb)
+        if tool and "--host" not in rest:
+            args = {}
+            words = iter(rest)
+            for word in words:
+                if word == "--route":
+                    args["route"] = next(words, "auto")
+                elif not word.startswith("-") and "lease" not in args:
+                    args["lease"] = word
+            if tool == "compute_list":
+                return {"tool": tool, "arguments": {}}
+            step = {"tool": tool, "arguments": {"lease": args.get("lease")}}
+            if tool == "compute_exec":
+                if args.get("route"):
+                    step["arguments"]["route"] = args["route"]
+                if remote:
+                    step["arguments"]["argv"] = remote
+                else:
+                    # `compute ssh` opens a shell and `attach` joins tmux main: an MCP caller names the command.
+                    step["missing"] = ["argv"]
+            if tool == "compute_extend":
+                step["missing"] = ["ttl"]
+            return step
+        argv = argv[at:]
+    else:
+        argv = argv[1:]
+        if argv[:1] == ["--codex-home"]:
+            argv = argv[2:]
+    return {"command": shlex.join(["dot_bridge", *argv])}
+
+
+def _verdicts(group):
+    return (
+        {k: v.get("ok") if isinstance(v, dict) else v for k, v in group.items()} if isinstance(group, dict) else group
+    )
+
+
+def _http_project(out):
+    """Explicit HTTP fields at every level."""
+    kept = {}
+    for key in HTTP_FIELDS:
+        value = out.get(key)
+        if value in (None, {}, [], ""):
+            continue
+        if key in ("routes", "checks"):
+            value = _verdicts(value)
+        elif key in HTTP_NESTED:
+            value = {k: value[k] for k in HTTP_NESTED[key] if isinstance(value, dict) and k in value} or None
+            if value is None:
+                continue
+        kept[key] = value
+    return kept
+
+
+def compact(report, code, *, verbose=False, http=False, operation=False):
+    """The compute/1 report without nulls, with booleans for verdicts and an MCP next step (see the error policy)."""
+    step = next_call(report.get("next_argv"))
+    if http:
+        out = _http_project(report)
+    else:
+        out = dict(report)
+        if not verbose:
+            out.pop("profile", None)
+            for key in ARGV_KEYS:
+                out.pop(key, None)
+            out = {k: v for k, v in out.items() if v not in (None, {}, [], "")}
+            for key in ("routes", "checks"):
+                if key in out:
+                    out[key] = _verdicts(out[key])
+    for key in TEXT_FIELDS:
+        if isinstance(out.get(key), str):
+            out[key] = compute_calls.scrub(out[key])
+    if step:
+        out["next"] = step
+    out["exit_code"] = code
+    failed = out.get("state") in FAILED_STATES or code == 2 or (operation and code != 0)
+    if failed:
+        reason = out.get("reason") or "compute_refused"
+        message = out.get("detail") or f"compute refused: {reason}."
+        if operation and out.get("state") not in FAILED_STATES:
+            # The lease exists but the requested operation is incomplete: name the deadline that now applies.
+            deadline = out.get("expires_at") or out.get("service_expires_at")
+            message = f"The requested operation is incomplete ({reason})." + (
+                f" The lease now expires at {deadline}." if deadline else ""
+            )
+            if step:
+                message += " Next: " + (step.get("command") or step["tool"]) + "."
+        out.update(error=compute_calls.scrub(message), code=reason, error_code=reason)
+    return out
+
+
+def _listing(report, code, *, verbose, http, owned):
+    rows = report.get("resources", [])
+    if http:
+        # Only this session's leases, only listed fields; profile-wide errors become a count.
+        kept = [r for r in rows if r.get("kind") == "lease" and r.get("name") in owned]
+        out = {
+            "status": report.get("status"),
+            "coverage": {k: v for k, v in (report.get("coverage") or {}).items() if k == "requested"},
+            "resources": [
+                {
+                    **{k: r[k] for k in HTTP_ROW_FIELDS if r.get(k) is not None},
+                    **({"compute": _http_project(r["compute"])} if isinstance(r.get("compute"), dict) else {}),
+                }
+                for r in kept
+            ],
+            "error_count": len(report.get("errors") or {}),
+        }
+        hidden = len(rows) - len(kept)
+        if hidden:
+            out["hidden_count"] = hidden
+    else:
+        if not verbose:
+            rows = [
+                {
+                    **{k: r[k] for k in ("kind", "name", "state") if r.get(k) is not None},
+                    **({"compute": compact(r["compute"], 0)} if isinstance(r.get("compute"), dict) else {}),
+                }
+                for r in rows
+            ]
+            for row in rows:
+                row.get("compute", {}).pop("exit_code", None)
+        out = {k: v for k, v in report.items() if k != "resources" and (verbose or v not in (None, {}, []))}
+        out["resources"] = rows
+    out.update(count=len(out["resources"]), exit_code=code)
+    return out
+
+
+def _local(dispatcher, tool, path, *, create=False):
+    from .workspace_path import checked_path
+
+    root = dispatcher._require_file_root(tool)
+    try:
+        return checked_path(root, path, create=create)
+    except (OSError, ValueError, TypeError) as exc:
+        raise ValidationError(
+            f"local must name a file by a relative path with / under the server's file root ({type(exc).__name__})."
+        ) from exc
+
+
+def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
+    """The compute_* tools. Each calls the same compute_calls entry point as its CLI command."""
+    write = {**destructive, "destructiveHint": False}
+
+    def target(args, ctx, field="lease"):
+        """The lease manager, and the name the action receives (checked and canonical over HTTP)."""
+        http_owner(dispatcher, ctx)
+        m = environments(dispatcher, ctx)
+        lease = _authorize(dispatcher, ctx, m, args[field]) if args.get(field) else args.get(field)
+        return m, lease
+
+    def finish(name, args, ctx, report, code, handle=None):
+        if isinstance(report, dict) and report.get("schema") == "compute/1":
+            _remember(dispatcher, ctx, report, handle if ctx.http_client is not None else None)
+            return compact(
+                report,
+                code,
+                verbose=bool(args.get("verbose")),
+                http=ctx.http_client is not None,
+                operation=name in OPERATIONS,
+            )
+        return report
+
+    def h_up(args, ctx):
+        m, resume = target(args, ctx, "resume")
+        tailnet = {"persistent": True, "ephemeral": False}.get(args.get("tailnet"))
+        report, code = compute_calls.up(
+            m,
+            resume=resume,
+            config_name=args.get("config"),
+            name=args.get("name"),
+            net=args.get("net"),
+            size=args.get("size"),
+            ram_percent=args.get("ram_percent"),
+            persistent_tailnet=tailnet,
+            plain=args.get("plain"),
+            ttl=args.get("ttl"),
+            output=args.get("outputs"),
+            route=args.get("route"),
+        )
+        return finish("compute_up", args, ctx, report, code, resume)
+
+    def h_list(args, ctx):
+        owner = http_owner(dispatcher, ctx)
+        report, code = compute_calls.inventory(environments(dispatcher, ctx), offline=bool(args.get("offline")))
+        with dispatcher._team_lock:
+            owned = {h for h, o in _owners(dispatcher).items() if o == owner} if owner else set()
+        return _listing(report, code, verbose=bool(args.get("verbose")), http=owner is not None, owned=owned)
+
+    def h_status(args, ctx):
+        m, lease = target(args, ctx)
+        report, code = compute_calls.status(m, lease)
+        return finish("compute_status", args, ctx, report, code, lease)
+
+    def h_exec(args, ctx):
+        m, lease = target(args, ctx)
+        report, code = compute_calls.run(
+            m,
+            lease,
+            args.get("argv"),
+            route=args.get("route", "auto"),
+            timeout_ms=args.get("timeout_ms"),
+            output_bytes_cap=args.get("output_bytes_cap"),
+        )
+        return finish("compute_exec", args, ctx, report, code, lease)
+
+    def h_push(args, ctx):
+        m, lease = target(args, ctx)
+        local = _local(dispatcher, "compute_push", args["local"])
+        report, code = compute_calls.push(
+            m, lease, local, args["remote"], route=args.get("route", "auto"), timeout_ms=args.get("timeout_ms")
+        )
+        return finish("compute_push", args, ctx, report, code, lease)
+
+    def h_pull(args, ctx):
+        m, lease = target(args, ctx)
+        local = _local(dispatcher, "compute_pull", args["local"], create=True)
+        report, code = compute_calls.pull(
+            m,
+            lease,
+            args["remote"],
+            local,
+            force=bool(args.get("force")),
+            route=args.get("route", "auto"),
+            timeout_ms=args.get("timeout_ms"),
+        )
+        return finish("compute_pull", args, ctx, report, code, lease)
+
+    def h_extend(args, ctx):
+        m, lease = target(args, ctx)
+        report, code = compute_calls.extend(m, lease, args["ttl"])
+        return finish("compute_extend", args, ctx, report, code, lease)
+
+    def h_down(args, ctx):
+        m, lease = target(args, ctx)
+        steps = [0]
+
+        def progress(message):
+            steps[0] += 1
+            ctx.emit_progress(steps[0], None, compute_calls.scrub(message))
+
+        report, code = compute_calls.down(m, lease, progress)
+        return finish("compute_down", args, ctx, report, code, lease)
+
+    route = {"type": "string", "enum": list(compute_calls.ROUTES), "default": "auto"}
+    return [
+        tool_spec(
+            "compute_up",
+            "Create a compute lease: a draft on a compute configuration with a guest (plain=true for none), then "
+            "verify SSH routes and admission. No model turn. compute_down removes it. resume re-verifies a lease.",
+            {
+                "config": {"type": "string", "description": "Owned compute configuration name."},
+                "name": {"type": "string", "description": "Alias: dev gives dev.dbr."},
+                "plain": {"type": "boolean", "description": "No guest."},
+                "net": {"type": "string", "enum": ["passt", "podnet"]},
+                "size": {"type": "string", "description": "For example 4v24g53d."},
+                "ram_percent": {"type": "integer", "enum": [80, 90]},
+                "tailnet": {"type": "string", "enum": ["persistent", "ephemeral"]},
+                "ttl": {"type": "string", "default": "2h"},
+                "outputs": {"type": "array", "items": {"type": "string"}, "description": "Checkpoint paths."},
+                "route": {**route, "enum": ["auto", "portal", "tailnet"]},
+                "resume": LEASE,
+                "verbose": VERBOSE,
+            },
+            (),
+            destructive,
+            h_up,
+        ),
+        tool_spec(
+            "compute_list",
+            "List this profile's leases and the other cloud resources and bridge records it can see.",
+            {"offline": {"type": "boolean", "description": "Local records only."}, "verbose": VERBOSE},
+            (),
+            ro,
+            h_list,
+        ),
+        tool_spec(
+            "compute_status",
+            "Live proof, routes, checks, deadline and next step of one lease.",
+            {"lease": LEASE, "verbose": VERBOSE},
+            ("lease",),
+            ro,
+            h_status,
+        ),
+        tool_spec(
+            "compute_exec",
+            "Run argv in an admitted lease over SSH (compute ssh). Returns exit_code, stdout and stderr (capped).",
+            {
+                "lease": LEASE,
+                "argv": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+                "route": route,
+                "timeout_ms": TIMEOUT,
+                "output_bytes_cap": {"type": "integer", "minimum": 1, "maximum": compute_calls.MAX_OUTPUT_CAP},
+            },
+            ("lease", "argv"),
+            destructive,
+            h_exec,
+        ),
+        tool_spec(
+            "compute_push",
+            "Upload a file under the server's file root to the lease; sha256 checked on both sides.",
+            {
+                "lease": LEASE,
+                "local": {"type": "string"},
+                "remote": {"type": "string"},
+                "route": route,
+                "timeout_ms": TIMEOUT,
+            },
+            ("lease", "local", "remote"),
+            destructive,
+            h_push,
+        ),
+        tool_spec(
+            "compute_pull",
+            "Download a lease file under the server's file root; sha256 checked on both sides.",
+            {
+                "lease": LEASE,
+                "remote": {"type": "string"},
+                "local": {"type": "string"},
+                "force": {"type": "boolean"},
+                "route": route,
+                "timeout_ms": TIMEOUT,
+            },
+            ("lease", "remote", "local"),
+            destructive,
+            h_pull,
+        ),
+        tool_spec(
+            "compute_extend",
+            "Extend a lease to ttl from now and verify the service deadline.",
+            {"lease": LEASE, "ttl": {"type": "string", "description": "For example 90m."}, "verbose": VERBOSE},
+            ("lease", "ttl"),
+            write,
+            h_extend,
+        ),
+        tool_spec(
+            "compute_down",
+            "Checkpoint a lease, delete its draft, guest node and record, and verify they are gone.",
+            {"lease": LEASE, "verbose": VERBOSE},
+            ("lease",),
+            destructive,
+            h_down,
+        ),
+    ]
+
+
+def _history(dispatcher, ctx, limit):
+    """The audit tail; over HTTP only this session's env leases, with listed fields."""
+    from .env_access import _sha, history
+
+    owner = http_owner(dispatcher, ctx)
+    if owner is None:
+        return history(ctx.profile_ctx.codex_home, limit)
+    with dispatcher._team_lock:
+        mine = {_sha(worker) for worker, lease in dispatcher._standalone.items() if lease.owner == owner}
+    rows = [
+        {k: row[k] for k in HTTP_HISTORY_FIELDS if k in row}
+        for row in history(ctx.profile_ctx.codex_home, 1000)["entries"]
+        if row.get("worker_hash") in mine
+    ][-limit:]
+    return {"entries": rows, "count": len(rows)}
+
+
+def env_parity_specs(dispatcher, tool_spec, ro, destructive):
+    """env_ls, env_push, env_pull, env_info and env_history: the env CLI verbs of the same names."""
+    from .mcp_stdio import ENV_TARGET_PROPS, _env_access
+
+    def access(args, ctx):
+        http_owner(dispatcher, ctx)
+        return _env_access(dispatcher, args, ctx)
+
+    def h_ls(args, ctx):
+        return access(args, ctx).ls(str(args["path"]))
+
+    def h_info(args, ctx):
+        return access(args, ctx).info(docker=bool(args.get("docker")))
+
+    def h_history(args, ctx):
+        return _history(dispatcher, ctx, int(args.get("limit", 50)))
+
+    def h_push(args, ctx):
+        local = _local(dispatcher, "env_push", args["local"])
+        return access(args, ctx).push(local, str(args["remote"]))
+
+    def h_pull(args, ctx):
+        local = _local(dispatcher, "env_pull", args["local"], create=True)
+        return access(args, ctx).pull(str(args["remote"]), local, force=bool(args.get("force")))
+
+    return [
+        tool_spec(
+            "env_ls",
+            "List a directory in a cloud environment.",
+            {**ENV_TARGET_PROPS, "path": {"type": "string"}},
+            ("path",),
+            ro,
+            h_ls,
+        ),
+        tool_spec(
+            "env_push",
+            "Upload a file under the server's file root (chunked, sha256-verified).",
+            {**ENV_TARGET_PROPS, "local": {"type": "string"}, "remote": {"type": "string"}},
+            ("local", "remote"),
+            destructive,
+            h_push,
+        ),
+        tool_spec(
+            "env_pull",
+            "Download a remote file under the server's file root (chunked, sha256-verified).",
+            {
+                **ENV_TARGET_PROPS,
+                "remote": {"type": "string"},
+                "local": {"type": "string"},
+                "force": {"type": "boolean"},
+            },
+            ("remote", "local"),
+            destructive,
+            h_pull,
+        ),
+        tool_spec(
+            "env_info",
+            "Shell and working directory (docker=true adds daemon and disk use).",
+            {**ENV_TARGET_PROPS, "docker": {"type": "boolean"}},
+            (),
+            ro,
+            h_info,
+        ),
+        tool_spec(
+            "env_history",
+            "Recent direct calls from the local audit log.",
+            {"limit": {"type": "integer", "minimum": 1, "maximum": 1000, "default": 50}},
+            (),
+            {**ro, "openWorldHint": False},
+            h_history,
+        ),
+    ]

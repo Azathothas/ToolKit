@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close named MCP workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=2c5af71a42ff94f69d8e6ad58d1317db8f27521920c48c459c5670ad561dcd49 -->
+<!-- bridge-sha256: PinnedSha256=069bada99c3d8b24f3ea20e8e6f060bef9a243b3af60da60c8cb4c2cfcbc2f2a -->
 
 # dot-bridge
 
@@ -938,7 +938,7 @@ dot_bridge mcp
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--tool-set {agents,full}` | `optional, default agents` | `tool set` |
+| `--tool-set {agents,full,compute}` | `optional, default agents` | `agents (agent_* only, default), full (agent_*, dot_*, env_* and compute_*) or compute (env_* and compute_* only, for compute without a Dot worker).` |
 | `--default-effort DEFAULT_EFFORT` | `optional, environment, then model catalog` | `Worker effort when omitted (DOT_BRIDGE_DEFAULT_EFFORT, then catalog).` |
 | `--fork-seed {auto,room,prewarm,off}` | `optional` | `Missing source policy (DOT_BRIDGE_FORK_SEED, default auto: prewarm then room).` |
 | `--max-wait-seconds N` | `optional, default 30` | `Accept 1 to 120 seconds. Effective cap is at most 30 seconds.` |

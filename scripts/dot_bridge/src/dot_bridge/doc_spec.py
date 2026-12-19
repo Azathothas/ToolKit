@@ -292,6 +292,8 @@ def listings():
         ("http", "agents"),
         ("http", "full"),
         ("http", "legacy"),
+        ("stdio", "compute"),
+        ("http", "compute"),
     ):
         http = transport == "http"
         for credits, root, files, podman, destructive in product((False, True), repeat=5):
@@ -314,7 +316,7 @@ def listings():
                     server._tools.values(),
                     http=http,
                     workspace=root,
-                    remote_files=http and not files and tool_set != "legacy",
+                    remote_files=http and not files and tool_set not in ("legacy", "compute"),
                     supervise=root and not http,
                 )
                 real = server.handle_message(

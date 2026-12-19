@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Manage cloud workers and snapshots. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check slot lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=bfc726779be5445868f0bd2646806d36a8575a90697b95c3b1541f8a9877b6ac -->
+<!-- bridge-sha256: PinnedSha256=ea8c3809c4f90cdade97febc2c4fc06ffbbf64f3a6b2bbdf2f7c290b65e274f9 -->
 
 # dot-bridge-cloud
 
@@ -152,10 +152,39 @@ Attachment and inventory times overlap. For writes, `rpc_ms` measures transfer.
 For guest background work use `setsid sh job.sh </dev/null >job.log 2>&1 &`.
 Finish with `dot_bridge env stop --worker HANDLE`. Check for deletion.
 
-The full set lists `env_start` and `env_stop` even when the server blocks mutations. Full stdio allows mutations by default. To block them, start `dot_bridge mcp --tool-set full --disable-destructive-tools`. To restore access, restart stdio without that flag. HTTP blocks mutations by default. To allow them, start `dot_bridge serve --mcp-tool-set full --enable-destructive-tools`.
+The full set lists `env_start` and `env_stop` even when the server blocks mutations. Full stdio allows mutations by default. To block them, start `dot_bridge mcp --tool-set full --disable-destructive-tools`. To restore access, restart stdio without that flag. HTTP blocks mutations by default. To allow them, start `dot_bridge serve --mcp-tool-set full --enable-destructive-tools`. The `compute` set follows the same rule with `--tool-set compute` and `--mcp-tool-set compute`.
 
 Doctor and env gc retry pending cleanup and preserve running forks and drafts.
 Export named outputs before release. Check the SHA-256 digest. Restore via files.
+
+## MCP compute tools
+
+An agent without a shell starts `dot_bridge mcp --tool-set compute`. It serves only the `env_*` and `compute_*`
+tools, with no Dot worker and no model turn. The `full` set serves them too.
+Each `compute_*` tool runs the code of its CLI command, with the same admission checks, evidence and refusals.
+
+Call `compute_up(ttl="2h")` for a lease: a draft on the compute configuration with a guest by default.
+It returns the compute/1 report without null fields. Check `state`, `reason` and `next`, the next MCP call. When `next` lists `missing`, supply those arguments.
+Pass the returned `handle` as `lease`. A guest name or NAME.dbr works too.
+`compute_exec` runs argv over SSH like `compute ssh LEASE -- CMD` and returns the exit code, stdout and stderr.
+`compute_push` and `compute_pull` move one file under the server's file root.
+The guest and the bridge each compute the sha256. A mismatch keeps nothing and returns `env_integrity`.
+`compute_status` and `compute_list` read the lease and the profile's resources.
+Always finish with `compute_down`; `retirement.lease_absent` confirms the record is gone.
+In a build without `compute extend`, `compute_extend` returns the reason `compute_not_built`.
+
+A requested operation (`compute_up`, `compute_extend` and `compute_down`) that ends with a nonzero CLI exit code
+is an MCP error. For a short grant the error names the deadline that now applies and the next step.
+A read stays an observation: a degraded `compute_status` or a partial `compute_list` reports `exit_code`.
+OpenSSH runs with no inherited stdin; uploads send only the file. Output and transfers are streamed and capped.
+An OpenSSH transport failure (`transport_failure`) returns one redacted diagnostic line.
+
+Over HTTP the tools need an initialized MCP session: send its Mcp-Session-Id header.
+A session reaches only the leases it created, and replies list only its own leases and audit rows.
+A session that owns a compute lease is not evicted for capacity. When it ends, the lease keeps running
+under its own lifetime; the compute CLI on the gateway host still reaches it.
+HTTP needs `--enable-destructive-tools` for the set's mutating tools: `compute_down`, `compute_exec`, `compute_extend`, `compute_pull`, `compute_push`, `compute_up`, `env_exec`, `env_pull`, `env_push`, `env_start`, `env_stop` and `env_write`.
+The other tools of the set only read.
 
 
 A published snapshot can still have a running onboarding environment.
@@ -1073,6 +1102,86 @@ Without a result root, HTTP uses inline files. Destructive operations can requir
 
 Personal fields require an explicit request where offered. Keep the default redaction for shared output.
 
+### compute_down
+
+`Checkpoint a lease, delete its draft, guest node and record, and verify they are gone.`
+
+`compute_down({"lease": "HANDLE"})`
+
+Required inputs are `lease`.
+
+Check availability for `lease, verbose`.
+
+### compute_exec
+
+`Run argv in an admitted lease over SSH (compute ssh). Returns exit_code, stdout and stderr (capped).`
+
+`compute_exec({"argv": ["uname", "-a"], "lease": "HANDLE"})`
+
+Required inputs are `lease, argv`.
+
+Check availability for `argv, lease, output_bytes_cap, route, timeout_ms`.
+
+### compute_extend
+
+`Extend a lease to ttl from now and verify the service deadline.`
+
+`compute_extend({"lease": "HANDLE", "ttl": "90m"})`
+
+Required inputs are `lease, ttl`.
+
+Check availability for `lease, ttl, verbose`.
+
+### compute_list
+
+`List this profile's leases and the other cloud resources and bridge records it can see.`
+
+`compute_list({"offline": true})`
+
+Required inputs are `none`.
+
+Check availability for `offline, verbose`.
+
+### compute_pull
+
+`Download a lease file under the server's file root; sha256 checked on both sides.`
+
+`compute_pull({"lease": "HANDLE", "local": "output.txt", "remote": "work/out.txt"})`
+
+Required inputs are `lease, remote, local`.
+
+Check availability for `force, lease, local, remote, route, timeout_ms`.
+
+### compute_push
+
+`Upload a file under the server's file root to the lease; sha256 checked on both sides.`
+
+`compute_push({"lease": "HANDLE", "local": "input.txt", "remote": "work/in.txt"})`
+
+Required inputs are `lease, local, remote`.
+
+Check availability for `lease, local, remote, route, timeout_ms`.
+
+### compute_status
+
+`Live proof, routes, checks, deadline and next step of one lease.`
+
+`compute_status({"lease": "HANDLE"})`
+
+Required inputs are `lease`.
+
+Check availability for `lease, verbose`.
+
+### compute_up
+
+`Create a compute lease: a draft on a compute configuration with a guest (plain=true for none), then verify SSH routes and admission. No model turn. compute_down removes it. resume re-verifies a lease.`
+
+`compute_up({"ttl": "2h"})`
+
+Required inputs are `none`.
+
+Check availability for `config, name, net, outputs, plain, ram_percent, resume, route, size, tailnet, ttl, verbose`.
+
 ### env_exec
 
 `Run one command (argv) directly in a cloud environment, with no agent. Returns exit_code, stdout and stderr (capped). Targets a managed worker's container or, with target=dot-workspace, the Dot's workspace.`
@@ -1082,6 +1191,56 @@ Personal fields require an explicit request where offered. Keep the default reda
 Required inputs are `argv`.
 
 Check availability for `argv, cwd, output_bytes_cap, target, timeout_ms, worker`.
+
+### env_history
+
+`Recent direct calls from the local audit log.`
+
+`env_history({"limit": 20})`
+
+Required inputs are `none`.
+
+Check availability for `limit`.
+
+### env_info
+
+`Shell and working directory (docker=true adds daemon and disk use).`
+
+`env_info({"worker": "review"})`
+
+Required inputs are `none`.
+
+Check availability for `docker, target, worker`.
+
+### env_ls
+
+`List a directory in a cloud environment.`
+
+`env_ls({"path": "/workspace", "worker": "review"})`
+
+Required inputs are `path`.
+
+Check availability for `path, target, worker`.
+
+### env_pull
+
+`Download a remote file under the server's file root (chunked, sha256-verified).`
+
+`env_pull({"local": "output.txt", "remote": "/workspace/in", "worker": "review"})`
+
+Required inputs are `remote, local`.
+
+Check availability for `force, local, remote, target, worker`.
+
+### env_push
+
+`Upload a file under the server's file root (chunked, sha256-verified).`
+
+`env_push({"local": "input.txt", "remote": "/workspace/in", "worker": "review"})`
+
+Required inputs are `local, remote`.
+
+Check availability for `local, remote, target, worker`.
 
 ### env_read
 

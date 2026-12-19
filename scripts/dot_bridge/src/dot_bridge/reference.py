@@ -9,7 +9,8 @@ MUTATION_POLICY = (
     "Full stdio allows mutations by default. "
     "To block them, start `dot_bridge mcp --tool-set full --disable-destructive-tools`. "
     "To restore access, restart stdio without that flag. HTTP blocks mutations by default. "
-    "To allow them, start `dot_bridge serve --mcp-tool-set full --enable-destructive-tools`."
+    "To allow them, start `dot_bridge serve --mcp-tool-set full --enable-destructive-tools`. "
+    "The `compute` set follows the same rule with `--tool-set compute` and `--mcp-tool-set compute`."
 )
 
 
@@ -2050,7 +2051,36 @@ TOOL_GROUPS = (
     ),
     ("Supervision (rooted stdio only)", ("dot_supervise",)),
     ("Local executor", ("dot_exec_agents", "dot_exec_activity", "dot_exec_command_output", "dot_exec_kill")),
-    ("Environments", ("env_start", "env_status", "env_exec", "env_read", "env_write", "env_stop")),
+    (
+        "Environments",
+        (
+            "env_start",
+            "env_status",
+            "env_exec",
+            "env_read",
+            "env_write",
+            "env_stop",
+            "env_ls",
+            "env_push",
+            "env_pull",
+            "env_info",
+            "env_history",
+        ),
+    ),
+    # R2: also served alone by tool set compute (with the Environments group).
+    (
+        "Compute",
+        (
+            "compute_up",
+            "compute_list",
+            "compute_status",
+            "compute_exec",
+            "compute_push",
+            "compute_pull",
+            "compute_extend",
+            "compute_down",
+        ),
+    ),
 )
 
 # Hand-written lines may repeat a fact's value only when the line states another fact with that value. Each

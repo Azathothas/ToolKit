@@ -152,7 +152,28 @@ OWNERS = {
             "Manage cloud workers and snapshots. Join, inspect or "
             "leave a tailnet. Use tailnet ssh or scp, move files and check slot lifetime."
         ),
-        "tools": ["env_exec", "env_read", "env_write", "env_status", "env_start", "env_stop"],
+        "tools": [
+            "env_exec",
+            "env_read",
+            "env_write",
+            "env_status",
+            "env_start",
+            "env_stop",
+            # R2: env_* parity and tool set compute.
+            "env_ls",
+            "env_push",
+            "env_pull",
+            "env_info",
+            "env_history",
+            "compute_up",
+            "compute_list",
+            "compute_status",
+            "compute_exec",
+            "compute_push",
+            "compute_pull",
+            "compute_extend",
+            "compute_down",
+        ],
         "examples": {
             "env": "env --help",
             "env preflight": "env preflight --target pc",
@@ -273,6 +294,19 @@ ARGUMENTS = {
     "env_start": dict(draft=False),
     "env_stop": dict(worker="HANDLE"),
     "env_status": dict(worker="review"),
+    "env_ls": dict(worker="review", path="/workspace"),
+    "env_push": dict(worker="review", local="input.txt", remote="/workspace/in"),
+    "env_pull": dict(worker="review", remote="/workspace/in", local="output.txt"),
+    "env_info": dict(worker="review"),
+    "env_history": dict(limit=20),
+    "compute_up": dict(ttl="2h"),
+    "compute_list": dict(offline=True),
+    "compute_status": dict(lease="HANDLE"),
+    "compute_exec": dict(lease="HANDLE", argv=["uname", "-a"]),
+    "compute_push": dict(lease="HANDLE", local="input.txt", remote="work/in.txt"),
+    "compute_pull": dict(lease="HANDLE", remote="work/out.txt", local="output.txt"),
+    "compute_extend": dict(lease="HANDLE", ttl="90m"),
+    "compute_down": dict(lease="HANDLE"),
 }
 
 GUIDES = {
@@ -551,6 +585,38 @@ Doctor and env gc retry pending cleanup and preserve running forks and drafts.
 Export named outputs before release. Check the SHA-256 digest. Restore via files.
 """
 )
+
+# R2: the MCP compute tools, for agents without a shell.
+GUIDES["dot-bridge-cloud"] += """
+## MCP compute tools
+
+An agent without a shell starts `dot_bridge mcp --tool-set compute`. It serves only the `env_*` and `compute_*`
+tools, with no Dot worker and no model turn. The `full` set serves them too.
+Each `compute_*` tool runs the code of its CLI command, with the same admission checks, evidence and refusals.
+
+Call `compute_up(ttl="2h")` for a lease: a draft on the compute configuration with a guest by default.
+It returns the compute/1 report without null fields. Check `state`, `reason` and `next`, the next MCP call. When `next` lists `missing`, supply those arguments.
+Pass the returned `handle` as `lease`. A guest name or NAME.dbr works too.
+`compute_exec` runs argv over SSH like `compute ssh LEASE -- CMD` and returns the exit code, stdout and stderr.
+`compute_push` and `compute_pull` move one file under the server's file root.
+The guest and the bridge each compute the sha256. A mismatch keeps nothing and returns `env_integrity`.
+`compute_status` and `compute_list` read the lease and the profile's resources.
+Always finish with `compute_down`; `retirement.lease_absent` confirms the record is gone.
+In a build without `compute extend`, `compute_extend` returns the reason `compute_not_built`.
+
+A requested operation ({fact:tools.compute_operations}) that ends with a nonzero CLI exit code
+is an MCP error. For a short grant the error names the deadline that now applies and the next step.
+A read stays an observation: a degraded `compute_status` or a partial `compute_list` reports `exit_code`.
+OpenSSH runs with no inherited stdin; uploads send only the file. Output and transfers are streamed and capped.
+An OpenSSH transport failure (`transport_failure`) returns one redacted diagnostic line.
+
+Over HTTP the tools need an initialized MCP session: send its Mcp-Session-Id header.
+A session reaches only the leases it created, and replies list only its own leases and audit rows.
+A session that owns a compute lease is not evicted for capacity. When it ends, the lease keeps running
+under its own lifetime; the compute CLI on the gateway host still reaches it.
+HTTP needs `--enable-destructive-tools` for the set's mutating tools: {fact:tools.compute_mutating}.
+The other tools of the set only read.
+"""
 
 GUIDES["dot-bridge-cloud"] += "\n\n" + CLOUD_CLEANUP + "\n\n" + MANAGED_PACKAGES + "\n"
 

@@ -2868,6 +2868,8 @@
     "scripts/dot_bridge/src/dot_bridge/compute_admission.py errors": "QSvAZ4Pfzm+kKT+QylW3cVoiMnisDRF7iwrj9ODBYTY=",
     "scripts/dot_bridge/src/dot_bridge/compute_admission.py names": "Uh8AxLOM/Nrm0urraDIPj+LoBiEVIUoVEQ89DivIEIM=",
     "scripts/dot_bridge/src/dot_bridge/compute_admission.py state": "GdLcne4mWG+19MCsi9WGkzQa+PM0Qq5qYRkEhhLDt7k=",
+    "scripts/dot_bridge/src/dot_bridge/compute_calls.py errors": "J5mFGNdReyoKEvG6ZmV9nB1fxYERE1G5fVr61ZL8h1s=",
+    "scripts/dot_bridge/src/dot_bridge/compute_calls.py state": "w82hEM/wBI7WMUK9oGR6gKpLFDSIoqwIj2e+RGAUQCM=",
     "scripts/dot_bridge/src/dot_bridge/compute_checkpoint.py errors": "+/cRBOovDlzEE/gVzUiPw0oHvV/pFyrUFUH7rdX/J9w=",
     "scripts/dot_bridge/src/dot_bridge/compute_checkpoint.py names": "StHIingnKu4UNnR6HXVsJFFpqvpw7h4tIZiQamp7FYg=",
     "scripts/dot_bridge/src/dot_bridge/compute_checkpoint.py state": "yf3fTkZRgbw/9mxXP8r/J6PkVEWmY0Ff45407q5QACM=",
@@ -2984,6 +2986,7 @@
     "scripts/dot_bridge/src/dot_bridge/log_review.py environment": "6R9vO4sUyUfY9Ifn20TCAjJ9o+0bMViwNySWpiSZqQQ=",
     "scripts/dot_bridge/src/dot_bridge/log_review.py errors": "AxbAfqc4zblqYZTuBE7pj9Vr9TVUhryhHgm4OHEN87U=",
     "scripts/dot_bridge/src/dot_bridge/log_review.py state": "xluroIUWFpFHT/60CyG15rjDSfYFltqhUpzB2P4Z0S8=",
+    "scripts/dot_bridge/src/dot_bridge/mcp_compute.py errors": "PV+VKKopRJ9HQngImtW2HaUzENJZ+rF0LfxZkPUx8AQ=",
     "scripts/dot_bridge/src/dot_bridge/mcp_probe.py state": "H/LMWmmu0mIbx4oFEFDc+mqdTw34fWrX2J+0+Sbjjqk=",
     "scripts/dot_bridge/src/dot_bridge/mcp_stdio.py environment": "g67Q18xKqBa7zLh11gO4UA6aDh07swp0gMm+07S1lkc=",
     "scripts/dot_bridge/src/dot_bridge/mcp_stdio.py errors": "gkyoZmNXd6XUWhrvhNwMakkNJpNkWcEwHQJTZkSAgEU=",
@@ -3101,5 +3104,12 @@
     "scripts/dot_bridge/src/dot_bridge/workspace_exec.py environment": "tc29vUXBS+q1PbOUE4gBJarnNwLmNowGKjPVf0rxi4k=",
     "scripts/dot_bridge/src/dot_bridge/workspace_exec.py names": "XfStuE11TooRAmCkg9dTjN1QLwUZu4rxvXrEdVUPalw=",
     "scripts/dot_bridge/src/dot_bridge/ws.py errors": "CACypVpsi6YwAjR0sZYeyGbcFuWPXNCbMBW6qJsQGI0="
+  },
+  "tool_list_bytes": {
+    "_measure": "max over doc_spec.listings() modes of len(json.dumps({'tools': tools}).encode()) per transport/tool set",
+    "stdio/agents": 8022,
+    "http/agents": 8040,
+    "stdio/compute": 13810,
+    "http/compute": 13810
   }
 }

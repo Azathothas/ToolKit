@@ -1528,7 +1528,16 @@ def attach_or_run(manager, worker, member, grant, route, args):
     )
     attach = args.compute_action == "attach"
     command = ["tmux", "attach-session", "-t", "=main"] if attach else args.remote_command
+    # R2 hook (compute_calls): a caller without a terminal passes a runner in args.capture. It gets this session's
+    # OpenSSH argv and environment, runs the one process with bounded memory and no inherited stdin, and the
+    # finished process is left in args.completed. The CLI never sets args.capture. Both run inside the authority
+    # check and the expiry warning (warnings go to stderr, never to an MCP stdout).
+    capture = getattr(args, "capture", None)
     authority = authority_check(manager, worker, current, locked=False) if route == "tailnet" else nullcontext()
     with authority, compute_lifecycle.warn_during_command(manager, worker):
-        proc = compute_session.ssh(manager, worker, current, route, command, tty=attach or not command)
+        if capture is not None:
+            proc = capture(*compute_session.ssh_invocation(manager, worker, current, route, command))
+            args.completed = proc
+        else:
+            proc = compute_session.ssh(manager, worker, current, route, command, tty=attach or not command)
     return None, proc.returncode
