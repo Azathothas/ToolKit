@@ -61,7 +61,7 @@ def test_room_batch(tmp_path, rows, push, project):
     else:
         assert (result["status"], result["complete"], result.get("error_code")) == ("completed", True, None)
         assert result["text"] == "reply"
-    expected = [code for code in push if code not in rows] + [code for code in rows if code]
+    expected = [code for code in rows if code] + [code for code in push if code not in rows]
     assert result.get("server_notices", []) == expected
 
 
