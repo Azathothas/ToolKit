@@ -262,3 +262,11 @@ def test_detach_rejects_another_installation(tmp_path):
     migrated = install_mcp.update_codex_config(tmp_path, bootstrap=True)
     assert migrated["entry"]["args"][-2:] == ["--default-effort", "high"]
     assert not install_mcp.update_codex_config(tmp_path, bootstrap=True)["changed"]
+
+
+def test_compute_release_install_tag():
+    from dot_bridge import __version__
+
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf8")
+    assert __version__ == "0.2.0"
+    assert f"@dot-bridge-v{__version__}" in readme
