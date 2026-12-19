@@ -182,6 +182,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
                 "dot_bridge compute reap",
                 "dot_bridge compute down",
                 "dot_bridge compute checkpoint",
+                "dot_bridge compute extend",
             ):
                 parser.compute_request = True
             remote = None
@@ -587,10 +588,14 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     )
     ssh_config_parser.add_argument("--route", choices=(*routes, "rendezvous"), default="auto")
     inventory_parser = compute_actions.add_parser(
-        "ls", parents=[sub_globals], help="List profile resources, reservations and their management commands."
+        "ls",
+        aliases=["list"],
+        parents=[sub_globals],
+        help="List profile resources, reservations and their management commands.",
     )
     inventory_parser.add_argument("--offline", action="store_true", help="Only inspect local records.")
     for verb, description in (
+        ("extend", "Extend an owned compute lease and verify the service deadline."),
         ("status", "Inspect the creation receipt and service deadline for an owned compute draft."),
         ("reap", "Reconcile pending cleanup for one compute draft."),
         ("checkpoint", "Copy verified workspace outputs to the profile."),
@@ -602,6 +607,8 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
             **({"nargs": "?"} if verb == "reap" else {}),
             help="Exact handle from this profile's compute inventory.",
         )
+        if verb == "extend":
+            action.add_argument("--ttl", required=True, help="Requested lifetime from now, for example 90m.")
         if verb == "reap":
             action.add_argument("--dry-run", action="store_true", help="Inspect the pending lease without changes.")
     p_models = _add("models", "List unified Codex Cloud models (ASB + /wham/models context windows).")
@@ -2911,7 +2918,7 @@ def main(argv: list[str] | None = None) -> int:
         # Standard CLI commands
         auth = AuthManager(pctx.codex_home, allow_direct_refresh=args.allow_direct_refresh)
         with DotsBackendClient(auth, base_url=args.base_url) as backend, AsbClient(auth, asb_url=args.asb_url) as asb:
-            if args.command == "compute" and args.compute_action != "ls":
+            if args.command == "compute" and args.compute_action not in ("ls", "list"):
                 from .compute_lifecycle import command
                 from .env_access import Environments
 
@@ -2926,6 +2933,10 @@ def main(argv: list[str] | None = None) -> int:
                         sys.stdout.write(ready_line(report) + "\n")
                         sys.stdout.flush()
                         report = None
+                elif args.compute_action == "extend":
+                    from .compute_lifecycle import compute_extend
+
+                    report, code = compute_extend(manager, args.handle, args.ttl)
                 elif args.compute_action == "down":
                     from .compute_lifecycle import down
 
