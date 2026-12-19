@@ -1864,7 +1864,7 @@
     },
     {
       "name": "agent_spawn",
-      "description": "Start name+prompt/assignments: <first assignment>-batch. Dot credits; opt-in Codex workers. 4/spawn, 8 running/session, 2 forking/profile. Lost reply? Reuse request_key",
+      "description": "Start name+prompt/assignments: <first assignment>-batch. Dot credits; opt-in Codex workers. 4/spawn, 8 running/session, 2 forking/profile. No reply? Reuse request_key",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2217,7 +2217,7 @@
     },
     {
       "name": "agent_wait",
-      "description": "Read text pages. UTF-8 total_bytes",
+      "description": "Read pending text pages. UTF-8 total_bytes",
       "inputSchema": {
         "type": "object",
         "properties": {

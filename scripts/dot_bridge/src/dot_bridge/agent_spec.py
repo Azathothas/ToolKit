@@ -345,7 +345,7 @@ def spawn_description() -> str:
         f"Start {'+'.join(SOLO_INPUTS)}/{BATCH_INPUT}: <first assignment>-batch. "
         "Dot credits; opt-in Codex workers. "
         f"{MAX_ASSIGNMENTS}/spawn, {MAX_RUNNING_WORKERS} running/session, "
-        f"{fork_concurrency()} forking/profile. Lost reply? Reuse request_key"
+        f"{fork_concurrency()} forking/profile. No reply? Reuse request_key"
     )
 
 
@@ -369,7 +369,7 @@ WAIT_TEXT_DESCRIPTION = "false: UTF-8 total_bytes."
 
 
 def wait_description() -> str:
-    return "Read text pages. UTF-8 total_bytes"
+    return "Read pending text pages. UTF-8 total_bytes"
 
 
 # These decisions must survive both structured and text-only compact projections.
