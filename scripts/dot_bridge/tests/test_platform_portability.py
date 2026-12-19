@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tomllib
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -312,7 +313,7 @@ def test_every_path_like_option_is_classified():
 def test_the_launcher_markers_are_consumed_and_never_reach_a_child(monkeypatch):
     monkeypatch.setenv(msys_paths.MARKER_ENV, "1")
     monkeypatch.setenv(msys_paths.CYGPATH_ENV, "C:\\nope\\cygpath.exe")
-    monkeypatch.setattr(msys_paths.os, "name", "nt")
+    monkeypatch.setattr(msys_paths, "os", SimpleNamespace(name="nt"))
     out = msys_paths.maybe_convert(["--codex-home", "/c/x", "profiles"], lambda: _build_parser(json_errors=True))
     assert out == ["--codex-home", "C:\\x", "profiles"]
     assert msys_paths.MARKER_ENV not in os.environ and msys_paths.CYGPATH_ENV not in os.environ
