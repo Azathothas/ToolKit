@@ -15,6 +15,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import podnet  # noqa: E402
+import portal  # noqa: E402
 import ssh_client  # noqa: E402
 import verify  # noqa: E402
 
@@ -59,18 +60,41 @@ def identity():
     return {"host_key": key.decode(), "machine_id": machine, "name": name}
 
 
+def measured_cpus(allocation):
+    import sizing
+
+    limits, affinity = sizing.measure(LEASE)
+    if limits[0] < allocation["cpus"] or limits[1] < allocation["mem_mib"] * sizing.MIB:
+        raise ValueError("container limits fell below the recorded guest size")
+    return sorted(affinity)[: allocation["cpus"]]
+
+
+def check_capacity():
+    allocation = json.loads((LEASE / "allocation.json").read_bytes())
+    intended = measured_cpus(allocation)
+    pid = int((VM / "run/linux.pid").read_text())
+    process = Path("/proc") / str(pid)
+    if not (process / "exe").samefile(VM / "bin/linux"):
+        raise ValueError("running guest kernel ownership changed")
+    if set(intended) != os.sched_getaffinity(pid):
+        raise ValueError("guest affinity changed; restart with the recorded disk")
+
+
+def guest_engine():
+    engine = (VM / "engine").read_text().strip()
+    if engine not in {"inproc", "smp", "one", "qemu"}:
+        raise ValueError("unrecognized guest engine")
+    return engine
+
+
 def boot(network, config):
     verify.verify_kit(INBOX, podnet=network == "podnet")
     allocation = json.loads((LEASE / "allocation.json").read_bytes())
-    import sizing
 
     minimum_disk = int(Path("/releases/image-size").read_text())
     if minimum_disk <= 0 or allocation["disk_bytes"] < minimum_disk:
         raise ValueError("requested disk is smaller than the pinned guest image")
-    limits, affinity = sizing.measure(LEASE)
-    aff = sorted(affinity)
-    if limits[0] < allocation["cpus"] or limits[1] < allocation["mem_mib"] * sizing.MIB:
-        raise ValueError("container limits fell below the recorded guest size")
+    aff = measured_cpus(allocation)
     cmd = [
         "taskset",
         "-c",
@@ -113,43 +137,68 @@ def boot(network, config):
         rows.append(hashlib.sha256(data).hexdigest() + " passt -")
         podnet.atomic_data(kit, "SHA256SUMS", ("\n".join(rows) + "\n").encode())
         cmd.extend(["--kit", str(kit)])
-    with (LEASE / "installer.log").open("ab") as log:
+    with portal.open_log(LEASE, "installer.log") as log:
         try:
             run(*cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, timeout=900)
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
             if network == "podnet":
                 raise PodnetUnavailable("guest did not start with podnet") from exc
             raise
-    observed = identity()
     if network == "passt":
-        from urllib.parse import urlsplit
+        identity()
+        start_forward()
+    return check_guest(network, config)
 
-        proxy = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy", "")
-        host = urlsplit(podnet.proxy_settings(proxy)["https_proxy"])
-        port = host.port or (443 if host.scheme == "https" else 80)
-        if host.scheme != "http" or host.username is not None or host.password is not None:
-            raise ValueError("passt requires an HTTP forward proxy without URL credentials")
-        # The master and its reverse forward live only in this guest's PID namespace.
-        run(
-            "/usr/bin/ssh",
-            *ssh_client.strict_options(LEASE / "known_hosts"),
-            "-i",
-            str(VM / "key"),
-            "-p",
-            "2022",
-            "-o",
-            "ExitOnForwardFailure=yes",
-            "-fNT",
-            "-R",
-            f"127.0.0.1:3128:{host.hostname}:{port}",
-            "root@127.0.0.1",
-            timeout=20,
-        )
-    return check_guest(network, config, observed)
+
+def start_forward():
+    from urllib.parse import urlsplit
+
+    proxy = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy", "")
+    host = urlsplit(podnet.proxy_settings(proxy)["https_proxy"])
+    port = host.port or (443 if host.scheme == "https" else 80)
+    if host.scheme != "http" or host.username is not None or host.password is not None:
+        raise ValueError("passt requires an HTTP forward proxy without URL credentials")
+    # The master and its reverse forward live only in this guest's PID namespace.
+    run(
+        "/usr/bin/ssh",
+        *ssh_client.strict_options(LEASE / "known_hosts"),
+        "-i",
+        str(VM / "key"),
+        "-p",
+        "2022",
+        "-o",
+        "ExitOnForwardFailure=yes",
+        "-fNT",
+        "-R",
+        f"127.0.0.1:3128:{host.hostname}:{port}",
+        "root@127.0.0.1",
+        timeout=20,
+    )
 
 
 def check_guest(network, config, observed=None):
-    observed = observed or identity()
+    if network == "podnet":
+        router_pid = VM / "run/passt.pid"
+        if not router_pid.is_file() or not (Path("/proc") / str(int(router_pid.read_text())) / "exe").exists():
+            raise PodnetUnavailable("owned router stopped")
+    if observed is None:
+        try:
+            observed = identity()
+        except subprocess.CalledProcessError as exc:
+            message = exc.stderr or ""
+            if isinstance(message, bytes):
+                message = message.decode(errors="replace")
+            if network == "podnet" and any(
+                reason in message.lower()
+                for reason in ("connection refused", "connection timed out", "no route to host")
+            ):
+                raise PodnetUnavailable("guest router connectivity lost") from exc
+            raise
+    if network == "passt":
+        probe = ssh("ss -Hltn 'sport = :3128'", capture_output=True, text=True, timeout=10)
+        if not probe.stdout.strip():
+            start_forward()
+    engine = guest_engine()
     # Supply the certificate as input, never as a command argument.
     cert = (INBOX / "proxy-ca.pem").read_bytes()
     # Fixed program path in the guest is unnecessary. Python reads its program via -c and the PEM via stdin.
@@ -165,7 +214,11 @@ def check_guest(network, config, observed=None):
         if len(fields) < 2 or fields[0] != "ssh-ed25519":
             raise ValueError("invalid guest login key")
         allowed.append(hashlib.sha256(base64.b64decode(fields[1], validate=True)).hexdigest())
-    ssh(shlex.join(["python3", "-I", "-c", program, config["ca_sha256"], network, *allowed]), input=cert, timeout=120)
+    ssh(
+        shlex.join(["python3", "-I", "-c", program, config["ca_sha256"], network, engine, *allowed]),
+        input=cert,
+        timeout=120,
+    )
     ssh("sync", timeout=30)
     try:
         ssh("curl -fsSL --max-time 20 -o /dev/null https://pypi.org/simple/pip/", timeout=30)
@@ -173,7 +226,7 @@ def check_guest(network, config, observed=None):
         if network == "podnet":
             raise PodnetUnavailable("podnet egress unavailable") from exc
         raise
-    return {**observed, "network": network}
+    return {**observed, "network": network, "engine": engine}
 
 
 def supervisor():
@@ -198,6 +251,7 @@ def supervisor():
                     elif action == "check":
                         if active:
                             verify.verify_kit(INBOX, podnet=active == "podnet")
+                            check_capacity()
                             reply = check_guest(active, settings)
                         else:
                             reply = {"state": "idle"}
@@ -335,8 +389,7 @@ def spawn(root):
         argv.extend(["--ro-bind", str(bundle), "/tls/bundle.pem", "--setenv", "SSL_CERT_FILE", "/tls/bundle.pem"])
     argv.extend(["/usr/bin/python3", "-IB", "/kit/guest_up.py", "_serve"])
     (root / CONTROL).unlink(missing_ok=True)
-    log_fd = os.open(root / "namespace.log", os.O_APPEND | os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(log_fd, "ab") as log:
+    with portal.open_log(root, "namespace.log") as log:
         proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True, env=env)
     for _ in range(100):
         if proc.poll() is not None:
@@ -408,7 +461,7 @@ def lifecycle(root, args):
     except PodnetUnavailable:
         if action != "up":
             raise
-        call(root, "stop")
+        call(root, "kill")
         fallback = True
     except (FileNotFoundError, ConnectionRefusedError):
         if action in ("kill", "stop", "status"):

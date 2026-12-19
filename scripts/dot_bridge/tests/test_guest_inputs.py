@@ -106,3 +106,34 @@ def test_router_failure_restarts_under_passt(tmp_path, monkeypatch):
     args = SimpleNamespace(action="up", size=None, net=None, ram_percent=None, ca_sha256=None)
     assert guest_up.lifecycle(tmp_path, args) == {"network": "passt"}
     assert calls == ["check", "spawn", "podnet", "kill", "spawn", "passt"]
+
+
+@pytest.mark.parametrize(
+    "engine,disk", [("qemu", "vda"), ("smp", "ubda"), ("one", "ubda"), ("inproc", "ubda"), ("other", None)]
+)
+def test_engine_disk_identity(engine, disk):
+    assert trust.disk_for(engine) == disk
+
+
+def test_router_gone_before_identity_retains_disk(tmp_path, monkeypatch):
+    (tmp_path / "settings.json").write_text('{"net":"podnet","size":null,"ram_percent":80,"ca_sha256":"test"}')
+    (tmp_path / "allocation.json").write_text("{}")
+    disk = tmp_path / "fixture-disk"
+    disk.write_bytes(b"saved")
+    monkeypatch.setattr(guest_up, "VM", tmp_path)
+    calls = []
+
+    def call(root, action):
+        calls.append(action)
+        if action == "check":
+            return guest_up.check_guest("podnet", {})
+        return {"network": action}
+
+    monkeypatch.setattr(guest_up, "identity", lambda: pytest.fail("unreachable guest"))
+    monkeypatch.setattr(guest_up, "call", call)
+    monkeypatch.setattr(guest_up, "spawn", lambda _: None)
+    monkeypatch.setattr(guest_up.verify, "verify_kit", lambda *a, **kw: None)
+    result = guest_up.lifecycle(
+        tmp_path, SimpleNamespace(action="up", net=None, size=None, ca_sha256=None, ram_percent=None)
+    )
+    assert result["network"] == "passt" and calls == ["check", "kill", "passt"] and disk.read_bytes() == b"saved"

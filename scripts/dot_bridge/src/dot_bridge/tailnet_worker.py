@@ -514,7 +514,9 @@ class TailscaleApi:
             raise ValueError("Expected one device tag and a boolean persistence setting.")
         body = {
             "capabilities": {
-                "devices": {"create": {"reusable": False, "ephemeral": not persistent, "preauthorized": True, "tags": [tag]}}
+                "devices": {
+                    "create": {"reusable": False, "ephemeral": not persistent, "preauthorized": True, "tags": [tag]}
+                }
             },
             "expirySeconds": int(expiry_s),
             "description": description,
@@ -717,6 +719,7 @@ exec id "$@"
 INSTALL_SCRIPT = r"""set -u
 url=$1; digest=$2; host=$3; tag=$4; relay=$5; stock=$6; furl=${7:-}; fdigest=${8:-}
 p=$HOME/.dtn; k=$HOME/.dtn-k; tb=$HOME/.dtn-tailbridge
+managed_files=${9:-worker}
 umask 077
 echo "HOME_DIR=$HOME"
 for c in curl sha256sum setsid sed tr mktemp; do
@@ -753,6 +756,7 @@ set -- cloud install --ephemeral --persistence none --no-login --prefix "$p" --h
 # A new session: the platform ends the session of each command after it returns.
 setsid -w sh "$tb" "$@" > "$k/install.log" 2>&1 || {
     echo STEP=install; tail -n 2 "$k/install.log" | cut -c1-160 | sed 's/^/LOG=/'; exit 5; }
+if [ "$managed_files" != compute ]; then
 changed=0
 knob='export TS_DEBUG_DERP_WS_CLIENT=true'
 if [ "$stock" = 1 ] && [ "$native_stock" = 0 ] && ! grep -qx "$knob" "$p/environment.sh"; then
@@ -768,6 +772,7 @@ rm -f "$k/id-helper"
 if [ "$changed" = 1 ]; then
     setsid -w sh "$tb" cloud stop --prefix "$p" >/dev/null 2>&1
     setsid -w sh "$tb" cloud start --prefix "$p" >/dev/null 2>&1 || { echo STEP=start; exit 6; }
+fi
 fi
 echo "STATE=$(sh "$tb" cloud status --prefix "$p" 2>/dev/null | sed -n 's/^backend=//p')"
 echo "NATIVE=stock:$native_stock,ids:$native_ids"

@@ -1,6 +1,7 @@
 """Enroll the actual UML guest through its verified SSH session, and retire its recorded device."""
 
 import json
+import re
 import time
 
 from . import compute_session
@@ -32,6 +33,21 @@ def enroll(manager, worker, row, route):
         require(result.returncode == 0, "Guest tailnet operation failed.")
         return result.stdout
 
+    def managed(record, native_ids, stock):
+        from .compute_guest import KIT
+
+        config = dict(files=record.get("managed", {}), helper=tw.ID_HELPER, native_ids=native_ids, stock=stock)
+        code = (KIT / "managed.py").read_text(encoding="utf8")
+        receipts = json.loads(ssh(["python3", "-IB", "-c", code], data=json.dumps(config).encode()))
+        names = {"environment.sh"} if native_ids else {"environment.sh", "ssh-user-bin/id"}
+        require(
+            isinstance(receipts, dict)
+            and set(receipts) == names
+            and all(re.fullmatch("[a-f0-9]{64}", digest) for digest in receipts.values()),
+            "Unverified persistent tailnet files.",
+        )
+        return receipts
+
     status = '"$HOME/.dtn/bin/tailscale" status --json'
     record = member.get("guest_node")
     if record and record.get("node_sha"):
@@ -44,6 +60,32 @@ def enroll(manager, worker, row, route):
             and service._confirm_owned(current["node_id"], host, cfg.tag),
             "UML tailnet node changed.",
         )
+        if "managed" not in record:
+            # Existing installations need capability detection from the pinned installer.
+            facts = (
+                ssh(
+                    [
+                        "sh",
+                        "-c",
+                        'f="$HOME/.dtn-tailbridge"; sha256sum "$f"; '
+                        'grep -q TAILBRIDGE_ID_HELPER "$f" && echo ids; '
+                        'grep -q -- --derp-ws-stock "$f" && echo stock; true',
+                    ]
+                )
+                .decode()
+                .splitlines()
+            )
+            require(
+                facts and facts[0].split()[0] in {cfg.tailbridge_sha256, cfg.fallback_sha256},
+                "Installed tailbridge pin changed.",
+            )
+            native_ids, stock = "ids" in facts, cfg.derp_ws_stock and "stock" not in facts
+        else:
+            native_ids, stock = record["native_ids"], record["stock"]
+        receipts = managed(record, native_ids, stock)
+        local(manager, worker, row)
+        record.update(managed=receipts, native_ids=native_ids, stock=stock)
+        manager._store(worker, row)
         return "joined"
     require(not record, "Unsettled guest enrollment. Reap the recorded lease before another enrollment.")
     devices = api.tagged_devices(cfg.tag)
@@ -54,11 +96,8 @@ def enroll(manager, worker, row, route):
     install = tw.INSTALL_SCRIPT
     if persistent:
         install = install.replace("--ephemeral --persistence none", "--persistence required")
-    ssh(
-        ["sh", "-c", 'umask 077; mkdir -p "$HOME/.dtn-k" && cat > "$HOME/.dtn-k/id-helper" && sync'],
-        data=tw.ID_HELPER.encode(),
-    )
-    ssh(
+    # Compute reconciles compatibility files through verified atomic replacements.
+    installed = ssh(
         [
             "sh",
             "-c",
@@ -70,15 +109,33 @@ def enroll(manager, worker, row, route):
             cfg.tag,
             cfg.control_relay or "",
             "1" if cfg.derp_ws_stock else "0",
-            *((fallback[1], fallback[2]) if fallback else ()),
+            *((fallback[1], fallback[2]) if fallback else ("", "")),
+            "compute",
         ],
         timeout=360,
     )
+    native = re.search(rb"^NATIVE=stock:([01]),ids:([01])$", installed, re.M)
+    require(native, "Unverified tailbridge capabilities.")
+    native_ids = native[2] == b"1"
+    stock = cfg.derp_ws_stock and native[1] == b"0"
+    receipts = managed({}, native_ids, stock)
+    if not native_ids or stock:
+        ssh(
+            [
+                "sh",
+                "-ec",
+                'sh "$HOME/.dtn-tailbridge" cloud stop --prefix "$HOME/.dtn"; '
+                'sh "$HOME/.dtn-tailbridge" cloud start --prefix "$HOME/.dtn"',
+            ]
+        )
     local(manager, worker, row)
     record = {
         "host_sha": tw.sha(host),
         "tag": cfg.tag,
         "persistent": persistent,
+        "managed": receipts,
+        "native_ids": native_ids,
+        "stock": stock,
         "key_expires": time.time() + cfg.key_expiry_s,
     }
     member["guest_node"] = record
@@ -116,6 +173,41 @@ def enroll(manager, worker, row, route):
     record.update(node_sha=tw.sha(current["node_id"]), device_ref=current["node_id"])
     manager._store(worker, row)
     return "joined"
+
+
+def ssh_target(manager, member):
+    """Resolve the enrolled guest via the local tailnet inventory for this session."""
+    import ipaddress
+
+    record = member.get("guest_node") or {}
+    service = workers(manager)
+    peer = service.pc.peer(record.get("node_sha")) or {}
+    name = member["uml_identity"]["name"]
+    require(
+        peer.get("Online") is True
+        and peer.get("ID") == record.get("device_ref")
+        and tw.sha(peer.get("ID") or "") == record.get("node_sha")
+        and peer.get("HostName") == name
+        and tw.sha(name) == record.get("host_sha")
+        and peer.get("Tags") == [record["tag"]],
+        "Enrolled guest is unavailable on this tailnet.",
+    )
+    address = ipaddress.IPv4Address(tw.peer_addr(peer))
+    require(address in ipaddress.ip_network("100.64.0.0/10"), "Invalid enrolled guest address.")
+    return str(address)
+
+
+def prepare_route(manager, worker, row, route):
+    from .compute_admission import remote
+
+    # Forward only on the enrolled tailnet, to the same guest sshd and the same client and host pins.
+    remote(
+        manager,
+        worker,
+        row,
+        route,
+        ["sh", "-c", 'exec "$HOME/.dtn/bin/tailscale" serve --bg --tcp=2222 tcp://127.0.0.1:22'],
+    )
 
 
 def retire(manager, worker, row):

@@ -1,7 +1,11 @@
 #!/bin/sh
 # Run inside the booted UML guest as the normal SSH user. Fail on the first unsuccessful client.
 set -eu
-test -d /sys/block/ubda
+case "${1:-inproc}" in
+    qemu) test -d /sys/block/vda ;;
+    inproc|smp|one) test -d /sys/block/ubda ;;
+    *) exit 1 ;;
+esac
 probe=$(mktemp -d)
 trap 'rm -rf -- "$probe"' EXIT
 url=https://pypi.org/simple/pip/

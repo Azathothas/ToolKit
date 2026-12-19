@@ -50,12 +50,18 @@ def install(path, data):
     if path.resolve() != path or (path.exists() and not path.is_file()):
         raise ValueError("invalid guest configuration path")
     path.parent.mkdir(parents=True, exist_ok=True)
+
     def matches():
         if not path.exists():
             return False
         info = path.lstat()
-        return (stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == os.geteuid()
-                and stat.S_IMODE(info.st_mode) == 0o644 and path.read_bytes() == data)
+        return (
+            stat.S_ISREG(info.st_mode)
+            and info.st_nlink == 1
+            and info.st_uid == os.geteuid()
+            and stat.S_IMODE(info.st_mode) == 0o644
+            and path.read_bytes() == data
+        )
 
     if matches():
         return False
@@ -79,10 +85,15 @@ def install(path, data):
     return True
 
 
+def disk_for(engine):
+    return {"qemu": "vda", "inproc": "ubda", "smp": "ubda", "one": "ubda"}.get(engine)
+
+
 def main():
-    if os.getuid() != 0 or not Path("/sys/block/ubda").is_dir():
+    fingerprint, net, engine, *authorized = sys.argv[1:]
+    disk = disk_for(engine)
+    if not disk or os.getuid() != 0 or not (Path("/sys/block") / disk).is_dir():
         raise ValueError("guest trust setup requires the UML guest")
-    fingerprint, net, *authorized = sys.argv[1:]
     if net not in {"podnet", "passt"}:
         raise ValueError("invalid guest network")
     if authorized:

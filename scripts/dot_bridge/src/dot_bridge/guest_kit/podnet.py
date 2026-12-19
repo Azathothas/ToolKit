@@ -23,12 +23,18 @@ def atomic_data(directory, name, data):
     private_directory(directory)
     with tempfile.NamedTemporaryFile(dir=directory, delete=False) as tmp:
         stage = Path(tmp.name)
+        try:
+            tmp.write(data)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+            tmp.seek(0)
+            if tmp.read() != data:
+                raise OSError("guest file verification failed")
+        except BaseException:
+            stage.unlink(missing_ok=True)
+            raise
     try:
-        with stage.open("wb") as stream:
-            stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
-        if stage.read_bytes() != data:
+        if stage.is_symlink():
             raise OSError("guest file verification failed")
         os.replace(stage, directory / name)
         fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)

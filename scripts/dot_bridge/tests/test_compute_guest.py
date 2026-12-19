@@ -85,6 +85,10 @@ def test_enroll_sends_only_a_one_use_key_to_the_guest_stdin(monkeypatch, persist
 
     def ssh(manager, worker, row, route, argv, **kw):
         calls.append((argv, kw["input"]))
+        if "NATIVE=stock:" in str(argv):
+            return SimpleNamespace(returncode=0, stdout=b"NATIVE=stock:1,ids:1")
+        if argv[0] == "python3":
+            return SimpleNamespace(returncode=0, stdout=json.dumps({"environment.sh": "e" * 64}).encode())
         data = json.dumps({"BackendState": "Running", "Self": {"ID": "node-fixture", "Tags": ["tag:compute"]}})
         return SimpleNamespace(returncode=0, stdout=data.encode())
 
