@@ -11,7 +11,6 @@ reaches only the leases it created, as env_* does.
 """
 
 import shlex
-from typing import Any
 
 from . import compute_calls
 from .errors import BridgeError, ValidationError
@@ -26,7 +25,16 @@ INSTRUCTIONS = (
 )
 # Mirrored in mcp_stdio.DESTRUCTIVE_GATED_TOOLS: on by default on stdio, HTTP needs --enable-destructive-tools.
 DESTRUCTIVE = frozenset(
-    {"compute_up", "compute_exec", "compute_push", "compute_pull", "compute_extend", "compute_down", "env_push", "env_pull"}
+    {
+        "compute_up",
+        "compute_exec",
+        "compute_push",
+        "compute_pull",
+        "compute_extend",
+        "compute_down",
+        "env_push",
+        "env_pull",
+    }
 )
 TOOLS = (
     "compute_up",
@@ -123,7 +131,9 @@ def next_call(argv):
 
 
 def _verdicts(group):
-    return {k: v.get("ok") if isinstance(v, dict) else v for k, v in group.items()} if isinstance(group, dict) else group
+    return (
+        {k: v.get("ok") if isinstance(v, dict) else v for k, v in group.items()} if isinstance(group, dict) else group
+    )
 
 
 def compact(report, code, *, verbose=False, http=False):
@@ -339,7 +349,13 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
         tool_spec(
             "compute_push",
             "Upload a file under the server's file root to the lease; sha256 checked on both sides.",
-            {"lease": LEASE, "local": {"type": "string"}, "remote": {"type": "string"}, "route": route, "timeout_ms": TIMEOUT},
+            {
+                "lease": LEASE,
+                "local": {"type": "string"},
+                "remote": {"type": "string"},
+                "route": route,
+                "timeout_ms": TIMEOUT,
+            },
             ("lease", "local", "remote"),
             destructive,
             h_push,
@@ -401,7 +417,14 @@ def env_parity_specs(dispatcher, tool_spec, ro, destructive):
         return _env_access(dispatcher, args, ctx).pull(str(args["remote"]), local, force=bool(args.get("force")))
 
     return [
-        tool_spec("env_ls", "List a directory in a cloud environment.", {**ENV_TARGET_PROPS, "path": {"type": "string"}}, ("path",), ro, h_ls),
+        tool_spec(
+            "env_ls",
+            "List a directory in a cloud environment.",
+            {**ENV_TARGET_PROPS, "path": {"type": "string"}},
+            ("path",),
+            ro,
+            h_ls,
+        ),
         tool_spec(
             "env_push",
             "Upload a file under the server's file root (chunked, sha256-verified).",
@@ -413,7 +436,12 @@ def env_parity_specs(dispatcher, tool_spec, ro, destructive):
         tool_spec(
             "env_pull",
             "Download a remote file under the server's file root (chunked, sha256-verified).",
-            {**ENV_TARGET_PROPS, "remote": {"type": "string"}, "local": {"type": "string"}, "force": {"type": "boolean"}},
+            {
+                **ENV_TARGET_PROPS,
+                "remote": {"type": "string"},
+                "local": {"type": "string"},
+                "force": {"type": "boolean"},
+            },
             ("remote", "local"),
             destructive,
             h_pull,

@@ -12,7 +12,6 @@ terminal. Files move through that process: `push` and `pull` hash the bytes on b
 import hashlib
 import os
 import re
-import subprocess
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -175,7 +174,8 @@ def run(manager, lease, argv, *, route="auto", timeout_ms=None, output_bytes_cap
 
 
 def _local_mode(path):
-    # A new remote file takes the local permission bits (the executable bit on scripts); Windows has none worth carrying.
+    # A new remote file takes the local permission bits (the executable bit on scripts).
+    # Windows has none worth carrying.
     return format(path.stat().st_mode & 0o777, "o") if os.name != "nt" else ""
 
 

@@ -87,9 +87,7 @@ def ready_lease(f, monkeypatch):
     monkeypatch.setattr(admission, "live_proof", lambda *args: ({"boot_id": "boot-1"}, row["compute"]["grant"]))
     monkeypatch.setattr(session.compute_keys, "binary", lambda name: name)
     monkeypatch.setattr(session.compute_keys, "read_pins", lambda directory: {HANDLE: None})
-    monkeypatch.setattr(
-        session.compute_keys, "directory", lambda *a, **k: nullcontext(SimpleNamespace(path=f.m.home))
-    )
+    monkeypatch.setattr(session.compute_keys, "directory", lambda *a, **k: nullcontext(SimpleNamespace(path=f.m.home)))
     # The guest's identity probe through the exec channel (the fixture's service answers every command alike).
     monkeypatch.setattr(session, "identity", lambda *a: {"boot_id": "boot-1"})
     guest = Guest()
@@ -140,7 +138,9 @@ def test_mcp_only_client_runs_the_compute_flow(lease, monkeypatch):  # noqa: F81
     try:
         init = d.handle_message({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}})["result"]
         assert init["instructions"] == mcp_compute.INSTRUCTIONS
-        names = [t["name"] for t in d.handle_message({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})["result"]["tools"]]
+        names = [
+            t["name"] for t in d.handle_message({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})["result"]["tools"]
+        ]
         assert set(mcp_compute.TOOLS) <= set(names) and set(mcp_compute.ENV_PARITY) <= set(names)
         assert not [n for n in names if not n.startswith(("compute_", "env_"))]
 
