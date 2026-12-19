@@ -1,0 +1,29 @@
+{
+  "_fixture": {
+    "command": "dot_bridge cloudenv list --json"
+  },
+  "status": "complete",
+  "configurations": [
+    {
+      "kind": "configuration",
+      "name": "dot-bridge cloud worker",
+      "state": "ready",
+      "action": "dot_bridge --codex-home profile cloudenv select default",
+      "action_argv": [
+        "dot_bridge",
+        "--codex-home",
+        "profile",
+        "cloudenv",
+        "select",
+        "default"
+      ],
+      "selected": true,
+      "action_effect": "Clear selection",
+      "reason": "The CLI supports deselecting persistent configurations. It has no deletion command.",
+      "action_shell": "powershell",
+      "action_cmd": "dot_bridge --codex-home profile cloudenv select default"
+    }
+  ],
+  "count": 1,
+  "errors": {}
+}

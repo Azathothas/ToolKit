@@ -1,0 +1,35 @@
+{
+  "_fixture": {
+    "command": "dot_activity"
+  },
+  "success": {
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"topics\": [{\"id\": \"topic-1\"}]}"
+      }
+    ],
+    "structuredContent": {
+      "topics": [
+        {
+          "id": "topic-1"
+        }
+      ]
+    },
+    "isError": false
+  },
+  "error": {
+    "content": [
+      {
+        "type": "text",
+        "text": "[validation_error] Unknown option arguments.unexpected_fixture_argument."
+      }
+    ],
+    "structuredContent": {
+      "error": "Unknown option arguments.unexpected_fixture_argument.",
+      "code": "validation_error",
+      "error_code": "validation_error"
+    },
+    "isError": true
+  }
+}

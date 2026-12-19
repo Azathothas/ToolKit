@@ -1,0 +1,7 @@
+{
+  "_fixture": {
+    "command": "dot_bridge env preflight --target pc --json"
+  },
+  "target": "pc",
+  "ready": true
+}

@@ -1,0 +1,6 @@
+{
+  "_fixture": {
+    "command": "dot_bridge exec proxy --print-wiring --json"
+  },
+  "wiring": "# Terminal 1: stock Codex exec-server listener (executes local commands)\ncodex exec-server --listen ws://127.0.0.1:18428\n\n# Terminal 2: dot_bridge loopback recording proxy\ndot_bridge exec proxy --listen 127.0.0.1:18427 --upstream ws://127.0.0.1:18428\n\n# Terminal 3: stock Codex exec-server forwarder (registers PC with cloud)\ncodex exec-server forward --remote https://chatgpt.com/backend-api/codex/exec-server --environment-id ENV_ID --connect ws://127.0.0.1:18427\n\n# Or automatic Desktop integration (set before launching ChatGPT/Codex Desktop):\n#   CODEX_TPP_LOCAL_EXECUTOR_CLI_PATH=<path-to-dot_executor-launcher>"
+}

@@ -1,0 +1,11 @@
+{
+  "_fixture": {
+    "command": "dot_bridge plugins --json"
+  },
+  "plugins": [
+    {
+      "id": "plugin-1",
+      "enabled": false
+    }
+  ]
+}

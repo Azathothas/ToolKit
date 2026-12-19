@@ -1,0 +1,8 @@
+{
+  "_fixture": {
+    "command": "dot_bridge env gc --forget env-00000000000000000000000000000001 --dry-run --json"
+  },
+  "status": "would_forget",
+  "worker": "env-00000000000000000000000000000001",
+  "phase": "stopped"
+}

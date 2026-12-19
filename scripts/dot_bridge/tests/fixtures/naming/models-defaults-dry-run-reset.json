@@ -1,0 +1,10 @@
+{
+  "_fixture": {
+    "command": "dot_bridge models defaults --dry-run --reset --json"
+  },
+  "model": null,
+  "effort": null,
+  "changed": false,
+  "dry_run": true,
+  "operation": "reset"
+}

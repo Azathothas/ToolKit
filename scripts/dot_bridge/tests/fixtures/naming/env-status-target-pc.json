@@ -1,0 +1,11 @@
+{
+  "_fixture": {
+    "command": "dot_bridge env status --target pc --json"
+  },
+  "target": {
+    "kind": "pc",
+    "environment": "e1e933668ad7"
+  },
+  "phase": "running",
+  "status": "connected"
+}

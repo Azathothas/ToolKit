@@ -1,0 +1,36 @@
+{
+  "_fixture": {
+    "command": "dot_computers"
+  },
+  "success": {
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"computers\": [{\"id\": \"pc-1\", \"connected\": true}]}"
+      }
+    ],
+    "structuredContent": {
+      "computers": [
+        {
+          "id": "pc-1",
+          "connected": true
+        }
+      ]
+    },
+    "isError": false
+  },
+  "error": {
+    "content": [
+      {
+        "type": "text",
+        "text": "[validation_error] Unknown option arguments.unexpected_fixture_argument."
+      }
+    ],
+    "structuredContent": {
+      "error": "Unknown option arguments.unexpected_fixture_argument.",
+      "code": "validation_error",
+      "error_code": "validation_error"
+    },
+    "isError": true
+  }
+}

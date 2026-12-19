@@ -1,0 +1,10 @@
+{
+  "_fixture": {
+    "command": "dot_bridge threads --thread-id thread-1 --json"
+  },
+  "id": "dot-1",
+  "display_name": "Example",
+  "scope": "personal",
+  "is_primary": true,
+  "messaging_room_id": "room-1"
+}

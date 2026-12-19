@@ -1,0 +1,23 @@
+{
+  "_fixture": {
+    "command": "dot_bridge watch --max-events 1 --json"
+  },
+  "records": [
+    {
+      "type": "watch_started",
+      "at": "2024-01-02T12:00:00Z",
+      "room_id": null,
+      "route_to_thread": null
+    },
+    {
+      "type": "notice",
+      "at": "2024-01-02T12:00:00Z",
+      "topic": "example",
+      "room_id": "room-1",
+      "offset": 1,
+      "payload": {
+        "text": "hello"
+      }
+    }
+  ]
+}

@@ -1,0 +1,50 @@
+{
+  "_fixture": {
+    "command": "dot_exec_activity"
+  },
+  "success": {
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"thread_id\": \"thread-1\", \"total\": 2, \"events\": [{\"ts\": \"2024-01-02T12:00:00Z\", \"kind\": \"exec\", \"process\": \"p1\", \"tool_call\": \"call-1\", \"command\": \"echo hello\", \"cwd\": \"/project\", \"exited\": true, \"exit_code\": 0}, {\"ts\": \"2024-01-02T12:00:00Z\", \"kind\": \"exit\", \"process\": \"p1\", \"exit_code\": 0}]}"
+      }
+    ],
+    "structuredContent": {
+      "thread_id": "thread-1",
+      "total": 2,
+      "events": [
+        {
+          "ts": "2024-01-02T12:00:00Z",
+          "kind": "exec",
+          "process": "p1",
+          "tool_call": "call-1",
+          "command": "echo hello",
+          "cwd": "/project",
+          "exited": true,
+          "exit_code": 0
+        },
+        {
+          "ts": "2024-01-02T12:00:00Z",
+          "kind": "exit",
+          "process": "p1",
+          "exit_code": 0
+        }
+      ]
+    },
+    "isError": false
+  },
+  "error": {
+    "content": [
+      {
+        "type": "text",
+        "text": "[validation_error] Unknown option arguments.unexpected_fixture_argument."
+      }
+    ],
+    "structuredContent": {
+      "error": "Unknown option arguments.unexpected_fixture_argument.",
+      "code": "validation_error",
+      "error_code": "validation_error"
+    },
+    "isError": true
+  }
+}

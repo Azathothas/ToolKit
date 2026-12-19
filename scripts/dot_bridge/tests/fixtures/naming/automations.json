@@ -1,0 +1,11 @@
+{
+  "_fixture": {
+    "command": "dot_bridge automations --json"
+  },
+  "automations": [
+    {
+      "id": "automation-1",
+      "enabled": true
+    }
+  ]
+}

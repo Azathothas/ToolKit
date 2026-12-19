@@ -1,0 +1,30 @@
+{
+  "_fixture": {
+    "command": "dot_bridge logs review --json"
+  },
+  "since": null,
+  "failures": {
+    "by_stage": {},
+    "top_causes": []
+  },
+  "diagnostic_log": {
+    "path": "profile/.dot_bridge/logs/bridge.log",
+    "files": 0,
+    "levels": {}
+  },
+  "drift_labels": {},
+  "drift": {},
+  "gateway": {
+    "unavailable": "missing"
+  },
+  "desktop": {
+    "files": 0,
+    "unreadable": 0,
+    "composer_blocks": {},
+    "warnings": {},
+    "errors": {}
+  },
+  "codex": {
+    "unavailable": "missing"
+  }
+}

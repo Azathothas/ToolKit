@@ -1,0 +1,60 @@
+{
+  "_fixture": {
+    "command": "dot_bridge workers list --json"
+  },
+  "sources": [],
+  "scan": {
+    "lister": "tbo",
+    "threads": 0,
+    "children": 0,
+    "sources": 0,
+    "errors": {}
+  },
+  "registry": [],
+  "counts": {},
+  "strategies": {
+    "chain": [
+      {
+        "name": "fork",
+        "enabled": true,
+        "last": null
+      },
+      {
+        "name": "fork_full",
+        "enabled": true,
+        "last": null
+      },
+      {
+        "name": "direct_source",
+        "enabled": false,
+        "last": null
+      },
+      {
+        "name": "worker_tool_create",
+        "enabled": false,
+        "last": null
+      },
+      {
+        "name": "prewarm_orbit",
+        "enabled": false,
+        "configured": false,
+        "last": null
+      }
+    ],
+    "billing_basis": {
+      "prewarm_orbit": "client_service_label",
+      "fork": "forked_dot_thread",
+      "fork_full": "forked_dot_thread",
+      "direct_source": "shared_dot_thread",
+      "prewarm": "codex_credits"
+    },
+    "fork_seed": {
+      "mode": "auto",
+      "last": null
+    }
+  },
+  "spares": {
+    "target": 0,
+    "ready": {}
+  }
+}

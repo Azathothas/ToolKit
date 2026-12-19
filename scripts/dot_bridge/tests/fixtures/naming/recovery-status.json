@@ -1,0 +1,6 @@
+{
+  "_fixture": {
+    "command": "dot_bridge recovery status --json"
+  },
+  "items": []
+}

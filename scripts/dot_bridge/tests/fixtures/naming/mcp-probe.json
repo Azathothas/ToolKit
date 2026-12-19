@@ -1,0 +1,14 @@
+{
+  "_fixture": {
+    "command": "dot_bridge mcp-probe --url https://fixture.invalid/mcp --token-file probe-token --json"
+  },
+  "protocol": "2025-06-18",
+  "server": null,
+  "server_spec": null,
+  "skill_spec": "1e9d89932dbe",
+  "skill_matches_server": null,
+  "version": null,
+  "tool_count": 1,
+  "agent_tools": [],
+  "capabilities": null
+}

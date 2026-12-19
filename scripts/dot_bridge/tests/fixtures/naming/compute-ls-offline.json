@@ -1,0 +1,90 @@
+{
+  "_fixture": {
+    "command": "dot_bridge compute ls --offline --json"
+  },
+  "status": "partial",
+  "coverage": {
+    "requested": "offline",
+    "skipped_resource_classes": [
+      "configuration"
+    ],
+    "skipped_observations": [
+      "live worker history",
+      "live environment status"
+    ]
+  },
+  "resources": [
+    {
+      "kind": "agent",
+      "name": "sample",
+      "state": "completed",
+      "action": "agent_close({\"name\":\"sample\",\"expected_generation_id\":\"generation-1\"})",
+      "action_argv": null,
+      "source": "MCP generation",
+      "reason": "Profile agent journal.",
+      "action_tool": {
+        "tool": "agent_close",
+        "arguments": {
+          "name": "sample",
+          "expected_generation_id": "generation-1"
+        }
+      }
+    },
+    {
+      "kind": "slot",
+      "name": "profile",
+      "state": "free",
+      "action": null,
+      "action_argv": null,
+      "source": "reservation",
+      "retry_after_s": 0.0
+    },
+    {
+      "kind": "slot",
+      "name": "account",
+      "state": "free",
+      "action": null,
+      "action_argv": null,
+      "source": "reservation",
+      "retry_after_s": 0.0
+    },
+    {
+      "kind": "gateway_pool",
+      "name": "sample",
+      "state": "configured",
+      "action": "dot_bridge --codex-home profile pool remove sample",
+      "action_argv": [
+        "dot_bridge",
+        "--codex-home",
+        "profile",
+        "pool",
+        "remove",
+        "sample"
+      ],
+      "selected": false,
+      "member_count": 1,
+      "action_shell": "powershell",
+      "action_cmd": "dot_bridge --codex-home profile pool remove sample"
+    },
+    {
+      "kind": "gateway_pool",
+      "name": "team",
+      "state": "configured",
+      "action": "dot_bridge --codex-home profile pool remove team",
+      "action_argv": [
+        "dot_bridge",
+        "--codex-home",
+        "profile",
+        "pool",
+        "remove",
+        "team"
+      ],
+      "selected": false,
+      "member_count": 2,
+      "action_shell": "powershell",
+      "action_cmd": "dot_bridge --codex-home profile pool remove team"
+    }
+  ],
+  "errors": {},
+  "configurations_source": "skipped_offline"
+}

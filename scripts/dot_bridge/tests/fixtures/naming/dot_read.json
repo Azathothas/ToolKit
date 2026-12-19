@@ -1,0 +1,37 @@
+{
+  "_fixture": {
+    "command": "dot_read"
+  },
+  "success": {
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"messages\": [{\"id\": \"message-1\", \"text\": \"Hello\"}], \"cursor\": null}"
+      }
+    ],
+    "structuredContent": {
+      "messages": [
+        {
+          "id": "message-1",
+          "text": "Hello"
+        }
+      ],
+      "cursor": null
+    },
+    "isError": false
+  },
+  "error": {
+    "content": [
+      {
+        "type": "text",
+        "text": "[validation_error] Unknown option arguments.unexpected_fixture_argument."
+      }
+    ],
+    "structuredContent": {
+      "error": "Unknown option arguments.unexpected_fixture_argument.",
+      "code": "validation_error",
+      "error_code": "validation_error"
+    },
+    "isError": true
+  }
+}

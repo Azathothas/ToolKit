@@ -1,0 +1,17 @@
+{
+  "_fixture": {
+    "command": "dot_bridge fleet watch --once --json"
+  },
+  "records": [
+    {
+      "name": "sample",
+      "status": "stopped",
+      "activity": "stopped"
+    },
+    {
+      "name": "sample",
+      "status": "stopped",
+      "activity": "stopped"
+    }
+  ]
+}

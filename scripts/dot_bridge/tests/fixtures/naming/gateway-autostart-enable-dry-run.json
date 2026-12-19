@@ -1,0 +1,13 @@
+{
+  "_fixture": {
+    "command": "dot_bridge gateway autostart enable --dry-run --json"
+  },
+  "profile": "profile",
+  "launcher": "launcher",
+  "name": "sample",
+  "registered": false,
+  "drift": false,
+  "helper": "check.py",
+  "action": "enable",
+  "dry_run": true
+}

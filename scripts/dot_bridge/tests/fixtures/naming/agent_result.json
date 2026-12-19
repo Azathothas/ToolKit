@@ -1,0 +1,65 @@
+{
+  "_fixture": {
+    "command": "agent_result"
+  },
+  "success": {
+    "content": [
+      {
+        "type": "text",
+        "text": "Done."
+      },
+      {
+        "type": "text",
+        "text": "[agent_result] name=sample turn=1 status=completed fallback=False total_chars=5 total_bytes=5 eof=True completion_id=generation-1:1:sample delivery=reread delivery_modes=[] legacy_delivery=redelivered first_delivered_at=2024-01-02T12:00:00Z first_delivered_by=39ea893c8ae4 next_offset=none suggested_action=Delivery complete."
+      }
+    ],
+    "structuredContent": {
+      "text": "Done.",
+      "generation_id": "generation-1",
+      "turn_id": "generation-1:1",
+      "completion_id": "generation-1:1:sample",
+      "name": "sample",
+      "turn": 1,
+      "status": "completed",
+      "route": null,
+      "fallback": false,
+      "backend": "dots",
+      "error_code": null,
+      "requested": "None/None",
+      "total_chars": 5,
+      "total_bytes": 5,
+      "eof": true,
+      "next_offset": null,
+      "error": null,
+      "delivery_modes": [],
+      "unread": false,
+      "undelivered": false,
+      "unread_turns": [],
+      "unread_turn_count": 0,
+      "delivery": "reread",
+      "legacy_delivery": "redelivered",
+      "first_delivered_at": "2024-01-02T12:00:00Z",
+      "first_delivered_by": "39ea893c8ae4",
+      "next_call": null,
+      "suggested_action": "Delivery complete."
+    },
+    "isError": false
+  },
+  "error": {
+    "content": [
+      {
+        "type": "text",
+        "text": "[validation_error] Unknown option arguments.unexpected_fixture_argument.\nerror_stage=validation correlation_id=acacacacacacacacacacacac"
+      }
+    ],
+    "structuredContent": {
+      "error": "Unknown option arguments.unexpected_fixture_argument.",
+      "code": "validation_error",
+      "error_code": "validation_error",
+      "correlation_id": "acacacacacacacacacacacac",
+      "error_stage": "validation",
+      "outcome": "rpc_failure"
+    },
+    "isError": true
+  }
+}

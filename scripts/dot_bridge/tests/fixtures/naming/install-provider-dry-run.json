@@ -1,0 +1,50 @@
+{
+  "_fixture": {
+    "command": "dot_bridge install-provider --dry-run --json"
+  },
+  "results": [
+    {
+      "codex_home": "profile",
+      "config_path": "profile/config.toml",
+      "provider_id": "dot_bridge",
+      "changed": true,
+      "dry_run": true,
+      "action": "install",
+      "config_changed": true,
+      "catalog_changed": false,
+      "set_default": false,
+      "backup_path": null,
+      "entry": {
+        "name": "Dot Bridge",
+        "base_url": "http://127.0.0.1:18426/v1",
+        "model_catalog_url": "http://127.0.0.1:18426/v1/codex/models",
+        "request_max_retries": 4,
+        "stream_max_retries": 6,
+        "stream_idle_timeout_ms": 90000,
+        "wire_api": "responses",
+        "requires_openai_auth": false,
+        "supports_websockets": false,
+        "usage_url": "http://127.0.0.1:18426/v1/codex/usage",
+        "auth": {
+          "command": "tool/dot_bridge.cmd",
+          "args": [
+            "--codex-home",
+            "profile",
+            "gateway",
+            "token"
+          ],
+          "timeout_ms": 45000,
+          "refresh_interval_ms": 1000,
+          "cwd": "tool"
+        }
+      },
+      "local_catalog": {
+        "path": "profile/.dot_bridge/catalog.json",
+        "configured": false,
+        "written": false,
+        "models": null
+      },
+      "profile": "profile"
+    }
+  ]
+}

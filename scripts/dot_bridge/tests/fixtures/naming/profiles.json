@@ -1,0 +1,17 @@
+{
+  "_fixture": {
+    "command": "dot_bridge profiles --json"
+  },
+  "profiles": [
+    {
+      "name": "sample",
+      "codex_home": "profile",
+      "email": null,
+      "aliases": [],
+      "user_data_dir": null,
+      "share_codex_home": false,
+      "is_default": false,
+      "auth_exists": false
+    }
+  ]
+}

@@ -1,0 +1,34 @@
+{
+  "_fixture": {
+    "command": "dot_bridge cloudenv offline show --json"
+  },
+  "live": [
+    {
+      "name": "dot-bridge cloud worker (offline)",
+      "id": "777f8eb5",
+      "owner": true,
+      "provider": "ENVIRONMENT_PROVIDER_CAAS",
+      "share": "ENVIRONMENT_SHARE_SETTINGS_PRIVATE",
+      "status": "ready",
+      "ready": true,
+      "version": "a6d1d4ea",
+      "version_revision": null,
+      "latest_ready_version": "a6d1d4ea",
+      "cwd": "/workspace",
+      "network": "disabled",
+      "install_script_bytes": 0,
+      "start_skill_bytes": 0,
+      "fingerprint": "0a5bee2cc005f991",
+      "secrets": 0,
+      "runtime_requirements": 0,
+      "draft_pending": false
+    }
+  ],
+  "resolves_to": {
+    "config": "777f8eb5",
+    "cwd": "/workspace",
+    "source": "offline:named",
+    "version": "a6d1d4ea",
+    "name": "dot-bridge cloud worker (offline)"
+  }
+}

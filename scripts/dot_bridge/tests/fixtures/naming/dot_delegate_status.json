@@ -1,0 +1,46 @@
+{
+  "_fixture": {
+    "command": "dot_delegate_status"
+  },
+  "success": {
+    "content": [
+      {
+        "type": "text",
+        "text": "Done."
+      },
+      {
+        "type": "text",
+        "text": "[dot_delegate_status] name=sample id=job-1 status=completed"
+      }
+    ],
+    "structuredContent": {
+      "id": "job-1",
+      "mode": "room",
+      "followup_supported": false,
+      "status": "completed",
+      "dot": "Example",
+      "model": "sample",
+      "effort": "medium",
+      "created_at": "2024-01-02T11:58:20+00:00",
+      "finished_at": "2024-01-02T12:00:00+00:00",
+      "name": "sample",
+      "text": "Done.",
+      "complete": false
+    },
+    "isError": false
+  },
+  "error": {
+    "content": [
+      {
+        "type": "text",
+        "text": "[validation_error] Unknown option arguments.unexpected_fixture_argument."
+      }
+    ],
+    "structuredContent": {
+      "error": "Unknown option arguments.unexpected_fixture_argument.",
+      "code": "validation_error",
+      "error_code": "validation_error"
+    },
+    "isError": true
+  }
+}

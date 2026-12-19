@@ -1,0 +1,197 @@
+{
+  "_fixture": {
+    "command": "dot_analytics"
+  },
+  "success": {
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"scope\": {\"max_bytes\": 0, \"max_records\": 0, \"truncated_bytes\": false, \"truncated_rows\": false, \"malformed\": 0, \"duplicate_terminals\": 0, \"conflicting_terminals\": 3, \"conflicting_winners\": 0, \"since\": null, \"first\": \"2024-01-02T11:00:00Z\", \"last\": \"2024-01-02T12:00:00Z\", \"segments\": 1}, \"filters\": {\"since\": null, \"project\": null, \"group_by\": null}, \"totals\": {\"turns\": 1, \"attempts\": 2, \"attempt_statuses\": {\"completed\": 1, \"refused\": 1}, \"loser_tokens\": 0, \"statuses\": {\"completed\": 1, \"refused\": 1}, \"http_exchanges\": 0, \"tool_pauses\": 0, \"interrupted\": 0, \"model_calls\": null, \"unknown_model_call_rows\": 1, \"unknown_usage_rows\": 0, \"partial_usage_rows\": 0, \"measured_input_tokens\": 0, \"latency\": {\"turn\": {\"samples\": 1, \"p50_ms\": 240, \"p95_ms\": 240}, \"http\": {\"samples\": 0, \"p50_ms\": null, \"p95_ms\": null}, \"model\": {\"samples\": 0, \"p50_ms\": null, \"p95_ms\": null}, \"first_output\": {\"samples\": 0, \"p50_ms\": null, \"p95_ms\": null}}, \"refused\": 1, \"completed\": 1, \"failed\": 0, \"cancelled\": 0, \"failovers\": 0, \"throttled_turns\": 0, \"estimated_turns\": 0, \"estimated_tokens\": 0, \"legacy_rows\": 0, \"input_tokens\": 12, \"cached_input_tokens\": null, \"cache_write_tokens\": 0, \"output_tokens\": 5, \"reasoning_tokens\": null, \"unknown_reasoning_rows\": 1, \"total_tokens\": 17, \"cache_hit_rate_pct\": null, \"avg_context_utilization_pct\": null, \"max_context_utilization_pct\": null, \"avg_wall_ms\": 240.0, \"p95_wall_ms\": 240, \"avg_server_duration_ms\": null, \"p95_server_duration_ms\": null, \"server_notices\": {}}, \"probes\": {\"turns\": 0, \"attempts\": 0, \"attempt_statuses\": {}, \"loser_tokens\": 0, \"statuses\": {}, \"http_exchanges\": 0, \"tool_pauses\": 0, \"interrupted\": 0, \"model_calls\": null, \"unknown_model_call_rows\": 0, \"unknown_usage_rows\": 0, \"partial_usage_rows\": 0, \"measured_input_tokens\": 0, \"latency\": {\"turn\": {\"samples\": 0, \"p50_ms\": null, \"p95_ms\": null}, \"http\": {\"samples\": 0, \"p50_ms\": null, \"p95_ms\": null}, \"model\": {\"samples\": 0, \"p50_ms\": null, \"p95_ms\": null}, \"first_output\": {\"samples\": 0, \"p50_ms\": null, \"p95_ms\": null}}, \"refused\": 0, \"completed\": 0, \"failed\": 0, \"cancelled\": 0, \"failovers\": 0, \"throttled_turns\": 0, \"estimated_turns\": 0, \"estimated_tokens\": 0, \"legacy_rows\": 0, \"input_tokens\": 0, \"cached_input_tokens\": null, \"cache_write_tokens\": 0, \"output_tokens\": 0, \"reasoning_tokens\": null, \"unknown_reasoning_rows\": 0, \"total_tokens\": 0, \"cache_hit_rate_pct\": null, \"avg_context_utilization_pct\": null, \"max_context_utilization_pct\": null, \"avg_wall_ms\": null, \"p95_wall_ms\": null, \"avg_server_duration_ms\": null, \"p95_server_duration_ms\": null, \"server_notices\": {}}, \"failures\": {\"by_stage\": {\"validation\": 1}, \"top_causes\": [{\"stage\": \"validation\", \"error_code\": \"validation_error\", \"upstream\": \"local\", \"cause\": \"validation_error\", \"count\": 1, \"suggested_action\": \"An argument or combination is invalid. Check the named fields and retry.\"}]}, \"status\": \"partial\", \"partial_reasons\": [\"unknown_reasoning_rows\", \"conflicting_terminals\"]}"
+      }
+    ],
+    "structuredContent": {
+      "scope": {
+        "max_bytes": 0,
+        "max_records": 0,
+        "truncated_bytes": false,
+        "truncated_rows": false,
+        "malformed": 0,
+        "duplicate_terminals": 0,
+        "conflicting_terminals": 3,
+        "conflicting_winners": 0,
+        "since": null,
+        "first": "2024-01-02T11:00:00Z",
+        "last": "2024-01-02T12:00:00Z",
+        "segments": 1
+      },
+      "filters": {
+        "since": null,
+        "project": null,
+        "group_by": null
+      },
+      "totals": {
+        "turns": 1,
+        "attempts": 2,
+        "attempt_statuses": {
+          "completed": 1,
+          "refused": 1
+        },
+        "loser_tokens": 0,
+        "statuses": {
+          "completed": 1,
+          "refused": 1
+        },
+        "http_exchanges": 0,
+        "tool_pauses": 0,
+        "interrupted": 0,
+        "model_calls": null,
+        "unknown_model_call_rows": 1,
+        "unknown_usage_rows": 0,
+        "partial_usage_rows": 0,
+        "measured_input_tokens": 0,
+        "latency": {
+          "turn": {
+            "samples": 1,
+            "p50_ms": 240,
+            "p95_ms": 240
+          },
+          "http": {
+            "samples": 0,
+            "p50_ms": null,
+            "p95_ms": null
+          },
+          "model": {
+            "samples": 0,
+            "p50_ms": null,
+            "p95_ms": null
+          },
+          "first_output": {
+            "samples": 0,
+            "p50_ms": null,
+            "p95_ms": null
+          }
+        },
+        "refused": 1,
+        "completed": 1,
+        "failed": 0,
+        "cancelled": 0,
+        "failovers": 0,
+        "throttled_turns": 0,
+        "estimated_turns": 0,
+        "estimated_tokens": 0,
+        "legacy_rows": 0,
+        "input_tokens": 12,
+        "cached_input_tokens": null,
+        "cache_write_tokens": 0,
+        "output_tokens": 5,
+        "reasoning_tokens": null,
+        "unknown_reasoning_rows": 1,
+        "total_tokens": 17,
+        "cache_hit_rate_pct": null,
+        "avg_context_utilization_pct": null,
+        "max_context_utilization_pct": null,
+        "avg_wall_ms": 240.0,
+        "p95_wall_ms": 240,
+        "avg_server_duration_ms": null,
+        "p95_server_duration_ms": null,
+        "server_notices": {}
+      },
+      "probes": {
+        "turns": 0,
+        "attempts": 0,
+        "attempt_statuses": {},
+        "loser_tokens": 0,
+        "statuses": {},
+        "http_exchanges": 0,
+        "tool_pauses": 0,
+        "interrupted": 0,
+        "model_calls": null,
+        "unknown_model_call_rows": 0,
+        "unknown_usage_rows": 0,
+        "partial_usage_rows": 0,
+        "measured_input_tokens": 0,
+        "latency": {
+          "turn": {
+            "samples": 0,
+            "p50_ms": null,
+            "p95_ms": null
+          },
+          "http": {
+            "samples": 0,
+            "p50_ms": null,
+            "p95_ms": null
+          },
+          "model": {
+            "samples": 0,
+            "p50_ms": null,
+            "p95_ms": null
+          },
+          "first_output": {
+            "samples": 0,
+            "p50_ms": null,
+            "p95_ms": null
+          }
+        },
+        "refused": 0,
+        "completed": 0,
+        "failed": 0,
+        "cancelled": 0,
+        "failovers": 0,
+        "throttled_turns": 0,
+        "estimated_turns": 0,
+        "estimated_tokens": 0,
+        "legacy_rows": 0,
+        "input_tokens": 0,
+        "cached_input_tokens": null,
+        "cache_write_tokens": 0,
+        "output_tokens": 0,
+        "reasoning_tokens": null,
+        "unknown_reasoning_rows": 0,
+        "total_tokens": 0,
+        "cache_hit_rate_pct": null,
+        "avg_context_utilization_pct": null,
+        "max_context_utilization_pct": null,
+        "avg_wall_ms": null,
+        "p95_wall_ms": null,
+        "avg_server_duration_ms": null,
+        "p95_server_duration_ms": null,
+        "server_notices": {}
+      },
+      "failures": {
+        "by_stage": {
+          "validation": 1
+        },
+        "top_causes": [
+          {
+            "stage": "validation",
+            "error_code": "validation_error",
+            "upstream": "local",
+            "cause": "validation_error",
+            "count": 1,
+            "suggested_action": "An argument or combination is invalid. Check the named fields and retry."
+          }
+        ]
+      },
+      "status": "partial",
+      "partial_reasons": [
+        "unknown_reasoning_rows",
+        "conflicting_terminals"
+      ]
+    },
+    "isError": false
+  },
+  "error": {
+    "content": [
+      {
+        "type": "text",
+        "text": "[validation_error] Unknown option arguments.unexpected_fixture_argument."
+      }
+    ],
+    "structuredContent": {
+      "error": "Unknown option arguments.unexpected_fixture_argument.",
+      "code": "validation_error",
+      "error_code": "validation_error"
+    },
+    "isError": true
+  }
+}

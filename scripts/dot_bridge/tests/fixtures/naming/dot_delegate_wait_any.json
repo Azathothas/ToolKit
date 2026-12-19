@@ -1,0 +1,65 @@
+{
+  "_fixture": {
+    "command": "dot_delegate_wait_any"
+  },
+  "success": {
+    "content": [
+      {
+        "type": "text",
+        "text": "Done."
+      },
+      {
+        "type": "text",
+        "text": "[dot_delegate_wait_any] name=sample id=job-1 status=completed"
+      }
+    ],
+    "structuredContent": {
+      "ready": {
+        "id": "job-1",
+        "mode": "room",
+        "followup_supported": false,
+        "status": "completed",
+        "dot": "Example",
+        "model": "sample",
+        "effort": "medium",
+        "created_at": "2024-01-02T11:58:20+00:00",
+        "finished_at": "2024-01-02T12:00:00+00:00",
+        "name": "sample",
+        "text": "Done.",
+        "complete": false
+      },
+      "remaining": [],
+      "report": {
+        "total": 1,
+        "counts": {
+          "completed": 1
+        },
+        "workers": [
+          {
+            "id": "job-1",
+            "status": "completed",
+            "created_at": "2024-01-02T11:58:20+00:00",
+            "finished_at": "2024-01-02T12:00:00+00:00",
+            "name": "sample"
+          }
+        ]
+      },
+      "unknown": []
+    },
+    "isError": false
+  },
+  "error": {
+    "content": [
+      {
+        "type": "text",
+        "text": "[validation_error] Unknown option arguments.unexpected_fixture_argument."
+      }
+    ],
+    "structuredContent": {
+      "error": "Unknown option arguments.unexpected_fixture_argument.",
+      "code": "validation_error",
+      "error_code": "validation_error"
+    },
+    "isError": true
+  }
+}

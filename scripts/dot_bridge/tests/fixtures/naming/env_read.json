@@ -1,0 +1,54 @@
+{
+  "_fixture": {
+    "command": "env_read"
+  },
+  "success": {
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"target\": {\"kind\": \"dot-workspace\", \"environment\": \"e1e933668ad7\"}, \"path\": \"/workspace/example.txt\", \"bytes\": 5, \"truncated\": false, \"encoding\": \"utf-8\", \"text\": \"Hello\", \"duration_ms\": 0}"
+      }
+    ],
+    "structuredContent": {
+      "target": {
+        "kind": "dot-workspace",
+        "environment": "e1e933668ad7"
+      },
+      "path": "/workspace/example.txt",
+      "bytes": 5,
+      "truncated": false,
+      "encoding": "utf-8",
+      "text": "Hello",
+      "duration_ms": 0
+    },
+    "isError": false
+  },
+  "error": {
+    "content": [
+      {
+        "type": "text",
+        "text": "[validation_error] Unknown option arguments.unexpected_fixture_argument."
+      }
+    ],
+    "structuredContent": {
+      "error": "Unknown option arguments.unexpected_fixture_argument.",
+      "code": "validation_error",
+      "error_code": "validation_error"
+    },
+    "isError": true
+  },
+  "pc_refusal": {
+    "content": [
+      {
+        "type": "text",
+        "text": "[environment_unsupported] The PC target offers status and info only. Exec, read and write on this PC through the cloud relay would bypass the desktop app's guard and the Plane 3 recorder; run local commands locally."
+      }
+    ],
+    "structuredContent": {
+      "error": "The PC target offers status and info only. Exec, read and write on this PC through the cloud relay would bypass the desktop app's guard and the Plane 3 recorder; run local commands locally.",
+      "code": "environment_unsupported",
+      "error_code": "environment_unsupported"
+    },
+    "isError": true
+  }
+}

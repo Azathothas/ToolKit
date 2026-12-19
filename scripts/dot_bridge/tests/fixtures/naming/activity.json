@@ -1,0 +1,10 @@
+{
+  "_fixture": {
+    "command": "dot_bridge activity --json"
+  },
+  "topics": [
+    {
+      "id": "topic-1"
+    }
+  ]
+}

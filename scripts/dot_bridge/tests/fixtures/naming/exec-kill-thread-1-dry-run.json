@@ -1,0 +1,16 @@
+{
+  "_fixture": {
+    "command": "dot_bridge exec kill thread-1 --dry-run --json"
+  },
+  "thread_id": "thread-1",
+  "tool_call_id": null,
+  "dry_run": true,
+  "matched_pids": [
+    4200
+  ],
+  "killed_pids": [],
+  "protocol": {
+    "processes": [],
+    "available": true
+  }
+}

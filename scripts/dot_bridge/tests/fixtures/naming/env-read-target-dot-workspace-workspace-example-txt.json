@@ -1,0 +1,15 @@
+{
+  "_fixture": {
+    "command": "dot_bridge env read --target dot-workspace /workspace/example.txt --json"
+  },
+  "target": {
+    "kind": "dot-workspace",
+    "environment": "e1e933668ad7"
+  },
+  "path": "/workspace/example.txt",
+  "bytes": 5,
+  "truncated": false,
+  "encoding": "utf-8",
+  "text": "Hello",
+  "duration_ms": 0
+}

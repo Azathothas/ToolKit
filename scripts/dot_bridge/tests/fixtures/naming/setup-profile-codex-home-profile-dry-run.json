@@ -1,0 +1,20 @@
+{
+  "_fixture": {
+    "command": "dot_bridge setup-profile --codex-home profile --dry-run --json"
+  },
+  "changed": true,
+  "status": "would update",
+  "changes": [
+    "MCP",
+    "skill",
+    "AGENTS.md"
+  ],
+  "dry_run": true,
+  "notices": [
+    "Sign in first. Cloud setup will retry at launch or on first use."
+  ],
+  "backend": "codex",
+  "signed_in": false,
+  "exposeMaxModels": false,
+  "catalog_pending": false
+}

@@ -1,0 +1,16 @@
+{
+  "_fixture": {
+    "command": "dot_bridge exec output call-1 --json"
+  },
+  "tool_call_id": "call-1",
+  "found": true,
+  "thread_id": "thread-1",
+  "process": "p1",
+  "command": "echo hello",
+  "cwd": "/project",
+  "exited": true,
+  "exit_code": 0,
+  "stdout": "",
+  "stderr": "",
+  "truncated": false
+}
