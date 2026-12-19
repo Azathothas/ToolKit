@@ -52,7 +52,7 @@ QUEUE_TIMEOUT_DEFAULT_S = 300
 # A managed tool loop runs much longer than a text answer (QA round 3: slow turns died at 240 s).
 MANAGED_TIMEOUT_DEFAULT_S = 900
 SPAWN_TIMEOUT_MAX_S = 1800
-TIMEOUT_DESCRIPTION = "Model seconds after staging/admission."
+TIMEOUT_DESCRIPTION = "Model seconds after start."
 TURN_CLOCK = (
     "The timeout starts at admission or after staging, whichever comes later. "
     "It sets an approximate limit on model time. Cancellation and cleanup can take longer."
@@ -342,7 +342,7 @@ def spawn_description() -> str:
     from .worker_plane import fork_concurrency
 
     return (
-        f"Dot credits (Codex workers opt-in): {'+'.join(SOLO_INPUTS)} or {BATCH_INPUT} (<first assignment>-batch). "
+        f"Start Dot workers (Dot credits) or opt-in Codex workers. {'+'.join(SOLO_INPUTS)} or {BATCH_INPUT} (<first assignment>-batch). "
         f"{MAX_ASSIGNMENTS}/spawn, {MAX_RUNNING_WORKERS} running/session, "
         f"{fork_concurrency()} forking/profile. Retry: request_key."
     )
@@ -359,8 +359,8 @@ def client_platform() -> str:
 
 
 TURN_RULE = "Turn numbers count across the batch."
-SEND_DESCRIPTION = "Send turn. Optional request_key."
-LIST_DESCRIPTION = "Workers and unread turns."
+SEND_DESCRIPTION = "Send turn (request_key optional)."
+LIST_DESCRIPTION = "List workers and unread turns."
 
 
 WAIT_PREVIEW_CHARS = 160
@@ -368,7 +368,7 @@ WAIT_TEXT_DESCRIPTION = "false: UTF-8 total_bytes."
 
 
 def wait_description() -> str:
-    return "Pending text pages. UTF-8 total_bytes."
+    return "Collect text pages. UTF-8 total_bytes."
 
 
 # These decisions must survive both structured and text-only compact projections.
@@ -513,9 +513,9 @@ RESULT_DESCRIPTION = _RESULT_OPTIONS + "Save full_answer/page_only. Check eof/ha
 REMOTE_RESULT_DESCRIPTION = (
     _RESULT_OPTIONS + "file_output_disabled? Get extract_files content. Save full_answer/page_only."
 )
-ADOPT_DESCRIPTION = "Adopt an orphan."
+ADOPT_DESCRIPTION = "Take over orphan."
 CLOSE_DESCRIPTION = "Close and archive."
-CAPABILITIES_DESCRIPTION = "Check models and roots. refresh=true."
+CAPABILITIES_DESCRIPTION = "Check models/roots. refresh=true."
 
 
 def fork_observations(ledger):
@@ -585,16 +585,16 @@ def server_instructions(
         else "Check roots before writing. "
     )
     guide = (
-        "Dot workers or opt-in Codex workers. Dot credits are the default. "
+        "Dot credits are the default. "
         + codex
         + "Check agent_capabilities (managed: refresh=true). "
         + files
-        + f"agent_spawn: {MAX_ASSIGNMENTS} assignments max. "
+        + f"{MAX_ASSIGNMENTS}/agent_spawn. "
         f"Bridge limit: {MAX_RUNNING_WORKERS} running workers in one MCP session. "
-        f"{fork_concurrency()} forks/profile across processes. Queue ranks per session. ETA needs samples. "
+        f"{fork_concurrency()} forks/profile across processes. Session queue ranks. Sampled ETA. "
         f"agent_wait \u2264{max_wait}s. needs_input: agent_send. "
         f"agent_result: {page_chars} characters/page. "
-        "Verify route/fallback/settings. agent_adopt after exit. Export before agent_close."
+        "Verify route and settings. agent_adopt after exit. Export before agent_close."
     )
     return INDEX + "\n" + guide if tool_set == "full" else guide
 

@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close Dot workers or opt-in Codex workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=f3a7d92635fc0c8f8aef5f572acaddd5ae224981d3d12f87164d7de464a4f5ef -->
+<!-- bridge-sha256: PinnedSha256=aa5a86805a1e649d8f83d06bdf00367ca92900d25aa2b029cd1fe9c93a98f230 -->
 
 # dot-bridge
 
@@ -504,7 +504,7 @@ Check `status` on short receipts. Detailed failures give `error_code`. Refusals 
 ## Version
 
 <!-- agent_spec:begin stamp -->
-Tool spec `5294e23d9694`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
+Tool spec `32f68809337d`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
 <!-- agent_spec:end stamp -->
 
 By default, `agent_wait` includes answer pages, which can consume thousands of characters of context. Pass `include_text=false` for a short preview and read the answer with `agent_result`. If a receipt lists `files_incomplete`, use `allow_partial=true` with `extract_files` to recover files that open and close cleanly at the top level. Content inside a malformed or incomplete block is skipped. Execute `repair_call` to request the rest.
@@ -537,7 +537,7 @@ Text clients get the refusal code, stage and correlation. Check any retry fields
 
 ### agent_adopt
 
-`Adopt an orphan.`
+`Take over orphan.`
 
 While the owner lock remains held, recheck `agent_list` after one second. Once orphaned, call `agent_adopt` with the parent name. The bridge checks each interrupted turn and assignment. Use `agent_wait` while recovery follows active work.
 
@@ -569,7 +569,7 @@ Check availability for `expected_generation_id, name`.
 
 ### agent_capabilities
 
-`Check models and roots. refresh=true.`
+`Check models/roots. refresh=true.`
 
 The default reply covers direct workers. Check `status`, `unknown` and `stale` for incomplete checks.
 
@@ -623,7 +623,7 @@ Check availability for `abandon, clear_fork_cleanup, discard_unread, expected_ge
 
 ### agent_list
 
-`Workers and unread turns.`
+`List workers and unread turns.`
 
 inputs_ready covers file staging only. It can be true before startup when you send no files. Before execution, check agent_list. Wait for exec_ready=true and inputs_ready=true.
 
@@ -745,7 +745,7 @@ Check availability for `ack, all, allow_partial, dest, expected_completion_id, e
 
 ### agent_send
 
-`Send turn. Optional request_key.`
+`Send turn (request_key optional).`
 
 Suppose helpers `edge` and `copy` finished their first turn together. Each send returns a batch turn number (`turn_scope=batch`). Keep each helper name with the returned `turn`.
 
@@ -772,7 +772,7 @@ Check availability for `expected_generation_id, files, force, interrupt, message
 
 ### agent_spawn
 
-`Dot credits (Codex workers opt-in): name+prompt or assignments (<first assignment>-batch). 4/spawn, 8 running/session, 2 forking/profile. Retry: request_key.`
+`Start Dot workers (Dot credits) or opt-in Codex workers. name+prompt or assignments (<first assignment>-batch). 4/spawn, 8 running/session, 2 forking/profile. Retry: request_key.`
 
 Use paths or inline objects for `files`. Worker network access is proxied unless disabled.
 
@@ -810,7 +810,7 @@ Check availability for `allow_writes, assignments, backend, context_window, effo
 
 ### agent_wait
 
-`Pending text pages. UTF-8 total_bytes.`
+`Collect text pages. UTF-8 total_bytes.`
 
 After 60 seconds without a worker event following admission, `stream_status=no_events` flags silence. The turn can still finish. Its execution deadline stays in force. Check `counts` for completed, failed and cancelled members. `failed` includes `outputs_incomplete`. Count `needs_input` separately. Ignore questions with `question_current=false`.
 
