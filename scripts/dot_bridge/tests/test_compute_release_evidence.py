@@ -26,14 +26,17 @@ def test_default_launch_requires_enrollment(lease, monkeypatch):
     monkeypatch.setattr(lease.m, "start", start)
     admission.launch(lease.m, _build_parser().parse_args(["compute", "up"]))
     member = start.call_args.kwargs["compute_request"]
-    service = Mock()
-    service.require_api.side_effect = node.tw.TailnetCredentialError(
-        "oauth_file_not_configured", "Configure the OAuth file."
-    )
-    monkeypatch.setattr(node, "workers", lambda _: service)
-    check = admission.observe(lambda: node.enroll(lease.m, HANDLE, {"compute": member}, "portal"))
-    assert not admission.guest_checks_pass(member, {"guest_tls": {"ok": True}, "guest_tailnet": check})
-    assert "OAuth" in check["detail"]
+    monkeypatch.setattr(node.tw.TailnetConfig, "from_env", lambda: node.tw.TailnetConfig())
+    row = admitted_row(lease, guest_options=member["guest_options"], admission="certifying")
+    check = admission.observe(lambda: node.enroll(lease.m, HANDLE, row, "portal"))
+    row["compute"]["checks"].update(guest_tls={"ok": True}, guest_tailnet=check)
+    lease.m._store(HANDLE, row)
+    monkeypatch.setattr(admission, "live_proof", lambda *_: ({"boot_id": "boot-1"}, row["compute"]["grant"]))
+    committed = admission.commit(lease.m, HANDLE, lease.m.record(HANDLE))
+    result = admission.derive(lease.m, HANDLE, committed)
+    assert result["state"] == "degraded" and result["ssh_argv"] is None
+    assert "DOT_BRIDGE_TS_CREDENTIAL_FILE" in result["detail"]
+    assert result["next_argv"][-3:] == ["up", "--resume", HANDLE]
 
 
 @pytest.mark.parametrize(
