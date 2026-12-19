@@ -375,6 +375,9 @@ def projection(home, worker, row):
         out["execution_target"] = "uml"
         out["guest_name"] = (member.get("uml_identity") or {}).get("name")
         out["guest_network"] = member.get("guest_net")
+        for name in ("host_setup", "host_route"):
+            if name in member:
+                out[name] = member[name]
     if "ttl_seconds" in member and isinstance(member.get("grant"), (int, float)):
         deadline = min(member["grant"], row["create_at"] + member["ttl_seconds"])
         if "deadline_warnings" in member:

@@ -250,7 +250,18 @@ def setup(manager, worker, row):
         compute_guest.setup(manager, worker, row, platform_key)
         if legacy_guest_relay(row["compute"]):
             return
-        return setup_container(manager, worker, row, platform_key, host_plane=True)
+        from .compute_admission import FAILURES
+
+        try:
+            setup_container(manager, worker, row, platform_key, host_plane=True)
+        except FAILURES as exc:
+            local(manager, worker, row)
+            row["compute"]["host_setup"] = {"ok": False, "reason": type(exc).__name__}
+        else:
+            row["compute"]["host_setup"] = {"ok": True}
+        row["compute"].pop("host_route", None)
+        manager._store(worker, row)
+        return
     return setup_container(manager, worker, row, access(manager, worker, row))
 
 
@@ -299,13 +310,13 @@ def setup_container(manager, worker, row, platform_key, *, host_plane=False):
         "pid": seen["pid"],
         "birth": seen["birth"],
     }
-    row["compute"]["platform_port22_wildcard"] = seen.get("platform_port22_wildcard")
     field = "host_ssh" if host_plane else "ssh"
     previous = row["compute"].get(field)
     if host_plane and previous:
         require(previous["host_key"] == host, "Container SSH key changed.")
         previous = None
     require(previous is None or all(previous.get(k) == v for k, v in observed.items()), "Lease SSH identity changed.")
+    row["compute"]["platform_port22_wildcard"] = seen.get("platform_port22_wildcard")
     row["compute"][field] = {**(previous or {}), **observed}
     manager._store(worker, row)
 
@@ -457,7 +468,7 @@ def proxy(manager, host, *, host_plane=False):
     """Body of `compute proxy HOST`: bridge this process's stdio to the lease relay over the portal."""
     from .compute_admission import authorize
 
-    worker, row = authorize(manager, host, purpose="proxy")
+    worker, row = authorize(manager, host, purpose="host-proxy" if host_plane else "proxy")
     info = row["compute"].get("ssh") or {}
     require(isinstance(info.get("origin"), str), "Lease portal is not started.")
     with compute_keys.directory(manager.home, worker) as directory:

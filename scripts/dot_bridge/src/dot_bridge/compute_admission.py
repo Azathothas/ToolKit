@@ -451,7 +451,7 @@ def stamp(member, worker, seen):
 
 # --- tickets: scoped access for the certifying admission pass and for one proven wrapper session ------------
 
-TICKET_TTL_S = {"certify": 1800, "session": 120, "export": 120}
+TICKET_TTL_S = {"certify": 1800, "session": 120, "host": 120, "export": 120}
 FRESH_LIVE_S = 60
 
 
@@ -641,6 +641,26 @@ def _authorize(manager, host, purpose):
         require(member.get("routes", {}).get("portal", {}).get("ok"), "No verified export portal.")
         return worker, row
     require(row["state"] == "running", "Compute lease is unavailable.")
+    if purpose == "host-proxy":
+        if entry and entry["kind"] == "host":
+            require(member.get("host_ssh") and member.get("host_setup", {}).get("ok", True), "Host listener changed.")
+            return worker, row
+        require(not token, "Host session ticket expired or was revoked.")
+        from types import SimpleNamespace
+
+        connect_host(manager, worker, SimpleNamespace(route="portal", as_json=True))
+        current = manager.record(worker)
+        require(
+            current
+            and current.get("state") == "running"
+            and current["compute"].get("host_ssh") == member.get("host_ssh")
+            and current["compute"].get("ssh", {}).get("origin") == member["ssh"].get("origin")
+            and current["compute"].get("host_route", {}).get("ok")
+            and not current["compute"].get("replaced"),
+            "Host lease changed.",
+        )
+        local(manager, worker, current)
+        return worker, current
     if entry and entry["kind"] == "certify" and member.get("admission") in ("certifying", "admitted"):
         return worker, row
     require(session_admitted(member), "Lease admission incomplete.")
@@ -1110,11 +1130,91 @@ def launch(manager, args):
         return out, 1
 
 
+def connect_host(manager, worker, args):
+    """Verify the host listener and actually reach it with its own SSH pin, even for a plan."""
+    from .compute_draft import access
+
+    with operation(manager, worker):
+        row = manager.record(worker)
+        require(row and row.get("state") == "running" and args.route in ("auto", "portal"), "No container route.")
+        member = row["compute"]
+        require(member.get("admitted_at") or member.get("admission") == "admitted", "Initial admission incomplete.")
+        endpoint = member.get("host_ssh")
+        require(
+            endpoint and member.get("host_setup", {}).get("ok", True) and not member.get("replaced"),
+            "Container listener is unverified.",
+        )
+        access(manager, worker, row)
+        control = {k: v for k, v in member.items() if k != "guest_options"}
+        compute_session.identity(manager, {**row, "compute": {**control, "ssh": endpoint}}, worker)
+        require(compute_session.origin(manager, row) == member["ssh"].get("origin"), "Container portal changed.")
+        grant = compute_lifecycle.grant_deadline(manager, row)
+        life = compute_lifecycle.lifetime(row["create_at"], member["ttl_seconds"], grant, time.time())
+        require(
+            not life["short_grant"] and life["remaining_seconds"] > compute_lifecycle.checkpoint_margin(row),
+            "Insufficient container lease lifetime.",
+        )
+        local(manager, worker, row)
+        token = issue(member, "host")
+        entry = member["tickets"][_digest(token)]
+        entry["expires"] = min(
+            entry["expires"],
+            grant - compute_lifecycle.checkpoint_margin(row),
+            row["create_at"] + member["ttl_seconds"] - compute_lifecycle.checkpoint_margin(row),
+        )
+        manager._store(worker, row)
+
+        def probe_host():
+            login = compute_session.ssh(
+                manager, worker, row, "portal", ["id", "-un"], host_plane=True, capture_output=True, timeout=20
+            )
+            require(login.returncode == 0 and login.stdout.strip() == b"agent", "Container portal login failed.")
+
+        with compute_session.ticket(token):
+            observation = observe(probe_host)
+        local(manager, worker, row)
+        member["host_route"] = observation
+        if args.as_json or not observation["ok"]:
+            member["tickets"].pop(_digest(token), None)
+        manager._store(worker, row)
+        require(observation["ok"], "Container portal login failed.")
+        out = compute_lifecycle.projection(manager.home, worker, row)
+        argv = [*prefix(manager), "ssh", worker, "--host", "--route", "portal"]
+        out.update(
+            **life,
+            execution_target="container",
+            state="ready",
+            reason="ready",
+            route_requested=args.route,
+            route_chosen="portal",
+            routes={"portal": observation},
+            ssh_argv=argv,
+            next_argv=argv,
+        )
+    if args.as_json:
+        return out, 0
+    with compute_session.ticket(token):
+        current = manager.record(worker)
+        require(current == row, "Container lease changed.")
+        local(manager, worker, current)
+        require(
+            min(grant, current["create_at"] + member["ttl_seconds"])
+            > time.time() + compute_lifecycle.checkpoint_margin(current),
+            "Insufficient container lease lifetime.",
+        )
+        proc = compute_session.ssh(
+            manager, worker, current, "portal", args.remote_command, host_plane=True, tty=not args.remote_command
+        )
+    return None, proc.returncode
+
+
 def connect(manager, args):
     worker = compute_session.resolve_handle(manager, args.handle)
     out = compute_lifecycle.result(manager.home, worker, state="refused", reason="unverified_lease")
     derived = None
     try:
+        if getattr(args, "host", False):
+            return connect_host(manager, worker, args)
         with operation(manager, worker):
             row = manager.record(worker)
             require(row and row.get("state") == "running", "Compute lease is unavailable.")
@@ -1130,14 +1230,6 @@ def connect(manager, args):
             snapshot = {**row, "compute": {**member, "grant": grant, "route_requested": args.route}}
             derived = derive(manager, worker, snapshot)
             out = derived
-            if getattr(args, "host", False):
-                require(member.get("host_ssh") and args.route in ("auto", "portal"), "No verified container SSH route.")
-                derived["execution_target"] = "container"
-                if derived["ssh_argv"]:
-                    derived["ssh_argv"] = [*prefix(manager), "ssh", worker, "--host", "--route", "portal"]
-                    derived["route_chosen"] = "portal"
-                    derived["next_argv"] = derived["ssh_argv"]
-                derived["attach_argv"] = None
             require(out["ssh_argv"], "Insufficient lifetime or no verified SSH route.")
             token = None if args.as_json else issue(member, "session")
             if token:
@@ -1195,7 +1287,6 @@ def attach_or_run(manager, worker, member, grant, route, args):
         current
         and current.get("state") == "running"
         and current["compute"].get("ssh") == member["ssh"]
-        and current["compute"].get("host_ssh") == member.get("host_ssh")
         and current["compute"].get("routes") == member["routes"]
         and session_admitted(current["compute"])
         and not current["compute"].get("replaced"),
@@ -1209,9 +1300,6 @@ def attach_or_run(manager, worker, member, grant, route, args):
     )
     attach = args.compute_action == "attach"
     command = ["tmux", "attach-session", "-t", "=main"] if attach else args.remote_command
-    host_plane = getattr(args, "host", False)
-    if host_plane:
-        require(member.get("host_ssh") and route == "portal", "No verified container SSH route.")
     proc = compute_session.ssh(
         manager,
         worker,
@@ -1219,6 +1307,5 @@ def attach_or_run(manager, worker, member, grant, route, args):
         route,
         command,
         tty=attach or not command,
-        **({"host_plane": True} if host_plane else {}),
     )
     return None, proc.returncode

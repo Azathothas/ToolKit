@@ -110,6 +110,41 @@ def test_terminal_join_uses_registration_evidence(lease, monkeypatch, same):
         service._delete_node.assert_not_called()
 
 
+def test_host_setup_failure_preserves_guest(lease, monkeypatch):
+    lease.row["compute"]["guest_options"] = {}
+    lease.m._store(HANDLE, lease.row)
+    monkeypatch.setattr(session, "access", Mock(return_value="platform"))
+    setup = Mock()
+    monkeypatch.setattr(guest, "setup", setup)
+    monkeypatch.setattr(session, "setup_container", Mock(side_effect=ConnectionError("host down")))
+    session.setup(lease.m, HANDLE, lease.row)
+    setup.assert_called_once()
+    assert lease.m.record(HANDLE)["compute"]["host_setup"]["ok"] is False
+
+
+@pytest.mark.parametrize("host_ok,guest_ok", [(False, True), (True, False)])
+def test_host_plan_observes_its_own_route(lease, monkeypatch, host_ok, guest_ok):
+    from dot_bridge import compute_draft as draft
+
+    row = admitted_row(lease)
+    m = row["compute"]
+    m.update(host_ssh={"port": 1234}, guest_options={}, guest_node={"node_sha": "fixture"})
+    m["routes"].update(portal={"ok": guest_ok}, tailnet={"ok": True})
+    m["checks"].update(guest_tls={"ok": True}, guest_tailnet={"ok": True})
+    lease.m._store(HANDLE, row)
+    monkeypatch.setattr(admission, "prove", lambda *_: m["grant"])
+    monkeypatch.setattr(draft, "access", Mock())
+    monkeypatch.setattr(session, "identity", Mock())
+    monkeypatch.setattr(session, "origin", lambda *_: m["ssh"]["origin"])
+    monkeypatch.setattr(life, "grant_deadline", lambda *_: m["grant"])
+    ssh = Mock(return_value=SimpleNamespace(returncode=0 if host_ok else 255, stdout=b"agent"))
+    monkeypatch.setattr(session, "ssh", ssh)
+    args = SimpleNamespace(handle=HANDLE, route="auto", host=True, as_json=True)
+    out, code = admission.connect(lease.m, args)
+    assert (code == 0) == host_ok and bool(out["ssh_argv"]) == host_ok
+    assert ssh.call_args.kwargs["host_plane"]
+
+
 @pytest.mark.parametrize("existing", [True, False])
 def test_start_old_portal_uses_private_handoff_only_on_first_use(lease, monkeypatch, existing):
     from contextlib import nullcontext
