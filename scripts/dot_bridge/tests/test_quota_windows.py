@@ -1,14 +1,16 @@
 # SPDX-License-Identifier: 0BSD
 import json
-from unittest.mock import Mock
+
+from test_fix34_h3b import invoke
+from test_fix34_h3b import services as services
 
 from dot_bridge import status
-from dot_bridge.analytics import AnalyticsLedger, QuotaInspector
 from dot_bridge.cli import main
 
 
-def test_windows_and_cached_display(tmp_path, capsys):
-    backend, asb = Mock(), Mock()
+def test_windows_and_cached_display(tmp_path, capsys, services):
+    backend, asb = services
+    backend.get_rate_limit_reset_credits.return_value = {}
     backend.get_last_codex_rate_limit_headers.return_value = ({}, 0)
     backend.get_usage.return_value = {
         "rate_limit": {
@@ -20,13 +22,14 @@ def test_windows_and_cached_display(tmp_path, capsys):
     asb.read_account_rate_limits.return_value = {
         "rateLimits": {"primary": {"usedPercent": None, "windowDurationMins": None}}
     }
-    snap = QuotaInspector(backend, asb, AnalyticsLedger(tmp_path)).snapshot()
+    code, snap = invoke(tmp_path, capsys, "quota")
+    assert code == 0
     summary = snap["codex"]
     assert summary["window_5h"] == dict(used_percent=0, resets_at="2034-12-31T00:00:00Z", limit_reached=False)
     assert summary["window_week"] == dict(used_percent=100, resets_at="2035-01-01T00:00:00Z", limit_reached=True)
     assert summary["limit_reached"] and summary["asb_nulls"]
     assert status._codex_summary(tmp_path)["limit_reached"]
-    for command in ("doctor", "status"):
+    for command in ("quota", "doctor", "status"):
         main(["--codex-home", str(tmp_path), command])
         output = capsys.readouterr().out
         assert "5h 0%" in output and "weekly 100%" in output

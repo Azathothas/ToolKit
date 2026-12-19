@@ -1518,6 +1518,12 @@ def _emit_quota_report(report, as_json):
         cached = report.get("codex_quota", {})
         when = f" (cached {cached['fetched_at']})" if cached.get("cached") else ""
         print(f"Codex quota{when}  {codex_text(report['codex'])}")
+        dot = report.get("dot") or report.get("dot_quota") or {}
+        if workspace := dot.get("workspace"):
+            print(workspace["message"])
+        worker = dot.get("planes", {}).get("worker", {})
+        if worker.get("probe_due"):
+            print(f"Dot worker probe due. Run {worker['probe_command']} for this profile.")
     _emit(report, as_json=as_json)
 
 

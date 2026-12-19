@@ -2016,7 +2016,7 @@ def attach_usage_sources(report, backend, *, history, breakdown, prefix="", reda
 def _asb_nulls(asb):
     limits = asb.get("rateLimits", asb) if isinstance(asb, dict) else None
     if not isinstance(limits, dict):
-        return False
+        return isinstance(asb, dict) and "rateLimits" in asb and limits is None
     return any(
         field in window and window[field] is None
         for slot in ("primary", "secondary")

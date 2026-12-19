@@ -1,6 +1,5 @@
-import json
-
 # SPDX-License-Identifier: 0BSD
+import json
 from unittest.mock import Mock
 
 import pytest
@@ -33,6 +32,7 @@ def test_expired_refusal_is_actionable(tmp_path, clock, signed_in):
         with limits.request():
             limits.admit(tmp_path, claim=True)
             assert not limits.snapshot(tmp_path)["planes"]["worker"]["probe_due"]
+            assert limits.snapshot(tmp_path)["state"] == "probing"
 
 
 def test_workspace_refusal(tmp_path, clock, monkeypatch):

@@ -442,7 +442,8 @@ def _workspace(home, data, now):
         profiles = discover_profiles()
     except (AuthError, ValidationError, ValueError, OSError):
         return {}
-    if not identity(current):
+    current_pair = identity(current)
+    if not current_pair or hashlib.sha256(current_pair.encode()).hexdigest()[:16] != data["member"]:
         return {}
     account = current.account_id.strip().casefold()
     members = {data["member"]: data}
@@ -731,6 +732,8 @@ def _plane(home, rows, plane, code, now):
         result.update(_state(home, key, code, now))
     elif code == WORKER and last > success and MAX_LOCAL_BLOCK_SECONDS <= now - last <= 86400:
         result["probe_due"] = True
+    if result.get("probe_owner") and result["state"] == "unknown":
+        result["state"] = "probing"
     if result.get("probe_due"):
         result["probe_command"] = "dot_bridge workers probe"
         if result["state"] == "unknown":
@@ -810,7 +813,7 @@ def snapshot(home, *, now=None, records=None):
     planes, rows = _planes(home, now, since="7d", scope=scope, records=records)
     refused = [p for p in planes.values() if p["state"] == "refused"]
     states = {p["state"] for p in planes.values()}
-    overall = "probe_due" if "probe_due" in states else "served" if "served" in states else "unknown"
+    overall = next((s for s in ("refused", "probing", "probe_due", "served") if s in states), "unknown")
     active = None
     try:
         root = home / ".dot_bridge" / "workers" / "registry.json"
@@ -823,7 +826,7 @@ def snapshot(home, *, now=None, records=None):
         provider="Dot",
         **_workspace(home, planes["worker"], now),
         activity=activity,
-        state="refused" if refused else overall,
+        state=overall,
         limit_type=refused[-1]["limit_type"] if refused else None,
         first_hit_at=min((p["first_hit_at"] for p in refused), default=None),
         last_refusal_at=max((p["last_refusal_at"] for p in refused), default=None),
