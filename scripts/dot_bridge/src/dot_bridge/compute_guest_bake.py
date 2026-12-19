@@ -11,7 +11,8 @@ from pathlib import Path
 
 from .cloud_worker_env import compute_config_name
 from .compute_draft import require
-from .errors import BridgeError, redact_text
+from .compute_errors import stderr_detail
+from .errors import BridgeError
 from .guest_kit.verify import accepted, read_pins
 
 _active = ContextVar("compute_guest_bake", default=None)
@@ -207,10 +208,8 @@ def inject(service, lease, config_id):
 
     def exec_checked(argv, timeout=120):
         result = service.execute(env, argv, cwd="/workspace", timeout_ms=timeout * 1000)
-        detail = redact_text(result.get("stderr") or "").strip().splitlines()
-        require(
-            result.get("exit_code") == 0, "Guest snapshot input staging failed. " + (detail[-1][:300] if detail else "")
-        )
+        detail = stderr_detail(result.get("stderr"))
+        require(result.get("exit_code") == 0, "Guest snapshot input staging failed. " + detail)
 
     exec_checked(["mkdir", "-m", "700", "--", stage])
     try:

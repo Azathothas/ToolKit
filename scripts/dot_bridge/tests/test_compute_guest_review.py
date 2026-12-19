@@ -491,3 +491,12 @@ def test_resume_handles_legacy_proxy_without_killing_an_unknown_listener(monkeyp
             guest_up.start_forward()
         opened.assert_not_called()
     retire.assert_called_once()
+
+
+def test_guest_stderr_omits_ssh_identity_and_child_arguments():
+    from dot_bridge.compute_errors import stderr_detail
+
+    assert stderr_detail("unrecognized ssh-ed25519 syntheticFixtureValue") == "unrecognized ssh-ed25519 [redacted]"
+    assert stderr_detail("CalledProcessError: Command '[payload]' returned non-zero exit status 9.") == (
+        "Child process exited with status 9."
+    )

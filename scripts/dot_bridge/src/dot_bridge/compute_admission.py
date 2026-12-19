@@ -23,7 +23,7 @@ from . import compute_checkpoint, compute_keys, compute_lifecycle, compute_sessi
 from .cloud_env import EnvService
 from .cloud_worker_env import COMPUTE_CONFIG_NAME, CloudEnvConfigError, compute_config_name, require_compute_config
 from .compute_draft import DispatchAuthorityChanged, LeaseRowChanged, check_row, local, operation, proof, require
-from .compute_errors import ConfirmedRefusal, Outcome, classify_failure
+from .compute_errors import ConfirmedRefusal, Outcome, classify_failure, stderr_detail
 from .errors import BridgeError, redact_text
 from .install_mcp import launcher_command
 from .upstream import current_deadline, request_deadline
@@ -91,9 +91,8 @@ def remote(manager, worker, row, route, argv, check=True, **kwargs):
         manager, worker, row, route, argv, capture_output=True, timeout=kwargs.pop("timeout", 100), **kwargs
     )
     if check and result.returncode:
-        lines = redact_text((result.stderr or b"").decode(errors="replace")).strip().splitlines()
         raise BridgeError(
-            f"SSH command failed (exit {result.returncode}). " + (lines[-1][:240] if lines else ""),
+            f"SSH command failed (exit {result.returncode}). " + stderr_detail(result.stderr),
             code="environment_unverified",
         )
     return result.stdout.decode().strip()

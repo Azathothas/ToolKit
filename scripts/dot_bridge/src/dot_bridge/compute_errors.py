@@ -2,6 +2,7 @@
 
 import errno
 import http.client
+import re
 import socket
 import subprocess
 from enum import Enum
@@ -10,6 +11,23 @@ from urllib.error import HTTPError, URLError
 import httpx
 
 from .errors import AsbRpcError, AuthError, BackendError, BridgeError, CloudEnvExpiredError, ObservationConflict
+
+
+def stderr_detail(raw):
+    """Return one diagnostic line without PEM, SSH identities or embedded command payloads."""
+    from .errors import redact_text
+
+    text = raw.decode(errors="replace") if isinstance(raw, bytes) else str(raw or "")
+    text = re.sub(r"-----BEGIN [A-Z0-9 ]+-----.*?(?:-----END [A-Z0-9 ]+-----|$)", "[redacted]", text, flags=re.S)
+    text = re.sub(r"((?:ssh|ecdsa|sk)-[\w@.-]+\s+)[A-Za-z0-9+/=]+", r"\1[redacted]", text)
+    lines = redact_text(text).strip().splitlines()
+    if not lines:
+        return ""
+    line = lines[-1]
+    if "CalledProcessError:" in line or "Command '[" in line:
+        match = re.search(r"returned non-zero exit status (\d+)", line)
+        return f"Child process exited with status {match[1]}." if match else "Child process failed."
+    return " ".join(line.split())[:400]
 
 
 class Outcome(Enum):

@@ -9,8 +9,8 @@ from pathlib import Path
 from . import compute_keys
 from .cloud_worker_env import require_compute_config
 from .compute_draft import local, operation, require
+from .compute_errors import stderr_detail
 from .compute_session import handle_of
-from .errors import redact_text
 
 KIT = Path(__file__).with_name("guest_kit")
 FILES = (
@@ -38,10 +38,8 @@ def execute(manager, row, argv, timeout, **kwargs):
         row["environment_id"], argv, cwd="/workspace", output_bytes_cap=8192, timeout_ms=timeout * 1000, **kwargs
     )
     if reply.get("exit_code") != 0:
-        detail = redact_text(reply.get("stderr") or "").strip().splitlines()
-        require(
-            False, "Guest kit operation failed. " + (detail[-1][:400] if detail else "Check the private installer log.")
-        )
+        detail = stderr_detail(reply.get("stderr"))
+        require(False, "Guest kit operation failed. " + (detail or "Check the private installer log."))
     return reply["stdout"].strip()
 
 
