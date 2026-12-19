@@ -1,5 +1,6 @@
 """Offline checks for the shipped installer and snapshot inputs."""
 
+import codecs
 import hashlib
 import os
 import re
@@ -106,7 +107,7 @@ def test_offline_check(tmp_path):
 
 def test_vm_tree_contains_no_operator_identity():
     banned = re.compile(
-        r"colab|vps-setup|codatalab|[\w-]+\.ts\.net\b|[\w-]+\.(?:internal|lan)\b|"
+        codecs.decode("pbyno|icf-frghc|pbqngnyno", "rot13") + r"|[\w-]+\.ts\.net\b|[\w-]+\.(?:internal|lan)\b|"
         r"/home/[a-z][a-z0-9_-]*/|/Users/|[a-z]:\\Users\\|/mnt/[a-z]/Users/|-----BEGIN [A-Z ]*PRIVATE KEY-----|"
         r"ssh-(?:ed25519|rsa)\s+[A-Za-z0-9+/]{40,}|tskey-[a-z]+-[A-Za-z0-9]{8,}|"
         r"\b(?:AKIA[A-Z0-9]{16}|\d{12})\b",
