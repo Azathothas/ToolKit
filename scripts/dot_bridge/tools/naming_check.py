@@ -8,18 +8,23 @@ isolated and from any folder:
     python -I -B scripts/dot_bridge/tools/naming_check.py scan
     python -I -B scripts/dot_bridge/tools/naming_check.py scan --tree dogfood --root ../ToolKit-wt/dogfood
 
-Exit codes: 0 clean (warnings, pending, review and info may be printed); 1 findings that fail (registry invalid,
-generated docs out of date, a finding the baseline does not hold, a count above the baseline); 2 cannot run (bad
-arguments, unreadable registry, baseline or dump, a tree that does not exist, an empty scan scope).
+Exit codes: 0 clean (warnings, pending held by the baseline, review and info may be printed); 1 findings that fail
+(registry invalid, generated docs out of date, a finding the baseline does not hold, a count above the baseline, any
+strict hit, a baseline entry that grew without its fields, fingerprint or reason, a coverage drop, a removed
+capability); 2 cannot run (bad arguments, unreadable registry, baseline or dump, a runtime dump with a failed section,
+no runtime dump without --static, a baseline of another tree, a tree that does not exist, an empty scan scope).
 
-Read-only, except `baseline` (writes the baseline file) and `docs --write` (rewrites generated doc sections).
-No network call, no profile write, no Dot turn, no Codex turn.
+Files it writes, and only when asked: `baseline` (the baseline file), `inventory --write` (the inventory file),
+`fixtures --write` (golden JSON fixtures), `dump --out FILE`, `scan --report FILE` and `docs --write DIR` (generated
+doc sections). Every other command only reads. No network call, no profile write, no Dot turn, no Codex turn.
 """
 
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import json
+import re
 import subprocess
 import sys
 from collections import Counter, defaultdict
@@ -40,6 +45,10 @@ HELP_AUDIT = NAMING / "help_audit.toml"
 BASELINE_SCHEMA = "dot-bridge-naming-baseline/1"
 OUTCOMES = ("error", "warning", "pending", "review", "info")
 SHOW_CHOICES = ("failing", "error", "pending", "warning", "review", "info", "all", "none")
+RATCHETED = ("error", "pending")  # outcomes the baseline holds (pending too: red team M4)
+ENTRY_FIELDS = {k: str for k in ("fingerprint", "rule", "surface", "file", "symbol", "match", "reason")}
+TREE_NAMES = ("released", "dogfood", "c10a")
+LISTED = 50  # grown entries and accepted findings printed on stdout before "(all in --report)"
 
 
 class CannotRun(Exception):
@@ -58,53 +67,74 @@ def load_baseline(path: Path) -> dict | None:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise CannotRun(f"cannot read baseline {path}: {exc}") from exc
-    if data.get("schema") != BASELINE_SCHEMA:
+    if not isinstance(data, dict) or data.get("schema") != BASELINE_SCHEMA:
         raise CannotRun(f"{path} is not a {BASELINE_SCHEMA} file")
+    if not isinstance(data.get("entries", []), list):
+        raise CannotRun(f"{path}: entries is not a list")
     return data
 
 
 def baseline_counts(data: dict | None) -> dict:
-    return {e["fingerprint"]: e for e in (data or {}).get("entries", [])}
+    out = {}
+    for e in (data or {}).get("entries", []):
+        if isinstance(e, dict) and isinstance(e.get("fingerprint"), str):
+            out[e["fingerprint"]] = e
+    return out
 
 
-def write_baseline(path: Path, tree: str, entries: list[dict]) -> None:
+def write_baseline(path: Path, tree: str, entries: list[dict], coverage: dict | None = None) -> None:
     entries = sorted(entries, key=lambda e: (e["rule"], e["file"], e["symbol"], e["match"], e["fingerprint"]))
     head = {
         "schema": BASELINE_SCHEMA,
         "tree": tree,
         "note": "Naming debt held by the ratchet. A finding not listed here, or a count above its entry, fails "
         "naming_check scan. Shrink with `baseline --shrink`; add only with `baseline --accept KEY "
-        "--reason TEXT`.",
+        "--reason TEXT`. Every entry is checked: all fields, a fingerprint that recomputes, and a real reason for "
+        "every entry added or raised since the merge base.",
         "entries": [],
     }
+    if coverage is not None:
+        head["coverage"] = "__COVERAGE__"
     text = json.dumps(head, indent=1, ensure_ascii=False)
     body = ",\n".join("  " + json.dumps(e, ensure_ascii=False, sort_keys=True) for e in entries)
     text = text.replace('"entries": []', '"entries": [\n' + body + "\n ]" if entries else '"entries": []')
+    if coverage is not None:
+        text = text.replace('"__COVERAGE__"', json.dumps(coverage, indent=1, ensure_ascii=False, sort_keys=True))
     path.write_text(text + "\n", encoding="utf-8", newline="\n")
 
 
-def group_errors(findings: list) -> dict:
+def group_findings(findings: list, outcomes=RATCHETED) -> dict:
     groups: dict = defaultdict(list)
     for f in findings:
-        if f.outcome == "error":
+        if f.outcome in outcomes and f.level != "strict":
             groups[f.fingerprint].append(f)
     return groups
 
 
+def group_errors(findings: list) -> dict:
+    """Error findings by fingerprint (strict findings are never baselined)."""
+    return group_findings(findings, ("error",))
+
+
 def ratchet(findings: list, base: dict) -> dict:
-    groups = group_errors(findings)
+    """New fingerprints and counts above the baseline, over error and pending findings; every strict error fails
+    whatever the baseline says."""
+    groups = group_findings(findings)
+    strict = [f for f in findings if f.level == "strict" and f.outcome == "error"]
     new, higher, shrinkable = [], [], []
     for fp, fs in groups.items():
         held = base.get(fp, {}).get("count", 0)
+        if not isinstance(held, int):
+            held = 0
         if held == 0:
             new.extend(fs)
         elif len(fs) > held:
             higher.append((fp, len(fs), held, fs))
     for fp, e in base.items():
         cur = len(groups.get(fp, []))
-        if cur < e.get("count", 0):
+        if isinstance(e.get("count"), int) and cur < e["count"]:
             shrinkable.append((fp, cur, e["count"], e))
-    return {"groups": groups, "new": new, "higher": higher, "shrinkable": shrinkable}
+    return {"groups": groups, "new": new, "higher": higher, "shrinkable": shrinkable, "strict": strict}
 
 
 def entry_of(fs: list, reason: str) -> dict:
@@ -117,8 +147,152 @@ def entry_of(fs: list, reason: str) -> dict:
         "symbol": f.symbol,
         "match": f.match,
         "count": len(fs),
+        "outcome": f.outcome,
         "reason": reason,
     }
+
+
+def real_reason(reg: dict, reason: str | None) -> bool:
+    checker = reg.get("checker", {})
+    text = (reason or "").strip()
+    return len(text) >= int(checker.get("reason_min_chars", 15)) and len(text.split()) >= int(
+        checker.get("reason_min_words", 3)
+    )
+
+
+def rule_levels(reg: dict) -> dict:
+    levels = {r["id"]: r.get("enforce", "baseline") for r in reg.get("rule", [])}
+    levels.update({e["key"]: e.get("enforce", "baseline") for e in R.entries(reg)})
+    levels.update({"rename_applied": "strict", "allow_marker": "baseline"})
+    return levels
+
+
+def git(root: Path, *args: str, timeout: int = 60) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["git", "-C", str(root), *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+        check=False,
+    )
+
+
+def baseline_at_base(reg: dict, path: Path, ref: str | None) -> tuple[dict | None, str]:
+    """The baseline as it was at the merge base of HEAD and REF (default [checker].baseline_base), and a label.
+    ({} , label) when the file did not exist there; (None, why) when no comparison is possible."""
+    folder = path.resolve().parent
+    try:
+        top = git(folder, "rev-parse", "--show-toplevel")
+        if top.returncode != 0:
+            return None, "not in a git checkout"
+        rel = path.resolve().relative_to(Path(top.stdout.strip()).resolve()).as_posix()
+        refs = [ref] if ref else [reg.get("checker", {}).get("baseline_base", "main"), "origin/main"]
+        base = None
+        for r in refs:
+            mb = git(folder, "merge-base", "HEAD", r)
+            if mb.returncode == 0 and mb.stdout.strip():
+                base = mb.stdout.strip()
+                break
+        if base is None:
+            return None, f"no merge base of HEAD and {' or '.join(refs)}"
+        shown = git(folder, "show", f"{base}:{rel}")
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        return None, f"git failed: {exc}"
+    label = f"merge base {base[:8]}"
+    if shown.returncode != 0:
+        return {}, label + " (file absent there: every entry counts as added)"
+    try:
+        return json.loads(shown.stdout), label
+    except ValueError:
+        return {}, label + " (unreadable there: every entry counts as added)"
+
+
+def check_baseline(reg: dict, data: dict | None, path: Path, tree_name: str, ref: str | None) -> dict:
+    """Integrity of the baseline file (red team H1): every entry has every field and a fingerprint that recomputes;
+    every entry added or raised since the merge base has a real reason; no strict, frozen or rename_applied entry
+    grows. Returns problems (failing), grown entries and a note."""
+    out = {"problems": [], "grown": [], "note": ""}
+    if data is None:
+        return out
+    if data.get("tree") != tree_name:
+        raise CannotRun(f"{path} is the baseline of tree {data.get('tree')!r}, not {tree_name!r}")
+    levels = rule_levels(reg)
+    seen: set = set()
+    for n, e in enumerate(data.get("entries", []), 1):
+        if not isinstance(e, dict):
+            out["problems"].append(f"entry {n}: not an object")
+            continue
+        missing = [k for k, t in ENTRY_FIELDS.items() if not isinstance(e.get(k), t)]
+        if not isinstance(e.get("count"), int) or isinstance(e.get("count"), bool) or e.get("count", 0) < 1:
+            missing.append("count")
+        if missing:
+            out["problems"].append(f"entry {n} ({e.get('fingerprint', '?')}): missing or bad {', '.join(missing)}")
+            continue
+        fp = S.fingerprint(e["rule"], e["surface"], e["file"], e["symbol"], e["match"])
+        if fp != e["fingerprint"]:
+            out["problems"].append(f"entry {n} ({e['fingerprint']}): fingerprint does not recompute (expected {fp})")
+        if e["fingerprint"] in seen:
+            out["problems"].append(f"entry {n} ({e['fingerprint']}): duplicate fingerprint")
+        seen.add(e["fingerprint"])
+    old, label = baseline_at_base(reg, path, ref)
+    if old is None:
+        out["note"] = f"baseline growth not checked: {label}"
+        return out
+    old_counts = baseline_counts(old)
+    for e in data.get("entries", []):
+        if not isinstance(e, dict) or not isinstance(e.get("fingerprint"), str):
+            continue
+        prev = old_counts.get(e["fingerprint"], {}).get("count", 0)
+        if isinstance(e.get("count"), int) and e["count"] > (prev if isinstance(prev, int) else 0):
+            out["grown"].append((e, prev))
+            if not real_reason(reg, e.get("reason")):
+                out["problems"].append(
+                    f"grown entry {e['fingerprint']} ({e.get('rule')} {e.get('file')}): reason {e.get('reason')!r} "
+                    "is not a real reason"
+                )
+            level = levels.get(e.get("rule", ""), "baseline")
+            if level in ("strict", "frozen") and old:  # a first baseline records frozen debt once (--init)
+                out["problems"].append(
+                    f"grown entry {e['fingerprint']} ({e.get('rule')}): a {level} rule never grows in the baseline"
+                )
+    out["note"] = f"baseline compared with the {label}: {len(out['grown'])} entries added or raised"
+    return out
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# Coverage floor (red team H3)
+# ------------------------------------------------------------------------------------------------------------------
+
+
+def coverage_of(res: S.ScanResult, tree: X.Tree) -> dict:
+    files = {f: n for f, n in sorted(res.file_units.items()) if not f.startswith(("t57/", "user_skills/"))}
+    return {
+        "source": "static" if tree.dump is None else "runtime",
+        "surfaces": dict(sorted(res.units.items())),
+        "files": files,
+    }
+
+
+def coverage_drops(reg: dict, data: dict | None, res: S.ScanResult, tree: X.Tree) -> tuple[list, str]:
+    """Files and surfaces whose units fell by more than the allowed share since the baseline recorded them."""
+    cov = (data or {}).get("coverage")
+    if not isinstance(cov, dict):
+        return [], "no coverage recorded in the baseline yet (baseline --coverage --reason TEXT records it)"
+    now = coverage_of(res, tree)
+    if cov.get("source") != now["source"]:
+        return [], f"coverage recorded from a {cov.get('source')} scan; this is a {now['source']} scan: not compared"
+    checker = reg.get("checker", {})
+    share = float(checker.get("coverage_drop_share", 0.2))
+    floor = int(checker.get("coverage_drop_min", 5))
+    drops = []
+    for kind in ("surfaces", "files"):
+        for key, was in sorted((cov.get(kind) or {}).items()):
+            cur = now[kind].get(key, 0)
+            if was - cur > floor and cur < was * (1 - share):
+                drops.append(f"{kind[:-1]} {key}: {was} units recorded, {cur} now")
+    return drops, f"coverage compared with the baseline ({len(cov.get('files') or {})} files)"
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -133,19 +307,38 @@ def load_registry(path: Path) -> dict:
         raise CannotRun(str(exc)) from exc
 
 
+def detect_tree(reg: dict, root: Path) -> str:
+    """The registry name of a tree: a [roots] path equal to the root, else its git branch ([checker].tree_branches),
+    else its folder name ([checker].tree_folders), else released (red team L7)."""
+    for key, value in reg.get("roots", {}).items():
+        try:
+            if key in TREE_NAMES and Path(value).resolve() == root:
+                return key
+        except (OSError, ValueError):
+            continue
+    checker = reg.get("checker", {})
+    try:
+        branch = git(root, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        branch = ""
+    for key, names in checker.get("tree_branches", {}).items():
+        if key in TREE_NAMES and branch in names and key != "released":
+            return key
+    for key, names in checker.get("tree_folders", {}).items():
+        if key in TREE_NAMES and root.name in names:
+            return key
+    return "released"
+
+
 def resolve_tree(reg: dict, args) -> X.Tree:
     root = Path(args.root).resolve() if args.root else REPO
     if not root.is_dir():
         raise CannotRun(f"tree root {root} does not exist")
-    name = args.tree
-    if not name:
-        name = "released"
-        for key, value in reg.get("roots", {}).items():
-            if key in ("released", "dogfood", "c10a") and Path(value).resolve() == root:
-                name = key
-    if name not in ("released", "dogfood", "c10a"):
+    name = args.tree or detect_tree(reg, root)
+    if name not in TREE_NAMES:
         raise CannotRun(f"--tree must be released, dogfood or c10a, not {name}")
     tree = X.Tree(name, root)
+    X.set_scope(reg, tree)
     if getattr(args, "user_skills", None):
         tree.user_skills = Path(args.user_skills).resolve()
         if not tree.user_skills.is_dir():
@@ -157,42 +350,36 @@ def resolve_tree(reg: dict, args) -> X.Tree:
     try:
         if args.dump:
             tree.dump, tree.dump_source = X.load_dump(Path(args.dump)), f"dump file {args.dump}"
-        elif not args.static:
+        elif not getattr(args, "static", False):
             python = Path(args.python) if args.python else X.find_python(root)
             if python is None:
-                tree.notes.append(f"no venv under {root}/scripts/dot_bridge/.venv: static fallback")
-            else:
-                tree.dump, tree.dump_source = X.run_dump(root, python)
+                raise CannotRun(
+                    f"no runtime dump: no venv under {root}/scripts/dot_bridge/.venv. Give --python EXE or --dump "
+                    "FILE, or --static for a source-only scan held by its own baseline (no MCP text, no parser choices)"
+                )
+            tree.dump, tree.dump_source = X.run_dump(root, python)
     except X.ExtractError as exc:
         raise CannotRun(str(exc)) from exc
     if tree.dump is not None:
-        for err in tree.dump.get("dump_errors", []):
-            tree.notes.append(f"dump section failed: {err}")
+        errs = tree.dump.get("dump_errors", [])
+        if errs:
+            raise CannotRun("runtime dump has failed sections (a partial dump would hide drift): " + "; ".join(errs))
     else:
-        tree.dump_source = tree.dump_source or "static fallback (AST)"
+        tree.dump_source = tree.dump_source or "static (AST, --static)"
     return tree
+
+
+def default_baseline(tree: X.Tree, args) -> Path:
+    if args.baseline:
+        return Path(args.baseline)
+    suffix = "-static" if tree.dump is None else ""
+    return NAMING / f"baseline-{tree.name}{suffix}.json"
 
 
 def git_head(root: Path) -> str:
     try:
-        out = subprocess.run(
-            ["git", "-C", str(root), "rev-parse", "--short=8", "HEAD"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=30,
-            check=False,
-        )
-        dirty = subprocess.run(
-            ["git", "-C", str(root), "status", "--porcelain", "--untracked-files=no"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=60,
-            check=False,
-        )
+        out = git(root, "rev-parse", "--short=8", "HEAD", timeout=30)
+        dirty = git(root, "status", "--porcelain", "--untracked-files=no")
     except (OSError, subprocess.SubprocessError):
         return "unknown"
     head = out.stdout.strip() or "unknown"
@@ -201,15 +388,7 @@ def git_head(root: Path) -> str:
 
 def changed_lines(root: Path, base: str) -> dict:
     """Lines added or changed since BASE, per file (for --diff)."""
-    proc = subprocess.run(
-        ["git", "-C", str(root), "diff", "-U0", "--no-color", base, "--"],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=120,
-        check=False,
-    )
+    proc = git(root, "diff", "-U0", "--no-color", base, "--", timeout=120)
     if proc.returncode != 0:
         raise CannotRun(f"git diff {base} failed: {proc.stderr.strip()[-300:]}")
     out: dict = defaultdict(set)
@@ -235,6 +414,20 @@ def run_scan(reg: dict, args) -> tuple[X.Tree, S.ScanResult]:
     if surfaces is None and (tree.files.get("python", 0) == 0 or sum(res.units.values()) == 0):
         raise CannotRun(f"empty scope: no Python sources or no units under {tree.root}; is it a dot_bridge tree?")
     return tree, res
+
+
+def partial_scan(args, tree: X.Tree) -> list[str]:
+    """Why this scan does not see everything the baseline holds (shrink, rekey and coverage refuse it: M2)."""
+    why = []
+    if getattr(args, "surface", None):
+        why.append("--surface")
+    if tree.dump is None:
+        why.append("--static")
+    if getattr(args, "t57", None):
+        why.append("--t57")
+    if getattr(args, "user_skills", None):
+        why.append("--user-skills")
+    return why
 
 
 # ------------------------------------------------------------------------------------------------------------------
@@ -268,14 +461,14 @@ def rule_status_lines(reg: dict, res: S.ScanResult) -> list[str]:
     for r in reg.get("rule", []):
         status = res.rule_status.get(r["id"], "not run")
         after = f" after {','.join(r['after'])}" if r.get("after") else ""
-        out.append(f"  {r['id']:28} enforce={r['enforce']}{after:16} findings={per.get(r['id'], 0):5d}  {status}")
+        out.append(f"  {r['id']:30} enforce={r['enforce']:8}{after:16} findings={per.get(r['id'], 0):5d}  {status}")
     out.append(
-        f"  {'banned and retired entries':28} {len(S.R.entries(reg))} entries, "
+        f"  {'banned and retired entries':30} {len(S.R.entries(reg))} entries, "
         f"findings={sum(v for k, v in per.items() if k.startswith(('B-', 'R-'))):5d}  run"
     )
-    out.append(f"  {'allow_marker':28} findings={per.get('allow_marker', 0):5d}  run")
+    out.append(f"  {'allow_marker':30} findings={per.get('allow_marker', 0):5d}  run")
     out.append(
-        f"  {'rename_applied':28} findings={per.get('rename_applied', 0):5d}  run "
+        f"  {'rename_applied':30} findings={per.get('rename_applied', 0):5d}  run "
         f"(renames applied: {sum(1 for rn in R.items(reg, 'renames') if rn.get('status') == 'applied')})"
     )
     return out
@@ -286,8 +479,29 @@ def finding_line(f: S.Finding) -> str:
     return f"{f.rule:30} {f.where():60} [{f.surface}] {f.symbol} :: {f.match!r}{say}"
 
 
+def failing_count(rat: dict, integrity: dict, drops: list) -> int:
+    return (
+        len(rat["new"])
+        + sum(cur - held for _, cur, held, _ in rat["higher"])
+        + len(rat["strict"])
+        + len(integrity["problems"])
+        + len(drops)
+    )
+
+
 def render(
-    reg: dict, tree: X.Tree, res: S.ScanResult, rat: dict, base_path: Path, base: dict, show: set, diff: dict | None
+    reg: dict,
+    tree: X.Tree,
+    res: S.ScanResult,
+    rat: dict,
+    base_path: Path,
+    base: dict,
+    show: set,
+    diff: dict | None,
+    integrity: dict,
+    drops: list,
+    cov_note: str,
+    full: bool = False,
 ) -> str:
     out = [
         f"naming_check scan  tree={tree.name}  root={tree.root.as_posix()}  commit={git_head(tree.root)}",
@@ -295,27 +509,48 @@ def render(
         f"source of CLI and MCP text: {tree.dump_source}"
         + (f" (dot_bridge {tree.dump.get('version')})" if tree.dump else ""),
         f"baseline {base_path.as_posix()}: {len(base)} fingerprints"
-        + ("" if base_path.exists() else " (no baseline file yet: every error finding is new)"),
+        + ("" if base_path.exists() else " (no baseline file yet: every error and pending finding is new)"),
         "",
         "FILES READ: " + ", ".join(f"{k}={v}" for k, v in sorted(tree.files.items())),
         "UNITS CHECKED: " + ", ".join(f"{k}={v}" for k, v in sorted(res.units.items())),
     ]
-    if res.notes:
-        out += ["", "NOTES"] + [f"  {n}" for n in res.notes]
+    notes = list(res.notes) + [n for n in (integrity["note"], cov_note) if n]
+    if notes:
+        out += ["", "NOTES"] + [f"  {n}" for n in notes]
     out += ["", "RULES"] + rule_status_lines(reg, res)
     out += ["", "COUNTS PER RULE (findings by outcome)"] + count_table(reg, res)
-    failing = len(rat["new"]) + sum(cur - held for _, cur, held, _ in rat["higher"])
+    failing = failing_count(rat, integrity, drops)
+    groups = rat["groups"]
     out += [
         "",
-        "RATCHET",
-        f"  error fingerprints now: {len(rat['groups'])} ({sum(len(v) for v in rat['groups'].values())} findings)",
+        "RATCHET (error and pending findings)",
+        f"  fingerprints now: {len(groups)} ({sum(len(v) for v in groups.values())} findings)",
         f"  new fingerprints: {len({f.fingerprint for f in rat['new']})} ({len(rat['new'])} findings)",
         f"  above their baseline count: {len(rat['higher'])}",
-        f"  shrinkable baseline entries: {len(rat['shrinkable'])} (run baseline --shrink)",
+        f"  strict hits (never held by the baseline): {len(rat['strict'])}",
+        f"  baseline integrity problems: {len(integrity['problems'])}",
+        f"  baseline entries added or raised since the merge base: {len(integrity['grown'])}",
+        f"  coverage drops: {len(drops)}",
+        f"  shrinkable baseline entries: {len(rat['shrinkable'])} (run baseline --shrink on a full scan)",
         f"  verdict: {'FAIL' if failing else 'PASS'}",
     ]
-    if rat["new"] or rat["higher"]:
+    if integrity["problems"]:
+        out += ["", "BASELINE INTEGRITY (fails)"] + [f"  {p}" for p in integrity["problems"]]
+    if drops:
+        out += ["", "COVERAGE DROPS (fail until baseline --coverage --reason TEXT)"] + [f"  {d}" for d in drops]
+    if integrity["grown"]:
+        grown = integrity["grown"] if full else integrity["grown"][:LISTED]
+        out += ["", f"BASELINE GROWTH ({len(integrity['grown'])} entries added or raised since the merge base)"]
+        out += [
+            f"  {e.get('rule', '?'):30} {e.get('file', '?')} [{e.get('surface', '?')}] {e.get('symbol', '?')} :: "
+            f"{e.get('match', '?')!r} count {prev} -> {e.get('count')} reason: {e.get('reason', '')!r}"
+            for e, prev in grown
+        ]
+        if len(grown) < len(integrity["grown"]):
+            out.append(f"  ... {len(integrity['grown']) - len(grown)} more: every entry is listed in --report FILE")
+    if rat["new"] or rat["higher"] or rat["strict"]:
         out += ["", "FAILING (not held by the baseline)"]
+        out += ["  " + finding_line(f) for f in rat["strict"]]
         out += ["  " + finding_line(f) for f in rat["new"]]
         for _fp, cur, held, fs in rat["higher"]:
             out.append(
@@ -338,7 +573,7 @@ def show_set(values: list | None, diff: bool) -> set:
     if "all" in picked:
         return set(OUTCOMES)
     if "none" in picked:
-        return set()
+        return {"review"} if diff else set()  # --diff always lists review findings on changed lines (red team L6)
     out = picked & set(OUTCOMES)
     if diff:
         out.add("review")
@@ -372,24 +607,40 @@ def cmd_validate(args) -> int:
     return 0 if not errs else 1
 
 
+def scan_state(reg: dict, args) -> tuple:
+    tree, res = run_scan(reg, args)
+    base_path = default_baseline(tree, args)
+    data = load_baseline(base_path)
+    base = baseline_counts(data)
+    integrity = check_baseline(reg, data, base_path, tree.name, getattr(args, "baseline_base", None))
+    if partial_scan(args, tree):
+        drops, cov_note = [], "coverage not compared: partial scan (" + ", ".join(partial_scan(args, tree)) + ")"
+    else:
+        drops, cov_note = coverage_drops(reg, data, res, tree)
+    return tree, res, base_path, data, base, integrity, drops, cov_note
+
+
 def cmd_scan(args) -> int:
     reg = load_registry(REGISTRY_PATH)
-    tree, res = run_scan(reg, args)
-    base_path = Path(args.baseline) if args.baseline else NAMING / f"baseline-{tree.name}.json"
-    base = baseline_counts(load_baseline(base_path))
+    tree, res, base_path, _data, base, integrity, drops, cov_note = scan_state(reg, args)
     rat = ratchet(res.findings, base)
     diff = changed_lines(tree.root, args.diff) if args.diff else None
     show = show_set(args.show, bool(args.diff))
-    failing = bool(rat["new"] or rat["higher"])
+    failing = bool(failing_count(rat, integrity, drops))
     if args.json:
         listed = [f for f in res.findings if f.outcome in show]
         if "failing" in (args.show or ["failing"]):
-            listed = rat["new"] + [f for _, _, _, fs in rat["higher"] for f in fs]
+            listed = rat["strict"] + rat["new"] + [f for _, _, _, fs in rat["higher"] for f in fs]
         if diff is not None:
             listed += [f for f in res.findings if f.outcome == "review" and f.line in diff.get(f.file, set())]
         per = defaultdict(Counter)
         for f in res.findings:
             per[f.rule][f.outcome] += 1
+        errors = (
+            [f"strict: {finding_line(f)}" for f in rat["strict"]]
+            + [f"baseline integrity: {p}" for p in integrity["problems"]]
+            + [f"coverage drop: {d}" for d in drops]
+        )
         print(
             json.dumps(
                 {
@@ -404,11 +655,20 @@ def cmd_scan(args) -> int:
                         "files": dict(tree.files),
                         "new": len(rat["new"]),
                         "above_baseline": len(rat["higher"]),
+                        "strict": len(rat["strict"]),
+                        "integrity_problems": len(integrity["problems"]),
+                        "baseline_grown": len(integrity["grown"]),
+                        "coverage_drops": len(drops),
                         "shrinkable": len(rat["shrinkable"]),
                     },
-                    "errors": [],
-                    "warnings": res.notes,
+                    "errors": errors,
+                    "warnings": res.notes + [n for n in (integrity["note"], cov_note) if n],
                     "rules": res.rule_status,
+                    "baseline_grown": [
+                        {k: e.get(k) for k in ("fingerprint", "rule", "file", "symbol", "match", "count", "reason")}
+                        | {"was": prev}
+                        for e, prev in integrity["grown"]
+                    ],
                     "findings": [f.as_dict() for f in listed],
                 },
                 indent=1,
@@ -416,35 +676,93 @@ def cmd_scan(args) -> int:
             )
         )
     else:
-        text = render(reg, tree, res, rat, base_path, base, show, diff)
+        text = render(reg, tree, res, rat, base_path, base, show, diff, integrity, drops, cov_note)
         print(text, end="")
     if args.report:
         report_show = show_set(args.report_show or ["error", "pending"], bool(args.diff))
         Path(args.report).write_text(
-            render(reg, tree, res, rat, base_path, base, report_show, diff), encoding="utf-8", newline="\n"
+            render(reg, tree, res, rat, base_path, base, report_show, diff, integrity, drops, cov_note, full=True),
+            encoding="utf-8",
+            newline="\n",
         )
     return 1 if failing else 0
 
 
+def _list(lines: list[str], limit: int = LISTED) -> None:
+    for line in lines[:limit]:
+        print("  " + line)
+    if len(lines) > limit:
+        print(f"  ... and {len(lines) - limit} more")
+
+
+def rekey(base: dict, groups: dict) -> list[tuple[str, str]]:
+    """Old -> new fingerprints for entries whose findings moved only to another heading, symbol or file, with the
+    same rule, surface, match and count, paired one to one (red team M6)."""
+    gone = {fp: e for fp, e in base.items() if fp not in groups}
+    fresh = {fp: fs for fp, fs in groups.items() if fp not in base}
+    pairs = []
+    for same in ("file", "symbol"):
+        index: dict = defaultdict(list)
+        for fp, fs in fresh.items():
+            f = fs[0]
+            index[(f.rule, f.surface, f.match, len(fs), getattr(f, same))].append(fp)
+        claimed: dict = defaultdict(list)
+        for fp, e in gone.items():
+            claimed[(e.get("rule"), e.get("surface"), e.get("match"), e.get("count"), e.get(same))].append(fp)
+        for key, olds in claimed.items():
+            news = index.get(key, [])
+            if len(olds) == 1 and len(news) == 1:
+                pairs.append((olds[0], news[0]))
+                gone.pop(olds[0], None)
+                fresh.pop(news[0], None)
+    return pairs
+
+
 def cmd_baseline(args) -> int:
     reg = load_registry(REGISTRY_PATH)
-    if (args.init or args.accept) and not args.reason:
-        raise CannotRun("--init and --accept need --reason TEXT")
+    needs_reason = args.init or args.accept or args.coverage or args.rekey
+    if needs_reason and not real_reason(reg, args.reason):
+        c = reg.get("checker", {})
+        raise CannotRun(
+            f"--init, --accept, --coverage and --rekey need --reason TEXT: a real reason of at least "
+            f"{c.get('reason_min_chars', 15)} characters and {c.get('reason_min_words', 3)} words"
+        )
     tree, res = run_scan(reg, args)
-    base_path = Path(args.baseline) if args.baseline else NAMING / f"baseline-{tree.name}.json"
+    partial = partial_scan(args, tree)
+    base_path = default_baseline(tree, args)
     data = load_baseline(base_path)
-    groups = group_errors(res.findings)
+    groups = group_findings(res.findings)
+    levels = rule_levels(reg)
     if args.init:
         if data is not None:
             raise CannotRun(f"{base_path} exists; --init writes a first baseline only. Use --shrink or --accept.")
+        if partial and tree.dump is not None:
+            raise CannotRun("--init needs a full scan; refused with " + ", ".join(partial))
         entries = [entry_of(fs, args.reason) for fs in groups.values()]
-        write_baseline(base_path, tree.name, entries)
+        write_baseline(base_path, tree.name, entries, dict(coverage_of(res, tree), reason=args.reason))
         print(f"wrote {base_path}: {len(entries)} fingerprints, {sum(e['count'] for e in entries)} findings")
         return 0
     if data is None:
         raise CannotRun(f"no baseline at {base_path}; write the first one with --init --reason TEXT")
+    integrity = check_baseline(reg, data, base_path, tree.name, getattr(args, "baseline_base", None))
+    if integrity["problems"]:
+        print("baseline integrity problems (fix the file first; nothing written):")
+        _list(integrity["problems"])
+        return 1
     base = baseline_counts(data)
+    coverage = data.get("coverage")
+    if (args.shrink or args.rekey or args.coverage) and partial:
+        raise CannotRun(
+            "refused on a partial scan (" + ", ".join(partial) + "): it would delete or rewrite entries the "
+            "scan cannot see"
+        )
     if args.shrink:
+        drops, _note = coverage_drops(reg, data, res, tree)
+        if drops:
+            print("refused: units dropped since the baseline recorded them, so findings may be lost, not fixed:")
+            _list(drops)
+            print("record the new coverage with baseline --coverage --reason TEXT once the drop is understood")
+            return 1
         kept, removed, lowered = [], 0, 0
         for fp, e in base.items():
             cur = len(groups.get(fp, []))
@@ -455,54 +773,100 @@ def cmd_baseline(args) -> int:
                 e = dict(e, count=cur)
                 lowered += 1
             kept.append(e)
-        write_baseline(base_path, tree.name, kept)
+        write_baseline(base_path, tree.name, kept, coverage)
         print(f"wrote {base_path}: removed {removed}, lowered {lowered}, kept {len(kept)} fingerprints")
         return 0
+    if args.coverage:
+        drops, _note = coverage_drops(reg, data, res, tree)
+        new_cov = dict(coverage_of(res, tree), reason=args.reason)
+        write_baseline(base_path, tree.name, list(base.values()), new_cov)
+        print(f"wrote {base_path}: coverage of {len(new_cov['files'])} files recorded; accepted drops: {len(drops)}")
+        _list(drops)
+        return 0
+    if args.rekey:
+        pairs = rekey(base, groups)
+        if not pairs:
+            print("nothing to rekey: no gone entry has exactly one moved finding with the same rule, match and count")
+            return 1
+        for old, new in pairs:
+            e = base.pop(old)
+            f = groups[new][0]
+            base[new] = dict(
+                e,
+                fingerprint=new,
+                file=f.file,
+                symbol=f.symbol,
+                reason=f"{e.get('reason', '')}; rekeyed from {old}: {args.reason}".strip("; "),
+            )
+            print(f"  {old} -> {new}: {f.rule} {e.get('file')} [{e.get('symbol')}] -> {f.file} [{f.symbol}]")
+        write_baseline(base_path, tree.name, list(base.values()), coverage)
+        print(f"wrote {base_path}: rekeyed {len(pairs)} fingerprints")
+        return 0
     key = args.accept
+    rule_wide = not re.fullmatch(r"[0-9a-f]{20}", key)
+    if rule_wide and not args.all:
+        raise CannotRun(
+            f"--accept {key} accepts every current finding of that rule or entry: add --all to confirm, or accept "
+            "one fingerprint at a time"
+        )
     added = raised = 0
-    for fp, fs in groups.items():
-        if key not in (fs[0].rule, fp):
+    accepted, refused = [], []
+    for fp, fs in sorted(groups.items()):
+        rule = fs[0].rule
+        if not (fp == key or rule == key or (rule_wide and fnmatch.fnmatchcase(rule, key))):
+            continue
+        held = base.get(fp, {}).get("count", 0)
+        if len(fs) <= held:
+            continue
+        level = levels.get(rule, fs[0].level)
+        if rule == "rename_applied" or fs[0].level in ("strict", "frozen") or level in ("strict", "frozen"):
+            refused += [f"{f.where()} {rule} ({level}): never accepted" for f in fs]
             continue
         if fp not in base:
             base[fp] = entry_of(fs, args.reason)
             added += 1
-        elif len(fs) > base[fp]["count"]:
+        else:
             base[fp] = dict(base[fp], count=len(fs), reason=f"{base[fp].get('reason', '')}; {args.reason}".strip("; "))
             raised += 1
+        accepted += [f"{f.where()} [{f.surface}] {rule} {f.outcome}: {f.match!r}" for f in fs]
+    if refused:
+        print(f"refused ({len(refused)} findings of strict or frozen rules, or rename_applied):")
+        _list(refused)
     if not added and not raised:
-        print(f"nothing to accept for {key}: no error finding above the baseline has that rule or fingerprint")
+        print(f"nothing to accept for {key}: no error or pending finding above the baseline has that key")
         return 1
-    write_baseline(base_path, tree.name, list(base.values()))
+    print(f"accepting {len(accepted)} findings:")
+    _list(accepted, len(accepted))
+    write_baseline(base_path, tree.name, list(base.values()), coverage)
     print(f"wrote {base_path}: added {added}, raised {raised} fingerprints for {key}")
     return 0
 
 
 INVENTORY_SCHEMA = "dot-bridge-naming-inventory/1"
+INVENTORY_KINDS = (
+    "commands",
+    "options",
+    "choices",
+    "mcp_tools",
+    "mcp_properties",
+    "mcp_enum_values",
+    "error_codes",
+    "env_vars",
+    "state_paths",
+)
 
 
 def inventory_of(dump: dict) -> dict:
     """Every capability name the runtime dump shows: commands, options, choices, MCP tools, properties, enum values,
-    error codes, environment variables and state paths. A name may be renamed; it may never just disappear."""
-    inv: dict = {
-        k: set()
-        for k in (
-            "commands",
-            "options",
-            "choices",
-            "mcp_tools",
-            "mcp_properties",
-            "mcp_enum_values",
-            "error_codes",
-            "env_vars",
-            "state_paths",
-        )
-    }
+    error codes, environment variables and state paths. A name may be renamed; it may never just disappear. Options
+    a parser shares with its parents ([parents] in argparse) are listed under every command path (red team H6)."""
+    inv: dict = {k: set() for k in INVENTORY_KINDS}
     for node in dump.get("cli", []):
         path = node["path"]
         for s in node.get("subs", []):
             inv["commands"].add(f"{path} {s['name']}".strip())
             inv["commands"].update(f"{path} {a} (alias)".strip() for a in s.get("aliases", []))
-        for a in node.get("args", []):
+        for a in node.get("args", []) + node.get("shared_args", []):
             for o in a["opts"] or [a["dest"]]:
                 inv["options"].add(f"{path} {o}".strip())
                 inv["choices"].update(f"{path} {o}={c}".strip() for c in a.get("choices") or [])
@@ -518,12 +882,114 @@ def inventory_of(dump: dict) -> dict:
     return {k: sorted(v) for k, v in inv.items()}
 
 
-def explained(item: str, reg: dict) -> str | None:
-    """An applied rename, or an approved merge, whose old spelling is part of `item`."""
-    for rn in R.items(reg, "renames"):
-        ok = rn.get("status") == "applied" and (not rn.get("merge") or rn.get("approved"))
-        if ok and any(old and old.split(" (")[0] in item for old in rn.get("from", [])):
+def guess_kind(item: str) -> str:
+    if "=" in item and "." in item.split("=")[0] and " " not in item:
+        return "mcp_enum_values"
+    if "." in item and " " not in item and not item.startswith(("~", "/")):
+        return "mcp_properties"
+    if " --" in item or item.startswith("-"):
+        return "choices" if "=" in item else "options"
+    return "mcp_tools" if re.fullmatch(r"[a-z][a-z0-9_]*", item) else "commands"
+
+
+def _spec(text: str) -> dict:
+    """A rename's from or to spelling, parsed: path words, flag, value, MCP tool and property."""
+    base = re.sub(r"\s*\(.*?\)\s*", " ", text).strip()
+    base = re.sub(r"^dot_bridge\s+", "", base)
+    words = base.split()
+    flag = next((w for w in words if w.startswith("-")), None)
+    out = {"raw": base, "flag": None, "path": "", "value": None, "words": words}
+    if flag:
+        i = words.index(flag)
+        out["path"] = " ".join(words[:i])
+        out["flag"], _, value = flag.partition("=")
+        out["value"] = value or (words[i + 1] if i + 1 < len(words) else None)
+    m = re.fullmatch(r"([a-z][a-z0-9_]*)\s+([a-z_][\w.]*)=(\S+)", base)
+    if m:
+        out.update(tool=m.group(1), prop=m.group(2), enum=m.group(3))
+    return out
+
+
+def _parts(kind: str, item: str) -> dict:
+    if kind in ("options", "choices"):
+        head, _, value = item.partition("=")
+        words = head.split()
+        return {"path": " ".join(words[:-1]), "flag": words[-1] if words else "", "value": value or None}
+    if kind == "mcp_properties":
+        tool, _, prop = item.partition(".")
+        return {"tool": tool, "prop": prop}
+    if kind == "mcp_enum_values":
+        head, _, value = item.partition("=")
+        tool, _, prop = head.partition(".")
+        return {"tool": tool, "prop": prop, "value": value}
+    return {"item": item.replace(" (alias)", "")}
+
+
+def rename_maps(rn: dict, kind: str, item: str) -> list[str]:
+    """The items this rename turns `item` (of inventory `kind`) into, when one of its from spellings names exactly
+    that item within its own kind; [] when it does not apply (red team H6: no substring matches)."""
+    out = []
+    pairs = list(zip(rn.get("from", []), rn.get("to", []), strict=False))
+    if len(rn.get("from", [])) != len(rn.get("to", [])):
+        pairs = [(f, t) for f in rn.get("from", []) for t in rn.get("to", [])]
+    p = _parts(kind, item)
+    for old, new in pairs:
+        a, b = _spec(old), _spec(new)
+        if kind in ("options", "choices") and a["flag"]:
+            if p["flag"] != a["flag"] or (a["path"] and p["path"] != a["path"]):
+                continue
+            if kind == "options" and a["value"] is None:
+                flag = b["flag"] or a["flag"]
+                out.append(f"{(b['path'] or p['path'])} {flag}".strip())
+            elif kind == "choices" and (a["value"] is None or a["value"] == p["value"]):
+                flag = b["flag"] or a["flag"]
+                value = b["value"] if a["value"] is not None and b["value"] is not None else p["value"]
+                out.append(f"{(b['path'] or p['path'])} {flag}={value}".strip())
+        elif kind == "choices" and not a["flag"] and len(a["words"]) == 1 and len(b["words"]) == 1:
+            if rn.get("surface") == "cli_name" and p["value"] == a["words"][0] and "value" in old:
+                out.append(f"{p['path']} {p['flag']}={b['words'][0]}".strip())
+        elif kind == "commands" and not a["flag"] and rn.get("surface") == "cli_name":
+            if p["item"] == a["raw"]:
+                out.append(b["raw"])
+        elif kind == "mcp_tools" and rn.get("surface") == "mcp_tool" and p["item"] == a["raw"]:
+            out.append(b["raw"])
+        elif kind in ("mcp_properties", "mcp_enum_values"):
+            if rn.get("surface") == "mcp_tool" and p["tool"] == a["raw"]:
+                tail = item.partition(".")[2]
+                out.append(f"{b['raw']}.{tail}")
+            elif rn.get("surface") == "mcp_field" and a.get("tool") == p["tool"] and a.get("prop") == p["prop"]:
+                if kind == "mcp_enum_values" and a.get("enum") == p.get("value") and b.get("prop"):
+                    out.append(f"{b.get('tool', p['tool'])}.{b['prop']}={b['enum']}")
+                elif kind == "mcp_properties" and b.get("prop"):
+                    out.append(f"{b.get('tool', p['tool'])}.{b['prop']}")
+        elif kind in ("error_codes", "env_vars", "state_paths") and not a["flag"] and a["words"] and b["words"]:
+            out += [b["words"][0]] if p["item"] == a["words"][0] else []
+    return [o for o in out if o]
+
+
+def explained(item: str, reg: dict, kind: str | None = None, now: dict | None = None) -> str | None:
+    """An applied rename, or an approved merge, that names exactly this removed item within its own kind, and, when
+    the current inventory `now` is given, whose new spelling is present in it (red team H6). Two applied renames
+    may chain (an option renamed and its value renamed in the same release)."""
+    kind = kind or guess_kind(item)
+    applied = [
+        rn
+        for rn in R.items(reg, "renames")
+        if rn.get("status") == "applied" and (not rn.get("merge") or rn.get("approved"))
+    ]
+    for rn in applied:
+        targets = rename_maps(rn, kind, item)
+        if not targets:
+            continue
+        if now is None:
             return rn["id"]
+        present = set(now.get(kind, []))
+        for t in targets:
+            if t in present:
+                return rn["id"]
+            for other in applied:
+                if other is not rn and any(x in present for x in rename_maps(other, kind, t)):
+                    return f"{rn['id']}+{other['id']}"
     return None
 
 
@@ -558,7 +1024,7 @@ def cmd_inventory(args) -> int:
         now = set(inv.get(kind, []))
         for item in items:
             if item not in now:
-                gone.append((kind, item, explained(item, reg)))
+                gone.append((kind, item, explained(item, reg, kind, inv)))
     failing = [g for g in gone if g[2] is None]
     print(f"inventory {tree.name} against {path}: " + ", ".join(f"{k}={v}" for k, v in counts.items()))
     for kind, item, rid in gone:
@@ -580,6 +1046,44 @@ def cmd_dump(args) -> int:
         f"wrote {args.out} from {source}: {len(dump.get('cli', []))} parser nodes, {len(dump.get('mcp', {}))} MCP "
         f"tools, {len(dump.get('dump_errors', []))} failed sections"
     )
+    return 0 if not dump.get("dump_errors") else 1
+
+
+def placeholder(value):
+    """The shape of a captured JSON value with its data replaced: keys kept, strings, numbers and paths dropped."""
+    if isinstance(value, dict):
+        return {str(k): placeholder(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [placeholder(value[0])] if value else []
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, (int, float)):
+        return 0
+    return "" if value is None else "<string>"
+
+
+def cmd_fixtures(args) -> int:
+    """Golden JSON fixtures of read-only --json commands, captured in the runtime dump from the functions those
+    commands print (pure builders only; no command is run), with values replaced by placeholders."""
+    reg = load_registry(REGISTRY_PATH)
+    args.static = False
+    for k in ("user_skills", "t57", "surface", "baseline"):
+        setattr(args, k, None)
+    tree = resolve_tree(reg, args)
+    outputs = (tree.dump or {}).get("outputs", {})
+    if not outputs:
+        raise CannotRun("the runtime dump has no outputs section (an older naming_dump.py?)")
+    folder = Path(args.dir) if args.dir else tree.root / "scripts/dot_bridge/tests/fixtures/naming"
+    if not args.write:
+        for name, rec in sorted(outputs.items()):
+            print(f"{name}: {rec.get('command')} keys={sorted(placeholder(rec.get('value')) or [])[:12]}")
+        return 0
+    folder.mkdir(parents=True, exist_ok=True)
+    for name, rec in sorted(outputs.items()):
+        doc = {"_fixture": {"command": rec.get("command"), "source": rec.get("source")}}
+        doc.update(placeholder(rec.get("value")) if isinstance(rec.get("value"), dict) else {"value": None})
+        (folder / f"{name}.json").write_text(json.dumps(doc, indent=1) + "\n", encoding="utf-8", newline="\n")
+        print(f"wrote {folder / (name + '.json')}")
     return 0
 
 
@@ -597,7 +1101,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         prog="naming_check",
         description="Check dot_bridge, cg_profile, their docs and skills against the naming registry "
-        "(scripts/dot_bridge/naming/terms.toml). Read-only except baseline and docs --write.",
+        "(scripts/dot_bridge/naming/terms.toml). Writes files only when asked: baseline, inventory --write, "
+        "fixtures --write, dump --out, scan --report and docs --write; everything else only reads.",
         epilog="Exit codes: 0 clean; 1 failing findings; 2 cannot run.",
     )
     ap.add_argument(
@@ -611,12 +1116,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     v = sub.add_parser(
         "validate",
-        help="Validate the registry: schema, ids, prerequisites, renames, self-ban.",
+        help="Validate the registry: schema, ids, prerequisites, renames, self-ban. Only reads.",
         description="Validate the registry: schema, ids, owners and kinds, prerequisites without cycles, "
         "confusable pairs, regexes, renames (a migration on every state or config rename, approval on every "
         "merge, registered MCP and error prefixes), fallbacks, credits statements, conflict coverage, and the "
-        "self-ban: no banned or retired entry may flag a string the registry itself prescribes. Prints OK or "
-        "the errors.",
+        "self-ban: no banned or retired entry may flag a string the registry itself prescribes. Tables and term "
+        "fields it does not know are kept and reported as warnings. Prints OK or the errors. Only reads.",
     )
     v.add_argument(
         "--docs",
@@ -628,9 +1133,10 @@ def build_parser() -> argparse.ArgumentParser:
     def tree_args(p):
         p.add_argument(
             "--tree",
-            choices=("released", "dogfood", "c10a"),
+            choices=TREE_NAMES,
             help="Registry name of the tree: picks its baseline, its source patterns and entries scoped "
-            "to it. Default: the [roots] name whose path equals --root, else released.",
+            "to it. Default: the [roots] name whose path equals --root, else the name of its git branch or folder "
+            "([checker].tree_branches, tree_folders), else released.",
         )
         p.add_argument(
             "--root",
@@ -638,7 +1144,17 @@ def build_parser() -> argparse.ArgumentParser:
             help="Root of the tree to scan (default: the checkout this tool lives in). Only read.",
         )
         p.add_argument(
-            "--baseline", metavar="FILE", help="Baseline file (default scripts/dot_bridge/naming/baseline-<tree>.json)."
+            "--baseline",
+            metavar="FILE",
+            help="Baseline file (default scripts/dot_bridge/naming/baseline-<tree>.json, or "
+            "baseline-<tree>-static.json with --static).",
+        )
+        p.add_argument(
+            "--baseline-base",
+            metavar="REV",
+            help="Compare the baseline with the one at the merge base of HEAD and REV (default "
+            "[checker].baseline_base, main): every added or raised entry needs its fields, a fingerprint that "
+            "recomputes and a real reason.",
         )
         src = p.add_mutually_exclusive_group()
         src.add_argument(
@@ -648,13 +1164,15 @@ def build_parser() -> argparse.ArgumentParser:
             "--python",
             metavar="EXE",
             help="Interpreter that imports the tree's own dot_bridge for the runtime dump (default: the "
-            "tree's scripts/dot_bridge/.venv). The dump only builds the parser and lists tools.",
+            "tree's scripts/dot_bridge/.venv). The dump only builds the parser and lists tools. With no venv and "
+            "no --static the scan cannot run (exit 2).",
         )
         src.add_argument(
             "--static",
             action="store_true",
-            help="Skip the runtime dump and read help strings, option strings and tables from the "
-            "source (fallback: no MCP text, no parser choices).",
+            help="Skip the runtime dump and read help strings, option strings and tables from the source. It sees "
+            "no MCP text, no parser choices and no server instructions, and its symbols differ from a runtime "
+            "scan, so it is held by its own baseline (baseline-<tree>-static.json).",
         )
         p.add_argument(
             "--user-skills",
@@ -665,22 +1183,27 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument(
             "--t57",
             metavar="DIR",
-            help="Also scan the design documents, evidence and naming documents under DIR (warning and info "
-            "only, never failing; slow: hundreds of evidence files).",
+            help="Also scan the design documents, evidence and naming documents under DIR. Their findings are "
+            "warning and info only and never fail (allow markers and broken sources there included); slow: "
+            "hundreds of evidence files.",
         )
         p.add_argument(
             "--surface",
             action="append",
             metavar="SURFACE",
             help="Check only this surface (repeatable): a [[surface]] id of the registry, for example cli_help, "
-            "mcp_text, py_identifier, prose or skill, or marker for allow markers.",
+            "mcp_text, cli_message, py_identifier, prose or skill, or marker for allow markers (markers are listed "
+            "only when marker is named or no --surface is given). A partial scan cannot shrink, rekey or record "
+            "coverage.",
         )
 
     s = sub.add_parser(
         "scan",
-        help="Scan one tree and fail on naming drift the baseline does not hold.",
-        description="Scan one tree: help text, MCP text, error codes, identifiers, comments, docs and "
-        "skills. Error findings the baseline does not hold, or counts above it, fail.",
+        help="Scan one tree and fail on naming drift the baseline does not hold. Only reads (--report writes it).",
+        description="Scan one tree: help text, MCP text, CLI messages, error codes, identifiers, JSON keys, "
+        "comments, docs and skills. Fails on: an error or pending finding the baseline does not hold, a count "
+        "above it, any strict hit, a baseline entry added or raised without its fields, fingerprint or a real "
+        "reason, and a coverage drop. Only reads, except --report FILE.",
     )
     tree_args(s)
     s.add_argument(
@@ -689,9 +1212,9 @@ def build_parser() -> argparse.ArgumentParser:
         choices=SHOW_CHOICES,
         help="Which findings to list (repeatable). failing (default): only those that fail the ratchet; "
         "error: every error finding, baselined debt included; pending, warning, review, info: that outcome; "
-        "all: every outcome; none: counts only.",
+        "all: every outcome; none: counts only (with --diff, still the review findings on changed lines).",
     )
-    s.add_argument("--report", metavar="FILE", help="Also write the text report to FILE.")
+    s.add_argument("--report", metavar="FILE", help="Also write the text report to FILE (every grown entry listed).")
     s.add_argument(
         "--report-show",
         action="append",
@@ -707,28 +1230,53 @@ def build_parser() -> argparse.ArgumentParser:
 
     b = sub.add_parser(
         "baseline",
-        help="Write the first baseline, shrink it, or accept findings with a reason.",
-        description="Maintain the ratchet file. --init writes a first baseline from the current error "
-        "findings and refuses if one exists. --shrink removes or lowers entries that no "
-        "longer match and never adds. --accept adds the current findings of one rule, "
-        "entry or fingerprint, with a reason written into the file.",
+        help="Write the baseline file: first baseline, shrink, accept, record coverage, rekey.",
+        description="Maintain the ratchet file (the only file it writes). --init writes a first baseline from the "
+        "current error and pending findings and refuses if one exists. --shrink removes or lowers entries that no "
+        "longer match and never adds; it is refused on a partial scan (--surface, --static, --t57, --user-skills) "
+        "and when units dropped, because then findings were lost, not fixed. --accept adds the current findings "
+        "of one fingerprint, or of a rule or entry with --all, lists each one with file:line, and refuses strict "
+        "and frozen rules and rename_applied. --coverage records the current units per file and surface. --rekey "
+        "moves entries whose findings only changed heading, symbol or file. Every reason must be a real one.",
     )
     tree_args(b)
     action = b.add_mutually_exclusive_group(required=True)
     action.add_argument("--init", action="store_true", help="Write the first baseline (refused if the file exists).")
-    action.add_argument("--shrink", action="store_true", help="Remove or lower entries that no longer match.")
+    action.add_argument(
+        "--shrink",
+        action="store_true",
+        help="Remove or lower entries that no longer match (refused on a partial scan or a coverage drop).",
+    )
     action.add_argument(
         "--accept",
         metavar="KEY",
-        help="Accept the current error findings of this rule id, entry key (B-..., R-...) or fingerprint.",
+        help="Accept the current error and pending findings of this fingerprint; a rule id, entry key (B-..., "
+        "R-...) or a glob of them needs --all. Strict and frozen rules and rename_applied are never accepted.",
     )
-    b.add_argument("--reason", metavar="TEXT", help="Why the findings are accepted (needed by --init and --accept).")
+    action.add_argument(
+        "--coverage",
+        action="store_true",
+        help="Record the current units per file and per surface (accepts a coverage drop, with --reason).",
+    )
+    action.add_argument(
+        "--rekey",
+        action="store_true",
+        help="Move entries whose findings changed only heading, symbol or file (same rule, match and count).",
+    )
+    b.add_argument("--all", action="store_true", help="With --accept KEY: confirm every current finding of KEY.")
+    b.add_argument(
+        "--reason",
+        metavar="TEXT",
+        help="Why (needed by --init, --accept, --coverage and --rekey): a real reason, at least "
+        "[checker].reason_min_chars characters and reason_min_words words.",
+    )
 
     d = sub.add_parser(
         "dump",
-        help="Write the runtime dump of one tree to a file, for --dump.",
-        description="Run naming_dump.py with the tree's own interpreter and write its JSON to --out. "
-        "It builds the parser and lists MCP tools; it changes nothing.",
+        help="Write the runtime dump of one tree to --out FILE, for --dump.",
+        description="Run naming_dump.py with the tree's own interpreter and write its JSON to --out (the only "
+        "file it writes). It builds the parser, lists MCP tools and calls pure output builders; it changes "
+        "nothing. Exit 1 when a section failed.",
     )
     d.add_argument("--root", metavar="DIR", help="Root of the tree (default: this checkout).")
     d.add_argument("--python", metavar="EXE", help="Interpreter to use (default: the tree's .venv).")
@@ -736,12 +1284,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     i = sub.add_parser(
         "inventory",
-        help="Check that no command, option, choice, MCP tool or error code disappeared.",
-        description="Compare the tree's capabilities (commands, aliases, options, choice values, MCP tools, "
-        "properties and enum values, error codes, environment variables, state paths) with a saved inventory. "
-        "Anything missing fails unless an applied rename explains it. --write saves the current inventory.",
+        help="Check that no command, option, choice, MCP tool or error code disappeared (--write saves it).",
+        description="Compare the tree's capabilities (commands, aliases, options, shared options per command "
+        "path, choice values, MCP tools, properties and enum values, error codes, environment variables, state "
+        "paths) with a saved inventory. Anything missing fails unless an applied rename names exactly that item "
+        "within its own kind and its new spelling is present. Only reads; --write saves the current inventory.",
     )
-    i.add_argument("--tree", choices=("released", "dogfood", "c10a"), help="Registry name of the tree, as for scan.")
+    i.add_argument("--tree", choices=TREE_NAMES, help="Registry name of the tree, as for scan.")
     i.add_argument("--root", metavar="DIR", help="Root of the tree (default: this checkout). Only read.")
     i.add_argument("--dump", metavar="FILE", help="Read the capabilities from a saved runtime dump.")
     i.add_argument("--python", metavar="EXE", help="Interpreter for the runtime dump (default: the tree's .venv).")
@@ -752,9 +1301,25 @@ def build_parser() -> argparse.ArgumentParser:
     )
     i.add_argument("--write", action="store_true", help="Write the current inventory instead of comparing.")
 
+    fx = sub.add_parser(
+        "fixtures",
+        help="List, or with --write save, golden JSON fixtures of read-only --json commands.",
+        description="Golden JSON fixtures for the json_field surface: the runtime dump calls the pure functions "
+        "read-only --json commands print (no command is run, nothing is changed), and the keys are saved with "
+        "placeholder values. Only reads unless --write.",
+    )
+    fx.add_argument("--tree", choices=TREE_NAMES, help="Registry name of the tree, as for scan.")
+    fx.add_argument("--root", metavar="DIR", help="Root of the tree (default: this checkout).")
+    fx.add_argument("--dump", metavar="FILE", help="Read the outputs from a saved runtime dump.")
+    fx.add_argument("--python", metavar="EXE", help="Interpreter for the runtime dump (default: the tree's .venv).")
+    fx.add_argument(
+        "--dir", metavar="DIR", help="Folder to write (default <tree>/scripts/dot_bridge/tests/fixtures/naming)."
+    )
+    fx.add_argument("--write", action="store_true", help="Write the fixtures instead of listing them.")
+
     g = sub.add_parser(
         "docs",
-        help="Rewrite the registry-derived sections of the naming documents.",
+        help="Rewrite the registry-derived sections of the naming documents (writes files).",
         description="Rewrite only the text between generated markers of the naming documents in DIR.",
     )
     g.add_argument("--write", metavar="DIR", required=True, help="Folder that holds GLOSSARY.md and its siblings.")
@@ -777,6 +1342,7 @@ def main(argv: list | None = None) -> int:
         "dump": cmd_dump,
         "docs": cmd_docs,
         "inventory": cmd_inventory,
+        "fixtures": cmd_fixtures,
     }
     try:
         return handlers[args.command](args)
