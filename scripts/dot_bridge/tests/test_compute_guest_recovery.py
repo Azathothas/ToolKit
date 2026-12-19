@@ -516,3 +516,76 @@ def test_timer_retries_ownership_and_rereads_ambiguous_renewal(lease, monkeypatc
     assert lease.m.record(HANDLE)["compute"]["grant"] == 2000 and proof.call_count == 2
     reread.assert_called_once()
     lease.m.asb.unary.assert_called_once()
+
+
+@pytest.mark.parametrize("consumed", [False, True])
+def test_reap_never_delivered_persistent_key(lease, monkeypatch, tmp_path, consumed):
+    marker = "7" * 32
+    row = lease.row
+    record = dict(
+        enrollment_id=marker,
+        guarded_handoff=True,
+        persistent=True,
+        delivery="pending",
+        key_id="test-key-id",
+        tag="tag:test",
+        host_sha=node.tw.sha("guest"),
+    )
+    row["compute"]["guest_node"] = record
+    lease.m._store(HANDLE, row)
+    service = Mock()
+    service.api.tagged_devices.return_value = []
+    service.api.revoke_key.return_value = 200
+    monkeypatch.setattr(node, "workers", lambda _: service)
+    from contextlib import redirect_stdout
+    from io import StringIO
+    import os
+    import sys
+
+    def execute(action):
+        # Run the guest journal in a temporary home. Emulate directory fsync
+        # on Windows, where opening a directory descriptor is unsupported.
+        args = ["handoff", action, marker, "guest", "tag:test"]
+        output = StringIO()
+        with monkeypatch.context() as m, redirect_stdout(output):
+            m.setattr(sys, "argv", args)
+            m.setattr(Path, "home", lambda: tmp_path)
+            if os.name == "nt":
+                m.setattr(os, "O_DIRECTORY", 0, raising=False)
+                real_open = os.open
+                m.setattr(
+                    os,
+                    "open",
+                    lambda path, flags, *rest: (
+                        real_open(os.devnull, os.O_RDONLY) if Path(path).is_dir() else real_open(path, flags, *rest)
+                    ),
+                )
+                m.setattr(os, "fsync", lambda _: None)
+            m.setattr(os, "execv", Mock())
+            exec(node.HANDOFF, {})
+        return output.getvalue()
+
+    execute("arm")
+    if consumed:
+        execute("join")
+
+    def cancel(manager, row, argv):
+        assert argv == ["python3", "-IB", "-c", node.HANDOFF, "cancel", marker]
+        try:
+            return dict(exit_code=0, stdout=execute("cancel"))
+        except FileNotFoundError:
+            return dict(exit_code=1, stdout="")
+
+    monkeypatch.setattr(guest, "direct", cancel)
+    if consumed:
+        with pytest.raises(BridgeError):
+            node.retire(lease.m, HANDLE, row)
+        assert record["delivery"] == "pending"
+    else:
+        for _ in range(2):
+            node.retire(lease.m, HANDLE, row)
+        assert record["delivery"] == "not_dispatched"
+        with pytest.raises(FileNotFoundError):
+            execute("join")
+        service.api.revoke_key.assert_called_once_with("test-key-id")
+    service._delete_node.assert_not_called()

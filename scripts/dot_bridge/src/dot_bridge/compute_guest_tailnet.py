@@ -10,6 +10,32 @@ from . import tailnet_worker as tw
 from .compute_draft import local, require
 
 
+# The owned guest serializes handoff and cancellation through the single armed
+# entry. A persistent receipt distinguishes a cancelled handoff from a lost disk.
+HANDOFF = """
+import os,re,sys
+from pathlib import Path
+action,marker=sys.argv[1:3]
+if not re.fullmatch("[0-9a-f]{32}",marker): raise ValueError("invalid enrollment marker")
+root=Path.home()/".local/state/dot-bridge-enrollments"/marker
+if action=="arm":
+    root.mkdir(mode=0o700,parents=True,exist_ok=False)
+    (root/"armed").touch(mode=0o600,exist_ok=False)
+else:
+    target={"join":"dispatched","cancel":"cancelled"}[action]
+    if action!="cancel" or not (root/target).is_file():
+        (root/"armed").rename(root/target)
+fd=os.open(root,os.O_DIRECTORY)
+try: os.fsync(fd)
+finally: os.close(fd)
+if action=="join":
+    ts=str(Path.home()/".dtn/bin/tailscale")
+    os.execv(ts,[ts,"up","--auth-key=file:/dev/stdin","--hostname="+sys.argv[3],
+                 "--advertise-tags="+sys.argv[4],"--ssh","--accept-dns=false","--accept-routes=false","--timeout=120s"])
+print(marker+" "+action)
+"""
+
+
 def workers(manager):
     return tw.TailnetWorkers(manager.home, manager.asb, tw.TailnetConfig.from_env(), backend=manager.backend)
 
@@ -155,6 +181,12 @@ def enroll(manager, worker, row, route):
     }
     member["guest_node"] = record
     manager._store(worker, row)
+    if persistent:
+        marker = record["enrollment_id"]
+        armed = ssh(["python3", "-IB", "-c", HANDOFF, "arm", marker])
+        require(armed.decode().strip() == marker + " arm", "Guest enrollment handoff was not armed.")
+        record["guarded_handoff"] = True
+        manager._store(worker, row)
     kid, key = api.mint_key(
         cfg.tag,
         expiry_s=cfg.key_expiry_s,
@@ -169,7 +201,9 @@ def enroll(manager, worker, row, route):
         record.update(key_id=kid, key_expires=time.time() + cfg.key_expiry_s, delivery="pending")
         manager._store(worker, row)
         ssh(
-            [
+            ["python3", "-IB", "-c", HANDOFF, "join", marker, host, cfg.tag]
+            if persistent
+            else [
                 "sh",
                 "-c",
                 'exec "$HOME/.dtn/bin/tailscale" up --auth-key=file:/dev/stdin --hostname="$1" '
@@ -273,6 +307,27 @@ def retire(manager, worker, row, *, terminal=False):
         if marker:
             devices = api.tagged_devices(record["tag"])
             owned = [tw._device_id(d) for d in devices if api.enrollment_id(tw._device_id(d)) == marker]
+            if (
+                not owned
+                and record.get("guarded_handoff") is True
+                and record.get("delivery") == "pending"
+                and not terminal
+            ):
+                from .compute_guest import direct
+
+                # A claimed handoff cannot be cancelled, even when inventory is empty.
+                # A missing guest journal is equally inconclusive.
+                answer = direct(manager, row, ["python3", "-IB", "-c", HANDOFF, "cancel", marker])
+                require(
+                    answer.get("exit_code") == 0 and answer.get("stdout", "").strip() == marker + " cancel",
+                    "Guest enrollment handoff could not be cancelled.",
+                )
+                kid = record.get("key_id")
+                require(kid and api.revoke_key(kid) in (200, 204, 404), "Guest enrollment key revocation unconfirmed.")
+                local(manager, worker, row, retiring=True)
+                record["delivery"] = "not_dispatched"
+                manager._store(worker, row)
+                return
             require(len(owned) == 1, "Guest enrollment attribute unconfirmed.")
             device = owned[0]
         elif record.get("delivery") == "pending" and record.get("persistent") is False and not terminal:

@@ -1871,7 +1871,9 @@ or `--plain` for the container.
 The default persistent enrollment requires a configured OAuth file and a confirmed tagged node before READY.
 Select `--ephemeral-tailnet` for ephemeral enrollment, which can skip enrollment when credentials are absent.
 Persistent enrollment uses device posture attribute write access to mark the node and device posture attribute read
-access to recover its ID after an interrupted join. Ephemeral enrollment
+access to recover its ID after an interrupted join. Reap can also cancel an armed handoff on the original guest
+and revoke its key by ID. A missing journal, an already dispatched key or an ambiguous device marker leaves cleanup pending.
+Ephemeral enrollment
 uses the original single-use tagged request without a posture attribute.
 Both networks publish the guest SSH service on 127.0.0.1:2022. The launcher stores the podnet proxy
 settings under the lease with mode 0600. `--ram-percent 80` is the default and
