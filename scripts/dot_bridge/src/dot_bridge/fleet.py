@@ -144,6 +144,8 @@ def command(row):
     # A staged output identifies an execution attempt. Pure argv previews never start a gateway.
     if row.get("pending_report"):
         _verify(Path(row["account"]), values)
+    if row.get("model_default"):
+        values["model_providers.dot_bridge.http_headers.x-dot-bridge-preferred-model"] = row["model"]
     if row.get("force_pass"):
         values["model_providers.dot_bridge.http_headers.x-dot-bridge-force-once"] = row["force_pass"]
     values.update(model_reasoning_effort=row["effort"], approval_policy="never")

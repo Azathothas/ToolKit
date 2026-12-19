@@ -591,6 +591,7 @@ class Receipt:
         self.disconnected = False
         self.response_id = None
         self.pooled = False
+        self.model_selection = None
         self.attempt_id = None
         self.before_publish = None
         self.after_publish = None
@@ -609,6 +610,8 @@ class Receipt:
 
     def save(self, **data):
         if data.get("state") in ("active", "submitting"):
+            if self.model_selection:
+                data["preferred_model"], data["selected_model"] = self.model_selection
             for key in ("rebuilt", "safe", *_CLOCK_FIELDS):
                 if key in self.data:
                     data.setdefault(key, self.data[key])

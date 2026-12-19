@@ -28,6 +28,7 @@ from .asb import (
     retry_rpc,
 )
 from .errors import BridgeError, ValidationError
+from .model_health import refused_empty_turn
 from .sessions import _utc_now_iso
 from .upstream import request_deadline
 from .ws import wait_for_dot_reply
@@ -1034,26 +1035,6 @@ def latency(mark: dict[str, float], start: float, finished: float) -> dict[str, 
     return {"e2e_ms": total, **parts, "other_ms": other, **({"upload_overlap_ms": overlap} if overlap else {})}
 
 
-def refused_empty_turn(client, session, handle):
-    """Only a terminal model refusal with no model items may be submitted again."""
-    from .asb import scoped_items
-    from .errors import ModelUnavailableError
-
-    if (
-        handle.status != "failed"
-        or not isinstance(handle.upstream_error, ModelUnavailableError)
-        or not handle.turn_id
-        or handle.first_output_ms is not None
-        or handle.partial_text
-    ):
-        return False
-    try:
-        history = scoped_items(client, session.thread_id, handle.turn_id)
-    except (BridgeError, OSError, ValueError):
-        return False
-    return all("userMessage" in entry.get("item", entry) for entry in history)
-
-
 def run_dot_workers(
     pool, row: dict, prompt: str, assignments, stop, progress, files=None, *, activity=None, on_part=None
 ) -> tuple[str, dict, dict, dict, dict]:
@@ -1548,7 +1529,8 @@ def run_dot_workers(
             env_mode == "managed"
             and row["turn"] == 1
             and handle.error_code == "model_unavailable"
-            and refused_empty_turn(pool.asb, session, handle)
+            and (history_client := getattr(getattr(session, "pool", None), "asb", None)) is not None
+            and refused_empty_turn(history_client, session, handle)
         ):
             startup.cause.refused_turn_id = handle.turn_id
             outcomes[name]["refused_before_execution"] = True

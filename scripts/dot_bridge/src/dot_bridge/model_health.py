@@ -129,6 +129,29 @@ def alternatives(health, rejected):
     return [model for model in order if model and model not in reasons], reasons
 
 
+def refused_empty_turn(client, session, handle):
+    """Only a terminal model refusal with no model items may be submitted again."""
+    from .asb import scoped_items
+
+    if (
+        getattr(handle, "status", None) != "failed"
+        or not isinstance(getattr(handle, "upstream_error", None), ModelUnavailableError)
+        or not getattr(handle, "turn_id", None)
+        or getattr(handle, "first_output_ms", -1) is not None
+        or getattr(handle, "partial_text", None) != ""
+    ):
+        return False
+    try:
+        history = scoped_items(client, session.thread_id, handle.turn_id)
+    except (BridgeError, OSError, ValueError):
+        return False
+    for entry in history:
+        item = entry.get("item", entry)
+        if not isinstance(item.get("userMessage"), dict) or item.keys() - {"userMessage", "id", "turnId", "threadId"}:
+            return False
+    return True
+
+
 def selected_default(home, preferred):
     from .catalog import cached_models
 

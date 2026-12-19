@@ -3536,6 +3536,18 @@ def create_http_server(
             bundle: Any,
             account: str,
         ) -> None:
+            requested_window = req.context_window
+            preferred = self.headers.get("x-dot-bridge-preferred-model")
+            if plane == "worker" and preferred == req.model:
+                from .model_health import selected_default
+
+                saved = req.receipt.data if req.receipt else {}
+                if not saved:
+                    req.model = selected_default(pctx.codex_home, preferred)
+                elif saved.get("preferred_model") == preferred:
+                    req.model = saved["selected_model"]
+                if req.receipt and req.model != preferred:
+                    req.receipt.model_selection = (preferred, req.model)
             try:
                 if not req.model:
                     raise ValidationError("model is required (or start the gateway with --default-model).")
@@ -3689,7 +3701,7 @@ def create_http_server(
                 self._generation_error(exc, log, started, on_refusal=refused)
                 return
             try:
-                self._deliver(
+                alternative = self._deliver(
                     ex,
                     req,
                     log,
@@ -3704,6 +3716,14 @@ def create_http_server(
                 )
             finally:
                 queue.released()
+            if alternative:
+                if req.receipt:
+                    req.receipt.rejected()
+                    req.receipt.model_selection = (preferred, alternative)
+                self._rpc = None
+                req.model = alternative
+                req.context_window = requested_window
+                self._serve_worker(principal, body, req, plane, log, started, row_sets, aliases, pctx, bundle, account)
 
         def _disconnected(self):
             try:
@@ -3731,6 +3751,39 @@ def create_http_server(
                 extra["x-dot-bridge-limit"] = dot_limits.refusal_text(turn.refusal, routed=label)
             reason = "failover" if turn and turn.attempt.failover else "primary"
             keyed = turn.attempt.keyed if turn else req.receipt is not None
+
+            def unrun_alternative(error):
+                if (
+                    error.code != "model_unavailable"
+                    or turn
+                    or retry
+                    or fallback
+                    or self._stream_started
+                    or self.headers.get("x-dot-bridge-preferred-model") != req.model
+                ):
+                    return None
+                from .model_health import refused_empty_turn, selected_default
+
+                handle = ex.handle
+                if keyed:
+                    saved = req.receipt.data
+                    if (
+                        saved.get("state") != "active"
+                        or saved.get("turn_id") != handle.turn_id
+                        or saved.get("submitted")
+                        or req.receipt.events
+                        or req.previous_response_id
+                    ):
+                        return None
+                if (
+                    not getattr(handle, "session", None)
+                    or ex._output_seen
+                    or not refused_empty_turn(handle.session.pool.asb, handle.session, handle)
+                ):
+                    return None
+                candidate = selected_default(pctx.codex_home, req.model)
+                return candidate if candidate != req.model else None
+
             try:
                 # Everything after admission runs under this try: the binding lock is released in close().
                 if ex.mode not in ("continue", "resume"):
@@ -3784,6 +3837,8 @@ def create_http_server(
                     self._rpc = _rpc_fields(early)
                     failure = classify_upstream(early)
                     status = self._wire_status(_status_for(failure), failure)
+                    if candidate := unrun_alternative(early):
+                        return candidate
                     self._send_classified_error(failure, {**extra, **hedge.queue_headers(ex.timings)})
                     return
                 hdrs["x-dot-bridge-usage"] = "pending"
@@ -3803,6 +3858,8 @@ def create_http_server(
                 failure = classify_upstream(exc)
                 status = self._wire_status(_status_for(failure), failure)
                 client_gone = failure.code != "model_unavailable"
+                if candidate := unrun_alternative(exc):
+                    return candidate
                 if not self._stream_started:
                     self._send_classified_error(failure, extra)
                 elif req.wire == "messages":

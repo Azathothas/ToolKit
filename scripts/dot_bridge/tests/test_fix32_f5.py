@@ -39,7 +39,11 @@ def test_gateway_and_observations(tmp_path, monkeypatch, late):
         write_auth_json(h.home)
 
         def post(model, stream=False):
-            return h.post("/v1/responses", dict(model=model, input="check", stream=stream))
+            return h.post(
+                "/v1/responses",
+                dict(model=model, input="check", stream=stream),
+                headers={"x-dot-bridge-preferred-model": model} if stream and late == "after_output" else None,
+            )
 
         if late != "attach":
             monkeypatch.setattr(hedge._Race, "early_failure", lambda self: None)
@@ -110,7 +114,7 @@ def test_capabilities_and_expiry(dispatcher, tmp_path, monkeypatch):
 def test_managed_first_refusal_checks_turn_scoped_items(items, safe):
     from types import SimpleNamespace
 
-    from dot_bridge.dots_workers import refused_empty_turn
+    from dot_bridge.model_health import refused_empty_turn
 
     client = Mock()
     client.list_items.return_value = {"items": items}
@@ -155,3 +159,66 @@ def test_managed_spawn_terminal_model_refusal(tmp_path, managed, explicit):
             assert len(managed.asb.added) == 2
     finally:
         d.close()
+
+
+def test_remote_plan_and_fleet_use_an_observed_alternative(tmp_path, monkeypatch):
+    from dot_bridge import cli, fleet, hosts, remote_mcp
+    from dot_bridge.dot_limits import scope
+
+    write_auth_json(tmp_path)
+    key = scope(tmp_path)
+    model_health.remember_catalog(tmp_path, key, [MODEL, ALT])
+    model_health.observe(tmp_path, key, ALT, accepted=True)
+    model_health.observe(tmp_path, key, MODEL, accepted=False)
+    monkeypatch.setattr(remote_mcp, "_port_free", lambda _: True)
+    plan = remote_mcp.plan(tmp_path, "fixture", 18444, prepare=False)
+    assert f"--default-model {ALT} " in plan["serve"] and f"model={ALT!r}" in plan["remote_setup"]
+
+    brief = tmp_path / "brief.md"
+    brief.write_text("fixture")
+    folder = tmp_path / "fleet"
+    folder.mkdir()
+    monkeypatch.setattr(fleet, "provider", lambda _: {})
+    monkeypatch.setattr(fleet, "_verify", lambda *a: None)
+    monkeypatch.setattr(hosts, "checked_model", lambda home, model, effort, explicit: (model, effort))
+    monkeypatch.setattr(fleet, "find_codex_binary", lambda **kw: "fixture")
+    monkeypatch.setattr(fleet, "launch", lambda folder, row: row)
+    args = cli._build_parser().parse_args(["fleet", "run", "one", "--brief", str(brief)])
+    assert fleet.submit(folder, args, tmp_path)["model"] == ALT
+    args.model = MODEL
+    assert fleet.submit(folder, args, tmp_path)["model"] == MODEL
+
+
+@pytest.mark.parametrize("keyed", [False, True])
+def test_default_provider_retries_empty_refusal_in_same_response(tmp_path, keyed):
+    h = Harness(tmp_path, sse_keepalive_seconds=10)
+    try:
+        write_auth_json(h.home)
+        h.asb.list_items = Mock(return_value={"items": []})
+        h.asb.script = lambda t, n, _: [done(t, n)]
+        assert h.post("/v1/responses", dict(model=ALT, input="fixture")).status_code == 200
+
+        def script(thread, turn, text):
+            if h.asb.added[-1]["model"] == MODEL:
+                failed = dict(id=turn, status="TURN_STATUS_FAILED", error=ERROR)
+                return [notif("turnCompleted", threadId=thread, turn=failed)]
+            return [done(thread, turn)]
+
+        h.asb.script = script
+        response = h.post(
+            "/v1/responses",
+            dict(model=MODEL, input="fixture", stream=True),
+            headers={"x-dot-bridge-preferred-model": MODEL, **({"Idempotency-Key": "fixture-id"} if keyed else {})},
+        )
+        assert response.status_code == 200
+        assert sse_events(response.text)[-1]["type"] == "response.completed"
+        if keyed:
+            again = h.post(
+                "/v1/responses",
+                dict(model=MODEL, input="fixture", stream=True),
+                headers={"x-dot-bridge-preferred-model": MODEL, "Idempotency-Key": "fixture-id"},
+            )
+            assert again.status_code == 200 and sse_events(again.text)[-1]["type"] == "response.completed"
+        assert [call["model"] for call in h.asb.added] == [ALT, MODEL, ALT]
+    finally:
+        h.stop()

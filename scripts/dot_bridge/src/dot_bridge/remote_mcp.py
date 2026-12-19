@@ -480,6 +480,7 @@ def plan(home: Path, target: str, port: int | None, *, prepare: bool) -> dict:
     from .model_health import selected_default
 
     model = selected_default(home, DEFAULT_MODEL)
+    provider.setdefault("http_headers", {})["x-dot-bridge-preferred-model"] = model
     effort = "high"
     config = tomli_w.dumps(
         {
