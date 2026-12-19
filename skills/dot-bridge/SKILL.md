@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close Dot workers or opt-in Codex workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=84d77214466edbe0940ed3187f92647518f1b1316419fc97bbebcebb3f2ed2ba -->
+<!-- bridge-sha256: PinnedSha256=aea44d1fdb6dff5ad807e97fb56e1e85ef28b4ac3cd63720018edf3b84254aae -->
 
 # dot-bridge
 
@@ -504,7 +504,7 @@ Check `status` on short receipts. Detailed failures give `error_code`. Refusals 
 ## Version
 
 <!-- agent_spec:begin stamp -->
-Tool spec `5b7a75087438`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
+Tool spec `41851f7e4cda`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
 <!-- agent_spec:end stamp -->
 
 By default, `agent_wait` includes answer pages, which can consume thousands of characters of context. Pass `include_text=false` for a short preview and read the answer with `agent_result`. If a receipt lists `files_incomplete`, use `allow_partial=true` with `extract_files` to recover files that open and close cleanly at the top level. Content inside a malformed or incomplete block is skipped. Execute `repair_call` to request the rest.
@@ -537,7 +537,7 @@ Text clients get the refusal code, stage and correlation. Check any retry fields
 
 ### agent_adopt
 
-`Claim an orphan`
+`Take ownership of an orphan`
 
 While the owner lock remains held, recheck `agent_list` after one second. Once orphaned, call `agent_adopt` with the parent name. The bridge checks each interrupted turn and assignment. Use `agent_wait` while recovery follows active work.
 
@@ -569,7 +569,7 @@ Check availability for `expected_generation_id, name`.
 
 ### agent_capabilities
 
-`Check roots & models: refresh=true`
+`Check roots/models: refresh=true`
 
 The default reply covers direct workers. Check `status`, `unknown` and `stale` for incomplete checks.
 
@@ -653,7 +653,7 @@ Check availability for `compact, current, expected_generation_id, generation_id,
 
 ### agent_result
 
-Read batch or member turn. last_completed=finished last_successful all ack=delivery. Save full_answer/page_only (eof/hashes).
+Read batch/member turn. last_completed=finished last_successful all ack=delivery. Save full_answer/page_only (eof/hashes).
 
     === FILE: hello.py ===
     print(1)
@@ -745,7 +745,7 @@ Check availability for `ack, all, allow_partial, dest, expected_completion_id, e
 
 ### agent_send
 
-`Send a batch turn [request_key]`
+`Send batch turn [request_key]`
 
 Suppose helpers `edge` and `copy` finished their first turn together. Each send returns a batch turn number (`turn_scope=batch`). Keep each helper name with the returned `turn`.
 
@@ -810,7 +810,7 @@ Check availability for `allow_writes, assignments, backend, context_window, effo
 
 ### agent_wait
 
-`Collect pending text pages. UTF-8 total_bytes`
+`Get pending text pages. UTF-8 total_bytes`
 
 After 60 seconds without a worker event following admission, `stream_status=no_events` flags silence. The turn can still finish. Its execution deadline stays in force. Check `counts` for completed, failed and cancelled members. `failed` includes `outputs_incomplete`. Count `needs_input` separately. Ignore questions with `question_current=false`.
 

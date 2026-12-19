@@ -360,7 +360,7 @@ def client_platform() -> str:
 
 
 TURN_RULE = "Turn numbers count across the batch."
-SEND_DESCRIPTION = "Send a batch turn [request_key]"
+SEND_DESCRIPTION = "Send batch turn [request_key]"
 LIST_DESCRIPTION = "List workers & unread turns"
 
 
@@ -369,7 +369,7 @@ WAIT_TEXT_DESCRIPTION = "false: UTF-8 total_bytes."
 
 
 def wait_description() -> str:
-    return "Collect pending text pages. UTF-8 total_bytes"
+    return "Get pending text pages. UTF-8 total_bytes"
 
 
 # These decisions must survive both structured and text-only compact projections.
@@ -509,14 +509,14 @@ QUESTION_RULE = (
     + "\n"
     + client_platform()
 )
-_RESULT_OPTIONS = "Read batch or member turn. last_completed=finished last_successful all ack=delivery. "
+_RESULT_OPTIONS = "Read batch/member turn. last_completed=finished last_successful all ack=delivery. "
 RESULT_DESCRIPTION = _RESULT_OPTIONS + "Save full_answer/page_only (eof/hashes)."
 REMOTE_RESULT_DESCRIPTION = (
     _RESULT_OPTIONS + "file_output_disabled? Get extract_files content. Save full_answer/page_only."
 )
-ADOPT_DESCRIPTION = "Claim an orphan"
+ADOPT_DESCRIPTION = "Take ownership of an orphan"
 CLOSE_DESCRIPTION = "Close by name to archive"
-CAPABILITIES_DESCRIPTION = "Check roots & models: refresh=true"
+CAPABILITIES_DESCRIPTION = "Check roots/models: refresh=true"
 
 
 def fork_observations(ledger):

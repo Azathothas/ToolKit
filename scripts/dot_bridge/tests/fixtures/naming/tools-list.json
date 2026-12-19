@@ -2073,7 +2073,7 @@
     },
     {
       "name": "agent_send",
-      "description": "Send a batch turn [request_key]",
+      "description": "Send batch turn [request_key]",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2217,7 +2217,7 @@
     },
     {
       "name": "agent_wait",
-      "description": "Collect pending text pages. UTF-8 total_bytes",
+      "description": "Get pending text pages. UTF-8 total_bytes",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2271,7 +2271,7 @@
     },
     {
       "name": "agent_result",
-      "description": "Read batch or member turn. last_completed=finished last_successful all ack=delivery. Save full_answer/page_only (eof/hashes).",
+      "description": "Read batch/member turn. last_completed=finished last_successful all ack=delivery. Save full_answer/page_only (eof/hashes).",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2383,7 +2383,7 @@
     },
     {
       "name": "agent_adopt",
-      "description": "Claim an orphan",
+      "description": "Take ownership of an orphan",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2450,7 +2450,7 @@
     },
     {
       "name": "agent_capabilities",
-      "description": "Check roots & models: refresh=true",
+      "description": "Check roots/models: refresh=true",
       "inputSchema": {
         "type": "object",
         "properties": {
