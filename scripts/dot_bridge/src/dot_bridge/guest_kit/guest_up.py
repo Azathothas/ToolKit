@@ -42,6 +42,41 @@ def run(*argv, **kwargs):
     return subprocess.run(argv, check=True, **kwargs)
 
 
+# A historical, digest-approved installer may still report a tailnet address.
+# Filter its pipe before any bytes reach the lease log, including on failure.
+FILTER_INSTALLER = r"""
+import re,sys
+endpoint = re.compile(rb"\b(?:100\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])(?:\.[0-9]{1,3}){2}\b|"
+                      rb"fd7a:115c:a1e0:[a-f0-9:.]+)", re.I)
+source = sys.stdin.buffer
+limit = 65536
+while line := source.readline(limit + 1):
+    if len(line) > limit:
+        while line and not line.endswith(b"\n"):
+            line = source.readline(limit)
+        line = b"[oversized installer diagnostic omitted]\n"
+    sys.stdout.buffer.write(endpoint.sub(b"[redacted]",line))
+    sys.stdout.buffer.flush()
+"""
+
+
+def run_installer(cmd, log):
+    with subprocess.Popen([sys.executable, "-IB", "-c", FILTER_INSTALLER], stdin=subprocess.PIPE, stdout=log) as scrub:
+        try:
+            run(*cmd, stdin=subprocess.DEVNULL, stdout=scrub.stdin, stderr=subprocess.STDOUT, timeout=900)
+        finally:
+            scrub.stdin.close()
+            try:
+                scrub.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                # An old installer may leave a descendant holding the write end.
+                scrub.kill()
+                scrub.wait()
+            else:
+                if scrub.returncode:
+                    raise RuntimeError("guest installer log filter failed")
+
+
 def ssh(*cmd, **kwargs):
     return run(
         "/usr/bin/ssh",
@@ -151,7 +186,7 @@ def boot(network, config):
         cmd.extend(["--kit", str(kit)])
     with portal.open_log(LEASE, "installer.log") as log:
         try:
-            run(*cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, timeout=900)
+            run_installer(cmd, log)
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
             if network == "podnet":
                 raise PodnetUnavailable("guest did not start with podnet") from exc

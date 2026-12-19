@@ -248,9 +248,12 @@ def test_interruption_after_join_before_status_read(lease, monkeypatch):
     def ssh(manager, worker, row, route, argv, **kwargs):
         if "NATIVE=stock:" in str(argv):
             body = b"NATIVE=stock:1,ids:1"
-        elif argv[0] == "python3":
+        elif node.HANDOFF in argv and argv[4] == "arm":
+            body = (argv[5] + " arm").encode()
+        elif argv[0] == "python3" and node.HANDOFF not in argv:
             body = json.dumps({"environment.sh": "e" * 64}).encode()
         elif kwargs.get("input"):
+            assert node.HANDOFF in argv and argv[4] == "join"
             marker = api.mint_key.call_args.kwargs["enrollment_id"]
             assert marker == manager.record(worker)["compute"]["guest_node"]["enrollment_id"]
             api.tagged_devices.return_value = [{"hostname": NAME, "nodeId": "node", "tags": ["tag:test"]}]

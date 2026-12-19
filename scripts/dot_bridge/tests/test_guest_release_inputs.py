@@ -115,3 +115,15 @@ def test_namespace_pin_rotation_changes_bake_request(tmp_path, monkeypatch):
         assert bake.desired_digest() != first
     finally:
         bake._active.reset(token)
+
+
+def test_installer_log_keeps_cause_and_scrubs_legacy_output(tmp_path):
+    import sys
+
+    from dot_bridge.guest_kit import guest_up
+
+    log = tmp_path / "installer.log"
+    cmd = [sys.executable, "-c", "print('join failed at 100.80.9.8 and fd7a:115c:a1e0::9')"]
+    with log.open("wb") as stream:
+        guest_up.run_installer(cmd, stream)
+    assert log.read_text().strip() == "join failed at [redacted] and [redacted]"

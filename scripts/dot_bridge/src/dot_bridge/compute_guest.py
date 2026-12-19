@@ -105,6 +105,7 @@ def control(manager, worker, row, action, *options):
         # Existing published leases can still carry the preceding staged kit.
         # Fresh bakes and the TLS admission command use the current release pins.
         for name, previous in {
+            "guest_up.py": "30732bed0808fe632a2fe6bbe4c822b6894dba6810a4420d78243659af6f5c93",
             "pins.env": "bbea52de7e3002a88ae86f444ffad4f1c249022b56e9d56d770389116ede1506",
             "release_cache.py": "9a5b7217b763d035da1fedf5582b766f75b61ccc1676bf2e11d7373ea16e43d8",
             "tls_drill.sh": "0aa05fb70064723b2546003bcaa9e6665f052b59afaf36054754c8be73ed2244",
@@ -117,7 +118,8 @@ def control(manager, worker, row, action, *options):
             "portal.py": "4eb1bc2e99eb4eb8a604db95db36a4c47432b8cee1d595ea57e1063db2b354c9",
             "guest_up.py": "d51aa911eb96c9df262400016f23ac30b380e4c00dbd7b11d0db9591f29c067e",
         }.items():
-            hashes[name] = [hashes[name], digest]
+            allowed = hashes[name]
+            hashes[name] = [*(allowed if isinstance(allowed, list) else [allowed]), digest]
     argv = ["python3", "-IB", "-c", VERIFY, worker, json.dumps(hashes), action, *options]
     data = json.loads(execute(manager, row, argv, 2100 if action in {"up", "restart"} else 180))
     require(isinstance(data, dict), "Invalid guest kit response.")
