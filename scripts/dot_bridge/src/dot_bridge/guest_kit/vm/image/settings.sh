@@ -5,6 +5,7 @@ set -euo pipefail
 export LC_ALL=C.UTF-8
 # ---- settings
 sed -i 's/^# *\(en_US.UTF-8 UTF-8\)/\1/' /etc/locale.gen; locale-gen >/dev/null; update-locale LANG=en_US.UTF-8
+# shellcheck disable=SC2016  # LANG is read by the installed login script.
 # Tailscale SSH starts a login shell without PAM, which is what reads /etc/default/locale elsewhere
 printf '%s\n' '[ -n "${LANG:-}" ] || { [ ! -r /etc/default/locale ] || . /etc/default/locale; export LANG; }' > /etc/profile.d/02-dot-bridge-guest-locale.sh
 ln -sfn /usr/share/zoneinfo/Etc/UTC /etc/localtime; echo Etc/UTC > /etc/timezone

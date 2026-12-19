@@ -9,7 +9,7 @@ bad() { echo "audit: $*"; n=$((n + 1)); }
 # 1. what every machine makes for itself
 for p in etc/ssh/ssh_host_* root/.ssh/* home/*/.ssh/* var/lib/tailscale/* var/lib/dbus/machine-id var/lib/systemd/random-seed var/lib/systemd/credential.secret etc/hostid etc/docker/key.json \
   var/lib/docker/* var/lib/containerd/* var/lib/cloud/* etc/ssl/private/* var/lib/postgresql/* root/.*_history home/*/.*_history root/.docker root/.gnupg root/.npm root/.config root/.netrc home/*/.config \
-  var/lib/systemd/timesync/clock var/log/journal/* var/lib/snapd/state.json etc/apt/auth.conf etc/apt/auth.conf.d/*; do [ ! -e "$p" ] && [ ! -L "$p" ] || bad "/$p is there"; done
+  var/lib/systemd/timesync/clock var/log/journal/* var/lib/snapd/state.json etc/apt/auth.conf etc/apt/auth.conf.d/*; do if [[ -e $p || -L $p ]]; then bad "/$p is there"; fi; done
 [ ! -s etc/machine-id ] || [ "$(cat etc/machine-id)" = uninitialized ] || bad "/etc/machine-id is set"
 [ "$(cat etc/hostname)" = dot-bridge-guest ] || bad "/etc/hostname is $(cat etc/hostname)"
 [ "$(readlink etc/resolv.conf)" = ../run/systemd/resolve/stub-resolv.conf ] || bad "/etc/resolv.conf is of the place of the build"

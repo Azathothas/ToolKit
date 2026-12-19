@@ -190,8 +190,8 @@ cores() { if [ "$(conf core)" = on ]; then ulimit -c unlimited 2>/dev/null || tr
 tasks() {
   ephemeral || return 0
   local n l m; n=$(cat /proc/sys/kernel/threads-max); m=$(numfmt --from=iec "$(conf mem)" 2>/dev/null) || return 0
-  for l in "$(ulimit -u)" "$(l=$(sed -n 's/^0:://p' /proc/self/cgroup); [[ $l == /..* ]] || cat "/sys/fs/cgroup$l/pids.max" 2>/dev/null)"; do [[ ! $l =~ ^[0-9]+$ ]] || [ "$l" -ge "$n" ] || n=$l; done
-  n=$((n * 4 / 5 / $([ "$(engine)" = one ] && echo 1 || conf cpus))); [ $n -ge 4000 ] || n=4000      # fewer than that disturbs more than it helps
+  for l in "$(ulimit -u)" "$(group=$(sed -n 's/^0:://p' /proc/self/cgroup); [[ $group == /..* ]] || cat "/sys/fs/cgroup$group/pids.max" 2>/dev/null)"; do [[ ! $l =~ ^[0-9]+$ ]] || [ "$l" -ge "$n" ] || n=$l; done
+  n=$((n * 4 / 5 / $(if [ "$(engine)" = one ]; then echo 1; else conf cpus; fi))); [ $n -ge 4000 ] || n=4000      # fewer than that disturbs more than it helps
   [ $n -ge $((m / 262144)) ] || echo $n
 }
 spare0() { if ephemeral; then echo 4096; else echo 64; fi; }
@@ -282,14 +282,15 @@ machine() {                                                         # one life o
     for d in seed content drive; do [ ! -d "$R"/share/$d ] || c+=(-fsdev "local,id=$d,path=$(realpath "$R"/share/$d),security_model=none,multidevs=remap" -device "virtio-9p-pci,fsdev=$d,mount_tag=$d"); done
     c+=(-append "console=ttyS0 root=/dev/vda rw rootflags=noinit_itable,barrier=$(barrier) net.ifnames=0 mitigations=off quiet $(image_prefix).seed=/seed sysctl.vm.dirty_bytes=209715200 sysctl.vm.dirty_background_bytes=52428800 sysctl.net.ipv4.ip_forward=1 $(tasks | sed s/^/sysctl.kernel.threads-max=/) $(conf extra)")
     ( echo $a > /proc/$BASHPID/oom_score_adj || true; cores; user env -i PATH=/usr/bin:/bin TMPDIR="$R"/mem HOME="$R" GLIBC_TUNABLES=glibc.pthread.rseq=0 "${c[@]}" ) >> "$R"/console 2>&1 < /dev/null &
-  else ( echo $a > /proc/$BASHPID/oom_score_adj || true; cores; user env -i PATH=/usr/bin:/bin TMPDIR="$R"/mem HOME="$R" GLIBC_TUNABLES=glibc.pthread.rseq=0 "$W"/bin/linux "mem=$(conf mem)" "seccomp=$([ "$e" = one ] && echo off || echo on)" "ncpus=$([ "$e" = one ] && echo 1 || conf cpus)" "ubd0=$W/root.ext4" root=/dev/ubda rw "rootflags=noinit_itable,barrier=$(barrier)" fb_tunnels=none dummy.numdummies=0 ifb.numifbs=0 bonding.max_bonds=0 \
+  else ( echo $a > /proc/$BASHPID/oom_score_adj || true; cores; user env -i PATH=/usr/bin:/bin TMPDIR="$R"/mem HOME="$R" GLIBC_TUNABLES=glibc.pthread.rseq=0 "$W"/bin/linux "mem=$(conf mem)" "seccomp=$(if [ "$e" = one ]; then echo off; else echo on; fi)" "ncpus=$(if [ "$e" = one ]; then echo 1; else conf cpus; fi)" "ubd0=$W/root.ext4" root=/dev/ubda rw "rootflags=noinit_itable,barrier=$(barrier)" fb_tunnels=none dummy.numdummies=0 ifb.numifbs=0 bonding.max_bonds=0 \
       "uml_dir=$R" umid=uml con0=null,fd:1 con=null "vec0:transport=bess,dst=$R/net.sock,mac=5a:94:ef:e4:0c:ee,mtu=$(conf mtu)" "hostfs=$R/share" $(image_prefix).seed=/seed hostfs_owner=1000 um.oom_score_adj=100 sysctl.vm.dirty_bytes=209715200 sysctl.vm.dirty_background_bytes=52428800 sysctl.net.ipv4.ip_forward=1 $(tasks | sed s/^/sysctl.kernel.threads-max=/) $(conf extra) ) >> "$R"/console 2>&1 < /dev/null & fi
   echo $! > "$R"/linux.pid
   local rc=0 p; p=$(cat "$R"/linux.pid)
   rm -f "$W"/seed/rw/alive "$W"/seed/rw/tailnet-ip "$R"/asked "$R"/short.n      # what it says is of this life
   ( while sleep 5 && [ -d "/proc/$p" ]; do
       if grep -qa "Kernel panic - not syncing" "$R"/console; then sleep 5; kill -KILL "$p"; break; fi
-      [ -e "$W"/seed/rw/alive ] && [ $(( $(date +%s) - $(stat -c %Y "$W"/seed/rw/alive) )) -gt 120 ] || continue
+      [ -e "$W"/seed/rw/alive ] || continue
+      [ $(( $(date +%s) - $(stat -c %Y "$W"/seed/rw/alive) )) -gt 120 ] || continue
       if ! answers; then echo "$(date -u +%FT%TZ) no sign of life for 2 minutes: it is started again"; kill -KILL "$p"; break; fi
     done ) & local w=$!
   decoy_start "$p"
@@ -390,6 +391,7 @@ up() {
   [ -z "$f" ] || { say "apt-get install$f"; { apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${packages[@]}"; } >/dev/null 2>&1 || die "apt-get install$f"; }
   [ -r "$W"/conf ] || new=1
   { mkdir -p "$W"/bin "$W"/seed/rw "$R" && touch "$W"/bin/.w "${CMD%/*}/.w"; } 2>/dev/null || die "this runtime does not let root write to $W, $R and ${CMD%/*}"
+  touch "$W/.guest-installing"
   rm -f "$W"/bin/.w "${CMD%/*}/.w"
   read -ra E <<< "${VM_NEXT:-}"                                   # a further try of this same `up`: next()
   if [ ${#E[@]} = 0 ] && { [ $later = 0 ] || [ "$new" = 1 ]; }; then      # every `up` chooses anew: what a runtime refused once it may allow now
@@ -412,7 +414,9 @@ up() {
   [ "$kit" = "$W"/kit ] || rm -rf "$W"/kit
   f=''; rm -f "$W"/root.got
   fetch() { curl -fsSL --proto '=https' --connect-timeout 20 --speed-limit 1000000 --speed-time 45 --max-time 360 "$@" "$(case $r in https://*) echo "$r" ;; *) echo "${url%/}/$r" ;; esac)"; }
-  for n in $(awk '{ print $2 }' "$sums"); do
+  local files
+  mapfile -t files < <(awk 'NF >= 2 { print $2 }' "$sums")
+  for n in "${files[@]}"; do
     ! there "$n" || continue
     r=$(awk -v f="$n" '$2 == f { print $3 ? $3 : $2 }' "$sums")     # its name in the release; -: it is not there, it comes with this script
     case $n:$r:$url in
@@ -433,7 +437,7 @@ up() {
   fi
   [ -z "$f" ] || die "not to be had:$f"
   if [ -d "$W"/kit ]; then                                        # beside what came from elsewhere, what was there before
-    for n in $(awk '{ print $2 }' "$sums"); do [ -e "$W/kit/$n" ] || [ ! -e "$kit/$n" ] || ln -s "$(realpath "$kit/$n")" "$W/kit/$n"; done; kit=$W/kit
+    for n in "${files[@]}"; do [ -e "$W/kit/$n" ] || [ ! -e "$kit/$n" ] || ln -s "$(realpath "$kit/$n")" "$W/kit/$n"; done; kit=$W/kit
   fi
   if [ "$(engine)" = qemu ]; then                               # its program comes in an archive; the one that is installed is bin/linux
     mkdir -p "$W"/qemu; for n in linux.kernel linux.qemu.tgz linux.data.tgz; do [ ! -e "$kit/$n" ] || { cp "$kit/$n" "$W"/qemu/$n.new; mv "$W"/qemu/$n.new "$W"/qemu/$n; CHANGED=1 again=1; }; done
@@ -443,7 +447,7 @@ up() {
   fi
   for n in linux passt; do
     if [ $n = linux ] && [ "$(engine)" = qemu ]; then continue; fi
-    s=$(want "$sums" $n 2>/dev/null) || true; [ -n "$s" ] || { [ -x "$W"/bin/$n ] && { [ $n = passt ] || [ "$had" = "$(engine)" ]; } || die "no $n in $sums"; continue; }
+    s=$(want "$sums" $n 2>/dev/null) || true; [ -n "$s" ] || { [ -x "$W/bin/$n" ] || die "no $n in $sums"; [ "$n" = passt ] || [ "$had" = "$(engine)" ] || die "no $n in $sums"; continue; }
     sha "$s" "$W"/bin/$n && continue
     sha "$s" "$kit/$n" || die "$kit/$n is not the one that is wanted (SHA-256)"
     if [ $later = 0 ] && alive linux >/dev/null; then stop; fi
@@ -479,7 +483,11 @@ up() {
     put "$W"/keys.given 644 < "$W"/keys.seed || true
   fi; rm -f "$W"/keys.new "$W"/keys.seed
   if [ -d "$host_content" ] && root; then [ -s "$W"/content ] || stat -c '%u:%g %a' "$host_content" > "$W"/content; chown "$U":"$U" "$host_content"; rights "$host_content" "$U" || say "no default rights on /content: files that the notebook makes are read-only in the machine"; fi
-  ! root || ! command -v git >/dev/null || git config --system --get-all safe.directory 2>/dev/null | grep -qxF '*' || { git config --system --add safe.directory '*' 2>/dev/null && touch "$W"/gitsafe; } || true
+  if root && [[ -d $host_content ]] && command -v git >/dev/null; then
+    if ! git config --system --get-all safe.directory | grep -qxF -- "$host_content"; then
+      git config --system --add safe.directory "$host_content" && printf '%s\n' "$host_content" > "$W/gitsafe" || true
+    fi
+  fi
   put "$W"/seed/mounts 644 < <(mounts) || true
   [ -z "$expires" ] || { date -d "$expires" +%s >/dev/null 2>&1 || die "--expires: not a time"; put "$W"/seed/rw/expires 644 <<< "$expires"; } || true      # shown at login; the machine reads it then
   put "$W"/seed/rw/notice 644 < <(echo "$NOTICE"; slow) || true
@@ -496,13 +504,18 @@ up() {
   tuned || again=1
   for n in linux passt; do ! i=$(alive $n) || [[ $(readlink "/proc/$i/exe") != *' (deleted)' ]] || again=1; done      # an `up --later` before this one: now
   if [ $again = 1 ] && alive linux >/dev/null; then if [ $later = 0 ]; then stop; else say "the machine goes on as it is until its next reboot"; fi; fi
-  alive linux >/dev/null && gssh true 2>/dev/null || { start || { [ -e "$R"/waiting ] || { next "${E[@]:1}"; [ "$new" = 0 ] || undo "the machine did not come up"; }; die "the machine did not come up ($LOG)$(! n=$(waits) || echo ": $n")"; }; CHANGED=1; }
+  if ! alive linux >/dev/null || ! gssh true 2>/dev/null; then start || { [ -e "$R"/waiting ] || { next "${E[@]:1}"; [ "$new" = 0 ] || undo "the machine did not come up"; }; die "the machine did not come up ($LOG)$(! n=$(waits) || echo ": $n")"; }; CHANGED=1; fi
   guarded || decoy_start "$(alive linux)"                        # one that an older setup.sh started has none
+  rm -f "$W/.guest-installing"
   if [ $newkeys = 0 ] || gssh "$(image_prefix)-firstboot" keys < "$W"/seed/authorized_keys; then cat "$W"/key.pub > "$W"/seed/authorized_keys; else say "the new keys work after the next start"; fi
   rm -f "$W"/fresh "$W"/seed/hostname
+  # Expand variables in the guest shell.
+  # shellcheck disable=SC2016
   [ -e "$W"/own-key ] || ! gssh 'read -r own; for f in /root/.ssh/authorized_keys "$(getent passwd agent | cut -d: -f6)/.ssh/authorized_keys"; do grep -qxF "$own" $f || continue
     cp -p $f $f.new && awk -v o="$own" "\$0 == o || !/^ssh-ed25519 [A-Za-z0-9+\/=]+ dot-bridge-guest\$/" $f > $f.new && mv $f.new $f; done' < "$W"/key.pub || touch "$W"/own-key
   [ ! -e "$W"/tailnet ] || [ -n "$tskey" ] || for _ in $(seq 20); do [ ! -s "$W"/seed/rw/tailnet-ip ] || break; sleep 1; gssh systemctl start "$(image_prefix)-tailnet" >/dev/null 2>&1 || true; done
+  # Expand variables in the guest shell.
+  # shellcheck disable=SC2016
   [ -e "$W"/docker-score2 ] || ! gssh 'm=/var/lib/.docker-score d=/etc/systemd/system/docker.service.d; f=$d/10-builds.conf
     if [ "$(cat $m 2>/dev/null)" = 2 ]; then exit 0; elif [ -e $m ]; then [ "$(grep -v "^#" $f 2>/dev/null | paste -sd,)" = "[Service],OOMScoreAdjust=0" ]; else ! grep -qs OOMScoreAdjust $d/*.conf; fi && {
       mkdir -p $d && printf "[Unit]\nStartLimitIntervalSec=0\n[Service]\n# so that a build that fills the memory is ended, and not the programs beside it\nOOMScoreAdjust=-10\n" > $f && systemctl daemon-reload || exit 1
@@ -511,7 +524,7 @@ up() {
   [ "$fresh" = 0 ] || timeout 60 bash -c "$(declare -f gssh conf); W=$(printf %q "$W"); gssh apt-get update -qq" >/dev/null 2>&1 & f=$!
   if [ -n "$tskey" ]; then                                      # join now, or it has just done so at its start (the key is gone then)
     gssh systemctl start "$(image_prefix)-tailnet" >/dev/null 2>&1 || true
-    [ ! -s "$W"/seed/rw/ts-key ] && [ -s "$W"/seed/rw/tailnet-ip ] || { rm -f "$W"/seed/rw/ts-key; die "the machine is up, but did not join the tailnet (dot-bridge-guest ssh journalctl -u dot-bridge-guest-tailnet)"; }
+    if [[ -s $W/seed/rw/ts-key || ! -s $W/seed/rw/tailnet-ip ]]; then rm -f "$W"/seed/rw/ts-key; die "the machine is up, but did not join the tailnet (dot-bridge-guest ssh journalctl -u dot-bridge-guest-tailnet)"; fi
     touch "$W"/tailnet
     CHANGED=1
   fi
@@ -532,13 +545,21 @@ check() {
   if [ ${#bad[@]} -gt 0 ]; then n=$(printf '; %s' "${bad[@]}"); result drift "${n#; }"; fi
   result ok "$(note)"
 }
-down() { [ -d "$W" ] || [ -d "$R" ] || result ok "nothing to remove"; takeaway; result changed "removed"; }
+down() {
+  [[ -f $W/conf || -f $W/.guest-installing ]] || result ok "nothing to remove"
+  takeaway
+  result changed "removed"
+}
 takeaway() {
   stop >/dev/null 2>&1 || true
   local m n; for m in mem share/drive drive share/content share/seed; do umount "$R"/$m 2>/dev/null || umount -l "$R"/$m 2>/dev/null || true; done
   ! grep -q " $R/" /proc/self/mountinfo || die "something is still mounted below $R"
   if [ -s "$W"/content ]; then read -r m n < "$W"/content; rights "$host_content" || true; chown "$m" "$host_content" || true; chmod "$n" "$host_content" || true; fi      # as it was
-  [ ! -e "$W"/gitsafe ] || git config --system --unset-all safe.directory '^[*]$' || true
+  if [[ -s $W/gitsafe ]]; then
+    git config --system --fixed-value --unset-all safe.directory "$(cat "$W/gitsafe")" || true
+  elif [[ -f $W/gitsafe ]]; then
+    git config --system --fixed-value --unset-all safe.directory '*' || true
+  fi
   [ -z "${KEEPLOG:-}" ] || [ -z "${DOT_BRIDGE_GUEST_HOME:-}" ] || { mv "$LOG" /tmp/dot-bridge-guest.log; mv "$LOG".console /tmp/dot-bridge-guest.log.console; } 2>/dev/null || true
   rm -rf --one-file-system "$W" "$R" "$CMD" "$LOCK" 2>/dev/null || [ -z "$(ls -A "$W" 2>/dev/null)" ] || die "not all of $W could be taken away"; [ -n "${KEEPLOG:-}" ] || rm -f "$LOG" "$LOG".console
 }
