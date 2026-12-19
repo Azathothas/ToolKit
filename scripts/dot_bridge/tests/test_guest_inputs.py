@@ -1,4 +1,5 @@
 import hashlib
+import os
 import shutil
 import subprocess
 from types import SimpleNamespace
@@ -29,6 +30,10 @@ def test_ca_rejects_empty_or_foreign_certificate(tmp_path):
     openssl = shutil.which("openssl")
     if not openssl:
         pytest.skip("openssl unavailable")
+    # A minimal config of our own: some distributed openssl.cnf files carry options their openssl rejects.
+    conf = tmp_path / "openssl.cnf"
+    conf.write_text("[req]\ndistinguished_name = dn\n[dn]\n", encoding="ascii")
+    conf_env = {**os.environ, "OPENSSL_CONF": str(conf)}
     cert = tmp_path / "test.pem"
     subprocess.run(
         [
@@ -51,8 +56,9 @@ def test_ca_rejects_empty_or_foreign_certificate(tmp_path):
         ],
         check=True,
         capture_output=True,
+        env=conf_env,
     )
-    der = subprocess.check_output([openssl, "x509", "-in", str(cert), "-outform", "DER"])
+    der = subprocess.check_output([openssl, "x509", "-in", str(cert), "-outform", "DER"], env=conf_env)
     digest = hashlib.sha256(der).hexdigest()
     assert trust.anchor(cert.read_bytes(), digest).startswith(b"-----BEGIN CERTIFICATE")
     for data, pin in [(b"", digest), (cert.read_bytes()[:80], digest), (cert.read_bytes(), "0" * 64)]:

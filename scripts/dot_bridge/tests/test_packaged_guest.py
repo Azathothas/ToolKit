@@ -134,6 +134,10 @@ def test_default_bake_materializes_snapshot_inputs(tmp_path, monkeypatch):
     openssl = shutil.which("openssl")
     if not openssl:
         pytest.skip("OpenSSL unavailable")
+    # A minimal config of our own: some distributed openssl.cnf files carry options their openssl rejects.
+    conf = tmp_path / "openssl.cnf"
+    conf.write_text("[req]\ndistinguished_name = dn\n[dn]\n", encoding="ascii")
+    conf_env = {**os.environ, "OPENSSL_CONF": str(conf)}
     ca = tmp_path / "fixture.pem"
     subprocess.run(
         [
@@ -156,6 +160,7 @@ def test_default_bake_materializes_snapshot_inputs(tmp_path, monkeypatch):
         ],
         capture_output=True,
         check=True,
+        env=conf_env,
     )
     monkeypatch.setenv("SSL_CERT_FILE", str(ca))
     pins = {name: digest(name.encode()) for name in ("debugfs", "resize2fs", "e2fsck")}
