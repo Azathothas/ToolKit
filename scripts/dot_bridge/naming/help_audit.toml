@@ -1,0 +1,1144 @@
+# help_audit.toml: judged help-text findings for CLI-HELP-AUDIT.md (rendered by gen_docs.py, block help_findings).
+# validate.py checks every `proposed` text against every banned and retired pattern of the registry (self-ban),
+# so the proposed help is itself drift-free. Fields: id, area, lines (R released 0.1.16, D compute-dogfood,
+# A c10a, C cg_profile), where, current (exact text today), proposed, why, ref (round 1 id).
+
+[[finding]]
+id = "H01"
+area = "top level"
+lines = "RDA"
+where = "R cli.py:281 (program description)"
+current = "Multi-profile bridge for ChatGPT Dots and isolated aeon_child subagents."
+proposed = "Bridge between your agents and ChatGPT Dots, per profile: Dot workers and room turns over MCP or a gateway (/v1 and /mcp), env access and compute leases with no model turn, and opt-in Codex workers."
+why = "Names an opt-in feature by upstream jargon as a headline; omits gateway, compute and env access."
+ref = "IA H1"
+
+[[finding]]
+id = "H02"
+area = "top level"
+lines = "RDA"
+where = "R cli.py:367 (list)"
+current = "List Dots on the active account."
+proposed = "List the Dots of the member this profile is signed in as."
+why = "Undefined 'account'."
+ref = "IA H2"
+
+[[finding]]
+id = "H03"
+area = "top level"
+lines = "RDA"
+where = "R cli.py:474 (plugins)"
+current = "List plugins installed for the account."
+proposed = "List the plugins installed for the member this profile is signed in as."
+why = "Undefined 'account'."
+ref = "IA H3"
+
+[[finding]]
+id = "H04"
+area = "compute"
+lines = "RDA"
+where = "R cli.py:513; D cli.py:514 (compute)"
+current = "Inspect compute owned by this profile."
+proposed = "Create, reach, inspect and remove compute leases: drafts with a guest by default. Spends no Dot credits and no Codex credits."
+why = "The family also creates and removes leases; the listing shows more than compute."
+ref = "IA H4"
+
+[[finding]]
+id = "H05"
+area = "top level"
+lines = "RDA"
+where = "R cli.py:518 (models)"
+current = "List unified Codex Cloud models (ASB + /wham/models context windows)."
+proposed = "List the models Dot workers and Codex workers can use, with their context windows (from the ASB API and the model catalog)."
+why = "Jargon; does not say these are the Dot worker models."
+ref = "IA H5"
+
+[[finding]]
+id = "H06"
+area = "top level"
+lines = "RDA"
+where = "R cli.py:544 (quota)"
+current = "Show unified Plane 2 + Plane 1 quota and hidden Dot signals."
+proposed = "Show this member's quota: Codex credit limits from the ASB API and Dot credit signals from backend-api, with their limit windows."
+why = "Plane numbers are unexplained."
+ref = "IA H6"
+
+[[finding]]
+id = "H07"
+area = "env"
+lines = "RDA"
+where = "R cli.py:727 (env)"
+current = "Direct, agent-free access to a cloud environment: a managed worker's container (--worker) or the Dot's own workspace (--target dot-workspace). Every call is audited locally (env history)."
+proposed = "Env access with no model turn: run commands and move files in a lease (--lease), a container Dot worker (--worker) or the Dot cloud computer (--dot-cloud-computer); status and info of a linked PC (--pc). Spends no Dot credits and no Codex credits. Every call is audited locally (env history)."
+why = "Omits leases from env start (compute-only path) and the pc target; 'agent-free', 'managed', 'workspace'."
+ref = "IA H7"
+
+[[finding]]
+id = "H08"
+area = "env"
+lines = "RDA"
+where = "R env_access.py:2937; D env_access.py:3204 (env start)"
+current = "Start managed compute without a model turn."
+proposed = "Start a lease: a no-turn fork with a container (needs a source thread; holds the container fork slot), or a draft with --draft. Spends no Dot credits and no Codex credits. compute list and env status show it; env stop removes it."
+why = "'managed' means three other things; no worker exists."
+ref = "IA H8"
+
+[[finding]]
+id = "H09"
+area = "env"
+lines = "RDA"
+where = "R env_access.py:2941; D env_access.py:3208 (env start --draft)"
+current = "Start a VM in the separate draft slot of a configuration you own. Stop it with env stop."
+proposed = "Start a draft instead of a no-turn fork: a container with no thread on your worker configuration (or a numbered worker configuration). Bridge limit: one draft per configuration (draft slot). Stop it with env stop."
+why = "It is a container, not a VM; does not say which configuration."
+ref = "IA H9"
+
+[[finding]]
+id = "H10"
+area = "env"
+lines = "RDA"
+where = "R env_access.py:2954 (env stop --worker)"
+current = "Handle returned by env start."
+proposed = "Lease handle (env-<32 hex>) returned by env start or compute up."
+why = "Flag is named for a worker; the value is a lease handle (flag becomes --lease, RN-0801)."
+ref = "IA H10"
+
+[[finding]]
+id = "H11"
+area = "env"
+lines = "RDA"
+where = "R cli.py:736 (env --worker)"
+current = "An agent_spawn name, a worker key, or a key-hash prefix from `workers list`."
+proposed = "A container Dot worker: its worker_spawn name, worker key, or a key-hash prefix from worker list. For a lease, use --lease."
+why = "Omits leases, which the flag also accepts today; CLI and MCP disagree."
+ref = "IA H11"
+
+[[finding]]
+id = "H12"
+area = "env"
+lines = "RDA"
+where = "R cli.py:742 (env --target)"
+current = "... pc: this account's connected PC, status and info only ..."
+proposed = "--pc: this profile's linked PC, through the Desktop exec relay; status and info only (exec, read and write are refused there)."
+why = "Undefined 'account'; env preflight --worker and --target have no help."
+ref = "IA H12"
+
+[[finding]]
+id = "H13"
+area = "workers"
+lines = "RDA"
+where = "R cli.py:793 (workers)"
+current = "Inspect and manage forked Dot workers (backend=dots, worker plane)."
+proposed = "List, probe, clean up and close every Dot worker this profile tracks, across processes. For the named workers of one MCP session, use worker_list."
+why = "Jargon; does not say how it relates to MCP names or leases."
+ref = "IA H13"
+
+[[finding]]
+id = "H14"
+area = "tailnet"
+lines = "RDA"
+where = "R cli.py:855 (tailnet ssh)"
+current = "OpenSSH as agent to the worker's node (-- ARGS)."
+proposed = "Open OpenSSH to the container Dot worker's worker node as the agent login (pass OpenSSH arguments after --)."
+why = "'as agent' reads as acting as an agent."
+ref = "IA H14"
+
+[[finding]]
+id = "H15"
+area = "configuration"
+lines = "RDA"
+where = "R cli.py:866 (cloudenv)"
+current = "The private Codex Cloud environment config managed workers fork onto (toolchains, a logged-out tailnet node, rootbox, skills; no secrets). Sources: scripts/dot_bridge/cloud_worker/."
+proposed = "Manage your configurations: the worker configuration container Dot workers and env start use, the offline configuration, numbered configurations and compute configurations. Configurations are persistent: this CLI never deletes them."
+why = "The family manages four kinds of configuration; the source path exists only in a checkout."
+ref = "IA H15"
+
+[[finding]]
+id = "H16"
+area = "configuration"
+lines = "RDA"
+where = "R cli.py:872 (cloudenv pool, pool add)"
+current = "Persistent configurations cannot be deleted by this CLI. Use cloudenv select default to clear a selection. Use env stop for standalone compute."
+proposed = "Create N numbered worker configurations ('dot-bridge vm-pool N' today), one more draft slot each. Configurations are persistent: this CLI never deletes them; configuration select default clears a selection."
+why = "A warning, not a description; the count argument's dest is selection."
+ref = "IA H16"
+
+[[finding]]
+id = "H17"
+area = "configuration"
+lines = "RDA"
+where = "R cli.py:904 (cloudenv update)"
+current = "Draft the current sources and approve them."
+proposed = "Upload the current sources as a new configuration revision and publish it."
+why = "Verb 'draft' beside the noun draft."
+ref = "IA H17"
+
+[[finding]]
+id = "H18"
+area = "configuration"
+lines = "RDA"
+where = "R cli.py:919, 896 (cloudenv select, show)"
+current = "Choose the config workers fork onto.; Local spec, live config and the worker resolution."
+proposed = "Choose the worker configuration: a configuration name, an asenvcfg_ id, base (the base configuration) or default (clear the choice).; Show the local sources, the published configuration revision and how the worker configuration resolves (including a base configuration fallback)."
+why = "Drafts also use the selected configuration; base is undocumented."
+ref = "IA H18"
+
+[[finding]]
+id = "H19"
+area = "gateway"
+lines = "RDA"
+where = "R cli.py:1101 (gateway)"
+current = "Manage a pinned loopback provider for cg_profile."
+proposed = "Start, stop, configure and inspect this profile's profile gateway on its fixed loopback port."
+why = "It manages the profile gateway; 'provider' collides with model provider."
+ref = "IA H19"
+
+[[finding]]
+id = "H20"
+area = "gateway"
+lines = "RDA"
+where = "R gateway.py:2081 (gateway --fallback)"
+current = "none (default) or room."
+proposed = "Turn route when the default one cannot answer: none (default) or room (spends Dot credits). codex_worker is always refused: Codex credits are never a fallback."
+why = "subagent is offered and always refused, with no word about it."
+ref = "IA H20"
+
+[[finding]]
+id = "H21"
+area = "gateway"
+lines = "RDA"
+where = "R gateway.py:2068-2071 (gateway --mode)"
+current = "Plane before client overrides (saved mode, otherwise worker, Dot credits). ..."
+proposed = "Turn route before client overrides: dot_worker (default; Dot credits), room (Dot credits) or codex_worker (Codex credits; needs --allow-codex-credits)."
+why = "dots-only is an undocumented duplicate of room; calls the turn route a plane."
+ref = "IA H21"
+
+[[finding]]
+id = "H22"
+area = "gateway"
+lines = "RDA"
+where = "R gateway.py:2111-2121 (gateway configure cross-references)"
+current = "serve --worker-strategy.; serve --worker-max.; serve --worker-environment.; serve --expose-cloud-models."
+proposed = "Worker strategies to try, in order (default fork, fork_full). Same values as serve --worker-strategy.; Bridge limit: Dot worker turns running at once in this gateway (default 16). Same as serve --worker-max.; Where a Dot worker's own tools run: none or container. pc_readonly is offered only on serve today.; Also list Codex Cloud models in /v1/models. Same as serve --expose-cloud-models."
+why = "Cross-references alone are not help; pc_readonly missing without a reason."
+ref = "IA H22"
+
+[[finding]]
+id = "H23"
+area = "gateway"
+lines = "RDA"
+where = "R gateway.py:2052-2053, 2088-2089 (gateway options)"
+current = "(no help) action, registration, --max-body-mib, --rate-limit-per-minute, --default-model, --default-effort, --default-context-window, --usage-passthrough"
+proposed = "action: start, stop, status, configure, autostart.; --max-body-mib: Bridge limit: largest request body in MiB (default 64, range 1-256).; --rate-limit-per-minute: Bridge limit: requests per minute per principal (default 600).; --default-model: Model used when the client names none.; --default-effort: Reasoning effort used when the client names none.; --default-context-window: Context window used when the client names none.; --usage-passthrough: Pass signed-in Desktop API calls through the profile gateway (experimental; off by default)."
+why = "Missing help on a primary command."
+ref = "IA H23"
+
+[[finding]]
+id = "H24"
+area = "profile pool"
+lines = "RDA"
+where = "R cli.py:1105; R gateway.py:2078; R cli.py:1187"
+current = "Manage consented Dot gateway pools.; Configure a consented worker pool for the next gateway start.; Use this consented Dot account pool for worker generation."
+proposed = "Create, list and remove profile pools: consented sets of profiles one gateway may use to create Dot workers.; Profile pool this profile gateway uses from its next start.; Profile pool this gateway may use to create Dot workers."
+why = "Three names for one object; members are not accounts."
+ref = "IA H24"
+
+[[finding]]
+id = "H25"
+area = "serve"
+lines = "RDA"
+where = "R cli.py:1172 (serve)"
+current = "Run the opt-in Streamable-HTTP /mcp and OpenAI-compat gateway."
+proposed = "Run a gateway in the foreground: a model API at /v1 (Responses, Chat Completions, Anthropic Messages) and an MCP endpoint at /mcp. Spends the credits of its turn route (Dot credits by default)."
+why = "Omits /v1/messages and the model provider role; --host and --port have no help."
+ref = "IA H25"
+
+[[finding]]
+id = "H26"
+area = "serve"
+lines = "RDA"
+where = "R cli.py:1326-1327 (serve --worker-environment)"
+current = "... managed: the worker's own tools in a private Linux container. Profiles share one managed fork per account. ..."
+proposed = "container: the Dot worker's own fork's container. Bridge limit: one container fork at a time per workspace on this Windows user; the profile gate also applies."
+why = "Local lock stated as a fact about forks and accounts."
+ref = "IA H26"
+
+[[finding]]
+id = "H27"
+area = "probe"
+lines = "RDA"
+where = "R cli.py:356 (mcp-probe --spawn)"
+current = "Run and close one real worker (spends credits)."
+proposed = "Run and close one real Dot worker. Spends Dot credits."
+why = "Does not say which credits; --url and --token-file have no help."
+ref = "IA H27"
+
+[[finding]]
+id = "H28"
+area = "forwarded gateway"
+lines = "RDA"
+where = "R cli.py:359 (remote-mcp target, default tailnet-host)"
+current = "SSH destination [user@]host."
+proposed = "SSH target of the remote host, [user@]name. Required: there is no default."
+why = "The default is a placeholder; the command also wires a model provider."
+ref = "IA H28"
+
+[[finding]]
+id = "H29"
+area = "delegation"
+lines = "RDA"
+where = "R cli.py:646-647 (delegate --name, --queue-timeout)"
+current = "Optional one-shot worker label.; Maximum seconds to wait for a worker slot."
+proposed = "Optional delegation label.; Maximum seconds a delegation waits in the delegation queue before it starts."
+why = "Room delegation runs no worker."
+ref = "IA H29"
+
+[[finding]]
+id = "H30"
+area = "delegation"
+lines = "RDA"
+where = "R cli.py:644 (delegate --no-wait)"
+current = "Requires --mode subagent --allow-codex-credits. For Dot workers use agent_spawn."
+proposed = "Return at once. Needs --turn-route codex_worker --allow-codex-credits. Delegations never use Dot workers; for a Dot worker use worker_spawn over MCP."
+why = "Implies room delegation is a Dot worker."
+ref = "IA H30"
+
+[[finding]]
+id = "H31"
+area = "fleet"
+lines = "RDA"
+where = "R fleet.py:66 (fleet run/send --account)"
+current = "Provider profile or absolute Codex home. Keep the session home."
+proposed = "Profile whose profile gateway the fleet session uses: a cg_profile name or an absolute profile home. Keep it for the life of the fleet session."
+why = "The value is a profile or profile home, not an account."
+ref = "IA H31"
+
+[[finding]]
+id = "H32"
+area = "fleet"
+lines = "RDA"
+where = "R fleet.py:56 (fleet --force)"
+current = "Try the first request despite this account's recorded Dot limit."
+proposed = "Try the first request even though the bridge has recorded a Dot worker limit for this member."
+why = "The record is per member."
+ref = "IA H32"
+
+[[finding]]
+id = "H33"
+area = "fleet"
+lines = "RDA"
+where = "R fleet.py:68 (fleet --effort)"
+current = "Use a worker effort offered by the model. Default xhigh, inherited on send."
+proposed = "Reasoning effort, if the model offers it. Default xhigh; fleet send reuses it."
+why = "Fleet sessions are local Codex CLI sessions."
+ref = "IA H33"
+
+[[finding]]
+id = "H34"
+area = "doctor"
+lines = "RDA"
+where = "R cli.py:675 (doctor)"
+current = "Check auth, profile isolation, MCP config, and codex availability."
+proposed = "Check auth, profile isolation, bridge wiring, gateways, configuration readiness, slots and the network. With --live it also runs short Dot worker turns (spends Dot credits)."
+why = "Doctor checks far more."
+ref = "IA H34"
+
+[[finding]]
+id = "H35"
+area = "install"
+lines = "RDA"
+where = "R cli.py:338 (post-install --yes)"
+current = "Accept private Codex CLI installation or cleanup and an offered cloud worker update (80 to 140 seconds)."
+proposed = "Accept the private Codex CLI install or cleanup, and an offered worker configuration update (80 to 140 seconds)."
+why = "It updates a configuration, not a worker."
+ref = "IA H35"
+
+[[finding]]
+id = "H36"
+area = "install"
+lines = "RDA"
+where = "R cli.py:957 (setup-profile)"
+current = "Reconcile one cg_profile home and prepare its account in the background."
+proposed = "Reconcile one profile home (MCP entry, skills, instruction block, model provider) and prepare its worker configuration and source thread in the background."
+why = "'prepare its account' is undefined."
+ref = "IA H36"
+
+[[finding]]
+id = "H37"
+area = "project"
+lines = "RDA"
+where = "R cli.py:590, 1169 (project run, acp --context-window)"
+current = "Context window override (at least 32000 or 'default' to opt out of dynamic max)."
+proposed = "Context window in tokens, or 'default'. Bridge limit: at least 32000 for this command; at most the model's maximum (872000 when the model maximum is unknown). Room turns use the room's own context window and ignore this."
+why = "Room turns ignore it; ranges differ by command."
+ref = "IA H37"
+
+[[finding]]
+id = "H38"
+area = "project"
+lines = "RDA"
+where = "R cli.py:586 (project run --effort)"
+current = "Reasoning effort (low, medium, high, xhigh, max, ultra, persistent)."
+proposed = "Reasoning effort, if the model offers it: low, medium, high, xhigh, max, ultra, persistent. Bridge limit: the bridge refuses ultra and persistent for Dot workers. Room turns carry no effort."
+why = "Hard-coded list; the bridge refuses two values for Dot workers."
+ref = "IA H38"
+
+[[finding]]
+id = "H39"
+area = "Dot commands"
+lines = "RDA"
+where = "R cli.py:409; R mcp_stdio.py:1933 (threads, dot_start_thread)"
+current = "List threads for a Dot or start a new Dot thread.; Start a new Codex thread attached to a Dot."
+proposed = "List a Dot's threads, or start a new thread owned by the Dot.; Start a new thread owned by a Dot."
+why = "Same operation, two names."
+ref = "IA H39"
+
+[[finding]]
+id = "H40"
+area = "Dot commands"
+lines = "RDA"
+where = "R cli.py:416, 422, 457 (computers, computer, environment)"
+current = "List or act on computers linked to a Dot.; Opt in to headless Local Work on a Linux host.; Inspect or act on a Dot environment."
+proposed = "List a Dot's computers (linked PCs, the Dot cloud computer, Local Work hosts) or act on one.; Serve Local Work from this Linux computer for a Dot, with no desktop app (local-work serve).; Show, wake or recreate the Dot cloud computer (dot cloud-computer)."
+why = "Near-duplicate names; 'environment' collides with env and cloudenv."
+ref = "IA H40"
+
+[[finding]]
+id = "H41"
+area = "recorder"
+lines = "RDA"
+where = "R cli.py:1393, 1455 (exec, exec agents)"
+current = "Plane 3 codex exec-server recorder, policy proxy, wrapper, and process control.; Summarize Plane 3 recorded agent threads."
+proposed = "Exec recorder: record, proxy, wrap and control Codex CLI exec-server threads.; Summarize the recorded threads."
+why = "Plane jargon; 'agent threads'."
+ref = "IA H41"
+
+[[finding]]
+id = "H42"
+area = "model provider"
+lines = "RDA"
+where = "R cli.py:1033 (use)"
+current = "Choose dots or codex for Codex. Restart the app to apply. ..."
+proposed = "Choose where a client's model calls go: bridge (this profile's gateway; Dot credits by default) or openai (the client's built-in OpenAI model provider; your plan's Codex quota). status shows the choice. Restart the client to apply."
+why = "'codex' collides with Codex workers; claude is a client, not a choice of provider."
+ref = "IA H42"
+
+[[finding]]
+id = "H43"
+area = "install"
+lines = "RDA"
+where = "R cli.py:946 (install-mcp --default-effort)"
+current = "Default reasoning effort for delegated workers."
+proposed = "Default reasoning effort for Dot workers spawned over MCP."
+why = "'delegated' collides with delegation."
+ref = "IA H43"
+
+[[finding]]
+id = "H44"
+area = "mcp"
+lines = "RDA"
+where = "R cli.py:1127-1131 (mcp --max-wait-seconds)"
+current = "Accept 1 to 120 seconds. Effective cap is at most 30 seconds."
+proposed = "Longest worker_wait in seconds. Accepts 1 to 120; values above 30 are capped. Bridge limit: 30 seconds per wait (fixed)."
+why = "Accepts values it then ignores; --tool-set and --max-result-chars have no help."
+ref = "IA H44"
+
+[[finding]]
+id = "H45"
+area = "mcp"
+lines = "RDA"
+where = "R cli.py:1133 (mcp --allow-workspace-write)"
+current = "Permit agents to request workspace edits."
+proposed = "Let workers write inside the file root (file_access=write)."
+why = "'workspace' is the file root; 'agents' are workers."
+ref = "IA H45"
+
+[[finding]]
+id = "H46"
+area = "analytics"
+lines = "RDA"
+where = "R cli.py:555 (analytics --group-by)"
+current = "(no help)"
+proposed = "Group rows by one key (a different choice set from --by): see the choices. The member group holds member digests; profile pool rows hold profile pool ids."
+why = "Duplicates --by with different choices; its account group mixes two things."
+ref = "IA H46"
+
+[[finding]]
+id = "H47"
+area = "install"
+lines = "RDA"
+where = "R cli.py:1081 (install-skill --target)"
+current = "(no help)"
+proposed = "Client to install skills for: codex, claude-code, or agents (the shared ~/.agents/skills folder several clients read)."
+why = "agents means a folder, not agent tools."
+ref = "IA H47"
+
+[[finding]]
+id = "H48"
+area = "compute"
+lines = "DA"
+where = "D cli.py:524 (compute up)"
+current = "Allocate an owned draft and verify its SSH routes."
+proposed = "Create a compute lease: a draft on a compute configuration, with a guest inside by default (--plain for none), then verify its SSH routes and admission. Spends no Dot credits and no Codex credits. compute list shows it; compute down removes it."
+why = "The default boots a guest; the help does not say so."
+ref = "IA H48"
+
+[[finding]]
+id = "H49"
+area = "compute"
+lines = "D"
+where = "D cli.py:534 (compute up --plain)"
+current = "Use the existing container SSH mode."
+proposed = "Plain mode: no guest; SSH reaches the lease sshd in the container itself."
+why = "'existing' is ambiguous."
+ref = "IA H49"
+
+[[finding]]
+id = "H50"
+area = "compute"
+lines = "DA"
+where = "D cli.py:526 (compute up --config/--config-name)"
+current = "Exact owned configuration name."
+proposed = "Compute configuration to use: 'dot-bridge compute' or 'dot-bridge compute N'."
+why = "Only compute configurations work; it hides the global --config."
+ref = "IA H50"
+
+[[finding]]
+id = "H51"
+area = "compute"
+lines = "D"
+where = "D cli.py:532 (compute up --persistent-tailnet)"
+current = "Enroll a persistent, single-use tagged UML node."
+proposed = "Give the guest a persistent tagged guest node, enrolled with a single-use key. Without it the guest node is ephemeral (when a tailnet credential is configured)."
+why = "'UML node'; 'single-use' describes the key."
+ref = "IA H51"
+
+[[finding]]
+id = "H52"
+area = "compute"
+lines = "D"
+where = "D cli.py:518, 539; D compute_transport.py:3-5 (--route)"
+current = "Preferred SSH route. (comment: The tailnet and exec-tunnel routes are reserved for a later increment)"
+proposed = "SSH route to the lease: auto (portal first, then tailnet when a guest node exists), portal, tailnet (guest mode only)."
+why = "Help offers tailnet while two code comments say it is refused."
+ref = "IA H52"
+
+[[finding]]
+id = "H53"
+area = "compute"
+lines = "D"
+where = "D cli.py:542 (compute guest-up)"
+current = "Manage the UML guest of an owned draft."
+proposed = "Start, stop, restart, kill, show or identify the guest of a compute lease (compute guest ACTION HANDLE)."
+why = "Named up but has six actions; guest_action has no help."
+ref = "IA H53"
+
+[[finding]]
+id = "H54"
+area = "compute"
+lines = "D"
+where = "D cli.py:553, 562 (compute ssh --host, compute proxy --host)"
+current = "Connect to the certified container control plane.; Select the certified container listener."
+proposed = "SSH target inside a guest-mode lease: guest (default) or container (the lease sshd)."
+why = "One switch, two descriptions; 'control plane'."
+ref = "IA H54"
+
+[[finding]]
+id = "H55"
+area = "compute"
+lines = "DA"
+where = "D cli.py:544, 555, 563, 569, 589 (handle)"
+current = "Compute lease handle.; The compute lease handle.; The compute lease handle, or HANDLE.dbr.; Exact handle from this profile's compute inventory."
+proposed = "Lease handle (env-<32 hex>), guest name, or SSH host alias NAME.dbr, as compute list shows them."
+why = "Three wordings for one argument; accepted forms differ silently."
+ref = "IA H55"
+
+[[finding]]
+id = "H56"
+area = "compute"
+lines = "D"
+where = "D cli.py:975, 981, 994 (cloudenv create/update/verify --config-name)"
+current = "Create and publish compute's own configuration ('dot-bridge compute'); never the shared one."
+proposed = "Compute configuration to create, update or verify: 'dot-bridge compute' or 'dot-bridge compute N'. The worker configuration is never touched."
+why = "The code also accepts 'dot-bridge compute N'."
+ref = "IA H56"
+
+[[finding]]
+id = "H57"
+area = "compute"
+lines = "D"
+where = "D cli.py:984 (cloudenv update --guest-inbox)"
+current = "Directory of pinned private UML inputs for the dedicated compute bake."
+proposed = "Folder with the eight pinned private inputs of the guest bake (setup.sh, kit.pin, resize2fs, debugfs, e2fsck, podnet, proxy-ca.pem, proxy-ca.sha256)."
+why = "'bake' undefined; the eight inputs are not named (FRIC:21)."
+ref = "IA H57"
+
+[[finding]]
+id = "H58"
+area = "compute"
+lines = "DA"
+where = "D cli.py:576 (compute ls)"
+current = "List profile resources, reservations and their management commands."
+proposed = "List this profile's leases, then every other cloud resource and bridge record it can see: Dot workers, slots held, configurations and gateways, each with its removal command."
+why = "Slots are per workspace; the list includes non-compute rows."
+ref = "IA H58"
+
+[[finding]]
+id = "H59"
+area = "compute"
+lines = "DA"
+where = "D cli.py:582 (compute checkpoint)"
+current = "Copy verified workspace outputs to the profile."
+proposed = "Copy the lease's declared outputs under /workspace to a folder in the profile, verified by hash."
+why = "'workspace' and 'the profile' are vague."
+ref = "IA H59"
+
+[[finding]]
+id = "H60"
+area = "compute"
+lines = "A"
+where = "A cli.py:542, 555 (compute proxy --route, compute ssh-config --route)"
+current = "(no help)"
+proposed = "SSH route: portal (default) or rendezvous (opt-in bulk route through your rendezvous relay)."
+why = "Missing help."
+ref = "IA H60"
+
+[[finding]]
+id = "H61"
+area = "compute"
+lines = "A"
+where = "A cli.py:531 (compute up --route)"
+current = "Preferred SSH route."
+proposed = "SSH route to verify at creation: auto or portal. The rendezvous SSH route is chosen later per command (compute ssh, attach, proxy, ssh-config)."
+why = "Other commands offer rendezvous; the difference is not explained."
+ref = "IA H61"
+
+[[finding]]
+id = "P01"
+area = "MCP"
+lines = "RDA"
+where = "R agent_spec.py:344-346 (agent_spawn)"
+current = "Start name+prompt or assignments (<first assignment>-batch). Dot credits. 4 assignments per spawn, 8 running, 2 forking (fork_capacity). Lost reply? Reuse request_key."
+proposed = "Start Dot workers (or Codex workers when allowed): one name with one prompt, or a batch. Spends Dot credits by default. Bridge limits: 4 assignments per spawn; 8 running workers per MCP session; 2 fork creations at once per profile. Lost reply? Reuse request_key."
+why = "Says Dot credits only; scopes of the limits are missing."
+ref = "IA H62"
+
+[[finding]]
+id = "P02"
+area = "MCP"
+lines = "RDA"
+where = "R agent_spec.py:55 (timeout_s)"
+current = "admission seconds"
+proposed = "Seconds of model time allowed after the worker starts. Waiting in the profile queue is bounded by queue_timeout_s."
+why = "It limits model time after admission."
+ref = "IA H63"
+
+[[finding]]
+id = "P03"
+area = "MCP"
+lines = "RDA"
+where = "R mcp_stdio.py:384, 390 (workspace)"
+current = "Server workspace disabled.; Codex --allowed-file-root."
+proposed = "File access for this worker inside the server's file root: off, read or write."
+why = "Not the container's /workspace or the ChatGPT workspace."
+ref = "IA H64"
+
+[[finding]]
+id = "P04"
+area = "MCP"
+lines = "RDA"
+where = "R mcp_stdio.py:2558 (env_start)"
+current = "Start managed compute without a model turn. Use worker on direct calls and env_stop."
+proposed = "Start a lease (a no-turn fork, or a draft with draft=true) with no model turn. Spends no Dot credits and no Codex credits. Pass the returned lease to the other env_* tools and to env_stop."
+why = "The result field worker holds a lease handle."
+ref = "IA H65"
+
+[[finding]]
+id = "P05"
+area = "MCP"
+lines = "RDA"
+where = "R mcp_stdio.py:2311, 2576 (worker field)"
+current = "An env_start handle, managed agent name, worker key or key-hash prefix."
+proposed = "lease: a lease handle from env_start. worker: a container Dot worker's name, worker key or key-hash prefix."
+why = "One field for leases and workers."
+ref = "IA H66"
+
+[[finding]]
+id = "P06"
+area = "MCP"
+lines = "RDA"
+where = "R mcp_stdio.py:2298 (dot_delegate_list)"
+current = "List recent one-shot background jobs in this profile."
+proposed = "List this profile's recent delegations."
+why = "Calls delegations jobs; the CLI calls them workers."
+ref = "IA H67"
+
+[[finding]]
+id = "P07"
+area = "MCP"
+lines = "RDA"
+where = "R mcp_stdio.py:2234 (dot_quota)"
+current = "Inspect unified Plane 2 rate limits, credits, and observed Plane 1 hidden Dot quota signals."
+proposed = "Show this member's quota: Codex credit limits from the ASB API and Dot credit signals from backend-api."
+why = "Plane jargon."
+ref = "IA H68"
+
+[[finding]]
+id = "P08"
+area = "MCP"
+lines = "RDA"
+where = "R mcp_stdio.py:1954 (dot_computer_action)"
+current = "Connect, replace, or disconnect a computer environment on a Dot."
+proposed = "Connect, replace or disconnect one of a Dot's computers."
+why = "'computer environment' mixes two nouns."
+ref = "IA H69"
+
+[[finding]]
+id = "P09"
+area = "MCP"
+lines = "RDA"
+where = "R mcp_stdio.py:1674 (dot_supervise)"
+current = "... 1-4 explicit worker project IDs ... Workers write only to isolated scratch workspaces. ..."
+proposed = "Supervise 1 to 4 project sessions by project id. Each writes only to its own scratch folder."
+why = "'worker' means a project session; 'workspace' a scratch folder."
+ref = "IA H70"
+
+[[finding]]
+id = "P10"
+area = "MCP"
+lines = "RDA"
+where = "R agent_spec.py:586-597 (server instructions)"
+current = "For Dot delegation only. ... agent_list: 8 running workers max. 2 forks/profile across processes."
+proposed = "For Dot workers, and Codex workers when this server allows Codex credits. Dot credits are the default. Bridge limits: 4 assignments per worker_spawn; 8 running workers per MCP session; 2 fork creations at once per profile across processes."
+why = "8 is per MCP session at spawn time, not an agent_list limit; scopes missing."
+ref = "IA H71"
+
+[[finding]]
+id = "P11"
+area = "MCP"
+lines = "RDA"
+where = "R agent_spec.py:214 (cloud_env_expired)"
+current = "The lease is unavailable or has ended. Check env status in the original session. Start a new environment for fresh compute."
+proposed = "The lease has ended or is not yours (code lease_ended). Check env status from the owner process. Start a new lease with env start or compute up."
+why = "Also returned by agent tools; 'environment'."
+ref = "IA H72"
+
+[[finding]]
+id = "P12"
+area = "MCP"
+lines = "RDA"
+where = "R agent_spec.py:172 (forbidden)"
+current = "Access denied. Check permissions and workspace sharing."
+proposed = "Access denied by the service. Check that this member may use the Dot, project or file named in the call."
+why = "'workspace' ambiguous."
+ref = "IA H73"
+
+[[finding]]
+id = "P13"
+area = "MCP"
+lines = "RDA"
+where = "R env_access.py:1324 (worker_unavailable from env start)"
+current = "No Orbit source. Try --draft."
+proposed = "No usable source thread for a no-turn fork (code source_thread_missing). Try env start --draft."
+why = "Codename; raised with no worker involved."
+ref = "IA H74"
+
+[[finding]]
+id = "W01"
+area = "README"
+lines = "RDA"
+where = "R README:10"
+current = "`dot_bridge` connects Codex, Claude Code and OpenAI-compatible clients to Dot workers through a local gateway or MCP server."
+proposed = "dot_bridge connects Codex CLI, Codex Desktop, Claude Code and OpenAI-compatible clients to Dots: Dot workers and room turns through a gateway or an MCP server, plus env access and compute leases that spend no Dot credits and no Codex credits."
+why = "Omits room turns, compute and env access."
+ref = "IA H75"
+
+[[finding]]
+id = "W02"
+area = "README"
+lines = "RDA"
+where = "R README:56"
+current = "Plane 1 is the Dot room API. Plane 2 is the ASB gRPC protocol (`worker` and `subagent`). Plane 3 is the exec recorder."
+proposed = "backend-api serves Dots, rooms and threads. The ASB API creates forks, drafts and containers. The exec recorder records Codex CLI exec-server threads."
+why = "Plane numbers cut across turn route names."
+ref = "IA H76"
+
+[[finding]]
+id = "W03"
+area = "README"
+lines = "RDA"
+where = "R README:1086; R cloud_env.py:12; R recipes.py:302"
+current = "The bridge reserves one managed fork slot per account. All its profiles share it."
+proposed = "Bridge limit: one container fork at a time per workspace, among the profiles of one Windows user on this PC. Measured 2026-12-19: the service ran 2 forks per member and 4 at once."
+why = "A bridge lock stated as a service fact."
+ref = "IA H77"
+
+[[finding]]
+id = "W04"
+area = "README"
+lines = "RDA"
+where = "R README:1193-1236; R reference.py:297-340"
+current = "Check `docker info` inside the guest.; Export workspace results before releasing the guest."
+proposed = "Check `docker info` inside the container.; Export results from /workspace before you stop the lease."
+why = "On the released line 'guest' meant the container; on the compute line it is the UML guest."
+ref = "IA H78"
+
+[[finding]]
+id = "W05"
+area = "README"
+lines = "RDA"
+where = "R README:5290, 5292"
+current = "Export results before you stop the worker.; Run `dot_bridge env start --json` and use the returned worker handle."
+proposed = "Export results before you stop the lease.; Run `dot_bridge env start --json` and use the returned lease handle."
+why = "env start creates no worker."
+ref = "IA H79"
+
+[[finding]]
+id = "W06"
+area = "README"
+lines = "RDA"
+where = "R README:5294"
+current = "The default verifies a managed Orbit fork without submitting a model turn."
+proposed = "The default starts a no-turn fork with a container and runs no model turn."
+why = "Codename; 'managed'."
+ref = "IA H80"
+
+[[finding]]
+id = "W07"
+area = "README"
+lines = "RDA"
+where = "R README:5317"
+current = "Use --draft for a temporary VM without approval or a snapshot."
+proposed = "Use --draft for a draft: a container with no thread, on your worker configuration."
+why = "A draft is a container."
+ref = "IA H81"
+
+[[finding]]
+id = "W08"
+area = "README"
+lines = "RDA"
+where = "R README:1090, 5341, 5343"
+current = "Stop its machines before removal.; Draft configurations are named dot-bridge vm-pool N."
+proposed = "Stop its leases before removal.; Numbered worker configurations are named 'dot-bridge vm-pool N'; each adds one draft slot."
+why = "Containers are not machines; numbered configurations are not draft configurations."
+ref = "IA H82"
+
+[[finding]]
+id = "W09"
+area = "README"
+lines = "D"
+where = "D README:5403"
+current = "Start a UML draft with `dot_bridge compute up --ttl 2h --json`. Use `--plain` for the container SSH daemon."
+proposed = "Start a compute lease with a guest with `dot_bridge compute up --ttl 2h --json`. Use `--plain` for plain mode (SSH into the container, no guest)."
+why = "Introduces a third draft kind."
+ref = "IA H83"
+
+[[finding]]
+id = "W10"
+area = "README"
+lines = "A"
+where = "A README:5400, 5405, 5414"
+current = "select the resumable Worker; mint a Worker lease; Retirement revokes the Worker lease"
+proposed = "select the rendezvous relay deployment; mint a rendezvous grant; retiring the lease revokes its rendezvous grant"
+why = "Capital-W Worker and Worker lease collide with Dot worker and lease."
+ref = "IA H84"
+
+[[finding]]
+id = "C01"
+area = "cg_profile"
+lines = "C"
+where = "CGP:3 (synopsis); CGR:10"
+current = "Run the ChatGPT/Codex desktop app as several isolated profiles, one per account."
+proposed = "Run Codex Desktop as several isolated profiles, one per sign-in. Several profiles can sign in as different members of one workspace."
+why = "A profile is one sign-in; a workspace can have several."
+ref = "IB 6 #1"
+
+[[finding]]
+id = "C02"
+area = "cg_profile"
+lines = "C"
+where = "CGP:152 (show)"
+current = "Show folders and account status"
+proposed = "Show the profile's folders, signed-in email, plan and plan expiry"
+why = "Vague 'account status'."
+ref = "IB 6 #2"
+
+[[finding]]
+id = "C03"
+area = "cg_profile"
+lines = "C"
+where = "CGP:161 (status)"
+current = "List matching processes"
+proposed = "List running instances with their profile gateway and model provider"
+why = "It also calls gateway status per instance."
+ref = "IB 6 #3"
+
+[[finding]]
+id = "C04"
+area = "cg_profile"
+lines = "C"
+where = "CGP:160 (stop)"
+current = "Close a running instance"
+proposed = "Close a running instance and stop its profile gateway (other clients using that gateway lose it)"
+why = "It also stops the profile gateway."
+ref = "IB 6 #4"
+
+[[finding]]
+id = "C05"
+area = "cg_profile"
+lines = "C"
+where = "CGP:159 (launch)"
+current = "Start the selected desktop instance"
+proposed = "Start the profile's instance: run setup if due, start its profile gateway, then the app"
+why = "It also runs setup and starts the gateway."
+ref = "IB 6 #5"
+
+[[finding]]
+id = "C06"
+area = "cg_profile"
+lines = "C"
+where = "CGP:162 (doctor)"
+current = "Inspect isolation, wiring and installed instructions"
+proposed = "Check isolation, bridge wiring, skills and the instruction block, profile gateway health, model provider, sign-in and plan expiry"
+why = "It checks more; 'instructions' means skills and the instruction block."
+ref = "IB 6 #6"
+
+[[finding]]
+id = "C07"
+area = "cg_profile"
+lines = "C"
+where = "CGP:165 (backup)"
+current = "Save a registry snapshot"
+proposed = "Save a profiles file backup"
+why = "'registry' reads as the Windows Registry."
+ref = "IB 6 #7"
+
+[[finding]]
+id = "C08"
+area = "cg_profile"
+lines = "C"
+where = "CGP:166 (restore)"
+current = "List backups or restore a snapshot"
+proposed = "List profiles file backups, or restore one"
+why = "A file backup, not a snapshot."
+ref = "IB 6 #8"
+
+[[finding]]
+id = "C09"
+area = "cg_profile"
+lines = "C"
+where = "CGP:142 (discover alias adopt)"
+current = "'adopt' = 'discover'"
+proposed = "discover: Find existing profile folders (alias adopt kept until decision D08)"
+why = "adopt means taking over workers or leases in dot_bridge."
+ref = "IB 6 #9"
+
+[[finding]]
+id = "C10"
+area = "cg_profile"
+lines = "C"
+where = "CGP:170 (install)"
+current = "Install launchers and refresh selected homes"
+proposed = "Install launchers and point each selected profile home's MCP entry and model provider at this installation"
+why = "'homes' undefined; it rewires every selected profile home."
+ref = "IB 6 #10"
+
+[[finding]]
+id = "C11"
+area = "cg_profile"
+lines = "C"
+where = "CGP:172 (backend)"
+current = "Inspect or switch the provider"
+proposed = "Show or switch Codex Desktop's model provider: bridge (profile gateway; Dot credits by default) or openai (built-in; your plan's Codex quota). A switch can restart the app"
+why = "It switches who pays; 'backend' and 'provider' are both overloaded."
+ref = "IB 6 #11"
+
+[[finding]]
+id = "C12"
+area = "cg_profile"
+lines = "C"
+where = "CGP:172, 3764-3777 (-OwnToken)"
+current = "[-SignedIn | -OwnToken]"
+proposed = "[-OwnToken (default) | -SignedIn]"
+why = "-OwnToken is the default; help does not say so."
+ref = "IB 6 #12"
+
+[[finding]]
+id = "C13"
+area = "cg_profile"
+lines = "C"
+where = "CGP:4229"
+current = "dots: own-token authentication, passthrough off, Max entries on."
+proposed = "bridge: the profile gateway with its own token (Desktop auth mode own_token), usage passthrough off, max model entries on."
+why = "Jargon."
+ref = "IB 6 #13"
+
+[[finding]]
+id = "C14"
+area = "cg_profile"
+lines = "C"
+where = "CGP:4230"
+current = "-SignedIn uses ChatGPT auth. Also set gateway.usagePassthrough to true for the optional signed-in usage relay."
+proposed = "-SignedIn uses the app's ChatGPT sign-in (Desktop auth mode signed_in). Keep usage passthrough off unless you are testing: it can block Send."
+why = "Contradicts CGR:378."
+ref = "IB 6 #14"
+
+[[finding]]
+id = "C15"
+area = "cg_profile"
+lines = "C"
+where = "CGP:4231"
+current = "backend codex selects Codex credits. A switch can restart the running app."
+proposed = "openai sends the app's own chat turns to the built-in OpenAI model provider (Codex credits). MCP tools that setup installed still spend Dot credits by default. A switch can restart the running app."
+why = "Only the app's chat turns change."
+ref = "IB 6 #15"
+
+[[finding]]
+id = "C16"
+area = "cg_profile"
+lines = "C"
+where = "CGP:173 (setup)"
+current = "Refresh the bridge without launching the app"
+proposed = "Update this profile's bridge wiring and profile gateway settings without starting the app or its gateway"
+why = "It does not update dot_bridge."
+ref = "IB 6 #16"
+
+[[finding]]
+id = "C17"
+area = "cg_profile"
+lines = "C"
+where = "CGP:2594"
+current = "Dot workers cannot use this delegateEffort."
+proposed = "Dot workers cannot use this workerEffort."
+why = "The key is the Dot worker effort (RN-1203)."
+ref = "IB 6 #17"
+
+[[finding]]
+id = "C18"
+area = "cg_profile"
+lines = "C"
+where = "CGP:2650, 2638"
+current = "MCP only, backend unchanged (...); the unused managed gateway for this MCP-only profile"
+proposed = "MCP entry only, model provider unchanged (...); the unused profile gateway of this profile without a gateway"
+why = "'MCP-only profile' undefined."
+ref = "IB 6 #18"
+
+[[finding]]
+id = "C19"
+area = "cg_profile"
+lines = "C"
+where = "CGP:2488 (comment)"
+current = "the plane, its fallback, the port and its health"
+proposed = "the default turn route, its fallback turn route, the port and its health"
+why = "The value printed is the gateway mode."
+ref = "IB 6 #19"
+
+[[finding]]
+id = "C20"
+area = "cg_profile"
+lines = "C"
+where = "CGP:222 (comment)"
+current = "The worker-plane choices of dot_bridge serve"
+proposed = "The worker strategies of dot_bridge serve"
+why = "These are worker strategies."
+ref = "IB 6 #20"
+
+[[finding]]
+id = "C21"
+area = "cg_profile"
+lines = "C"
+where = "CGP:3703-3704 (doctor warning)"
+current = "profiles ... decode to the same chatgpt_account_id (shared workspace, different users)."
+proposed = "profiles ... sign in as different members of one workspace (supported; they share the bridge's container fork slot until fix #5)."
+why = "Frames a supported setup as a problem; warn only when two profiles are the same member."
+ref = "IB 6 #21"
+
+[[finding]]
+id = "C22"
+area = "cg_profile"
+lines = "C"
+where = "CGP:2586, 3769, 4109"
+current = "The alternate registry must include default to manage the stock home."
+proposed = "The other profiles file must include the default profile to manage the default profile home."
+why = "'alternate registry' and 'stock home' are not in help."
+ref = "IB 6 #22"
+
+[[finding]]
+id = "C23"
+area = "cg_profile"
+lines = "C"
+where = "CGR:123; CGP:1879"
+current = "launch NAME -Restart -Force: stop a running instance and its `codex.exe` workers"
+proposed = "launch NAME -Restart -Force: stop a running instance and its Codex Desktop app-server processes"
+why = "These are app-server processes, not Dot workers."
+ref = "IB 6 #23"
+
+[[finding]]
+id = "C24"
+area = "cg_profile"
+lines = "C"
+where = "CGP:913 (validation)"
+current = "`.fallback`: must be none or room"
+proposed = "gateway.fallbackTurnRoute: none or room. codex_worker is refused: Codex credits are never a fallback."
+why = "Disagrees with gateway --fallback, which lists a refused value."
+ref = "IB 6 #24"
+
+[[finding]]
+id = "C25"
+area = "cg_profile"
+lines = "C"
+where = "CGP:225; CGR:333 (workerEnvironment)"
+current = "none, managed"
+proposed = "gateway.workerTools: none or container; pc_readonly (offered on serve today; to be added here, RN-1901)."
+why = "pc_readonly exists in serve; keep it and document it on every surface."
+ref = "IB 6 #25"
+
+[[finding]]
+id = "C26"
+area = "cg_profile"
+lines = "C"
+where = "CGP:214-215, 901; CGR:311"
+current = "dots-only (deprecated name of room)"
+proposed = "room (the old duplicate value is read as room; decision D08 decides whether it stays accepted)"
+why = "'dots' elsewhere means Dot credits, Dot worker or room."
+ref = "IB 6 #26"
+
+[[finding]]
+id = "K01"
+area = "skills"
+lines = "R"
+where = "SK-DB:3, SK-CL:3 (skill descriptions); capabilities INDEX (R capabilities.py:13-21)"
+current = "named MCP workers; Manage cloud workers and snapshots. ... check slot lifetime.; Choose dot-bridge-cloud for containers. ... Workers use their own shell."
+proposed = "Dot workers; Manage leases, configurations, snapshots and container Dot workers. ... check lease lifetime.; Choose dot-bridge-compute for leases, configurations and the tailnet. ... Dot workers use their own shell."
+why = "Two more names for Dot workers; a slot has no lifetime."
+ref = "IB 7"
+
+[[finding]]
+id = "K02"
+area = "skills"
+lines = "R"
+where = "SK-DB:344, SK-DB:391, SK-CL:46-47, SK-RM:429"
+current = "Profiles on the account share these slots"
+proposed = "Bridge limit: the profiles of one Windows user share these slots, per workspace (per member after fix #5). Measured 2026-12-19: the service ran 2 forks per member and 4 at once."
+why = "A local lock stated as a platform fact (disproved 2026-12-16 and 2026-12-19)."
+ref = "IB 4"
+
+[[finding]]
+id = "K03"
+area = "skills"
+lines = "R"
+where = "SK-CL:49"
+current = "Each profile allows 8 live managed jobs and 64 MiB of input."
+proposed = "Bridge limits: 8 running workers per MCP session and 64 MiB of input per request (gateway --max-body-mib)."
+why = "Bridge admission limits phrased like a service quota."
+ref = "IB 4"
+
+[[finding]]
+id = "K04"
+area = "skills"
+lines = "R"
+where = "SK-CL:148"
+current = "CLI stop cannot stop a running MCP lease. Use a new managed worker after release."
+proposed = "env stop from the CLI cannot stop a lease another MCP session still owns; stop it from that MCP session, or adopt it with env_start adopt_lease after its owner process exits."
+why = "Hidden constraint; 'managed worker'."
+ref = "IB 9"
