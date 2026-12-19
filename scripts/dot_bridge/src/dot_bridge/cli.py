@@ -1511,6 +1511,16 @@ def _emit(payload: Any, *, as_json: bool) -> None:
     sys.stdout.flush()
 
 
+def _emit_quota_report(report, as_json):
+    from .analytics import codex_text
+
+    if not as_json:
+        cached = report.get("codex_quota", {})
+        when = f" (cached {cached['fetched_at']})" if cached.get("cached") else ""
+        print(f"Codex quota{when}  {codex_text(report['codex'])}")
+    _emit(report, as_json=as_json)
+
+
 def _codex_credit_status(home: Path, hosts: dict[str, Any], policies=None) -> str:
     """Summarize installed and saved policies without granting permission to this invocation."""
     from .desktop import gateway_policies
@@ -1861,6 +1871,9 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
         with DotsBackendClient(auth, base_url=args.base_url) as backend, AsbClient(auth, asb_url=args.asb_url) as asb:
             checks["contract"] = run_checks(SimpleNamespace(backend=backend, asb=asb), pctx.codex_home)
 
+    from .analytics import codex_summary
+
+    checks["codex"] = codex_summary(checks.get("codex_quota", {}))
     # Exhausted Codex credits are advice, never a failed check: Dots and rooms still operate.
     if "codex_quota" in checks:
         try:
@@ -2681,7 +2694,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == "doctor":
             report = _run_doctor(args, pctx)
-            _emit(report, as_json=args.as_json)
+            _emit_quota_report(report, args.as_json)
             return 0 if report["ok"] else 1
 
         if args.command == "mcp":
@@ -3192,7 +3205,7 @@ def main(argv: list[str] | None = None) -> int:
 
                 snap["cost"] = cost_evidence(pctx.codex_home, balance=(snap.get("dot") or {}).get("remaining"))
                 snap["cost"]["historical_estimate"].update(monthly_dot_estimate(pctx.codex_home))
-                _emit(snap, as_json=args.as_json)
+                _emit_quota_report(snap, args.as_json)
                 return 0
 
             if args.command in ("analytics", "stats"):

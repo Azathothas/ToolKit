@@ -136,6 +136,8 @@ def _codex_summary(home):
         raise ValueError
     info = cached["preflight"]
     result = {"state": "cached", "fetched_at": stamp.isoformat(), "age_s": age}
+    result["limit_reached"] = info.get("limit_reached") if isinstance(info.get("limit_reached"), bool) else None
+    result["asb_nulls"] = info.get("asb_nulls") is True
     stale = age >= 3600
     for slot, legacy in (("five_hour", "primary"), ("weekly", "secondary")):
         window = info.get(slot + "_window") or {}
@@ -350,11 +352,9 @@ def status_text(screen):
     dot, codex = screen["quota"]["Dot"], screen["quota"]["Codex"]
     managed = screen["managed_compute"]
 
-    def window(slot):
-        data = codex.get(slot, {})
-        pct = data.get("used_percent")
-        reset = data.get("reset_at")
-        return ("?" if pct is None else f"{pct:g}%") + (f" until {reset[:16]}Z" if reset else "")
+    from .analytics import codex_summary, codex_text
+
+    windows = codex_summary(dict(codex, five_hour_window=codex.get("five_hour"), weekly_window=codex.get("weekly")))
 
     def sets(values):
         if not isinstance(values, list):
@@ -384,7 +384,7 @@ def status_text(screen):
             + f"  upstream {screen.get('upstream_reachable')}, TCP ms {screen.get('connect_ms', {})}  [gateway status]",
             f"Dot quota      {dot['state']}, {turns if turns is not None else '?'}"
             " worker completions in 24h, balance unknown  [quota]",
-            f"Codex quota    {codex['state']}{age}, 5h {window('five_hour')}, weekly {window('weekly')}  [quota]",
+            f"Codex quota    {codex['state']}{age}, {codex_text(windows)}  [quota]",
             f"MCP            Codex {sets(screen['mcp']['codex'])}, Claude Code {hosts}  [doctor]",
             f"Replay         {count('replay')} pending  [replay status]",
             f"Fleet          {count('fleet')} active records  [fleet list]",

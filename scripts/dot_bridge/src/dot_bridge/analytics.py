@@ -2013,6 +2013,59 @@ def attach_usage_sources(report, backend, *, history, breakdown, prefix="", reda
         attach("daily_token_breakdown", backend.get_daily_workspace_user_token_usage_breakdown)
 
 
+def _asb_nulls(asb):
+    limits = asb.get("rateLimits", asb) if isinstance(asb, dict) else None
+    if not isinstance(limits, dict):
+        return False
+    return any(
+        field in window and window[field] is None
+        for slot in ("primary", "secondary")
+        if isinstance(window := limits.get(slot), dict)
+        for field in ("usedPercent", "windowDurationMins")
+    )
+
+
+def codex_summary(preflight, asb=None, *, wham=None):
+    """Preserve missing counters and distinguish a plan-wide refusal from a full window."""
+    limits = wham.get("rate_limit") if isinstance(wham, dict) else None
+    data = preflight
+    if isinstance(limits, dict):
+        data = {"limit_reached": limits.get("limit_reached")}
+        for position in ("primary", "secondary"):
+            if parsed := _parse_window_entry(limits.get(position + "_window"), position=position):
+                slot, info = parsed
+                data[slot + "_window"] = info
+    reached = data.get("limit_reached")
+    result = {
+        "limit_reached": reached if isinstance(reached, bool) else None,
+        "asb_nulls": _asb_nulls(asb) or preflight.get("asb_nulls") is True,
+    }
+    for key, slot, legacy in (("window_5h", "five_hour", "primary"), ("window_week", "weekly", "secondary")):
+        win = data.get(slot + "_window")
+        win = win if isinstance(win, dict) else {}
+        pct = _clamp_pct(win.get("used_percent", data.get(legacy + "_used_percent")))
+        result[key] = dict(
+            used_percent=pct, resets_at=win.get("reset_at"), limit_reached=None if pct is None else pct >= 100
+        )
+    return result
+
+
+def codex_text(summary):
+    def window(key):
+        win = summary[key]
+        pct = win["used_percent"]
+        text = "?" if pct is None else f"{pct:g}%"
+        if reset := win["resets_at"]:
+            text += f" resets {reset}"
+        return text
+
+    reached = {True: "yes", False: "no", None: "unknown"}[summary["limit_reached"]]
+    text = f"5h {window('window_5h')}, weekly {window('window_week')}, limit reached {reached}"
+    if summary["asb_nulls"]:
+        text += ". ASB returned null usage or duration fields."
+    return text
+
+
 class QuotaInspector:
     """Unified Plane 2 + Plane 1 quota inspector with short-TTL preflight cache."""
 
@@ -2094,6 +2147,7 @@ class QuotaInspector:
         plan_type: str | None = None
         rate_limit_type: str | None = None
         source = "none"
+        asb_nulls = False
 
         def _ingest_windows(raw_windows: list[tuple[str, dict[str, Any]]]) -> None:
             nonlocal five_hour_window, weekly_window, primary_used_pct, secondary_used_pct
@@ -2130,6 +2184,7 @@ class QuotaInspector:
             try:
                 asb_rl = quota_fields(self.asb.read_account_rate_limits()) or {}
                 source = "asb_rate_limits"
+                asb_nulls = _asb_nulls(asb_rl)
                 rl = asb_rl.get("rateLimits") if isinstance(asb_rl.get("rateLimits"), dict) else asb_rl
                 pw = rl.get("primary") if isinstance(rl.get("primary"), dict) else {}
                 sw = rl.get("secondary") if isinstance(rl.get("secondary"), dict) else {}
@@ -2178,6 +2233,8 @@ class QuotaInspector:
             "weekly_window": weekly_window,
             "rate_limit_reached_type": rate_limit_type,
         }
+        if asb_nulls:
+            snap["asb_nulls"] = True
         if inline_parsed:
             snap["inline_headers"] = inline_parsed
         if source != "none":
@@ -2213,6 +2270,14 @@ class QuotaInspector:
             out["asb_rate_limits"] = quota_fields(self.asb.read_account_rate_limits())
         except BridgeError as exc:
             component_error(out, "asb_rate_limits_error", exc)
+        out["codex"] = codex_summary(out["preflight"], out.get("asb_rate_limits"), wham=out.get("wham_usage"))
+        if out["codex"]["asb_nulls"] and out["preflight"]["source"] != "none":
+            from .quota_cache import store_preflight
+
+            try:
+                store_preflight(self.ledger.codex_home, dict(out["preflight"], asb_nulls=True))
+            except OSError:
+                pass
         try:
             out["reset_credits"] = quota_fields(self.backend.get_rate_limit_reset_credits())
         except BridgeError as exc:
