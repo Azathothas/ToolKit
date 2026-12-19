@@ -534,7 +534,7 @@ cg_profile help
 
 ### Profile install
 
-Install launchers and point each selected profile home's MCP entry and model provider at this installation. `install [-Profile NAMES] [-Destination DIR] [-AddToProfile [-FunctionName NAME]] [-DryRun]`.
+Install launchers and update MCP for selected signed-in profiles. Update the model provider only for profiles using the Dot gateway. `install [-Profile NAMES] [-Destination DIR] [-AddToProfile [-FunctionName NAME]] [-DryRun]`.
 
 ```powershell
 cg_profile install -Profile demo -DryRun

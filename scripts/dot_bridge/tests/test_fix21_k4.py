@@ -9,7 +9,7 @@ from test_fix_f import tool, wait_ready
 from test_round3_core import dispatcher as dispatcher
 
 from dot_bridge import agent_spec as spec
-from dot_bridge import agents, doc_spec, docs, mcp_stdio
+from dot_bridge import agents, cli, doc_spec, docs, mcp_stdio
 
 
 @pytest.fixture(scope="module")
@@ -154,6 +154,22 @@ def test_closed_key(dispatcher, guides):
     for text in (*guides, spec.error_text("closed_generation"), spec.error_text("request_key_retired")):
         assert "reserves keys" not in text and "reserves old keys" not in text
         assert "cannot reuse" in text and "seven days" in text
+
+
+def test_setup_gateway_and_quota_help(capsys):
+    parser = cli._build_parser()
+    help_text = " ".join(parser.format_help().split())
+    assert "Check cloud configurations in the background when due" in help_text
+    assert "env start --draft" in help_text and "only when the profile uses the Dot gateway" in help_text
+    with pytest.raises(SystemExit) as exit_info:
+        parser.parse_args(["gateway", "--help"])
+    assert exit_info.value.code == 0
+    assert "worker turns per profile" in " ".join(capsys.readouterr().out.split())
+    quota = next(ad for _, listing in doc_spec.listings() for ad in listing if ad["name"] == "dot_quota")
+    for text in (help_text, quota["description"]):
+        assert "Codex credit windows from backend-api usage, ASB or response headers" in text
+        assert "locally observed Dot worker and room signals" in text
+        assert "Member or workspace scope is not measured" in text
 
 
 def test_purposes():

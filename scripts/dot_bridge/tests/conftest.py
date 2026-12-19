@@ -26,6 +26,14 @@ import db_offline_guard  # noqa: E402
 os.environ["PYTHONPATH"] = os.pathsep.join([str(OFFLINE_DIR), *[p for p in [os.environ.get("PYTHONPATH")] if p]])
 
 
+def pe_header(machine: int = 0x8664) -> bytes:
+    """Minimal Windows header for tests that mock the actual process."""
+    dos = bytearray(64)
+    dos[:2] = b"MZ"
+    dos[60:64] = (64).to_bytes(4, "little")
+    return bytes(dos) + b"PE\0\0" + machine.to_bytes(2, "little")
+
+
 def make_test_jwt(
     *,
     email: str = "tester@example.com",

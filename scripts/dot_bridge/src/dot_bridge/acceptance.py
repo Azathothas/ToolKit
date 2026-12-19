@@ -508,6 +508,9 @@ def _desktop(
     if not exe:
         report.run(client, "bundled_codex", lambda: (False, "the ChatGPT Desktop's bundled codex was not found"))
         return
+    if problem := windows_image_problem(exe):
+        report.run(client, "bundled_codex", lambda: (False, problem))
+        return
     report.run(client, "bundled_codex", lambda: (True, "found the app's bundled codex"))
     work = disposable_dir(home)
     rpc: StdioRpc | None = None
@@ -790,7 +793,8 @@ def _codex_cli(
         )
         return res.returncode == 0, (res.stdout or res.stderr).strip()[:80]
 
-    report.run(client, "codex_binary", version)
+    if not report.run(client, "codex_binary", version):
+        return
     if not live:
         report.skip(client, "live_exec", "needs --live")
         return
@@ -1553,7 +1557,7 @@ def _wire_client(client, case, timeout, binary, evidence):
 
             if not evidence.get("version") and Path(binary).is_file():
                 if problem := windows_image_problem(binary):
-                    return False, f"The installed client cannot run: {problem}."
+                    return False, f"The installed client failed the header check: {problem}."
                 version = run([binary, "--version"], probe=True)
                 match = re.search(rb"\b\d{1,4}\.\d{1,4}\.\d{1,6}\b", version.stdout or b"")
                 if version.returncode or not match:

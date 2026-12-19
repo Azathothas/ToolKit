@@ -2,7 +2,7 @@
 name: dot-bridge-remote
 description: "Install, update or distribute the bridge. Connect Codex or Claude Code, wire a provider or remote HTTP MCP tunnel and verify client copies."
 ---
-<!-- bridge-sha256: PinnedSha256=49c9d6d27a91e66e8a40e4f20ceddd15f52177a69d3b27d219ae549b07d6b299 -->
+<!-- bridge-sha256: PinnedSha256=d9297fb391fe8f3f7f892cf32a8ad07598f83f6768cb35cf66abb3698ffb7297 -->
 
 # dot-bridge-remote
 
@@ -264,7 +264,7 @@ Even a dry run checks the selected Claude CLI. Its `--version` command must exit
 
 ### setup-profile
 
-`Reconcile one profile home (MCP entry, skills, instruction block, model provider) and prepare its worker configuration and source thread in the background.`
+`Update one profile's MCP entry, skills and instructions. Configure the model provider only when the profile uses the Dot gateway. Check cloud configurations in the background when due. If a fork has no source thread, use env start --draft.`
 
 ```sh
 dot_bridge --codex-home HOME setup-profile --dry-run

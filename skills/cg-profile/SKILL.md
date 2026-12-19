@@ -2,7 +2,7 @@
 name: cg-profile
 description: "Create and isolate Windows ChatGPT profiles, select a backend, set up MCP, install launchers, recover settings and verify shortcuts."
 ---
-<!-- bridge-sha256: PinnedSha256=6dd2f9463c5a018360a62e508a9b0393a982378b3ee951e071058345ec7c8041 -->
+<!-- bridge-sha256: PinnedSha256=2a8be4e3af5283d7f59ce122dbcdfba812e5c62470ab8a683d45afaaaa9d217f -->
 
 # cg-profile
 
@@ -126,7 +126,7 @@ cg_profile help
 
 ### Profile install
 
-Install launchers and point each selected profile home's MCP entry and model provider at this installation. `install [-Profile NAMES] [-Destination DIR] [-AddToProfile [-FunctionName NAME]] [-DryRun]`.
+Install launchers and update MCP for selected signed-in profiles. Update the model provider only for profiles using the Dot gateway. `install [-Profile NAMES] [-Destination DIR] [-AddToProfile [-FunctionName NAME]] [-DryRun]`.
 
 ```powershell
 cg_profile install -Profile demo -DryRun

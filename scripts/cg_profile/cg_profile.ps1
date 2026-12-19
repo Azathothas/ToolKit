@@ -167,7 +167,7 @@ $script:CommandSpec = [ordered]@{
     'seed' = @('PROFILE [-SeedFrom SRC] [-Include ITEMS] [-Force]', 'Copy selected safe settings', 'seed demo -WhatIf')
     'shortcut' = @('PROFILE | -All [-Location Desktop|StartMenu|Both] [-Remove] [-Force]', 'Manage launch shortcuts', 'shortcut demo -WhatIf')
     'discover' = @('[-Register]', 'Find existing profile folders (adopt is the same command)', 'discover')
-    'install' = @('[-Profile NAMES] [-Destination DIR] [-AddToProfile [-FunctionName NAME]] [-DryRun]', 'Install launchers and point each selected profile home''s MCP entry and model provider at this installation', 'install -Profile demo -DryRun')
+    'install' = @('[-Profile NAMES] [-Destination DIR] [-AddToProfile [-FunctionName NAME]] [-DryRun]', 'Install launchers and update MCP for selected signed-in profiles. Update the model provider only for profiles using the Dot gateway', 'install -Profile demo -DryRun')
     'path' = @('PROFILE [-Json]', 'Show profile folders', 'path demo')
     'backend' = @('PROFILE [status (default)|dots|codex] [-OwnToken | -SignedIn] [-NoRestart] [-DryRun] [-Json]', 'Show or switch ChatGPT Desktop''s model provider: dots (profile gateway; Dot credits by default) or codex (its own OpenAI model provider; your plan''s Codex quota). A switch can restart the app', 'backend demo status -Json')
     'setup' = @('PROFILE [-DryRun] [-Json]', 'Update this profile''s bridge wiring and profile gateway settings without starting the app or its gateway', 'setup demo -DryRun')
@@ -4227,7 +4227,8 @@ function Show-Help {
         '  -NoSetup skips automatic setup on this launch.'
         '  -Profile selects homes for install. -WhatIf previews changes.'
         '  dots: -OwnToken (default) uses the profile gateway with its own token (ChatGPT Desktop auth mode own_token), usage passthrough off, max model entries on.'
-        '  -SignedIn uses the app''s own ChatGPT sign-in (ChatGPT Desktop auth mode signed_in). Keep usage passthrough off unless you are testing: it can block Send.'
+        '  -SignedIn uses the app''s own ChatGPT sign-in (ChatGPT Desktop auth mode signed_in). Usage passthrough is independent and off by default.'
+        '  For testing only, use gateway.usagePassthrough = true with -SignedIn outside subagent mode. This experimental relay can block Send.'
         '  backend codex sends app turns to its OpenAI model provider (Codex credits). Dot workers started over MCP still spend Dot credits by default. A switch can restart the app.'
         ''
         'COMMON OPTIONS'

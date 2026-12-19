@@ -240,7 +240,9 @@ def find_claude_cli(explicit=None):
     # On Windows, read the image header first: running a file that is not a Windows program
     # can open a modal "Unsupported 16-Bit Application" dialog on the user's desktop.
     if problem := windows_image_problem(path):
-        raise ValidationError(f"The system cannot run {path} as the Claude CLI ({problem}). {retry}")
+        raise ValidationError(
+            f"The bridge cannot run {path} as the Claude CLI because the header check failed ({problem}). {retry}"
+        )
     try:
         probe = subprocess.run(
             [str(path), "--version"],

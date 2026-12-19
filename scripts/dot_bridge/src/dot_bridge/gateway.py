@@ -2136,7 +2136,7 @@ def add_gateway_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--worker-max",
         type=int,
-        help="Bridge limit on concurrent Dot worker turns in this gateway (default 16). See serve --worker-max.",
+        help="Bridge limit on concurrent Dot worker turns per profile (default 16). See serve --worker-max.",
     )
     parser.add_argument(
         "--worker-environment",

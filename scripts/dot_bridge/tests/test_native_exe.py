@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: 0BSD
-"""A candidate that Windows cannot load is rejected from its header and never run.
+"""Candidates that fail the Windows header screen must never reach a launcher.
 
 Running a text file named claude.exe made Windows show a modal "Unsupported 16-Bit
 Application" dialog on the operator's desktop during every Windows test run (2026-12-19).
@@ -9,18 +9,12 @@ import os
 import subprocess
 
 import pytest
+from conftest import pe_header
 
-from dot_bridge import hosts, native_exe
+from dot_bridge import acceptance, hosts, native_exe
 from dot_bridge.errors import ValidationError
 
 windows = pytest.mark.skipif(os.name != "nt", reason="the image loader check is Windows-only")
-
-
-def _pe(machine: int) -> bytes:
-    dos = bytearray(64)
-    dos[:2] = b"MZ"
-    dos[60:64] = (64).to_bytes(4, "little")
-    return bytes(dos) + b"PE\0\0" + machine.to_bytes(2, "little") + bytes(64)
 
 
 @windows
@@ -28,12 +22,12 @@ def _pe(machine: int) -> bytes:
     ("body", "fragment"),
     [
         (b"plain text without an executable header", "no executable header"),
-        (b"MZ" + bytes(62), "DOS or 16-bit"),
-        (bytes(_pe(0x8664)[:64]) + b"NE\0\0" + bytes(64), "DOS or 16-bit"),
-        (_pe(0x01C4), "another machine type"),
+        (b"MZ" + bytes(62), "offset outside"),
+        (pe_header()[:64] + b"NE\0\0" + bytes(64), "missing PE signature"),
+        (pe_header(0x01C4), "unrecognized PE machine type"),
     ],
 )
-def test_unloadable_images_are_named(tmp_path, body, fragment):
+def test_rejected_headers_are_explained(tmp_path, body, fragment):
     path = tmp_path / "tool.exe"
     path.write_bytes(body)
     assert fragment in native_exe.windows_image_problem(path)
@@ -41,9 +35,9 @@ def test_unloadable_images_are_named(tmp_path, body, fragment):
 
 @windows
 @pytest.mark.parametrize("machine", [0x014C, 0x8664, 0xAA64])
-def test_loadable_images_pass(tmp_path, machine):
+def test_header_alone_passes_preliminary_screen(tmp_path, machine):
     path = tmp_path / "tool.exe"
-    path.write_bytes(_pe(machine))
+    path.write_bytes(pe_header(machine))
     assert native_exe.windows_image_problem(path) is None
 
 
@@ -73,3 +67,26 @@ def test_claude_cli_with_a_text_image_is_never_started(tmp_path, monkeypatch):
         hosts.find_claude_cli(str(fake))
     assert "cannot run" in str(caught.value) and "no executable header" in str(caught.value)
     assert started == []
+
+
+@windows
+@pytest.mark.parametrize("desktop", [True, False])
+def test_acceptance_rejects_bad_header_before_any_launch(tmp_path, monkeypatch, desktop):
+    binary = tmp_path / "codex.exe"
+    binary.write_text("plain text")
+    report = acceptance.Report()
+    options = dict(model="sample", effort=None, codex_bin=str(binary), timeout=1, token=None)
+
+    def unexpected_launch(*args, **kwargs):
+        pytest.fail("attempted to launch the rejected image")
+
+    monkeypatch.setattr(acceptance, "StdioRpc", unexpected_launch)
+    monkeypatch.setattr(subprocess, "run", unexpected_launch)
+    monkeypatch.setattr(acceptance, "_client_refusal", lambda home: None)
+    if desktop:
+        acceptance._desktop(report, tmp_path, {}, live=False, **options)
+    else:
+        acceptance._codex_cli(report, tmp_path, live=True, **options)
+    [check] = report.checks
+    assert check.check == ("bundled_codex" if desktop else "codex_binary")
+    assert check.ok is False and "no executable header" in check.detail

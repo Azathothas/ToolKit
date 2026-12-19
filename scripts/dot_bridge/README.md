@@ -2612,7 +2612,7 @@ Fleet sets its own model and effort at spawn. Sends inherit that selection. MCP 
 
 ### quota
 
-`Show the quota the service reports for this profile's sign-in: Codex credit limits from the ASB API and Dot credit signals from backend-api, with their limit windows. Its scope (member or workspace) is not measured.`
+`Show reported Codex credit windows from backend-api usage, ASB or response headers, and locally observed Dot worker and room signals for this profile. Member or workspace scope is not measured.`
 
 ```sh
 dot_bridge quota
@@ -3305,7 +3305,7 @@ Even a dry run checks the selected Claude CLI. Its `--version` command must exit
 
 ### setup-profile
 
-`Reconcile one profile home (MCP entry, skills, instruction block, model provider) and prepare its worker configuration and source thread in the background.`
+`Update one profile's MCP entry, skills and instructions. Configure the model provider only when the profile uses the Dot gateway. Check cloud configurations in the background when due. If a fork has no source thread, use env start --draft.`
 
 ```sh
 dot_bridge --codex-home HOME setup-profile --dry-run
@@ -3476,7 +3476,7 @@ dot_bridge gateway status --owner-only
 | `--codex-bin CODEX_BIN` | `optional` | `codex binary tried first for token refresh (then the packaged app, then PATH).` |
 | `--rotate-token` | `optional` | `start: mint a new managed token (the gateway must be stopped).` |
 | `--worker-strategy {prewarm_orbit,fork,fork_full,direct_source,worker_tool_create}` | `optional, repeatable` | `Worker strategies to try in order. Repeat as for serve --worker-strategy.` |
-| `--worker-max N` | `optional` | `Bridge limit on concurrent Dot worker turns in this gateway (default 16). See serve --worker-max.` |
+| `--worker-max N` | `optional` | `Bridge limit on concurrent Dot worker turns per profile (default 16). See serve --worker-max.` |
 | `--worker-environment {none,managed}` | `optional` | `Choose client tools only or tools in the Dot worker container. For pc_readonly use serve.` |
 | `--log-model-name LOG_MODEL_NAMES` | `optional, repeatable` | `Allow this exact public label in access logs even on refusal. Repeat for multiple names.` |
 | `--expose-cloud-models` | `optional` | `Also list <slug>-cloud models in /v1/codex/models for container Dot worker turns (Dot credits). See serve --expose-cloud-models.` |
@@ -3824,7 +3824,7 @@ Available with `http/agents, http/agents +credits, http/agents +credits +files, 
 
 ### agent_capabilities
 
-`Get roots & models (refresh=true)`
+`List roots & models (refresh=true)`
 
 The default reply covers direct workers. Check `status`, `unknown` and `stale` for incomplete checks.
 
@@ -3853,7 +3853,7 @@ Required inputs are `none`.
 Available with `http/agents, http/agents +credits, http/agents +credits +files, http/agents +credits +root, http/agents +credits +root +files, http/agents +files, http/agents +root, http/agents +root +files, http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/agents, stdio/agents +credits, stdio/agents +credits +podman, stdio/agents +credits +root, stdio/agents +credits +root +podman, stdio/agents +podman, stdio/agents +root, stdio/agents +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":false,"readOnlyHint":true},"description":"Get roots & models (refresh=true)","inputSchema":{"additionalProperties":false,"properties":{"refresh":{"type":"boolean"},"slot_only":{"type":"boolean"}},"type":"object"},"name":"agent_capabilities"}
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":false,"readOnlyHint":true},"description":"List roots & models (refresh=true)","inputSchema":{"additionalProperties":false,"properties":{"refresh":{"type":"boolean"},"slot_only":{"type":"boolean"}},"type":"object"},"name":"agent_capabilities"}
 ```
 
 ### agent_close
@@ -4174,7 +4174,7 @@ Available with `http/agents +files, http/full +files`.
 
 ### agent_wait
 
-`Get pending text pages. UTF-8 total_bytes`
+`Read pending pages. UTF-8 total_bytes`
 
 After 60 seconds without a worker event following admission, `stream_status=no_events` flags silence. The turn can still finish. Its execution deadline stays in force. Check `counts` for completed, failed and cancelled members. `failed` includes `outputs_incomplete`. Count `needs_input` separately. Ignore questions with `question_current=false`.
 
@@ -4207,7 +4207,7 @@ Required inputs are `none`.
 Available with `http/agents, http/agents +credits, http/agents +credits +files, http/agents +credits +root, http/agents +credits +root +files, http/agents +files, http/agents +root, http/agents +root +files, http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/agents, stdio/agents +credits, stdio/agents +credits +podman, stdio/agents +credits +root, stdio/agents +credits +root +podman, stdio/agents +podman, stdio/agents +root, stdio/agents +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":false,"openWorldHint":false,"readOnlyHint":true},"description":"Get pending text pages. UTF-8 total_bytes","inputSchema":{"additionalProperties":false,"properties":{"activity":{"type":"boolean"},"all":{"type":"boolean"},"cursor":{"minimum":0,"type":"integer"},"expected_generation_id":{"type":"string"},"include_text":{"default":true,"type":"boolean"},"mine":{"type":"boolean"},"names":{"items":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"maxItems":32,"minItems":1,"type":"array"},"timeout":{"default":30,"maximum":30,"minimum":0,"type":"number"},"verbose":{"type":"boolean"}},"type":"object"},"name":"agent_wait"}
+{"annotations":{"destructiveHint":false,"idempotentHint":false,"openWorldHint":false,"readOnlyHint":true},"description":"Read pending pages. UTF-8 total_bytes","inputSchema":{"additionalProperties":false,"properties":{"activity":{"type":"boolean"},"all":{"type":"boolean"},"cursor":{"minimum":0,"type":"integer"},"expected_generation_id":{"type":"string"},"include_text":{"default":true,"type":"boolean"},"mine":{"type":"boolean"},"names":{"items":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"maxItems":32,"minItems":1,"type":"array"},"timeout":{"default":30,"maximum":30,"minimum":0,"type":"number"},"verbose":{"type":"boolean"}},"type":"object"},"name":"agent_wait"}
 ```
 
 ### dot_activity
@@ -4658,7 +4658,7 @@ Available with `http/full, http/full +credits, http/full +credits +files, http/f
 
 ### dot_quota
 
-`Show the quota the service reports for this profile's sign-in: Codex credit limits from the ASB API and Dot credit signals from backend-api. Its scope (member or workspace) is not measured.`
+`Show reported Codex credit windows from backend-api usage, ASB or response headers, and locally observed Dot worker and room signals for this profile. Member or workspace scope is not measured.`
 
 `dot_quota({})`
 
@@ -4667,7 +4667,7 @@ Required inputs are `none`.
 Available with `http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, http/legacy, http/legacy +credits, http/legacy +credits +files, http/legacy +credits +root, http/legacy +credits +root +files, http/legacy +files, http/legacy +root, http/legacy +root +files, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"Show the quota the service reports for this profile's sign-in: Codex credit limits from the ASB API and Dot credit signals from backend-api. Its scope (member or workspace) is not measured.","inputSchema":{"additionalProperties":false,"properties":{"include_breakdown":{"type":"boolean"},"include_flags":{"type":"boolean"},"include_history":{"type":"boolean"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"description":"Optional cg_profile name (only allowed when server started with --allow-cross-profile).","type":"string"}},"type":"object"},"name":"dot_quota"}
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"Show reported Codex credit windows from backend-api usage, ASB or response headers, and locally observed Dot worker and room signals for this profile. Member or workspace scope is not measured.","inputSchema":{"additionalProperties":false,"properties":{"include_breakdown":{"type":"boolean"},"include_flags":{"type":"boolean"},"include_history":{"type":"boolean"},"include_personal":{"default":false,"description":"Include personal account and contact fields for this call only. Credentials stay hidden.","type":"boolean"},"profile":{"description":"Optional cg_profile name (only allowed when server started with --allow-cross-profile).","type":"string"}},"type":"object"},"name":"dot_quota"}
 ```
 
 ### dot_react

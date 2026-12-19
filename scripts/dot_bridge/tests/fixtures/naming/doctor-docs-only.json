@@ -10,7 +10,7 @@
     "problem": null,
     "backup_path": null,
     "actual": null,
-    "expected": "bae580b60b98b890daca7c985dcdf88553ca94fbe4f361f6f90deb50eb232fcc"
+    "expected": "67671fab68fe9da7b6af98f8c25969586c3a6d601a145d55b67972d01113445b"
   },
   "skills/dot-bridge-operator/SKILL.md": {
     "status": "missing",
@@ -20,7 +20,7 @@
     "problem": null,
     "backup_path": null,
     "actual": null,
-    "expected": "257dabaf42cd7bc4cdcee6ebb734df67484c95dc20a087026e8d526b531e4631"
+    "expected": "b0b3d6dc480c5b704d1a58a6e191e57b434ca237ee71c037d0cc606e488a2345"
   },
   "skills/dot-bridge-cloud/SKILL.md": {
     "status": "missing",
@@ -30,7 +30,7 @@
     "problem": null,
     "backup_path": null,
     "actual": null,
-    "expected": "d15430d03bfa69abf531749df5802c83752ee7450b105c3902740c816a685f17"
+    "expected": "401b5f0b45d034faa99bd32a8feb8878f822191539959f9d170ccd1b2b15bbc0"
   },
   "skills/dot-bridge-remote/SKILL.md": {
     "status": "missing",
@@ -40,7 +40,7 @@
     "problem": null,
     "backup_path": null,
     "actual": null,
-    "expected": "49c9d6d27a91e66e8a40e4f20ceddd15f52177a69d3b27d219ae549b07d6b299"
+    "expected": "72ba84311623e994729c604e28d49d9c7b4f094592c04e71771dcef6cadb016d"
   },
   "skills/cg-profile/SKILL.md": {
     "status": "missing",
@@ -50,7 +50,7 @@
     "problem": null,
     "backup_path": null,
     "actual": null,
-    "expected": "6dd2f9463c5a018360a62e508a9b0393a982378b3ee951e071058345ec7c8041"
+    "expected": "71fa38f616c5d77e8ebb8192e88a777911f0b20352f2fe03cb22e29c2359db22"
   },
   "AGENTS.md": {
     "status": "missing",
@@ -60,6 +60,6 @@
     "problem": null,
     "backup_path": null,
     "actual": null,
-    "expected": "42d9f7038e759ce81a9950e011aa1a624a6a8c81dbfbe9aeecc6e3d22f522088"
+    "expected": "761a38b9cd1444d4733feac1b5e632fe5531107146a9c90c16b45f16fe86d023"
   }
 }

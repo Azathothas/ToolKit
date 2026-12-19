@@ -554,9 +554,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
 
     p_quota = _add(
         "quota",
-        "Show the quota the service reports for this profile's sign-in: Codex credit limits from the ASB "
-        "API and Dot credit signals from backend-api, with their limit windows. Its scope (member or "
-        "workspace) is not measured.",
+        "Show reported Codex credit windows from backend-api usage, ASB or response headers, and "
+        "locally observed Dot worker and room signals for this profile. Member or workspace "
+        "scope is not measured.",
     )
     p_quota.add_argument("--history", action="store_true", help="Include plan limit history.")
     p_quota.add_argument("--breakdown", action="store_true", help="Include daily token breakdown.")
@@ -1015,8 +1015,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
 
     setup = _add(
         "setup-profile",
-        "Reconcile one profile home (MCP entry, skills, instruction block, model provider) and prepare "
-        "its worker configuration and source thread in the background.",
+        "Update one profile's MCP entry, skills and instructions. Configure the model provider only "
+        "when the profile uses the Dot gateway. Check cloud configurations in the background when due. "
+        "If a fork has no source thread, use env start --draft.",
     )
     setup.add_argument(
         "--tool-set", choices=("agents", "full"), default="agents", help="Default for profiles without a tool-set pin."

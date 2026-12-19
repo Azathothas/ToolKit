@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from conftest import pe_header
 
 from dot_bridge import auth, cli, documentation, env_access, hosts, install_mcp
 from dot_bridge import post_install as post
@@ -40,6 +41,8 @@ def binaries(tmp_path, monkeypatch):
     def probe(argv, **kwargs):
         return subprocess.CompletedProcess(argv, 0, "codex-cli " + Path(argv[0]).read_text() + "\n", "")
 
+    # These files hold mutable version strings consumed by the fake probe.
+    monkeypatch.setattr(rt, "windows_image_problem", lambda path: None)
     monkeypatch.setattr(rt, "run_subprocess_tree_safe", probe)
     rt.reset_runtime_caches()
     yield private, other
@@ -284,7 +287,7 @@ def project(tmp_path, monkeypatch):
     folder = tmp_path / "config dir"
     folder.mkdir()
     executable = tmp_path / "my claude.exe"
-    executable.touch()
+    executable.write_bytes(pe_header())
     executable.chmod(0o755)
     monkeypatch.setattr(hosts.subprocess, "run", Mock(return_value=subprocess.CompletedProcess([], 0)))
     return SimpleNamespace(codex_home=tmp_path, name="demo"), folder, executable

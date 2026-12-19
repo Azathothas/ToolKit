@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=257dabaf42cd7bc4cdcee6ebb734df67484c95dc20a087026e8d526b531e4631 -->
+<!-- bridge-sha256: PinnedSha256=e5d323b4575f0f5eaac04dca4e8b146cccbe5099f44663fa09835254c0e29cc3 -->
 
 # dot-bridge-operator
 
@@ -1009,7 +1009,7 @@ Fleet sets its own model and effort at spawn. Sends inherit that selection. MCP 
 
 ### quota
 
-`Show the quota the service reports for this profile's sign-in: Codex credit limits from the ASB API and Dot credit signals from backend-api, with their limit windows. Its scope (member or workspace) is not measured.`
+`Show reported Codex credit windows from backend-api usage, ASB or response headers, and locally observed Dot worker and room signals for this profile. Member or workspace scope is not measured.`
 
 ```sh
 dot_bridge quota
@@ -1277,7 +1277,7 @@ dot_bridge gateway status --owner-only
 | `--codex-bin CODEX_BIN` | `optional` | `codex binary tried first for token refresh (then the packaged app, then PATH).` |
 | `--rotate-token` | `optional` | `start: mint a new managed token (the gateway must be stopped).` |
 | `--worker-strategy {prewarm_orbit,fork,fork_full,direct_source,worker_tool_create}` | `optional, repeatable` | `Worker strategies to try in order. Repeat as for serve --worker-strategy.` |
-| `--worker-max N` | `optional` | `Bridge limit on concurrent Dot worker turns in this gateway (default 16). See serve --worker-max.` |
+| `--worker-max N` | `optional` | `Bridge limit on concurrent Dot worker turns per profile (default 16). See serve --worker-max.` |
 | `--worker-environment {none,managed}` | `optional` | `Choose client tools only or tools in the Dot worker container. For pc_readonly use serve.` |
 | `--log-model-name LOG_MODEL_NAMES` | `optional, repeatable` | `Allow this exact public label in access logs even on refusal. Repeat for multiple names.` |
 | `--expose-cloud-models` | `optional` | `Also list <slug>-cloud models in /v1/codex/models for container Dot worker turns (Dot credits). See serve --expose-cloud-models.` |
@@ -1753,7 +1753,7 @@ Check availability for `include_personal, profile, project_id`.
 
 ### dot_quota
 
-`Show the quota the service reports for this profile's sign-in: Codex credit limits from the ASB API and Dot credit signals from backend-api. Its scope (member or workspace) is not measured.`
+`Show reported Codex credit windows from backend-api usage, ASB or response headers, and locally observed Dot worker and room signals for this profile. Member or workspace scope is not measured.`
 
 `dot_quota({})`
 

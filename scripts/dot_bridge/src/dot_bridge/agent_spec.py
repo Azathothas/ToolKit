@@ -369,7 +369,7 @@ WAIT_TEXT_DESCRIPTION = "false: UTF-8 total_bytes."
 
 
 def wait_description() -> str:
-    return "Get pending text pages. UTF-8 total_bytes"
+    return "Read pending pages. UTF-8 total_bytes"
 
 
 # These decisions must survive both structured and text-only compact projections.
@@ -516,7 +516,7 @@ REMOTE_RESULT_DESCRIPTION = (
 )
 ADOPT_DESCRIPTION = "Take ownership of an orphan"
 CLOSE_DESCRIPTION = "Close by name to archive"
-CAPABILITIES_DESCRIPTION = "Get roots & models (refresh=true)"
+CAPABILITIES_DESCRIPTION = "List roots & models (refresh=true)"
 
 
 def fork_observations(ledger):

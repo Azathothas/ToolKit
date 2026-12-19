@@ -2237,9 +2237,9 @@ class McpDispatcher:
             ),
             ToolSpec(
                 "dot_quota",
-                "Show the quota the service reports for this profile's sign-in: Codex credit limits "
-                "from the ASB API and Dot credit signals from backend-api. Its scope (member or "
-                "workspace) is not measured.",
+                "Show reported Codex credit windows from backend-api usage, ASB or response headers, and "
+                "locally observed Dot worker and room signals for this profile. Member or workspace "
+                "scope is not measured.",
                 {
                     "include_history": {"type": "boolean"},
                     "include_breakdown": {"type": "boolean"},
