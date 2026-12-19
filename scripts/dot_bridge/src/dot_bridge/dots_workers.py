@@ -14,7 +14,7 @@ from pathlib import Path
 from filelock import FileLock
 
 from . import agent_spec as spec
-from . import dot_limits
+from . import dot_limits, room_outcome
 from .activity import preview
 from .analytics import _ensure_private_dir, action_for, diagnosis, estimate_tokens, model_hidden, worker_label
 from .arguments import assignment_setting, check_assignment_names
@@ -510,6 +510,8 @@ def run_dots(bundle, home, row, prompt, assignments, stop, progress):
             receipt = {"room": room, "after": cursor, "run": run, "input_tokens": estimate_tokens(task)}
         deadline = time.monotonic() + _turn_seconds(row)
         progress("waiting for Dot helpers", receipt)
+        # The post identity stays the receipt's post while the pagination cursor advances.
+        evidence = room_outcome.TurnEvidence(receipt["after"])
         while not stop.is_set():
             left = deadline - time.monotonic()
             if left <= 0:
@@ -526,11 +528,11 @@ def run_dots(bundle, home, row, prompt, assignments, stop, progress):
                 cancel_event=stop,
                 ws_client=bundle.ws,
                 telemetry_out=telemetry,
+                turn_post_id=receipt["after"],
+                evidence=evidence,
             )
-            if telemetry.get("server_notice") == dot_limits.DAILY or any(
-                m.get("is_from_dot") and m.get("server_notice") == dot_limits.DAILY for m in replies
-            ):
-                raise BridgeError(dot_limits.DAILY_MESSAGE, code=dot_limits.DAILY)
+            # The shared verdict comes before any report: a refusal or contradictory copies end the run.
+            room_outcome.raise_for(evidence.outcome())
             for msg in replies:
                 if msg.get("id"):
                     cursor = msg["id"]
