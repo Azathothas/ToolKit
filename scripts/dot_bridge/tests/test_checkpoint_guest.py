@@ -1,3 +1,4 @@
+import errno
 import hashlib
 import io
 import os
@@ -42,6 +43,18 @@ class GuestCopyTests(unittest.TestCase):
         with patch.object(guest, "scan", race), self.assertRaises(ValueError):
             guest.collect(self.root, self.parts, ["outputs"])
         self.assertFalse(self.parts.exists())
+
+    def test_insufficient_space_removes_only_this_attempt(self):
+        previous = self.root / "previous"
+        previous.write_bytes(b"saved")
+        with patch.object(guest.shutil, "disk_usage") as usage:
+            usage.return_value.free = 0
+            with self.assertRaises(OSError) as failure:
+                guest.collect(self.root, self.parts, ["outputs"])
+        usage.assert_called_once_with(self.parts)
+        self.assertEqual(failure.exception.errno, errno.ENOSPC)
+        self.assertFalse(self.parts.exists())
+        self.assertEqual(previous.read_bytes(), b"saved")
 
     def test_symlink(self):
         (self.output / "link").symlink_to(self.root)
