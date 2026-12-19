@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Manage cloud workers and snapshots. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check slot lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=ea8c3809c4f90cdade97febc2c4fc06ffbbf64f3a6b2bbdf2f7c290b65e274f9 -->
+<!-- bridge-sha256: PinnedSha256=34d3601e053576d473ef1ff7f06cee34891c49f2e9e7fd1d25c3dfc5f51cd9a4 -->
 
 # dot-bridge-cloud
 
@@ -16,6 +16,8 @@ Install the release with `uv tool install --python 3.13 "git+https://github.com/
 Older Windows installs upgrade with the release's `install.ps1 -Ref dot-bridge-v0.2.0`. For a checkout, start at the ToolKit root. Run `uv tool install --python 3.13 ./scripts/dot_bridge`.
 
 Upgrading from 0.1.15? Run `dot_bridge update` again for profile repairs. Register older custom Claude profiles again with `install-mcp`.
+
+Behaviour change in 0.2.0: over HTTP, every `env_*` tool now refuses a request outside an initialized MCP session with `session_not_found`. Before, headerless requests of one bearer shared one empty session. Call `initialize` and send its Mcp-Session-Id header. Stdio is unchanged.
 
 On Windows, stop gateways and close Codex and Claude Code first. Close the programs named by a deferred update. Rerun it. `dot_bridge version --json` reports any mixed launchers during rollback.
 
@@ -164,26 +166,30 @@ tools, with no Dot worker and no model turn. The `full` set serves them too.
 Each `compute_*` tool runs the code of its CLI command, with the same admission checks, evidence and refusals.
 
 Call `compute_up(ttl="2h")` for a lease: a draft on the compute configuration with a guest by default.
-It returns the compute/1 report without null fields. Check `state`, `reason` and `next`, the next MCP call. When `next` lists `missing`, supply those arguments.
+It returns the compute/1 report without null fields. Check `state`, `reason` and `next`, the next MCP call.
+When `next` lists `missing`, supply those arguments.
 Pass the returned `handle` as `lease`. A guest name or NAME.dbr works too.
 `compute_exec` runs argv over SSH like `compute ssh LEASE -- CMD` and returns the exit code, stdout and stderr.
 `compute_push` and `compute_pull` move one file under the server's file root.
 The guest and the bridge each compute the sha256. A mismatch keeps nothing and returns `env_integrity`.
 `compute_status` and `compute_list` read the lease and the profile's resources.
 Always finish with `compute_down`; `retirement.lease_absent` confirms the record is gone.
-In a build without `compute extend`, `compute_extend` returns the reason `compute_not_built`.
+`compute_extend` runs `compute extend`. A short grant is an MCP error with `short_grant`,
+the effective `expires_at` and `next`, a `compute_checkpoint` call. Copy outputs before that deadline.
+`compute_checkpoint` and `compute_reap` run `compute checkpoint` and `compute reap`.
 
-A requested operation (`compute_up`, `compute_extend` and `compute_down`) that ends with a nonzero CLI exit code
+A requested operation (`compute_up`, `compute_extend`, `compute_down`, `compute_checkpoint` and `compute_reap`) that ends with a nonzero CLI exit code
 is an MCP error. For a short grant the error names the deadline that now applies and the next step.
 A read stays an observation: a degraded `compute_status` or a partial `compute_list` reports `exit_code`.
 OpenSSH runs with no inherited stdin; uploads send only the file. Output and transfers are streamed and capped.
 An OpenSSH transport failure (`transport_failure`) returns one redacted diagnostic line.
 
 Over HTTP the tools need an initialized MCP session: send its Mcp-Session-Id header.
+Since 0.2.0 this holds for every `env_*` tool too; sessionless HTTP requests get `session_not_found`.
 A session reaches only the leases it created, and replies list only its own leases and audit rows.
 A session that owns a compute lease is not evicted for capacity. When it ends, the lease keeps running
 under its own lifetime; the compute CLI on the gateway host still reaches it.
-HTTP needs `--enable-destructive-tools` for the set's mutating tools: `compute_down`, `compute_exec`, `compute_extend`, `compute_pull`, `compute_push`, `compute_up`, `env_exec`, `env_pull`, `env_push`, `env_start`, `env_stop` and `env_write`.
+HTTP needs `--enable-destructive-tools` for the set's mutating tools: `compute_checkpoint`, `compute_down`, `compute_exec`, `compute_extend`, `compute_pull`, `compute_push`, `compute_reap`, `compute_up`, `env_exec`, `env_pull`, `env_push`, `env_start`, `env_stop` and `env_write`.
 The other tools of the set only read.
 
 
@@ -1102,6 +1108,16 @@ Without a result root, HTTP uses inline files. Destructive operations can requir
 
 Personal fields require an explicit request where offered. Keep the default redaction for shared output.
 
+### compute_checkpoint
+
+`Copy a lease's declared outputs to the profile as a sha256-verified ZIP.`
+
+`compute_checkpoint({"lease": "HANDLE"})`
+
+Required inputs are `lease`.
+
+Check availability for `lease, verbose`.
+
 ### compute_down
 
 `Checkpoint a lease, delete its draft, guest node and record, and verify they are gone.`
@@ -1161,6 +1177,16 @@ Check availability for `force, lease, local, remote, route, timeout_ms`.
 Required inputs are `lease, local, remote`.
 
 Check availability for `lease, local, remote, route, timeout_ms`.
+
+### compute_reap
+
+`Reconcile pending cleanup for one lease (every pending lease on stdio without lease).`
+
+`compute_reap({"dry_run": true, "lease": "HANDLE"})`
+
+Required inputs are `none`.
+
+Check availability for `dry_run, lease, verbose`.
 
 ### compute_status
 

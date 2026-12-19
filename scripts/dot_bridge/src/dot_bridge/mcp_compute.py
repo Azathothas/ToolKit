@@ -6,7 +6,8 @@ classification and refusals are the CLI's. Results are the CLI's compute/1 repor
 and route verdicts as booleans, and the next step as an MCP call instead of a command line (verbose=true keeps the
 full report on stdio). env_ls, env_push, env_pull, env_info and env_history call the env CLI's EnvAccess verbs.
 
-Error policy. A requested operation (compute_up, compute_extend, compute_down) that the CLI ends with a nonzero
+Error policy. A requested operation (compute_up, compute_extend, compute_down, compute_checkpoint, compute_reap)
+that the CLI ends with a nonzero
 exit code is an MCP error: a short grant, a degraded admission or pending cleanup all name the effective deadline and
 the next step. A read (compute_status, compute_list) is an error only when it is refused; a degraded lease or a
 partial inventory is a usable observation, reported with its exit code (and `status: partial` for the inventory).
@@ -40,6 +41,8 @@ DESTRUCTIVE = frozenset(
         "compute_pull",
         "compute_extend",
         "compute_down",
+        "compute_checkpoint",
+        "compute_reap",
         "env_push",
         "env_pull",
     }
@@ -53,9 +56,11 @@ TOOLS = (
     "compute_pull",
     "compute_extend",
     "compute_down",
+    "compute_checkpoint",
+    "compute_reap",
 )
 ENV_PARITY = ("env_ls", "env_push", "env_pull", "env_info", "env_history")
-OPERATIONS = ("compute_up", "compute_extend", "compute_down")
+OPERATIONS = ("compute_up", "compute_extend", "compute_down", "compute_checkpoint", "compute_reap")
 ARGV_KEYS = ("ssh_argv", "attach_argv", "recovery_argv", "worker_action_argv", "next_argv")
 NEXT_TOOLS = {
     "ls": "compute_list",
@@ -65,6 +70,8 @@ NEXT_TOOLS = {
     "attach": "compute_exec",
     "extend": "compute_extend",
     "down": "compute_down",
+    "checkpoint": "compute_checkpoint",
+    "reap": "compute_reap",
 }
 FAILED_STATES = ("refused", "pending")
 # The only compute/1 fields an HTTP client receives, and the only keys of their nested objects.
@@ -137,16 +144,28 @@ def http_owner(dispatcher, ctx):
         return None
     scope = dispatcher._env_owner(ctx)
     try:
-        _principal, session = json.loads(scope)
+        parts = json.loads(scope)
     except (TypeError, ValueError):
-        session = None
+        return scope  # An opaque scope from an embedding caller names its own session.
+    session = parts[1] if isinstance(parts, list) and len(parts) == 2 else None
     if not isinstance(session, str) or not session:
+        # The HTTP transport builds [principal, Mcp-Session-Id]; an uninitialized headerless request has none.
         raise BridgeError(
             "Compute and env lease tools over HTTP need an initialized MCP session. Call initialize and send its "
             "Mcp-Session-Id header with every request.",
             code="session_not_found",
         )
     return scope
+
+
+def require_http_session(dispatcher, handler):
+    """Wrap an env_* handler: over HTTP it runs only inside an initialized MCP session (0.2.0)."""
+
+    def run(args, ctx):
+        http_owner(dispatcher, ctx)
+        return handler(args, ctx)
+
+    return run
 
 
 def _authorize(dispatcher, ctx, manager, lease):
@@ -229,6 +248,10 @@ def next_call(argv):
                     step["missing"] = ["argv"]
             if tool == "compute_extend":
                 step["missing"] = ["ttl"]
+            if tool == "compute_reap" and "--dry-run" in rest:
+                step["arguments"]["dry_run"] = True
+            if tool == "compute_reap" and step["arguments"]["lease"] is None:
+                del step["arguments"]["lease"]
             return step
         argv = argv[at:]
     else:
@@ -276,6 +299,11 @@ def compact(report, code, *, verbose=False, http=False, operation=False):
             for key in ("routes", "checks"):
                 if key in out:
                     out[key] = _verdicts(out[key])
+            if isinstance(out.get("results"), list):
+                # compute_reap without a lease: one compact report per reconciled lease.
+                out["results"] = [compact(item, 0) for item in out["results"] if isinstance(item, dict)]
+                for item in out["results"]:
+                    item.pop("exit_code", None)
     for key in TEXT_FIELDS:
         if isinstance(out.get(key), str):
             out[key] = compute_calls.scrub(out[key])
@@ -440,6 +468,18 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
         report, code = compute_calls.extend(m, lease, args["ttl"])
         return finish("compute_extend", args, ctx, report, code, lease)
 
+    def h_checkpoint(args, ctx):
+        m, lease = target(args, ctx)
+        report, code = compute_calls.checkpoint(m, lease)
+        return finish("compute_checkpoint", args, ctx, report, code, lease)
+
+    def h_reap(args, ctx):
+        if ctx.http_client is not None and not args.get("lease"):
+            raise ValidationError("Over HTTP compute_reap needs the lease of this session to reconcile.")
+        m, lease = target(args, ctx)
+        report, code = compute_calls.reap(m, lease, dry_run=bool(args.get("dry_run")))
+        return finish("compute_reap", args, ctx, report, code, lease)
+
     def h_down(args, ctx):
         m, lease = target(args, ctx)
         steps = [0]
@@ -549,6 +589,22 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
             ("lease",),
             destructive,
             h_down,
+        ),
+        tool_spec(
+            "compute_checkpoint",
+            "Copy a lease's declared outputs to the profile as a sha256-verified ZIP.",
+            {"lease": LEASE, "verbose": VERBOSE},
+            ("lease",),
+            destructive,
+            h_checkpoint,
+        ),
+        tool_spec(
+            "compute_reap",
+            "Reconcile pending cleanup for one lease (every pending lease on stdio without lease).",
+            {"lease": LEASE, "dry_run": {"type": "boolean"}, "verbose": VERBOSE},
+            (),
+            destructive,
+            h_reap,
         ),
     ]
 

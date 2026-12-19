@@ -3109,7 +3109,7 @@
     "_measure": "max over doc_spec.listings() modes of len(json.dumps({'tools': tools}).encode()) per transport/tool set",
     "stdio/agents": 8022,
     "http/agents": 8040,
-    "stdio/compute": 13810,
-    "http/compute": 13810
+    "stdio/compute": 14828,
+    "http/compute": 14828
   }
 }

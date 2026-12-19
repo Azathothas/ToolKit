@@ -173,6 +173,8 @@ OWNERS = {
             "compute_pull",
             "compute_extend",
             "compute_down",
+            "compute_checkpoint",
+            "compute_reap",
         ],
         "examples": {
             "env": "env --help",
@@ -307,6 +309,8 @@ ARGUMENTS = {
     "compute_pull": dict(lease="HANDLE", remote="work/out.txt", local="output.txt"),
     "compute_extend": dict(lease="HANDLE", ttl="90m"),
     "compute_down": dict(lease="HANDLE"),
+    "compute_checkpoint": dict(lease="HANDLE"),
+    "compute_reap": dict(lease="HANDLE", dry_run=True),
 }
 
 GUIDES = {
@@ -595,14 +599,17 @@ tools, with no Dot worker and no model turn. The `full` set serves them too.
 Each `compute_*` tool runs the code of its CLI command, with the same admission checks, evidence and refusals.
 
 Call `compute_up(ttl="2h")` for a lease: a draft on the compute configuration with a guest by default.
-It returns the compute/1 report without null fields. Check `state`, `reason` and `next`, the next MCP call. When `next` lists `missing`, supply those arguments.
+It returns the compute/1 report without null fields. Check `state`, `reason` and `next`, the next MCP call.
+When `next` lists `missing`, supply those arguments.
 Pass the returned `handle` as `lease`. A guest name or NAME.dbr works too.
 `compute_exec` runs argv over SSH like `compute ssh LEASE -- CMD` and returns the exit code, stdout and stderr.
 `compute_push` and `compute_pull` move one file under the server's file root.
 The guest and the bridge each compute the sha256. A mismatch keeps nothing and returns `env_integrity`.
 `compute_status` and `compute_list` read the lease and the profile's resources.
 Always finish with `compute_down`; `retirement.lease_absent` confirms the record is gone.
-In a build without `compute extend`, `compute_extend` returns the reason `compute_not_built`.
+`compute_extend` runs `compute extend`. A short grant is an MCP error with `short_grant`,
+the effective `expires_at` and `next`, a `compute_checkpoint` call. Copy outputs before that deadline.
+`compute_checkpoint` and `compute_reap` run `compute checkpoint` and `compute reap`.
 
 A requested operation ({fact:tools.compute_operations}) that ends with a nonzero CLI exit code
 is an MCP error. For a short grant the error names the deadline that now applies and the next step.
@@ -611,6 +618,7 @@ OpenSSH runs with no inherited stdin; uploads send only the file. Output and tra
 An OpenSSH transport failure (`transport_failure`) returns one redacted diagnostic line.
 
 Over HTTP the tools need an initialized MCP session: send its Mcp-Session-Id header.
+Since 0.2.0 this holds for every `env_*` tool too; sessionless HTTP requests get `session_not_found`.
 A session reaches only the leases it created, and replies list only its own leases and audit rows.
 A session that owns a compute lease is not evicted for capacity. When it ends, the lease keeps running
 under its own lifetime; the compute CLI on the gateway host still reaches it.

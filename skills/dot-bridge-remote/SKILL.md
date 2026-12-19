@@ -2,7 +2,7 @@
 name: dot-bridge-remote
 description: "Install, update or distribute the bridge. Connect Codex or Claude Code, wire a provider or remote HTTP MCP tunnel and verify client copies."
 ---
-<!-- bridge-sha256: PinnedSha256=f2656928dbe325005ed83efea41c656908a2b408dc4452d19a905e69a9e385ab -->
+<!-- bridge-sha256: PinnedSha256=0fd8d55fb4310fb920e68912f913c4629268a4f0712174917ef4ae39655ca830 -->
 
 # dot-bridge-remote
 
@@ -16,6 +16,8 @@ Install the release with `uv tool install --python 3.13 "git+https://github.com/
 Older Windows installs upgrade with the release's `install.ps1 -Ref dot-bridge-v0.2.0`. For a checkout, start at the ToolKit root. Run `uv tool install --python 3.13 ./scripts/dot_bridge`.
 
 Upgrading from 0.1.15? Run `dot_bridge update` again for profile repairs. Register older custom Claude profiles again with `install-mcp`.
+
+Behaviour change in 0.2.0: over HTTP, every `env_*` tool now refuses a request outside an initialized MCP session with `session_not_found`. Before, headerless requests of one bearer shared one empty session. Call `initialize` and send its Mcp-Session-Id header. Stdio is unchanged.
 
 On Windows, stop gateways and close Codex and Claude Code first. Close the programs named by a deferred update. Rerun it. `dot_bridge version --json` reports any mixed launchers during rollback.
 
@@ -252,7 +254,7 @@ dot_bridge install-mcp --dry-run
 | `--claude-desktop-dir CLAUDE_DESKTOP_DIR` | `optional` | `Chat-tab folder opened by Desktop Edit Config (claude-desktop).` |
 | `--scope {user,project,local}` | `optional, default user` | `Local scope requires the Claude CLI. Use --claude-cli PATH if needed.` |
 | `--claude-cli CLAUDE_CLI` | `optional` | `Claude CLI to run for claude-code (default: PATH, then the Claude desktop app's bundled CLI).` |
-| `--tool-set {agents,full}` | `optional` | `Keep an existing Claude tool set by default. New entries use agents.` |
+| `--tool-set {agents,full,compute}` | `optional` | `Keep an existing Claude tool set by default. New entries use agents. compute pins the env_* and compute_* tools only, for compute without a Dot worker.` |
 | `--default-effort DEFAULT_EFFORT` | `optional` | `Default reasoning effort for delegated workers.` |
 | `--required, --no-required` | `optional` | `Codex exec and remote use need required = true (default) to wait for MCP startup. Otherwise: startup still pending; omitted from this turn.` |
 | `--all-profiles` | `optional` | `all profiles` |

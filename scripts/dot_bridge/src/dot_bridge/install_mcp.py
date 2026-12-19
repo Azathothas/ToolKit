@@ -95,6 +95,10 @@ def probe_spec(info: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+# Tool sets an installed client entry may pin (`dot_bridge mcp --tool-set`). compute is new in 0.2.0.
+MCP_TOOL_SETS = ("agents", "full", "compute")
+
+
 def _configured_tool_set(args: list[str], default: str) -> str:
     """Read both argparse spellings. The last explicit choice wins."""
     words = iter(args)
@@ -102,8 +106,8 @@ def _configured_tool_set(args: list[str], default: str) -> str:
         key, sep, value = word.partition("=")
         if key == "--tool-set":
             default = value if sep else next(words, "")
-            if default not in ("agents", "full"):
-                raise ValidationError("Expected --tool-set agents or full.")
+            if default not in MCP_TOOL_SETS:
+                raise ValidationError("Expected --tool-set agents, full or compute.")
     return default
 
 
@@ -238,8 +242,8 @@ def build_mcp_server_entry(
     if allow_direct_refresh:
         args.append("--allow-direct-refresh")
     args.append("mcp")
-    if tool_set not in ("agents", "full"):
-        raise ValidationError("Expected tool_set agents or full.")
+    if tool_set not in MCP_TOOL_SETS:
+        raise ValidationError("Expected tool_set agents, full or compute.")
     args.extend(["--tool-set", tool_set])
     if default_effort is not None:
         args.extend(["--default-effort", validate_worker_effort(default_effort)])

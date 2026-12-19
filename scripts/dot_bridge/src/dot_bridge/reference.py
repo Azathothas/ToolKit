@@ -2079,6 +2079,8 @@ TOOL_GROUPS = (
             "compute_pull",
             "compute_extend",
             "compute_down",
+            "compute_checkpoint",
+            "compute_reap",
         ),
     ),
 )

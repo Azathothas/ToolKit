@@ -102,6 +102,8 @@ Older Windows installs upgrade with the release's `install.ps1 -Ref dot-bridge-v
 
 Upgrading from 0.1.15? Run `dot_bridge update` again for profile repairs. Register older custom Claude profiles again with `install-mcp`.
 
+Behaviour change in 0.2.0: over HTTP, every `env_*` tool now refuses a request outside an initialized MCP session with `session_not_found`. Before, headerless requests of one bearer shared one empty session. Call `initialize` and send its Mcp-Session-Id header. Stdio is unchanged.
+
 On Windows, stop gateways and close Codex and Claude Code first. Close the programs named by a deferred update. Rerun it. `dot_bridge version --json` reports any mixed launchers during rollback.
 
 Failed forced installs can report `ModuleNotFoundError` or `Connection closed`. Close clients. Reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.0#subdirectory=scripts/dot_bridge"`.
@@ -872,7 +874,7 @@ On the tested Astra catalog, `tool_mode=code_mode_only` sends the client dispatc
 ## MCP agents
 
 <!-- bridge-docs:begin toolsets -->
-`dot_bridge mcp` defaults to `agents` and serves 8 tools. The `full` set serves 66: the 8 `agent_*` tools, 11 `env_*` tools, 39 `dot_*` tools and 8 `compute_*` tools. Rooted stdio adds `dot_supervise` (67 in all). The HTTP `legacy` set serves 38. The `compute` set serves only the 19 `env_*` and `compute_*` tools, for compute with no Dot worker, with its own server instructions. Run `dot_bridge doctor --probe-mcp --json` for a live count and handshake.
+`dot_bridge mcp` defaults to `agents` and serves 8 tools. The `full` set serves 68: the 8 `agent_*` tools, 11 `env_*` tools, 39 `dot_*` tools and 10 `compute_*` tools. Rooted stdio adds `dot_supervise` (69 in all). The HTTP `legacy` set serves 38. The `compute` set serves only the 21 `env_*` and `compute_*` tools, for compute with no Dot worker, with its own server instructions. Run `dot_bridge doctor --probe-mcp --json` for a live count and handshake.
 <!-- bridge-docs:end toolsets -->
 
 Rooted stdio also offers `dot_supervise` in the full set. The `dot_*` tools hide personal fields by default. Where offered, `include_personal=true` opts in for one call. Worker answers and file contents can still contain personal text.
@@ -1066,11 +1068,11 @@ Use the [mutation tests](tests/test_docs.py) to check failures.
 | Supervision (rooted stdio only) | `dot_supervise` |
 | Local executor | `dot_exec_agents`, `dot_exec_activity`, `dot_exec_command_output`, `dot_exec_kill` |
 | Environments | `env_start`, `env_status`, `env_exec`, `env_read`, `env_write`, `env_stop`, `env_ls`, `env_push`, `env_pull`, `env_info`, `env_history` |
-| Compute | `compute_up`, `compute_list`, `compute_status`, `compute_exec`, `compute_push`, `compute_pull`, `compute_extend`, `compute_down` |
+| Compute | `compute_up`, `compute_list`, `compute_status`, `compute_exec`, `compute_push`, `compute_pull`, `compute_extend`, `compute_down`, `compute_checkpoint`, `compute_reap` |
 
 The full set lists `env_start` and `env_stop` even when the server blocks mutations. Full stdio allows mutations by default. To block them, start `dot_bridge mcp --tool-set full --disable-destructive-tools`. To restore access, restart stdio without that flag. HTTP blocks mutations by default. To allow them, start `dot_bridge serve --mcp-tool-set full --enable-destructive-tools`. The `compute` set follows the same rule with `--tool-set compute` and `--mcp-tool-set compute`.
 
-On HTTP these tools require `--enable-destructive-tools`. `dot_elicitation_respond`, `dot_computer_action`, `dot_environment_action`, `dot_automation_action`, `dot_project_reset`, `dot_project_archive`, `dot_delegate_cancel`, `dot_exec_kill`, `env_start`, `env_exec`, `env_write`, `env_stop`, `env_push`, `env_pull`, `compute_up`, `compute_exec`, `compute_push`, `compute_pull`, `compute_extend` and `compute_down`.
+On HTTP these tools require `--enable-destructive-tools`. `dot_elicitation_respond`, `dot_computer_action`, `dot_environment_action`, `dot_automation_action`, `dot_project_reset`, `dot_project_archive`, `dot_delegate_cancel`, `dot_exec_kill`, `env_start`, `env_exec`, `env_write`, `env_stop`, `env_push`, `env_pull`, `compute_up`, `compute_exec`, `compute_push`, `compute_pull`, `compute_extend`, `compute_down`, `compute_checkpoint` and `compute_reap`.
 <!-- bridge-docs:end toolgroups -->
 
 A `dot_supervise` tool appears on stdio only when `DOT_BRIDGE_WORKSPACE_ROOT` names an existing absolute folder. `dot_start_thread` is onboarding-only on some accounts and may be refused.
@@ -3479,7 +3481,7 @@ dot_bridge install-mcp --dry-run
 | `--claude-desktop-dir CLAUDE_DESKTOP_DIR` | `optional` | `Chat-tab folder opened by Desktop Edit Config (claude-desktop).` |
 | `--scope {user,project,local}` | `optional, default user` | `Local scope requires the Claude CLI. Use --claude-cli PATH if needed.` |
 | `--claude-cli CLAUDE_CLI` | `optional` | `Claude CLI to run for claude-code (default: PATH, then the Claude desktop app's bundled CLI).` |
-| `--tool-set {agents,full}` | `optional` | `Keep an existing Claude tool set by default. New entries use agents.` |
+| `--tool-set {agents,full,compute}` | `optional` | `Keep an existing Claude tool set by default. New entries use agents. compute pins the env_* and compute_* tools only, for compute without a Dot worker.` |
 | `--default-effort DEFAULT_EFFORT` | `optional` | `Default reasoning effort for delegated workers.` |
 | `--required, --no-required` | `optional` | `Codex exec and remote use need required = true (default) to wait for MCP startup. Otherwise: startup still pending; omitted from this turn.` |
 | `--all-profiles` | `optional` | `all profiles` |
@@ -4396,6 +4398,20 @@ Available with `http/agents, http/agents +credits, http/agents +credits +files, 
 {"annotations":{"destructiveHint":false,"idempotentHint":false,"openWorldHint":false,"readOnlyHint":true},"description":"Collect pending text pages. UTF-8 total_bytes.","inputSchema":{"additionalProperties":false,"properties":{"activity":{"type":"boolean"},"all":{"type":"boolean"},"cursor":{"minimum":0,"type":"integer"},"expected_generation_id":{"type":"string"},"include_text":{"default":true,"type":"boolean"},"mine":{"type":"boolean"},"names":{"items":{"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$","type":"string"},"maxItems":32,"minItems":1,"type":"array"},"timeout":{"default":30,"maximum":30,"minimum":0,"type":"number"},"verbose":{"type":"boolean"}},"type":"object"},"name":"agent_wait"}
 ```
 
+### compute_checkpoint
+
+`Copy a lease's declared outputs to the profile as a sha256-verified ZIP.`
+
+`compute_checkpoint({"lease": "HANDLE"})`
+
+Required inputs are `lease`.
+
+Available with `http/compute, http/compute +credits, http/compute +credits +files, http/compute +credits +root, http/compute +credits +root +files, http/compute +files, http/compute +root, http/compute +root +files, http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/compute, stdio/compute +credits, stdio/compute +credits +podman, stdio/compute +credits +root, stdio/compute +credits +root +podman, stdio/compute +podman, stdio/compute +root, stdio/compute +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Copy a lease's declared outputs to the profile as a sha256-verified ZIP.","inputSchema":{"additionalProperties":false,"properties":{"lease":{"description":"Lease handle, guest name or NAME.dbr.","type":"string"},"verbose":{"description":"Return the whole report.","type":"boolean"}},"required":["lease"],"type":"object"},"name":"compute_checkpoint"}
+```
+
 ### compute_down
 
 `Checkpoint a lease, delete its draft, guest node and record, and verify they are gone.`
@@ -4478,6 +4494,20 @@ Available with `http/compute, http/compute +credits, http/compute +credits +file
 
 ```json
 {"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Upload a file under the server's file root to the lease; sha256 checked on both sides.","inputSchema":{"additionalProperties":false,"properties":{"lease":{"description":"Lease handle, guest name or NAME.dbr.","type":"string"},"local":{"type":"string"},"remote":{"type":"string"},"route":{"default":"auto","enum":["auto","portal","tailnet","rendezvous"],"type":"string"},"timeout_ms":{"maximum":600000,"minimum":1000,"type":"integer"}},"required":["lease","local","remote"],"type":"object"},"name":"compute_push"}
+```
+
+### compute_reap
+
+`Reconcile pending cleanup for one lease (every pending lease on stdio without lease).`
+
+`compute_reap({"dry_run": true, "lease": "HANDLE"})`
+
+Required inputs are `none`.
+
+Available with `http/compute, http/compute +credits, http/compute +credits +files, http/compute +credits +root, http/compute +credits +root +files, http/compute +files, http/compute +root, http/compute +root +files, http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/compute, stdio/compute +credits, stdio/compute +credits +podman, stdio/compute +credits +root, stdio/compute +credits +root +podman, stdio/compute +podman, stdio/compute +root, stdio/compute +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
+
+```json
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Reconcile pending cleanup for one lease (every pending lease on stdio without lease).","inputSchema":{"additionalProperties":false,"properties":{"dry_run":{"type":"boolean"},"lease":{"description":"Lease handle, guest name or NAME.dbr.","type":"string"},"verbose":{"description":"Return the whole report.","type":"boolean"}},"type":"object"},"name":"compute_reap"}
 ```
 
 ### compute_status

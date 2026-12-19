@@ -1070,8 +1070,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     )
     p_imcp.add_argument(
         "--tool-set",
-        choices=("agents", "full"),
-        help="Keep an existing Claude tool set by default. New entries use agents.",
+        choices=("agents", "full", "compute"),
+        help="Keep an existing Claude tool set by default. New entries use agents. compute pins the env_* and "
+        "compute_* tools only, for compute without a Dot worker.",
     )
     p_imcp.add_argument("--default-effort", help="Default reasoning effort for delegated workers.")
     p_imcp.add_argument(

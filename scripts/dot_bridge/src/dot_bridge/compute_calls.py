@@ -67,6 +67,7 @@ exec cat -- "$src"
 """
 _RECEIPT = re.compile(rb"dot_bridge-sha256 ([0-9a-f]{64})(?: ([0-9]{1,20}))?\n")
 
+
 def redact_addresses(text):
     """The compute line's one address formatter (compute_errors), shared with stderr_detail."""
     from .compute_errors import redact_addresses as redact
@@ -261,17 +262,18 @@ def down(manager, lease, progress):
 
 
 def extend(manager, lease, ttl):
-    """`compute extend LEASE --ttl D`, or a typed refusal in a build without it."""
-    # R4 hook: compute_lifecycle.compute_extend(manager, lease, ttl) -> (report, code) plugs in here once merged.
-    built = getattr(compute_lifecycle, "compute_extend", None)
-    if built is not None:
-        return built(manager, lease, ttl)
-    out = compute_lifecycle.result(manager.home, lease, state="refused", reason="compute_not_built")
-    out.update(
-        error_class="definitive_refusal",
-        detail="compute extend is not built in this build. The lease keeps its lifetime; check compute_status.",
-    )
-    return out, 1
+    """`compute extend LEASE --ttl D`: the verified grant, or a short grant as a degraded report with exit 1."""
+    return compute_lifecycle.compute_extend(manager, lease, ttl)
+
+
+def checkpoint(manager, lease):
+    """`compute checkpoint LEASE`: copy the declared outputs to the profile, verified by sha256."""
+    return compute_lifecycle.command(manager, "checkpoint", lease)
+
+
+def reap(manager, lease=None, *, dry_run=False):
+    """`compute reap [LEASE] [--dry-run]`: reconcile pending cleanup for one lease, or every pending lease."""
+    return compute_lifecycle.command(manager, "reap", lease, dry_run=dry_run)
 
 
 def run(manager, lease, argv, *, route="auto", timeout_ms=None, output_bytes_cap=None):

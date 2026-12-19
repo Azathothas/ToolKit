@@ -103,6 +103,8 @@ DESTRUCTIVE_GATED_TOOLS = frozenset(
         "compute_pull",
         "compute_extend",
         "compute_down",
+        "compute_checkpoint",
+        "compute_reap",
         "env_push",
         "env_pull",
     }
@@ -1259,9 +1261,13 @@ class McpDispatcher:
         return self.allowed_file_root
 
     def _env_tools(self, ro: dict[str, Any], destructive: dict[str, Any]) -> list[ToolSpec]:
-        from .mcp_compute import env_parity_specs  # R2: env_ls, env_push, env_pull, env_info, env_history
+        from dataclasses import replace
 
-        return _env_tool_specs(self, ro, destructive) + env_parity_specs(self, ToolSpec, ro, destructive)
+        from .mcp_compute import env_parity_specs, require_http_session  # R2: env_* parity tools
+
+        specs = _env_tool_specs(self, ro, destructive) + env_parity_specs(self, ToolSpec, ro, destructive)
+        # 0.2.0: over HTTP every env_* tool needs an initialized MCP session; sessionless requests are refused.
+        return [replace(spec, handler=require_http_session(self, spec.handler)) for spec in specs]
 
     def _build_tools(self) -> dict[str, ToolSpec]:
         def agent_call(action, args, ctx):
