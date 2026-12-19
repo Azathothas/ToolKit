@@ -248,7 +248,7 @@ func wsDial(args []string) {
 	pid := fs.Int("pid", 0, "certified daemon PID")
 	birth := fs.String("birth", "", "certified process start time")
 	compat := fs.Bool("v0100", false, "use protocol 2")
-	dialTarget := func() (net.Conn, error) { return dialLease(*lease, certifiedDaemon{*port, *pid, *birth}) }
+	uml := fs.Bool("uml", false, "use the certified UML guest router on loopback port 2022")
 	pool := fs.Int("pool", 4, "legs kept open (idle plus paired)")
 	ttl := fs.Duration("ttl", 30*time.Minute, "exit after this long")
 	buf := fs.Int("buf", 256*1024, "read buffer / max frame size")
@@ -265,6 +265,11 @@ func wsDial(args []string) {
 	lendAfter := fs.Duration("lend-after", 3*time.Second, "build 4: a session held this long (the PC's leg is gone) frees its pool slot so the pool refills, and keeps waiting for a resume or the park deadline (0: off, build 3)")
 	lendMax := fs.Int("lend-max", -1, "build 4: at most this many pool slots lent at once (default: -pool)")
 	fs.Parse(args)
+	dial := dialLease
+	if *uml {
+		dial = dialGuest
+	}
+	dialTarget := func() (net.Conn, error) { return dial(*lease, certifiedDaemon{*port, *pid, *birth}) }
 	if *goneQuiet != "ssh" && *goneQuiet != "any" && *goneQuiet != "off" {
 		log.Fatal("ws-dial: -gone-quiet must be ssh, any or off")
 	}

@@ -88,8 +88,13 @@ def test_admission_failure_never_falls_back(monkeypatch):
 
 
 @pytest.mark.parametrize("target,version", [("prod", 3), ("v0100", 2)])
-def test_mint_reuse_revoke_and_guest_delivery(lease, tmp_path, monkeypatch, target, version):  # noqa: F811
+@pytest.mark.parametrize("uml", [False, True])
+def test_mint_reuse_revoke_and_guest_delivery(lease, tmp_path, monkeypatch, target, version, uml):  # noqa: F811
     row = admitted_row(lease)
+    if uml:
+        row["compute"].update(guest_options={}, guest_node={"node_sha": "fixture"})
+        row["compute"]["checks"].update(guest_tls={"ok": True}, guest_tailnet={"ok": True})
+        row["compute"]["ssh"]["port"] = 2022
     row["compute"]["ssh"].update(pid=42, birth="99")
     lease.m._store(HANDLE, row)
     monkeypatch.setenv("RDV_WORKER", target)
@@ -121,6 +126,7 @@ def test_mint_reuse_revoke_and_guest_delivery(lease, tmp_path, monkeypatch, targ
     mint.assert_called_once()
     assert 60 <= mint.call_args.kwargs["ttl_s"] <= row["compute"]["ttl_seconds"]
     argv = shell.call_args_list[1].args[-1]
+    assert ("-uml" in argv) == uml
     assert ("-v0100" in argv) == (version == 2)
     assert argv[argv.index("-port") + 1] == str(row["compute"]["ssh"]["port"])
     assert mint.return_value["container_token"] not in repr(shell.call_args_list)

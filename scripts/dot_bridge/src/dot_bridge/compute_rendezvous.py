@@ -10,7 +10,7 @@ import time
 from . import compute_keys, compute_session
 from .catalog import read_home_config
 from .cloud_worker_env import BOUND_RECIPES
-from .compute_draft import local, operation, require
+from .compute_draft import local, operation, prior_recipe, require
 from .compute_errors import Outcome, classify_failure
 from .compute_lifecycle import checkpoint_margin
 from .registry import process as bridge_env
@@ -141,8 +141,14 @@ def _start(manager, worker, row, url, token, protocol, ttl):
     from .compute_admission import authority_check
 
     info = row["compute"]["ssh"]
-    guest = compute_session.guest_home(manager, row)
-    name = f"{guest}/{compute_session.LEASE_DIR}/{worker}/rdv-{secrets.token_hex(12)}"
+    uml = "guest_options" in row["compute"]
+    if uml:
+        # The guest router owns this lease directory even when host sshd setup failed.
+        directory = f"/workspace/{worker}"
+    else:
+        home = compute_session.guest_home(manager, row)
+        directory = f"{home}/{compute_session.LEASE_DIR}/{worker}"
+    name = f"{directory}/rdv-{secrets.token_hex(12)}"
     shell = compute_session.shell
     shell(manager, row, ["sh", "-c", 'umask 077; set -C; : > "$1"', "_", name])
     try:
@@ -164,6 +170,8 @@ def _start(manager, worker, row, url, token, protocol, ttl):
             "-birth",
             info["birth"],
         ]
+        if uml:
+            args.append("-uml")
         if protocol == 2:
             args.append("-v0100")
         start = START
@@ -179,7 +187,7 @@ def _start(manager, worker, row, url, token, protocol, ttl):
 
 
 def prepare(manager, worker, authorized):
-    from .compute_admission import authority_check, live_proof, shorten_grant, valid_ticket
+    from .compute_admission import authority_check, live_proof, session_admitted, shorten_grant, valid_ticket
 
     entry = valid_ticket(authorized["compute"], bridge_env.get(compute_session.TICKET_ENV))
     require(not entry or entry["kind"] != "certify", "Bulk transport requires a session admission.")
@@ -193,7 +201,7 @@ def prepare(manager, worker, authorized):
         member = row["compute"]
         before = authorized["compute"]
         require(
-            member.get("admission") == "admitted"
+            session_admitted(member)
             and not member.get("replaced")
             and row["environment_id"] == authorized["environment_id"]
             and all(member.get(k) == before.get(k) for k in ("generation", "ssh", "admission_revision")),
@@ -203,7 +211,7 @@ def prepare(manager, worker, authorized):
         remaining = math.floor(deadline - time.time())
         require(remaining > checkpoint_margin(row), "Lease is nearing expiry.")
         previous = BOUND_RECIPES.get(member["publication"]["recipe"])
-        if previous and previous[0] == "e761c460f83a9dc8":
+        if prior_recipe(member) or (previous and previous[0] == "e761c460f83a9dc8"):
             raise WorkerUnavailable  # C9c has no ws-dial mode.
         if needs_proxy_check(row):
             with authority_check(manager, worker, row):

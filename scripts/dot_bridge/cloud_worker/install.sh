@@ -38,7 +38,10 @@ chmod 755 "$CW_DIR"
 say() { printf '%s\n' "$*"; printf '%s\n' "$*" >> "$LOG"; }
 
 cw_file() { # cw_file NAME MODE SHA256 BASE64: decode one payload file and verify it
-  printf '%s' "$4" | base64 -d > "$CW_DIR/$1" || { say "payload: $1 does not decode"; exit 1; }
+  case "$4" in
+    gz:*) printf '%s' "${4#gz:}" | base64 -d | gzip -dc ;;
+    *) printf '%s' "$4" | base64 -d ;;
+  esac > "$CW_DIR/$1" || { say "payload: $1 does not decode"; exit 1; }
   echo "$3  $CW_DIR/$1" | sha256sum -c --quiet >/dev/null 2>&1 || { say "payload: $1 checksum mismatch"; exit 1; }
   chmod "$2" "$CW_DIR/$1"
 }

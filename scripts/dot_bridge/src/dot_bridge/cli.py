@@ -563,7 +563,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
                 "--host", action="store_true", help="Connect to the certified container control plane."
             )
         session.add_argument("handle", help="The compute lease handle.")
-        session.add_argument("--route", choices=(*routes, "rendezvous"), default="auto", help="Select a verified SSH route.")
+        session.add_argument(
+            "--route", choices=(*routes, "rendezvous"), default="auto", help="Select a verified SSH route."
+        )
     proxy = compute_actions.add_parser(
         "proxy",
         parents=[sub_globals],
@@ -2933,7 +2935,11 @@ def main(argv: list[str] | None = None) -> int:
 
                     # stdout carries the SSH stream: report failures on stderr only.
                     try:
-                        code = proxy(manager, args.handle, args.route, host_plane=True) if args.host else proxy(manager, args.handle, args.route)
+                        code = (
+                            proxy(manager, args.handle, args.route, host_plane=True)
+                            if args.host
+                            else proxy(manager, args.handle, args.route)
+                        )
                         report = None
                     except Exception as exc:
                         sys.stderr.write(f"dot_bridge compute proxy: {getattr(exc, 'code', type(exc).__name__)}\n")

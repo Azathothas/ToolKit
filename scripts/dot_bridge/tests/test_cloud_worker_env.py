@@ -5,6 +5,7 @@ worker resolution (offline; the live checks are in the cloud_worker README)."""
 from __future__ import annotations
 
 import base64
+import gzip
 import hashlib
 import json
 import os
@@ -145,6 +146,12 @@ def test_pins_must_name_tailbridge_and_the_rootbox_image():
 # --- rendering ---
 
 
+def decode_payload(encoded):
+    if encoded.startswith("gz:"):
+        return gzip.decompress(base64.b64decode(encoded[3:]))
+    return base64.b64decode(encoded)
+
+
 def test_rendered_script_embeds_every_payload_file_byte_exact():
     sources = cwe.load_sources()
     script = cwe.render_install_script(sources)
@@ -153,7 +160,7 @@ def test_rendered_script_embeds_every_payload_file_byte_exact():
     for line in script.splitlines():
         if line.startswith("cw_file "):
             _, name, mode, digest, b64 = line.split(" ")
-            data = base64.b64decode(b64)
+            data = decode_payload(b64)
             assert hashlib.sha256(data).hexdigest() == digest
             found[name] = (mode, data.decode("utf-8"))
     assert found == {name: (mode, text) for name, (mode, text) in sources.files.items()}
@@ -165,7 +172,7 @@ def test_rendered_script_carries_no_secret_material():
     spec = cwe.build_spec()
     blob = spec.install_script + spec.start_skill
     decoded = "".join(
-        base64.b64decode(line.split(" ")[4]).decode("utf-8")
+        decode_payload(line.split(" ")[4]).decode("utf-8")
         for line in spec.install_script.splitlines()
         if line.startswith("cw_file ")
     )

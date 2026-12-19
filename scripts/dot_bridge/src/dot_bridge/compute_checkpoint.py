@@ -11,7 +11,6 @@ import tempfile
 import time
 import zipfile
 from contextvars import ContextVar
-from pathlib import Path
 
 from . import compute_checkpoint_guest
 from .compute_draft import local, proof, require
@@ -119,7 +118,7 @@ HOME_PROBE = ["sh", "-c", 'printf %s "$HOME"']
 def run_in_target(manager, row, argv, **kwargs):
     member = row["compute"]
     guest = "guest_options" in member
-    from .compute_admission import FAILURES, issue, unavailable, withdraw
+    from .compute_admission import FAILURES, issue, record_failure, unavailable, withdraw
     from .compute_guest import direct
     from .compute_session import ssh, ticket
 
@@ -178,9 +177,9 @@ def run_in_target(manager, row, argv, **kwargs):
             _export_route.set(route)
             return reply
         except FAILURES as exc:
-            from subprocess import TimeoutExpired
-
-            if index == len(routes) - 1 or not (unavailable(exc) or isinstance(exc, TimeoutExpired)):
+            if "admission" in member:
+                record_failure(manager, member["generation"], row, exc)
+            if index == len(routes) - 1 or not unavailable(exc):
                 raise
 
 

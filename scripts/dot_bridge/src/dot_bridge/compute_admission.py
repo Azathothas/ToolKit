@@ -57,6 +57,7 @@ def observe(fn, *, on_failure=None):
     except FAILURES as exc:
         if on_failure is not None:
             on_failure(exc)
+        error_class = classify_failure(exc).value
         if fields := getattr(exc, "route_failure", None):
             # The drill log also captures detail. Keep it free of commands, stderr, keys and tokens.
             detail = " ".join(f"{key}={value}" for key, value in fields.items())
@@ -64,6 +65,7 @@ def observe(fn, *, on_failure=None):
                 ok=False,
                 at=time.time(),
                 reason=getattr(exc, "details", {}).get("reason") or getattr(exc, "code", type(exc).__name__),
+                error_class=error_class,
                 detail=detail,
                 **fields,
             )
@@ -71,6 +73,7 @@ def observe(fn, *, on_failure=None):
             "ok": False,
             "at": time.time(),
             "reason": getattr(exc, "details", {}).get("reason") or getattr(exc, "code", type(exc).__name__),
+            "error_class": error_class,
             # Bridge messages are fixed text; other exceptions report only their type.
             "detail": str(exc)[:200] if isinstance(exc, BridgeError) else type(exc).__name__,
         }
@@ -551,6 +554,8 @@ class AdmissionEvidence:
             if not session and current["compute"].get("replaced"):
                 return current, current["compute"].get("grant")
             if session:
+                if self.failure is None:
+                    require(session_admitted(current["compute"]), "Lease admission incomplete.")
                 grant = self.for_session(manager, worker, current)
                 require(
                     min(grant, current["create_at"] + current["compute"]["ttl_seconds"])
@@ -1098,11 +1103,17 @@ def commit(manager, worker, before):
         member["admission"] = "admitted"
         member.setdefault("admitted_at", time.time())
     elif not guest_passed:
-        if member.get("admission") == "admitted":
-            member["admission_revision"] = member.get("admission_revision", 0) + 1
-        member.pop("proof", None)
-        member.pop("tickets", None)
-        member["admission"] = "incomplete"
+        failures = [checks.get(key, {}) for key in ("guest_tls", "guest_tailnet") if not checks.get(key, {}).get("ok")]
+        if (
+            any(
+                check.get("error_class") != Outcome.TRANSIENT.value and check.get("reason") != "skipped_unconfigured"
+                for check in failures
+            )
+            or not failures
+        ):
+            if member.get("admission") == "admitted" and (member.get("proof") or member.get("tickets")):
+                record_failure(manager, worker, row, ConfirmedRefusal("Guest admission incomplete."))
+            member["admission"] = "incomplete"
     elif member.get("admission") != "admitted":
         member["admission"] = "incomplete"
     withdraw(member, "certify")
@@ -1237,7 +1248,13 @@ def launch(manager, args):
         reason = getattr(exc, "code", type(exc).__name__)
         if worker:
             end_certification(manager, worker)
-        out.update(reason=reason, error_class=classify_failure(exc).value, detail=str(exc)[:400] or None, ssh_argv=None, attach_argv=None)
+        out.update(
+            reason=reason,
+            error_class=classify_failure(exc).value,
+            detail=str(exc)[:400] or None,
+            ssh_argv=None,
+            attach_argv=None,
+        )
         if worker and foreign:
             # A lease on another configuration cannot be resumed; its cleanup stays available.
             out.update(handle=worker, next_argv=prefix(manager) + ["down", worker])
@@ -1333,10 +1350,11 @@ def connect_host(manager, worker, args):
 def connect(manager, args):
     from .compute_rendezvous import selected
 
-    worker = compute_session.resolve_handle(manager, args.handle)
+    worker = args.handle
     out = compute_lifecycle.result(manager.home, worker, state="refused", reason="unverified_lease")
     derived = None
     try:
+        worker = compute_session.resolve_handle(manager, worker)
         if getattr(args, "host", False):
             return connect_host(manager, worker, args)
         with operation(manager, worker):
@@ -1386,20 +1404,20 @@ def connect(manager, args):
                 and (member.get("routes", {}).get("tailnet") or {}).get("ok")
             ):
                 try:
-                    probe = compute_session.ssh(manager, worker, row, chosen, ["true"], timeout=20, capture_output=True)
-                except (subprocess.TimeoutExpired, ConnectionError):
-                    chosen = "tailnet"
-                else:
-                    if probe.returncode:
-                        require(
-                            probe.returncode == 255
-                            and any(
-                                text in probe.stderr.lower()
-                                for text in (b"connection timed out", b"connection refused", b"connection reset")
-                            ),
-                            "Portal preflight refused.",
+                    with authority_check(manager, worker, row, locked=False):
+                        probe = compute_session.ssh(
+                            manager, worker, row, chosen, ["true"], timeout=20, capture_output=True
                         )
-                        chosen = "tailnet"
+                        if probe.returncode == 255 and any(
+                            text in probe.stderr.lower()
+                            for text in (b"connection timed out", b"connection refused", b"connection reset")
+                        ):
+                            raise ConnectionError("Portal preflight unavailable.")
+                        require(probe.returncode == 0, "Portal preflight refused.")
+                except FAILURES as exc:
+                    if not unavailable(exc):
+                        raise
+                    chosen = "tailnet"
             return attach_or_run(manager, worker, member, grant, chosen, args)
     except FAILURES as exc:
         reason = getattr(exc, "code", type(exc).__name__)
@@ -1442,12 +1460,6 @@ def attach_or_run(manager, worker, member, grant, route, args):
     )
     attach = args.compute_action == "attach"
     command = ["tmux", "attach-session", "-t", "=main"] if attach else args.remote_command
-    proc = compute_session.ssh(
-        manager,
-        worker,
-        current,
-        route,
-        command,
-        tty=attach or not command,
-    )
+    with authority_check(manager, worker, current, locked=False) if route == "tailnet" else nullcontext():
+        proc = compute_session.ssh(manager, worker, current, route, command, tty=attach or not command)
     return None, proc.returncode

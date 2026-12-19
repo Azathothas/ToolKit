@@ -124,42 +124,45 @@ def command(manager, args):
         member = row["compute"]
         require_compute_config((member.get("publication") or {}).get("name"))
         require("guest_options" in member, "This lease runs in plain container mode.")
+        from .compute_admission import authority_check, record_failure
         from .compute_draft import access
+        from .compute_errors import ConfirmedRefusal
 
-        access(manager, worker, row)
-        opts = []
-        if args.guest_action in ("stop", "kill", "restart"):
-            member["guest_stopped"] = True
-            member["admission"] = "incomplete"
-            member["admission_revision"] = member.get("admission_revision", 0) + 1
-            for key in ("proof", "tickets", "routes", "checks"):
-                member.pop(key, None)
-            manager._store(worker, row)
-        if args.guest_action == "up":
-            requested_net = args.net or member["guest_options"]["net"]
-            fingerprint = prepare(manager, worker, row, requested_net)
-            reserve_allocation(manager, worker, row, requested_net, args.ram_percent or 80, args.size)
-            opts += ["--ca-sha256", fingerprint]
-        for key, flag in (("net", "--net"), ("ram_percent", "--ram-percent"), ("size", "--size")):
-            if (value := getattr(args, key)) is not None:
-                opts += [flag, str(value)]
-        data = control(manager, worker, row, args.guest_action, *opts)
-        if "host_key" in data:
-            observed = {k: data[k] for k in ("name", "machine_id", "host_key")}
-            compute_keys.fingerprint(observed["host_key"])
-            require(re.fullmatch("[a-f0-9]{32}", observed["machine_id"]), "Invalid guest machine identity.")
-            require(re.fullmatch("[a-z0-9][a-z0-9-]{0,62}", observed["name"]), "Invalid guest name.")
-            previous = member.get("uml_identity")
-            require(previous in (None, observed), "The recorded UML identity changed.")
-            member["uml_identity"] = observed
-            if args.guest_action in ("up", "restart"):
-                member["guest_stopped"] = False
-            if data.get("network") in {"passt", "podnet"}:
-                member["guest_engine"] = data.get("engine", "inproc")
-                member["guest_net"] = data["network"]
-            manager._store(worker, row)
-            data = {k: v for k, v in data.items() if k not in {"machine_id", "host_key"}}
-            data["host_fingerprint"] = compute_keys.fingerprint(observed["host_key"])
+        with authority_check(manager, worker, row):
+            access(manager, worker, row)
+            opts = []
+            if args.guest_action in ("stop", "kill", "restart"):
+                record_failure(manager, worker, row, ConfirmedRefusal("Guest listener is being stopped."))
+                member["guest_stopped"] = True
+                member["admission"] = "incomplete"
+                for key in ("routes", "checks"):
+                    member.pop(key, None)
+                manager._store(worker, row)
+            if args.guest_action == "up":
+                requested_net = args.net or member["guest_options"]["net"]
+                fingerprint = prepare(manager, worker, row, requested_net)
+                reserve_allocation(manager, worker, row, requested_net, args.ram_percent or 80, args.size)
+                opts += ["--ca-sha256", fingerprint]
+            for key, flag in (("net", "--net"), ("ram_percent", "--ram-percent"), ("size", "--size")):
+                if (value := getattr(args, key)) is not None:
+                    opts += [flag, str(value)]
+            data = control(manager, worker, row, args.guest_action, *opts)
+            if "host_key" in data:
+                observed = {k: data[k] for k in ("name", "machine_id", "host_key")}
+                compute_keys.fingerprint(observed["host_key"])
+                require(re.fullmatch("[a-f0-9]{32}", observed["machine_id"]), "Invalid guest machine identity.")
+                require(re.fullmatch("[a-z0-9][a-z0-9-]{0,62}", observed["name"]), "Invalid guest name.")
+                previous = member.get("uml_identity")
+                require(previous in (None, observed), "The recorded UML identity changed.")
+                member["uml_identity"] = observed
+                if args.guest_action in ("up", "restart"):
+                    member["guest_stopped"] = False
+                if data.get("network") in {"passt", "podnet"}:
+                    member["guest_engine"] = data.get("engine", "inproc")
+                    member["guest_net"] = data["network"]
+                manager._store(worker, row)
+                data = {k: v for k, v in data.items() if k not in {"machine_id", "host_key"}}
+                data["host_fingerprint"] = compute_keys.fingerprint(observed["host_key"])
         out = {"handle": worker, **data}
         if args.guest_action in ("up", "restart"):
             from .compute_admission import prefix
@@ -247,7 +250,6 @@ def setup(manager, worker, row, platform_key):
         all(data[k] == check[k] for k in ("name", "host_key", "machine_id", "pid", "birth", "port")),
         "Guest identity changed during admission.",
     )
-    member["uml_identity"] = {k: data[k] for k in ("name", "machine_id", "host_key")}
     compute_keys.pin(manager.home, worker, worker, data["host_key"])
     listener = {k: data[k] for k in ("port", "pid", "birth", "boot_id", "host_key")}
     listener["client_pin"] = compute_keys.fingerprint(compute_keys.identity(manager.home, worker))
@@ -255,12 +257,14 @@ def setup(manager, worker, row, platform_key):
     if all(previous.get(k) == v for k, v in listener.items()) and "origin" in previous:
         listener["origin"] = previous["origin"]
     elif previous:
+        from .compute_admission import record_failure
+        from .compute_errors import ConfirmedRefusal
+
+        record_failure(manager, worker, row, ConfirmedRefusal("Guest listener changed."))
         member["admission"] = "certifying"
-        member.pop("proof", None)
-        member.pop("tickets", None)
         member.pop("checks", None)
         member.pop("routes", None)
-        member["admission_revision"] = member.get("admission_revision", 0) + 1
+    member["uml_identity"] = {k: data[k] for k in ("name", "machine_id", "host_key")}
     member["ssh"] = listener
     member["guest_engine"] = data.get("engine", "inproc")
     member["guest_net"] = data["network"]

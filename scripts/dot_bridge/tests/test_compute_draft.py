@@ -1010,6 +1010,7 @@ def test_existing_plain_publication_selects_bound_relay(lease, monkeypatch):
     resumed, code = admission.launch(f.m, SimpleNamespace(resume=HANDLE, config_name=f.cfg["name"]))
     assert code == 0 and resumed["state"] == "ready"
     collection(f, zip_bytes())
+    monkeypatch.setattr(compute_session, "identity", lambda *a: {"boot_id": "boot-1"})
     copy, code = life.command(f.m, "checkpoint", HANDLE)
     assert code == 0 and Path(copy["checkpoint"]["path"]).is_file()
     with pytest.raises(BridgeError):
@@ -1019,7 +1020,7 @@ def test_existing_plain_publication_selects_bound_relay(lease, monkeypatch):
     assert code == 0 and retired["retirement"]["lease_absent"]
 
 
-@pytest.mark.parametrize("revision", ["9cdc862", "fbac9fc", "8f44097"])
+@pytest.mark.parametrize("revision", ["9cdc862", "fbac9fc", "8f44097", "be3034ec", "39792de9"])
 def test_bound_recipe_survives_install(lease, monkeypatch, tmp_path, revision):
     import io
     import subprocess

@@ -255,10 +255,11 @@ def setup(manager, worker, row):
         compute_guest.setup(manager, worker, row, platform_key)
         if legacy_guest_relay(row["compute"]):
             return
-        from .compute_admission import FAILURES
+        from .compute_admission import FAILURES, authority_check
 
         try:
-            setup_container(manager, worker, row, platform_key, host_plane=True)
+            with authority_check(manager, worker, row):
+                setup_container(manager, worker, row, platform_key, host_plane=True)
         except FAILURES as exc:
             local(manager, worker, row)
             row["compute"]["host_setup"] = {"ok": False, "reason": type(exc).__name__}
@@ -303,7 +304,7 @@ def setup_container(manager, worker, row, platform_key, *, host_plane=False):
     require(seen.get("host_fingerprint") == host_pin, "Lease host key changed during setup.")
     boot = receipt.get("boot_id")
     require(isinstance(boot, str) and boot and boot == seen.get("boot_id"), "Guest boot identity unverified.")
-    same_machine(row["compute"], seen)
+    same_machine({"ssh": row["compute"].get("host_ssh" if host_plane else "ssh")}, seen)
     local(manager, worker, row)
     compute_keys.pin(manager.home, worker, worker + ("-host" if host_plane else ""), host)
     require(type(seen.get("pid")) is int and isinstance(seen.get("birth"), str), "Lease daemon process unverified.")
@@ -519,7 +520,7 @@ def proxy(manager, host, route="portal", *, host_plane=False):
             # A ticket expiring during CONNECT must not make its child wait on the parent.
             entry = ticket_entry(row["compute"], bridge_env.get(TICKET_ENV))
             evidence = AdmissionEvidence.failed(row["compute"], exc)
-            if entry and entry["kind"] == "certify":
+            if entry and entry["kind"] in ("certify", "host", "export"):
                 evidence.commit_certification_refusal(manager, worker, row)
             else:
                 evidence.commit_read(manager, worker, row)

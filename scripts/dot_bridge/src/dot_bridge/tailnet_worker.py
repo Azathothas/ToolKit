@@ -440,8 +440,9 @@ class TailscaleApi:
         self._bearer: str | None = None
         self._bearer_until = 0.0
 
-    def _failure(self, reason: str, message: str, step: str = _SETUP) -> TailnetUnavailable:
+    def _failure(self, reason: str, message: str, step: str = _SETUP, *, status=None) -> TailnetUnavailable:
         error = TailnetUnavailable(reason, message)
+        error.status_code = status
         explain_error(error, self.kind, step)
         return error
 
@@ -467,6 +468,7 @@ class TailscaleApi:
                 "api_unauthorized",
                 "Tailscale rejected the token (HTTP 401). It may have expired. "
                 "Open Settings, then Keys, then Generate access token. Replace the local token.",
+                status=401,
             )
         return status, fields, body
 
@@ -498,7 +500,9 @@ class TailscaleApi:
         token = data.get("access_token") if isinstance(data, dict) else None
         if status != 200 or not isinstance(token, str) or not token:
             raise self._failure(
-                "oauth_rejected", f"Tailscale rejected the OAuth exchange (HTTP {status}). Check the client file."
+                "oauth_rejected",
+                f"Tailscale rejected the OAuth exchange (HTTP {status}). Check the client file.",
+                status=status,
             )
         try:
             lifetime = float(data.get("expires_in") or 3600)
@@ -541,6 +545,7 @@ class TailscaleApi:
                 "mint",
                 f"Tailscale did not issue an auth key (HTTP {status}). Check tag ownership and auth_keys write access.",
             )
+            error.status_code = status
             explain_error(error, self.kind, _SETUP)
             raise error
         return str(kid or ""), key
@@ -558,7 +563,7 @@ class TailscaleApi:
             "GET", "/device/" + urllib.parse.quote(node_id, safe="") + "/attributes", "/device/{id}/attributes"
         )
         if status != 200 or not isinstance(data, dict) or not isinstance(data.get("attributes"), dict):
-            raise self._failure("api_verify", "Cannot verify guest enrollment attributes.")
+            raise self._failure("api_verify", "Cannot verify guest enrollment attributes.", status=status)
         return data["attributes"].get("custom:computeEnrollment")
 
     def device_status(self, node_id: str) -> int:
@@ -568,7 +573,9 @@ class TailscaleApi:
         status, data = self._request("GET", "/tailnet/-/devices?fields=all", "/tailnet/-/devices")
         if status != 200:
             raise self._failure(
-                "api_devices", f"Tailscale device listing returned HTTP {status}. Check devices:core access."
+                "api_devices",
+                f"Tailscale device listing returned HTTP {status}. Check devices:core access.",
+                status=status,
             )
         rows = data.get("devices") if isinstance(data, dict) else None
         if (

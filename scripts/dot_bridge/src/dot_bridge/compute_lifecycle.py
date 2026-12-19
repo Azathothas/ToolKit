@@ -151,11 +151,12 @@ def renew_if_due(manager, worker, row, grant, now):
     member = row["compute"]
     if not renewal_due(row, grant, now):
         return grant
-    from .compute_admission import FAILURES, record_failure
+    from .compute_admission import FAILURES, authority_check, record_failure
 
     previous = member.get("renewal", {})
     if previous.get("dispatched") and previous.get("observed_grant") == grant and "verified_grant" not in previous:
-        observed = grant_deadline(manager, row)
+        with authority_check(manager, worker, row):
+            observed = grant_deadline(manager, row)
         if observed != grant:
             return observed
     attempt = dict(attempt_at=now, observed_grant=grant, dispatched=False)
@@ -184,7 +185,7 @@ def renew_if_due(manager, worker, row, grant, now):
 
 def warn_guest(manager, worker, row, grant, clock):
     """Deliver each threshold once per grant, retrying failures on the next tick."""
-    from .compute_admission import FAILURES
+    from .compute_admission import FAILURES, authority_check
     from .compute_guest import direct
 
     member = row["compute"]
@@ -199,7 +200,8 @@ def warn_guest(manager, worker, row, grant, clock):
             continue
         message = f"Compute lease ends at {utc(deadline)} (T-{minutes}m warning). Save declared outputs now."
         try:
-            reply = direct(manager, row, ["sudo", "-n", "wall", message], timeout_ms=10000)
+            with authority_check(manager, worker, row):
+                reply = direct(manager, row, ["sudo", "-n", "wall", message], timeout_ms=10000)
             delivered = reply.get("exit_code") == 0
         except FAILURES:
             delivered = False
@@ -265,8 +267,8 @@ def maintain(manager, worker, row, *, now=None):
                 from .compute_admission import admit
 
                 # Authenticate the allocation independently of the supervisor before asking it to repair.
-                proof(manager, worker, row, running=True)
                 try:
+                    proof(manager, worker, row, running=True)
                     observed = compute_guest.seen(manager, worker, row, "up")
                     listener = member.get("ssh") or {}
                     if member.get("guest_repair_pending") or any(

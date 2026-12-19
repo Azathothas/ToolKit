@@ -123,7 +123,22 @@ def observation(event, now):
     raise outage
 
 
+GUEST_ACTORS = (
+    "guest-recertification",
+    "guest-tls",
+    "guest-enrollment",
+    "guest-tailnet",
+    "guest-export-exec",
+    "guest-export-tailnet",
+    "guest-export-portal",
+    "guest-control-owner",
+    "guest-renewal-owner",
+    "guest-renewal-readback",
+    "guest-repair-owner",
+    "guest-host-owner",
+)
 ACTORS = (
+    *GUEST_ACTORS,
     "stock",
     "timer",
     "status",
@@ -289,7 +304,7 @@ def exercise_schedule(monkeypatch, path, restart, now, first, others):
         expected.observe(first, 0, 7000)
     else:
         run_actor(path, manager, monkeypatch, during_read)
-        issues_proof = path in ("ssh", "attach", "ssh-config", "known-host", "portal-fallback")
+        issues_proof = path in ("guest-recertification", "ssh", "attach", "ssh-config", "known-host", "portal-fallback")
         expected.observe(first, 0, 7000, status=not issues_proof)
     assert tuple(sampled) == others, schedule
     expected.check(reopen(), now, schedule)
@@ -312,7 +327,69 @@ def run_actor(path, manager, monkeypatch, during_read, *, raw=False):
 
     try:
         row = manager.record(HANDLE)
-        if path == "create":
+        if path in GUEST_ACTORS:
+            from dot_bridge import compute_guest, compute_guest_tailnet
+
+            member = row["compute"]
+            member.update(guest_options={"persistent": True}, guest_node={"node_sha": "fixture"})
+            member["checks"].update(guest_tls={"ok": True}, guest_tailnet={"ok": True})
+            manager._store(HANDLE, row)
+            if path == "guest-recertification":
+                admission.commit(manager, HANDLE, row)
+            elif path in ("guest-tls", "guest-enrollment", "guest-tailnet"):
+                # Only the selected observation is delivered. All sibling checks succeed.
+                monkeypatch.setattr(admission, "proof", lambda *a, **kw: None)
+                monkeypatch.setattr(admission, "guest_checks", lambda *a, **kw: {})
+                monkeypatch.setattr(admission.tempfile, "TemporaryDirectory", lambda: nullcontext("."))
+                monkeypatch.setattr(admission.compute_keys, "binary", lambda name: name)
+                monkeypatch.setattr(admission.subprocess, "run", lambda *a, **kw: None)
+
+                def certify(*args):
+                    if path == "guest-tailnet" and args[3] == "tailnet":
+                        guest_read()
+
+                monkeypatch.setattr(admission, "certify", certify)
+                tls = "\n".join(
+                    "compute-tls-ok " + client
+                    for client in ("curl", "python", "requests", "node", "pip", "uv", "docker")
+                )
+                monkeypatch.setattr(admission, "remote", guest_read if path == "guest-tls" else lambda *a, **kw: tls)
+                monkeypatch.setattr(
+                    compute_guest_tailnet, "enroll", guest_read if path == "guest-enrollment" else finished
+                )
+                admission.certification(manager, HANDLE, row)
+            elif path.startswith("guest-export-"):
+                route = path.removeprefix("guest-export-")
+                member["routes"] = {route: {"ok": True}} if route != "exec" else {}
+                manager._store(HANDLE, row)
+                monkeypatch.setattr(checkpoint, "local", lambda *a, **kw: None)
+
+                def offline(*args, **kwargs):
+                    raise ConnectionError("exec unavailable")
+
+                monkeypatch.setattr(compute_guest, "direct", guest_read if route == "exec" else offline)
+                monkeypatch.setattr(session, "ssh", guest_read)
+                checkpoint.run_in_target(manager, row, ["true"])
+            elif path.startswith("guest-renewal-"):
+                monkeypatch.setattr(lifecycle, "renewal_due", lambda *a: True)
+                monkeypatch.setattr(lifecycle, "proof", guest_read if path.endswith("owner") else lambda *a, **kw: None)
+                manager.asb = SimpleNamespace(unary=lambda *a, **kw: {})
+                monkeypatch.setattr(lifecycle, "grant_deadline", guest_read)
+                lifecycle.renew_if_due(manager, HANDLE, row, member["grant"], admission.time.time())
+            elif path == "guest-control-owner":
+                monkeypatch.setattr(draft, "access", guest_read)
+                compute_guest.command(manager, SimpleNamespace(handle=HANDLE, guest_action="status"))
+            elif path == "guest-repair-owner":
+                member["uml_identity"] = {"name": "fixture"}
+                manager._store(HANDLE, row)
+                monkeypatch.setattr(lifecycle, "proof", guest_read)
+                lifecycle.maintain(manager, HANDLE, row, now=admission.time.time())
+            else:
+                member["host_ssh"] = {"port": 2201}
+                manager._store(HANDLE, row)
+                monkeypatch.setattr(draft, "access", guest_read)
+                admission.connect_host(manager, HANDLE, SimpleNamespace(route="portal", as_json=True))
+        elif path == "create":
             manager._claim = lambda *a: object()
             manager._create = guest_read
             row["mode"] = "draft"
@@ -868,15 +945,19 @@ def checkpoint_call(site, f, patch, fail):
     execute = f.m.service.execute.side_effect
 
     def run(env, argv, **kwargs):
+        if site == "read" and checkpoint.READ_RANGE in argv:
+            fail()
         if (site == "collect" and argv[0] == "python3") or (site == "cleanup" and argv[0] == "rm"):
             fail()
         return execute(env, argv, **kwargs)
 
     f.m.service.execute.side_effect = run
+    # A service outage covers every eligible transport of the sampled operation.
+    patch.setattr(session, "ssh", fail)
     if site == "read":
         patch.setattr(f.m.service, "read_file", fail)
     if site == "home":
-        patch.setattr(session, "guest_home", fail)
+        patch.setattr(checkpoint, "run_in_target", fail)
     checkpoint.copy_outputs(f.m, HANDLE, row)
 
 

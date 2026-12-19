@@ -83,7 +83,9 @@ def verify_publication(manager, config_id, cfg, published, spec):
 # 9cdc862 was the last publication before guest assets were added.
 DUAL_PLANE_RECIPE = "435ef46e460bca190cd67a57532172450b74f3496b260fa71dfa005e68f7cd63"
 GUEST_DEFAULTS_RECIPE = "b411075cc9f26f5f8e30cfef06171bd8c30bfc318256968bf1ae38ee270dda9b"
+GUEST_KIT_RECIPE = "0e863d2e6c9bee1350848fdc827c306566ae7447a6a019814c91295c57aeee16"
 PRIOR_LEASE_RECIPES = {
+    GUEST_KIT_RECIPE: (BOUND_RECIPES[GUEST_KIT_RECIPE][1], True),
     GUEST_DEFAULTS_RECIPE: ("8294bf522806f1d91618bf6802ac6f8c29b50b14ca13192ab8d068ca800e3c19", True),
     DUAL_PLANE_RECIPE: ("8294bf522806f1d91618bf6802ac6f8c29b50b14ca13192ab8d068ca800e3c19", True),
     # (relay pin, include guest assets in the manifest inventory)
@@ -109,6 +111,7 @@ def legacy_guest_relay(member):
     return bool(prior_recipe(member)) and member["publication"]["recipe"] not in (
         DUAL_PLANE_RECIPE,
         GUEST_DEFAULTS_RECIPE,
+        GUEST_KIT_RECIPE,
     )
 
 
@@ -315,7 +318,7 @@ def proof(manager, worker, row, *, running=False):
 
 def bound_manifest(service, env, publication):
     previous = BOUND_RECIPES.get(publication.get("recipe"))
-    options = {"relay_digest": previous[1]} if previous else {}
+    options = {"prior_recipe": (previous[1], False)} if previous else {}
     return guest_manifest(service, env, expected=publication["manifest"], **options)
 
 
@@ -379,12 +382,13 @@ def stop(manager, worker, row):
     guest = "guest_options" in row["compute"]
     terminal_loss = False
     if guest:
-        _, observed = proof(manager, worker, row)
+        _, observed = retirement_proof(manager, worker, row)
         terminal_loss = observed.get("phase") == "deleted"
         if terminal_loss and row["compute"].get("guest_node"):
             from .compute_guest_tailnet import retire
 
-            retire(manager, worker, row, terminal=True)
+            with authority_check(manager, worker, row):
+                retire(manager, worker, row, terminal=True)
     if row["compute"].get("checkpoint_required"):
         from .compute_checkpoint import copy_outputs, incomplete_final_copy, verified_final_copy
 
@@ -404,7 +408,8 @@ def stop(manager, worker, row):
     if not terminal_loss and row["compute"].get("guest_node"):
         from .compute_guest_tailnet import retire
 
-        retire(manager, worker, row)
+        with authority_check(manager, worker, row):
+            retire(manager, worker, row)
     row["draft_id"], row["environment_id"] = identities(row)
     row["state"] = "cleanup_pending"
     manager._store(worker, row)
@@ -431,7 +436,7 @@ def stop(manager, worker, row):
             record_deleted(manager, worker, row)
     require(status.get("phase") == "deleted", "Original draft deletion is unconfirmed.")
     if "guest_options" in row["compute"]:
-        absent_revision, terminal = proof(manager, worker, row)
+        absent_revision, terminal = retirement_proof(manager, worker, row)
         require(
             absent_revision is None and terminal.get("phase") == "deleted",
             "Waiting for by-ID absence of the original guest draft.",

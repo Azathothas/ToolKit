@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import base64
 import datetime as dt
+import gzip
 import hashlib
 import json
 import math
@@ -71,6 +72,14 @@ PREVIOUS_COMPUTE_RECIPES = {"0e710a0dc3fe2c79", "5ab53c9723a4f562", "db0e0c3a10a
 # Full install-script hash, release fingerprint and executable digest for bound leases.
 # These releases use the current manifest verifier and system-files inventory.
 BOUND_RECIPES = {
+    "2e057bba32baa4b304f9dc5d6bc4a140076020816e82ef6c04351974cfb059e9": (
+        "47a3a4482a64697d",
+        "6f8236cd2aa8444998e74679b2defeffd6a5b5905d4a8a39f07a08d70cc5830a",
+    ),
+    "0e863d2e6c9bee1350848fdc827c306566ae7447a6a019814c91295c57aeee16": (
+        "ef6772bb9b7f23bc",
+        "8294bf522806f1d91618bf6802ac6f8c29b50b14ca13192ab8d068ca800e3c19",
+    ),
     "37799a81b34f5766d121f3e564aa2b86d8827be551650a6680e107014177ae97": (
         "db281d7dadd0fcb8",
         "6f8236cd2aa8444998e74679b2defeffd6a5b5905d4a8a39f07a08d70cc5830a",
@@ -328,7 +337,11 @@ def render_install_script(sources: Sources, skill_dirs: tuple[str, ...] = SKILL_
     for name in sorted(sources.files):
         mode, text = sources.files[name]
         data = text.encode("utf-8")
-        b64 = base64.b64encode(data).decode("ascii")
+        # Compress the largest relay source to stay within the publication budget.
+        if name == "session.go":
+            b64 = "gz:" + base64.b64encode(gzip.compress(data, compresslevel=9, mtime=0)).decode("ascii")
+        else:
+            b64 = base64.b64encode(data).decode("ascii")
         lines.append(f"{name} {mode} {hashlib.sha256(data).hexdigest()} {b64}")
     if (
         sources.install.count("@@PAYLOAD@@") != 1
@@ -1303,7 +1316,9 @@ def local_summary(spec: ConfigSpec, sources: Sources | None = None) -> dict[str,
 
 
 def guest_manifest(env, environment_id, *, expected=None, prior_recipe=None, relay_digest=None):
-    digest = prior_recipe[0] if prior_recipe else relay_digest or _read_text(SOURCE_DIR / "relay/dbrelay.sha256").split()[0]
+    digest = (
+        prior_recipe[0] if prior_recipe else relay_digest or _read_text(SOURCE_DIR / "relay/dbrelay.sha256").split()[0]
+    )
     argv = [
         "/bin/sh",
         "-c",
