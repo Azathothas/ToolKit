@@ -733,6 +733,7 @@ def _unwrap_asb_error(
             codex_error_info=codex_error_info,
             retry_after=retry_after,
         )
+        error.retry_after_from_header = retry_after is not None
         if method == RPC_METHODS["LIST_TURNS"] or (
             method == RPC_METHODS["ATTACH"]
             and isinstance(parsed, dict)
