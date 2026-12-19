@@ -5,8 +5,8 @@
 //   the environment. Prefer that to an `account_id` line; if one is needed, fill <account-id> at deploy time and never
 //   commit the filled file.
 // - Hostname: workers.dev (`workers_dev: true`). The full hostname is read back at deploy time and kept in the
-//   operator's DPAPI store (client/scripts/rdv.py), never in git.
-// - Secret: MINT_KEY, set with `wrangler secret put MINT_KEY` over stdin (rdv.py does this). Never in a var.
+//   operator's DPAPI store (python -m dot_bridge.rendezvous.rdv), never in git.
+// - Secret: MINT_KEY, set with `wrangler secret put MINT_KEY` over stdin (the deploy command does this). Never in a var.
 // - A custom domain or zone route is optional. If one is wanted, generate this block at deploy time from env (for
 //   example RDV_ROUTE_PATTERN) and keep it out of git:
 //   "routes": [{ "pattern": "<host.example>", "custom_domain": true }],
@@ -16,7 +16,7 @@
 //   <account-id>          only if not using wrangler login: "account_id": "<account-id>" (or env CLOUDFLARE_ACCOUNT_ID)
 //   <zone-name>           only for a zone route: "routes": [{ "pattern": "<hostname>/*", "zone_name": "<zone-name>" }]
 //   <hostname>            only for a custom domain: "routes": [{ "pattern": "<hostname>", "custom_domain": true }]
-//   workers.dev hostname  never written anywhere; rdv.py reads it from the deploy output into the DPAPI store
+//   workers.dev hostname  never written anywhere; the deploy command reads it from the deploy output into the DPAPI store
 {
   "name": "<worker-name>",                      // e.g. dbr-rendezvous (production), dbr-rendezvous-next (staging)
   // "account_id": "<account-id>",              // optional; prefer wrangler login or env CLOUDFLARE_ACCOUNT_ID

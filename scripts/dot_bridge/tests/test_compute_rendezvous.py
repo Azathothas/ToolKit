@@ -624,3 +624,13 @@ def test_mint_append_failure_retains_cleanup_receipt(lease, monkeypatch):  # noq
         pending = route._read(directory, "rdv-prod-3.dpapi")
     assert pending["lease"] == minted["lease"] and pending["active"] is False
     revoke.assert_called_once_with(minted["lease"], minted["client_token"], origin=origin)
+
+
+def test_worker_configs_use_packaged_commands():
+    from pathlib import Path
+
+    project = Path(__file__).resolve().parents[1]
+    for config in (project / "rendezvous/worker").glob("wrangler*.jsonc"):
+        text = config.read_text()
+        assert "python -m dot_bridge.rendezvous.rdv" in text, config.name
+        assert "scripts/rdv.py" not in text and "RENDEZVOUS.md" not in text

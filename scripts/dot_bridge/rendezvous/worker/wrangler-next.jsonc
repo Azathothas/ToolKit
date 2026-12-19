@@ -1,7 +1,7 @@
 // dbr-rendezvous-next: the STAGING Worker for dbr-rendezvous 0.10.1 (protocol 3: resumable legs).
 // Its own script name and Durable Object namespace; production `dbr-rendezvous` (wrangler.jsonc) is untouched.
-// Deploy only with `python scripts/rdv.py deploy --next`.
-// Secret (set by scripts/rdv.py deploy, never in this file): MINT_KEY.
+// Deploy only with `python -m dot_bridge.rendezvous.rdv deploy --next`.
+// Secret (set by python -m dot_bridge.rendezvous.rdv deploy, never in this file): MINT_KEY.
 {
   "name": "dbr-rendezvous-next",
   "main": "src/index.js",
@@ -16,7 +16,7 @@
     // Explicit (build 2): a deploy resets busy objects onto the new code at once. Protocol-3 sessions resume through
     // the reset (self-authenticating sids); hibernated objects keep their sockets. The default would be "deferred"
     // with max_delay 300 s: a busy object keeps the old code up to 300 s, then resets anyway. Production keeps its
-    // own setting until protocol-2 clients are gone (RENDEZVOUS.md, 0.10.1 promotion).
+    // own setting until protocol-2 clients are gone.
     "code_update_strategy": { "mode": "immediate" }
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Lease"] }],

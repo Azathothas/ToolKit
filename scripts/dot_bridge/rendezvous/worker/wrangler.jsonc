@@ -1,9 +1,9 @@
 // dbr-rendezvous: per-lease WebSocket rendezvous for dot_bridge compute (dial-out relay).
 // A new Worker under its own name; it touches no route or Worker of the operator's relay projects.
-// Secret (set by scripts/rdv.py deploy, never in this file): MINT_KEY.
+// Secret (set by python -m dot_bridge.rendezvous.rdv deploy, never in this file): MINT_KEY.
 // 0.10.1 promotion prep (2026-12-18, build 3; NOT deployed yet): every 0.10.0 key is kept unchanged; added are the
 // 0.10.1 vars (same values as wrangler-next.jsonc) and an explicit code_update_strategy. Deploy only with
-// `python scripts/rdv.py deploy --prod`, by the procedure in RENDEZVOUS.md §9.
+// `python -m dot_bridge.rendezvous.rdv deploy --prod`.
 {
   "name": "dbr-rendezvous",
   "main": "src/index.js",

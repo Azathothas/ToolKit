@@ -3,8 +3,8 @@
 // nothing with production `dbr-rendezvous` or staging `dbr-rendezvous-next` except the MINT_KEY. It gives 0.10.0
 // (protocol 1/2) clients a selectable fallback after production moves to 0.10.1.
 // Source: src/index-0.10.0.js (frozen; sha256 f0ec8aabf353…), vars exactly as production 0.10.0 had them.
-// Deploy only with `python scripts/rdv.py deploy --v0100`, after the orchestrator's go-ahead (RENDEZVOUS.md §9).
-// Secret (set by scripts/rdv.py deploy, never in this file): MINT_KEY.
+// Deploy only with `python -m dot_bridge.rendezvous.rdv deploy --v0100`.
+// Secret (set by python -m dot_bridge.rendezvous.rdv deploy, never in this file): MINT_KEY.
 {
   "name": "dbr-rendezvous-v0100",
   "main": "src/index-0.10.0.js",
