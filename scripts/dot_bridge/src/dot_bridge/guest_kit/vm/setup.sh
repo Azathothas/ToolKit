@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# setup.sh - the machine people get on a guest runtime CPU runtime: an Ubuntu 24.04 server with a kernel of its own (User-Mode Linux, the
-# track dot-bridge-guest/lab/uml), on the runtime's disk, CPUs and RAM. Root on the runtime; it installs itself as /usr/local/sbin/dot-bridge-guest.
+# Install and supervise an Ubuntu guest on x86-64 Linux.
+# Global directory options precede the command.
 #
 #   setup.sh up --name NAME --keys FILE [--ts-key FILE|-] [--kit DIR] [--kit-url ADDRESS]
 #               [--mem 8G] [--disk 200G] [--ssh-port N] [--expires TIME] [--engine NAME] [--sync HOW] [--later]    install, start

@@ -10,7 +10,7 @@ from contextvars import ContextVar
 from pathlib import Path
 
 from .compute_draft import require
-from .guest_kit.verify import read_pins
+from .guest_kit.verify import accepted, read_pins
 
 _active = ContextVar("compute_guest_bake", default=None)
 _folder = ContextVar("compute_guest_folder", default=None)
@@ -20,7 +20,10 @@ def inbox_args():
     return ["--guest-inbox", _folder.get()] if _folder.get() else []
 
 
-def inputs(folder):
+VM = Path(__file__).with_name("guest_kit") / "vm"
+
+
+def inputs(folder=None):
     pins = read_pins()
     required = {
         "setup.sh": "SETUP_SH",
@@ -29,13 +32,19 @@ def inputs(folder):
         "debugfs": "DEBUGFS",
         "e2fsck": "E2FSCK",
     }
-    if (folder / "podnet").exists():
+    if folder is None:
+        required = {name: required[name] for name in ("setup.sh", "kit.pin")}
+    elif (folder / "podnet").exists():
         required["podnet"] = "PODNET"
     contents = {}
     for name, key in required.items():
-        data = (folder / name).read_bytes()
-        require(hashlib.sha256(data).hexdigest() == pins["PIN_" + key], "Guest bake digest mismatch: " + name)
+        packaged = folder is None or (name in {"setup.sh", "kit.pin"} and not (folder / name).exists())
+        data = ((VM if packaged else folder) / name).read_bytes()
+        allowed = {pins["PIN_" + key]} if packaged else accepted(pins, key)
+        require(hashlib.sha256(data).hexdigest() in allowed, "Guest bake digest mismatch: " + name)
         contents[name] = data
+    if folder is None:
+        return contents
     expected = (folder / "proxy-ca.sha256").read_text(encoding="ascii").strip()
     pem = (folder / "proxy-ca.pem").read_text(encoding="ascii").strip()
     require(
@@ -75,7 +84,12 @@ def desired_digest():
 @contextmanager
 def requested(args):
     folder = getattr(args, "guest_inbox", None)
-    if folder is None:
+    dedicated = (
+        getattr(args, "cloudenv_verb", None) in {"update", "verify"}
+        and getattr(args, "config_name", None) == "dot-bridge compute"
+        and not getattr(args, "no_wait", False)
+    )
+    if folder is None and not dedicated:
         yield
         return
     require(
@@ -84,8 +98,8 @@ def requested(args):
         and not getattr(args, "no_wait", False),
         "A guest inbox requires a waited update of the dedicated dot-bridge compute configuration.",
     )
-    token = _active.set(inputs(Path(folder)))
-    directory = _folder.set(str(Path(folder).resolve()))
+    token = _active.set(inputs(Path(folder) if folder is not None else None))
+    directory = _folder.set(str(Path(folder).resolve()) if folder is not None else None)
     try:
         yield
     finally:
@@ -132,7 +146,7 @@ else:
 (stage/"bwrap").chmod(0o700)
 subprocess.run([str(stage/"bwrap"),"--unshare-user","--unshare-pid","--ro-bind","/","/","--proc","/proc",
                 "--dev","/dev","--","/usr/bin/true"],check=True)
-subprocess.run([sys.executable,"-IB","-c",sys.argv[3],"--bake",str(stage)],check=True)
+subprocess.run([sys.executable,"-IB","-c",sys.argv[3],"--bake",str(stage),sys.argv[4]],check=True)
 if target.exists():
     import ctypes
     if target.resolve(strict=True) != target or not target.is_dir():
@@ -175,7 +189,11 @@ def inject(service, lease, config_id):
                 count += 1
             manifest[name] = [hashlib.sha256(data).hexdigest(), count]
         cache_program = Path(__file__).with_name("guest_kit").joinpath("release_cache.py").read_text(encoding="utf8")
-        exec_checked(["python3", "-IB", "-c", FINISH, stage, json.dumps(manifest), cache_program], timeout=1800)
+        tool_pins = {name: read_pins()["PIN_" + name.upper()] for name in ("debugfs", "e2fsck", "resize2fs")}
+        exec_checked(
+            ["python3", "-IB", "-c", FINISH, stage, json.dumps(manifest), cache_program, json.dumps(tool_pins)],
+            timeout=1800,
+        )
     finally:
         # The only eligible path is the fresh directory whose exclusive creation succeeded above.
         exec_checked(["rm", "-rf", "--", stage])

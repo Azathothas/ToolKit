@@ -383,6 +383,9 @@ def spawn(root):
             "HOME",
             str(LEASE),
             "--setenv",
+            "DOT_BRIDGE_GUEST_HOME",
+            str(VM),
+            "--setenv",
             "COLAB_VM_HOME",
             str(VM),
         ]

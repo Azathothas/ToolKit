@@ -107,7 +107,13 @@ def stage(handle, public, payload, net):
         for name, key in files.items():
             try:
                 with source(name) as stream:
-                    put(inbox, name, stream, pins["PIN_" + key], 0o700)
+                    digest = pins["PIN_" + key]
+                    if key in {"SETUP_SH", "KIT_PIN"}:
+                        previous = pins.get("PIN_" + key + "_PREVIOUS")
+                        if hashlib.file_digest(stream, "sha256").hexdigest() == previous:
+                            digest = previous
+                        stream.seek(0)
+                    put(inbox, name, stream, digest, 0o700)
             except FileNotFoundError:
                 if name != "podnet":
                     raise

@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import ssl
 import subprocess
 import sys
 from pathlib import Path
@@ -90,6 +91,36 @@ def bake_router(directory, manifest):
     target.chmod(0o700)
 
 
+def default_inputs(directory, tool_pins):
+    base = "https://github.com/PodUtils/static-pkgs/releases/download/e2fsprogs-1.47.4.2/"
+    for name in ("debugfs", "e2fsck", "resize2fs"):
+        path = directory / name
+        if not path.exists():
+            download(base + name + "-x86_64-Linux-full", path)
+        with path.open("rb") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != tool_pins[name]:
+                raise ValueError("guest filesystem tool digest mismatch: " + name)
+        path.chmod(0o700)
+    if not (directory / "proxy-ca.pem").exists():
+        # Use the dedicated snapshot's configured public trust anchor. A bundle
+        # with multiple anchors requires an explicit operator selection.
+        source = os.environ.get("SSL_CERT_FILE")
+        if not source:
+            raise ValueError("no snapshot proxy CA configured; supply --guest-inbox")
+        pem = Path(source).read_text(encoding="ascii").strip()
+        if not re.fullmatch(r"-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----", pem):
+            raise ValueError("select one public proxy CA using --guest-inbox")
+        der = ssl.PEM_cert_to_DER_cert(pem)
+        result = subprocess.run(
+            ["openssl", "x509", "-checkend", "0", "-noout", "-ext", "basicConstraints"],
+            input=pem.encode("ascii"), capture_output=True, check=True,
+        )
+        if b"CA:TRUE" not in result.stdout:
+            raise ValueError("expected a valid snapshot CA")
+        (directory / "proxy-ca.pem").write_text(pem + "\n", encoding="ascii")
+        (directory / "proxy-ca.sha256").write_text(hashlib.sha256(der).hexdigest() + "\n", encoding="ascii")
+
+
 def bake(directory):
     manifest = (directory / "kit.pin").read_text()
     entries = releases(manifest)
@@ -147,7 +178,9 @@ def serve(argv):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] == "--bake":
+    if len(sys.argv) in {3, 4} and sys.argv[1] == "--bake":
+        if len(sys.argv) == 4:
+            default_inputs(Path(sys.argv[2]), json.loads(sys.argv[3]))
         bake(Path(sys.argv[2]))
     else:
         serve(sys.argv[1:])

@@ -18,12 +18,19 @@ def read_pins():
     return entries
 
 
+def accepted(pins, key):
+    values = {pins["PIN_" + key]}
+    if key in {"SETUP_SH", "KIT_PIN"} and "PIN_" + key + "_PREVIOUS" in pins:
+        values.add(pins["PIN_" + key + "_PREVIOUS"])
+    return values
+
+
 def verify(path, expected):
     info = path.lstat()
     if not stat.S_ISREG(info.st_mode) or path.resolve(strict=True) != path or info.st_mode & 0o022:
         raise ValueError(f"unsafe guest input {path.name}")
     with path.open("rb") as f:
-        if hashlib.file_digest(f, "sha256").hexdigest() != expected:
+        if hashlib.file_digest(f, "sha256").hexdigest() not in ({expected} if isinstance(expected, str) else expected):
             raise ValueError(f"guest input digest mismatch for {path.name}")
 
 
@@ -39,4 +46,4 @@ def verify_kit(inbox, *, podnet=False):
     if podnet:
         inputs["podnet"] = "PODNET"
     for name, label in inputs.items():
-        verify(inbox / name, pins["PIN_" + label])
+        verify(inbox / name, accepted(pins, label))
