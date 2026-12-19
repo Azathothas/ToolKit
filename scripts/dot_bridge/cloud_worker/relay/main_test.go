@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -14,7 +16,15 @@ import (
 	"time"
 )
 
+func TestVerifierAndOrigin(t *testing.T) {
+	testLeaseAndOrigin(t, true)
+}
+
 func TestLeaseAndOrigin(t *testing.T) {
+	testLeaseAndOrigin(t, false)
+}
+
+func testLeaseAndOrigin(t *testing.T, useVerifier bool) {
 	const origin = "https://lease.chatgpt.site"
 	token := strings.Repeat("ab", 32)
 	if listen := os.Getenv("DBRELAY_TEST_LISTEN"); listen != "" {
@@ -28,8 +38,14 @@ func TestLeaseAndOrigin(t *testing.T) {
 	listen := addr.Addr().String()
 	addr.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestLeaseAndOrigin$")
-	cmd.Env = append(os.Environ(), "DBRELAY_TEST_LISTEN="+listen, "DBRELAY_LEASE_TOKEN="+token)
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+t.Name()+"$")
+	credential := "DBRELAY_LEASE_TOKEN=" + token
+	raw, _ := hex.DecodeString(token)
+	verifier := sha256.Sum256(raw)
+	if useVerifier {
+		credential = "DBRELAY_TOKEN_SHA256=" + hex.EncodeToString(verifier[:])
+	}
+	cmd.Env = append(os.Environ(), "DBRELAY_TEST_LISTEN="+listen, credential)
 	if err := cmd.Start(); err != nil {
 		cancel()
 		t.Fatal(err)
@@ -41,6 +57,7 @@ func TestLeaseAndOrigin(t *testing.T) {
 		status        int
 	}{
 		{"", origin, http.StatusForbidden},
+		{hex.EncodeToString(verifier[:]), origin, http.StatusForbidden},
 		{strings.Repeat("cd", 32), origin, http.StatusForbidden},
 		{token, "https://another.chatgpt.site", http.StatusForbidden},
 		{token, origin, http.StatusBadRequest}, // authenticated, without a WebSocket upgrade

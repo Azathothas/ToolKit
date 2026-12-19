@@ -5,11 +5,38 @@ import os
 import re
 import select
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
+
+
+def open_log(root, name):
+    with_directory = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    directory = os.open(root, with_directory)
+    try:
+        parent = os.fstat(directory)
+        if parent.st_uid != os.getuid() or parent.st_mode & 0o022:
+            raise ValueError("unsafe log directory")
+        flags = os.O_APPEND | os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        fd = os.open(name, flags, 0o600, dir_fd=directory)
+        try:
+            info = os.fstat(fd)
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_nlink != 1
+                or info.st_uid != os.getuid()
+                or info.st_mode & 0o077
+            ):
+                raise ValueError("unsafe lease log")
+            return os.fdopen(fd, "ab")
+        except BaseException:
+            os.close(fd)
+            raise
+    finally:
+        os.close(directory)
 
 
 def publish(path, data):
@@ -25,7 +52,22 @@ def publish(path, data):
     os.sync()
 
 
-def start(lease, origin, pid, birth):
+def listening(proc):
+    held = set()
+    for fd in (proc / "fd").iterdir():
+        try:
+            held.add(os.readlink(fd))
+        except FileNotFoundError:
+            pass
+    for table in ("tcp", "tcp6"):
+        for line in (proc / "net" / table).read_text().splitlines()[1:]:
+            f = line.split()
+            if f[3] == "0A" and int(f[1].split(":")[1], 16) == 8080 and f"socket:[{f[9]}]" in held:
+                return True
+    return False
+
+
+def start(lease, origin, pid, birth, verifier, host_port, host_pid, host_birth):
     if not re.fullmatch(r"env-[a-f0-9]{32}", lease) or not re.fullmatch(r"https://[a-z0-9-]+\.chatgpt\.site", origin):
         raise ValueError("invalid guest portal")
     root = Path("/workspace") / lease
@@ -46,6 +88,12 @@ def start(lease, origin, pid, birth):
         "-birth",
         birth,
         "-uml",
+        "-host-port",
+        host_port,
+        "-host-pid",
+        host_pid,
+        "-host-birth",
+        host_birth,
     ]
     record = root / "guest-portal.json"
     if record.is_file():
@@ -63,22 +111,16 @@ def start(lease, origin, pid, birth):
                     expected = [v.encode() for v in previous["argv"]]
                     if not owned or actual != expected or previous["argv"][4:6] != ["-lease", lease]:
                         raise ValueError("guest portal process ownership changed")
-                    if previous["argv"] == argv:
+                    if previous["argv"] == argv and previous.get("verifier") == verifier and listening(proc):
                         return
                     signal.pidfd_send_signal(fd, signal.SIGTERM)
                     if not select.select([fd], [], [], 10)[0]:
                         raise RuntimeError("guest portal did not exit")
             finally:
                 os.close(fd)
-    token_path = root / "portal-token"
-    if token_path.resolve(strict=True) != token_path:
-        raise ValueError("unsafe guest portal token file")
-    token = token_path.read_text()
-    if not re.fullmatch("[a-f0-9]{64}", token):
-        raise ValueError("invalid portal token")
-    with os.fdopen(
-        os.open(root / "portal.log", os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600), "ab"
-    ) as log:
+    if not re.fullmatch("[a-f0-9]{64}", verifier):
+        raise ValueError("invalid portal verifier")
+    with open_log(root, "portal.log") as log:
         child = subprocess.Popen(
             argv,
             stdin=subprocess.DEVNULL,
@@ -86,7 +128,7 @@ def start(lease, origin, pid, birth):
             stderr=log,
             cwd=root,
             start_new_session=True,
-            env={**os.environ, "DBRELAY_LEASE_TOKEN": token},
+            env={**os.environ, "DBRELAY_LEASE_TOKEN": "", "DBRELAY_TOKEN_SHA256": verifier},
         )
     try:
         proc = Path("/proc") / str(child.pid)
@@ -94,18 +136,9 @@ def start(lease, origin, pid, birth):
         for _ in range(100):
             if child.poll() is not None:
                 raise RuntimeError("guest portal exited before readiness")
-            held = set()
-            for fd in (proc / "fd").iterdir():
-                try:
-                    held.add(os.readlink(fd))
-                except FileNotFoundError:
-                    pass
-            for table in ("tcp", "tcp6"):
-                for line in (proc / "net" / table).read_text().splitlines()[1:]:
-                    f = line.split()
-                    if f[3] == "0A" and int(f[1].split(":")[1], 16) == 8080 and f"socket:[{f[9]}]" in held:
-                        publish(record, json.dumps(dict(pid=child.pid, birth=started, argv=argv)).encode())
-                        return
+            if listening(proc):
+                publish(record, json.dumps(dict(pid=child.pid, birth=started, argv=argv, verifier=verifier)).encode())
+                return
             time.sleep(0.1)
         raise RuntimeError("guest portal did not bind its listener")
     except BaseException:

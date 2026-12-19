@@ -15,6 +15,7 @@ KIT = Path(__file__).with_name("guest_kit")
 FILES = (
     "release_cache.py",
     "endpoint.py",
+    "portal.py",
     "guest-up",
     "guest_up.py",
     "sizing.py",
@@ -111,6 +112,7 @@ def command(manager, args):
         access(manager, worker, row)
         opts = []
         if args.guest_action in ("stop", "kill", "restart"):
+            member["guest_stopped"] = True
             member["admission"] = "incomplete"
             member["admission_revision"] = member.get("admission_revision", 0) + 1
             for key in ("proof", "tickets", "routes", "checks"):
@@ -133,7 +135,10 @@ def command(manager, args):
             previous = member.get("uml_identity")
             require(previous in (None, observed), "The recorded UML identity changed.")
             member["uml_identity"] = observed
+            if args.guest_action in ("up", "restart"):
+                member["guest_stopped"] = False
             if data.get("network") in {"passt", "podnet"}:
+                member["guest_engine"] = data.get("engine", "inproc")
                 member["guest_net"] = data["network"]
             manager._store(worker, row)
             data = {k: v for k, v in data.items() if k not in {"machine_id", "host_key"}}
@@ -240,6 +245,7 @@ def setup(manager, worker, row, platform_key):
         member.pop("routes", None)
         member["admission_revision"] = member.get("admission_revision", 0) + 1
     member["ssh"] = listener
+    member["guest_engine"] = data.get("engine", "inproc")
     member["guest_net"] = data["network"]
     member["portal_host_key"] = platform_key
     manager._store(worker, row)
@@ -367,60 +373,3 @@ print(json.dumps(tools))
             for n in names
         },
     }
-
-
-def portal_token_file(manager, worker, row, token):
-    import secrets
-
-    local(manager, worker, row)
-    temp = ".portal-token-" + secrets.token_hex(16)
-    root = "/workspace/" + handle_of(worker)
-    flags = """
-import os,sys
-from pathlib import Path
-root=Path(sys.argv[1])
-if root.resolve(strict=True)!=root or root.stat().st_uid!=os.getuid() or root.stat().st_mode & 0o077:
-    raise ValueError("invalid portal lease directory")
-"""
-    execute(
-        manager,
-        row,
-        [
-            "python3",
-            "-IB",
-            "-c",
-            flags + "\nos.close(os.open(root/sys.argv[2],os.O_WRONLY|os.O_NOFOLLOW|os.O_CREAT|os.O_EXCL,0o600))",
-            root,
-            temp,
-        ],
-        15,
-    )
-    verify = """
-import hashlib,stat
-part=root/sys.argv[2]
-try:
-    with os.fdopen(os.open(part,os.O_RDONLY|os.O_NOFOLLOW),"rb") as f:
-        info=os.fstat(f.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1: raise ValueError("unsafe token file")
-        os.fchmod(f.fileno(),0o600)
-        if hashlib.sha256(f.read(65)).hexdigest()!=sys.argv[3] or info.st_size!=64: raise ValueError("invalid token")
-        os.fsync(f.fileno())
-    os.replace(part,root/"portal-token")
-    os.sync()
-finally: part.unlink(missing_ok=True)
-"""
-    try:
-        manager.service.write_file(row["environment_id"], root + "/" + temp, token.encode("ascii"))
-        execute(
-            manager,
-            row,
-            ["python3", "-IB", "-c", flags + verify, root, temp, hashlib.sha256(token.encode()).hexdigest()],
-            30,
-        )
-    finally:
-        execute(
-            manager,
-            row,
-            ["python3", "-IB", "-c", flags + "\n(root/sys.argv[2]).unlink(missing_ok=True)", root, temp],
-            15,
-        )

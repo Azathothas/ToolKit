@@ -4,6 +4,7 @@ package main
 import (
 	"bufio"
 	"crypto/sha1"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/binary"
@@ -200,12 +201,23 @@ func wsServe(args []string) {
 	certifiedBirth := fs.String("birth", "", "lease daemon start time certified by the PC (required)")
 	origin := fs.String("origin", "", "exact owner portal origin")
 	uml := fs.Bool("uml", false, "use the certified UML guest router on loopback port 2022")
+	hostPort := fs.Int("host-port", 0, "optional certified container sshd port")
+	hostPID := fs.Int("host-pid", 0, "certified container sshd pid")
+	hostBirth := fs.String("host-birth", "", "certified container sshd start time")
 	fs.Parse(args)
 	if !leaseName.MatchString(*lease) || *certified < 1024 || *certified > 65535 || *certifiedPid < 1 ||
 		*certifiedBirth == "" || fs.NArg() != 0 {
 		log.Fatal("ws-serve requires a lease handle and its certified port, pid and birth")
 	}
-	token, err := hex.DecodeString(strings.TrimSpace(os.Getenv("DBRELAY_LEASE_TOKEN")))
+	verifier := os.Getenv("DBRELAY_TOKEN_SHA256")
+	rawToken := os.Getenv("DBRELAY_LEASE_TOKEN")
+	if verifier != "" && rawToken != "" {
+		log.Fatal("conflicting lease token configuration")
+	}
+	token, err := hex.DecodeString(strings.TrimSpace(rawToken))
+	if verifier != "" {
+		token, err = hex.DecodeString(verifier)
+	}
 	os.Unsetenv("DBRELAY_LEASE_TOKEN")
 	if err != nil || len(token) != 32 || !regexp.MustCompile(`^https://[a-z0-9-]+\.chatgpt\.site$`).MatchString(*origin) {
 		log.Fatal("ws-serve requires the lease token and exact portal origin")
@@ -217,6 +229,12 @@ func wsServe(args []string) {
 	slots := make(chan struct{}, 4)
 	http.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
 		provided, err := hex.DecodeString(r.Header.Get("X-Dot-Lease-Token"))
+		if verifier != "" && len(provided) == 32 {
+			digest := sha256.Sum256(provided)
+			provided = digest[:]
+		} else if verifier != "" {
+			err = errors.New("invalid lease credential")
+		}
 		if err != nil || subtle.ConstantTimeCompare(provided, token) != 1 || r.Header.Get("Origin") != *origin {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
@@ -248,7 +266,21 @@ func wsServe(args []string) {
 			http.Error(w, "hijack", http.StatusInternalServerError)
 			return
 		}
-		up, err := dial(*lease, certifiedDaemon{*certified, *certifiedPid, *certifiedBirth})
+		target := certifiedDaemon{*certified, *certifiedPid, *certifiedBirth}
+		connect := dial
+		switch r.Header.Get("X-Dot-Plane") {
+		case "":
+		case "host":
+			if !*uml || *hostPort == 0 {
+				http.Error(w, "host unavailable", http.StatusForbidden)
+				return
+			}
+			connect, target = dialLease, certifiedDaemon{*hostPort, *hostPID, *hostBirth}
+		default:
+			http.Error(w, "invalid plane", http.StatusBadRequest)
+			return
+		}
+		up, err := connect(*lease, target)
 		if err != nil {
 			http.Error(w, "target", http.StatusBadGateway)
 			return

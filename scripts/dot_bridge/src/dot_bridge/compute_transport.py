@@ -47,13 +47,17 @@ def port_number(row):
     return port
 
 
-def portal_socket(asb, origin, token, *, connector=connect):
+def portal_socket(asb, origin, token, *, connector=connect, host_plane=False):
     """One WebSocket to the lease relay. The portal session uses only the account bearer."""
     cookie = session_cookie(asb, origin)
     return connector(
         origin.replace("https://", "wss://", 1) + "/ws",
         origin=origin,
-        additional_headers={"Cookie": "__Host-portals_native_0=" + cookie, "X-Dot-Lease-Token": token},
+        additional_headers={
+            "Cookie": "__Host-portals_native_0=" + cookie,
+            "X-Dot-Lease-Token": token,
+            **({"X-Dot-Plane": "host"} if host_plane else {}),
+        },
         compression=None,
         max_size=4 << 20,
         open_timeout=15,

@@ -85,7 +85,7 @@ def identity(home, worker):
 
 
 def pin(home, worker, alias, public):
-    require(alias in (worker, worker + "-tailnet"), "Invalid lease host alias.")
+    require(alias in (worker, worker + "-tailnet", worker + "-host"), "Invalid lease host alias.")
     fingerprint(public)
     with directory(home, worker) as parent:
         try:
@@ -107,7 +107,9 @@ def read_pins(parent):
     result = {}
     for row in rows.decode("ascii").splitlines():
         alias, _, public = row.partition(" ")
-        require(re.fullmatch(r"env-[a-f0-9]{32}(?:-tailnet)?", alias) and alias not in result, "Invalid host alias.")
+        require(
+            re.fullmatch(r"env-[a-f0-9]{32}(?:-tailnet|-host)?", alias) and alias not in result, "Invalid host alias."
+        )
         fingerprint(public)
         result[alias] = public
     return result

@@ -1,6 +1,7 @@
 """Provision and connect to a lease-owned daemon using its independently observed host identity."""
 
 import contextvars
+import hashlib
 import json
 import os
 import re
@@ -245,8 +246,12 @@ def setup(manager, worker, row):
         platform_key = access(manager, worker, row, refresh_guest=True)
         from . import compute_guest
 
-        return compute_guest.setup(manager, worker, row, platform_key)
-    platform_key = access(manager, worker, row)
+        compute_guest.setup(manager, worker, row, platform_key)
+        return setup_container(manager, worker, row, platform_key, host_plane=True)
+    return setup_container(manager, worker, row, access(manager, worker, row))
+
+
+def setup_container(manager, worker, row, platform_key, *, host_plane=False):
     public = compute_keys.identity(manager.home, worker)
     receipt = json.loads(shell(manager, row, ["sh", "-c", START, "_", worker, public]))
     host = receipt["host_key"]
@@ -259,12 +264,13 @@ def setup(manager, worker, row):
     require(len(verified) >= 2 and verified[1] == host_pin, "Independent lease host-key check failed.")
     port = receipt.get("port")
     require(type(port) is int and 1024 <= port <= 65535, "Invalid lease daemon port.")
-    seen = identity(manager, {**row, "compute": {**row["compute"], "ssh": {"port": port}}}, worker)
+    control = {k: v for k, v in row["compute"].items() if k != "guest_options"}
+    seen = identity(manager, {**row, "compute": {**control, "ssh": {"port": port}}}, worker)
     require(seen.get("host_fingerprint") == host_pin, "Lease host key changed during setup.")
     boot = receipt.get("boot_id")
     require(isinstance(boot, str) and boot and boot == seen.get("boot_id"), "Guest boot identity unverified.")
     local(manager, worker, row)
-    compute_keys.pin(manager.home, worker, worker, host)
+    compute_keys.pin(manager.home, worker, worker + ("-host" if host_plane else ""), host)
     require(type(seen.get("pid")) is int and isinstance(seen.get("birth"), str), "Lease daemon process unverified.")
     observed = {
         "port": port,
@@ -276,9 +282,13 @@ def setup(manager, worker, row):
         "birth": seen["birth"],
     }
     row["compute"]["platform_port22_wildcard"] = seen.get("platform_port22_wildcard")
-    previous = row["compute"].get("ssh")
+    field = "host_ssh" if host_plane else "ssh"
+    previous = row["compute"].get(field)
+    if host_plane and previous:
+        require(previous["host_key"] == host, "Container SSH key changed.")
+        previous = None
     require(previous is None or all(previous.get(k) == v for k, v in observed.items()), "Lease SSH identity changed.")
-    row["compute"]["ssh"] = {**(previous or {}), **observed}
+    row["compute"][field] = {**(previous or {}), **observed}
     manager._store(worker, row)
 
 
@@ -295,11 +305,7 @@ def start_portal(manager, worker, row):
             with directory.stage("portal-token", token.encode(), overwrite=False) as (publish, _):
                 publish()
     require(re.fullmatch("[0-9a-f]{64}", token), "Invalid lease token.")
-    if "guest_options" in row["compute"]:
-        from .compute_guest import portal_token_file
-
-        portal_token_file(manager, worker, row, token)
-    else:
+    if "guest_options" not in row["compute"]:
         write_guest(manager, row, f"{guest_home(manager, row)}/{LEASE_DIR}/{worker}/portal-token", token.encode())
     port = compute_transport.port_number(row)
     info = row["compute"]["ssh"]
@@ -318,6 +324,10 @@ def start_portal(manager, worker, row):
                 url,
                 str(info["pid"]),
                 info["birth"],
+                hashlib.sha256(bytes.fromhex(token)).hexdigest(),
+                str(row["compute"]["host_ssh"]["port"]),
+                str(row["compute"]["host_ssh"]["pid"]),
+                row["compute"]["host_ssh"]["birth"],
             ],
             30,
         )
@@ -334,7 +344,7 @@ SUFFIX = ".dbr"
 
 
 def handle_of(host):
-    """A lease handle from `env-â€¦` or `env-â€¦.dbr` (the ssh_config host form)."""
+    """A lease handle from `env-Ã¢â‚¬Â¦` or `env-Ã¢â‚¬Â¦.dbr` (the ssh_config host form)."""
     name = host[: -len(SUFFIX)] if isinstance(host, str) and host.endswith(SUFFIX) else host
     require(isinstance(name, str) and re.fullmatch(r"env-[a-f0-9]{32}", name), "Invalid compute host.")
     return name
@@ -343,10 +353,22 @@ def handle_of(host):
 GUEST_NAME = re.compile(r"[1-9][0-9]*v[0-9]+g[1-9][0-9]*d-dots-draft-[0-9]{17}")
 
 
+HUMAN_ALIAS = re.compile(r"[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?")
+
+
+def valid_alias(value):
+    return isinstance(value, str) and HUMAN_ALIAS.fullmatch(value) and not value.startswith("env-")
+
+
 def guest_aliases(rows):
     result = {}
     for handle, row in rows.items():
-        name = ((row.get("compute") or {}).get("uml_identity") or {}).get("name")
+        member = row.get("compute") or {}
+        alias = (member.get("guest_options") or {}).get("alias")
+        if alias is not None:
+            require(valid_alias(alias) and alias not in result, "Invalid or ambiguous compute alias.")
+            result[alias] = handle_of(handle)
+        name = (member.get("uml_identity") or {}).get("name")
         if isinstance(name, str) and len(name) <= 63 and GUEST_NAME.fullmatch(name):
             require(name not in result, "Ambiguous guest name.")
             result[name] = handle_of(handle)
@@ -355,7 +377,7 @@ def guest_aliases(rows):
 
 def resolve_handle(manager, host):
     value = host.removesuffix(SUFFIX) if isinstance(host, str) else ""
-    if GUEST_NAME.fullmatch(value):
+    if GUEST_NAME.fullmatch(value) or valid_alias(value):
         worker = guest_aliases(manager.records()).get(value)
         require(worker, "Unknown guest name.")
         return worker
@@ -406,7 +428,7 @@ def ticket(token):
         _TICKET.reset(reset)
 
 
-def proxy(manager, host):
+def proxy(manager, host, *, host_plane=False):
     """Body of `compute proxy HOST`: bridge this process's stdio to the lease relay over the portal."""
     from .compute_admission import authorize
 
@@ -415,7 +437,11 @@ def proxy(manager, host):
     require(isinstance(info.get("origin"), str), "Lease portal is not started.")
     with compute_keys.directory(manager.home, worker) as directory:
         token = portal_token(directory)
-    ws = compute_transport.portal_socket(manager.asb, info["origin"], token)
+    if host_plane:
+        require(row["compute"].get("host_ssh"), "Container plane has no certified listener.")
+        ws = compute_transport.portal_socket(manager.asb, info["origin"], token, host_plane=True)
+    else:
+        ws = compute_transport.portal_socket(manager.asb, info["origin"], token)
     compute_transport.pump(ws, *compute_transport.stdio())
 
 
@@ -465,27 +491,31 @@ def ssh_config(home, rows=None):
     )
 
 
-def ssh(manager, worker, row, route, command, *, tty=False, identity=None, **kwargs):
+def ssh(manager, worker, row, route, command, *, tty=False, identity=None, host_plane=False, **kwargs):
     """Run one fresh OpenSSH process. Caller verifies admission and handles a failed preflight separately."""
-    argv, env = ssh_invocation(manager, worker, row, route, command, tty=tty, identity=identity)
+    argv, env = ssh_invocation(
+        manager, worker, row, route, command, tty=tty, identity=identity, **({"host_plane": True} if host_plane else {})
+    )
     if env is not None:
         kwargs["env"] = env
     return subprocess.run(argv, **kwargs)
 
 
-def ssh_invocation(manager, worker, row, route, command, *, tty=False, identity=None):
+def ssh_invocation(manager, worker, row, route, command, *, tty=False, identity=None, host_plane=False):
     """The OpenSSH argv and environment (None: inherit) for one compute session."""
     require(route in compute_transport.ROUTES, "Unverified compute SSH route.")
-    if route not in compute_transport.ENABLED:
+    enrolled = route == "tailnet" and row["compute"].get("guest_node", {}).get("node_sha")
+    if route not in compute_transport.ENABLED and not enrolled:
         raise BridgeError(
             "This compute route is not available in this release.",
             code="route_not_enabled",
             details={"reason": "route_not_enabled", "route": route},
         )
-    info = row["compute"]["ssh"]
+    info = row["compute"]["host_ssh" if host_plane else "ssh"]
+    alias = worker + ("-host" if host_plane else "")
     with compute_keys.directory(manager.home, worker) as directory:
         known = compute_keys.read_pins(directory)
-        require(known.get(worker) == info["host_key"], "Local SSH pin differs from lease.")
+        require(known.get(alias) == info["host_key"], "Local SSH pin differs from lease.")
         client = directory.path / "client"
     host = worker + SUFFIX
     base = dot_bridge_argv(manager.home)
@@ -511,6 +541,22 @@ def ssh_invocation(manager, worker, row, route, command, *, tty=False, identity=
         "UpdateHostKeys=no",
         "LogLevel=ERROR",
     ]
+    if host_plane:
+        require(route == "portal", "Container sessions require the owner portal.")
+        options[0] = "ProxyCommand=" + proxy_command([*base, "compute", "proxy", host, "--host"])
+    if enrolled or host_plane:
+        from .compute_guest_tailnet import ssh_target
+
+        if enrolled:
+            host = ssh_target(manager, row["compute"])
+        path = (client.parent / "known_hosts").as_posix()
+        require('"' not in path, "Cannot quote the local SSH pin file.")
+        options = [
+            f'UserKnownHostsFile="{path.replace("%", "%%")}"',
+            "HostKeyAlias=" + alias,
+            *(["Port=2222"] if enrolled else [options[0]]),
+            *options[3:],
+        ]
     argv = [compute_keys.binary("ssh"), "-F", "none", "-tt" if tty else "-T"]
     for option in options:
         argv.extend(["-o", option])
