@@ -77,7 +77,13 @@ def test_enroll_sends_only_a_one_use_key_to_the_guest_stdin(monkeypatch, persist
     )
     api = service.require_api.return_value
     api.tagged_devices.return_value = []
-    api.mint_key.return_value = ("test-key-id", "fixture-single-use")
+    def scoped_mint(tag, **options):
+        assert tag == "tag:compute"
+        if options.get("enrollment_id") and not persistent:
+            raise PermissionError("attribute scope unavailable")
+        return "test-key-id", "fixture-single-use"
+
+    api.mint_key.side_effect = scoped_mint
     service._confirm_owned.return_value = True
     monkeypatch.setattr(node, "workers", lambda manager: service)
     monkeypatch.setattr(node, "local", lambda *a, **kw: None)
@@ -96,7 +102,9 @@ def test_enroll_sends_only_a_one_use_key_to_the_guest_stdin(monkeypatch, persist
     manager = Mock()
     row = {"compute": {"uml_identity": {"name": NAME}, "guest_options": {"persistent": persistent}}}
     assert node.enroll(manager, HANDLE, row, "portal") == "joined"
-    assert api.mint_key.call_args.kwargs["enrollment_id"] == row["compute"]["guest_node"]["enrollment_id"]
+    marker = api.mint_key.call_args.kwargs.get("enrollment_id")
+    assert bool(marker) == persistent
+    assert marker == row["compute"]["guest_node"].get("enrollment_id")
     assert api.mint_key.call_args.kwargs["persistent"] is persistent
     assert len([1 for argv, stdin in calls if stdin == b"fixture-single-use"]) == 1
     assert all("fixture-single-use" not in str(argv) for argv, stdin in calls)

@@ -1371,6 +1371,10 @@ class TailnetWorkers:
         node_sha, host_sha = record.get("node_sha"), record.get("host_sha")
         if not node_sha and not host_sha:
             return {"deleted": 0, "verified_gone": None}
+        # A compute receipt binds the raw stable ID to its hash. Its hostname can change.
+        device = record.get("device_ref")
+        if isinstance(device, str) and device and sha(device) == node_sha:
+            host_sha = None
         tag = record.get("tag") or self.config.tag
         if not self._can_manage_tag(tag):
             raise TailnetUnavailable(

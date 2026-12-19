@@ -132,7 +132,7 @@ def enroll(manager, worker, row, route):
         )
     local(manager, worker, row)
     record = {
-        "enrollment_id": secrets.token_hex(16),
+        "enrollment_id": secrets.token_hex(16) if persistent else None,
         "delivery": "not_dispatched",
         "host_sha": tw.sha(host),
         "tag": cfg.tag,
@@ -225,50 +225,53 @@ def prepare_route(manager, worker, row, route):
 
 def retire(manager, worker, row, *, terminal=False):
     record = row["compute"].get("guest_node")
-    if not record or record.get("verified_gone"):
+    if not record:
         return
+    device = record.get("device_ref")
+    if record.get("verified_gone"):
+        if isinstance(device, str) and device and tw.sha(device) == record.get("node_sha"):
+            return
+        # Older clients also wrote this receipt after an empty hostname search.
+        local(manager, worker, row, retiring=True)
+        record.pop("verified_gone")
+        manager._store(worker, row)
     local(manager, worker, row, retiring=True)
+    if record.get("delivery") == "not_dispatched" and not (device or record.get("node_sha")):
+        # No key was sent. Retirement needs no device operation or absence receipt.
+        return
     service = workers(manager)
     service.require_api()
-    # An ambiguous join retains its lease and requires an exact node receipt before any destructive operation.
+    api = service.api
     if not record.get("node_sha"):
-        devices = service.api.tagged_devices(record["tag"])
-        matches = [d for d in devices if tw.sha(d.get("hostname") or "") == record["host_sha"]]
-        if record.get("enrollment_id") and record.get("delivery") != "not_dispatched":
-            # A renamed node may have disappeared from the name search while its stable ID is still live.
-            owned = [
-                tw._device_id(d)
-                for d in devices
-                if service.api.enrollment_id(tw._device_id(d)) == record["enrollment_id"]
-            ]
+        marker = record.get("enrollment_id")
+        if marker:
+            devices = api.tagged_devices(record["tag"])
+            owned = [tw._device_id(d) for d in devices if api.enrollment_id(tw._device_id(d)) == marker]
             require(len(owned) == 1, "Guest enrollment attribute unconfirmed.")
-            record.update(node_sha=tw.sha(owned[0]), device_ref=owned[0])
-            manager._store(worker, row)
-        elif record.get("delivery") == "not_dispatched":
-            require(not matches, "Unattributed guest hostname is already present.")
-        elif matches:
-            require(not terminal, "Legacy guest enrollment has no independent device receipt.")
+            device = owned[0]
+        elif record.get("delivery") == "pending" and record.get("persistent") is False and not terminal:
+            # The unmarked ephemeral request can recover its ID from the owned guest.
             from .compute_guest import direct
 
             reply = direct(manager, row, ["sh", "-c", '"$HOME/.dtn/bin/tailscale" status --json'])
             require(reply.get("exit_code") == 0, "Unsettled guest enrollment. Verify the original node id.")
-            node = tw._self_facts(json.loads(reply["stdout"]))["node_id"]
+            facts = tw._self_facts(json.loads(reply["stdout"]))
+            device = facts["node_id"]
             require(
-                node and len(matches) == 1 and tw._device_id(matches[0]) == node, "Guest node identity unconfirmed."
+                device and facts["tags"] == [record["tag"]]
+                and any(tw._device_id(d) == device for d in api.tagged_devices(record["tag"])),
+                "Guest node identity unconfirmed.",
             )
-            record.update(node_sha=tw.sha(node), device_ref=node)
-            manager._store(worker, row)
         else:
-            require(not terminal, "Unattributed legacy enrollment requires a device receipt.")
-            require(time.time() > record["key_expires"], "Await expiry of the pending single-use guest key.")
-    if record.get("node_sha"):
-        device = record.get("device_ref")
-        require(isinstance(device, str) and tw.sha(device) == record["node_sha"], "Guest device reference changed.")
-        receipt = service._delete_node(record)
-        require(
-            receipt.get("verified_gone") is True and service.api.device_status(device) == 404,
-            "Guest device removal unverified.",
-        )
+            require(False, "Unattributed guest enrollment requires a device receipt.")
+        record.update(node_sha=tw.sha(device), device_ref=device)
+        manager._store(worker, row)
+    require(isinstance(device, str) and device and tw.sha(device) == record["node_sha"], "Guest device reference changed.")
+    receipt = service._delete_node(record)
+    require(
+        receipt.get("verified_gone") is True and service.api.device_status(device) == 404,
+        "Guest device removal unverified.",
+    )
     local(manager, worker, row, retiring=True)
     record["verified_gone"] = True
     manager._store(worker, row)
