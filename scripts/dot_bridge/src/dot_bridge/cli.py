@@ -1694,6 +1694,7 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
         "configured": False,
         "default_provider": None,
     }
+    prov_entry = None
     if config_toml.is_file():
         try:
             parsed = tomllib.loads(config_toml.read_text(encoding="utf-8-sig"))
@@ -1729,6 +1730,10 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
         except (OSError, tomllib.TOMLDecodeError) as exc:
             mcp_status["error"] = str(exc)
             issues.append(f"Invalid config.toml: {exc}")
+    from .install_mcp import provider_name_advice
+
+    if advice := provider_name_advice(pctx.codex_home, prov_entry):
+        (issues if isinstance(prov_entry, dict) else advisories).append(advice)
     from .documentation import inspect_docs
     from .hosts import inspect_hosts, skill_advisories, skill_repair, skill_status
 
