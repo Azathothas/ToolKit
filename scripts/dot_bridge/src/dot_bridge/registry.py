@@ -1364,6 +1364,9 @@ FAILURES = {
     "room_failed": Failure("other", "http_server", "Inspect the redacted cause and operation status before retrying."),
     "room_forbidden": Failure("other", "backend", "Check the selected account and room sharing permissions."),
     "room_not_found": Failure("other", "backend", "Check the Dot identity and room access for this profile."),
+    "room_outcome_uncertain": Failure(
+        "other", "room_outcome", "Read recent room messages before retrying. The turn was not certified."
+    ),
     "room_send_uncertain": Failure("other", "backend", "Read recent room messages before sending again."),
     "room_temporarily_unavailable": Failure(
         "other", "backend", "Inspect the redacted cause and operation status before retrying."

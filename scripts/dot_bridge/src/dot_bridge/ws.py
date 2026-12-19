@@ -29,12 +29,12 @@ import time
 import urllib.parse
 from collections import deque
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from websockets.exceptions import ConnectionClosed, WebSocketException
 
-from . import dot_limits, faults, wire
+from . import faults, room_outcome, wire
 from .auth import AccountPin
 from .backend import (
     CHATGPT_ORIGIN,
@@ -43,7 +43,6 @@ from .backend import (
     DotsBackendClient,
     RoomSendUncertainError,
     dot_display_label,
-    room_message_time,
 )
 from .errors import BackendError, BridgeError, ValidationError, redact_text
 from .messages import is_from_dot, normalize_message
@@ -253,6 +252,8 @@ class PushEvent:
     subscription_id: str | None = None
     revision: int | None = None
     recovered: bool | None = None
+    # False on every event of a decoded frame but its last: consumers classify a frame as a whole.
+    batch_end: bool = field(default=True, compare=False)
 
 
 def build_celsius_subscribe_batch(
@@ -407,15 +408,14 @@ def parse_ws_frames(raw: str | bytes, *, backend=None) -> list[PushEvent]:
         parsed = json.loads(text)
     except ValueError:
         return []
+    events: list[PushEvent] = []
     if isinstance(parsed, list):
-        events: list[PushEvent] = []
         for item in parsed:
             if isinstance(item, dict):
                 events.extend(_parse_single_frame_obj(item, backend=backend))
-        return events
-    if isinstance(parsed, dict):
-        return _parse_single_frame_obj(parsed, backend=backend)
-    return []
+    elif isinstance(parsed, dict):
+        events = _parse_single_frame_obj(parsed, backend=backend)
+    return [replace(ev, batch_end=False) for ev in events[:-1]] + events[-1:]
 
 
 def parse_ws_frame(raw: str | bytes) -> PushEvent | None:
@@ -664,111 +664,6 @@ class DotsWsClient:
             flush_room_drift(getattr(self.backend.auth, "codex_home", None))
 
 
-def _matches_turn(
-    message: dict[str, Any],
-    root: str,
-    accepted: set[str],
-    *,
-    scoped: bool,
-    legacy_direct: bool,
-) -> bool:
-    target = message.get("reply_to")
-    parents = [message.get("reply_to_message_id")]
-    roots = [message.get("reply_root_message_id"), message.get("root_message_id")]
-    if isinstance(target, dict):
-        parents.extend((target.get("message_id"), target.get("id")))
-        roots.extend((target.get("reply_root_message_id"), target.get("root_message_id")))
-    else:
-        parents.append(target)
-    # Never let one spelling silently override a contradictory reference.
-    parent = next((p for p in parents if p), None)
-    named_root = next((r for r in roots if r), None)
-    if any(p and p != parent for p in parents) or any(r and r != named_root for r in roots):
-        return False
-    if parent is None:
-        return named_root == root or (not scoped and named_root is None)
-    if parent == root:
-        # Legacy callers may send a direct reply inside an older thread.
-        return named_root in (None, root) or legacy_direct
-    return isinstance(parent, str) and parent in accepted and named_root == root
-
-
-def _turn_messages(
-    rows: list[dict[str, Any]],
-    after: str,
-    author_map: dict[str, str],
-    dot_name: str,
-    *,
-    waiting: bool = False,
-    reply_root_message_id: str | None = None,
-) -> list[dict[str, Any]]:
-    """Resolve the chain anew on each read, in creation order across all pages."""
-    created = ROOM_MESSAGE_FIELDS["created_at"]
-    accepted: set[str] = set()
-    kept = []
-    started = False
-    scoped = reply_root_message_id is not None
-    for row in sorted((m for m in rows if isinstance(m, dict)), key=lambda m: room_message_time(m.get(created))):
-        if row.get("deleted_at"):
-            continue
-        from_dot = is_from_dot(row, author_map, dot_name)
-        if not from_dot and row.get("role") != "system":
-            break
-        if not from_dot and not waiting:
-            continue
-        if not _matches_turn(
-            row,
-            reply_root_message_id or after,
-            accepted,
-            scoped=scoped,
-            legacy_direct=waiting and not scoped and not started,
-        ):
-            # A scoped search can encounter another thread before its first reply.
-            if not from_dot or (waiting and not started):
-                continue
-            break
-        kept.append(row)
-        if from_dot:
-            started = True
-            mid = row.get("id")
-            if isinstance(mid, str) and mid.strip():
-                accepted.add(mid)
-    return kept
-
-
-@dataclass(frozen=True)
-class _PushNotice:
-    code: str
-    references: dict[str, Any]
-
-
-def _push_notice(ev: PushEvent) -> _PushNotice:
-    message = ev.payload.get("message")
-    message = message if isinstance(message, dict) else ev.payload
-    refs = {
-        key: message[key]
-        for key in ("reply_to", "reply_to_message_id", "reply_root_message_id", "root_message_id")
-        if key in message
-    }
-    return _PushNotice(ev.server_notice, refs)
-
-
-def _post_notices(messages, pushes, root, *, legacy_direct=False):
-    accepted = {m["id"] for m in messages if m.get("is_from_dot") and isinstance(m.get("id"), str)}
-    push_codes = [
-        notice.code
-        for notice in pushes
-        if _matches_turn(notice.references, root, accepted, scoped=False, legacy_direct=legacy_direct)
-    ]
-    # A GET can repeat a push or contain several distinct messages with the same notice.
-    message_codes = [m["server_notice"] for m in messages if m.get("server_notice")]
-    return [code for code in dict.fromkeys(push_codes) if code not in message_codes] + message_codes
-
-
-def primary_room_notice(codes):
-    return dot_limits.DAILY if dot_limits.DAILY in codes else next(iter(codes), None)
-
-
 def wait_for_dot_reply(
     backend: DotsBackendClient,
     *,
@@ -788,26 +683,74 @@ def wait_for_dot_reply(
     min_poll_interval: float = DEFAULT_MIN_POLL_INTERVAL,
     sleep_fn: Callable[[float], None] | None = None,
     telemetry_out: dict[str, Any] | None = None,
+    turn_post_id: str | None = None,
+    evidence: room_outcome.TurnEvidence | None = None,
 ) -> list[dict[str, Any]]:
-    """Wait for a Dot reply newer than `after`, preferring WS push with reconnect + polling fallback."""
+    """Wait for a Dot reply newer than `after`, preferring WS push with reconnect + polling fallback.
+
+    `after` is the pagination cursor. `turn_post_id` is the post whose turn this is (default: the reply
+    root, else `after`). A caller reading one turn across several waits passes the same `evidence`.
+    `telemetry_out` receives the shared verdict: `server_notice`, `server_notices` and `outcome`.
+    """
+    if evidence is None:
+        evidence = room_outcome.TurnEvidence(turn_post_id or reply_root_message_id or after)
+    try:
+        return _wait_for_dot_reply(
+            backend,
+            dot=dot,
+            room_id=room_id,
+            after=after,
+            wait_seconds=wait_seconds,
+            reply_root_message_id=reply_root_message_id,
+            names=names,
+            cancel_event=cancel_event,
+            on_progress=on_progress,
+            ws_client=ws_client,
+            use_websocket=use_websocket,
+            max_ws_reconnects=max_ws_reconnects,
+            initial_poll_interval=initial_poll_interval,
+            max_poll_interval=max_poll_interval,
+            min_poll_interval=min_poll_interval,
+            sleep_fn=sleep_fn,
+            telemetry_out=telemetry_out,
+            evidence=evidence,
+        )
+    finally:
+        if telemetry_out is not None:
+            verdict = evidence.outcome()
+            telemetry_out["outcome"] = verdict.kind
+            if verdict.notices:
+                telemetry_out["server_notices"] = list(verdict.notices)
+                telemetry_out["server_notice"] = verdict.primary
+
+
+def _wait_for_dot_reply(
+    backend: DotsBackendClient,
+    *,
+    dot: dict[str, Any],
+    room_id: str,
+    after: str,
+    wait_seconds: float,
+    reply_root_message_id: str | None,
+    names: dict[str, str] | None,
+    cancel_event: threading.Event | None,
+    on_progress: Callable[[str, dict[str, Any]], None] | None,
+    ws_client: DotsWsClient | None,
+    use_websocket: bool,
+    max_ws_reconnects: int,
+    initial_poll_interval: float,
+    max_poll_interval: float,
+    min_poll_interval: float,
+    sleep_fn: Callable[[float], None] | None,
+    telemetry_out: dict[str, Any] | None,
+    evidence: room_outcome.TurnEvidence,
+) -> list[dict[str, Any]]:
     author_map = names if names is not None else backend.get_room_authors(room_id, dot)
     dot_name = dot_display_label(dot)
     deadline = time.monotonic() + max(0.0, float(wait_seconds))
     sleeper = sleep_fn or time.sleep
 
-    pushes: list[_PushNotice] = []
-
     current: list[dict[str, Any]] = []
-
-    def record_notices(messages):
-        if telemetry_out is not None:
-            codes = _post_notices(
-                messages, pushes, reply_root_message_id or after, legacy_direct=reply_root_message_id is None
-            )
-            if codes:
-                observed = telemetry_out.setdefault("server_notices", [])
-                observed.extend(code for code in codes if code not in observed)
-                telemetry_out["server_notice"] = primary_room_notice(observed)
 
     def _check_messages(*, initial=False) -> tuple[bool, list[dict[str, Any]]]:
         # Only a deliberate zero-wait probe may read without a deadline.
@@ -818,12 +761,16 @@ def wait_for_dot_reply(
         if reply_root_message_id is not None:
             options["reply_root_message_id"] = reply_root_message_id
         raw_items = backend.read_all_after(room_id, after, **options)
-        raw_items = _turn_messages(
-            raw_items, after, author_map, dot_name, waiting=True, reply_root_message_id=reply_root_message_id
+        raw_items = evidence.select(
+            raw_items,
+            author_map,
+            dot_name,
+            waiting=True,
+            scoped=reply_root_message_id is not None,
+            from_dot=is_from_dot,
         )
         replied = any(is_from_dot(m, author_map, dot_name) for m in raw_items)
         normalized = [normalize_message(m, author_map, dot_name=dot_name) for m in raw_items]
-        record_notices(normalized)
         return replied, normalized
 
     replied, current = _check_messages(initial=True)
@@ -833,6 +780,7 @@ def wait_for_dot_reply(
     if use_websocket:
         client = ws_client or DotsWsClient(backend)
         last_offset: str | int | None = None
+        changed = False
         for attempt in range(max(0, max_ws_reconnects) + 1):
             remaining = deadline - time.monotonic()
             if remaining <= 0.05 or (cancel_event is not None and cancel_event.is_set()):
@@ -850,16 +798,17 @@ def wait_for_dot_reply(
                         last_offset = ev.offset
                     if cancel_event is not None and cancel_event.is_set():
                         return current
+                    if telemetry_out is not None and ev.is_throttled:
+                        telemetry_out["is_throttled"] = True
                     if ev.room_id and ev.room_id != room_id:
+                        if ev.batch_end and changed:
+                            changed = False
+                            replied, current = _check_messages()
+                            if replied:
+                                return current
                         continue
-                    if telemetry_out is not None:
-                        if ev.is_throttled:
-                            telemetry_out["is_throttled"] = True
-                        if ev.server_notice:
-                            notice = _push_notice(ev)
-                            if notice not in pushes:
-                                pushes.append(notice)
-                                record_notices(current)
+                    if ev.server_notice:
+                        evidence.add_push(room_outcome.push_notice(ev.server_notice, ev.payload))
                     if ev.event_type in ("calpico-is-responding-heartbeat", "calpico-room-live-state"):
                         if on_progress:
                             progress_msg = (
@@ -870,9 +819,14 @@ def wait_for_dot_reply(
                             )
                             on_progress(str(progress_msg), ev.payload)
                     elif ev.event_type in ("calpico-message-add", "calpico-message-update"):
+                        changed = True
+                    # Classify every notice in a decoded frame before acting on any message in it.
+                    if ev.batch_end and changed:
+                        changed = False
                         replied, current = _check_messages()
                         if replied:
                             return current
+                changed = False
                 replied, current = _check_messages()
                 if replied or time.monotonic() >= deadline or (cancel_event and cancel_event.is_set()):
                     return current
@@ -929,7 +883,7 @@ class LiveSnapshot:
     is_throttled: bool = False
     server_notice: str | None = None
 
-    push_notices: tuple[_PushNotice, ...] = ()
+    push_notices: tuple[room_outcome.PushNotice, ...] = ()
 
     @property
     def attached(self) -> bool:
@@ -1035,13 +989,20 @@ class RoomLiveWatcher:
 
     def _record_notice(self, ev: PushEvent) -> None:
         if ev.server_notice:
-            notice = _push_notice(ev)
+            notice = room_outcome.push_notice(ev.server_notice, ev.payload)
             with self._cond:
                 if notice not in self._snap.push_notices:
                     self._update(server_notice=ev.server_notice, push_notices=(*self._snap.push_notices, notice))
 
     def _bump(self) -> None:
         self._update(message_seq=self._snap.message_seq + 1)
+
+    def _apply(self, frame: list[PushEvent]) -> None:
+        """Apply a decoded frame at once: a reader never sees a message without the notices beside it."""
+        with self._cond:
+            for ev in frame:
+                self.handle(ev)
+            frame.clear()
 
     def handle(self, ev: PushEvent) -> None:
         """Apply one event. Public so tests can drive the tracker without a socket."""
@@ -1085,6 +1046,7 @@ class RoomLiveWatcher:
         failures = 0
         while not self._stop.is_set():
             fatal = False
+            frame: list[PushEvent] = []
             try:
                 for ev in self.client.stream_events(
                     room_id=self.room_id,
@@ -1096,7 +1058,9 @@ class RoomLiveWatcher:
                     if attempt or failures:
                         attempt = failures = 0
                         self._update(ws_failed=False)
-                    self.handle(ev)
+                    frame.append(ev)
+                    if ev.batch_end:
+                        self._apply(frame)
             except ValidationError:
                 fatal = True
             except BackendError as exc:
@@ -1105,6 +1069,7 @@ class RoomLiveWatcher:
                 log.debug("dot_bridge: celsius stream failed (%s)", type(exc).__name__)
             except (BridgeError, WebSocketException, OSError, TimeoutError, RuntimeError) as exc:
                 log.debug("dot_bridge: celsius stream failed (%s)", type(exc).__name__)
+            self._apply(frame)
             if self._stop.is_set():
                 return
             failures += 1
@@ -1136,6 +1101,8 @@ class RoomTurnResult:
     replayed: bool = False
     server_notices: list[str] = field(default_factory=list)
     reply_range_verified: bool = False
+    # The verdict's evidence for a keyed receipt (room_outcome.TurnEvidence.receipt).
+    notice_receipt: dict[str, Any] = field(default_factory=dict)
 
     @property
     def text(self) -> str:
@@ -1159,11 +1126,15 @@ def collect_dot_replies(
     author_map: dict[str, str],
     dot_name: str,
     deadline: float | None = None,
+    evidence: room_outcome.TurnEvidence | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
-    """Dot messages after our message, in creation order, plus how many carried an unrecognised trigger."""
+    """Dot messages after our message, in creation order, plus how many carried an unrecognised trigger.
+
+    `evidence` (default: fresh for `after`) also records the read's notice evidence for the shared verdict.
+    """
     raw_items = backend.read_all_after(room_id, after, deadline=deadline)
     meta_key, trigger_key = ROOM_MESSAGE_FIELDS["metadata"], ROOM_MESSAGE_FIELDS["turn_trigger"]
-    kept = _turn_messages(raw_items, after, author_map, dot_name)
+    kept = (evidence or room_outcome.TurnEvidence(after)).select(raw_items, author_map, dot_name, from_dot=is_from_dot)
     unknown = 0
     for m in kept:
         meta = m.get(meta_key) if isinstance(m.get(meta_key), dict) else {}
@@ -1185,7 +1156,7 @@ def wait_for_room_turn(
     pre_known: bool,
     ignore_turn_hashes: frozenset[str] = frozenset(),
     replay_count: int | None = None,
-    prior_notices: tuple[str, ...] | list[str] = (),
+    prior: dict[str, Any] | None = None,
     deadline: float,
     cancel_event: threading.Event | None = None,
     timing: TurnTiming | None = None,
@@ -1217,6 +1188,8 @@ def wait_for_room_turn(
     next_poll = now_fn()
     our_turn: str | None = None
     last_status: str | None = None
+    # One verdict for this post: REST reads, pushes and the saved receipt (`prior`).
+    evidence = room_outcome.TurnEvidence(message_id, prior)
 
     def fetch() -> None:
         nonlocal replies, signature, last_change
@@ -1230,6 +1203,7 @@ def wait_for_room_turn(
             author_map=author_map,
             dot_name=dot_name,
             deadline=time.monotonic() + remaining,
+            evidence=evidence,
         )
         if replay_count is not None:
             replies = replies[:replay_count]
@@ -1259,17 +1233,16 @@ def wait_for_room_turn(
         result.turn_hash = id_hash(our_turn) if our_turn else None
         result.messages = [normalize_message(m, author_map, dot_name=dot_name) for m in replies]
         result.is_throttled = snap.is_throttled
-        observed = _post_notices(result.messages, snap.push_notices, message_id)
+        for notice in snap.push_notices:
+            evidence.add_push(notice)
         if snap.server_notice and not snap.push_notices:
-            observed.insert(0, snap.server_notice)
-        result.server_notices = [code for code in prior_notices if code not in observed] + observed
-        result.server_notice = primary_room_notice(result.server_notices)
-        result.reply_range_verified = complete
+            # A view without push records still carries the room's latest notice.
+            evidence.add_push(room_outcome.PushNotice(snap.server_notice))
+        outcome = evidence.outcome()
+        result.reply_range_verified = complete and outcome.kind != room_outcome.UNSURE
         result.error_code = code
-        if result.server_notice == dot_limits.DAILY and status != "cancelled":
-            result.status, result.complete = "failed", False
-            result.error_code, result.error = dot_limits.DAILY, dot_limits.DAILY_MESSAGE
-        return result
+        result.notice_receipt = evidence.receipt()
+        return room_outcome.apply(result, outcome)
 
     def pause(seconds: float, seq: int) -> None:
         seconds = max(0.0, seconds)

@@ -36,7 +36,7 @@ from typing import TYPE_CHECKING, Any
 
 from filelock import FileLock, Timeout
 
-from . import dot_limits
+from . import dot_limits, room_outcome
 from .analytics import AnalyticsLedger, ModelCapabilityResolver, _ensure_private_dir, estimate_tokens
 from .arguments import check_dot_tier, check_model
 from .asb import DEFAULT_APPROVAL_POLICY, DEFAULT_ASB_EFFORT, DEFAULT_SANDBOX_MODE, AsbClient
@@ -108,6 +108,7 @@ ROOM_RESULT_TEXT: dict[str, str] = {
     "room_turn_interrupted": "The Dot turn was interrupted before it finished.",
     "room_turn_ended": "The Dot turn ended with an unrecognised status.",
     "room_empty_reply": "The Dot finished its turn without a reply message.",
+    room_outcome.UNCERTAIN: room_outcome.UNCERTAIN_MESSAGE,
 }
 
 
@@ -515,13 +516,19 @@ class _ReplyJournal:
         return (self.rows[self.key]["count"] or None) if self.replaying else None
 
     @property
-    def prior_notices(self) -> list[str]:
-        codes = self.rows.get(self.key, {}).get("push_notices", [])
-        if not isinstance(codes, list) or not all(isinstance(code, str) for code in codes):
+    def evidence(self) -> dict[str, Any]:
+        """The saved verdict evidence (room_outcome.TurnEvidence.receipt) of a replayed post."""
+        row = self.rows.get(self.key, {}) if self.replaying else {}
+        prior = {k: row[k] for k in ("notices", "refused") if k in row}
+        if not room_outcome.valid_receipt(prior):
             raise RoomSendUncertainError("Invalid room notice receipt.")
-        return codes
+        return prior
 
-    def save(self, message_id: str, messages: list[dict] | None = None, *, push_notices=()) -> None:
+    @property
+    def refused(self) -> bool:
+        return self.evidence.get("refused") is True
+
+    def save(self, message_id: str, messages: list[dict] | None = None, *, evidence=None) -> None:
         from .sessions import _atomic_write_json
 
         if self.path is None:
@@ -532,12 +539,14 @@ class _ReplyJournal:
             "count": len(messages or []),
             "replies": _digest(messages),
         }
-        if push_notices:
-            row["push_notices"] = list(push_notices)
+        row.update(evidence or {})
         if self.replaying and self.replay_count is not None:
-            if row != self.rows[self.key]:
+            stored = self.rows[self.key]
+            if any(row[k] != stored.get(k) for k in ("post", "parent", "count", "replies")):
                 raise RoomSendUncertainError("The original room reply is incomplete or changed.")
-            return
+            # The receipt only ever moves toward a refusal found on replay.
+            if not row.get("refused") or stored.get("refused"):
+                return
         try:
             # The room lock protects the authoritative per-key fence. Keep
             # the rolling compatibility view under a short, separate lock.
@@ -753,6 +762,8 @@ def run_room_turn(
 
             journal = _ReplyJournal(abandoned.folder, room_id, post_token, correcting) if idempotency_key else None
             message_id = None
+            request_id = None
+            reconciled = False
             try:
                 if watcher:
                     watcher.begin_post()
@@ -777,6 +788,13 @@ def run_room_turn(
                 if on_sent is not None:
                     on_sent(message_id)
                 ignore = frozenset(turn.turn_hash for turn in (pending, correcting) if turn and turn.turn_hash)
+                if journal and journal.replaying and journal.replay_count is None and journal.refused:
+                    # A saved refusal with no reply range: the verdict needs no further read.
+                    result = RoomTurnResult(status="failed", complete=False, message_id=message_id, replayed=True)
+                    result.notice_receipt = journal.evidence
+                    room_outcome.apply(result, room_outcome.TurnEvidence(message_id, journal.evidence).outcome())
+                    result.request_id, result.reconciled = request_id, reconciled
+                    return result
                 result = wait_for_room_turn(
                     backend,
                     dot=dot_obj,
@@ -787,26 +805,25 @@ def run_room_turn(
                     pre_known=pre_known,
                     ignore_turn_hashes=ignore,
                     replay_count=journal.replay_count if journal else None,
-                    prior_notices=journal.prior_notices if journal else (),
+                    prior=journal.evidence if journal else None,
                     deadline=deadline,
                     cancel_event=cancel_event,
                     timing=t,
                     on_progress=on_progress,
                 )
-                verified = result.complete or result.reply_range_verified
-                if journal and journal.replaying and journal.replay_count is None:
-                    if not verified or not result.messages:
+                # The shared verdict decides; the receipt keeps what recovery needs to repeat it.
+                verified = result.reply_range_verified
+                refused = result.error_code == dot_limits.DAILY
+                uncertain = result.error_code == room_outcome.UNCERTAIN
+                if journal and journal.replaying and journal.replay_count is None and not uncertain:
+                    if not refused and (not verified or not result.messages):
                         raise RoomSendUncertainError("The prior post still lacks a complete reply.")
                     found = backend.find_message_by_request_id(room_id, request_id)
                     journal.check(found.get("id") if isinstance(found, dict) else None)
-                if journal and verified:
-                    # REST proves the reply range. Preserve notices seen only via WS in its receipt.
-                    from_messages = {m.get("server_notice") for m in result.messages}
-                    push_notices = [code for code in result.server_notices if code not in from_messages]
-                    journal.save(message_id, result.messages, push_notices=push_notices)
+                if journal and (verified or refused):
+                    journal.save(message_id, result.messages if verified else None, evidence=result.notice_receipt)
+                if journal:
                     result.replayed = journal.replaying
-                elif journal and result.error_code == dot_limits.DAILY and not journal.replaying:
-                    journal.save(message_id, push_notices=result.server_notices)
             except RoomSendUncertainError:
                 if not journal or not journal.replaying:
                     record_unresolved(message_id or post_token)
@@ -1614,7 +1631,7 @@ class DelegationManager:
                 return rec.status
             rec.server_notices = result.server_notices
             rec.message_id = result.message_id
-            rec.messages = [] if result.error_code == dot_limits.DAILY else result.messages
+            rec.messages = [] if result.error_code in room_outcome.WITHHELD else result.messages
             rec.usage = {**usage_est, "estimated": True}
             rec.complete = result.complete
             rec.completion = result.completion
