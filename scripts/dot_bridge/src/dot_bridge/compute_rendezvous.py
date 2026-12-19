@@ -6,6 +6,7 @@ import math
 import os
 import re
 import secrets
+import ssl
 import time
 from urllib.error import URLError
 
@@ -29,7 +30,7 @@ for proxy in "${HTTPS_PROXY:-}" "${https_proxy:-}" "${HTTP_PROXY:-}" "${http_pro
   [ -n "$proxy" ] || continue
   # Common unambiguous URLs can be classified without starting the compiler.
   if [ "$(printf '%s' "$proxy" | wc -l)" -eq 0 ] &&
-     printf '%s' "$proxy" | LC_ALL=C grep -Eq '^https?://([A-Za-z0-9._~-]+@)?[A-Za-z0-9.-]+(:[0-9]+)?/?$'; then
+     printf '%s' "$proxy" | LC_ALL=C grep -Eq '^https?://([A-Za-z0-9._~-]+@)?([A-Za-z0-9.-]+(:[0-9]+)?|\[[0-9A-Fa-f:.]+\]:[0-9]+)/?$'; then
     case "$proxy" in
       *'@'*|https://*) printf blocked ;;
       *) printf supported ;;
@@ -216,7 +217,7 @@ def prepare(manager, worker, authorized):
         if record:
             try:
                 _revoke(record, connecting=True)
-            except (ConnectionError, TimeoutError, http.client.HTTPException, URLError) as exc:
+            except (ConnectionError, TimeoutError, ssl.SSLEOFError, http.client.HTTPException, URLError) as exc:
                 raise WorkerUnavailable from exc
         # Provisioning performs guest writes. Require fresh ownership and executable verification.
         try:
@@ -262,7 +263,7 @@ def prepare(manager, worker, authorized):
             # rollback leaves the protected receipt eligible for reconciliation.
             try:
                 _revoke(record, connecting=True)
-            except (ConnectionError, TimeoutError, URLError, http.client.HTTPException, WorkerUnavailable):
+            except (ConnectionError, TimeoutError, ssl.SSLEOFError, URLError, http.client.HTTPException, WorkerUnavailable):
                 pass
             except Exception:
                 if isinstance(original, WorkerUnavailable):

@@ -3,6 +3,7 @@
 import http.client
 import io
 import os
+import ssl
 import subprocess
 import time
 import urllib.error
@@ -249,8 +250,8 @@ def test_observed_provisioning_grant_survives_refusal(lease, monkeypatch):  # no
     assert lease.m.record(HANDLE)["compute"]["grant"] == short
 
 
-@pytest.mark.parametrize("truncated", [False, True])
-def test_interrupted_setup_preserves_pending_revoke_and_reaches_portal(lease, monkeypatch, truncated):  # noqa: F811
+@pytest.mark.parametrize("response_kind", ["503", "truncated", "tls_eof", "malformed_json"])
+def test_interrupted_setup_preserves_pending_revoke_and_reaches_portal(lease, monkeypatch, response_kind):  # noqa: F811
     row = admitted_row(lease)
     with route.compute_keys.directory(lease.m.home, HANDLE, create=True):
         pass
@@ -259,11 +260,14 @@ def test_interrupted_setup_preserves_pending_revoke_and_reaches_portal(lease, mo
     )
     monkeypatch.setattr(route, "_read", lambda *a: record.copy())
     monkeypatch.setattr(route, "_save", Mock(side_effect=AssertionError("overwrote pending record")))
-    if truncated:
+    if response_kind != "503":
+        body = b"Content-Length: 1\r\n\r\n{" if response_kind == "malformed_json" else b"Content-Length: 10\r\n\r\n{}"
         response = http.client.HTTPResponse(
-            SimpleNamespace(makefile=lambda *a: io.BytesIO(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n{}"))
+            SimpleNamespace(makefile=lambda *a: io.BytesIO(b"HTTP/1.1 200 OK\r\n" + body))
         )
         response.begin()
+        if response_kind == "tls_eof":
+            monkeypatch.setattr(response, "read1", Mock(side_effect=ssl.SSLEOFError()))
         monkeypatch.setattr(urllib.request, "build_opener", lambda *a: SimpleNamespace(open=lambda *a, **k: response))
     else:
         monkeypatch.setattr(route.rdvlib, "revoke", Mock(return_value=(503, {})))
@@ -481,5 +485,46 @@ def test_legacy_selector_skips_unparseable_url(tmp_path):
     shutil.copy2(cloud_worker_env.SOURCE_DIR / "isolate.sh", share)
     env = {k: v for k, v in environment(tmp_path).items() if not k.upper().endswith("_PROXY")}
     env.update(HOME=posix(tmp_path), HTTPS_PROXY="http://broken%zz", HTTP_PROXY="http://selected.invalid:80")
+    result = subprocess.run([SH, "-c", route.LEGACY_PROXY], capture_output=True, text=True, env=env, check=True)
+    assert result.stdout == "supported"
+
+
+def test_connect_negotiation_reserves_time_for_portal(monkeypatch):
+    from threading import Event
+
+    from dot_bridge.upstream import request_deadline
+
+    stopped = Event()
+
+    class SlowHeaders(io.BytesIO):
+        def readline(self, *args):
+            if self.tell():
+                if not stopped.wait(2):
+                    pytest.fail("CONNECT kept reading after its setup budget")
+                raise TimeoutError("setup deadline")
+            return super().readline(*args)
+
+    def connect(conn):
+        conn.sock = SimpleNamespace(
+            shutdown=lambda how: stopped.set(),
+            sendall=lambda data: None,
+            makefile=lambda *a: SlowHeaders(b"HTTP/1.1 200 OK\\r\\n"),
+            close=lambda: None,
+        )
+        conn._tunnel()
+
+    monkeypatch.setattr(http.client.HTTPSConnection, "connect", connect)
+    monkeypatch.setattr(urllib.request, "getproxies", lambda: {"https": "http://proxy.invalid:80"})
+    monkeypatch.setattr(urllib.request, "proxy_bypass", lambda *_: False)
+    with request_deadline(time.monotonic() + 0.25), pytest.raises((TimeoutError, urllib.error.URLError)):
+        route.rdvlib.status("fixture", "fixture", origin="https://target.invalid")
+    assert stopped.is_set()
+
+
+def test_legacy_ipv6_proxy_without_scratch(tmp_path):
+    from test_compute_isolation import SH, posix
+
+    env = {k: v for k, v in os.environ.items() if not k.upper().endswith("_PROXY")}
+    env.update(HTTPS_PROXY="http://[2001:db8::1]:8080", TMPDIR=posix(tmp_path / "missing"))
     result = subprocess.run([SH, "-c", route.LEGACY_PROXY], capture_output=True, text=True, env=env, check=True)
     assert result.stdout == "supported"

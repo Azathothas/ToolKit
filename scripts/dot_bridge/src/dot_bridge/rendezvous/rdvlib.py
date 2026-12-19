@@ -139,7 +139,7 @@ class _DeadlineHTTPS(urllib.request.HTTPSHandler):
         handler = self
 
         class Connection(http.client.HTTPSConnection):
-            def getresponse(self):
+            def arm_watchdog(self):
                 sock = self.sock
 
                 def interrupt():
@@ -151,6 +151,20 @@ class _DeadlineHTTPS(urllib.request.HTTPSHandler):
                 handler.timer = threading.Timer(max(0, handler.deadline - time.monotonic()), interrupt)
                 handler.timer.daemon = True
                 handler.timer.start()
+
+            def _tunnel(self):
+                self.arm_watchdog()
+                try:
+                    super()._tunnel()
+                finally:
+                    handler.timer.cancel()
+                remaining = handler.deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("Rendezvous preparation deadline expired.")
+                self.sock.settimeout(min(self.timeout, remaining))
+
+            def getresponse(self):
+                self.arm_watchdog()
                 return super().getresponse()
 
         return self.do_open(Connection, req, context=self._context)
@@ -218,7 +232,11 @@ def _req(
                 return error.code, _response_body(error.fp, deadline).decode(errors="replace").strip()
         with response as resp:
             raw = _response_body(resp, deadline)
-            return resp.status, (json.loads(raw) if raw[:1] in (b"{", b"[") else raw.decode(errors="replace"))
+            try:
+                value = json.loads(raw) if raw[:1] in (b"{", b"[") else raw.decode(errors="replace")
+            except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+                raise http.client.HTTPException("Invalid rendezvous JSON response.") from exc
+            return resp.status, value
     finally:
         if guard and guard.timer:
             guard.timer.cancel()
