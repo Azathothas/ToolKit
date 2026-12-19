@@ -24,9 +24,15 @@ from dot_bridge.errors import BridgeError
 
 
 @pytest.mark.parametrize("lost_at", ["discover", "collect", "read", "cleanup"])
-def test_unenrolled_export(lease, monkeypatch, lost_at):
+@pytest.mark.parametrize(
+    "guest_mode,state", [(True, "running"), (True, "cleanup_pending"), (False, "running"), (False, "cleanup_pending")]
+)
+def test_unenrolled_export(lease, monkeypatch, lost_at, guest_mode, state):
     row, manager = lease.row, lease.m
-    row["compute"].update(guest_options={}, routes={"portal": {"ok": True}})
+    row["state"] = state
+    row["compute"]["routes"] = {"portal": {"ok": True}}
+    if guest_mode:
+        row["compute"]["guest_options"] = {}
     manager._store(HANDLE, row)
     payload = zip_bytes()
     stages = []
@@ -57,13 +63,22 @@ def test_unenrolled_export(lease, monkeypatch, lost_at):
 
     def ssh(manager, worker, row, route, argv, **kwargs):
         assert route == "portal"
+        # Exercise the same authority decision as the separate OpenSSH helpers, including final-copy retirement.
+        with monkeypatch.context() as child:
+            child.setenv(session.TICKET_ENV, session._TICKET.get())
+            for purpose in ("proxy", "known-host"):
+                assert admission.authorize(manager, HANDLE, purpose=purpose)[0] == HANDLE
         name = stage(argv)
         stages.append(name)
         if name == lost_at == "cleanup":
             raise ConnectionError("portal outage")
         return SimpleNamespace(returncode=0, stdout=answer(name).encode())
 
-    monkeypatch.setattr(guest, "direct", direct)
+    if guest_mode:
+        monkeypatch.setattr(guest, "direct", direct)
+    else:
+        manager.service.execute.side_effect = lambda env, argv, **kwargs: direct(manager, row, argv, **kwargs)
+        manager.service.read_file.side_effect = ConnectionError("file route outage")
     monkeypatch.setattr(session, "ssh", ssh)
     receipt = checkpoint.copy_outputs(manager, HANDLE, row)
     assert stages[0] == lost_at and Path(receipt["path"]).read_bytes() == payload

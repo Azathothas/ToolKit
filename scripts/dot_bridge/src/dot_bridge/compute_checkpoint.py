@@ -15,7 +15,7 @@ from pathlib import Path
 
 from . import compute_checkpoint_guest
 from .compute_draft import local, proof, require
-from .errors import AsbRpcError, BridgeError
+from .errors import BridgeError
 from .fileio import restrict_to_owner
 from .result_files import _check_conflicts, check_relative, pinned_parent
 
@@ -117,13 +117,13 @@ HOME_PROBE = ["sh", "-c", 'printf %s "$HOME"']
 
 def run_in_target(manager, row, argv, **kwargs):
     member = row["compute"]
-    if "guest_options" not in member:
-        return manager.service.execute(row["environment_id"], argv, **kwargs)
+    guest = "guest_options" in member
     from .compute_admission import FAILURES, issue, unavailable, withdraw
     from .compute_guest import direct
     from .compute_session import ssh, ticket
 
-    routes = ["exec", *(route for route in ("tailnet", "portal") if member.get("routes", {}).get(route, {}).get("ok"))]
+    alternatives = ("tailnet", "portal") if guest else ("portal",)
+    routes = ["exec", *(route for route in alternatives if member.get("routes", {}).get(route, {}).get("ok"))]
     preferred = _export_route.get()
     if preferred in routes:
         routes.remove(preferred)
@@ -131,7 +131,10 @@ def run_in_target(manager, row, argv, **kwargs):
     for index, route in enumerate(routes):
         try:
             if route == "exec":
-                reply = direct(manager, row, argv, **kwargs)
+                if guest:
+                    reply = direct(manager, row, argv, **kwargs)
+                else:
+                    reply = manager.service.execute(row["environment_id"], argv, **kwargs)
             else:
                 worker = member["generation"]
                 local(manager, worker, row, retiring=True)
@@ -182,10 +185,12 @@ def run_in_target(manager, row, argv, **kwargs):
 
 def read_part(manager, worker, row, path, size):
     if "guest_options" not in row["compute"]:
+        from .compute_admission import FAILURES, unavailable
+
         try:
             return manager.service.read_file(row["environment_id"], path)
-        except AsbRpcError as exc:
-            if str(exc.rpc_code).upper() not in {"13", "14", "INTERNAL", "UNAVAILABLE", "4", "DEADLINE_EXCEEDED"}:
+        except FAILURES as exc:
+            if not unavailable(exc):
                 raise
     # Revalidate the lease before trying the independent exec transport. Its output cap
     # covers one base64 range. The original inventory and archive SHA-256 still govern publication.
@@ -254,11 +259,14 @@ def _copy_outputs(manager, worker, row):
     token = secrets.token_hex(16)
     from .compute_session import LEASE_DIR, guest_home, require_no_platform_state
 
-    if "guest_options" in compute:
-        observed = run_in_target(manager, row, HOME_PROBE)
-        home = observed["stdout"]
+    guest = "guest_options" in compute
+    if guest or compute.get("routes", {}).get("portal", {}).get("ok"):
+        options = {} if guest else {"cwd": "/tmp", "timeout_ms": 45000, "output_bytes_cap": 8192}
+        observed = run_in_target(manager, row, HOME_PROBE, **options)
+        home = observed["stdout"].strip()
+        pattern = r"/home/[a-z_][a-z0-9_-]*" if guest else r"/[A-Za-z0-9_/-]+"
         require(
-            observed.get("exit_code") == 0 and re.fullmatch(r"/home/[a-z_][a-z0-9_-]*", home),
+            observed.get("exit_code") == 0 and re.fullmatch(pattern, home) and ".." not in home,
             "Guest home directory unverified.",
         )
     else:
