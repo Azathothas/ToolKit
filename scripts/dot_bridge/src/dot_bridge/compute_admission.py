@@ -1143,10 +1143,12 @@ def connect_host(manager, worker, args):
         row = manager.record(worker)
         require(row and row.get("state") == "running" and args.route in ("auto", "portal"), "No container route.")
         member = row["compute"]
+        if member.get("replaced"):
+            raise replaced_error(member)
         require(member.get("admitted_at") or member.get("admission") == "admitted", "Initial admission incomplete.")
         endpoint = member.get("host_ssh")
         require(
-            endpoint and member.get("host_setup", {}).get("ok", True) and not member.get("replaced"),
+            endpoint and member.get("host_setup", {}).get("ok", True),
             "Container listener is unverified.",
         )
         access(manager, worker, row)
@@ -1154,11 +1156,12 @@ def connect_host(manager, worker, args):
         compute_session.identity(manager, {**row, "compute": {**control, "ssh": endpoint}}, worker)
         require(compute_session.origin(manager, row) == member["ssh"].get("origin"), "Container portal changed.")
         grant = compute_lifecycle.grant_deadline(manager, row)
-        life = compute_lifecycle.lifetime(row["create_at"], member["ttl_seconds"], grant, time.time())
-        require(
-            not life["short_grant"] and life["remaining_seconds"] > compute_lifecycle.checkpoint_margin(row),
-            "Insufficient container lease lifetime.",
-        )
+        snapshot = {**row, "compute": {**member, "grant": grant, "route_requested": args.route}}
+        out = derive(manager, worker, snapshot)
+        out.update(execution_target="container", attach_argv=None)
+        if out["reason"] == "insufficient_lifetime":
+            out.update(state="refused", ssh_argv=None)
+            return out, 1
         local(manager, worker, row)
         token = issue(member, "host")
         entry = member["tickets"][_digest(token)]
@@ -1183,16 +1186,13 @@ def connect_host(manager, worker, args):
             member["tickets"].pop(_digest(token), None)
         manager._store(worker, row)
         require(observation["ok"], "Container portal login failed.")
-        out = compute_lifecycle.projection(manager.home, worker, row)
         argv = [*prefix(manager), "ssh", worker, "--host", "--route", "portal"]
+        if not out["ssh_argv"]:
+            out.update(state="ready", reason="ready")
         out.update(
-            **life,
-            execution_target="container",
-            state="ready",
-            reason="ready",
+            host_route=observation,
             route_requested=args.route,
             route_chosen="portal",
-            routes={"portal": observation},
             ssh_argv=argv,
             next_argv=argv,
         )

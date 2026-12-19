@@ -194,17 +194,25 @@ def ssh_target(manager, member):
 
     record = member.get("guest_node") or {}
     service = workers(manager)
-    peer = service.pc.peer(record.get("node_sha")) or {}
     name = member["uml_identity"]["name"]
+    device = record.get("device_ref")
     require(
-        peer.get("Online") is True
-        and peer.get("ID") == record.get("device_ref")
-        and tw.sha(peer.get("ID") or "") == record.get("node_sha")
-        and peer.get("HostName") == name
-        and tw.sha(name) == record.get("host_sha")
-        and peer.get("Tags") == [record["tag"]],
-        "Enrolled guest is unavailable on this tailnet.",
+        isinstance(device, str)
+        and device
+        and tw.sha(device) == record.get("node_sha")
+        and tw.sha(name) == record.get("host_sha"),
+        "Enrolled guest identity changed.",
     )
+    peer = service.pc.peer(record["node_sha"])
+    if peer is None:
+        raise ConnectionError("Enrolled peer is absent from the local tailnet.")
+    require(
+        peer.get("ID") == device and peer.get("HostName") == name and peer.get("Tags") == [record["tag"]],
+        "Enrolled peer identity changed.",
+    )
+    if peer.get("Online") is False:
+        raise ConnectionError("Enrolled peer is offline.")
+    require(peer.get("Online") is True, "Enrolled peer status unverified.")
     address = ipaddress.IPv4Address(tw.peer_addr(peer))
     require(address in ipaddress.ip_network("100.64.0.0/10"), "Invalid enrolled guest address.")
     return str(address)
@@ -258,7 +266,8 @@ def retire(manager, worker, row, *, terminal=False):
             facts = tw._self_facts(json.loads(reply["stdout"]))
             device = facts["node_id"]
             require(
-                device and facts["tags"] == [record["tag"]]
+                device
+                and facts["tags"] == [record["tag"]]
                 and any(tw._device_id(d) == device for d in api.tagged_devices(record["tag"])),
                 "Guest node identity unconfirmed.",
             )
@@ -266,7 +275,9 @@ def retire(manager, worker, row, *, terminal=False):
             require(False, "Unattributed guest enrollment requires a device receipt.")
         record.update(node_sha=tw.sha(device), device_ref=device)
         manager._store(worker, row)
-    require(isinstance(device, str) and device and tw.sha(device) == record["node_sha"], "Guest device reference changed.")
+    require(
+        isinstance(device, str) and device and tw.sha(device) == record["node_sha"], "Guest device reference changed."
+    )
     receipt = service._delete_node(record)
     require(
         receipt.get("verified_gone") is True and service.api.device_status(device) == 404,
