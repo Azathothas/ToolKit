@@ -223,15 +223,21 @@ def test_no_workspace_sharing_endpoints():
         r"/(?:[\w-]+[-_])?shar(?:e|ing)[\w-]*(?:thread|chat|conversation|link)|"
         r"\b\w*Service/\w*shar(?:e|ing)|\b\w*Shar(?:e|ing)\w*Service/"
     )
+    def endpoint_literal(value):
+        if value == "/usr/local/share/ca-certificates/compute-proxy.crt":
+            return False
+        return forbidden.search(value)
+
+    assert not endpoint_literal("/usr/local/share/ca-certificates/compute-proxy.crt")
     for path in package.rglob("*.py"):
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if isinstance(node, ast.Constant) and isinstance(node.value, str):
-                assert not forbidden.search(node.value), (path, node.lineno)
+                assert not endpoint_literal(node.value), (path, node.lineno)
     for path in package.parent.parent.rglob("wire.json"):
         assert not forbidden.search(path.read_text(encoding="utf-8")), path
     assert not forbidden.search(json.dumps(wire.DEFAULT_WIRE.values))
     for path in ("/wham/shared_threads", "/conversation/share", "/share/create", "/shared_conversations"):
-        assert forbidden.search(path)
+        assert endpoint_literal(path)
         with pytest.raises(wire.WireError):
             wire.parse_wire({"version": 1, "backend": {"paths": {"dots": path}}})
     with pytest.raises(wire.WireError):

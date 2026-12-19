@@ -4,6 +4,7 @@ import hashlib
 import os
 import re
 import ssl
+import stat
 import subprocess
 import sys
 import tempfile
@@ -49,7 +50,14 @@ def install(path, data):
     if path.resolve() != path or (path.exists() and not path.is_file()):
         raise ValueError("invalid guest configuration path")
     path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists() and path.read_bytes() == data:
+    def matches():
+        if not path.exists():
+            return False
+        info = path.lstat()
+        return (stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == os.geteuid()
+                and stat.S_IMODE(info.st_mode) == 0o644 and path.read_bytes() == data)
+
+    if matches():
         return False
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
         tmp = Path(f.name)
@@ -61,8 +69,12 @@ def install(path, data):
             os.replace(tmp, path)
         finally:
             tmp.unlink(missing_ok=True)
-    os.sync()
-    if path.read_bytes() != data:
+    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+    if not matches():
         raise OSError("guest configuration changed during install")
     return True
 
