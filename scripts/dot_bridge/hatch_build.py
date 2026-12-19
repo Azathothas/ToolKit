@@ -23,6 +23,7 @@ class ResourceHook(BuildHookInterface):
             "cg_profile.ps1": root.parent / "cg_profile/cg_profile.ps1",
             "SKILL.md": root.parent.parent / "skills/dot-bridge/SKILL.md",
             "cloud_worker": root / "cloud_worker",
+            "guest_kit/checkpoint.py": root / "src/dot_bridge/compute_checkpoint_guest.py",
         }
         for name in ("dot-bridge-operator", "dot-bridge-cloud", "dot-bridge-remote", "cg-profile"):
             key = f"skills/{name}/SKILL.md"
@@ -36,6 +37,13 @@ class ResourceHook(BuildHookInterface):
             manifest.write_text(json.dumps(dict(sources, root=root), default=str), encoding="utf-8")
             build_data["extra_metadata"][str(manifest)] = manifest.name
             return
+
+        # Hatch relocates a force-included file. Stage the guest payload separately
+        # so the original remains importable as a normal Python module.
+        self.stage = TemporaryDirectory()
+        payload = Path(self.stage.name) / "checkpoint.py"
+        payload.write_bytes(sources["guest_kit/checkpoint.py"].read_bytes())
+        sources["guest_kit/checkpoint.py"] = payload
 
         prefix = "src/" if self.target_name == "sdist" else ""
         # Do not include local scratch files from the worker directory.

@@ -1,5 +1,6 @@
 """Collect regular workspace files into a private, fixed-size multipart ZIP on a Linux guest."""
 
+import errno
 import hashlib
 import json
 import os
@@ -76,6 +77,9 @@ def collect(workspace, directory, declared):
         if scan(workspace, declared) != manifest:
             raise ValueError("Output set changed during collection")
         digest = hashlib.sha256()
+        # The archive stays on disk until every part has been written.
+        if shutil.disk_usage(directory).free < archive.stat().st_size:
+            raise OSError(errno.ENOSPC, "Insufficient space for checkpoint parts")
         with archive.open("rb") as source:
             index = 0
             while data := source.read(PART):

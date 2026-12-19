@@ -89,10 +89,14 @@ def test_wheel_without_checkout(tmp_path):
             "-c",
             """
 import json, sys
-from dot_bridge import agent_spec, cloud_worker_env, distribution, hosts
+from pathlib import Path
+from dot_bridge import agent_spec, cloud_worker_env, compute_checkpoint_guest, distribution, hosts
 assert hosts.SKILL == agent_spec.SKILL_PATH
 assert agent_spec.main([]) == 0
 assert cloud_worker_env.build_spec()
+payload = distribution.resource("guest_kit/checkpoint.py")
+assert payload.is_relative_to(sys.prefix)
+assert payload.read_bytes() == Path(compute_checkpoint_guest.__file__).read_bytes()
 print(json.dumps([sys.path, str(hosts.SKILL), str(distribution.resource("cg_profile.ps1"))]))
 """,
         ).splitlines()[-1]

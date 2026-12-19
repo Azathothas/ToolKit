@@ -1859,6 +1859,7 @@ lease daemon listens on loopback and its port must be unreachable through either
 List profile-owned resources with `dot_bridge compute ls --offline`. For a compute draft, inspect
 its receipt and service deadline with `dot_bridge compute status HANDLE --json`.
 Copy regular files under /workspace/outputs with `dot_bridge compute checkpoint HANDLE --json`.
+The guest checks available space in the checkpoint directory before writing a second copy of the ZIP as numbered parts.
 The result gives the verified ZIP path and SHA-256. Publish finished guest files before copying.
 After a successful checkpoint, a running profile recovery service checks the deadline and schedules
 another copy within five minutes. Check the last tick in compute status. A failed final copy retains the lease.
