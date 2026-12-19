@@ -1,0 +1,12 @@
+{
+  "_fixture": {
+    "command": "dot_bridge threads --json"
+  },
+  "threads": [
+    {
+      "id": "thread-1",
+      "room_id": "room-1"
+    }
+  ],
+  "cursor": null
+}

@@ -1,0 +1,48 @@
+{
+  "_fixture": {
+    "command": "dot_bridge cloudenv verify --json"
+  },
+  "ok": true,
+  "checks": {
+    "id_format": true,
+    "owned": true,
+    "private": true,
+    "provider_caas": true,
+    "no_secrets": true,
+    "network_unrestricted": true,
+    "cwd": true,
+    "content_current": true,
+    "ready": true,
+    "id_match": true,
+    "snapshot_published": true
+  },
+  "config": {
+    "name": "dot-bridge cloud worker",
+    "id": "a7eb2c0c",
+    "owner": true,
+    "provider": "ENVIRONMENT_PROVIDER_CAAS",
+    "share": "ENVIRONMENT_SHARE_SETTINGS_PRIVATE",
+    "status": "ready",
+    "ready": true,
+    "version": "a6d1d4ea",
+    "version_revision": null,
+    "latest_ready_version": "a6d1d4ea",
+    "cwd": "/workspace",
+    "network": "unrestricted",
+    "install_script_bytes": 10,
+    "start_skill_bytes": 27,
+    "fingerprint": "d400fb97364067b6",
+    "secrets": 0,
+    "runtime_requirements": 0,
+    "draft_pending": false
+  },
+  "local_fingerprint": "d400fb97364067b6",
+  "publication_pending": false,
+  "resolves_to": {
+    "config": "a7eb2c0c",
+    "cwd": "/workspace",
+    "source": "default:named",
+    "name": "dot-bridge cloud worker",
+    "bridge_setup": false
+  }
+}

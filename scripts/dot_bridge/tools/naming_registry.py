@@ -114,6 +114,8 @@ KNOWN_TABLES = {
     "commands",
     "decisions",
     "coverage",
+    "g03_site_decisions",
+    "rename_target_checks",
     "inventory",
 }
 KNOWN_TERM_FIELDS = set(TERM_REQ) | {
@@ -1190,9 +1192,73 @@ def build_docs(reg: dict, help_audit: Path | None = None) -> dict[str, str]:
         lines.append(f"### {g['id']}. {g['title']}\n")
         waits = f" Waits for: {', '.join(g['requires'])}." if g.get("requires") else ""
         lines.append(f"Branch: {g['branch']}." + waits)
+        if g.get("migrations"):
+            lines.append("\nOne-time migration steps shared with other groups: " + ", ".join(g["migrations"]) + ".")
+        if g.get("files"):
+            lines.append("\nFiles covered by this group:\n")
+            lines.extend(f"- `{file}`" for file in g["files"])
         lines.append("")
         lines.append(_table(["Id", "Surface", "From", "To", "Requires", "One-time migration", "Notes"], rows))
         lines.append("")
+    sites = items(reg, "g03_site_decisions")
+    if sites:
+        lines.append("### G03 per-site decisions\n")
+        lines.append(
+            "R is 06a48fa7 and D is 2fd57546. Each row specifies a proposed migration. "
+            "A question blocks the rename at that site. Carry the listed observations when available. "
+            "Keep the canonical recovery text for a code and the caller-specific next action together. "
+            "Retry instructions apply after the stated checks. They do not authorize replay of a submitted operation.\n"
+        )
+        lines.extend(rule + "\n" for rule in reg["g03_site_decisions"].get("recovery_rules", []))
+        site_rows = []
+        for row in sites:
+            outcome = row.get("code") or row.get("decision", "")
+            if question := row.get("question"):
+                outcome = " ".join(
+                    part for part in (outcome, question, row.get("proposal"), row.get("default")) if part
+                )
+            site_rows.append(
+                [
+                    row["file"],
+                    str(row["R"] or "—"),
+                    str(row["D"] or "—"),
+                    row["old"],
+                    row["predicate"],
+                    row.get("check"),
+                    row.get("caller"),
+                    outcome,
+                    row.get("carry"),
+                    " ".join(filter(None, (row.get("recovery"), row.get("action")))),
+                    row.get("retry"),
+                ]
+            )
+        lines.append(
+            _table(
+                [
+                    "File",
+                    "R",
+                    "D",
+                    "Old code",
+                    "Site predicate or message",
+                    "Failed check",
+                    "Producer and callers",
+                    "Decision or question",
+                    "Fields to carry",
+                    "Recovery and next action",
+                    "Retry",
+                ],
+                site_rows,
+            )
+        )
+    checks = items(reg, "rename_target_checks")
+    if checks:
+        lines.append("### Rename targets with existing spellings or template matches\n")
+        lines.append(
+            _table(
+                ["Row", "Target", "Observation", "Resolution"],
+                [[r["row"], r["target"], r["observation"], r["resolution"]] for r in checks],
+            )
+        )
     blocks["rename_tables"] = "\n".join(lines).rstrip() + "\n"
     mig: dict = {}
     for rn in renames:

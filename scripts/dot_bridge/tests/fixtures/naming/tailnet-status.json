@@ -1,0 +1,20 @@
+{
+  "_fixture": {
+    "command": "dot_bridge tailnet status --json"
+  },
+  "config": {
+    "oauth_file_configured": false,
+    "credential_kind": "oauth",
+    "tag": "tag:dot-cloud-workers",
+    "tailbridge": {
+      "commit": "b91b50123aab",
+      "sha256": "7a09bf9eb084",
+      "fallback": "c8deb01374ef"
+    },
+    "control_relay_configured": false,
+    "derp_ws_stock": true,
+    "key_expiry_s": 300
+  },
+  "workers": [],
+  "count": 0
+}

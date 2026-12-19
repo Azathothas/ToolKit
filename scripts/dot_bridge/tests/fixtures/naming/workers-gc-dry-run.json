@@ -1,0 +1,19 @@
+{
+  "_fixture": {
+    "command": "dot_bridge workers gc --dry-run --json"
+  },
+  "archived": 0,
+  "failed": 0,
+  "kept": 0,
+  "released": 0,
+  "registry_reconciliation": {
+    "orphaned": 0,
+    "pruned": 0
+  },
+  "dry_run": true,
+  "profile_root": "profile",
+  "would_archive": [],
+  "would_release": [],
+  "would_recheck": [],
+  "would_reconcile": {}
+}

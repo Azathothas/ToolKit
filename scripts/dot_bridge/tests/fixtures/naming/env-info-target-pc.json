@@ -1,0 +1,11 @@
+{
+  "_fixture": {
+    "command": "dot_bridge env info --target pc --json"
+  },
+  "target": {
+    "kind": "pc",
+    "environment": "e1e933668ad7"
+  },
+  "cwd": "/project",
+  "shell": "sh"
+}

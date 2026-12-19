@@ -27,6 +27,7 @@ import json
 import re
 import subprocess
 import sys
+import tempfile
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -1059,42 +1060,131 @@ def cmd_dump(args) -> int:
     return 0 if not dump.get("dump_errors") else 1
 
 
-def placeholder(value):
-    """The shape of a captured JSON value with its data replaced: keys kept, strings, numbers and paths dropped."""
+def fixture_fields(value, prefix=()):
+    """Return key paths at every depth, including all members of heterogeneous arrays."""
+    paths = set()
     if isinstance(value, dict):
-        return {str(k): placeholder(v) for k, v in value.items()}
-    if isinstance(value, list):
-        return [placeholder(value[0])] if value else []
-    if isinstance(value, bool):
-        return False
-    if isinstance(value, (int, float)):
-        return 0
-    return "" if value is None else "<string>"
+        for key, child in value.items():
+            path = (*prefix, key)
+            paths.add(path)
+            paths.update(fixture_fields(child, path))
+    elif isinstance(value, list):
+        for child in value:
+            paths.update(fixture_fields(child, (*prefix, "[]")))
+    return paths
+
+
+def missing_fixture_fields(old, new, reg):
+    before, after = fixture_fields(old), fixture_fields(new)
+    pairs = {}
+    for row in R.items(reg, "renames"):
+        if row.get("status") != "applied" or row["surface"] not in {"json_field", "mcp_field"}:
+            continue
+        for source, target in zip(row["from"], row["to"], strict=False):
+            if source.isidentifier() and target.isidentifier():
+                pairs.setdefault(source, set()).add(target)
+    missing = []
+    for path in sorted(before - after):
+        # Preserve the parent and the array depth. A target elsewhere cannot explain a loss.
+        candidates = [()]
+        for part in path:
+            candidates = [(*parent, key) for parent in candidates for key in (part, *pairs.get(part, ()))]
+        if not any(candidate in after for candidate in candidates):
+            missing.append(".".join(path))
+    return missing
+
+
+def committed_fixture_changes(root, folder, reg):
+    """Also check contracts edited or deleted alongside the formatter, against HEAD and its merge base."""
+    relative = folder.resolve().relative_to(root).as_posix()
+    revisions = {"HEAD"}
+    base = git(root, "merge-base", "HEAD", reg.get("checker", {}).get("baseline_base", "main"))
+    if base.returncode == 0:
+        revisions.add(base.stdout.strip())
+    for revision in sorted(revisions):
+        changed = git(root, "diff", "--no-renames", "--name-only", "--diff-filter=MD", revision, "--", relative)
+        if changed.returncode:
+            raise CannotRun(f"cannot compare golden fixtures with {revision}")
+        for filename in changed.stdout.splitlines():
+            path = Path(filename)
+            if path.suffix != ".json" or path.parent.as_posix() != relative:
+                continue
+            saved = git(root, "show", f"{revision}:{filename}")
+            if saved.returncode:
+                raise CannotRun(f"cannot read {filename} at {revision}")
+            yield path.stem, json.loads(saved.stdout)
+
+
+def compare_fixtures(folder, outputs, reg, write=False, committed=()):
+    expected = {}
+    problems = []
+    for name, rec in sorted(outputs.items()):
+        value = rec["value"]
+        payload = value if isinstance(value, dict) else {"records": value}
+        expected[name] = {"_fixture": {"command": rec["command"]}, **payload}
+    for name, prior in committed:
+        if name not in expected:
+            problems.append(f"{name}: committed fixture lost its producer")
+            continue
+        old_fields = {k: v for k, v in prior.items() if k != "_fixture"}
+        for field in missing_fixture_fields(old_fields, expected[name], reg):
+            problems.append(f"{name}: committed {field} disappeared without an applied field rename")
+    for path in folder.glob("*.json"):
+        if path.stem not in expected:
+            problems.append(f"{path.name}: fixture lost its producer")
+    for name, document in expected.items():
+        path = folder / f"{name}.json"
+        if path.exists():
+            old = json.loads(path.read_text(encoding="utf-8"))
+            for field in missing_fixture_fields({k: v for k, v in old.items() if k != "_fixture"}, document, reg):
+                problems.append(f"{name}: {field} disappeared without an applied field rename")
+            if json.dumps(old, sort_keys=True) == json.dumps(document, sort_keys=True):
+                continue
+        if not write:
+            problems.append(f"{name}: golden fixture differs or is missing")
+    if problems:
+        for problem in problems:
+            print(problem)
+        return 1
+    if write:
+        folder.mkdir(parents=True, exist_ok=True)
+        for name, document in expected.items():
+            (folder / f"{name}.json").write_text(
+                json.dumps(document, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n"
+            )
+    print(f"{len(expected)} released fixtures {'written' if write else 'verified'}")
+    return 0
 
 
 def cmd_fixtures(args) -> int:
-    """Golden JSON fixtures of read-only --json commands, captured in the runtime dump from the functions those
-    commands print (pure builders only; no command is run), with values replaced by placeholders."""
+    if args.tree not in (None, "released"):
+        raise CannotRun("the golden fixture inputs describe the released line")
+    root = Path(args.root).resolve() if args.root else REPO
+    python = X.find_python(root)
+    if not python:
+        raise CannotRun(f"cannot find the released package interpreter under {root}")
+    with tempfile.TemporaryDirectory(prefix="naming-fixtures-") as tmp:
+        out = Path(tmp) / "records.json"
+        env = X.child_env()
+        for key in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "CODEX_HOME", "XDG_CONFIG_HOME"):
+            env[key] = tmp
+        proc = subprocess.run(
+            [str(python), "-I", "-B", str(TOOLS / "naming_fixtures.py"), "--out", str(out)],
+            cwd=tmp,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=180,
+        )
+        if proc.returncode:
+            raise CannotRun(f"fixture renderer exited {proc.returncode}: {proc.stderr[-1400:]}")
+        outputs = json.loads(out.read_text(encoding="utf-8"))
     reg = load_registry(REGISTRY_PATH)
-    args.static = False
-    for k in ("user_skills", "t57", "surface", "baseline"):
-        setattr(args, k, None)
-    tree = resolve_tree(reg, args)
-    outputs = (tree.dump or {}).get("outputs", {})
-    if not outputs:
-        raise CannotRun("the runtime dump has no outputs section (an older naming_dump.py?)")
-    folder = Path(args.dir) if args.dir else tree.root / "scripts/dot_bridge/tests/fixtures/naming"
-    if not args.write:
-        for name, rec in sorted(outputs.items()):
-            print(f"{name}: {rec.get('command')} keys={sorted(placeholder(rec.get('value')) or [])[:12]}")
-        return 0
-    folder.mkdir(parents=True, exist_ok=True)
-    for name, rec in sorted(outputs.items()):
-        doc = {"_fixture": {"command": rec.get("command"), "source": rec.get("source")}}
-        doc.update(placeholder(rec.get("value")) if isinstance(rec.get("value"), dict) else {"value": None})
-        (folder / f"{name}.json").write_text(json.dumps(doc, indent=1) + "\n", encoding="utf-8", newline="\n")
-        print(f"wrote {folder / (name + '.json')}")
-    return 0
+    folder = Path(args.dir) if args.dir else root / "scripts/dot_bridge/tests/fixtures/naming"
+    committed = committed_fixture_changes(root, folder, reg) if not args.dir and (root / ".git").exists() else ()
+    return compare_fixtures(folder, outputs, reg, args.write, committed)
 
 
 def cmd_docs(args) -> int:
@@ -1313,10 +1403,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     fx = sub.add_parser(
         "fixtures",
-        help="List, or with --write save, golden JSON fixtures of read-only --json commands.",
-        description="Golden JSON fixtures for the json_field surface: the runtime dump calls the pure functions "
-        "read-only --json commands print (no command is run, nothing is changed), and the keys are saved with "
-        "placeholder values. Only reads unless --write.",
+        help="Verify released CLI and MCP output against their golden fixtures.",
+        description="Compare complete offline replies. Use --write to record reviewed changes.",
     )
     fx.add_argument("--tree", choices=TREE_NAMES, help="Registry name of the tree, as for scan.")
     fx.add_argument("--root", metavar="DIR", help="Root of the tree (default: this checkout).")
@@ -1325,7 +1413,7 @@ def build_parser() -> argparse.ArgumentParser:
     fx.add_argument(
         "--dir", metavar="DIR", help="Folder to write (default <tree>/scripts/dot_bridge/tests/fixtures/naming)."
     )
-    fx.add_argument("--write", action="store_true", help="Write the fixtures instead of listing them.")
+    fx.add_argument("--write", action="store_true", help="Write the rendered fixtures after checking for field loss.")
 
     g = sub.add_parser(
         "docs",

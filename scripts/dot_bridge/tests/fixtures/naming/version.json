@@ -1,10 +1,9 @@
 {
- "_fixture": {
-  "command": "dot_bridge version --json",
-  "source": "dot_bridge.distribution.version_info()"
- },
- "install": "<string>",
- "launcher": "<string>",
- "source": "<string>",
- "version": "<string>"
+  "_fixture": {
+    "command": "dot_bridge version --json"
+  },
+  "version": "1.2.3",
+  "source": "/fixture/source",
+  "install": "checkout",
+  "launcher": "/fixture/bin/dot_bridge"
 }

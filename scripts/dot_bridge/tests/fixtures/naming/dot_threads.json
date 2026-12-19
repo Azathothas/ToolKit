@@ -1,0 +1,67 @@
+{
+  "_fixture": {
+    "command": "dot_threads"
+  },
+  "success": {
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"threads\": [{\"id\": \"thread-1\", \"room_id\": \"room-1\"}], \"cursor\": null}"
+      }
+    ],
+    "structuredContent": {
+      "threads": [
+        {
+          "id": "thread-1",
+          "room_id": "room-1"
+        }
+      ],
+      "cursor": null
+    },
+    "isError": false
+  },
+  "error": {
+    "content": [
+      {
+        "type": "text",
+        "text": "[validation_error] Unknown option arguments.unexpected_fixture_argument."
+      }
+    ],
+    "structuredContent": {
+      "error": "Unknown option arguments.unexpected_fixture_argument.",
+      "code": "validation_error",
+      "error_code": "validation_error"
+    },
+    "isError": true
+  },
+  "variants": [
+    {
+      "content": [
+        {
+          "type": "text",
+          "text": "{\"id\": \"dot-1\", \"scope\": \"personal\", \"is_primary\": true, \"messaging_room_id\": \"room-1\"}"
+        }
+      ],
+      "structuredContent": {
+        "id": "dot-1",
+        "scope": "personal",
+        "is_primary": true,
+        "messaging_room_id": "room-1"
+      },
+      "isError": false
+    },
+    {
+      "content": [
+        {
+          "type": "text",
+          "text": "{\"id\": \"thread-1\", \"room_id\": \"room-1\"}"
+        }
+      ],
+      "structuredContent": {
+        "id": "thread-1",
+        "room_id": "room-1"
+      },
+      "isError": false
+    }
+  ]
+}

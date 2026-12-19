@@ -1,0 +1,31 @@
+{
+  "_fixture": {
+    "command": "dot_bridge models --json"
+  },
+  "models": [
+    {
+      "id": "sample",
+      "display_name": "Sample model",
+      "visibility": "list",
+      "context_window": null,
+      "max_context_window": null,
+      "effective_context_window": null,
+      "supported_efforts": [],
+      "default_effort": null,
+      "service_tiers": [],
+      "input_modalities": []
+    }
+  ],
+  "count": 1,
+  "sources": {
+    "asb": {
+      "ok": true,
+      "count": 1
+    },
+    "wham": {
+      "ok": true,
+      "count": 1
+    }
+  },
+  "status": "complete"
+}

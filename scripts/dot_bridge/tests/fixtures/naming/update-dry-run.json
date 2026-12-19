@@ -1,0 +1,45 @@
+{
+  "_fixture": {
+    "command": "dot_bridge update --dry-run --json"
+  },
+  "retry": "dot_bridge update",
+  "tag": "dot-bridge-v0.9.2",
+  "launcher": "launcher",
+  "install": [
+    "uv",
+    "tool",
+    "install",
+    "--python",
+    "3.13",
+    "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.9.2#subdirectory=scripts/dot_bridge"
+  ],
+  "install_required": true,
+  "tool_dir": "tool/.bridge-versions/dot-bridge-v0.9.2/tools",
+  "bin_dir": "tool/.bridge-versions/dot-bridge-v0.9.2/bin",
+  "previous_version": "dot-bridge-v0.9.1",
+  "mode": "dry_run",
+  "cleanup_at_start": [
+    {
+      "path": "tool/.bridge-versions/dot-bridge-v0.9.0",
+      "age_seconds": 800,
+      "reason": "inactive release or staging file"
+    }
+  ],
+  "gateways": {
+    "profile": {
+      "running": false
+    }
+  },
+  "profiles": {
+    "profile": {
+      "changed": false
+    }
+  },
+  "verify": [
+    "installed launcher version",
+    "PATH version",
+    "managed client hashes",
+    "gateway health"
+  ],
+  "profile_errors": 0
+}

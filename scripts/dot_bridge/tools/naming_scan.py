@@ -332,7 +332,7 @@ class Scanner:
         return masked
 
     def check_unit(self, u: X.Unit) -> None:
-        if u.kind == "identifier":
+        if u.kind in ("identifier", "fixture_key"):
             key = ("id", u.surface, u.text)
             if key not in self._memo:
                 toks = R.tokens(u.text)
@@ -356,6 +356,7 @@ class Scanner:
                     e.get("hint", ""),
                     unit_allow=u.allow,
                     allow_words=e["allow_words"],
+                    outcome="info" if u.kind == "fixture_key" else None,
                 )
             for old, rid in self.applied_from.get(u.surface, []):
                 if u.text == old:

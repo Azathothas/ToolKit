@@ -1,0 +1,85 @@
+{
+  "_fixture": {
+    "command": "dot_bridge install-skill --target codex --dry-run --json"
+  },
+  "target": "codex",
+  "path": "profile/skills/dot-bridge/SKILL.md",
+  "action": "install",
+  "changed": true,
+  "dry_run": true,
+  "backup": false,
+  "backup_path": null,
+  "linked": false,
+  "documents": {
+    "skills/dot-bridge/SKILL.md": {
+      "status": "missing",
+      "action": "install",
+      "path": "profile/skills/dot-bridge/SKILL.md",
+      "creates_folder": true,
+      "shared": false,
+      "problem": null,
+      "backup_path": null,
+      "actual": null,
+      "expected": "d6f2d36c03bd0501120c2520be5d152fb98008a823babea1dd3d181f238786f7"
+    },
+    "skills/dot-bridge-operator/SKILL.md": {
+      "status": "missing",
+      "action": "install",
+      "path": "profile/skills/dot-bridge-operator/SKILL.md",
+      "creates_folder": true,
+      "shared": false,
+      "problem": null,
+      "backup_path": null,
+      "actual": null,
+      "expected": "bd92ef5f03637c5eb2de9f6755565dbf2522ed8dfd0ab5cf7bba7eaf2e57d57b"
+    },
+    "skills/dot-bridge-cloud/SKILL.md": {
+      "status": "missing",
+      "action": "install",
+      "path": "profile/skills/dot-bridge-cloud/SKILL.md",
+      "creates_folder": true,
+      "shared": false,
+      "problem": null,
+      "backup_path": null,
+      "actual": null,
+      "expected": "b498544622580e82153b2e8cd92ed26e72ad692b72ce5711430454b857d1916c"
+    },
+    "skills/dot-bridge-remote/SKILL.md": {
+      "status": "missing",
+      "action": "install",
+      "path": "profile/skills/dot-bridge-remote/SKILL.md",
+      "creates_folder": true,
+      "shared": false,
+      "problem": null,
+      "backup_path": null,
+      "actual": null,
+      "expected": "ff89a8eb57a037afac00eab309d7e58b11c4dbdf210c0e3fc5eb27a8462633e8"
+    },
+    "skills/cg-profile/SKILL.md": {
+      "status": "missing",
+      "action": "install",
+      "path": "profile/skills/cg-profile/SKILL.md",
+      "creates_folder": true,
+      "shared": false,
+      "problem": null,
+      "backup_path": null,
+      "actual": null,
+      "expected": "7ac1320189b8e3922a03602974f2e48716980dd0b2efc278b973ea4de9097edc"
+    },
+    "AGENTS.md": {
+      "status": "missing",
+      "action": "install",
+      "path": "profile/AGENTS.md",
+      "creates_folder": false,
+      "shared": false,
+      "problem": null,
+      "backup_path": null,
+      "actual": null,
+      "expected": "e10343e172815bbbbec844daf468331f007f7c9175f415c6d9bcffa70860b49a"
+    }
+  },
+  "skill_path": "profile/skills/dot-bridge/SKILL.md",
+  "skill_installed": false,
+  "skill_current": false,
+  "skill_linked": false
+}

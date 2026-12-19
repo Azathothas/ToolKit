@@ -1,0 +1,13 @@
+{
+  "_fixture": {
+    "command": "dot_bridge list --json"
+  },
+  "dots": [
+    {
+      "name": "Example",
+      "display_name": "Example",
+      "id": "dot-1",
+      "primary": true
+    }
+  ]
+}

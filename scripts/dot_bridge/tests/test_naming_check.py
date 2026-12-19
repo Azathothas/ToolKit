@@ -203,6 +203,32 @@ def test_registry_parses_and_validates():
     assert counts["terms"] >= 140 and counts["self_ban_hits"] == 0 and counts["fallbacks"] >= 46
 
 
+def test_generated_plan_keeps_site_evidence_and_open_questions():
+    sites = REG["g03_site_decisions"]["items"]
+    plan = R.build_docs(REG)["rename_tables"]
+    table = plan.split("### G03 per-site decisions", 1)[1].split("### ", 1)[0]
+    rendered_rows = [line for line in table.splitlines() if line.startswith("| ")][2:]
+    assert len(rendered_rows) == len(sites)
+    for site, rendered in zip(sites, rendered_rows, strict=True):
+        for key in (
+            "predicate",
+            "check",
+            "caller",
+            "code",
+            "decision",
+            "recovery",
+            "action",
+            "retry",
+            "question",
+            "proposal",
+            "default",
+        ):
+            if key in site:
+                assert site[key].replace("|", "\\\\|") in rendered
+        for field in site.get("carry", []):
+            assert field in rendered
+
+
 def test_registry_copy_has_every_rule_the_checker_names():
     ids = {r["id"] for r in REG["rule"]}
     assert {
@@ -1055,3 +1081,50 @@ def test_scope_rule_is_strict_on_released_and_frozen_on_compute_lines():
     assert R.rule_enforcement(rule, "released") == "strict"
     assert all(R.rule_enforcement(rule, tree) == "frozen" for tree in ("dogfood", "c10a"))
     assert "frozen" in REG["checker"]["enforce_levels"] and "dot_computer" in REG["checker"]["error_prefixes"]
+
+
+def test_released_fixture_keys_follow_applied_renames(tree):
+    filename = "scripts/dot_bridge/tests/fixtures/naming/sample.json"
+    write(tree, filename, '{"rows": [{"fallback_plane": "example"}]}')
+    reg = copy.deepcopy(REG)
+    rename = next(row for row in reg["renames"]["items"] if row["id"] == "RN-0408")
+
+    def findings():
+        result = S.scan(reg, X.Tree("released", tree, dump=fake_dump()), {"json_field"})
+        return [(f.rule, f.outcome) for f in result.findings if f.file == filename]
+
+    assert findings() == [("R-plane", "info")]
+    rename["status"] = "applied"
+    assert ("rename_applied", "error") in findings()
+    write(tree, filename, '{"rows": [{"fallback_turn_route": "example"}]}')
+    assert ("rename_applied", "error") not in findings()
+
+
+def test_released_golden_outputs():
+    assert C.main(["fixtures", "--tree", "released"]) == 0
+
+
+def test_fixture_writer_requires_matching_applied_rename_at_same_depth(tmp_path):
+    original = {"command": "sample", "value": {"rows": [{"message": "hello"}, {"worker": "identity"}]}}
+    current = copy.deepcopy(original)
+    current["value"]["rows"][1] = {"holder": "identity"}
+    assert C.compare_fixtures(tmp_path, {"sample": original}, {}, True) == 0
+    rename = {"from": ["worker"], "to": ["holder"], "status": "proposed", "surface": "json_field"}
+    registry = {"renames": {"items": [rename]}}
+    assert C.compare_fixtures(tmp_path, {"sample": current}, registry, True) == 1
+    assert C.compare_fixtures(tmp_path, {"sample": original}, registry) == 0
+    rename["status"] = "applied"
+    assert C.missing_fixture_fields(original["value"], {"rows": [{"message": "hello"}], "holder": "identity"}, registry)
+    assert C.compare_fixtures(tmp_path, {"sample": current}, registry, True) == 0
+    assert C.compare_fixtures(tmp_path, {"sample": current}, registry) == 0
+    current["value"]["rows"].reverse()
+    assert C.compare_fixtures(tmp_path, {"sample": current}, registry) == 1
+    assert C.compare_fixtures(tmp_path, {}, registry, True) == 1
+
+
+def test_replacing_snapshot_with_changed_formatter_still_checks_committed_fields(tmp_path):
+    formatter = {"command": "sample", "value": {"holder": "sample"}}
+    previous = [("sample", {"_fixture": {"command": "sample"}, "worker": "sample"})]
+    assert C.compare_fixtures(tmp_path, {"sample": formatter}, {}, True) == 0
+    assert C.compare_fixtures(tmp_path, {"sample": formatter}, {}, committed=previous) == 1
+    assert C.compare_fixtures(tmp_path, {}, {}, committed=previous) == 1

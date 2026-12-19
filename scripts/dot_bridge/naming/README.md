@@ -36,7 +36,7 @@ python -I -B scripts/dot_bridge/tools/naming_check.py scan --show error --report
 | `baseline --rekey --reason TEXT` | Moves entries whose findings changed only heading, symbol or file (same rule, surface, match and count, paired one to one), keeping their reasons. |
 | `inventory [--write]` | Compares the tree's capabilities with its inventory file. Anything missing fails unless an applied rename (or an approved merge) explains it. `--write` saves the current inventory; `--inventory FILE` picks another one, for example the released inventory against the compute line before a merge. |
 | `dump --out FILE` | Writes the runtime dump of a tree, for `scan --dump FILE`. Exit 1 when a section failed. |
-| `fixtures [--write]` | Lists, or writes to `tests/fixtures/naming/`, golden JSON fixtures of read-only `--json` commands. The runtime dump calls the pure function each command prints (no command is run); values are replaced by placeholders. |
+| `fixtures [--write]` | Renders the released CLI and MCP read surfaces over synthetic inputs and compares complete JSON responses with `tests/fixtures/naming/`. Use `--write` to record reviewed changes. A removed field requires an applied field rename at its original depth. |
 | `docs --write DIR` | Rewrites only the generated sections of the naming documents in DIR. |
 
 Exit codes: 0 clean (warnings, pending, review and info may be printed); 1 failing findings; 2 cannot run (bad
@@ -97,6 +97,8 @@ Every `--reason` must be a real reason: at least `[checker].reason_min_chars` (1
 | pending | An `after` rule or entry whose renames are not applied yet; a code-font mention or quoted name that is a real identifier of the tree a proposed rename will change | Only when it is new or above its baseline count (pending is ratcheted too) |
 | review | A `review` entry or rule | No; `--diff BASE` lists those on changed lines |
 | info | Evidence and the naming documents | No |
+
+Keys from released response fixtures count toward extraction coverage. Vocabulary findings on those keys are informational because the fixture must reproduce the formatter. An applied JSON field rename fails the scan if the fixture still contains the old key. The `fixtures` check separately verifies the entire response and checks field loss.
 
 An applied rename (`status = "applied"`) turns its `after` rules strict and adds `rename_applied` findings wherever
 the old spelling is still present.
@@ -188,3 +190,5 @@ presence checks (items 1 to 4), because their rows still use proposed names.
    `[commands]`, `[fallbacks]`, `[aliases]` or `[renames]` rows it needs.
 2. Run `naming_check.py validate`. It must print `OK`. Fix a self-ban hit by changing the new text.
 3. Run `naming_check.py scan` on each tree. Shrink the baselines when findings went away.
+
+Validate the generated specification with `naming_check.py validate --docs scripts/dot_bridge/naming/spec`. Regenerate it with `naming_check.py docs --write scripts/dot_bridge/naming/spec`.

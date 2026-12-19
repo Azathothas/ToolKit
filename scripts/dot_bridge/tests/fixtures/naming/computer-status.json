@@ -1,0 +1,10 @@
+{
+  "_fixture": {
+    "command": "dot_bridge computer status --json"
+  },
+  "registered": false,
+  "connected": false,
+  "attached": false,
+  "usable": false,
+  "sandbox": "ready"
+}

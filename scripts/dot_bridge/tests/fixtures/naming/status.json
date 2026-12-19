@@ -1,0 +1,63 @@
+{
+  "_fixture": {
+    "command": "dot_bridge status --json"
+  },
+  "log_file": "profile/.dot_bridge/logs/bridge.log",
+  "gateway_log_file": "profile/.dot_bridge/logs/bridge.log",
+  "mcp_log_file": "profile/.dot_bridge/logs/bridge.log",
+  "upstream_reachable": null,
+  "connect_ms": {},
+  "status": "partial",
+  "scope": "local records",
+  "live": false,
+  "provider": {
+    "backend": "codex",
+    "summary": "codex"
+  },
+  "claude_code": {
+    "state": "no user helper"
+  },
+  "gateway": {
+    "state": "no record",
+    "running": false,
+    "healthy": null
+  },
+  "quota": {
+    "Dot": {
+      "state": "served",
+      "worker": "served",
+      "room": "unknown",
+      "worker_turns_24h": 1,
+      "remaining": null,
+      "gaps": [],
+      "partial": true
+    },
+    "Codex": {
+      "state": "unknown"
+    }
+  },
+  "mcp": {
+    "codex": [],
+    "claude_code": {
+      "user": [],
+      "local": [],
+      "project": []
+    }
+  },
+  "fleet": {
+    "state": "recorded",
+    "count": 0
+  },
+  "replay": {
+    "state": "recorded",
+    "count": 0
+  },
+  "managed_compute": {
+    "profile_slot": "no record",
+    "leases": 0,
+    "cleanup_pending": 0,
+    "active_forks": 0,
+    "account_slot": "unverified",
+    "account_slot_reason": "Run dot_bridge compute ls to check the account reservation."
+  }
+}

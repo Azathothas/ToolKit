@@ -1,0 +1,19 @@
+{
+  "_fixture": {
+    "command": "dot_bridge exec agents --json"
+  },
+  "days": 3,
+  "count": 1,
+  "agents": [
+    {
+      "thread_id": "thread-1",
+      "commands": 1,
+      "running": 0,
+      "fs_events": 0,
+      "http_events": 0,
+      "denied_events": 0,
+      "last_ts": "2024-01-02T12:00:00Z",
+      "last_command": "echo hello"
+    }
+  ]
+}

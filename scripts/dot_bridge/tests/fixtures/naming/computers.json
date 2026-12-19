@@ -1,0 +1,12 @@
+{
+  "_fixture": {
+    "command": "dot_bridge computers --json"
+  },
+  "computers": [
+    {
+      "id": "pc-1",
+      "display_name": "Example",
+      "connected": true
+    }
+  ]
+}
