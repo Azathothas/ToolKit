@@ -97,6 +97,10 @@ def test_router_failure_restarts_under_passt(tmp_path, monkeypatch, first_boot):
         (tmp_path / "in/proxy-ca.pem").write_bytes(b"fixture")
         monkeypatch.setitem(sys.modules, "trust", trust)
         monkeypatch.setattr(trust, "anchor", lambda *_: None)
+        # This protocol fixture runs on Windows too. The guest publisher requires POSIX directory descriptors.
+        monkeypatch.setattr(
+            guest_up.podnet, "atomic_data", lambda parent, name, data: (parent / name).write_bytes(data)
+        )
     else:
         (tmp_path / "settings.json").write_text(
             '{"net":"podnet","size":null,"ram_percent":80,"ca_sha256":"' + fingerprint + '"}'
@@ -118,6 +122,9 @@ def test_router_failure_restarts_under_passt(tmp_path, monkeypatch, first_boot):
     args = SimpleNamespace(action="up", size=None, net=None, ram_percent=None, ca_sha256=fingerprint)
     assert guest_up.lifecycle(tmp_path, args) == {"network": "passt"}
     assert calls == ["check", "spawn", "podnet", "kill", "spawn", "passt"]
+    import json
+
+    assert json.loads((tmp_path / "settings.json").read_bytes())["net"] == "podnet"
 
 
 @pytest.mark.parametrize(
