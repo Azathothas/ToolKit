@@ -1,5 +1,6 @@
 """Admission evidence interleavings. Only the authority and lease storage are simulated."""
 
+import http.client
 import itertools
 import json
 from contextlib import nullcontext
@@ -7,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from test_compute_draft import HANDLE
 
@@ -17,7 +19,8 @@ from dot_bridge import compute_draft as draft
 from dot_bridge import compute_lifecycle as lifecycle
 from dot_bridge import compute_rendezvous as rendezvous
 from dot_bridge import compute_session as session
-from dot_bridge.errors import BridgeError
+from dot_bridge.compute_errors import Outcome, classify_failure
+from dot_bridge.errors import AuthError, BackendError, BridgeError, UpstreamForbidden
 
 EVENTS = (
     "authority_error",
@@ -285,10 +288,10 @@ def exercise_schedule(monkeypatch, path, restart, now, first, others):
         deliver(*delivery)
 
 
-def run_actor(path, manager, monkeypatch, during_read):
+def run_actor(path, manager, monkeypatch, during_read, *, raw=False):
     # Stop at the first non-authority step following the observation. The
     # tested caller and its exception/commit path execute against this store.
-    class Observed(Exception):
+    class Observed(BaseException):
         pass
 
     def finished(*args, **kwargs):
@@ -357,7 +360,8 @@ def run_actor(path, manager, monkeypatch, during_read):
                 try:
                     during_read()
                 except BridgeError as exc:
-                    exc.status_code = 403
+                    if not raw:
+                        exc.status_code = 403
                     raise
                 finished()
 
@@ -383,17 +387,29 @@ def run_actor(path, manager, monkeypatch, during_read):
             except BridgeError:
                 owner = False
             owned_compute._configuration_ownership(manager, HANDLE, row, [{"id": "config", "is_owner": owner}])
-        elif path == "direct-env":
+        elif path.startswith("direct-env"):
 
             def unary(*args, **kwargs):
                 try:
                     during_read()
                 except BridgeError as exc:
+                    if raw:
+                        raise
                     raise asb.AsbRpcError("refusal", rpc_code="PERMISSION_DENIED") from exc
                 return {"exit_code": 0, "stdout": ""}
 
             manager.asb = SimpleNamespace(unary=unary)
-            admission.LeaseEnvironmentService(manager, HANDLE, row).execute("fixture", ["pwd"])
+            service = admission.LeaseEnvironmentService(manager, HANDLE, row)
+            method = path.removeprefix("direct-env-") if path.startswith("direct-env-") else "execute"
+            args = {
+                "execute": (["pwd"],),
+                "read_file": ("/file",),
+                "write_file": ("/file", b"x"),
+                "read_directory": ("/",),
+                "info": (),
+                "status": (),
+            }
+            getattr(service, method)("fixture", *args[method])
         elif path == "inventory":
             manager.service = SimpleNamespace(status=guest_read)
             owned_compute._lease_status(manager, HANDLE, row)
@@ -433,3 +449,163 @@ def run_actor(path, manager, monkeypatch, during_read):
             lifecycle.reap_running(manager, HANDLE, dry_run=path == "reap-dry")
     except (BridgeError, TimeoutError, Observed):
         pass
+
+
+def _wrapped(cause):
+    error = asb.AsbRpcError("read interrupted")
+    error.__cause__ = cause
+    return error
+
+
+def http_status(code):
+    return httpx.HTTPStatusError(
+        "fixture", request=httpx.Request("GET", "https://unit.invalid"), response=httpx.Response(code)
+    )
+
+
+ERRORS = [
+    ("rpc-denied", lambda: asb.AsbRpcError("fixture", rpc_code=7), Outcome.REFUSED),
+    ("rpc-absent", lambda: asb.AsbRpcError("fixture", rpc_code="NOT_FOUND"), Outcome.REFUSED),
+    ("rpc-unavailable", lambda: asb.AsbRpcError("fixture", rpc_code=14), Outcome.TRANSIENT),
+    ("rpc-decoder", lambda: asb.AsbRpcError("malformed reply", status_code=200), Outcome.UNKNOWN),
+    ("rpc-transport", lambda: _wrapped(httpx.ConnectError("dropped")), Outcome.TRANSIENT),
+    ("upstream-forbidden", lambda: UpstreamForbidden("forbidden"), Outcome.REFUSED),
+    ("repeated-401", lambda: AuthError("rejected"), Outcome.REFUSED),
+    ("upstream-protocol", lambda: BackendError("unexpected encoding"), Outcome.UNKNOWN),
+    ("http-410", lambda: http_status(410), Outcome.REFUSED),
+    ("http-503", lambda: http_status(503), Outcome.TRANSIENT),
+    ("throttle", lambda: asb.Throttled("busy", status_code=429), Outcome.TRANSIENT),
+    ("http-transport", lambda: httpx.ConnectError("connect"), Outcome.TRANSIENT),
+    ("http-protocol", lambda: httpx.RemoteProtocolError("truncated"), Outcome.TRANSIENT),
+    ("http-response", lambda: http.client.IncompleteRead(b""), Outcome.TRANSIENT),
+    ("timeout", TimeoutError, Outcome.TRANSIENT),
+    ("os", OSError, Outcome.UNKNOWN),
+    ("json", lambda: json.JSONDecodeError("bad", "", 0), Outcome.UNKNOWN),
+    ("key", KeyError, Outcome.UNKNOWN),
+    ("ledger", lambda: rendezvous.rdvlib.MintLedgerError({}), Outcome.UNKNOWN),
+    ("unexpected", RuntimeError, Outcome.UNKNOWN),
+]
+DIRECT = tuple(
+    "direct-env-" + method for method in ("execute", "read_file", "write_file", "read_directory", "info", "status")
+)
+ERROR_PATHS = (
+    *ACTORS,
+    *DIRECT,
+    "portal-open",
+    "certify-open",
+    "inventory-config",
+    "mint",
+    "receipt-status",
+    "receipt-revoke",
+    "setup",
+    "certification-owner",
+)
+
+
+@pytest.mark.parametrize("path", ERROR_PATHS)
+@pytest.mark.parametrize("name,make,outcome", ERRORS, ids=[item[0] for item in ERRORS])
+def test_error_at_entry(monkeypatch, path, name, make, outcome):
+    now = 2_000_000_000
+    clock = SimpleNamespace(time=lambda: now, monotonic=lambda: 1_000_000)
+    monkeypatch.setattr(admission, "time", clock)
+    monkeypatch.setattr(lifecycle, "time", clock)
+    for module in (admission, lifecycle, rendezvous):
+        monkeypatch.setattr(module, "local", lambda *a: None)
+    monkeypatch.setattr(lifecycle, "grant_deadline", lambda *a: now + 7000)
+    member = dict(
+        admission="admitted",
+        grant=now + 7000,
+        ttl_seconds=7000,
+        generation=HANDLE,
+        publication={"recipe": "current", "name": "dot-bridge compute", "config": "config"},
+        checkpoint_required=True,
+        ssh={"boot_id": "boot"},
+        checkpoint={"verified_at": now},
+        checks={f"R{i}": {"ok": True} for i in range(1, 8)},
+        timer={"last_tick": now},
+    )
+    admission.stamp(member, HANDLE, member["ssh"])
+    admission.issue(member, "session")
+    member["proof"]["mono"] -= 121
+    member["proof"]["wall"] -= 121
+    manager = LeaseStore({})
+    row = dict(
+        state="running",
+        create_at=now,
+        environment_id="fixture",
+        environment_config_id="config",
+        account="account",
+        compute=member,
+    )
+    manager._store(HANDLE, row)
+    error = make()
+    calls = []
+
+    def fail(*args, **kwargs):
+        calls.append(1)
+        raise error
+
+    monkeypatch.setattr(admission, "live_proof", fail)
+    scope = "proof"
+    if path.startswith("direct-env-"):
+        scope = "file" if path.endswith(("file", "directory")) else "environment"
+    elif path in ("portal-open", "certify-open"):
+        scope = "portal"
+    elif path in ("mint", "receipt-status", "receipt-revoke", "inventory-config"):
+        scope = "inventory" if path == "inventory-config" else "mint"
+    if scope == "file" and name in ("rpc-absent", "http-410"):
+        outcome = Outcome.UNKNOWN
+    assert classify_failure(error, scope=scope) == outcome
+    try:
+        if path == "stock":
+            admission.authorize(manager, HANDLE, purpose="proxy")
+        elif path == "status":
+            monkeypatch.setattr(lifecycle, "proof", fail)
+            lifecycle.admission_status(manager, HANDLE, row)
+        elif path == "timer":
+            lifecycle.maintain(manager, HANDLE, row, now=now)
+        elif path == "recertification":
+            admission.commit(manager, HANDLE, row)
+        elif path == "setup":
+            monkeypatch.setattr(session, "shell", lambda *a: None)
+            monkeypatch.setattr(session, "setup", fail)
+            admission.admit(manager, HANDLE, row)
+        elif path == "certification-owner":
+            monkeypatch.setattr(admission, "proof", fail)
+            admission.certification(manager, HANDLE, row)
+        elif path == "inventory-config":
+            monkeypatch.setattr(owned_compute, "Environments", lambda *a: manager)
+            monkeypatch.setattr(owned_compute, "compute_root", lambda *a: Path("account"))
+            api = SimpleNamespace(unary=fail)
+            result = owned_compute.inventory(manager.home, None, api, configurations_only=True)
+            assert "configurations" in result["errors"]
+        elif path in ("mint", "receipt-status", "receipt-revoke"):
+            monkeypatch.setattr(rendezvous, "time", clock)
+            monkeypatch.setattr(rendezvous.compute_keys, "directory", lambda *a: nullcontext())
+            monkeypatch.setattr(rendezvous.rdvlib, "base_url", lambda: "https://unit.invalid")
+            monkeypatch.setattr(admission, "live_proof", lambda *a: ({}, now + 7000))
+            receipt = dict(
+                active=path == "receipt-status",
+                lease="sample",
+                expires=now + 300,
+                token="fixture",
+                origin="https://unit.invalid",
+            )
+            monkeypatch.setattr(rendezvous, "_read", lambda *a: None if path == "mint" else receipt)
+            monkeypatch.setattr(
+                rendezvous.rdvlib, {"mint": "mint", "receipt-status": "status", "receipt-revoke": "revoke"}[path], fail
+            )
+            rendezvous.prepare(manager, HANDLE, row)
+        else:
+            run_actor(path, manager, monkeypatch, fail, raw=True)
+    except Exception:
+        # Callers may return a refusal verdict, preserve the error, or wrap it.
+        if not calls:
+            raise
+    assert calls, path
+    invalidated = outcome != Outcome.TRANSIENT if scope == "proof" else outcome == Outcome.REFUSED
+    if path in ("mint", "receipt-status", "receipt-revoke", "inventory-config"):
+        invalidated = False  # these replies have no binding to the compute authority
+    saved = manager.record(HANDLE)["compute"]
+    assert saved.get("admission_revision", 0) == int(invalidated)
+    assert ("proof" in saved, bool(saved.get("tickets"))) == (not invalidated, not invalidated)
