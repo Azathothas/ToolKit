@@ -1,13 +1,11 @@
 """Optional bulk transport for an already admitted compute lease."""
 
-import http.client
 import json
 import math
 import os
 import re
 import secrets
 import time
-from urllib.error import URLError
 
 from . import compute_keys, compute_session
 from .catalog import read_home_config
@@ -119,9 +117,9 @@ def _revoke(record, *, connecting=False):
         status, _ = rdvlib.status(record["lease"], origin=record["origin"])
         if status == 404:
             return
-        if status >= 500 or status in (408, 425, 429):
+        if classify_failure(status, scope="receipt") == Outcome.TRANSIENT:
             code = status
-    if connecting and (code in (408, 425, 429) or 500 <= code < 600):
+    if connecting and classify_failure(code, scope="receipt") == Outcome.TRANSIENT:
         raise WorkerUnavailable
     require(code in (200, 404, 410), "Rendezvous revocation is pending.")
 
@@ -223,7 +221,7 @@ def prepare(manager, worker, authorized):
             if status == 200:
                 return record
             # The client-role status hides an absent lease behind the same refusal as an invalid token.
-            if status not in (403, 404, 410):
+            if classify_failure(status, scope="receipt") != Outcome.REFUSED or status not in (403, 404, 410):
                 raise WorkerUnavailable
         if record:
             try:
@@ -283,16 +281,11 @@ def prepare(manager, worker, authorized):
             # rollback leaves the protected receipt eligible for reconciliation.
             try:
                 _revoke(record, connecting=True)
-            except (
-                ConnectionError,
-                TimeoutError,
-                URLError,
-                http.client.HTTPException,
-                WorkerUnavailable,
-            ):
-                pass
-            except Exception:
-                if isinstance(original, WorkerUnavailable):
+            except Exception as rollback:
+                outcome = classify_failure(rollback, scope="receipt")
+                if isinstance(original, WorkerUnavailable) and not (
+                    outcome == Outcome.TRANSIENT or isinstance(rollback, WorkerUnavailable)
+                ):
                     raise
             raise
         return record

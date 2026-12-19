@@ -237,7 +237,12 @@ def _req(
             response = opener.open(r, timeout=timeout)
         except urllib.error.HTTPError as error:
             with error:
-                return error.code, _response_body(error.fp, deadline).decode(errors="replace").strip()
+                try:
+                    detail = _response_body(error.fp, deadline).decode(errors="replace").strip()
+                except (OSError, http.client.HTTPException):
+                    # The status arrived before the diagnostic body was interrupted.
+                    detail = ""
+                return error.code, detail
         with response as resp:
             raw = _response_body(resp, deadline)
             try:
@@ -280,21 +285,15 @@ def mint(*, origin=None, **params) -> dict:
     if code != 200 or not isinstance(out, dict):
         raise MintReplyError(code, out)
     out["mint_seconds"] = round(time.monotonic() - t, 3)
+    # Read and serialize the remote fields before entering the local journal boundary.
+    entry = json.dumps(
+        {"lease": out["lease"], "expires_at": out["expires_at"], "minted": int(time.time()), "worker": target()}
+    )
     try:
         STATE.mkdir(parents=True, exist_ok=True)
         with LEDGER.open("a", encoding="utf-8") as f:
-            f.write(
-                json.dumps(
-                    {
-                        "lease": out["lease"],
-                        "expires_at": out["expires_at"],
-                        "minted": int(time.time()),
-                        "worker": target(),
-                    }
-                )
-                + "\n"
-            )
-    except OSError as exc:
+            f.write(entry + "\n")
+    except Exception as exc:
         raise MintLedgerError(out) from exc
     return out
 
