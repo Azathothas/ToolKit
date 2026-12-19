@@ -2466,20 +2466,24 @@ class Environments:
                 clocked_guest = row.get("state") == "running" and "guest_options" in member and member.get("grant")
                 deadline_failure = None
                 if clocked_guest and not member.get("replaced"):
-                    from .compute_lifecycle import grant_deadline, renew_if_due, renewal_due, warn_guest
+                    from .compute_lifecycle import guest_deadline, renewal_due, warn_guest
 
-                    warn_guest(self, worker, row, member["grant"], time.time)
                     if renewal_due(row, member["grant"], time.time()):
                         try:
-                            observed = grant_deadline(self, row)
-                            renewed = renew_if_due(self, worker, row, observed, time.time())
+                            renewed = guest_deadline(self, worker, row, member["grant"], time.time)
                             local(self, worker, row)
                             member["grant"] = renewed
                             self._store(worker, row)
                         except FAILURES as exc:
                             if getattr(exc, "admission_recorded_for", None) != worker:
                                 record_failure(self, worker, row, exc)
+                            from .compute_admission import unavailable
+
+                            if unavailable(exc):
+                                raise
                             deadline_failure = exc
+                    else:
+                        warn_guest(self, worker, row, member["grant"], time.time)
                 try:
                     _, status = proof(self, worker, row)
                 except FAILURES as exc:

@@ -140,8 +140,11 @@ def renewal_due(row, grant, now):
     requested = row["create_at"] + member["ttl_seconds"]
     lead = max(1800, checkpoint_margin(row)) if "guest_options" in member else 600
     previous = member.get("renewal", {})
+    retry_window = (
+        60 if "guest_options" not in member else min(60, max(1, (grant - previous.get("attempt_at", now)) / 2))
+    )
     just_attempted = grant in (previous.get("observed_grant"), previous.get("verified_grant")) and (
-        0 <= now - previous.get("attempt_at", 0) < 60
+        previous.get("dispatched", True) and 0 <= now - previous.get("attempt_at", 0) < retry_window
     )
     return grant < requested and 0 < grant - now <= lead and not just_attempted
 
@@ -153,10 +156,16 @@ def renew_if_due(manager, worker, row, grant, now):
         return grant
     from .compute_admission import FAILURES, record_failure
 
-    attempt = dict(attempt_at=now, observed_grant=grant)
+    previous = member.get("renewal", {})
+    if previous.get("dispatched") and previous.get("observed_grant") == grant and "verified_grant" not in previous:
+        observed = grant_deadline(manager, row)
+        if observed != grant:
+            return observed
+    attempt = dict(attempt_at=now, observed_grant=grant, dispatched=False)
     try:
         proof(manager, worker, row, running=True)
         local(manager, worker, row)
+        attempt["dispatched"] = True
         member["renewal"] = attempt
         manager._store(worker, row)
         manager.asb.unary(
@@ -205,8 +214,17 @@ def warn_guest(manager, worker, row, grant, clock):
 
 
 def guest_deadline(manager, worker, row, grant, clock):
+    from .compute_admission import FAILURES, unavailable
+
+    try:
+        grant = renew_if_due(manager, worker, row, grant, clock())
+    except FAILURES as exc:
+        # Reserve the final seconds for retrying the ownership proof.
+        if unavailable(exc) and grant - clock() > 20:
+            warn_guest(manager, worker, row, grant, clock)
+        raise
     warn_guest(manager, worker, row, grant, clock)
-    return renew_if_due(manager, worker, row, grant, clock())
+    return grant
 
 
 def maintain(manager, worker, row, *, now=None):
@@ -218,20 +236,23 @@ def maintain(manager, worker, row, *, now=None):
     member = row["compute"]
     from .compute_admission import FAILURES, AdmissionEvidence, record_failure
 
+    clock = time.time if clock_override is None else lambda: clock_override
+    cached = member.get("grant") if "guest_options" in member else None
+    urgent = cached is not None and renewal_due(row, cached, clock())
     try:
-        grant = grant_deadline(manager, row)
+        grant = guest_deadline(manager, worker, row, cached, clock) if urgent else grant_deadline(manager, row)
     except FAILURES as exc:
         # A definitive refusal of the lease invalidates the last proof; an outage (typed or transport) keeps it.
         record_failure(manager, worker, row, exc)
         from .compute_admission import unavailable
 
-        if "guest_options" in member and member.get("grant") and unavailable(exc):
+        if not urgent and "guest_options" in member and member.get("grant") and unavailable(exc):
             warn_guest(manager, worker, row, member["grant"], time.time if clock_override is None else lambda: now)
         raise
     local(manager, worker, row)
     if "guest_options" in member:
-        clock = time.time if clock_override is None else lambda: clock_override
-        grant = guest_deadline(manager, worker, row, grant, clock)
+        if not urgent:
+            grant = guest_deadline(manager, worker, row, grant, clock)
         now = clock()
     if "admission" in member:
         initial_deadline = min(grant, row["create_at"] + member["ttl_seconds"])
