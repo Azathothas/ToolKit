@@ -70,6 +70,8 @@ def test_wheel_without_checkout(tmp_path):
     } <= {f.name for f in files}
     (sdist,) = tmp_path.glob("*.tar.gz")
     with zipfile.ZipFile(wheel) as archive, tarfile.open(sdist) as tar:
+        cert = "dot_bridge/guest_kit/isrg-root-x1.crt"
+        assert archive.read(cert) == (ROOT / "src" / cert).read_bytes()
         for file in files:
             member = (vm / file.relative_to(source)).as_posix()
             expected = file.read_bytes()

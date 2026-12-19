@@ -9,7 +9,6 @@ from . import compute_session
 from . import tailnet_worker as tw
 from .compute_draft import local, require
 
-
 # The owned guest serializes handoff and cancellation through the single armed
 # entry. A persistent receipt distinguishes a cancelled handoff from a lost disk.
 HANDOFF = """

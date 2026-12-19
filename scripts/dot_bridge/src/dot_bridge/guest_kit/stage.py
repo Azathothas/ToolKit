@@ -110,8 +110,7 @@ def stage(handle, public, payload, net):
                     digest = pins["PIN_" + key]
                     if key in {"SETUP_SH", "KIT_PIN"}:
                         accepted = {digest, pins.get("PIN_" + key + "_PREVIOUS")}
-                        if key == "SETUP_SH":
-                            accepted.update(pins.get("PIN_SETUP_SH_PACKAGED_" + v) for v in ("V1", "V2"))
+                        accepted.update(v for k, v in pins.items() if k.startswith("PIN_" + key + "_PACKAGED_"))
                         actual = hashlib.file_digest(stream, "sha256").hexdigest()
                         if actual not in accepted:
                             raise ValueError("incorrect guest artifact: " + name)

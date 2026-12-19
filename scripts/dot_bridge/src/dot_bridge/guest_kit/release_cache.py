@@ -2,6 +2,7 @@
 """Bake and serve the pinned installer releases from the dedicated snapshot."""
 
 import hashlib
+import io
 import json
 import os
 import re
@@ -9,6 +10,7 @@ import shutil
 import ssl
 import subprocess
 import sys
+import tarfile
 from pathlib import Path
 from urllib.parse import urljoin
 
@@ -39,6 +41,13 @@ PODNET_URL = (
 )
 
 
+PODNET_ALTERNATE = "https://api.github.com/repos/Azathothas/ToolKit/releases/assets/904398448"
+
+
+class ReleaseUnavailable(ValueError):
+    """All pinned download locations failed."""
+
+
 def download(url, destination):
     subprocess.run(
         [
@@ -47,6 +56,7 @@ def download(url, destination):
             "--silent",
             "--show-error",
             "--location",
+            *(["--header", "Accept: application/octet-stream"] if url == PODNET_ALTERNATE else []),
             "--proto",
             "=https",
             "--proto-redir",
@@ -72,7 +82,9 @@ def fetch_release(url, destination, alternate=None):
         except subprocess.CalledProcessError as exc:
             status = exc.returncode
     asset = url.rsplit("/", 1)[-1]
-    raise ValueError(f"Could not fetch {asset} (curl exit {status}). Check access to the pinned release and retry.")
+    raise ReleaseUnavailable(
+        f"Could not fetch {asset} (curl exit {status}). Check access to the pinned release and retry."
+    )
 
 
 def bake_router(directory, manifest):
@@ -88,19 +100,35 @@ def bake_router(directory, manifest):
     if len(alternates) > 1 or any(
         not re.fullmatch(r"https://github\.com/PodUtils/podos/releases/download/[\w.-]+/[\w.-]+", url)
         for url in alternates
-        if url
+        if url and url != PODNET_ALTERNATE
     ):
         raise ValueError("invalid alternate podnet release")
     target = directory / "podnet"
-    if not target.exists():
-        fetch_release(primary, target, next(iter(alternates), None))
-    with target.open("rb") as stream:
-        if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+
+    def matches(path):
+        with path.open("rb") as stream:
+            return hashlib.file_digest(stream, "sha256").hexdigest() == digest
+
+    if target.exists():
+        if not matches(target):
             raise ValueError("podnet verification failed")
+    else:
+        partial = directory / "podnet.part"
+        detail = "podnet verification failed"
+        for url in (primary, *filter(None, alternates)):
+            try:
+                fetch_release(url, partial)
+                if matches(partial):
+                    partial.replace(target)
+                    break
+                detail = "podnet verification failed"
+            except ReleaseUnavailable as exc:
+                detail = str(exc)
+            finally:
+                partial.unlink(missing_ok=True)
+        else:
+            raise ReleaseUnavailable(detail)
     target.chmod(0o700)
-
-
-PLATFORM_CA = Path("/usr/local/share/ca-certificates/environment-proxy-ca.crt")
 
 
 def default_inputs(directory, tool_pins):
@@ -113,34 +141,86 @@ def default_inputs(directory, tool_pins):
             if hashlib.file_digest(stream, "sha256").hexdigest() != tool_pins[name]:
                 raise ValueError("guest filesystem tool digest mismatch: " + name)
         path.chmod(0o700)
-    if not (directory / "proxy-ca.pem").exists():
-        # Use the dedicated snapshot's configured public trust anchor. A bundle
-        # with multiple anchors requires an explicit operator selection.
-        source = PLATFORM_CA if PLATFORM_CA.is_file() else os.environ.get("SSL_CERT_FILE")
-        if not source or not Path(source).is_file():
-            raise ValueError(
-                "Missing proxy-ca.pem. Supply proxy-ca.pem and its DER proxy-ca.sha256 with --guest-inbox."
-            )
-        pem = Path(source).read_text(encoding="ascii").strip()
-        if not re.fullmatch(r"-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----", pem):
-            raise ValueError("select one public proxy CA using --guest-inbox")
-        der = ssl.PEM_cert_to_DER_cert(pem)
-        result = subprocess.run(
-            ["openssl", "x509", "-checkend", "0", "-noout", "-ext", "basicConstraints"],
-            input=pem.encode("ascii"),
-            capture_output=True,
-            check=True,
-        )
-        if b"CA:TRUE" not in result.stdout:
-            raise ValueError("expected a valid snapshot CA")
-        (directory / "proxy-ca.pem").write_text(pem + "\n", encoding="ascii")
-        (directory / "proxy-ca.sha256").write_text(hashlib.sha256(der).hexdigest() + "\n", encoding="ascii")
+    # The client stages either the release's public root or an explicitly pinned
+    # operator CA. An ambient certificate cannot establish its own expected digest.
+    cert, pin = directory / "proxy-ca.pem", directory / "proxy-ca.sha256"
+    if not cert.is_file() or not pin.is_file():
+        raise ValueError("Missing proxy-ca.pem or proxy-ca.sha256. Supply the pinned CA pair.")
+    pem = cert.read_text(encoding="ascii").strip()
+    if not re.fullmatch(r"-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----", pem):
+        raise ValueError("select one public proxy CA using --guest-inbox")
+    if hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest() != pin.read_text(encoding="ascii").strip():
+        raise ValueError("proxy CA pin mismatch")
+    result = subprocess.run(
+        ["openssl", "x509", "-checkend", "0", "-noout", "-ext", "basicConstraints"],
+        input=pem.encode("ascii"),
+        capture_output=True,
+        check=True,
+    )
+    if b"CA:TRUE" not in result.stdout:
+        raise ValueError("expected a valid CA")
+
+
+BWRAP_VERSION = "0.8.0-2+deb12u1"
+BWRAP_DEB = "3cc9134a3286ad01a323dcd924ba123eb634cefaeec82d774257e06308aeaadb"
+BWRAP_BINARY = "85580dd52ed366ece8844e90fa75ac7c4de8802963071344e123221fb9f6f11e"
+
+
+def bake_namespace_helper(directory):
+    """Use the pinned amd64 binary, from the host, Debian HTTPS, or its configured apt mirror."""
+    helper = directory / "bwrap"
+    installed = shutil.which("bwrap")
+    if installed:
+        shutil.copyfile(installed, helper)
+        with helper.open("rb") as stream:
+            matches = hashlib.file_digest(stream, "sha256").hexdigest() == BWRAP_BINARY
+        if not matches:
+            helper.unlink()
+    if not helper.exists():
+        name = f"bubblewrap_{BWRAP_VERSION}_amd64.deb"
+        package = directory / name
+        try:
+            fetch_release("https://deb.debian.org/debian/pool/main/b/bubblewrap/" + name, package)
+        except ReleaseUnavailable:
+            package.unlink(missing_ok=True)
+            subprocess.run(["apt-get", "download", "bubblewrap=" + BWRAP_VERSION], cwd=directory, check=True)
+        with package.open("rb") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != BWRAP_DEB:
+                raise ValueError("bubblewrap package verification failed")
+        archive = subprocess.check_output(["dpkg-deb", "--fsys-tarfile", str(package)])
+        with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+            entry = tar.getmember("./usr/bin/bwrap")
+            if not entry.isfile() or entry.size > 8 * 1024 * 1024:
+                raise ValueError("invalid bubblewrap archive")
+            with helper.open("xb") as out:
+                shutil.copyfileobj(tar.extractfile(entry), out)
+        package.unlink()
+    with helper.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != BWRAP_BINARY:
+            raise ValueError("bubblewrap binary verification failed")
+    helper.chmod(0o700)
+    subprocess.run(
+        [
+            str(helper),
+            "--unshare-user",
+            "--unshare-pid",
+            "--ro-bind",
+            "/",
+            "/",
+            "--proc",
+            "/proc",
+            "--dev",
+            "/dev",
+            "--",
+            "/usr/bin/true",
+        ],
+        check=True,
+    )
 
 
 def bake(directory):
     manifest = (directory / "kit.pin").read_text()
     entries = releases(manifest)
-    bake_router(directory, manifest)
     cache = directory / "releases"
     cache.mkdir(mode=0o700)
     for url, digest in entries.items():
@@ -169,6 +249,10 @@ def bake(directory):
         raise ValueError("empty guest image")
     (cache / "image-size").write_text(str(size))
     (cache / "index.json").write_text(json.dumps(entries))
+    try:
+        bake_router(directory, manifest)
+    except ReleaseUnavailable as exc:
+        print(f"{exc} The guest can use the cached passt release.", file=sys.stderr)
     os.sync()
 
 
@@ -197,6 +281,7 @@ if __name__ == "__main__":
     if len(sys.argv) in {3, 4} and sys.argv[1] == "--bake":
         if len(sys.argv) == 4:
             default_inputs(Path(sys.argv[2]), json.loads(sys.argv[3]))
+        bake_namespace_helper(Path(sys.argv[2]))
         bake(Path(sys.argv[2]))
     else:
         serve(sys.argv[1:])

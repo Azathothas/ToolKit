@@ -99,7 +99,18 @@ def control(manager, worker, row, action, *options):
     )
     local(manager, worker, row)
     hashes = {name: hashlib.sha256(data).hexdigest() for name, data in payload().items()}
-    from .compute_draft import DUAL_PLANE_RECIPE
+    from .compute_draft import DUAL_PLANE_RECIPE, prior_recipe
+
+    if prior_recipe(row["compute"]):
+        # Existing published leases can still carry the preceding staged kit.
+        # Fresh bakes and the TLS admission command use the current release pins.
+        for name, previous in {
+            "pins.env": "bbea52de7e3002a88ae86f444ffad4f1c249022b56e9d56d770389116ede1506",
+            "release_cache.py": "9a5b7217b763d035da1fedf5582b766f75b61ccc1676bf2e11d7373ea16e43d8",
+            "tls_drill.sh": "0aa05fb70064723b2546003bcaa9e6665f052b59afaf36054754c8be73ed2244",
+            "verify.py": "383045d7f4b53790dc0d65852d618b1ad88d2d455826ea85e02b2ec97522be9d",
+        }.items():
+            hashes[name] = [hashes[name], previous]
 
     if (row["compute"].get("publication") or {}).get("recipe") == DUAL_PLANE_RECIPE:
         for name, digest in {

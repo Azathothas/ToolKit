@@ -537,10 +537,10 @@ def test_reap_never_delivered_persistent_key(lease, monkeypatch, tmp_path, consu
     service.api.tagged_devices.return_value = []
     service.api.revoke_key.return_value = 200
     monkeypatch.setattr(node, "workers", lambda _: service)
-    from contextlib import redirect_stdout
-    from io import StringIO
     import os
     import sys
+    from contextlib import redirect_stdout
+    from io import StringIO
 
     def execute(action):
         # Run the guest journal in a temporary home. Emulate directory fsync

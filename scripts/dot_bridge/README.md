@@ -5496,7 +5496,9 @@ The platform's own sshd is never used.
 
 A waited update or verify of `dot-bridge compute` or `dot-bridge compute N` uses the packaged installer
 and release manifest by default. The bake fetches digest-pinned filesystem tools and the default podnet
-router. It pins the dedicated snapshot's environment-proxy-ca.crt or the single public CA in SSL_CERT_FILE.
+router. If both verified router downloads are unavailable, the bake still caches the VM and passt releases.
+The public-trust path uses the stock guest trust bundle and the release-pinned ISRG Root X1 certificate.
+For a TLS-inspecting proxy, obtain its CA and DER fingerprint independently from the proxy administrator.
 Each guest checks that pin against the approved publication before installing the CA.
 
 To select a CA from a bundle or override the packaged inputs, run
@@ -5534,7 +5536,8 @@ The default persistent enrollment requires a configured OAuth file and a confirm
 Select `--ephemeral-tailnet` for ephemeral enrollment, which can skip enrollment when credentials are absent.
 Persistent enrollment uses device posture attribute write access to mark the node and device posture attribute read
 access to recover its ID after an interrupted join. Reap can also cancel an armed handoff on the original guest
-and revoke its key by ID. A missing journal, an already dispatched key or an ambiguous device marker leaves cleanup pending.
+and revoke its key by ID. A missing journal, an already dispatched key or an ambiguous device marker
+leaves cleanup pending.
 Ephemeral enrollment
 uses the original single-use tagged request without a posture attribute.
 Both networks publish the guest SSH service on 127.0.0.1:2022. The launcher stores the podnet proxy

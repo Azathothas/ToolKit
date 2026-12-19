@@ -169,7 +169,8 @@ def test_default_bake_materializes_snapshot_inputs(tmp_path, monkeypatch):
         check=True,
         env=conf_env,
     )
-    monkeypatch.setattr(release_cache, "PLATFORM_CA", tmp_path / "absent.crt")
+    (tmp_path / "proxy-ca.pem").write_bytes(ca.read_bytes())
+    (tmp_path / "proxy-ca.sha256").write_text(digest(ssl.PEM_cert_to_DER_cert(ca.read_text())))
     monkeypatch.setenv("SSL_CERT_FILE", str(ca))
     pins = {name: digest(name.encode()) for name in ("debugfs", "resize2fs", "e2fsck")}
 
@@ -183,7 +184,7 @@ def test_default_bake_materializes_snapshot_inputs(tmp_path, monkeypatch):
     fingerprint = digest(ssl.PEM_cert_to_DER_cert(ca.read_text()))
     assert (tmp_path / "proxy-ca.sha256").read_text().strip() == fingerprint
     (tmp_path / "proxy-ca.pem").unlink()
-    ca.write_bytes(ca.read_bytes() * 2)
+    (tmp_path / "proxy-ca.pem").write_bytes(ca.read_bytes() * 2)
     with pytest.raises(ValueError, match="select one"):
         release_cache.default_inputs(tmp_path, pins)
 

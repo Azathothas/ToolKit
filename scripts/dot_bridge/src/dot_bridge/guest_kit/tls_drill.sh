@@ -24,11 +24,12 @@ python3 -c 'import requests,sys; requests.get(sys.argv[1],timeout=30).raise_for_
 printf '%s\n' 'compute-tls-ok requests'
 node -e 'fetch(process.argv[1], {signal: AbortSignal.timeout(30000)}).then(r => {if (!r.ok) process.exitCode=1}).catch(() => process.exitCode=1)' "$url"
 printf '%s\n' 'compute-tls-ok node'
-python3 -m pip --disable-pip-version-check --no-cache-dir download --no-deps --index-url https://pypi.org/simple -d "$probe" idna==3.10
+printf '%s\n' 'idna==3.10 --hash=sha256:946d195a0d259cbba61165e88e65941f16e9b36ea6ddb97f00452bae8b1287d3' > "$probe/requirements.txt"
+python3 -m pip --disable-pip-version-check --no-cache-dir download --no-deps --index-url https://pypi.org/simple -d "$probe" --require-hashes --only-binary=:all: -r "$probe/requirements.txt"
 printf '%s\n' 'compute-tls-ok pip'
 if command -v uv >/dev/null; then
-    uv --no-cache pip install --target "$probe/site" --index-url https://pypi.org/simple idna==3.10
+    uv --no-cache pip install --target "$probe/site" --index-url https://pypi.org/simple --require-hashes --only-binary=:all: -r "$probe/requirements.txt"
     printf '%s\n' 'compute-tls-ok uv'
 fi
-docker pull docker.io/library/hello-world:latest
+docker pull docker.io/library/hello-world@sha256:8c1bdbe92e92a6c632bd8ece95b3547a40c7607df1e44fd91f649a030a4abdd1
 printf '%s\n' 'compute-tls-ok docker'

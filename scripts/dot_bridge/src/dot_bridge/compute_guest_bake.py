@@ -71,6 +71,14 @@ def inputs(folder=None):
     ]
     if images == [stock["image_sha256"]]:
         contents["guest-tools.json"] = json.dumps(stock["tools"], sort_keys=True).encode()
+    public_ca = (VM.parent / "isrg-root-x1.crt").read_text(encoding="ascii")
+    public_pin = "96bcec06264976f37460779acf28c5a7cfe8a3c0aae11a8ffcee05c0bddf08c6"
+    require(
+        hashlib.sha256(ssl.PEM_cert_to_DER_cert(public_ca)).hexdigest() == public_pin,
+        "Damaged packaged ISRG Root X1 certificate.",
+    )
+    contents["proxy-ca.pem"] = public_ca.encode("ascii")
+    contents["proxy-ca.sha256"] = (public_pin + "\n").encode("ascii")
     if folder is None:
         return contents
     ca_files = ("proxy-ca.sha256", "proxy-ca.pem")
@@ -157,27 +165,7 @@ for name,(digest,count) in json.loads(sys.argv[2]).items():
             part.unlink()
         dest.flush(); os.fsync(dest.fileno())
     verified(stage/name,digest)
-import io,shutil,subprocess,tarfile
-binary=shutil.which("bwrap")
-if binary:
-    shutil.copyfile(binary,stage/"bwrap")
-else:
-    # Use the configured distro's signed package metadata during bake, without installing on the host.
-    listing=subprocess.check_output(["apt-cache","show","--no-all-versions","bubblewrap"],text=True)
-    stanza=dict(line.split(": ",1) for line in listing.splitlines() if ": " in line and not line.startswith(" "))
-    subprocess.run(["apt-get","download","bubblewrap="+stanza["Version"]],cwd=stage,check=True)
-    packages=list(stage.glob("bubblewrap_*.deb"))
-    if len(packages)!=1: raise ValueError("unexpected package set")
-    verified(packages[0],stanza["SHA256"])
-    archive=subprocess.check_output(["dpkg-deb","--fsys-tarfile",str(packages[0])])
-    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
-        entry=tar.getmember("./usr/bin/bwrap")
-        if not entry.isfile() or entry.size>8*1024*1024: raise ValueError("invalid namespace helper")
-        with (stage/"bwrap").open("xb") as out: shutil.copyfileobj(tar.extractfile(entry),out)
-    packages[0].unlink()
-(stage/"bwrap").chmod(0o700)
-subprocess.run([str(stage/"bwrap"),"--unshare-user","--unshare-pid","--ro-bind","/","/","--proc","/proc",
-                "--dev","/dev","--","/usr/bin/true"],check=True)
+import subprocess
 result=subprocess.run([sys.executable,"-IB","-c",sys.argv[3],"--bake",str(stage),sys.argv[4]])
 if result.returncode: sys.exit(result.returncode)
 if target.exists():
