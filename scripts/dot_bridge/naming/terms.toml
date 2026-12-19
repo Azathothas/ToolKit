@@ -144,7 +144,34 @@ increment-6 = "DESIGN increment 6: explicitly consented Codex Cloud capacity."
 operator-decision = "An entry of [decisions] must be confirmed first."
 
 [checker]
-enforce_levels = ["strict", "baseline", "after", "review", "info"]
+enforce_levels = ["strict", "frozen", "baseline", "after", "review", "info"]
+enforce_note_frozen = "frozen: zero new hits. Existing hits are held by the baseline, but they can never be accepted, added or raised: the entries only shrink. strict fails on every hit, baseline or not."
+# Scope of a tree scan (naming round 6, RT-17): only these tree-relative paths are read. Every other file is skipped
+# even when a [[surface]] pattern names it. The repo-wide docs/ folder is never read.
+scope = ["scripts/dot_bridge/", "scripts/cg_profile/", "skills/dot-bridge/", "skills/dot-bridge-cloud/", "skills/dot-bridge-operator/", "skills/dot-bridge-remote/", "skills/cg-profile/", "skills/AGENTS.md", "skills/CAPABILITIES.md"]
+never_scan = ["docs/"]
+# Files that are history or evidence wherever they sit: their findings are info only (N6).
+info_paths = ["docs/HISTORY/**", "**/HISTORY/**", "**/HISTORY.md", "**/LEDGER*.md", "**/FRICTION-LOG.md", "**/*-result.md", "**/*-report.md", "**/RESULT.md", "**/evidence/**"]
+# A multi-word upstream literal is blanked in prose only when its owner is named in the same sentence (red team M5).
+# "." means always (our own names).
+upstream_owner_words = { claude_code = '(?i)\bclaude[ -]code\b', tailscale = '(?i)\b(tailscale|tailnet)\b', cloudflare = '(?i)\b(cloudflare|wrangler|rendezvous|relay)\b', codex_cli = '(?i)\bcodex\b', openai_service = '(?i)\b(chatgpt|openai|codex cloud|asb|backend-api)\b', chatgpt_workspace = '(?i)\b(chatgpt|workspace)\b', dot_bridge = ".", operator = "." }
+# Tree detection when --tree is not given and --root matches no [roots] path: the checkout's branch, then its folder.
+tree_branches = { released = ["main"], dogfood = ["compute-dogfood"], c10a = ["compute-c10a"] }
+tree_folders = { dogfood = ["dogfood"], c10a = ["c10a"] }
+# Baseline integrity (red team H1): the committed baseline is compared with the one at the merge base of HEAD and
+# this ref; every added or raised entry needs every field, a fingerprint that recomputes and a real reason.
+baseline_base = "main"
+reason_min_chars = 15
+reason_min_words = 3
+# Coverage floor (red team H3): a file or surface whose units drop by more than this share (and by more than
+# coverage_drop_min units) fails until `baseline --coverage --reason TEXT` records the new count.
+coverage_drop_share = 0.2
+coverage_drop_min = 5
+# cli_message surface (red team H5): constant arguments of these calls, and of raise <Name>Error(...) and SystemExit.
+message_calls = ["print", "_emit", "_print", "_die", "die", "fail", "_fail", "warn", "_warn", "_err", "error", "exit", "SystemExit", "write"]
+# N5 type tag (RT-17): a stored field, key or parameter with one of these names must not hold a lease handle.
+lease_handle = '^env-[0-9a-f]{32}$'
+lease_handle_names = ["worker", "worker_id", "worker_handle"]
 enforce_note = "strict: zero hits allowed now. baseline: existing hits are fingerprinted, new hits fail, the baseline only shrinks. after: pending until every rename listed in the entry's `after` field is applied, then strict for the old spelling. review: reported in diff mode for a person or agent; never fails. info: evidence only."
 enforce_default = "baseline"
 rename_status_values = ["proposed", "confirmed", "applied", "rejected"]
@@ -159,7 +186,7 @@ cli_new_verbs = ["list", "show", "status", "create", "add", "remove", "update", 
 cli_new_verbs_note = "The closed verb list applies only to NEW command paths. Every existing and proposed path is listed in the runtime parser dump and checked as an inventory (CHECKER-SPEC.md section 4)."
 
 [surface_groups]
-help_text = ["cli_help", "mcp_text", "cg_profile_text"]
+help_text = ["cli_help", "mcp_text", "cg_profile_text", "cli_message", "script_text", "table_text"]
 docs = ["prose", "skill", "design"]
 user_text = ["@help_text", "@docs"]
 identifiers = ["cli_name", "mcp_tool", "mcp_field", "error_code", "json_field", "py_identifier", "ps_identifier", "env_var", "state_path", "config_key", "http_header", "relay_protocol"]
@@ -220,7 +247,9 @@ description = "Keys of JSON objects the bridge prints or stores (our output only
 extract = "runtime"
 context = "identifier"
 how = "Declared output shapes (doc_spec, compute/1) and golden JSON fixtures captured from read-only commands in tests. Dict keys inside request builders to backend-api or the ASB API are upstream and are not scanned."
-sources = ["{released,dogfood,c10a}/scripts/dot_bridge/src/dot_bridge/doc_spec.py", "{released,dogfood,c10a}/scripts/dot_bridge/tests/fixtures/naming/*.json"]
+sources = ["{released,dogfood,c10a}/scripts/dot_bridge/src/dot_bridge/doc_spec.py", "{released,dogfood,c10a}/scripts/dot_bridge/tests/fixtures/naming/*.json", "{released,dogfood,c10a}/scripts/dot_bridge/src/dot_bridge/**/*.py"]
+exclude = ["{released,dogfood,c10a}/scripts/dot_bridge/src/dot_bridge/{asb,backend,anthropic,responses,upstream,acp,claude}.py"]
+how_py = "A .py source is read as the string keys of its dict literals, dict(key=...) calls and x['key'] = ... stores (JSON payloads). Modules that build request bodies for upstream APIs are excluded."
 
 [[surface]]
 id = "py_identifier"
@@ -293,7 +322,8 @@ description = "Markdown documentation and the Python string sources that generat
 extract = "markdown"
 context = "prose"
 how = "Paragraphs (joined lines), minus fenced blocks, code spans, URLs and paths. README.md hits are reported against reference.py, recipes.py and agent_spec.py."
-sources = ["{released,dogfood,c10a}/scripts/dot_bridge/README.md", "{released,dogfood,c10a}/scripts/dot_bridge/src/dot_bridge/{reference,recipes,agent_spec,capabilities}.py", "{released,dogfood,c10a}/scripts/dot_bridge/cloud_worker/**/*.md", "released/scripts/cg_profile/README.md", "released/docs/**/*.md"]
+sources = ["{released,dogfood,c10a}/scripts/dot_bridge/README.md", "{released,dogfood,c10a}/scripts/dot_bridge/src/dot_bridge/{reference,recipes,agent_spec,capabilities}.py", "{released,dogfood,c10a}/scripts/dot_bridge/cloud_worker/**/*.md", "released/scripts/cg_profile/README.md"]
+how_py = "A .py source is read as its string constants that hold a space (one prose unit per constant, located by line). The repo-wide docs/ folder is out of scope (RT-17)."
 
 [[surface]]
 id = "skill"
@@ -301,7 +331,7 @@ description = "Skill text: repo skills, installed copies and the skills baked in
 extract = "markdown"
 context = "prose"
 how = "Paragraphs, as for prose."
-sources = ["released/skills/{dot-bridge,dot-bridge-cloud,dot-bridge-operator,dot-bridge-remote,cg-profile}/**/*.md", "user_skills/{dot-bridge,dot-bridge-cloud,dot-bridge-operator,dot-bridge-remote,cg-profile}/**/*.md", "{released,dogfood,c10a}/scripts/dot_bridge/cloud_worker/skills/**/*.md"]
+sources = ["released/skills/{dot-bridge,dot-bridge-cloud,dot-bridge-operator,dot-bridge-remote,cg-profile}/**/*.md", "released/skills/{AGENTS,CAPABILITIES}.md", "user_skills/{dot-bridge,dot-bridge-cloud,dot-bridge-operator,dot-bridge-remote,cg-profile}/**/*.md", "{released,dogfood,c10a}/scripts/dot_bridge/cloud_worker/skills/**/*.md"]
 
 [[surface]]
 id = "cg_profile_text"
@@ -310,6 +340,30 @@ extract = "ast"
 context = "prose"
 how = "String arguments of Write-Host, Write-Warn, Write-Warning, Write-Error, throw and Show-* helpers."
 sources = ["released/scripts/cg_profile/cg_profile.ps1"]
+
+[[surface]]
+id = "cli_message"
+description = "Messages the bridge prints or raises: constant arguments of print, _emit, write, parser.error, sys.exit, SystemExit and raise <Name>Error(...)."
+extract = "ast"
+context = "prose"
+how = "AST calls named in [checker].message_calls and raise statements of exception classes; f-strings keep their constant parts with {} for each value."
+sources = ["{released,dogfood,c10a}/scripts/dot_bridge/src/dot_bridge/**/*.py"]
+
+[[surface]]
+id = "script_text"
+description = "Install and launcher scripts of dot_bridge: their messages (Write-*, echo, printf) and comments."
+extract = "regex"
+context = "prose"
+how = "Line reader: string arguments of Write-Host, Write-Warning, Write-Error, throw, echo and printf; comments go to code_comment."
+sources = ["{released,dogfood,c10a}/scripts/dot_bridge/{install.ps1,install.sh,dot_bridge.ps1,dot_bridge.cmd,dot_bridge}"]
+
+[[surface]]
+id = "table_text"
+description = "Purposes and readers of registry.ENVIRONMENT and registry.FILES rows."
+extract = "runtime"
+context = "prose"
+how = "From the runtime dump tables (purpose and reader of each row)."
+sources = ["{released,dogfood,c10a}/scripts/dot_bridge/src/dot_bridge/registry.py"]
 
 [[surface]]
 id = "design"
@@ -357,7 +411,8 @@ message = "Write 'Bridge limit: ...' (with the setting, or 'fixed'), 'Service li
 [[rule]]
 id = "no_account_scope"
 check = "regex"
-enforce = "strict"
+enforce = "frozen"
+enforce_was = "strict (until naming round 6: strict now fails on every hit, and 13 released, 9 dogfood hits remain in shipped text; frozen holds them, refuses any new or accepted hit, and only shrinks)"
 surfaces = ["@user_text"]
 description = "No limit or scope is stated per account in new text."
 pattern = '(?i)\b(per|on the|this|one .{0,20} per) account\b'
@@ -482,6 +537,7 @@ check = "review"
 enforce = "review"
 surfaces = ["@identifiers"]
 description = "A variable, field or flag named after a term holds only that concept (a worker field never holds a lease handle). Needs dataflow, so it is a review rule."
+mechanized_by = ["lease_handle_in_worker"]
 examples = ["env_access.py: worker = 'env-' + secrets.token_hex(16)", "mcp_stdio.py env_* field worker", "compute_admission.py: member = row['compute']"]
 
 [[rule]]
@@ -491,6 +547,62 @@ enforce = "review"
 surfaces = ["prose", "skill", "design"]
 description = "Upstream identifiers appear in code font, after the canonical term. CLI help has no code font: there, quote them."
 pattern = '(?<!`)\b(aeon_child|chatgpt_account_id|chatgpt_user_id|EnvironmentService|EnvironmentConfig|asenvcfg_\w*|ccarenv_\w*|start_thread)\b(?!`)'
+
+[[rule]]
+id = "error_code_case"
+check = "ast"
+enforce = "baseline"
+surfaces = ["error_code"]
+description = "Error and reason codes are lower snake case now (the snake_case part of error_code_shape, which waits for RN-0301 only for its registered prefix)."
+pattern = '^[a-z][a-z0-9]*(_[a-z0-9]+)*$'
+
+[[rule]]
+id = "lease_handle_in_worker"
+check = "ast"
+enforce = "baseline"
+surfaces = ["py_identifier", "json_field"]
+sources = ["{released,dogfood,c10a}/scripts/dot_bridge/src/dot_bridge/**/*.py", "{released,dogfood,c10a}/scripts/dot_bridge/tests/**/*.py"]
+description = "N5 type tag: a stored name, dict key, keyword argument or default of a parameter named worker (see [checker].lease_handle_names) never holds a lease handle (env-<32 hex>, or 'env-' + token_hex(16)). Mechanizes the worker-holds-a-lease case of one_term_per_name, in code and in tests."
+
+[[rule]]
+id = "upstream_identifier_code_font"
+check = "regex"
+enforce = "baseline"
+surfaces = ["prose", "skill", "design"]
+description = "Every identifier-like upstream literal of [upstream] (snake, kebab, camel or Pascal compound) is in code font in Markdown. Beside upstream_in_code_font, which stays a review rule over its fixed list."
+
+[[rule]]
+id = "upstream_wrong_pairing"
+check = "regex"
+enforce = "review"
+surfaces = ["@user_text"]
+description = "Known wrong pairings of an upstream literal with one of our terms in the same sentence."
+pairs = [
+  { literal = "EnvironmentConfig", near = '(?i)\b(container|lease)s?\b', why = "EnvironmentConfig is the configuration (recipe), not a running container or a lease." },
+  { literal = "account_id", near = '(?i)\b(member|user)s?\b', why = "account_id names the workspace, not a member or user." },
+  { literal = "chatgpt_account_id", near = '(?i)\b(member|user)s?\b', why = "chatgpt_account_id names the workspace, not a member or user." },
+]
+
+[[rule]]
+id = "mixed_script_word"
+check = "regex"
+enforce = "baseline"
+surfaces = ["@checked"]
+description = "A word mixes ASCII letters with Cyrillic or Greek letters, or hides a zero-width character. Text is also normalised (NFKC, no zero-width characters, no-break spaces as spaces, Latin look-alikes) before every other check."
+
+[[rule]]
+id = "allow_marker_valid"
+check = "compare"
+enforce = "strict"
+surfaces = ["@all"]
+description = "An allow marker names a retired word, an entry key or a rule id; a naming: off has a matching naming: on after it; a naming: on closes an open off. Markers inside code spans and fences are text, not markers."
+
+[[rule]]
+id = "extraction_coverage"
+check = "compare"
+enforce = "strict"
+surfaces = ["@all"]
+description = "Every source the scan reads is read whole: a Markdown fence is closed, a Python source parses. Units per file and per surface never drop by more than [checker].coverage_drop_share without `baseline --coverage --reason`."
 
 [[rule]]
 id = "registry_docs_generated"

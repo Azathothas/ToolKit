@@ -12,6 +12,7 @@ import functools
 import hashlib
 import re
 import tomllib
+import unicodedata
 from pathlib import Path
 
 SCHEMA = "dot-bridge-terms/2"
@@ -84,12 +85,132 @@ class RegistryError(Exception):
     """The registry cannot be read or parsed (exit 2)."""
 
 
+# Tables and item fields this checker reads. Anything else in the registry is kept, reported as a warning by
+# validate() and otherwise ignored, so new content tables and fields never crash the checker.
+KNOWN_TABLES = {
+    "meta",
+    "roots",
+    "owners",
+    "kinds",
+    "relation_types",
+    "dependencies",
+    "checker",
+    "surface_groups",
+    "surface",
+    "rule",
+    "shared_arg",
+    "shared_texts",
+    "settings",
+    "upstream",
+    "enums",
+    "term",
+    "phrases",
+    "confusables",
+    "retired",
+    "rename_groups",
+    "renames",
+    "fallbacks",
+    "aliases",
+    "commands",
+    "decisions",
+    "coverage",
+}
+KNOWN_TERM_FIELDS = set(TERM_REQ) | {
+    "id",
+    "canonical",
+    "kind",
+    "status",
+    "definition",
+    "owner",
+    "needs_all",
+    "needs_any",
+    "needs_free",
+    "relations",
+    "forms",
+    "upstream",
+    "scope",
+    "limit_scope",
+    "measured",
+    "banned",
+    "note",
+}
+
+
 def load(path: str | Path) -> dict:
     try:
         with open(path, "rb") as fh:
             return tomllib.load(fh)
     except (OSError, tomllib.TOMLDecodeError) as exc:
         raise RegistryError(f"cannot read registry {path}: {exc}") from exc
+
+
+def unknown_parts(reg: dict) -> list[str]:
+    """Tables and term fields this checker does not know: kept and ignored, reported as warnings."""
+    out = [f"registry table [{k}] is not read by this checker (kept, ignored)" for k in sorted(set(reg) - KNOWN_TABLES)]
+    extra: dict = {}
+    for t in reg.get("term", []) if isinstance(reg.get("term"), list) else []:
+        for k in set(t) - KNOWN_TERM_FIELDS:
+            extra.setdefault(k, t.get("id", "?"))
+    for k, tid in sorted(extra.items()):
+        out.append(f"term field {k!r} (first in {tid}) is not read by this checker (kept, ignored)")
+    return out
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# Text normalisation before matching (red team L4): NFKC, no zero-width characters, no-break spaces as spaces, and
+# Latin look-alikes of Cyrillic and Greek letters inside words that also hold ASCII letters.
+# ------------------------------------------------------------------------------------------------------------------
+
+ZERO_WIDTH = {"\u200b", "\u200c", "\u200d", "\u2060", "\ufeff", "\u00ad"}
+SPACES = {"\u00a0", "\u2007", "\u202f", "\u2009", "\u200a", "\u2002", "\u2003"}
+HOMOGLYPHS = str.maketrans(
+    "аеорсухіјѕԁԛԝАВЕКМНОРСТХІЈЅԌΑΒΕΖΗΙΚΜΝΟΡΤΥΧαοιν",
+    "aeopcyxijsdqwABEKMHOPCTXIJSGABEZHIKMNOPTYXaoiv",
+)
+MIXED_WORD = re.compile(r"[^\W\d_]+(?:[\u200b\u200c\u200d\u2060\ufeff\u00ad][^\W\d_]+)*")
+
+
+def confusable_letter(ch: str) -> bool:
+    return "\u0370" <= ch <= "\u03ff" or "\u0400" <= ch <= "\u052f"
+
+
+def suspicious_words(text: str) -> list[tuple[int, int, str]]:
+    """Words that mix ASCII letters with Cyrillic or Greek letters, or hide a zero-width character: (start, end,
+    why). Plain non-ASCII words (café, naïve, a Greek word on its own) are not reported."""
+    out = []
+    for m in MIXED_WORD.finditer(text):
+        w = m.group(0)
+        has_ascii = any("a" <= c.lower() <= "z" for c in w)
+        if any(c in ZERO_WIDTH for c in w) and has_ascii:
+            out.append((m.start(), m.end(), "zero-width character inside a word"))
+        elif has_ascii and any(confusable_letter(c) for c in w):
+            out.append((m.start(), m.end(), "Cyrillic or Greek letter inside an ASCII word"))
+    return out
+
+
+def normalize(text: str) -> tuple[str, list[int] | None]:
+    """Text to match on, and a map from each original offset to its new offset (None when nothing changed)."""
+    if text.isascii():
+        return text, None
+    mixed = set()
+    for a, b, _why in suspicious_words(text):
+        mixed.update(range(a, b))
+    parts, offsets, pos = [], [], 0
+    for i, ch in enumerate(text):
+        offsets.append(pos)
+        if ch in ZERO_WIDTH:
+            continue
+        if ch in SPACES:
+            ch = " "
+        elif not ch.isascii():
+            ch = unicodedata.normalize("NFKC", ch)
+            if i in mixed:
+                ch = ch.translate(HOMOGLYPHS)
+        parts.append(ch)
+        pos += len(ch)
+    offsets.append(pos)
+    new = "".join(parts)
+    return (new, offsets) if new != text else (text, None)
 
 
 def digest(path: str | Path) -> str:
@@ -159,14 +280,58 @@ def mask_literals(text: str, literals: tuple[str, ...]) -> str:
     return text
 
 
-def mask_prose(text: str, literals: tuple[str, ...]) -> str:
+def upstream_owners(reg: dict) -> dict:
+    """Multi-word upstream literals that pass in prose only with their owner named in the same sentence (red team
+    M5): literal -> compiled owner regex, from [checker].upstream_owner_words. An owner with no regex, or the
+    pattern ".", is always accepted (our own names)."""
+    words = reg.get("checker", {}).get("upstream_owner_words", {})
+    out = {}
+    for u in items(reg, "upstream"):
+        lit, rx = u.get("literal", ""), words.get(u.get("owner", ""), ".")
+        if " " in lit and rx not in (".", ""):
+            out[lit] = re.compile(rx)
+    return out
+
+
+def identifier_literals(reg: dict) -> tuple[str, ...]:
+    """Upstream literals that look like identifiers (snake, kebab, camel or Pascal compounds): they belong in code
+    font in Markdown (rule upstream_identifier_code_font)."""
+    out = []
+    for u in items(reg, "upstream"):
+        lit = u.get("literal", "")
+        if not lit or " " in lit or lit[0] in "/~-" or lit.endswith("_"):
+            continue
+        if re.search(r"[A-Za-z0-9][_-][A-Za-z0-9]|[a-z][A-Z]", lit):
+            out.append(lit)
+    return tuple(sorted(set(out), key=len, reverse=True))
+
+
+def mask_prose(text: str, literals: tuple[str, ...], owners: dict | None = None) -> str:
     """Prose context: blank code spans, HTML comments, URLs, link targets, paths and upstream literals.
 
-    Offsets are kept (blanked characters become spaces), so a match maps back to its line.
+    Offsets are kept (blanked characters become spaces), so a match maps back to its line. With `owners` (from
+    upstream_owners), a multi-word literal is blanked only when its owner is named in the same sentence, so
+    "Claude Code managed settings" passes and "Bridge managed settings" does not.
     """
+    original = text
     for rx in (HTML_COMMENT, CODE_SPAN, URL, LINK_TARGET, PATH):
         text = rx.sub(lambda m: " " * len(m.group(0)), text)
-    return mask_literals(text, literals)
+    if not owners:
+        return mask_literals(text, literals)
+    for lit in literals:
+        if lit not in text:
+            continue
+        rx = owners.get(lit)
+        start = 0
+        while True:
+            pos = text.find(lit, start)
+            if pos < 0:
+                break
+            s0, s1 = sentence_span(original, pos)
+            if rx is None or rx.search(original[s0 : max(s1, pos + len(lit))]):
+                text = _blank(text, pos, pos + len(lit))
+            start = pos + len(lit)
+    return text
 
 
 def sentence_span(text: str, pos: int) -> tuple[int, int]:
@@ -347,7 +512,7 @@ def registry_strings(reg: dict) -> list[tuple[str, str, str]]:
 def validate(reg: dict, help_audit: Path | None = None, run_selfban: bool = True) -> tuple[list[str], list[str], dict]:
     """Registry errors, warnings and counts. run_selfban=False skips the slow self-ban pass (tests of other checks)."""
     errs: list[str] = []
-    warns: list[str] = []
+    warns: list[str] = unknown_parts(reg)
     meta = reg.get("meta", {})
     if meta.get("schema") != SCHEMA:
         errs.append(f"meta.schema must be {SCHEMA}, got {meta.get('schema')!r}")
