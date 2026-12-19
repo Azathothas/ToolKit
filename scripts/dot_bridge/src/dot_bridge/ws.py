@@ -798,6 +798,16 @@ def wait_for_dot_reply(
 
     current: list[dict[str, Any]] = []
 
+    def record_notices(messages):
+        if telemetry_out is not None:
+            codes = _post_notices(
+                messages, pushes, reply_root_message_id or after, legacy_direct=reply_root_message_id is None
+            )
+            if codes:
+                observed = telemetry_out.setdefault("server_notices", [])
+                observed.extend(code for code in codes if code not in observed)
+                telemetry_out["server_notice"] = primary_room_notice(observed)
+
     def _check_messages(*, initial=False) -> tuple[bool, list[dict[str, Any]]]:
         # Only a deliberate zero-wait probe may read without a deadline.
         probe = initial and wait_seconds <= 0
@@ -812,14 +822,7 @@ def wait_for_dot_reply(
         )
         replied = any(is_from_dot(m, author_map, dot_name) for m in raw_items)
         normalized = [normalize_message(m, author_map, dot_name=dot_name) for m in raw_items]
-        if telemetry_out is not None:
-            codes = _post_notices(
-                normalized, pushes, reply_root_message_id or after, legacy_direct=reply_root_message_id is None
-            )
-            if codes:
-                observed = telemetry_out.setdefault("server_notices", [])
-                observed.extend(code for code in codes if code not in observed)
-                telemetry_out["server_notice"] = primary_room_notice(observed)
+        record_notices(normalized)
         return replied, normalized
 
     replied, current = _check_messages(initial=True)
@@ -855,6 +858,7 @@ def wait_for_dot_reply(
                             notice = _push_notice(ev)
                             if notice not in pushes:
                                 pushes.append(notice)
+                                record_notices(current)
                     if ev.event_type in ("calpico-is-responding-heartbeat", "calpico-room-live-state"):
                         if on_progress:
                             progress_msg = (
@@ -1130,6 +1134,7 @@ class RoomTurnResult:
     server_notice: str | None = None
     replayed: bool = False
     server_notices: list[str] = field(default_factory=list)
+    reply_range_verified: bool = False
 
     @property
     def text(self) -> str:
@@ -1179,6 +1184,7 @@ def wait_for_room_turn(
     pre_known: bool,
     ignore_turn_hashes: frozenset[str] = frozenset(),
     replay_count: int | None = None,
+    prior_notices: tuple[str, ...] | list[str] = (),
     deadline: float,
     cancel_event: threading.Event | None = None,
     timing: TurnTiming | None = None,
@@ -1252,9 +1258,16 @@ def wait_for_room_turn(
         result.turn_hash = id_hash(our_turn) if our_turn else None
         result.messages = [normalize_message(m, author_map, dot_name=dot_name) for m in replies]
         result.is_throttled = snap.is_throttled
-        result.server_notices = _post_notices(result.messages, snap.push_notices, message_id)
+        observed = _post_notices(result.messages, snap.push_notices, message_id)
+        if snap.server_notice and not snap.push_notices:
+            observed.insert(0, snap.server_notice)
+        result.server_notices = list(dict.fromkeys([*prior_notices, *observed]))
         result.server_notice = primary_room_notice(result.server_notices)
+        result.reply_range_verified = complete
         result.error_code = code
+        if result.server_notice == dot_limits.DAILY and status != "cancelled":
+            result.status, result.complete = "failed", False
+            result.error_code, result.error = dot_limits.DAILY, dot_limits.DAILY_MESSAGE
         return result
 
     def pause(seconds: float, seq: int) -> None:

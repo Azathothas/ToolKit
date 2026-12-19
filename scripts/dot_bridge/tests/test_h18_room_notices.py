@@ -1,13 +1,14 @@
 # SPDX-License-Identifier: 0BSD
 from unittest.mock import Mock
 
+import httpx
 import pytest
-from test_room_transport import FAST, ROOM, FakeRoom, ScriptedWs, _manager
+from test_room_transport import FAST, ROOM, FakeRoom, ScriptedWs, _backend, _manager
 
 from dot_bridge import dot_limits, sessions, ws
 
 DAILY = dot_limits.DAILY
-THROUGHPUT = "orbit_throughput_limit"
+THROUGHPUT = "orbit_subagent_throughput_limit"
 
 
 @pytest.mark.parametrize(
@@ -42,6 +43,8 @@ def test_room_batch(tmp_path, rows, push, project):
         sock.live("mine", "completed", False)
 
     room.on_post = respond
+    client = _backend(tmp_path, lambda _: httpx.Response(200, json={"items": room.messages[1:]}))
+    room.read_all_after = client.read_all_after
     if project:
         manager = sessions.ProjectSessionManager(room, Mock(), ws_client=sock)
         manager.model_resolver.resolve.return_value = ("fixture-model", "high", None)
@@ -49,6 +52,7 @@ def test_room_batch(tmp_path, rows, push, project):
         result = manager.run("project", "ping", plane="room", dot="Intern", timeout=5)
     else:
         result = _manager(room, sock).delegate("ping", mode="room", dot="Intern", timeout=5)
+    client.close()
     notices = {code for code in rows + push if code}
     if DAILY in notices:
         assert (result["status"], result["complete"], result.get("error_code")) == ("failed", False, DAILY)

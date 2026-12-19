@@ -60,7 +60,6 @@ from .ws import (
     RoomTurnResult,
     TurnTiming,
     id_hash,
-    primary_room_notice,
     settle_room,
     wait_for_room_turn,
 )
@@ -515,6 +514,13 @@ class _ReplyJournal:
     def replay_count(self) -> int | None:
         return (self.rows[self.key]["count"] or None) if self.replaying else None
 
+    @property
+    def prior_notices(self) -> list[str]:
+        codes = self.rows.get(self.key, {}).get("push_notices", [])
+        if not isinstance(codes, list) or not all(isinstance(code, str) for code in codes):
+            raise RoomSendUncertainError("Invalid room notice receipt.")
+        return codes
+
     def save(self, message_id: str, messages: list[dict] | None = None, *, push_notices=()) -> None:
         from .sessions import _atomic_write_json
 
@@ -781,31 +787,26 @@ def run_room_turn(
                     pre_known=pre_known,
                     ignore_turn_hashes=ignore,
                     replay_count=journal.replay_count if journal else None,
+                    prior_notices=journal.prior_notices if journal else (),
                     deadline=deadline,
                     cancel_event=cancel_event,
                     timing=t,
                     on_progress=on_progress,
                 )
+                verified = result.complete or result.reply_range_verified
                 if journal and journal.replaying and journal.replay_count is None:
-                    if not result.complete or result.status != "completed" or not result.messages:
+                    if not verified or not result.messages:
                         raise RoomSendUncertainError("The prior post still lacks a complete reply.")
                     found = backend.find_message_by_request_id(room_id, request_id)
                     journal.check(found.get("id") if isinstance(found, dict) else None)
-                if journal and result.complete and result.status == "completed":
-                    # REST proves the reply range. Carry any WS-only notices with its receipt
-                    # so replaying the same range cannot turn a refusal into a success.
+                if journal and verified:
+                    # REST proves the reply range. Preserve notices seen only via WS in its receipt.
                     from_messages = {m.get("server_notice") for m in result.messages}
                     push_notices = [code for code in result.server_notices if code not in from_messages]
-                    if journal.replay_count is not None:
-                        push_notices = journal.rows[journal.key].get("push_notices", [])
-                        if not isinstance(push_notices, list) or not all(
-                            isinstance(code, str) for code in push_notices
-                        ):
-                            raise RoomSendUncertainError("Invalid room notice receipt.")
-                        result.server_notices = list(dict.fromkeys([*push_notices, *result.server_notices]))
-                        result.server_notice = primary_room_notice(result.server_notices)
                     journal.save(message_id, result.messages, push_notices=push_notices)
                     result.replayed = journal.replaying
+                elif journal and result.error_code == dot_limits.DAILY and not journal.replaying:
+                    journal.save(message_id, push_notices=result.server_notices)
             except RoomSendUncertainError:
                 if not journal or not journal.replaying:
                     record_unresolved(message_id or post_token)
@@ -827,9 +828,6 @@ def run_room_turn(
                 raise
             result.request_id = request_id
             result.reconciled = reconciled
-            if result.server_notice == dot_limits.DAILY and result.status != "cancelled":
-                result.status, result.complete = "failed", False
-                result.error_code, result.error = dot_limits.DAILY, dot_limits.DAILY_MESSAGE
             if result.status in ("cancelled", "timeout") and not (journal and journal.replaying):
                 record_unresolved(message_id, result.turn_hash)
             return result
