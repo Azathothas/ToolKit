@@ -1277,14 +1277,14 @@ def local_summary(spec: ConfigSpec, sources: Sources | None = None) -> dict[str,
     }
 
 
-def guest_manifest(env, environment_id, *, expected=None, prior_relay=None):
-    digest = prior_relay or _read_text(SOURCE_DIR / "relay/dbrelay.sha256").split()[0]
+def guest_manifest(env, environment_id, *, expected=None, prior_recipe=None):
+    digest = prior_recipe[0] if prior_recipe else _read_text(SOURCE_DIR / "relay/dbrelay.sha256").split()[0]
     argv = [
         "/bin/sh",
         "-c",
         'export PATH="$HOME/.local/bin:$PATH"; exec /usr/bin/python3 -I -c "$@"',
         "manifest",
-        _read_text(SOURCE_DIR / ("compute-manifest-plain.py" if prior_relay else "compute-manifest.py")),
+        _read_text(SOURCE_DIR / "compute-manifest.py"),
         _read_text(SOURCE_DIR / "system-files.py"),
         "bake" if expected is None else "verify",
         digest,
@@ -1293,6 +1293,8 @@ def guest_manifest(env, environment_id, *, expected=None, prior_relay=None):
         if not _HEX64.fullmatch(expected):
             raise CloudEnvConfigError("Invalid operator manifest digest.")
         argv.append(expected)
+        if prior_recipe and not prior_recipe[1]:
+            argv.append("plain-v1")
     result = env.execute(environment_id, argv, cwd="/workspace", timeout_ms=180000)
     actual = result["stdout"].strip()
     if result.get("exit_code") != 0 or not _HEX64.fullmatch(actual) or (expected is not None and actual != expected):
@@ -1728,6 +1730,7 @@ def _finish_approval(service, pending, record, timeout_s, *, lease=None):
                 revision=revision,
                 recipe=hashlib.sha256(spec.install_script.encode()).hexdigest(),
                 manifest=record["manifest"],
+                **({"guest_inbox": record["guest_inbox"]} if "guest_inbox" in record else {}),
             )
             _atomic_write_json(path, history)
     try:
@@ -1952,7 +1955,15 @@ def _upgrade_revision(cfg, spec, *, rebake=False):
         hashlib.sha256(spec.install_script.encode()).hexdigest(),
         hashlib.sha256(spec.start_skill.encode()).hexdigest(),
     ]
+    if inbox := _desired_inbox():
+        values.append(inbox)
     return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
+
+
+def _desired_inbox():
+    from .compute_guest_bake import desired_digest
+
+    return desired_digest()
 
 
 def published_manifest(asb, home, cfg, spec):
@@ -1974,6 +1985,7 @@ def published_manifest(asb, home, cfg, spec):
         and str(record["revision"]) == str(_field(cfg, "version_revision"))
         and record.get("recipe") == hashlib.sha256(spec.install_script.encode()).hexdigest()
         and _HEX64.fullmatch(str(record.get("manifest", "")))
+        and (_desired_inbox() is None or record.get("guest_inbox") == _desired_inbox())
     ):
         return record
     return None
@@ -2018,7 +2030,7 @@ def _check_bake_source(record, cfg, spec):
 def _preparation_record(record):
     return {
         key: record[key]
-        for key in ("config", "fingerprint", "name", "authorized_source", "bake_source")
+        for key in ("config", "fingerprint", "name", "authorized_source", "bake_source", "guest_inbox")
         if key in record and (key != "name" or "authorized_source" in record)
     }
 
@@ -2222,6 +2234,8 @@ def _bind_pending(pending: Path, spec: ConfigSpec, config_id: str | None, *, sou
     from .sessions import _atomic_write_json
 
     intended = {"fingerprint": spec.fingerprint}
+    if inbox := _desired_inbox():
+        intended["guest_inbox"] = inbox
     bound = {**intended, "config": config_id} if config_id else intended
     if pending.exists():
         data = pending.read_text(encoding="utf-8")
@@ -2232,6 +2246,7 @@ def _bind_pending(pending: Path, spec: ConfigSpec, config_id: str | None, *, sou
         if (
             isinstance(record, dict)
             and "authorized_source" in record
+            and record.get("guest_inbox") == intended.get("guest_inbox")
             and all(record.get(k) == v for k, v in bound.items())
         ):
             return
@@ -2253,6 +2268,9 @@ def _publish(service, config_id, spec, pending, timeout_s):
             raise CloudEnvConfigError("Snapshot identity or content changed. Check cloudenv verify.")
         return cfg
 
+    intent = _pending_record(pending)
+    if intent and intent.get("guest_inbox") != _desired_inbox():
+        raise CloudEnvConfigError("Pending snapshot requires the original guest inbox.")
     if resumed := _resume_snapshot(service, pending, config_id, timeout_s):
         return resumed
     if hasattr(service.asb, "auth"):
@@ -2574,6 +2592,9 @@ def _cloudenv_command(
                     args += ["update", "--config-name", config_name]
                 else:
                     args += ["verify", "--config-name", config_name]
+                from .compute_guest_bake import inbox_args
+
+                args += inbox_args()
                 report["next_argv"] = args
                 report["next_call"] = _display_command(args)["action"]
                 report["action"] = (

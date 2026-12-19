@@ -239,7 +239,7 @@ def inventory(expected_files):
     if default_ca.is_file():
         add("system-ca", default_ca)
     guest_inputs = Path("/workspace/compute-guest-in")
-    if guest_inputs.is_dir():
+    if sys.argv[5:] != ["plain-v1"] and guest_inputs.is_dir():
         if guest_inputs != guest_inputs.resolve(strict=True):
             sys.exit("guest input directory changed")
         for name in ("setup.sh", "kit.pin", "e2fsck", "resize2fs", "debugfs", "proxy-ca.pem", "proxy-ca.sha256"):

@@ -13,6 +13,11 @@ from .compute_draft import require
 from .guest_kit.verify import read_pins
 
 _active = ContextVar("compute_guest_bake", default=None)
+_folder = ContextVar("compute_guest_folder", default=None)
+
+
+def inbox_args():
+    return ["--guest-inbox", _folder.get()] if _folder.get() else []
 
 
 def inputs(folder):
@@ -59,6 +64,14 @@ def inputs(folder):
     return contents
 
 
+def desired_digest():
+    contents = _active.get()
+    if contents is None:
+        return None
+    inventory = {name: hashlib.sha256(data).hexdigest() for name, data in contents.items()}
+    return hashlib.sha256(json.dumps(inventory, sort_keys=True).encode()).hexdigest()
+
+
 @contextmanager
 def requested(args):
     folder = getattr(args, "guest_inbox", None)
@@ -66,14 +79,18 @@ def requested(args):
         yield
         return
     require(
-        args.cloudenv_verb == "update" and args.config_name == "dot-bridge compute" and not args.no_wait,
+        args.cloudenv_verb in {"update", "verify"}
+        and args.config_name == "dot-bridge compute"
+        and not getattr(args, "no_wait", False),
         "A guest inbox requires a waited update of the dedicated dot-bridge compute configuration.",
     )
     token = _active.set(inputs(Path(folder)))
+    directory = _folder.set(str(Path(folder).resolve()))
     try:
         yield
     finally:
         _active.reset(token)
+        _folder.reset(directory)
 
 
 FINISH = """
@@ -117,11 +134,14 @@ subprocess.run([str(stage/"bwrap"),"--unshare-user","--unshare-pid","--ro-bind",
                 "--dev","/dev","--","/usr/bin/true"],check=True)
 subprocess.run([sys.executable,"-IB","-c",sys.argv[3],"--bake",str(stage)],check=True)
 if target.exists():
-    for name,(digest,_) in json.loads(sys.argv[2]).items(): verified(target/name,digest)
-    for name in ("bwrap","releases/index.json","releases/image-size"):
-        verified(target/name,hashlib.sha256((stage/name).read_bytes()).hexdigest())
-    for digest in json.loads((stage/"releases/index.json").read_bytes()).values():
-        verified(target/"releases"/digest,digest)
+    import ctypes
+    if target.resolve(strict=True) != target or not target.is_dir():
+        raise ValueError("invalid previous guest inbox")
+    # Both entries are in the private build draft. Exchange them atomically; the
+    # original publication remains available and the caller cleans this unique stage.
+    libc=ctypes.CDLL(None,use_errno=True)
+    if libc.renameat2(-100,os.fsencode(stage),-100,os.fsencode(target),2):
+        raise OSError(ctypes.get_errno(),"cannot exchange staged guest inputs")
 else: stage.rename(target)
 os.sync()
 """

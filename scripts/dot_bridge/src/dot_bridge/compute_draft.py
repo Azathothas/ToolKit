@@ -77,20 +77,27 @@ def verify_publication(manager, config_id, cfg, published, spec):
 # Only already allocated plain leases can use these reviewed recipe/relay pairs.
 # 9cdc862 was the last publication before guest assets were added.
 PRIOR_PLAIN_RECIPES = {
-    "c2675f21eb0b158666ef42e9158e0c62e3fc44a82bbc8b02cab72e28f61770d7":
+    # (relay pin, include guest assets in the manifest inventory)
+    "c2675f21eb0b158666ef42e9158e0c62e3fc44a82bbc8b02cab72e28f61770d7": (
         "e14256189186b3350cd1f1130d78e510c4524ecd34d572053d3dbd857cfdc474",
+        False,
+    ),
+    "ff1cd0c7f32580e310d667102179bf835f605f4f9840eab6ba4512a22e424af5": (
+        "f974ace6ff8e79a70220975dc0189c46117b2536cbdf0c3562c0e36d85092761",
+        True,
+    ),
 }
 
 
-def prior_plain_relay(member):
+def prior_plain_recipe(member):
     if "guest_options" not in member:
         return PRIOR_PLAIN_RECIPES.get((member.get("publication") or {}).get("recipe"))
 
 
 def lease_manifest(manager, row):
     member = row["compute"]
-    relay = prior_plain_relay(member)
-    options = {"prior_relay": relay} if relay else {}
+    recipe = prior_plain_recipe(member)
+    options = {"prior_recipe": recipe} if recipe else {}
     return guest_manifest(manager.service, row["environment_id"], expected=member["publication"]["manifest"], **options)
 
 
@@ -196,7 +203,7 @@ def proof(manager, worker, row, *, running=False):
     service = ConfigService(manager.asb)
     cfg = service.read(config)
     spec = build_spec()
-    if prior_plain_relay(receipt):
+    if prior_plain_recipe(receipt):
         from dataclasses import replace
 
         # verify_publication independently hashes the live script against the pinned receipt.
@@ -308,10 +315,10 @@ def stop(manager, worker, row):
     guest = "guest_options" in row["compute"]
     terminal_loss = False
     if guest:
-        revision, observed = proof(manager, worker, row)
-        terminal_loss = revision is None and observed.get("phase") == "deleted"
+        _, observed = proof(manager, worker, row)
+        terminal_loss = observed.get("phase") == "deleted"
     if row["compute"].get("checkpoint_required"):
-        from .compute_checkpoint import copy_outputs, verified_final_copy
+        from .compute_checkpoint import copy_outputs, incomplete_final_copy, verified_final_copy
 
         local(manager, worker, row, retiring=True)
         if not verified_final_copy(manager, worker, row):
@@ -319,7 +326,7 @@ def stop(manager, worker, row):
             row["compute"]["final_copy"] = False
             manager._store(worker, row)
             if terminal_loss:
-                row["compute"]["incomplete_copy"] = {"reason": "guest_deleted", "last_verified": row["compute"].get("checkpoint")}
+                row["compute"]["incomplete_copy"] = incomplete_final_copy(manager, worker, row)
             else:
                 receipt = copy_outputs(manager, worker, row)
                 row["compute"].update(checkpoint=receipt, final_copy=True)

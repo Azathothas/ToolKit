@@ -973,16 +973,23 @@ def test_guest_discard_retries_original_id_and_requires_by_id_absence(lease):
 
 def test_existing_plain_publication_selects_bound_relay(lease, monkeypatch):
     f = lease
-    script = f.cfg["install_script"] + "\n# reviewed prior recipe"
+    import gzip
+
+    from test_compute_lifecycle import collection, zip_bytes
+
+    from dot_bridge import compute_lifecycle as life
+
+    script = gzip.decompress((Path(__file__).parent / "fixtures/compute-plain-9cdc862.sh.gz").read_bytes()).decode()
     digest = hashlib.sha256(script.encode()).hexdigest()
-    relay = "e" * 64
-    monkeypatch.setitem(compute.PRIOR_PLAIN_RECIPES, digest, relay)
+    relay = "e14256189186b3350cd1f1130d78e510c4524ecd34d572053d3dbd857cfdc474"
     f.cfg["install_script"] = script
     f.row["compute"]["publication"]["recipe"] = digest
     f.m._store(HANDLE, f.row)
     compute.access(f.m, HANDLE, f.row)
     assert relay in f.m.service.execute.call_args_list[0].args[1]
-    compute.proof(f.m, HANDLE, f.row, running=True)
+    collection(f, zip_bytes())
+    copy, code = life.command(f.m, "checkpoint", HANDLE)
+    assert code == 0 and Path(copy["checkpoint"]["path"]).is_file()
     with pytest.raises(BridgeError):
         compute.verify_publication(f.m, f.cfg["id"], f.cfg, f.row["compute"]["publication"], cloud.build_spec())
     monkeypatch.setattr(f.m, "_wait", lambda *a, **kw: {"phase": "deleted"})
