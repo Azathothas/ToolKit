@@ -436,7 +436,9 @@ for name in sys.argv[1:]:
 print(json.dumps(tools))
 """
     require(set(GUEST_BASE_TOOLS) <= expected.keys() <= set(names), "Invalid published UML tool set.")
-    actual = json.loads(remote(manager, worker, row, route, ["python3", "-IB", "-c", probe, *names]))
+    actual = json.loads(
+        remote(manager, worker, row, route, ["python3", "-IB", "-c", probe, *names], timeout=30 * len(names) + 30)
+    )
     return {
         "manifest": True,
         "tools": {

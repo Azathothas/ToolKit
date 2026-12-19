@@ -213,10 +213,16 @@ print(json.dumps(out))
 """
 R4_TOOLS = ("git", "jq", "curl", "python3", "rg", "tmux", "rsync", "nc")
 R5_TOOLS = ("node", "codex", "claude", "uv", "gh")
-
-
 GUEST_BASE_TOOLS = ("git", "jq", "curl", "python3", "tmux", "rsync", "nc")
 GUEST_CORE_CHECKS = ("R1", "R2", "R3", "R4", "R6", "R7", "R8")
+GUEST_TOOL_INSTALL = {
+    "node": "sudo apt-get install nodejs",
+    "rg": "sudo apt-get install ripgrep",
+    "gh": "sudo apt-get install gh",
+    "uv": "pipx install uv",
+    "codex": "npm install -g @openai/codex",
+    "claude": "npm install -g @anthropic-ai/claude-code",
+}
 BASE_TLS_CLIENTS = ("curl", "python", "requests", "pip", "docker")
 
 
@@ -319,7 +325,11 @@ def guest_checks(manager, worker, row, route, *, observe_check=observe):
         ("R4", R4_TOOLS, base, observe_check),
         ("R5", R5_TOOLS, R5_TOOLS, observe if guest else observe_check),
     ):
-        verdict = observer(lambda names=required: require_tools(names)) if inventoried["ok"] else inventoried
+
+        def check_required(names=required):
+            require_tools(names)
+
+        verdict = observer(check_required) if inventoried["ok"] else inventoried
         checks[key] = {**verdict, "tools": {name: results[name] for name in names}}
     checks["R6"] = observe_check(network)
     privilege = "sudo -n" if "guest_options" in row.get("compute", {}) else "rootbox"
@@ -1142,6 +1152,7 @@ def certification(manager, worker, row):
     else:
         checks.update({f"R{i}": dict(ok=False, at=time.time(), reason="no_verified_route") for i in range(3, 8)})
     local(manager, worker, row)
+    member["core_checks"], member["tool_checks"] = check_groups(member, checks)
     member.update(routes=routes, checks=checks, checks_completed_at=time.time())
     manager._store(worker, row)
     return True
@@ -1464,13 +1475,13 @@ def connect(manager, args):
             out = derived
             require(out["ssh_argv"], "Insufficient lifetime or no verified SSH route.")
             command = getattr(args, "remote_command", None)
-            if "guest_options" in member and command and command[0] in (*R5_TOOLS, "rg"):
+            if "guest_options" in member and command and command[0] in GUEST_TOOL_INSTALL:
                 name = command[0]
                 tools = out["tool_checks"]
                 require(
                     tools.get(name, {}).get("ok") is True,
-                    f"Install {name} in the guest image and publish its SHA-256 and version in guest-tools.json. "
-                    "Run compute up --resume to verify the inventory.",
+                    f"Install {name} in the guest image with {GUEST_TOOL_INSTALL[name]}. "
+                    "Publish its SHA-256 and version in guest-tools.json and admit the updated image.",
                 )
                 if name in ("node", "uv"):
                     require(tools.get(name + "_tls", {}).get("ok"), f"Repair {name} TLS trust and resume admission.")
