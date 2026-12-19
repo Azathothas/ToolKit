@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any
 
 from filelock import FileLock, Timeout
 
+from . import room_outcome
 from .analytics import (
     STATE_DIR_NAME,
     AnalyticsLedger,
@@ -464,7 +465,8 @@ class ProjectSessionManager:
             turn_id=sent_id or None,
             model=f"dot:{dot_label}",
             status=status,
-            error_code=None if status == "completed" else status,
+            # The turn's own code, so project history can tell a refusal from other failures.
+            error_code=None if status == "completed" else ((turn.error_code if turn is not None else None) or status),
             server_notice=telemetry_meta.get("server_notice"),
             is_throttled=bool(telemetry_meta.get("is_throttled")),
             failover_from=failover_from,
@@ -512,8 +514,8 @@ class ProjectSessionManager:
         if telemetry_meta.get("server_notice"):
             out["server_notice"] = telemetry_meta["server_notice"]
             out["server_notices"] = turn.server_notices
-            if turn and turn.error_code == "orbit_daily_limit":
-                out["error"] = turn.error
+        if turn is not None and turn.error_code in room_outcome.WITHHELD:
+            out["error"] = turn.error
         if telemetry_meta.get("is_throttled"):
             out["is_throttled"] = True
         return out
