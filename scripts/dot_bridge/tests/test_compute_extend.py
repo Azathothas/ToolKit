@@ -2,7 +2,7 @@ import pytest
 from test_compute_draft import HANDLE, lease  # noqa: F401
 from test_compute_lifecycle import spec
 
-from dot_bridge import cli, runtime_env
+from dot_bridge import cli, owned_compute, runtime_env
 from dot_bridge import compute_lifecycle as lifecycle
 from dot_bridge.errors import AuthError
 
@@ -66,13 +66,20 @@ def test_expired_grant_and_skew(running):
     assert code and "clock skew" in out["detail"] and m.asb.unary.call_count == 1
 
 
-def test_list_and_session_share_warning(running, capsys):
+def test_list_and_session_share_warning(running, capsys, monkeypatch):
     m, row = running.m, running.row
-    view = lifecycle.projection(m.home, HANDLE, row)
+    row["compute"]["route_requested"] = "auto"
+    m._store(HANDLE, row)
+    m.asb.unary.return_value = spec(row, 1450)
+    status, _ = lifecycle.command(m, "status", HANDLE)
+    monkeypatch.setattr(owned_compute, "Environments", lambda *args: m)
+    listing = owned_compute.inventory(m.home, running.backend, m.asb, offline=True)
+    view = next(entry["compute"] for entry in listing["resources"] if entry["kind"] == "lease")
+    assert view["expires_at"] == status["expires_at"] == lifecycle.utc(1450)
+    assert view["warning"] == status["warning"]
     with lifecycle.warn_during_command(m, HANDLE):
         captured = capsys.readouterr()
         assert not captured.out and view["warning"] in captured.err
-    assert view["expires_at"] == lifecycle.utc(1500)
     parser = cli._build_parser()
     assert parser.parse_args(["compute", "list", "--offline"]).offline
     assert parser.parse_args(["compute", "extend", HANDLE, "--ttl", "2h"]).ttl == "2h"
@@ -100,6 +107,7 @@ def test_warning_crosses_threshold_during_command(running, monkeypatch, capsys):
         assert printed.wait(10)
     captured = capsys.readouterr()
     assert not captured.out and captured.err.count(lifecycle.utc(3000)) == 1
+
 
 def test_lost_resume_reply_reconciled_before_retry(running):
     m, row = running.m, running.row
