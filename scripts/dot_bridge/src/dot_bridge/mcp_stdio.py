@@ -390,7 +390,7 @@ def advertisements(specs, *, http: bool, workspace: bool, remote_files: bool, su
                     **properties["workspace"],
                     "enum": ["off", "read"],
                     "description": (
-                        "Codex worker: --allowed-file-root."
+                        "Codex workers: server root."
                         if spec.name == "agent_spawn"
                         else "Read project under --allowed-file-root with an ephemeral Codex subagent, "
                         "no fallback or cross-profile access."

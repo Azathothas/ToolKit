@@ -1864,7 +1864,7 @@
     },
     {
       "name": "agent_spawn",
-      "description": "Start name+prompt or assignments (<first assignment>-batch). Dot credits; Codex workers opt-in. 4/spawn, 8 running/session, 2 forking/profile. Lost reply? Reuse request_key.",
+      "description": "Start name+prompt/assignments: <first assignment>-batch. Dot credits; opt-in Codex workers. 4/spawn, 8 running/session, 2 forking/profile. Lost reply? Reuse request_key",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2043,7 +2043,7 @@
             "type": "number",
             "minimum": 1,
             "maximum": 1800,
-            "description": "Post-admission model seconds."
+            "description": "Post-admission model seconds"
           },
           "environment": {
             "enum": [
@@ -2073,7 +2073,7 @@
     },
     {
       "name": "agent_send",
-      "description": "Send batch turn [request_key].",
+      "description": "Send a batch turn [request_key]",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2165,7 +2165,7 @@
             "type": "number",
             "minimum": 1,
             "maximum": 1800,
-            "description": "Post-admission model seconds."
+            "description": "Post-admission model seconds"
           }
         },
         "required": [
@@ -2183,7 +2183,7 @@
     },
     {
       "name": "agent_list",
-      "description": "List workers, unread turns.",
+      "description": "List workers & unread turns",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2217,7 +2217,7 @@
     },
     {
       "name": "agent_wait",
-      "description": "Collect pending pages. UTF-8 total_bytes.",
+      "description": "Collect pending text pages. UTF-8 total_bytes",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2271,7 +2271,7 @@
     },
     {
       "name": "agent_result",
-      "description": "Read batch turn/member_turn. last_completed=done last_successful all ack=delivery. Save full_answer/page_only. Check eof/hashes.",
+      "description": "Read batch or member turn. last_completed=finished last_successful all ack=delivery. Save full_answer/page_only (eof/hashes).",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2383,7 +2383,7 @@
     },
     {
       "name": "agent_adopt",
-      "description": "Take orphan ownership.",
+      "description": "Take ownership of an orphan",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2409,7 +2409,7 @@
     },
     {
       "name": "agent_close",
-      "description": "Close and archive.",
+      "description": "Close by name to archive",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2450,7 +2450,7 @@
     },
     {
       "name": "agent_capabilities",
-      "description": "Check models/roots. refresh=true.",
+      "description": "Check roots & models: refresh=true",
       "inputSchema": {
         "type": "object",
         "properties": {
