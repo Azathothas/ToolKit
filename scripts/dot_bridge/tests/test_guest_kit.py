@@ -56,6 +56,24 @@ def test_podnet_only_publishes_guest_ssh(tmp_path):
         podnet.route(args, tmp_path)
 
 
+def test_podnet_route_file_is_block_yaml(tmp_path):
+    args = ["--fence", "-s", str(tmp_path / "net.sock"), "-t", "127.0.0.1/2022:22", "-u", "41641", "-m", "65520",
+            "-a", "192.168.127.2", "-n", "255.255.255.0", "-g", "192.168.127.1", "--dns-forward", "192.168.127.1"]
+    spec = podnet.route(args, tmp_path)
+    run = "/workspace/env-0/vm/run"  # the guest's real, POSIX run directory
+    spec["control"] = f"unix:{run}/podnet-route.ctl"
+    spec["guests"][0]["wire"] = f"unix-eth:{run}/net.sock"
+    lines = podnet.block_yaml(spec).splitlines()
+    assert not any(c in "".join(lines) for c in "{}[]\"'")
+    assert lines[:4] == ["networks:", "  out: process", f"control: unix:{run}/podnet-route.ctl", "guests:"]
+    assert lines[4] == f"  - wire: unix-eth:{run}/net.sock"
+    assert "    publish:" in lines and "      - 127.0.0.1:2022=192.168.127.2:22" in lines
+    assert "    tcp_buffer: 1048576" in lines and "    mtu: 65520" in lines
+    for bad in ({"k": "a b"}, {"k": "x: y"}, {"k": True}, {"k": None}, {"k #": "v"}, {"k": "C:\\x"}):
+        with pytest.raises(ValueError):
+            podnet.block_yaml(bad)
+
+
 def test_proxy_is_literal_data():
     url = "http://u:p$word;@proxy.example:3128"
     assert podnet.proxy_settings(url) == {"https_proxy": url}
