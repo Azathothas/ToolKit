@@ -34,7 +34,7 @@ from typing import Any
 
 from websockets.exceptions import ConnectionClosed, WebSocketException
 
-from . import faults, wire
+from . import dot_limits, faults, wire
 from .auth import AccountPin
 from .backend import (
     CHATGPT_ORIGIN,
@@ -736,6 +736,38 @@ def _turn_messages(
     return kept
 
 
+@dataclass(frozen=True)
+class _PushNotice:
+    code: str
+    references: dict[str, Any]
+
+
+def _push_notice(ev: PushEvent) -> _PushNotice:
+    message = ev.payload.get("message")
+    message = message if isinstance(message, dict) else ev.payload
+    refs = {
+        key: message[key]
+        for key in ("reply_to", "reply_to_message_id", "reply_root_message_id", "root_message_id")
+        if key in message
+    }
+    return _PushNotice(ev.server_notice, refs)
+
+
+def _post_notices(messages, pushes, root, *, legacy_direct=False):
+    accepted = {m["id"] for m in messages if m.get("is_from_dot") and isinstance(m.get("id"), str)}
+    codes = [
+        notice.code
+        for notice in pushes
+        if _matches_turn(notice.references, root, accepted, scoped=False, legacy_direct=legacy_direct)
+    ]
+    codes.extend(m["server_notice"] for m in messages if m.get("server_notice"))
+    return list(dict.fromkeys(codes))
+
+
+def primary_room_notice(codes):
+    return dot_limits.DAILY if dot_limits.DAILY in codes else next(iter(codes), None)
+
+
 def wait_for_dot_reply(
     backend: DotsBackendClient,
     *,
@@ -762,13 +794,7 @@ def wait_for_dot_reply(
     deadline = time.monotonic() + max(0.0, float(wait_seconds))
     sleeper = sleep_fn or time.sleep
 
-    def _record_meta(is_throttled: bool = False, server_notice: str | None = None) -> None:
-        if telemetry_out is None:
-            return
-        if is_throttled:
-            telemetry_out["is_throttled"] = True
-        if server_notice:
-            telemetry_out["server_notice"] = server_notice
+    pushes: list[_PushNotice] = []
 
     current: list[dict[str, Any]] = []
 
@@ -786,9 +812,14 @@ def wait_for_dot_reply(
         )
         replied = any(is_from_dot(m, author_map, dot_name) for m in raw_items)
         normalized = [normalize_message(m, author_map, dot_name=dot_name) for m in raw_items]
-        for nm in normalized:
-            if nm.get("server_notice"):
-                _record_meta(server_notice=str(nm["server_notice"]))
+        if telemetry_out is not None:
+            codes = _post_notices(
+                normalized, pushes, reply_root_message_id or after, legacy_direct=reply_root_message_id is None
+            )
+            if codes:
+                observed = telemetry_out.setdefault("server_notices", [])
+                observed.extend(code for code in codes if code not in observed)
+                telemetry_out["server_notice"] = primary_room_notice(observed)
         return replied, normalized
 
     replied, current = _check_messages(initial=True)
@@ -813,12 +844,17 @@ def wait_for_dot_reply(
                 ):
                     if ev.offset is not None:
                         last_offset = ev.offset
-                    if ev.is_throttled or ev.server_notice:
-                        _record_meta(is_throttled=ev.is_throttled, server_notice=ev.server_notice)
                     if cancel_event is not None and cancel_event.is_set():
                         return current
                     if ev.room_id and ev.room_id != room_id:
                         continue
+                    if telemetry_out is not None:
+                        if ev.is_throttled:
+                            telemetry_out["is_throttled"] = True
+                        if ev.server_notice:
+                            notice = _push_notice(ev)
+                            if notice not in pushes:
+                                pushes.append(notice)
                     if ev.event_type in ("calpico-is-responding-heartbeat", "calpico-room-live-state"):
                         if on_progress:
                             progress_msg = (
@@ -887,6 +923,8 @@ class LiveSnapshot:
     live_error: str | None = None
     is_throttled: bool = False
     server_notice: str | None = None
+
+    push_notices: tuple[_PushNotice, ...] = ()
 
     @property
     def attached(self) -> bool:
@@ -986,6 +1024,17 @@ class RoomLiveWatcher:
             self._snap = LiveSnapshot(**values)
             self._cond.notify_all()
 
+    def begin_post(self) -> None:
+        with self._cond:
+            self._update(server_notice=None, push_notices=())
+
+    def _record_notice(self, ev: PushEvent) -> None:
+        if ev.server_notice:
+            notice = _push_notice(ev)
+            with self._cond:
+                if notice not in self._snap.push_notices:
+                    self._update(server_notice=ev.server_notice, push_notices=(*self._snap.push_notices, notice))
+
     def _bump(self) -> None:
         self._update(message_seq=self._snap.message_seq + 1)
 
@@ -1007,13 +1056,13 @@ class RoomLiveWatcher:
                 if ev.revision <= self._last_rev.get(sub, -1):
                     return
                 self._last_rev[sub] = ev.revision
+            self._record_notice(ev)
             self._update(
                 known=True,
                 threads=ev.threads,
                 active=any(thread_is_active(t) for t in ev.threads),
                 live_error=None,
                 is_throttled=self._snap.is_throttled or ev.is_throttled,
-                server_notice=ev.server_notice or self._snap.server_notice,
             )
             return
         if ev.event_type == EV_LIVE_ERROR:
@@ -1023,8 +1072,7 @@ class RoomLiveWatcher:
         if ev.event_type in MESSAGE_EVENTS or (ev.event_type == EV_SUBSCRIBED and ev.topic == _topic("messaging")):
             if ev.event_type in MESSAGE_EVENTS and ev.room_id not in (None, self.room_id):
                 return
-            if ev.server_notice:
-                self._update(server_notice=ev.server_notice)
+            self._record_notice(ev)
             self._bump()
 
     def _run(self) -> None:
@@ -1081,6 +1129,7 @@ class RoomTurnResult:
     is_throttled: bool = False
     server_notice: str | None = None
     replayed: bool = False
+    server_notices: list[str] = field(default_factory=list)
 
     @property
     def text(self) -> str:
@@ -1203,9 +1252,8 @@ def wait_for_room_turn(
         result.turn_hash = id_hash(our_turn) if our_turn else None
         result.messages = [normalize_message(m, author_map, dot_name=dot_name) for m in replies]
         result.is_throttled = snap.is_throttled
-        result.server_notice = snap.server_notice or next(
-            (m["server_notice"] for m in result.messages if m.get("server_notice")), None
-        )
+        result.server_notices = _post_notices(result.messages, snap.push_notices, message_id)
+        result.server_notice = primary_room_notice(result.server_notices)
         result.error_code = code
         return result
 

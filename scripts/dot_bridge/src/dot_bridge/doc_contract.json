@@ -2548,7 +2548,7 @@
     "claim http_server._do_get_inner": "LaNMaVXx5tZTG9SbpzamRyEwAm2ucjEo4vhaBzlQ2po=",
     "claim http_server._do_post_inner": "RNRWeolaACWBXOdCgcVOKFZ2BfpgMz89ccax2Jx2/zI=",
     "claim http_server.parse_request": "KlwiL4dNQ+HXr5ElyhGyOfHXHZ3XooxOZ709cHWAUQ0=",
-    "claim sessions._run_room_turn": "L9H15k9tQjoU6b2fP5hfhKHqZz38ENp7vOgoc/ePMbA=",
+    "claim sessions._run_room_turn": "64ut9xphKR8aPP2JATkdFRaErZ/22N2HrzYxrM+kTdA=",
     "claim sessions.fanout": "pV5a4m7d8wABLdwDwXgcsxcf+0OQRdWcacUgoqdUmxc=",
     "claim sessions.run": "AylmL/xcbD6UcAe/0xTHoBGUnPfvCEYzYH06SkwusAI=",
     "claim tailnet_worker.ssh_argv": "7EuDfvsUqGEU9JKN+a7TOrwP2gusMFqboe05+Gn/kIw=",

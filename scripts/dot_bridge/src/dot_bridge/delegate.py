@@ -60,6 +60,7 @@ from .ws import (
     RoomTurnResult,
     TurnTiming,
     id_hash,
+    primary_room_notice,
     settle_room,
     wait_for_room_turn,
 )
@@ -514,7 +515,7 @@ class _ReplyJournal:
     def replay_count(self) -> int | None:
         return (self.rows[self.key]["count"] or None) if self.replaying else None
 
-    def save(self, message_id: str, messages: list[dict] | None = None) -> None:
+    def save(self, message_id: str, messages: list[dict] | None = None, *, push_notices=()) -> None:
         from .sessions import _atomic_write_json
 
         if self.path is None:
@@ -525,6 +526,8 @@ class _ReplyJournal:
             "count": len(messages or []),
             "replies": _digest(messages),
         }
+        if push_notices:
+            row["push_notices"] = list(push_notices)
         if self.replaying and self.replay_count is not None:
             if row != self.rows[self.key]:
                 raise RoomSendUncertainError("The original room reply is incomplete or changed.")
@@ -745,6 +748,8 @@ def run_room_turn(
             journal = _ReplyJournal(abandoned.folder, room_id, post_token, correcting) if idempotency_key else None
             message_id = None
             try:
+                if watcher:
+                    watcher.begin_post()
                 message_id, request_id, reconciled = send_room_message(
                     backend,
                     dot_id=str(dot_obj.get("id") or ""),
@@ -787,7 +792,19 @@ def run_room_turn(
                     found = backend.find_message_by_request_id(room_id, request_id)
                     journal.check(found.get("id") if isinstance(found, dict) else None)
                 if journal and result.complete and result.status == "completed":
-                    journal.save(message_id, result.messages)
+                    # REST proves the reply range. Carry any WS-only notices with its receipt
+                    # so replaying the same range cannot turn a refusal into a success.
+                    from_messages = {m.get("server_notice") for m in result.messages}
+                    push_notices = [code for code in result.server_notices if code not in from_messages]
+                    if journal.replay_count is not None:
+                        push_notices = journal.rows[journal.key].get("push_notices", [])
+                        if not isinstance(push_notices, list) or not all(
+                            isinstance(code, str) for code in push_notices
+                        ):
+                            raise RoomSendUncertainError("Invalid room notice receipt.")
+                        result.server_notices = list(dict.fromkeys([*push_notices, *result.server_notices]))
+                        result.server_notice = primary_room_notice(result.server_notices)
+                    journal.save(message_id, result.messages, push_notices=push_notices)
                     result.replayed = journal.replaying
             except RoomSendUncertainError:
                 if not journal or not journal.replaying:
@@ -892,6 +909,7 @@ class DelegationRecord:
     completion: str | None = None
     reconciled: bool = False
     idempotency_key: str | None = None
+    server_notices: list[str] = field(default_factory=list)
     response_id: str | None = None
     retry_after: float | None = None
     cancel_event: threading.Event = field(default_factory=threading.Event, repr=False)
@@ -924,6 +942,8 @@ class DelegationRecord:
             out["message_id"] = self.message_id
         if self.usage:
             out["usage"] = self.usage
+        if self.server_notices:
+            out["server_notices"] = self.server_notices.copy()
         if self.messages:
             out["messages"] = self.messages
         if self.error:
@@ -1594,6 +1614,7 @@ class DelegationManager:
         with self._lock:
             if rec.done_event.is_set():
                 return rec.status
+            rec.server_notices = result.server_notices
             rec.message_id = result.message_id
             rec.messages = [] if result.error_code == dot_limits.DAILY else result.messages
             rec.usage = {**usage_est, "estimated": True}
