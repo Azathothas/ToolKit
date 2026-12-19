@@ -1027,13 +1027,14 @@ def test_bound_recipe_survives_install(lease, monkeypatch, tmp_path, revision):
     import sys
     import zipfile
 
-    # Render with both the sources and payload list actually shipped at the revision.
-    project = "scripts/dot_bridge"
-    archive = subprocess.check_output(
-        ["git", "archive", "--format=zip", revision, project + "/cloud_worker", project + "/src"]
-    )
+    # Render with both the sources and payload list actually shipped at the revision. git resolves pathspecs
+    # against its working folder, so run it in the package folder whatever folder pytest started in.
+    package = Path(__file__).resolve().parents[1]
+    archive = subprocess.check_output(["git", "archive", "--format=zip", revision, "cloud_worker", "src"], cwd=package)
     zipfile.ZipFile(io.BytesIO(archive)).extractall(tmp_path)
-    previous = tmp_path / project
+    previous = tmp_path
+    assert (previous / "cloud_worker/relay/dbrelay.sha256").is_file(), revision
+    assert (previous / "src/dot_bridge/cloud_worker_env.py").is_file(), revision
     script = (
         "import sys,json; from pathlib import Path; sys.path.insert(0,sys.argv[1]); "
         "from dot_bridge.cloud_worker_env import build_spec; s=build_spec(Path(sys.argv[2])); "
