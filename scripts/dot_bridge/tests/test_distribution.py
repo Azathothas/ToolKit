@@ -7,7 +7,9 @@ import os
 import shutil
 import subprocess
 import sys
+import tarfile
 import tomllib
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -54,6 +56,17 @@ def test_wheel_without_checkout(tmp_path):
 
     run("uv", "build", str(ROOT), "--out-dir", str(tmp_path), "--python", sys.executable)
     (wheel,) = tmp_path.glob("*.whl")
+    vm = Path("dot_bridge/guest_kit/vm")
+    source = ROOT / "src" / vm
+    files = [f for f in source.rglob("*") if f.is_file()]
+    assert {"kit.pin", "alt.pin", "pin.sh"} <= {f.name for f in files}
+    (sdist,) = tmp_path.glob("*.tar.gz")
+    with zipfile.ZipFile(wheel) as archive, tarfile.open(sdist) as tar:
+        for file in files:
+            member = (vm / file.relative_to(source)).as_posix()
+            expected = file.read_bytes()
+            assert archive.read(member) == expected
+            assert tar.extractfile(f"{sdist.name.removesuffix('.tar.gz')}/src/{member}").read() == expected
     venv = tmp_path / "clean env"
     run("uv", "venv", "--python", sys.executable, venv)
     windows = os.name == "nt"
