@@ -254,6 +254,15 @@ class PushEvent:
     recovered: bool | None = None
     # False on every event of a decoded frame but its last: consumers classify a frame as a whole.
     batch_end: bool = field(default=True, compare=False)
+    # Every typed notice in the event's envelopes, each with its own message ID and references.
+    notices: tuple[room_outcome.PushNotice, ...] = field(default=(), compare=False)
+
+
+def event_notices(ev: PushEvent) -> tuple[room_outcome.PushNotice, ...]:
+    """The typed notices an event carries. An event built without envelopes falls back to its single code."""
+    if ev.notices:
+        return ev.notices
+    return (room_outcome.push_notice(ev.server_notice, ev.payload),) if ev.server_notice else ()
 
 
 def build_celsius_subscribe_batch(
@@ -282,12 +291,8 @@ def build_celsius_subscribe_batch(
 
 
 def _extract_server_notice(body: dict[str, Any]) -> str | None:
-    msg = body.get("message") if isinstance(body.get("message"), dict) else body
-    meta = msg.get("message_metadata") if isinstance(msg.get("message_metadata"), dict) else {}
-    notice = meta.get("server_notice") or msg.get("server_notice") or body.get("server_notice")
-    if str(notice).strip() == "orbit_daily_limit" and meta.get("server_notice") != "orbit_daily_limit":
-        return None
-    return str(notice).strip() if isinstance(notice, str) and notice.strip() else None
+    """The typed notice of one envelope (room_outcome.envelope_notices, the REST rule per message)."""
+    return room_outcome.primary_code(n.code for n in room_outcome.envelope_notices(body))
 
 
 def _int_or_none(value: Any) -> int | None:
@@ -379,7 +384,12 @@ def _parse_single_frame_obj(frame: dict[str, Any], *, backend=None, _depth: int 
         room_id = topic.split(":", 1)[1]
     offset = frame.get("offset") if "offset" in frame else (outer_body.get("offset") or body.get("offset"))
     is_throttled = bool(body.get(LIVE_FIELDS["is_throttled"]) or outer_body.get(LIVE_FIELDS["is_throttled"]))
-    server_notice = _extract_server_notice(body) or _extract_server_notice(outer_body)
+    # Each envelope owns its own message; an inner notice never hides an outer one (room_outcome).
+    inner = room_outcome.envelope_notices(body)
+    outer = room_outcome.envelope_notices(outer_body) if outer_body is not body else ()
+    notices = tuple(dict.fromkeys((*outer, *inner)))
+    codes = [n.code for n in (*inner, *outer)]
+    server_notice = room_outcome.DAILY if room_outcome.DAILY in codes else next(iter(codes), None)
     raw_threads = body.get(LIVE_FIELDS["threads"])
     threads = tuple(t for t in raw_threads if isinstance(t, dict)) if isinstance(raw_threads, list) else ()
     sub_id = body.get(LIVE_FIELDS["subscription_id"])
@@ -394,6 +404,7 @@ def _parse_single_frame_obj(frame: dict[str, Any], *, backend=None, _depth: int 
             outer_type=outer_type,
             is_throttled=is_throttled,
             server_notice=server_notice,
+            notices=notices,
             threads=threads,
             subscription_id=str(sub_id) if isinstance(sub_id, str) and sub_id else None,
             revision=_int_or_none(body.get(LIVE_FIELDS["revision"])),
@@ -807,8 +818,8 @@ def _wait_for_dot_reply(
                             if replied:
                                 return current
                         continue
-                    if ev.server_notice:
-                        evidence.add_push(room_outcome.push_notice(ev.server_notice, ev.payload))
+                    for notice in event_notices(ev):
+                        evidence.add_push(notice)
                     if ev.event_type in ("calpico-is-responding-heartbeat", "calpico-room-live-state"):
                         if on_progress:
                             progress_msg = (
@@ -988,11 +999,12 @@ class RoomLiveWatcher:
             self._update(server_notice=None, push_notices=())
 
     def _record_notice(self, ev: PushEvent) -> None:
-        if ev.server_notice:
-            notice = room_outcome.push_notice(ev.server_notice, ev.payload)
-            with self._cond:
-                if notice not in self._snap.push_notices:
-                    self._update(server_notice=ev.server_notice, push_notices=(*self._snap.push_notices, notice))
+        notices = event_notices(ev)
+        with self._cond:
+            fresh = tuple(n for n in notices if n not in self._snap.push_notices)
+            if fresh:
+                code = ev.server_notice or room_outcome.primary_code(n.code for n in notices)
+                self._update(server_notice=code, push_notices=(*self._snap.push_notices, *fresh))
 
     def _bump(self) -> None:
         self._update(message_seq=self._snap.message_seq + 1)
@@ -1008,9 +1020,12 @@ class RoomLiveWatcher:
         """Apply one event. Public so tests can drive the tracker without a socket."""
         if ev.offset is not None and ev.topic == _topic("messaging"):
             self._offsets[_topic("messaging")] = ev.offset
+        # Any event type may carry a typed notice. It counts once the event passes the same checks as its
+        # state: this room, and for live state also our subscription and a newer revision (room_outcome).
         if ev.event_type == EV_LIVE_READY:
             if ev.room_id in (None, self.room_id):
                 self._our_sub = ev.subscription_id
+                self._record_notice(ev)
             return
         if ev.event_type in (EV_LIVE_STATE, EV_LIVE_ERROR) and ev.room_id not in (None, self.room_id):
             return
@@ -1032,6 +1047,7 @@ class RoomLiveWatcher:
             )
             return
         if ev.event_type == EV_LIVE_ERROR:
+            self._record_notice(ev)
             code = ev.payload.get(LIVE_FIELDS["code"])
             self._update(known=False, active=False, live_error=str(code) if isinstance(code, str) else "error")
             return
@@ -1040,6 +1056,10 @@ class RoomLiveWatcher:
                 return
             self._record_notice(ev)
             self._bump()
+            return
+        if ev.room_id in (None, self.room_id):
+            # Heartbeats and other event types: their notices count, their state is not tracked here.
+            self._record_notice(ev)
 
     def _run(self) -> None:
         attempt = 0
@@ -1127,14 +1147,18 @@ def collect_dot_replies(
     dot_name: str,
     deadline: float | None = None,
     evidence: room_outcome.TurnEvidence | None = None,
+    limit: int | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
     """Dot messages after our message, in creation order, plus how many carried an unrecognised trigger.
 
     `evidence` (default: fresh for `after`) also records the read's notice evidence for the shared verdict.
+    `limit` is a saved reply range: unreferenced rows after it are not evidence (room_outcome.select).
     """
     raw_items = backend.read_all_after(room_id, after, deadline=deadline)
     meta_key, trigger_key = ROOM_MESSAGE_FIELDS["metadata"], ROOM_MESSAGE_FIELDS["turn_trigger"]
-    kept = (evidence or room_outcome.TurnEvidence(after)).select(raw_items, author_map, dot_name, from_dot=is_from_dot)
+    kept = (evidence or room_outcome.TurnEvidence(after)).select(
+        raw_items, author_map, dot_name, limit=limit, from_dot=is_from_dot
+    )
     unknown = 0
     for m in kept:
         meta = m.get(meta_key) if isinstance(m.get(meta_key), dict) else {}
@@ -1204,6 +1228,7 @@ def wait_for_room_turn(
             dot_name=dot_name,
             deadline=time.monotonic() + remaining,
             evidence=evidence,
+            limit=replay_count,
         )
         if replay_count is not None:
             replies = replies[:replay_count]
@@ -1253,65 +1278,88 @@ def wait_for_room_turn(
         else:
             sleeper(min(seconds, 0.25))
 
-    while True:
-        now = now_fn()
+    def run() -> RoomTurnResult:
+        nonlocal our_turn, last_status, seq_seen, next_poll, poll_interval
+        while True:
+            now = now_fn()
+            if cancel_event is not None and cancel_event.is_set():
+                return finish("cancelled", complete=False, code="cancelled")
+            if now >= deadline:
+                return finish("timeout", complete=False, code="timeout")
+            if replay_count is not None:
+                fetch()
+                if now_fn() >= deadline or (cancel_event is not None and cancel_event.is_set()):
+                    # No part of an unverified replay can be returned as partial output.
+                    replies.clear()
+                    continue
+                return finish("completed", complete=True, completion="quiet_period")
+            snap = watcher.snapshot() if watcher else LiveSnapshot()
+            if snap.known:
+                for th in snap.threads:
+                    tid = th.get(LIVE_FIELDS["turn_id"])
+                    if our_turn is None and isinstance(tid, str) and tid not in pre_turns:
+                        if id_hash(tid) in ignore_turn_hashes:
+                            continue
+                        # Without a pre-send view an already finished turn cannot be attributed to us.
+                        if pre_known or thread_is_active(th):
+                            our_turn = tid
+                mine = snap.thread_for(our_turn) if our_turn else None
+                status = mine.get(LIVE_FIELDS["turn_status"]) if mine else None
+                if mine is not None and status != last_status:
+                    last_status = status if isinstance(status, str) else None
+                    if on_progress:
+                        on_progress("Dot is working", {"turn_status": last_status})
+                if mine is not None and thread_is_terminal(mine, backend=backend):
+                    grace_end = now_fn() + t.final_grace
+                    while True:
+                        fetch()
+                        if now_fn() >= deadline:
+                            return finish("timeout", complete=False, code="timeout")
+                        if replies or now_fn() >= grace_end:
+                            break
+                        if cancel_event is not None and cancel_event.is_set():
+                            return finish("cancelled", complete=False, code="cancelled")
+                        pause(min(grace_end, deadline) - now_fn(), watcher.snapshot().message_seq if watcher else 0)
+                    if status != TURN_COMPLETED:
+                        code = "room_turn_" + (status if status in TURN_TERMINAL_STATUSES else "ended")
+                        return finish("failed", complete=False, completion="turn_state", code=code)
+                    if not replies:
+                        return finish("failed", complete=False, completion="turn_state", code="room_empty_reply")
+                    return finish("completed", complete=True, completion="turn_state")
+            if snap.message_seq != seq_seen or now >= next_poll:
+                seq_seen = snap.message_seq
+                fetch()
+                interval = poll_interval if not (snap.known and not snap.ws_failed) else t.max_poll_interval
+                next_poll = now_fn() + interval * (0.8 + random.random() * 0.4)
+                poll_interval = min(poll_interval * 1.35, max(t.max_poll_interval, 0.05))
+            live_active = snap.known and snap.active
+            if replies and not live_active and last_change is not None and now_fn() - last_change >= t.quiet_seconds:
+                return finish("completed", complete=True, completion="quiet_period")
+            waits = [next_poll - now_fn(), deadline - now_fn()]
+            if replies and last_change is not None and not live_active:
+                waits.append(last_change + t.quiet_seconds - now_fn())
+            pause(min(waits), seq_seen)
+
+    try:
+        return run()
+    except RoomSendUncertainError:
+        raise
+    except Exception as exc:
+        # A history read that times out ends the wait like the deadline does: the evidence already seen
+        # still decides, so a refusal observed before the timeout is reported and saved (room_outcome).
+        if not read_timed_out(exc):
+            raise
+        if replay_count is not None:
+            # No part of an unverified replay can be returned as partial output.
+            replies.clear()
         if cancel_event is not None and cancel_event.is_set():
             return finish("cancelled", complete=False, code="cancelled")
-        if now >= deadline:
-            return finish("timeout", complete=False, code="timeout")
-        if replay_count is not None:
-            fetch()
-            if now_fn() >= deadline or (cancel_event is not None and cancel_event.is_set()):
-                # No part of an unverified replay can be returned as partial output.
-                replies.clear()
-                continue
-            return finish("completed", complete=True, completion="quiet_period")
-        snap = watcher.snapshot() if watcher else LiveSnapshot()
-        if snap.known:
-            for th in snap.threads:
-                tid = th.get(LIVE_FIELDS["turn_id"])
-                if our_turn is None and isinstance(tid, str) and tid not in pre_turns:
-                    if id_hash(tid) in ignore_turn_hashes:
-                        continue
-                    # Without a pre-send view an already finished turn cannot be attributed to us.
-                    if pre_known or thread_is_active(th):
-                        our_turn = tid
-            mine = snap.thread_for(our_turn) if our_turn else None
-            status = mine.get(LIVE_FIELDS["turn_status"]) if mine else None
-            if mine is not None and status != last_status:
-                last_status = status if isinstance(status, str) else None
-                if on_progress:
-                    on_progress("Dot is working", {"turn_status": last_status})
-            if mine is not None and thread_is_terminal(mine, backend=backend):
-                grace_end = now_fn() + t.final_grace
-                while True:
-                    fetch()
-                    if now_fn() >= deadline:
-                        return finish("timeout", complete=False, code="timeout")
-                    if replies or now_fn() >= grace_end:
-                        break
-                    if cancel_event is not None and cancel_event.is_set():
-                        return finish("cancelled", complete=False, code="cancelled")
-                    pause(min(grace_end, deadline) - now_fn(), watcher.snapshot().message_seq if watcher else 0)
-                if status != TURN_COMPLETED:
-                    code = "room_turn_" + (status if status in TURN_TERMINAL_STATUSES else "ended")
-                    return finish("failed", complete=False, completion="turn_state", code=code)
-                if not replies:
-                    return finish("failed", complete=False, completion="turn_state", code="room_empty_reply")
-                return finish("completed", complete=True, completion="turn_state")
-        if snap.message_seq != seq_seen or now >= next_poll:
-            seq_seen = snap.message_seq
-            fetch()
-            interval = poll_interval if not (snap.known and not snap.ws_failed) else t.max_poll_interval
-            next_poll = now_fn() + interval * (0.8 + random.random() * 0.4)
-            poll_interval = min(poll_interval * 1.35, max(t.max_poll_interval, 0.05))
-        live_active = snap.known and snap.active
-        if replies and not live_active and last_change is not None and now_fn() - last_change >= t.quiet_seconds:
-            return finish("completed", complete=True, completion="quiet_period")
-        waits = [next_poll - now_fn(), deadline - now_fn()]
-        if replies and last_change is not None and not live_active:
-            waits.append(last_change + t.quiet_seconds - now_fn())
-        pause(min(waits), seq_seen)
+        return finish("timeout", complete=False, code="timeout")
+
+
+def read_timed_out(exc: BaseException) -> bool:
+    """A history read that ran out of time: a gateway timeout or a local timeout."""
+    return getattr(exc, "status_code", None) == 504 or isinstance(exc, TimeoutError)
 
 
 def settle_room(
