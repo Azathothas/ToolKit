@@ -394,6 +394,22 @@ def test_a_posix_tree_gets_sigterm_and_a_grace_before_sigkill(monkeypatch, obeys
     assert sent == want
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows managed records")
+def test_legacy_gateway_record_requires_the_same_instance(tmp_path, monkeypatch):
+    import psutil
+
+    from dot_bridge import gateway
+
+    args = ["python", "-P", "-m", "dot_bridge.gateway", "--codex-home", str(tmp_path), "--instance", "original"]
+    proc = SimpleNamespace(create_time=lambda: 123.0, cmdline=lambda: args)
+    monkeypatch.setattr(psutil, "Process", lambda pid: proc)
+    root = tmp_path / ".dot_bridge"
+    assert gateway._recorded_start(root, dict(pid=123, instance="original")) == 123.0
+    assert gateway._recorded_start(root, dict(pid=123, instance="original", process_created=None)) == 123.0
+    assert gateway._recorded_start(root, dict(pid=123, instance="original", process_created=99.0)) == 99.0
+    assert gateway._recorded_start(root, dict(pid=123, instance="other")) is None
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Windows handles")
 def test_windows_tree_requires_the_original_root(tmp_path):
     import time

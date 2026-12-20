@@ -1479,6 +1479,25 @@ def _stop_if_idle(root, record, seconds):
     return dict(stopped=True, running=False, forced=False, **stats)
 
 
+def _recorded_start(root: Path, record: dict[str, Any]) -> float | None:
+    """Older records need proof of the exact managed child before escalation."""
+    if os.name != "nt" or record.get("process_created") is not None:
+        return record.get("process_created")
+    import psutil
+
+    try:
+        proc = psutil.Process(record["pid"])
+        started = proc.create_time()
+        args = proc.cmdline()
+        if args[1:8] == [
+            "-P", "-m", "dot_bridge.gateway", "--codex-home", str(root.parent), "--instance", record["instance"]
+        ]:
+            return started
+    except (OSError, psutil.Error):
+        pass
+    return None
+
+
 def _stop_managed(root: Path, record: dict[str, Any]) -> bool:
     """Stop the active lease holder under gateway.lock. Return whether force was needed."""
     (root / f"stop-{record['instance']}").touch()
@@ -1486,7 +1505,7 @@ def _stop_managed(root: Path, record: dict[str, Any]) -> bool:
     if forced:
         pid = record.get("pid")
         if isinstance(pid, int) and pid > 0 and _active(root):
-            terminate_process_tree(pid, started=record.get("process_created"))
+            terminate_process_tree(pid, started=_recorded_start(root, record))
         if not _wait_inactive(root, 5.0):
             raise BridgeError("Gateway has not confirmed shutdown.", code="gateway_stop_timeout")
     _clean_stale(root)
