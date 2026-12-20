@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import collections
 import datetime as dt
-import errno
 import gzip
 import hashlib
 import hmac
@@ -94,7 +93,8 @@ from .errors import (
     redact_text,
     upstream_status,
 )
-from .gateway import DEFAULT_CONFIRM_WAIT, WORKER_TIMEOUT_LIMITS_S, _listener_pid, confirm_wait
+from .gateway import DEFAULT_CONFIRM_WAIT, WORKER_TIMEOUT_LIMITS_S, confirm_wait
+from .listener import checked_bind
 from .mcp_stdio import McpDispatcher, _rpc_error, client_identity, delivers
 from .media import MediaError
 from .model_aliases import (
@@ -1041,21 +1041,19 @@ class BridgeHTTPServer(ThreadingHTTPServer):
 
     _bind_address = ThreadingHTTPServer.server_bind
 
+    def __init__(self, server_address, RequestHandlerClass, bind_and_activate=True):
+        host = server_address[0]
+        self._dual_stack = False
+        if ":" in host and self.address_family == socket.AF_INET:
+            self.address_family = socket.AF_INET6
+            self._dual_stack = host == "::" and socket.has_dualstack_ipv6()
+        super().__init__(server_address, RequestHandlerClass, bind_and_activate)
+
     def server_bind(self):
-        if sys.platform == "win32":
-            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-        try:
+        if self._dual_stack:
+            self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        with checked_bind(self.socket, self.server_address):
             self._bind_address()
-        except OSError as exc:
-            host, port = self.server_address[:2]
-            if not port or (exc.errno != errno.EADDRINUSE and getattr(exc, "winerror", None) not in (10013, 10048)):
-                raise
-            pid = _listener_pid(port, host)
-            owner = f" by PID {pid}" if pid else " or reserved"
-            raise BridgeError(
-                f"Port {port} on {host} is in use{owner}. Run dot_bridge gateway status and stop the other instance.",
-                code="gateway_port_in_use",
-            ) from exc
 
 
 class GatewayServer(BridgeHTTPServer):
