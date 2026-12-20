@@ -420,7 +420,8 @@ def resolve_handle(manager, host):
     value = host.removesuffix(SUFFIX) if isinstance(host, str) else ""
     if GUEST_NAME.fullmatch(value) or valid_alias(value):
         worker = guest_aliases(manager.records()).get(value)
-        require(worker, "Unknown guest name.")
+        if not worker:
+            raise BridgeError("Unknown guest name.", code="no_active_record")
         return worker
     return handle_of(host)
 

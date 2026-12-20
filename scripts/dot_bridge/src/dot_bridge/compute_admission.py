@@ -1282,6 +1282,17 @@ def launch(manager, args):
     name = None
     foreign = False
     try:
+        enrollment = getattr(args, "persistent_tailnet", None)
+        if getattr(args, "plain", True):
+            flags = [
+                "--" + k.replace("_", "-")
+                for k in ("size", "net", "ram_percent", "name")
+                if getattr(args, k, None) is not None
+            ]
+            if enrollment is not None:
+                flags.append("--persistent-tailnet" if enrollment else "--ephemeral-tailnet")
+            if flags:
+                raise BridgeError(f"Guest options conflict with --plain: {', '.join(flags)}.", code="invalid_input")
         if worker is None:
             name = selection(manager, args.config_name)
             request = {
@@ -1290,6 +1301,20 @@ def launch(manager, args):
                 "outputs": compute_checkpoint.paths(args.output or ["outputs"]),
             }
             if not getattr(args, "plain", True):
+                from .tailnet_worker import TailnetConfig
+
+                path = TailnetConfig.credential_path(getattr(manager, "tailscale_credential_file", None))
+                if enrollment is True:
+                    try:
+                        TailnetConfig.from_env(path).credentials()
+                    except BridgeError as exc:
+                        raise BridgeError(
+                            "--persistent-tailnet requires a usable credential. Set --tailscale-credential-file "
+                            "or DOT_BRIDGE_TS_CREDENTIAL_FILE.",
+                            code="invalid_input",
+                        ) from exc
+                if path:
+                    request["tailscale_credential_file"] = str(path.resolve())
                 size = getattr(args, "size", None)
                 require(
                     size is None or re.fullmatch(r"[1-9][0-9]*v[1-9][0-9]*g[1-9][0-9]*d", size),
@@ -1306,11 +1331,6 @@ def launch(manager, args):
                 if alias is not None:
                     require(compute_session.valid_alias(alias), "Invalid compute alias. Use a lowercase DNS label.")
                     request["guest_options"]["alias"] = alias
-            elif (
-                any(getattr(args, k, None) for k in ("size", "net", "ram_percent", "name"))
-                or getattr(args, "persistent_tailnet", None) is not None
-            ):
-                raise BridgeError("Guest settings require UML mode.", code="invalid_input")
             allocation = manager.start(draft=True, compute_config=name, compute_request=request)
             worker = allocation["worker"]
         from .compute_maintenance import spawn
@@ -1349,7 +1369,7 @@ def launch(manager, args):
         cleanup = getattr(exc, "details", {}).get("cleanup", {})
         worker = worker or cleanup.get("worker")
         reason = getattr(exc, "code", type(exc).__name__)
-        if worker:
+        if worker and reason != "invalid_input":
             end_certification(manager, worker)
         out.update(
             reason=reason,
@@ -1358,7 +1378,9 @@ def launch(manager, args):
             ssh_argv=None,
             attach_argv=None,
         )
-        if worker and foreign:
+        if reason == "invalid_input":
+            out.update(next_argv=None, error_class=Outcome.REFUSED.value)
+        elif worker and foreign:
             # A lease on another configuration cannot be resumed; its cleanup stays available.
             out.update(handle=worker, next_argv=prefix(manager) + ["down", worker])
         elif worker:
@@ -1463,7 +1485,10 @@ def connect(manager, args):
             return connect_host(manager, worker, args)
         with operation(manager, worker):
             row = manager.record(worker)
-            require(row and row.get("state") == "running", "Compute lease is unavailable.")
+            if row is None:
+                out.update(reason="no_active_record", detail="No active compute lease.")
+                return out, 1
+            require(row.get("state") == "running", "Compute lease is unavailable.")
             local(manager, worker, row)
             member = row["compute"]
             if member.get("replaced"):

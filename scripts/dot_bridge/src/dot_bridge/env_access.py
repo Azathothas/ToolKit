@@ -1773,6 +1773,8 @@ class Environments:
                 "publication": publication(self, ident, cfg),
             }
             if compute_request is not None:
+                if path := compute_request.get("tailscale_credential_file"):
+                    row["compute"]["tailscale_credential_file"] = path
                 if "guest_options" in compute_request:
                     row["compute"]["guest_options"] = compute_request["guest_options"]
                 row["compute"].update(
@@ -2396,7 +2398,36 @@ class Environments:
             ) from exc
         return {**status, "worker": worker, "lifecycle": lifecycle(row["created"], "released", row["mode"])}
 
+    def released_status(self, worker, *, owner=None):
+        if not isinstance(worker, str) or not _HANDLE.fullmatch(worker) or self.record(worker) is not None:
+            return None
+        try:
+            receipt = json.loads((self.path.parent / "released" / worker).read_text(encoding="utf8"))
+        except FileNotFoundError:
+            return None
+        if owner is not None and receipt["owner"] != _sha(owner, 64):
+            return None
+        return {k: v for k, v in receipt.items() if k != "owner"}
+
     def _remove_released(self, slot, worker):
+        row = self.record(worker)
+        if row and row["mode"] == "draft" and row.get("owner"):
+            from .sessions import _atomic_write_json
+
+            directory = self.path.parent / "released"
+            directory.mkdir(exist_ok=True)
+            _atomic_write_json(
+                directory / worker,
+                {
+                    "worker": worker,
+                    "owner": row["owner"],
+                    "status": "released",
+                    "phase": "deleted",
+                    "released_at": time.time(),
+                    "by": row.get("release_source", "env_stop"),
+                    "lifecycle": lifecycle(row["created"], "released", row["mode"]),
+                },
+            )
         self._store(worker, None)
         try:
             slot.settled(worker)
@@ -2457,11 +2488,13 @@ class Environments:
         finally:
             self.release_owner()
 
-    def stop(self, worker, *, owner=None, pending_only=False, setup_owner=None, recover=False):
+    def stop(self, worker, *, owner=None, pending_only=False, setup_owner=None, recover=False, session_close=False):
         try:
             with self._operation(worker):
                 row = self.records().get(worker)
                 if recover and owner is None and not pending_only:
+                    if row is None and (released := self.released_status(worker)):
+                        return released
                     return self._recover_owner(worker, row)
                 own = row and row.get("owner") == (_sha(owner, 64) if owner is not None else None)
                 if pending_only and row:
@@ -2474,6 +2507,8 @@ class Environments:
                         "After owner exit, run dot_bridge env stop --recover --worker HANDLE.",
                         code="unknown_id",
                     )
+                if session_close and owner is not None:
+                    row["release_source"] = "mcp-session-close"
                 return {**self._stop(worker, row), **self._setup_error(row)}
         except Timeout as exc:
             raise BridgeError(

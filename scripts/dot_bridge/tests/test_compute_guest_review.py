@@ -45,7 +45,7 @@ def test_natural_deletion_preserves_copy_and_deletes_known_device(lease, monkeyp
     workers = Mock()
     workers._delete_node.return_value = {"verified_gone": True}
     workers.api.device_status.return_value = 404
-    monkeypatch.setattr(node, "workers", lambda _: workers)
+    monkeypatch.setattr(node, "workers", lambda _, member: workers)
     out, code = life.command(f.m, "down", HANDLE)
     assert code == 0 and out["state"] == "released"
     workers.api.device_status.assert_called_once_with("original")
@@ -495,7 +495,8 @@ def test_stock_guest_readiness_and_ssh_use_measured_release_tools(lease, monkeyp
             "verified_gone": devices.remove(record["device_ref"]) is None
         }
         workers.api.device_status.side_effect = lambda device: 200 if device in devices else 404
-        monkeypatch.setattr(node, "workers", lambda _: workers)
+        monkeypatch.setattr(node, "workers", lambda _, member: workers)
+
         def draft_rpc(method, request):
             if method == "DISCARD_ONBOARDING":
                 lease.m.service.status.return_value = {"phase": "deleted"}

@@ -111,7 +111,7 @@ def test_terminal_join_uses_registration_evidence(lease, monkeypatch, same):
     api.enrollment_id.return_value = marker if same else "3" * 32
     api.device_status.return_value = 404
     service._delete_node.return_value = {"verified_gone": True}
-    monkeypatch.setattr(node, "workers", lambda manager: service)
+    monkeypatch.setattr(node, "workers", lambda manager, member: service)
     monkeypatch.setattr(guest, "direct", lambda *_: pytest.fail("terminal guest read"))
     record = {"host_sha": node.tw.sha("lease"), "tag": "tag:test", "enrollment_id": marker}
     lease.row["compute"]["guest_node"] = record
@@ -243,7 +243,7 @@ def test_interruption_after_join_before_status_read(lease, monkeypatch):
     service.require_api.return_value = api
     api.tagged_devices.return_value = []
     api.mint_key.return_value = ("key-id", "synthetic")
-    monkeypatch.setattr(node, "workers", lambda _: service)
+    monkeypatch.setattr(node, "workers", lambda _, member: service)
 
     def ssh(manager, worker, row, route, argv, **kwargs):
         if "NATIVE=stock:" in str(argv):
@@ -279,7 +279,7 @@ def test_interruption_after_join_before_status_read(lease, monkeypatch):
 
 def test_pending_join_cannot_certify_absence_from_an_empty_name_search(lease, monkeypatch):
     service = Mock()
-    monkeypatch.setattr(node, "workers", lambda _: service)
+    monkeypatch.setattr(node, "workers", lambda _, member: service)
     record = {
         "tag": "tag:test",
         "host_sha": node.tw.sha("original"),
@@ -323,7 +323,7 @@ def test_retirement_interleavings(lease, monkeypatch, state, terminal, listing):
     api = Mock()
     config = SimpleNamespace(tag=tag, credentials=lambda: ("client", "fixture"))
     service = node.tw.TailnetWorkers(lease.m.home, lease.m.asb, config, api_factory=lambda _: api, pc=Mock())
-    monkeypatch.setattr(node, "workers", lambda _: service)
+    monkeypatch.setattr(node, "workers", lambda _, member: service)
     inventory = [{"nodeId": "another-id", "hostname": "unrelated" if state == "legacy" else "original"}]
     if listing != "absent":
         renamed = listing == "renamed" or state == "renamed"
@@ -435,7 +435,7 @@ def test_export_survives_offline_enrolled_peer(lease, monkeypatch, preferred):
     service = Mock()
     peer = {"ID": "n1", "HostName": "guest", "Tags": ["tag:test"], "Online": False}
     service.pc.peer.return_value = peer
-    monkeypatch.setattr(node, "workers", lambda _: service)
+    monkeypatch.setattr(node, "workers", lambda _, member: service)
     payload = zip_bytes()
     digest = hashlib.sha256(payload).hexdigest()
     used = []
@@ -539,7 +539,7 @@ def test_reap_never_delivered_persistent_key(lease, monkeypatch, tmp_path, consu
     service = Mock()
     service.api.tagged_devices.return_value = []
     service.api.revoke_key.return_value = 200
-    monkeypatch.setattr(node, "workers", lambda _: service)
+    monkeypatch.setattr(node, "workers", lambda _, member: service)
     import os
     import sys
     from contextlib import redirect_stdout

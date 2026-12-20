@@ -35,14 +35,16 @@ print(marker+" "+action)
 """
 
 
-def workers(manager):
-    return tw.TailnetWorkers(manager.home, manager.asb, tw.TailnetConfig.from_env(), backend=manager.backend)
+def workers(manager, member):
+    path = getattr(manager, "tailscale_credential_file", None) or member.get("tailscale_credential_file")
+    config = tw.TailnetConfig.from_env(path)
+    return tw.TailnetWorkers(manager.home, manager.asb, config, backend=manager.backend)
 
 
 def enroll(manager, worker, row, route):
     member = row["compute"]
     persistent = member["guest_options"].get("persistent", False)
-    service = workers(manager)
+    service = workers(manager, member)
     try:
         api = service.require_api()
     except tw.TailnetUnavailable as exc:
@@ -244,7 +246,7 @@ def ssh_target(manager, member):
     import ipaddress
 
     record = member.get("guest_node") or {}
-    service = workers(manager)
+    service = workers(manager, member)
     name = member["uml_identity"]["name"]
     device = record.get("device_ref")
     require(
@@ -283,7 +285,8 @@ def prepare_route(manager, worker, row, route):
 
 
 def retire(manager, worker, row, *, terminal=False):
-    record = row["compute"].get("guest_node")
+    member = row["compute"]
+    record = member.get("guest_node")
     if not record:
         return
     device = record.get("device_ref")
@@ -298,7 +301,7 @@ def retire(manager, worker, row, *, terminal=False):
     if record.get("delivery") == "not_dispatched" and not (device or record.get("node_sha")):
         # No key was sent. Retirement needs no device operation or absence receipt.
         return
-    service = workers(manager)
+    service = workers(manager, member)
     service.require_api()
     api = service.api
     if not record.get("node_sha"):

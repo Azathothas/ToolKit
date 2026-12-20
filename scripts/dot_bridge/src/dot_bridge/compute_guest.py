@@ -352,7 +352,7 @@ def reserve_allocation(manager, worker, row, net, ram_percent, size):
         )
         prefix = f"{plan['cpus']}v{plan['mem_mib'] // 1024}g{plan['disk_bytes'] // 10**9}d-dots-draft-"
         require(re.fullmatch(re.escape(prefix) + "[0-9]{17}", plan["name"]), "Invalid measured guest name.")
-        service = workers(manager)
+        service = workers(manager, member)
         try:
             taken = {d.get("hostname") for d in service.require_api().tagged_devices(service.config.tag)}
         except TailnetUnavailable:

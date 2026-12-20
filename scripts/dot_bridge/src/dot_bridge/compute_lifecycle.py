@@ -226,7 +226,15 @@ def compute_extend(manager, lease, ttl):
         out["handle"] = worker
         with operation(manager, worker):
             row = manager.record(worker)
-            require(row is not None, "No active compute lease.")
+            if row is None:
+                out.update(
+                    state="refused",
+                    reason="no_active_record",
+                    detail="No active compute lease.",
+                    error_class="definitive_refusal",
+                    clock_check_scope=CLOCK_CHECK_SCOPE,
+                )
+                return out, 1
             member = local(manager, worker, row)
             require(row.get("state") == "running" and not member.get("replaced"), "Lease is retired or replaced.")
             require_compute_config((member.get("publication") or {}).get("name"))

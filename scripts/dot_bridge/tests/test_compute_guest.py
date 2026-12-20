@@ -98,7 +98,7 @@ def test_enroll_sends_only_a_one_use_key_to_the_guest_stdin(monkeypatch, persist
 
     api.mint_key.side_effect = scoped_mint
     service._confirm_owned.return_value = True
-    monkeypatch.setattr(node, "workers", lambda manager: service)
+    monkeypatch.setattr(node, "workers", lambda manager, member: service)
     monkeypatch.setattr(node, "local", lambda *a, **kw: None)
     calls = []
 
@@ -191,7 +191,7 @@ def test_optional_enrollment_only_skips_absent_credentials(monkeypatch, configur
     workers = Mock()
     reason = "oauth_file_invalid" if configured else "oauth_file_not_configured"
     workers.require_api.side_effect = node.tw.TailnetCredentialError(reason, "fixture")
-    monkeypatch.setattr(node, "workers", lambda _: workers)
+    monkeypatch.setattr(node, "workers", lambda _, member: workers)
     verdict = observe(lambda: node.enroll(Mock(), HANDLE, {"compute": {"guest_options": {}}}, "portal"))
     assert verdict["ok"] is False
     assert (verdict["reason"] == "skipped_unconfigured") is (not configured)

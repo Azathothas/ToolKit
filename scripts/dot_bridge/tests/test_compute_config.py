@@ -381,3 +381,52 @@ def test_pending_bake_recovery_and_guarded_pin_rotation(tmp_path, monkeypatch):
         service, tmp_path, "update", config_name=name, expected_upgrade=report["upgrade_revision"]
     )
     assert code == 0 and not cwe._snapshot_pending(tmp_path, name).exists()
+
+
+@pytest.mark.parametrize(
+    "flag,value",
+    [
+        ("name", "dev"),
+        ("net", "passt"),
+        ("ram_percent", 80),
+        ("size", "4v24g53d"),
+        ("persistent_tailnet", True),
+        ("persistent_tailnet", False),
+    ],
+)
+def test_plain_conflicts_name_flag_and_have_no_recovery(tmp_path, flag, value):
+    from dot_bridge.compute_calls import up
+
+    manager = SimpleNamespace(home=tmp_path, start=Mock())
+    report, code = up(manager, plain=True, **{flag: value})
+    expected = "ephemeral_tailnet" if value is False else flag
+    assert code and report["error_class"] == "definitive_refusal" and report["next_argv"] is None
+    assert "--" + expected.replace("_", "-") in report["detail"]
+    manager.start.assert_not_called()
+
+
+def test_compute_tailnet_override_and_preallocation_check(tmp_path, monkeypatch):
+    from dot_bridge.cli import _build_parser
+    from dot_bridge.compute_calls import up
+    from dot_bridge.compute_guest_tailnet import workers
+
+    path = tmp_path / "synthetic"
+    parser = _build_parser()
+    for action, rest in (("up", []), ("down", ["handle"]), ("reap", []), ("extend", ["handle", "--ttl", "2h"])):
+        args = parser.parse_args(["compute", action, *rest, "--tailscale-credential-file", str(path)])
+        assert args.tailscale_credential_file == str(path)
+    manager = SimpleNamespace(
+        home=tmp_path, backend=None, asb=None, start=Mock(side_effect=BridgeError("Synthetic allocation refused."))
+    )
+    monkeypatch.delenv("DOT_BRIDGE_TS_CREDENTIAL_FILE", raising=False)
+    monkeypatch.delenv("DOT_BRIDGE_TS_OAUTH_FILE", raising=False)
+    report, code = up(manager, persistent_tailnet=True)
+    assert code and "--persistent-tailnet" in report["detail"] and report["next_argv"] is None
+    manager.start.assert_not_called()
+    manager.tailscale_credential_file = str(path)
+    path.write_text("tskey-api-synthetic", encoding="utf8")
+    up(manager, persistent_tailnet=True)
+    request = manager.start.call_args.kwargs["compute_request"]
+    assert request["tailscale_credential_file"] == str(path)
+    del manager.tailscale_credential_file
+    assert workers(manager, request).config.oauth_file == path

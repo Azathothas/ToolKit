@@ -562,6 +562,8 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         default=None,
         help="Select ephemeral tagged UML enrollment.",
     )
+    credential_help = "Local Tailscale credential file (overrides DOT_BRIDGE_TS_CREDENTIAL_FILE)."
+    up.add_argument("--tailscale-credential-file", metavar="FILE", help=credential_help)
     up.add_argument("--plain", action="store_true", help="Use the existing container SSH mode.")
     up.add_argument("--ttl", default="2h", help="Maximum lifetime from allocation, for example 90m.")
     up.add_argument(
@@ -627,6 +629,8 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
             **({"nargs": "?"} if verb == "reap" else {}),
             help="Exact handle from this profile's compute inventory.",
         )
+        if verb in ("extend", "reap", "down"):
+            action.add_argument("--tailscale-credential-file", metavar="FILE", help=credential_help)
         if verb == "extend":
             from .compute_lifecycle import CLOCK_CHECK_SCOPE
 
@@ -2091,7 +2095,11 @@ def _run_env(args: argparse.Namespace, pctx: ProfileContext, backend: Any, asb: 
     if args.env_verb == "status" and args.worker and not args.target:
         from .env_access import Environments
 
-        if pending := Environments(pctx.codex_home, backend, asb).pending_status(args.worker):
+        manager = Environments(pctx.codex_home, backend, asb)
+        if released := manager.released_status(args.worker):
+            _emit(released, as_json=args.as_json)
+            return 0
+        if pending := manager.pending_status(args.worker):
             _emit(pending, as_json=args.as_json)
             return 1
     access = open_target(pctx.codex_home, backend, asb, worker=args.worker, target=args.target)
@@ -3028,6 +3036,8 @@ def main(argv: list[str] | None = None) -> int:
                 from .env_access import Environments
 
                 manager = Environments(pctx.codex_home, backend, asb)
+                if path := getattr(args, "tailscale_credential_file", None):
+                    manager.tailscale_credential_file = str(Path(path).expanduser().resolve())
                 if args.compute_action == "up":
                     from .compute_admission import launch
 
