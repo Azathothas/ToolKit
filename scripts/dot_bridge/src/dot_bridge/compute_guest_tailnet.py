@@ -208,13 +208,18 @@ def enroll(manager, worker, row, route):
         persistent=persistent,
         enrollment_id=record["enrollment_id"],
     )
-    # Without custom node attributes (a paid Tailscale feature) the device is found by its fresh hostname.
-    record["attribute_bound"] = bool(getattr(api, "last_mint_attributed", record["enrollment_id"] is not None))
     # Only the addressed guest's client receives the one-use credential on its encrypted session's stdin.
     # Never put it in a remote/local file, environment, argv, exception detail or lease receipt.
     try:
         local(manager, worker, row)
-        record.update(key_id=kid, key_expires=time.time() + cfg.key_expiry_s, delivery="pending")
+        # Without custom device attributes (a paid Tailscale feature) the device is found by its fresh hostname.
+        bound = getattr(api, "last_mint_attributed", record["enrollment_id"] is not None)
+        record.update(
+            key_id=kid,
+            key_expires=time.time() + cfg.key_expiry_s,
+            delivery="pending",
+            attribute_bound=bound is not False,
+        )
         manager._store(worker, row)
         ssh(
             ["python3", "-IB", "-c", HANDOFF, "join", marker, host, cfg.tag]
