@@ -398,6 +398,7 @@ class ProjectSessionManager:
         labeled_prompt = f"[Project: {project_id}]\n{prompt.strip()}"
 
         correction_cost = CorrectionCost()
+        cancelled_code: str | None = None
         try:
             turn = run_room_turn(
                 self.backend,
@@ -419,18 +420,22 @@ class ProjectSessionManager:
         except concurrent.futures.CancelledError:
             turn = None
         except BridgeError as exc:
-            self._record_turn(
-                profile=self.profile_name,
-                plane="room",
-                project_id=project_id,
-                response_id=response_id,
-                status="failed",
-                usage=correction_cost.usage(labeled_prompt, "") if correction_cost.reply_tokens else None,
-                estimated_tokens=True,
-                error_code=exc.code,
-                wall_ms=int((time.monotonic() - started) * 1000),
-            )
-            raise
+            if cancel_event is not None and cancel_event.is_set():
+                # As the delegation manager: a cancelled request stays cancelled and keeps the failure's code.
+                turn, cancelled_code = None, exc.code
+            else:
+                self._record_turn(
+                    profile=self.profile_name,
+                    plane="room",
+                    project_id=project_id,
+                    response_id=response_id,
+                    status="failed",
+                    usage=correction_cost.usage(labeled_prompt, "") if correction_cost.reply_tokens else None,
+                    estimated_tokens=True,
+                    error_code=exc.code,
+                    wall_ms=int((time.monotonic() - started) * 1000),
+                )
+                raise
         telemetry_meta: dict[str, Any] = {}
         if turn is not None and turn.server_notice:
             telemetry_meta["server_notice"] = turn.server_notice
@@ -466,7 +471,9 @@ class ProjectSessionManager:
             model=f"dot:{dot_label}",
             status=status,
             # The turn's own code, so project history can tell a refusal from other failures.
-            error_code=None if status == "completed" else ((turn.error_code if turn is not None else None) or status),
+            error_code=None
+            if status == "completed"
+            else ((turn.error_code if turn is not None else cancelled_code) or status),
             server_notice=telemetry_meta.get("server_notice"),
             is_throttled=bool(telemetry_meta.get("is_throttled")),
             failover_from=failover_from,
@@ -502,7 +509,7 @@ class ProjectSessionManager:
             "message_id": sent_id,
             "status": status,
             "complete": bool(turn is not None and turn.complete),
-            "error_code": turn.error_code if turn is not None else "cancelled",
+            "error_code": turn.error_code if turn is not None else (cancelled_code or "cancelled"),
             "text": reply_text,
             "wall_ms": wall_ms,
             "usage": usage_est,
