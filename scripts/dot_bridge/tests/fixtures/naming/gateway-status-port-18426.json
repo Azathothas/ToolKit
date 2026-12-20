@@ -47,7 +47,7 @@
   "in_flight": null,
   "idle_seconds": null,
   "running_version": null,
-  "checkout_version": "0.2.0+536c1f9c6e27ef68b27382146044a0a47c84d5237425e79d4755fc17e3e66298",
+  "checkout_version": "0.2.0+69c32dc35c2650f1a9620d1ed035d1dec287dc423835863eb1ac809300232569",
   "update_pending": false,
   "overrides": {},
   "advisories": [],
