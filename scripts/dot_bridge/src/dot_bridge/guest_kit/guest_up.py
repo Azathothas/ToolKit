@@ -135,21 +135,54 @@ def ssh(*cmd, **kwargs):
     )
 
 
-HOST_KEY_WAIT_S = 90
+HOST_KEY_QUIET_S = 90
+HOST_KEY_LIMIT_S = 600
 
 
-def disk_host_key(clock=time.monotonic, sleep=time.sleep):
-    """Read the guest's host key from its disk, waiting for the guest to write it back (CMP-21).
+def guest_progress():
+    """A changing mark while the guest is still booting and writing its disk; None once its kernel is gone."""
+    try:
+        pid = int((VM / "run/linux.pid").read_text())
+        if not (Path("/proc") / str(pid)).exists():
+            return None
+    except (FileNotFoundError, ValueError):
+        return None
+    mark = []
+    for path in (VM / "root.ext4", VM / "run/console"):
+        try:
+            info = path.stat()
+            mark.append((info.st_size, info.st_mtime_ns))
+        except FileNotFoundError:
+            mark.append(None)
+    return tuple(mark)
 
-    The key is created inside the running guest; until the guest kernel writes it back, debugfs on the disk
-    image sees no key, and the old single read stopped admission before the trust step."""
-    deadline = clock() + HOST_KEY_WAIT_S
+
+def disk_host_key(clock=time.monotonic, sleep=time.sleep, progress=guest_progress):
+    """Read the guest's host key from its disk once the guest has written it back (CMP-21, CMP-37).
+
+    The key is created inside the running guest at first boot; debugfs on the disk image sees it only after
+    the guest writes it back, which can take minutes. Keep waiting while the guest kernel runs and its disk
+    or console keeps changing; give up after HOST_KEY_QUIET_S without progress, at HOST_KEY_LIMIT_S, or
+    as soon as the kernel stops."""
+    start = clock()
+    quiet_since, last = start, progress()
     while True:
         try:
             return ssh_client.host_key(INBOX / "debugfs", VM / "root.ext4")
-        except (ValueError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
-            if clock() >= deadline:
-                raise
+        except (ValueError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+            now, mark = clock(), progress()
+            waited = int(now - start)
+            if mark is None:
+                raise ValueError(f"guest kernel stopped before its SSH host key reached the disk ({waited} s)") from exc
+            if mark != last:
+                quiet_since, last = now, mark
+            if now - quiet_since >= HOST_KEY_QUIET_S:
+                raise ValueError(
+                    f"guest SSH host key not on the guest disk after {waited} s; "
+                    f"the guest made no progress for {int(now - quiet_since)} s"
+                ) from exc
+            if now - start >= HOST_KEY_LIMIT_S:
+                raise ValueError(f"guest SSH host key not on the guest disk within {HOST_KEY_LIMIT_S} s") from exc
             sleep(2)
 
 
