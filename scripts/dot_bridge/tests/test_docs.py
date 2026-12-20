@@ -27,6 +27,30 @@ def test_reference_bytes_and_coverage(monkeypatch):
     assert docs.run().startswith("Bridge coverage 100%")
 
 
+def test_compute_only_recipe(spec):
+    outputs = dict(docs.outputs(spec))
+    for path in (docs.BRIDGE / "README.md", docs.SKILLS / "dot-bridge-cloud/SKILL.md"):
+        recipe = outputs[path].split("## Compute only with native subagents", 1)[1].split("\n## ", 1)[0]
+        for term in (
+            "Claude Code",
+            "Codex CLI",
+            "next_argv",
+            "compute ssh-config",
+            "ssh dev.dbr",
+            "compute ssh HANDLE --",
+            "compute extend",
+            "expires_at",
+            "compute down",
+            "--tool-set compute",
+            "compute_exec(",
+            "compute_down(",
+        ):
+            assert term in recipe, path
+        assert examples(recipe, spec, set()) >= 16
+    with pytest.raises(ValidationError):
+        examples('`compute_exec(lease="HANDLE")`', spec, set())
+
+
 def test_local_work_and_replay_guidance(spec):
     outputs = dict(docs.outputs(spec))
     for path in (

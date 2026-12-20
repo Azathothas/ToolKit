@@ -2,7 +2,15 @@
 """Explicit ownership and offline argument fixtures. New surfaces require a recipe."""
 
 from .agent_spec import DOTS_CONTEXT_WINDOW_MIN
-from .reference import CLAUDE_GUIDE, CLOUD_CLEANUP, GATEWAY_GUIDE, MANAGED_PACKAGES, MUTATION_POLICY, USAGE_GUIDE
+from .reference import (
+    CLAUDE_GUIDE,
+    CLOUD_CLEANUP,
+    COMPUTE_ONLY,
+    GATEWAY_GUIDE,
+    MANAGED_PACKAGES,
+    MUTATION_POLICY,
+    USAGE_GUIDE,
+)
 
 OWNERS = {
     "dot-bridge": {
@@ -149,7 +157,7 @@ OWNERS = {
     },
     "dot-bridge-cloud": {
         "description": (
-            "Manage cloud workers and snapshots. Join, inspect or "
+            "Run compute without a Dot worker. Manage cloud workers and snapshots. Join, inspect or "
             "leave a tailnet. Use tailnet ssh or scp, move files and check slot lifetime."
         ),
         "tools": [
@@ -559,6 +567,8 @@ Use `dot_bridge doctor --wire-test --json` to test installed clients offline.
 Run `dot_bridge serve --force-plane echo --port 0 --token-file FILE` with dedicated local credentials.
 Expect route echo and billing none. Never register an executable fixture action.
 """
+
+GUIDES["dot-bridge-cloud"] += "\n\n" + COMPUTE_ONLY
 
 GUIDES["dot-bridge-cloud"] += (
     """

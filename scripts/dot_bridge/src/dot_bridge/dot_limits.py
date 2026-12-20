@@ -674,8 +674,13 @@ def _plane(home, rows, plane, code, now):
 
 def quota(home):
     """Expose account health without private notice text."""
+    from .slot_holders import local_holders
+
     now = time.time()
+
     result = {"dot": "unknown", "reason": "Dot publishes no balance"}
+    if holders := local_holders(home):
+        result["holders"] = holders
     planes, _ = _planes(home, now, since=_stamp(now - 86400))
     for name, plane in planes.items():
         if plane["state"] != "refused" and not plane.get("member"):
@@ -735,6 +740,8 @@ def _planes(home, now, *, since, scope=None, records=None):
 
 
 def snapshot(home, *, now=None, records=None):
+    from .slot_holders import local_holders
+
     now = time.time() if now is None else now
     scope = {}
     planes, rows = _planes(home, now, since="7d", scope=scope, records=records)
@@ -757,6 +764,7 @@ def snapshot(home, *, now=None, records=None):
         last_refusal_at=max((p["last_refusal_at"] for p in refused), default=None),
         planes=planes,
         local_active_workers=active,
+        **({"holders": holders} if (holders := local_holders(home)) else {}),
         worker_limit=None,
         verified_block=False,
         allowance=None,

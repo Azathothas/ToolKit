@@ -3539,12 +3539,18 @@ class AgentTeam:
 
     def _managed_slot(self, pool):
         """Report the same profile, queue and registry gates used by managed admission."""
+        from .slot_holders import profile_holder
+
         lock = self._container_lock()
         held = lock.holder()
         wait = lock.cooldown_left()
         detail = {}
         if held:
-            detail = {"state": held["state"], "reason": "profile_slot"}
+            detail = {
+                "state": held["state"],
+                "reason": "profile_slot",
+                "holder": profile_holder(self.root.parent.parent, held),
+            }
             if held["state"] == "stopping":
                 detail.update(
                     recovery="Poll agent_capabilities with slot_only=true after retry_after_s.",
@@ -3562,7 +3568,7 @@ class AgentTeam:
             if not busy:
                 return {"free": True}
             if "state" in busy:
-                fields = ("state", "reason", "phase", "held_s", "owner_liveness")
+                fields = ("state", "reason", "phase", "held_s", "owner_liveness", "holder")
                 detail = {k: busy[k] for k in fields if k in busy}
             retry = busy["retry_after_s"]
         return {"free": False, "error_code": "cloud_env_busy", "retry_after_s": int(retry), **detail}

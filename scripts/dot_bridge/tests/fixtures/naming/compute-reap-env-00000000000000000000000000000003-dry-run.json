@@ -45,6 +45,11 @@
     "reap",
     "env-00000000000000000000000000000003"
   ],
+  "holder": {
+    "handle": "env-00000000000000000000000000000003",
+    "profile": "current",
+    "kind": "draft"
+  },
   "observed_at": "2024-01-02T12:00:00Z",
   "execution_target": "uml",
   "guest_name": "fixture",

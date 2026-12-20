@@ -79,6 +79,7 @@ def test_list_and_session_share_warning(running, capsys, monkeypatch):
     view = next(entry["compute"] for entry in listing["resources"] if entry["kind"] == "lease")
     assert view["expires_at"] == status["expires_at"] == lifecycle.utc(1450)
     assert view["warning"] == status["warning"]
+    assert view["holder"] == status["holder"] == dict(handle=HANDLE, kind="draft", profile="current")
     with lifecycle.warn_during_command(m, HANDLE):
         captured = capsys.readouterr()
         assert not captured.out and view["warning"] in captured.err

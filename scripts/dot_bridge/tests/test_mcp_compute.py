@@ -231,6 +231,7 @@ def test_mcp_only_client_runs_the_compute_flow(lease, monkeypatch):  # noqa: F81
 
         status, failed = call(d, "compute_status", lease=HANDLE)
         assert not failed and status["handle"] == HANDLE and status["exit_code"] == 0
+        assert status["holder"] == dict(handle=HANDLE, kind="draft", profile="current")
 
         collection(f, zip_bytes())
         monkeypatch.setattr(f.m, "_wait", lambda *a, **kw: {"phase": "deleted"})

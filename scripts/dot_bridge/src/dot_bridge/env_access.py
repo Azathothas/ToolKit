@@ -3169,7 +3169,7 @@ def doctor_cleanup(home, args):
 
 
 def executor_preflight(home, backend, asb, *, target=None, worker=None):
-    """Return only fixed labels and numeric retry guidance. Never run a probe command."""
+    """Return readiness, verified slot labels and retry guidance. Never run a probe command."""
     kind = "worker" if worker else CLI_TARGETS.get(target, "managed")
 
     def result(code=None, delay=0):
@@ -3185,13 +3185,20 @@ def executor_preflight(home, backend, asb, *, target=None, worker=None):
     try:
         if kind == "managed":
             from .cloud_worker_env import resolve
+            from .slot_holders import profile_holder
             from .worker_plane import _parse_registry, managed_reservation_status
 
             gate = ContainerLock(home)
             if held := gate.holder():
+                label = profile_holder(home, held)
                 if held.get("state") == "stopping":
-                    return {**result("cloud_env_busy"), "state": "stopping", "next_call": "dot_bridge env gc"}
-                return result("cloud_env_busy", 120)
+                    return {
+                        **result("cloud_env_busy"),
+                        "state": "stopping",
+                        "next_call": "dot_bridge env gc",
+                        "holder": label,
+                    }
+                return {**result("cloud_env_busy", 120), "holder": label}
             if left := gate.cooldown_left():
                 return result("cloud_env_busy", left)
             try:
@@ -3214,7 +3221,10 @@ def executor_preflight(home, backend, asb, *, target=None, worker=None):
             except FileNotFoundError:
                 rows = {}
             busy = managed_reservation_status(home, backend, asb, rows)
-            return result("cloud_env_busy", busy["retry_after_s"]) if busy else result()
+            out = result("cloud_env_busy", busy["retry_after_s"]) if busy else result()
+            if busy and "holder" in busy:
+                out["holder"] = busy["holder"]
+            return out
         service = EnvService(asb)
         if kind == "pc":
             env_id = computer_environment(backend, "user")

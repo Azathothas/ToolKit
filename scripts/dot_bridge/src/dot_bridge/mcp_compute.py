@@ -290,6 +290,9 @@ def _http_project(out):
             if value is None:
                 continue
         kept[key] = value
+    # HTTP has already scoped this lease to the session. Never copy profile or peer metadata.
+    if out.get("holder") and kept.get("handle"):
+        kept["holder"] = dict(handle=kept["handle"], profile="current", kind="draft")
     return kept
 
 
@@ -359,7 +362,7 @@ def _listing(report, code, *, verbose, http, owned):
         if not verbose:
             rows = [
                 {
-                    **{k: r[k] for k in ("kind", "name", "state") if r.get(k) is not None},
+                    **{k: r[k] for k in ("kind", "name", "state", "holder") if r.get(k) is not None},
                     **({"compute": compact(r["compute"], 0)} if isinstance(r.get("compute"), dict) else {}),
                 }
                 for r in rows

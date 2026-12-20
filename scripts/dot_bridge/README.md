@@ -5687,6 +5687,43 @@ Direct OAuth requires separate permission. Reauthentication stops maintenance un
 rotations.
 
 
+## Compute only with native subagents
+
+Run Claude Code or Codex CLI on your PC with its own model provider. Keep its native subagents on that provider.
+A gateway on the `dot_worker` turn route uses a Dot worker for model calls. The following commands start a draft
+without asking a Dot worker to run a task. Use the same profile throughout. If the private compute configuration
+needs setup, create and publish it once with `dot_bridge cloudenv create --config-name "dot-bridge compute"`.
+
+1. Check `dot_bridge compute list --json`. On an occupied slot, read `holder.handle`, `holder.profile` and
+   `holder.kind`. Leave an unverified holder alone. Use a separate lease per subagent
+   when draft slots permit. Otherwise give each subagent a separate tmux window and output directory on one guest.
+   Designate one owner to checkpoint and close the shared lease after all windows finish.
+2. The owner runs `dot_bridge compute up --name dev --ttl 2h --json`. Save the returned `handle` as HANDLE
+   immediately, including on partial setup. Wait for `state` to be `ready`. Inspect `reason` and `next_argv`
+   on failure. Run a suitable next step as an argument array, preserving the profile and argument boundaries.
+3. For the compute exec step, the CLI spelling in this version is `dot_bridge compute ssh HANDLE -- uname -a`.
+   For stock OpenSSH, save the output of `dot_bridge compute ssh-config` in a dedicated file after allocation.
+   Use `ssh -F ./compute.conf dev.dbr uname -a` if you saved it as compute.conf. To use `ssh NAME.dbr`,
+   include that file near the top of your SSH config and substitute the alias, here `ssh dev.dbr`.
+   Refresh the file when leases change. Keep the bridge route available if stock SSH fails.
+4. Read `expires_at` in `dot_bridge compute status HANDLE --json`. Checkpoint declared outputs regularly with
+   `dot_bridge compute checkpoint HANDLE --json` and verify copies on the PC. Before expiry, request more time
+   with `dot_bridge compute extend HANDLE --ttl 90m --json`. This requests 90 minutes from now. Check the
+   returned deadline. On a warning or short grant, checkpoint immediately and retrieve remaining files.
+5. Always run `dot_bridge compute down HANDLE --json` in cleanup, even after a failed command or interrupted setup
+   that returned a lease. Verify `retirement.lease_absent`. For pending cleanup, follow the recovery step.
+
+### MCP from a native subagent
+
+Configure the client to start `dot_bridge mcp --tool-set compute` over stdio. Use one session throughout.
+Call `compute_up(ttl="2h")`, replace HANDLE with the returned handle and check `compute_status(lease="HANDLE")`.
+Once ready, call `compute_exec(lease="HANDLE", argv=["uname", "-a"])` and check `exit_code`.
+With a configured file root, try `compute_push(lease="HANDLE", local="input.txt", remote="/tmp/input.txt")`
+and `compute_pull(lease="HANDLE", remote="/tmp/input.txt", local="copy.txt")` with a new destination.
+Use `compute_extend(lease="HANDLE", ttl="90m")` before expiry and check `expires_at`. Follow `next` on errors.
+Call `compute_checkpoint(lease="HANDLE")` for declared outputs. Always finish with `compute_down(lease="HANDLE")`
+and verify removal with `compute_list()`.
+
 ## Standalone compute and checkpoints
 
 compute uses its own private configuration, `dot-bridge compute`, and never the shared worker
@@ -5695,9 +5732,9 @@ configuration that managed workers and released bridges use. Create and publish 
 Start a UML draft with `dot_bridge compute up --ttl 2h --json`. Use `--plain` for the container SSH daemon. It
 allocates a draft on that
 configuration, starts the lease's own key-only SSH daemon and the bundled relay, and runs the R1 to R8
-readiness checks over the owner portal. SSH is offered only after one pass in which all eight checks
-passed. R8 needs a current tick of the profile timer. The result includes the handle, the checks and a
-profile-qualified `next_argv`. Without --json a ready lease prints one READY line.
+readiness checks over the owner portal. Check `core_checks` for guest admission and `tool_checks` before
+running optional guest tools. R8 needs a current tick of the profile timer. The result includes the handle,
+the checks and a profile-qualified `next_argv`. Without --json a ready lease prints one READY line.
 Open a shell or run a command with `dot_bridge compute ssh HANDLE -- id -un`, or attach to tmux `main`
 with `dot_bridge compute attach HANDLE`. Each call proves the lease live first. A recent proof is used only
 when the service cannot be reached. Each call then starts a fresh OpenSSH process whose ProxyCommand is
