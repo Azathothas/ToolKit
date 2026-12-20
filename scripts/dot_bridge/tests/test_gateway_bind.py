@@ -26,6 +26,12 @@ def test_listener_bind_and_clean_restart(server_class):
             pytest.fail("Second listener bound an occupied port")
         assert refused.value.code == "gateway_port_in_use"
         assert str(address[1]) in str(refused.value)
+        # Exercise clean shutdown with a connection that has actually been accepted.
+        with socket.create_connection(address, timeout=5) as client:
+            connection, _ = first.get_request()
+            with connection:
+                client.shutdown(socket.SHUT_WR)
+                assert connection.recv(1) == b""
     with server_class(address, BaseHTTPRequestHandler) as restarted:
         assert restarted.server_port == address[1]
 

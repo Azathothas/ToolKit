@@ -959,12 +959,32 @@ def _port_free(port: int) -> bool:
     return True
 
 
-def _listener_pid(port: int, host: str = "127.0.0.1") -> int | None:
+def _listener_pid(port: int, host: str | None = None) -> int | None:
     """Best effort only. Inspect listeners without signalling any process."""
+    if host is not None:
+        import psutil
+
+        ipv6 = ":" in host
+        wildcard = "::" if ipv6 else "0.0.0.0"
+        try:
+            address = socket.getaddrinfo(
+                host or wildcard, port, socket.AF_INET6 if ipv6 else socket.AF_INET, socket.SOCK_STREAM
+            )[0][4][0]
+            owners = {
+                conn.pid
+                for conn in psutil.net_connections(kind="tcp6" if ipv6 else "tcp4")
+                if conn.status == psutil.CONN_LISTEN
+                and conn.laddr.port == port
+                and (address == wildcard or conn.laddr.ip in (address, wildcard))
+            }
+            if len(owners) == 1 and (pid := owners.pop()):
+                return pid
+        except (OSError, psutil.Error):
+            pass
+        if host not in ("127.0.0.1", "localhost"):
+            return None
     windows = os.name == "nt"
     if windows:
-        address = "127.0.0.1" if host == "localhost" else host.strip("[]")
-        wildcard = address in ("0.0.0.0", "::", "")
         cmd = ["netstat.exe", "-ano", "-p", "tcp"]
     elif sys.platform == "darwin":
         cmd = ["lsof", "-nP", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"]
@@ -986,8 +1006,7 @@ def _listener_pid(port: int, host: str = "127.0.0.1") -> int | None:
         if windows:
             if (
                 len(parts) == 5
-                and parts[1].endswith(f":{port}")
-                and (wildcard or parts[1].rsplit(":", 1)[0].strip("[]") in (address, "0.0.0.0", "::"))
+                and parts[1] in (f"127.0.0.1:{port}", f"0.0.0.0:{port}", f"[::]:{port}")
                 and parts[2].endswith(":0")
                 and parts[-1].isdigit()
             ):
