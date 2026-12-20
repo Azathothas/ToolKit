@@ -124,7 +124,10 @@ def execute(root: Path, command: str) -> dict:
     """Run in a caller-validated root. Return combined output and exit code (124 on host timeout)."""
     script, named_script, kill_script = _build_scripts()
     if sys.platform == "win32":
-        system_root = PureWindowsPath(bridge_env.get("SYSTEMROOT") or bridge_env["SYSTEMROOT"])
+        root_value = bridge_env.get("SYSTEMROOT") or next(
+            (v for k, v in bridge_env.items() if k.upper() == "SYSTEMROOT"), ""
+        )
+        system_root = PureWindowsPath(root_value)
         if not system_root.is_absolute():
             raise ValueError("SystemRoot must be absolute")
         distro = (bridge_env.get("DOT_BRIDGE_PODMAN_DISTRO") or DEFAULT_PODMAN_DISTRO).strip()

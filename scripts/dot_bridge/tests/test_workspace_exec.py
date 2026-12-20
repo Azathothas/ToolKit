@@ -43,6 +43,17 @@ class WorkspaceExecTests(TestCase):
         )
         self.assertEqual(result, {"exit_code": 0, "output": "ok"})
 
+    @patch.object(workspace_exec.sys, "platform", "win32")
+    def test_windows_root_on_case_sensitive_host(self):
+        with patch.object(workspace_exec, "bridge_env", {"sYsTemRoot": r"D:\Windows"}):
+            with patch.object(workspace_exec.subprocess, "Popen", side_effect=OSError) as popen:
+                with self.assertRaises(OSError):
+                    workspace_exec.execute(Path("."), "echo ok")
+                self.assertEqual(popen.call_args.args[0][0], r"D:\Windows\System32\wsl.exe")
+        with patch.object(workspace_exec, "bridge_env", {}):
+            with self.assertRaisesRegex(ValueError, "absolute"):
+                workspace_exec.execute(Path("."), "echo ok")
+
     def test_output_is_limited_to_12_kib_and_stream_is_drained(self):
         prefix = b"a" * (12 * 1024 - 4)
         data = prefix + b"\xffxyz" + b"b" * (70 * 1024)
