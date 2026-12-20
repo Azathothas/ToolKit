@@ -832,8 +832,7 @@
             "minLength": 1
           },
           "ephemeral": {
-            "type": "boolean",
-            "const": true
+            "type": "boolean"
           },
           "queue_timeout": {
             "type": "number",

@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=5c8ad6c7189ec36ff6e2b257e18f329aba72cfcaffcc07bef580690b59afb9ab -->
+<!-- bridge-sha256: PinnedSha256=92b1371d5b43c9192b78c2aeb2d87da22abf625b43e719d36b534db85a695d2f -->
 
 # dot-bridge-operator
 
@@ -1223,6 +1223,7 @@ dot_bridge delegate review
 | `--queue-timeout N` | `optional` | `Maximum seconds a delegation waits in the delegation queue before it starts.` |
 | `--mode {room,subagent}` | `optional, default room` | `room: the Dot room, Dot credits (default). subagent: Codex credits, needs --allow-codex-credits.` |
 | `--allow-codex-credits` | `optional` | `Allow Codex credits for this command (plane or mode subagent). Without it only Dot credits are used: Dot credits are the default and Codex credits are never a fallback.` |
+| `--ephemeral` | `optional` | `Use an ephemeral subagent thread.` |
 | `--dot DOT` | `optional` | `dot` |
 | `--model MODEL` | `optional` | `model` |
 | `--effort EFFORT` | `optional` | `Reasoning effort override.` |
@@ -2900,7 +2901,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `session_limit` | `http_server` | `Check pending work and retry only after the indicated delay.` |
 | `session_not_found` | `http_server` | `Initialize a fresh MCP session under the same principal.` |
 | `strategy_failed` | `worker_plane` | `Check pending work and retry only after the indicated delay.` |
-| `stream_lost` | `agent_spec` | `The bridge could not verify the final answer. For a partial draft, call agent_result with save_to and allow_partial=true.` |
+| `stream_lost` | `agent_spec` | `The bridge could not verify the final answer. For new work, use the history-backed default or ephemeral=false with workspace off. For a partial draft, call agent_result with save_to and allow_partial=true.` |
 | `submission_error` | `async_cli` | `Inspect the redacted cause and operation status before retrying.` |
 | `tailnet_credential_auth_key` | `tailnet_worker` | `A join key cannot list or delete devices. Use an API token or OAuth client. Run dot_bridge tailnet setup.` |
 | `tailnet_join_failed` | `agent_spec` | `The container could not join the tailnet; the turn itself is unaffected.` |

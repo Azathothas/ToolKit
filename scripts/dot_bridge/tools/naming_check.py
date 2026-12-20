@@ -1113,6 +1113,15 @@ def missing_fixture_fields(old, new, reg):
     for path, value in sorted(before.items()):
         if path in after and preserves_fixture_value(path[-1], value, after[path]):
             continue
+        # Removing a boolean constant from an MCP input schema admits both values.
+        # Require the original named property, the same type and no replacement constraint.
+        if (
+            path == ("tools", '[[null, "dot_delegate"]]', "inputSchema", "properties", "ephemeral", "const")
+            and value is True
+            and before[path[:-1]] == {"type": "boolean", "const": value}
+            and after.get(path[:-1]) == {"type": "boolean"}
+        ):
+            continue
         # Preserve the parent and the array depth. A target elsewhere cannot explain a loss.
         candidates = [()]
         for part in path:

@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from . import wire
-from .asb import RPC_METHODS, TURN_STATUSES, AsbInvalidArgumentError
+from .asb import RPC_METHODS, TURN_STATUSES, AsbInvalidArgumentError, turn_status_class
 from .backend import BACKEND_PATHS, ROOM_PATHS
 from .errors import BridgeError, RpcUnavailableError, ThreadNotFoundError
 from .registry import process as bridge_env
@@ -288,6 +288,13 @@ def default_checks() -> list[Check]:
             optional=True,
         ),
         Check(
+            "asb.ephemeral_items",
+            "asb",
+            _ephemeral_items,
+            (Requirement("data.values", ("items",)),),
+            optional=True,
+        ),
+        Check(
             "asb.list_threads",
             "asb",
             lambda c: c.asb.list_threads(limit=5),
@@ -424,6 +431,18 @@ def _first_live_child_id(clients: Any, attempts: int = 6) -> str:
 
 def _list_turns_of_first_child(clients: Any) -> Any:
     return clients.asb.list_turns(_first_live_child_id(clients), limit=5)
+
+
+def _ephemeral_items(clients: Any) -> Any:
+    listing = clients.asb.list_threads(limit=20)
+    for thread in (listing.get("data") or {}).get("values", []):
+        if thread.get("ephemeral") is True and (tid := thread.get("id")):
+            turns = clients.asb.list_turns(tid, limit=5)
+            for turn in (turns.get("data") or {}).get("values", []):
+                if turn_status_class(turn.get("status")) == "completed" and turn.get("id"):
+                    return clients.asb.list_items(tid, turn_id=turn["id"], limit=1)
+            raise _Skip("no completed turn among up to five turns of the first sampled ephemeral thread")
+    raise _Skip("no ephemeral thread with an ID among up to 20 sampled threads")
 
 
 def _computer_rows(clients: Any) -> list[dict[str, Any]]:

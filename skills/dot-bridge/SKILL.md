@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close Dot workers or opt-in Codex workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=951e0dcb3c5ad757fbd5d57d205cf2e08f12f506128b9f8a910f1d8592214389 -->
+<!-- bridge-sha256: PinnedSha256=7d5dd56d71a403a5ad4f646574d38f726a45b8a2f50d2d86e7d2e1d0cf8a3514 -->
 
 # dot-bridge
 
@@ -162,7 +162,9 @@ A profile with no fork source seeds one once under a profile lock. The default `
 
 `agent_spawn` returns while workers start. Use `agent_list(compact=true)` for a short roster. Collect with `agent_wait`. With `all=true`, a timeout can return answers alongside `pending` turn numbers. Poll until you have collected every accepted turn.
 
-A batch takes 1 to 4 assignments. Each has a worker and can override the default `model`, `effort` and `context_window` for that spawn. With `assignments`, the optional top-level `prompt` gives all workers the same preamble. All workers are ephemeral. Omit `ephemeral` or set it to `true`.
+A batch takes 1 to 4 assignments. Each has a worker and can override the default `model`, `effort` and `context_window` for that spawn. With `assignments`, the optional top-level `prompt` gives all workers the same preamble.
+
+Named workers keep their thread for follow-ups until `agent_close`. A Codex worker with workspace access off uses a history-backed thread by default. Set `ephemeral=true` to request an ephemeral thread. Local file callbacks still use ephemeral threads.
 
 Use top-level `files` for common inputs. Put private inputs in `assignments[].files`.
 Check `assignment_files` on the receipt. For example, share `files=["brief.md"]` and give only `edge` its own `files=["limits.py"]`.
@@ -470,7 +472,7 @@ Check `status` on short receipts. Detailed failures give `error_code`. Refusals 
 | `execution_deadline` | The worker reached its deadline. Call agent_result to check for a draft. |
 | `request_key_retired` | This worker closed. You cannot reuse a closed worker's key for seven days. This applies to request_key under the same spawn name. Call agent_spawn with a fresh request_key. |
 | `request_key_conflict` | This key identifies another request. You cannot reuse a closed worker's key for seven days. This applies to request_key under the same spawn name. Use a new request_key for new work with agent_spawn or agent_send. |
-| `stream_lost` | The bridge could not verify the final answer. For a partial draft, call agent_result with save_to and allow_partial=true. |
+| `stream_lost` | The bridge could not verify the final answer. For new work, use the history-backed default or ephemeral=false with workspace off. For a partial draft, call agent_result with save_to and allow_partial=true. |
 | `upstream_unreachable` | Attach fault_code beside error_code. Run dot_bridge doctor --network. |
 | `queue_timeout` | The queue wait expired before admission. Follow next_call. Check agent_list for queue position. |
 | `turn_timeout` | Startup or execution timed out. Check submission evidence before retrying. The timeout starts at admission or after staging, whichever comes later. It sets an approximate limit on model time. Cancellation and cleanup can take longer. For a partial draft, call agent_result with save_to and allow_partial=true. |
@@ -505,7 +507,7 @@ Check `status` on short receipts. Detailed failures give `error_code`. Refusals 
 ## Version
 
 <!-- agent_spec:begin stamp -->
-Tool spec `724f08065169`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
+Tool spec `620f99f5effc`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
 <!-- agent_spec:end stamp -->
 
 By default, `agent_wait` includes answer pages, which can consume thousands of characters of context. Pass `include_text=false` for a short preview and read the answer with `agent_result`. If a receipt lists `files_incomplete`, use `allow_partial=true` with `extract_files` to recover files that open and close cleanly at the top level. Content inside a malformed or incomplete block is skipped. Execute `repair_call` to request the rest.
@@ -518,7 +520,11 @@ Claude Code names them `mcp__dot_bridge__agent_list` and so on. The installer le
 Forked workers receive your prompts and any text you send. Treat the Dot room fallback as persistent.
 Do not send credentials or secret files. Local records under `$CODEX_HOME/.dot_bridge/agents` hold previews and results until close. Protect them as you protect the workspace. Close receipts and retired key hashes remain for seven days.
 
-The full tool set adds `dot_delegate` and `dot_project_run`. Both use the Dot room (Dot credits) by default. `dot_delegate(task="Review the parser", mode="subagent", wait=false, ephemeral=true)` runs one-shot work on Codex credits. It needs a server started with `--allow-codex-credits`. Poll `dot_delegate_wait_any`. Use `dot_delegate_list` to recover IDs. `dot_delegate` cannot use forked Dot workers.
+The full tool set adds `dot_delegate` and `dot_project_run`. Both use the Dot room (Dot credits) by default. `dot_delegate(task="Review the parser", mode="subagent", wait=false)` runs one-shot work on Codex credits. It needs a server started with `--allow-codex-credits`.
+
+The subagent uses a history-backed thread by default and archives it when it finishes. Set `ephemeral=true` (CLI `delegate --ephemeral`) for an ephemeral thread. If the final answer requires history and ListItems reports NOT_FOUND, the turn fails with `stream_lost`. Check the original delegation before starting another paid turn.
+
+Poll `dot_delegate_wait_any`. Use `dot_delegate_list` to recover IDs. `dot_delegate` cannot use forked Dot workers.
 
 ## Negotiated MCP tools
 

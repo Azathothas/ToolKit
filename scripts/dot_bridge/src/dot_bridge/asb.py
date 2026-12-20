@@ -1244,7 +1244,11 @@ def _verified_history(client, thread_id: str, turn_id: str, images: GeneratedIma
         except GenerationError:
             raise
         except Exception as exc:
-            raise BridgeError("Completed turn answer unverified.", code="stream_lost") from exc
+            raise BridgeError(
+                "Completed turn answer unverified. For new work with workspace off, "
+                "use the history-backed default or ephemeral=false.",
+                code="stream_lost",
+            ) from exc
     images.finish(emit_text)
     images.history_verified = True
     return images.text
@@ -1430,8 +1434,10 @@ def archive_after_turn(client, thread_id):
 
     try:
         Context().run(cleanup)
+        return True
     except Exception as exc:
         _log.warning("Turn archive failed (%s). Check agent_list.", type(exc).__name__)
+        return False
 
 
 def _attach_start_error(errors, observation, timeout_message):
@@ -2466,7 +2472,7 @@ class AsbClient:
 
                 # Cancellation or expiry can win while get() blocks. Reuse the loop's
                 # cancellation-first interrupt path before accepting a late event.
-                if ephemeral and ((cancel_event is not None and cancel_event.is_set()) or time.monotonic() >= deadline):
+                if (cancel_event is not None and cancel_event.is_set()) or time.monotonic() >= deadline:
                     continue
 
                 if kind == "error" and not transient_rpc(payload):
@@ -4328,7 +4334,7 @@ class AsbTurnDriver:
             report["last"] = "history unverified"
             if _retry_history(exc, self._history_failures):
                 return False
-        self._finish(TURN_FAILED, code="stream_lost", message="Completed turn answer unverified.")
+        self._finish(TURN_FAILED, code="stream_lost", message="Completed turn answer unverified. For a new Codex worker or subagent delegation, use the history-backed default or ephemeral=false.")
         return True
 
     def _set_snapshot(self, text: str, ident: str | None = None, *, commentary=False) -> None:

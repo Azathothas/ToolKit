@@ -418,6 +418,9 @@ def advertisements(specs, *, http: bool, workspace: bool, remote_files: bool, su
                 "files": {"$ref": "#/properties/files"},
                 "name": {"$ref": "#/properties/name"},
             }
+            if "default" not in properties["ephemeral"]:
+                # The mixed-backend listing also explains the conditional thread default.
+                fields["context_window"] = {"$ref": "#/properties/context_window"}
             properties = {**properties, "assignments": {**batch, "items": {**item, "properties": fields}}}
         if spec.name.startswith("agent_"):
             # Omit repeated type and nonempty-string hints
@@ -1517,6 +1520,7 @@ class McpDispatcher:
                 name=args.get("name"),
                 queue_timeout=args.get("queue_timeout"),
                 dot=args.get("dot"),
+                ephemeral=args.get("ephemeral", False),
                 mode=str(args.get("mode") or "room"),
                 wait=bool(args.get("wait", True)),
                 model=args.get("model"),
@@ -2077,7 +2081,7 @@ class McpDispatcher:
                 {
                     "task": {"type": "string", "minLength": 1},
                     "name": {"type": "string", "minLength": 1},
-                    "ephemeral": {"type": "boolean", "const": True},
+                    "ephemeral": {"type": "boolean"},
                     "queue_timeout": {"type": "number", "minimum": 0, "maximum": 120},
                     "dot": DOT_PROP,
                     "mode": {"type": "string", "enum": ["room", "subagent"], "default": "room"},

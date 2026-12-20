@@ -241,7 +241,11 @@ ERROR_CODES: dict[str, str] = {
     "request_key_retired": f"This worker closed. {KEY_RULE} Call agent_spawn with a fresh request_key.",
     "request_key_conflict": f"This key identifies another request. {KEY_RULE} "
     "Use a new request_key for new work with agent_spawn or agent_send.",
-    "stream_lost": "The bridge could not verify the final answer. " + DRAFT_RECOVERY,
+    "stream_lost": (
+        "The bridge could not verify the final answer. For new work, use the history-backed default "
+        "or ephemeral=false with workspace off. "
+    )
+    + DRAFT_RECOVERY,
     "upstream_unreachable": "Attach fault_code beside error_code. Run dot_bridge doctor --network.",
     "queue_timeout": "The queue wait expired before admission. Follow next_call. Check agent_list for queue position.",
     "turn_timeout": "Startup or execution timed out. Check submission evidence before retrying. "
