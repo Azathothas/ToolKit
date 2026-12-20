@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=58de9c4de4792ebe8063ab7f2395eae932c2f8de4d323bb885e60f93370f11c9 -->
+<!-- bridge-sha256: PinnedSha256=c0ac608beb51f98961e41c01372a64b2cb471b965112f6e4df349d3a12262738 -->
 
 # dot-bridge-operator
 
@@ -2900,7 +2900,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `session_limit` | `http_server` | `Check pending work and retry only after the indicated delay.` |
 | `session_not_found` | `http_server` | `Initialize a fresh MCP session under the same principal.` |
 | `strategy_failed` | `worker_plane` | `Check pending work and retry only after the indicated delay.` |
-| `stream_lost` | `agent_spec` | `The bridge could not verify the final answer. For an ephemeral thread, check the original turn before spending credits again. For a partial draft, call agent_result with save_to and allow_partial=true.` |
+| `stream_lost` | `agent_spec` | `The bridge could not verify the final answer. For new work, use the history-backed default or ephemeral=false with workspace off. For a partial draft, call agent_result with save_to and allow_partial=true.` |
 | `submission_error` | `async_cli` | `Inspect the redacted cause and operation status before retrying.` |
 | `tailnet_credential_auth_key` | `tailnet_worker` | `A join key cannot list or delete devices. Use an API token or OAuth client. Run dot_bridge tailnet setup.` |
 | `tailnet_join_failed` | `agent_spec` | `The container could not join the tailnet; the turn itself is unaffected.` |

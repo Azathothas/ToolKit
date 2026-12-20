@@ -418,6 +418,9 @@ def advertisements(specs, *, http: bool, workspace: bool, remote_files: bool, su
                 "files": {"$ref": "#/properties/files"},
                 "name": {"$ref": "#/properties/name"},
             }
+            if "default" not in properties["ephemeral"]:
+                # The mixed-backend listing also explains the conditional thread default.
+                fields["context_window"] = {"$ref": "#/properties/context_window"}
             properties = {**properties, "assignments": {**batch, "items": {**item, "properties": fields}}}
         if spec.name.startswith("agent_"):
             # Omit repeated type and nonempty-string hints

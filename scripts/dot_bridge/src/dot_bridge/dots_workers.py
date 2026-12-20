@@ -104,7 +104,7 @@ DEFAULT_MODEL = spec.DEFAULT_MODEL
 # Used when the model's catalog row has no default_reasoning_level (or no catalog can be read).
 FALLBACK_EFFORT = spec.FALLBACK_EFFORT
 EPHEMERAL_REFUSAL = (
-    "ephemeral=false is not supported: every worker is ephemeral (its thread is archived by agent_close). "
+    "ephemeral=false is not supported: Dot workers are ephemeral (its thread is archived by agent_close). "
     "Omit ephemeral or pass true."
 )
 

@@ -159,10 +159,11 @@ def test_cancel_wait_only_and_validate(tmp_path, bundle):
         return orig(prompt, **kwargs)
 
     bundle.asb.run_turn.side_effect = run
-    for invalid in (dict(workspace="write"), dict(ephemeral=False), dict(profile="other"), dict(effort="bogus")):
+    for invalid in (dict(workspace="write"), dict(profile="other"), dict(effort="bogus")):
         assert call(a, "spawn", name="alpha", prompt="one", **invalid)["isError"]
-    call(a, "spawn", name="alpha", prompt="one")
+    call(a, "spawn", name="alpha", prompt="one", ephemeral=False)
     assert started.wait(2)
+    assert bundle.asb.run_turn.call_args.kwargs["ephemeral"] is False
     notified = threading.Event()
     result = []
 

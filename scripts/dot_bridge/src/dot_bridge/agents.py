@@ -80,8 +80,6 @@ from .workspace_turn import run_workspace_turn
 NAME = {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"}
 TEXT = {"type": "string", "minLength": 1}
 BOOL = {"type": "boolean"}
-# Named workers are archived on close. The thread persistence default depends on the route.
-EPHEMERAL = {"type": "boolean", "default": True}
 # Check the upper bound only after loading this profile's catalog, even on the first call.
 WINDOW = {
     "oneOf": [{"type": "integer", "minimum": spec_mod.CONTEXT_WINDOW_MIN}, {"const": "default"}],
@@ -251,6 +249,11 @@ def specs(spec, handler, *, allow_codex_credits=False, max_wait=spec_mod.DEFAULT
     common = {"name": NAME}
     generation = {"expected_generation_id": {"type": "string"}}
     pinned = {**common, **generation}
+    ephemeral = {"type": "boolean", "default": True}
+    member_ephemeral = ephemeral
+    if allow_codex_credits:
+        ephemeral = {**BOOL, "description": "Default true unless Codex worker, callbacks off"}
+        member_ephemeral = BOOL
     window = WINDOW
     if not allow_codex_credits:
         window = {
@@ -290,7 +293,7 @@ def specs(spec, handler, *, allow_codex_credits=False, max_wait=spec_mod.DEFAULT
                             "name": NAME,
                             "prompt": TEXT,
                             "expect_input": BOOL,
-                            "ephemeral": EPHEMERAL,
+                            "ephemeral": member_ephemeral,
                             "model": TEXT,
                             "effort": TEXT,
                             "context_window": window,
@@ -301,7 +304,7 @@ def specs(spec, handler, *, allow_codex_credits=False, max_wait=spec_mod.DEFAULT
                 "files": FILES,
                 "outputs": OUTPUTS,
                 "require_fresh": BOOL,
-                "ephemeral": EPHEMERAL,
+                "ephemeral": ephemeral,
                 "workspace": {
                     "type": "string",
                     "enum": ["off", "read", "write"],
@@ -9821,10 +9824,11 @@ class AgentTeam:
                 if self.default_effort and "effort" not in args:
                     args = {**args, "effort": self.default_effort}
                     effort_source = "server default"
-                if args.get("ephemeral") is False or any(
-                    a.get("ephemeral") is False for a in args.get("assignments") or []
-                ):
-                    raise ValidationError(EPHEMERAL_REFUSAL)
+                if args.get("ephemeral") is False or any(a.get("ephemeral") is False for a in tasks):
+                    if backend == "dots":
+                        raise ValidationError(EPHEMERAL_REFUSAL)
+                    if root is not None:
+                        raise ValidationError("Local file callbacks require ephemeral=true.")
                 if backend == "dots":
                     home = self.root.parent.parent
 
