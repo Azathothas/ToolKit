@@ -1816,11 +1816,13 @@ Use an installed OpenSSH client for the SSH steps.
    proxy CA trust are separate dependencies. A refusal can leave a lease allocated.
    Run a suitable next step as an argument array, preserving the profile and argument boundaries.
 3. For the compute exec step, the CLI spelling in this version is `dot_bridge compute ssh HANDLE -- uname -a`.
-   For stock OpenSSH, save the output of `dot_bridge compute ssh-config` in a dedicated file after allocation.
-   Use `ssh -F ./compute.conf dev.dbr uname -a` if you saved it as compute.conf. To use `ssh NAME.dbr`,
-   include that file near the top of your SSH config and substitute the alias, here `ssh dev.dbr`.
-   Refresh the file when leases change. Keep the bridge route available if stock SSH fails.
-   Install job tools in a separate work directory. Leave the verified snapshot and its executables intact.
+   - After allocation, write the OpenSSH file with `dot_bridge compute ssh-config --output ./compute.conf`.
+     Windows OpenSSH requires owner-only permissions for included files. The command sets them.
+   - Run `ssh -F ./compute.conf dev.dbr uname -a` to use the file directly.
+     For `ssh NAME.dbr`, add its `Include` near the top of your SSH configuration.
+     Check your alias with `ssh -G dev.dbr`, then connect with `ssh dev.dbr`.
+   - Refresh the file when leases change. Keep the bridge route available if stock SSH fails.
+     Install job tools in a separate work directory. Leave the verified snapshot and its executables intact.
 4. Read `expires_at` in `dot_bridge compute status HANDLE --json`. Checkpoint declared outputs regularly with
    `dot_bridge compute checkpoint HANDLE --json` and verify copies on the PC. Before expiry, request more time
    with `dot_bridge compute extend HANDLE --ttl 90m --json`. This requests 90 minutes from now. Check the

@@ -607,6 +607,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         help="Print an ssh_config stanza so ssh, scp and rsync reach a lease as HANDLE.dbr.",
     )
     ssh_config_parser.add_argument("--route", choices=(*routes, "rendezvous"), default="auto")
+    ssh_config_parser.add_argument("--output", type=Path, help="Write an owner-only OpenSSH config file.")
     inventory_parser = compute_actions.add_parser(
         "ls",
         aliases=["list"],
@@ -3077,7 +3078,16 @@ def main(argv: list[str] | None = None) -> int:
                 elif args.compute_action == "ssh-config":
                     from .compute_session import ssh_config
 
-                    sys.stdout.write(ssh_config(pctx.codex_home, manager.records(), route=args.route))
+                    config = ssh_config(pctx.codex_home, manager.records(), route=args.route)
+                    if args.output is None:
+                        sys.stdout.write(config)
+                    else:
+                        from .fileio import atomic_write_bytes
+
+                        try:
+                            atomic_write_bytes(args.output, config.encode("utf-8"), require_private=True)
+                        except OSError as exc:
+                            raise ValidationError(f"Could not write private SSH configuration: {exc}") from exc
                     report, code = None, 0
                 elif args.compute_action in ("ssh", "attach"):
                     from .compute_admission import connect

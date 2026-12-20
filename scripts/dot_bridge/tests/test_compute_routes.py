@@ -1707,3 +1707,36 @@ def test_certification_child_refusal_fences_parent_store(lease, monkeypatch, exp
             lease.m._store(HANDLE, parent)
     saved = lease.m.record(HANDLE)["compute"]
     assert saved["admission_revision"] == 1 and "proof" not in saved and "tickets" not in saved
+
+
+def test_private_ssh_config_include(lease, tmp_path, capsys, monkeypatch):  # noqa: F811
+    import os
+    import shutil
+    import stat
+
+    f = lease
+    f.row["compute"]["guest_options"] = {"alias": "dev"}
+    f.m._store(HANDLE, f.row)
+    config = tmp_path / "generated.conf"
+    args = ["--codex-home", str(f.m.home), "compute", "ssh-config"]
+    assert cli.main(args) == 0
+    expected = capsys.readouterr().out
+    config.write_text("old")
+    assert cli.main([*args, "--output", str(config)]) == 0
+    assert config.read_text(encoding="utf-8") == expected
+    if os.name != "nt":
+        assert stat.S_IMODE(config.stat().st_mode) == 0o600
+    ssh = shutil.which("ssh")
+    if ssh:
+        include = tmp_path / "include.conf"
+        include.write_text(f'Include "{config.as_posix()}"\n', encoding="utf-8")
+        text = subprocess.check_output([ssh, "-G", "-F", str(include), "dev.dbr"], text=True)
+        assert "user agent" in text.splitlines() and HANDLE + ".dbr/client" in text
+        assert "compute proxy" in text and "compute known-host" in text
+
+    from dot_bridge import fileio
+
+    config.write_text("previous config", encoding="utf-8")
+    monkeypatch.setattr(fileio, "restrict_to_owner", lambda path: False)
+    assert cli.main([*args, "--output", str(config)]) != 0
+    assert config.read_text(encoding="utf-8") == "previous config"

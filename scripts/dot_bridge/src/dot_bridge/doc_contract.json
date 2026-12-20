@@ -797,7 +797,8 @@
       "--log-file",
       "--base-url",
       "--asb-url",
-      "--route"
+      "--route",
+      "--output"
     ],
     "compute status": [
       "-h --help",
