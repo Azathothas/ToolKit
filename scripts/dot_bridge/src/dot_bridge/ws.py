@@ -778,6 +778,7 @@ def _wait_for_dot_reply(
             dot_name,
             waiting=True,
             scoped=reply_root_message_id is not None,
+            cursor=after,
             from_dot=is_from_dot,
         )
         replied = any(is_from_dot(m, author_map, dot_name) for m in raw_items)

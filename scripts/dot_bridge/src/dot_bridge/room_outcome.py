@@ -94,8 +94,21 @@ def explicitly_linked(message: dict[str, Any], post: str, accepted: set[str]) ->
     return linkage(message, post, accepted) == LINKED
 
 
-def matches(message: dict[str, Any], root: str, accepted: set[str], *, scoped: bool, legacy_direct: bool) -> bool:
-    """The reply-text rule: explicit linkage, or no references at all when the search is not scoped."""
+def matches(
+    message: dict[str, Any],
+    root: str,
+    accepted: set[str],
+    *,
+    scoped: bool,
+    legacy_direct: bool,
+    direct_to: str | None = None,
+) -> bool:
+    """The reply-text rule: explicit linkage, or no references at all when the search is not scoped.
+
+    A chained reply names the post as its root, as in 0.1.16. `direct_to` is a waiting reader's cursor when
+    it is an accepted reply of this turn: a direct reply to it with no root also matches (the former
+    coordinator rule, which read from its last accepted message).
+    """
     parent, named_root, consistent = references(message)
     if not consistent:
         return False
@@ -104,7 +117,9 @@ def matches(message: dict[str, Any], root: str, accepted: set[str], *, scoped: b
     if parent == root:
         # Legacy callers may send a direct reply inside an older thread.
         return named_root is None or named_root == root or legacy_direct
-    return _chained(parent, named_root, root, accepted)
+    if direct_to is not None and parent == direct_to and named_root in (None, direct_to):
+        return True
+    return isinstance(parent, str) and parent in accepted and named_root == root
 
 
 def answer_row(
@@ -360,17 +375,20 @@ class TurnEvidence:
         waiting: bool = False,
         scoped: bool = False,
         limit: int | None = None,
+        cursor: str | None = None,
         from_dot: Callable[[dict[str, Any], dict[str, str], str], bool] = is_from_dot,
     ) -> list[dict[str, Any]]:
         """Return this read's reply rows in creation order and record its notice evidence.
 
         `limit` is a saved reply range: rows after it are still returned (the caller truncates), but an
-        unreferenced row after it is not evidence. Explicit links count anywhere in the read.
+        unreferenced row after it is not evidence. Explicit links count anywhere in the read. `cursor` is a
+        waiting reader's pagination cursor; it only matters when it is an accepted reply of this turn.
         """
         groups, present = _groups(rows)
         # Re-reading a range repeats its own decisions. Replies before the cursor carry over.
         accepted = self.accepted - present
         started = bool(accepted)
+        direct_to = cursor if waiting and cursor and cursor != self.post and cursor in accepted else None
         noted: set[int] = set()
         kept: list[dict[str, Any]] = []
         stopped = False
@@ -392,7 +410,7 @@ class TurnEvidence:
                     stopped = True
                 elif not (system and not waiting):
                     legacy = waiting and not scoped and not started
-                    if matches(row, self.post, accepted, scoped=scoped, legacy_direct=legacy):
+                    if matches(row, self.post, accepted, scoped=scoped, legacy_direct=legacy, direct_to=direct_to):
                         in_range = limit is None or len(kept) < limit
                         kept.append(row)
                         if in_range or self._linked(group, accepted):
