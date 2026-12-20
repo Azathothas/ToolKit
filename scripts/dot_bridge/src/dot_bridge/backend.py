@@ -1070,7 +1070,8 @@ class DotsBackendClient:
                     if not isinstance(row, dict) or (is_message_error(row) and not row.get("deleted_at")):
                         continue
                     mid = row.get("id")
-                    if isinstance(mid, str):
+                    # A blank ID is absent: such rows are distinct messages, never copies of one another.
+                    if isinstance(mid, str) and mid.strip():
                         if mid in positions:
                             index = positions[mid]
                             old = found[index]
