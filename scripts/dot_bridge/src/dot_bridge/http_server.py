@@ -49,7 +49,19 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from . import analytics, anthropic, artifacts, desktop_proxy, dot_limits, hedge, pool, replay, room_protocol, wire
+from . import (
+    analytics,
+    anthropic,
+    artifacts,
+    desktop_proxy,
+    dot_limits,
+    hedge,
+    pool,
+    replay,
+    room_outcome,
+    room_protocol,
+    wire,
+)
 from .agents import wait_delivery
 from .analytics import discover_unified_models, estimate_tokens
 from .arguments import TASK, check, check_dot_tier
@@ -4184,6 +4196,9 @@ def create_http_server(
                     res.get("error_code"),
                 ):
                     raise BridgeError(dot_limits.DAILY_MESSAGE, code=dot_limits.DAILY)
+                if res.get("status") == "failed" and res.get("error_code") == room_outcome.UNCERTAIN:
+                    # The typed contradiction code, as on the route without a project.
+                    raise BridgeError(room_outcome.UNCERTAIN_MESSAGE, code=room_outcome.UNCERTAIN)
                 _require_completed(res.get("status"), res.get("error"))
                 return str(res.get("text") or ""), model, dict(res.get("usage") or {})
             res = bundle.delegates.delegate(
