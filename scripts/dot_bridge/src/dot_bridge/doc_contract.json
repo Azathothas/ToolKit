@@ -2654,7 +2654,7 @@
     "scripts/dot_bridge/src/dot_bridge/delegate.py environment": "jRWSiWr2PwIDFN0XSb2yL0h/u+zRxOjPzJVofJGSmAY=",
     "scripts/dot_bridge/src/dot_bridge/delegate.py errors": "f0JIQ/0CUPj17DXbZ+0siQjC+Vs+BOi6asAHLxhAkvI=",
     "scripts/dot_bridge/src/dot_bridge/delegate.py names": "8OLWtr/n0KTmsDv0Oy/Om4ZtcXdtkpedRhmWif4Fzpg=",
-    "scripts/dot_bridge/src/dot_bridge/delegate.py state": "IGGMmJq7Aqd4+jklyAZ9AZtx57caxKuM5CLednzupok=",
+    "scripts/dot_bridge/src/dot_bridge/delegate.py state": "ELKek8h9vh/kLV3l6eDVvxpFOEaR/jZegPk0G9z/YzU=",
     "scripts/dot_bridge/src/dot_bridge/delivery_files.py errors": "yEX+UCmX9RV1Yp+QlpJe9xmh8qABw3/QhauQAx43Ig0=",
     "scripts/dot_bridge/src/dot_bridge/delivery_ledger.py state": "5m091PfLAcKViJU2M++gSxW0KmvAHFYPB1gpbxBUmqY=",
     "scripts/dot_bridge/src/dot_bridge/desktop.py errors": "Z5LIwg+o9H+3Hqc8XcqKkg0DNV4Q+Vuh5ikxdawJAS8=",
@@ -2786,7 +2786,7 @@
     "scripts/dot_bridge/src/dot_bridge/result_recovery.py errors": "hE/5d4NnrPSOaFsMN8A5E/Fop4ATlC7wrbw1/kqlTsE=",
     "scripts/dot_bridge/src/dot_bridge/retained_inputs.py errors": "dWfFkEjug3y8Gr1V7nD8JuAaF4YPNJaI4F6lAbpeN+g=",
     "scripts/dot_bridge/src/dot_bridge/retained_inputs.py state": "0JoYSj9KKkojbKw1k7qBdIsEEelhLvkfGMUKat2aXRk=",
-    "scripts/dot_bridge/src/dot_bridge/room_outcome.py errors": "9gIrqZaKrFiscWvP2R+REysfSHBd77YT1f7oqvO1wP4=",
+    "scripts/dot_bridge/src/dot_bridge/room_outcome.py errors": "DuJw2TNYJMMNax6oRBHqlj3cgrITkp6jjoUyKOVtKao=",
     "scripts/dot_bridge/src/dot_bridge/room_protocol.py errors": "YQUPTJ+NIR1foyih6KHSzsw9SuCipUL2KTHOfA2ZhYM=",
     "scripts/dot_bridge/src/dot_bridge/routes.py routes": "VifJZxoWABVcxXiu0MFKeYF63mofZppbaRPCAMYlII0=",
     "scripts/dot_bridge/src/dot_bridge/rpc_log.py environment": "Mj3ZbAd1M+h8xawffgJO5qewTspC5p0gfbwfm3CkyRU=",
@@ -2850,6 +2850,6 @@
     "scripts/dot_bridge/src/dot_bridge/workspace.py state": "P6Oj6KeeolZzdS6eXsdzuGgJZYQ+51GGRA/3BBpydic=",
     "scripts/dot_bridge/src/dot_bridge/workspace_exec.py environment": "tc29vUXBS+q1PbOUE4gBJarnNwLmNowGKjPVf0rxi4k=",
     "scripts/dot_bridge/src/dot_bridge/workspace_exec.py names": "XfStuE11TooRAmCkg9dTjN1QLwUZu4rxvXrEdVUPalw=",
-    "scripts/dot_bridge/src/dot_bridge/ws.py errors": "CACypVpsi6YwAjR0sZYeyGbcFuWPXNCbMBW6qJsQGI0="
+    "scripts/dot_bridge/src/dot_bridge/ws.py errors": "QCJreif008nIf/0whpKByfkpRJds2bW/xZnY/pdtOLA="
   }
 }
