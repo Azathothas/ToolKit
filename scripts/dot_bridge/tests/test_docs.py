@@ -34,6 +34,10 @@ def test_compute_only_recipe(spec):
         for term in (
             "Claude Code",
             "Codex CLI",
+            "DOT_BRIDGE_TS_CREDENTIAL_FILE",
+            "timer tick",
+            "detail",
+            "compute list --json",
             "next_argv",
             "compute ssh-config",
             "ssh dev.dbr",
@@ -49,6 +53,15 @@ def test_compute_only_recipe(spec):
         assert examples(recipe, spec, set()) >= 16
     with pytest.raises(ValidationError):
         examples('`compute_exec(lease="HANDLE")`', spec, set())
+
+
+def test_compute_only_delayed_cleanup(spec):
+    for path, text in docs.outputs(spec):
+        if path in (docs.BRIDGE / "README.md", docs.SKILLS / "dot-bridge-cloud/SKILL.md"):
+            recipe = text.split("## Compute only with native subagents", 1)[1].split("\n## ", 1)[0]
+            assert "retirement.lease_absent" in recipe
+            assert "state=released" in recipe
+            assert "--profile PROFILE compute list --json" in recipe
 
 
 def test_local_work_and_replay_guidance(spec):
