@@ -260,7 +260,7 @@ def test_compute_tools_call_the_cli_code_paths(monkeypatch, tmp_path):
     monkeypatch.setattr(admission, "launch", record("launch"))
     monkeypatch.setattr(compute_lifecycle, "command", record("command"))
     monkeypatch.setattr(compute_lifecycle, "down", record("down"))
-    manager = SimpleNamespace(home=tmp_path, backend=Mock(), asb=Mock())
+    manager = SimpleNamespace(home=tmp_path, backend=Mock(), asb=Mock(), records=lambda: {}, record=lambda _: None)
     monkeypatch.setattr(mcp_compute, "environments", lambda dispatcher, ctx: manager)
     d = server(tmp_path)
     try:
@@ -307,7 +307,7 @@ def test_checkpoint_and_reap_call_the_cli_code_paths(monkeypatch, tmp_path):
         return {"schema": "compute/1", "state": "observed", "handle": handle, "reason": "would_recheck"}, 0
 
     monkeypatch.setattr(compute_lifecycle, "command", command)
-    manager = SimpleNamespace(home=tmp_path, backend=Mock(), asb=Mock())
+    manager = SimpleNamespace(home=tmp_path, backend=Mock(), asb=Mock(), records=lambda: {}, record=lambda _: None)
     monkeypatch.setattr(mcp_compute, "environments", lambda dispatcher, ctx: manager)
     d = server(tmp_path)
     try:
@@ -639,7 +639,7 @@ def test_http_history_and_inventory_show_only_the_session(lease, monkeypatch, tm
         for leak in (theirs, str(f.m.home), "_argv", '"profile"', '"path"', '"worker"', '"action"'):
             assert leak not in text, leak
         local, _ = call(d, "compute_list", verbose=True)
-        assert theirs in json.dumps(local)  # stdio keeps full local diagnostics
+        assert theirs not in json.dumps(local)  # An unverified lease stays private on stdio too.
 
         monkeypatch.setattr(compute_calls, "status", lambda manager, lease: (nested, 0))
         status, _ = call(d, "compute_status", http=True, scope=scope("s1"), lease=HANDLE, verbose=True)
@@ -737,7 +737,7 @@ def test_transport_diagnostics_are_redacted_at_the_boundary(lease, monkeypatch):
 
 def test_incomplete_operations_are_mcp_errors(monkeypatch, tmp_path):
     """Major: a short grant (exit 1) through compute_extend is an error with the deadline and the next step."""
-    manager = SimpleNamespace(home=tmp_path, backend=Mock(), asb=Mock())
+    manager = SimpleNamespace(home=tmp_path, backend=Mock(), asb=Mock(), records=lambda: {}, record=lambda _: None)
     monkeypatch.setattr(mcp_compute, "environments", lambda dispatcher, ctx: manager)
     pre = ["dot_bridge", "--codex-home", str(tmp_path), "compute"]
     short = {
@@ -912,6 +912,7 @@ def stock_guest_lease(f, monkeypatch, *, damaged=None):
         guest_node={"device_ref": "owned", "node_sha": node.tw.sha("owned"), "tag": "tag:test"},
         guest_engine="smp",
         guest_net="podnet",
+        session_bound=False,
     )
     declared = json.loads(bake.inputs()["guest-tools.json"])
     actual = {n: dict(item, ran=True) for n, item in declared.items()}

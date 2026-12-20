@@ -540,10 +540,10 @@ def reap_running(manager, worker, *, dry_run):
 
 
 def projection(home, worker, row):
-    from .slot_holders import holder
+    from .slot_holders import holder, lease_holds_slot
 
     out = result(home, worker)
-    if not row.get("reservation_released") and not row.get("release_pending") and row["compute"].get("reservation"):
+    if row["compute"].get("reservation") and lease_holds_slot(home, worker, row):
         out["holder"] = holder(home, worker, "draft")
     out.update({"class": "dot_draft", "backend": "cloud", "observed_at": utc(time.time())})
     prefix = out["next_argv"][:-1]

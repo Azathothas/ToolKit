@@ -1271,7 +1271,12 @@ class McpDispatcher:
 
     def _build_tools(self) -> dict[str, ToolSpec]:
         def agent_call(action, args, ctx):
-            return self._agent_team(ctx, inspect_only=action == "capabilities").call(action, args, ctx)
+            result = self._agent_team(ctx, inspect_only=action == "capabilities").call(action, args, ctx)
+            if action == "capabilities":
+                from .mcp_compute import scope_capability_holders
+
+                scope_capability_holders(self, ctx, result)
+            return result
 
         named = (
             agent_specs(ToolSpec, agent_call, allow_codex_credits=self.allow_codex_credits, max_wait=self.team.max_wait)

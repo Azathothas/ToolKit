@@ -227,6 +227,7 @@ def up(manager, **options):
 
     fields = dict(
         resume=None,
+        session_bound=False,
         config_name=None,
         name=None,
         net=None,

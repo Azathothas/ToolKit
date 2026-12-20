@@ -3539,7 +3539,7 @@ class AgentTeam:
 
     def _managed_slot(self, pool):
         """Report the same profile, queue and registry gates used by managed admission."""
-        from .slot_holders import profile_holder
+        from .slot_holders import profile_holder, unknown_holder
 
         lock = self._container_lock()
         held = lock.holder()
@@ -3560,7 +3560,10 @@ class AgentTeam:
             retry = lock._busy(held).retry_after
         elif wait > 0:
             return {"free": False, "state": "cooldown", "retry_after_s": int(wait) + 1}
-        elif self._managed_queue() or self._managed_agent_busy():
+        elif self._managed_agent_busy():
+            detail = {"state": "held", "reason": "managed_agent", "holder": unknown_holder()}
+            retry = CLOUD_ENV_BUSY_RETRY_S
+        elif self._managed_queue():
             detail = {"state": "queued", "reason": "managed_fifo"}
             retry = CLOUD_ENV_BUSY_RETRY_S
         else:

@@ -550,6 +550,7 @@ def seeded_compute(stack):
             "schema": 1,
             "class": "dot_draft",
             "generation": PENDING,
+            "session_bound": False,
             "reservation": {"session": PENDING, "worker": PENDING},
             "context": principal,
             "ttl_seconds": 3600,

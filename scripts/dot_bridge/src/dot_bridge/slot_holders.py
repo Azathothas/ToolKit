@@ -3,7 +3,9 @@
 
 import hashlib
 import re
+from pathlib import Path
 
+from .container_lock import ContainerLock
 from .errors import BridgeError
 from .profiles import discover_profiles
 from .status import _local_record
@@ -16,9 +18,13 @@ _NAME = re.compile("[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 
 def _profiles():
     try:
-        return {p.codex_home: p.name for p in discover_profiles()}
+        homes = {}
+        for profile in discover_profiles():
+            home = profile.codex_home
+            homes[home] = None if home in homes else profile.name
+        return homes
     except _UNREADABLE:
-        return {}
+        return None
 
 
 def unknown_holder():
@@ -33,7 +39,12 @@ def holder(home, handle, kind, *, profile=None):
         return unknown_holder()
     if kind == "worker":
         handle = handle[:12]
-    return dict(handle=handle, profile=profile or _profiles().get(home) or "current", kind=kind)
+    if profile is None:
+        homes = _profiles()
+        profile = homes.get(home, "current") if homes is not None else None
+    if profile is None:
+        return unknown_holder()
+    return dict(handle=handle, profile=profile, kind=kind)
 
 
 def profile_holder(home, held):
@@ -65,7 +76,7 @@ def profile_holder(home, held):
     return unknown_holder()
 
 
-def shared_holder(home, folder, held):
+def shared_holder(home, folder, held, *, member_root=None):
     """Join by account and exact claim in configured homes. Never return a raw session, path or config ID."""
     key, session = held.get("worker"), held.get("session")
     if not isinstance(key, str) or not isinstance(session, str) or not session:
@@ -74,6 +85,8 @@ def shared_holder(home, folder, held):
     if not lease and not _WORKER.fullmatch(key):
         return unknown_holder()
     homes = _profiles()
+    if homes is None:
+        return unknown_holder()
     homes.setdefault(home, "current")
     matches = []
     for candidate, profile in homes.items():
@@ -84,8 +97,26 @@ def shared_holder(home, folder, held):
                 if row.get("account") != folder.parent.name or row.get("reservation_released"):
                     continue
                 kind = row.get("mode")
+                if row.get("release_pending") and (row.get("compute") or {}).get("reservation") != held:
+                    return unknown_holder()
                 if kind == "draft":
                     config = row.get("environment_config_id")
+                    if candidate != home:
+                        # Draft reservations are workspace-wide. Require a journal binding to this member.
+                        context = (row.get("compute") or {}).get("context") or {}
+                        if not (
+                            member_root
+                            and member_root.parent.parent.name == "members"
+                            and (
+                                row.get("member_digest") == member_root.parent.name
+                                or (
+                                    context.get("principal") == member_root.parent.name
+                                    and context.get("profile") == str(candidate)
+                                    and context.get("account") == member_root.name
+                                )
+                            )
+                        ):
+                            continue
                     if not config or folder.name != "draft-" + hashlib.sha256(config.encode()).hexdigest():
                         continue
                 elif kind != "fork" or folder.name != "fork":
@@ -106,10 +137,43 @@ def shared_holder(home, folder, held):
                 elif row.get("compute_account") != folder.parent.name or row.get("compute_owner") != session:
                     continue
                 kind = "worker"
-            matches.append(holder(candidate, key, kind, profile=profile))
+            if (
+                candidate != home
+                and folder.name == "fork"
+                and folder.parent.parent.parent.name != "members"
+                and folder.parent != home / ".dot_bridge" / "compute" / "offline"
+            ):
+                continue
+            matches.append(holder(candidate, key, kind, profile=profile) if profile else unknown_holder())
         except _UNREADABLE:
-            continue
+            return unknown_holder()
     return matches[0] if len(matches) == 1 else unknown_holder()
+
+
+def lease_holds_slot(home, key, row):
+    if row.get("reservation_released"):
+        return False
+    if not row.get("release_pending"):
+        return True
+    # A release intent is persisted before the durable slot is cleared. Compare the
+    # original receipt, including its acquisition time, without opening credentials.
+    workspace = row.get("account")
+    config = row.get("environment_config_id")
+    if row.get("mode") != "draft" or not isinstance(config, str) or not config or not isinstance(workspace, str):
+        return False
+    if workspace == "offline":
+        root = home / ".dot_bridge" / "compute" / workspace
+    elif _WORKER.fullmatch(workspace):
+        root = Path.home() / ".dot_bridge" / "compute" / workspace
+    else:
+        return False
+    receipt = (row.get("compute") or {}).get("reservation")
+    if not isinstance(receipt, dict) or receipt.get("session") != key or receipt.get("worker") != key:
+        return False
+    try:
+        return ContainerLock.compute(root, config).holder() == receipt
+    except _UNREADABLE:
+        return False
 
 
 def journal_holders(home, gate, leases, workers):
@@ -117,9 +181,10 @@ def journal_holders(home, gate, leases, workers):
     result = []
     if gate.get("state") in ("held", "stopping"):
         result.append(profile_holder(home, gate))
-    profile = _profiles().get(home, "current") if leases or workers else None
+    homes = _profiles() if leases or workers else None
+    profile = homes.get(home, "current") if homes is not None else None
     for key, row in leases.items():
-        if not isinstance(row, dict) or row.get("reservation_released") or row.get("release_pending"):
+        if not isinstance(row, dict) or not lease_holds_slot(home, key, row):
             continue
         if row.get("state") in ("running", "starting", "cleanup_pending"):
             item = holder(home, key, row.get("mode"), profile=profile)
@@ -134,6 +199,22 @@ def journal_holders(home, gate, leases, workers):
         ):
             result.append(holder(home, key, "worker", profile=profile))
     return result
+
+
+def profile_visible_leases(home):
+    """An MCP caller may see profile launches, or its own session-bound leases."""
+    try:
+        homes = _profiles()
+        if homes is None or homes.get(home, "current") is None:
+            return set()
+        leases = _local_record(home / ".dot_bridge" / "env" / "leases.json")
+        return {
+            key
+            for key, row in leases.items()
+            if not row.get("owner") and ("compute" not in row or row["compute"].get("session_bound") is False)
+        }
+    except _UNREADABLE:
+        return set()
 
 
 def local_holders(home):

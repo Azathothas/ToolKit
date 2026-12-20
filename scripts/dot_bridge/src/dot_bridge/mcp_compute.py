@@ -12,7 +12,7 @@ exit code is an MCP error: a short grant, a degraded admission or pending cleanu
 the next step. A read (compute_status, compute_list) is an error only when it is refused; a degraded lease or a
 partial inventory is a usable observation, reported with its exit code (and `status: partial` for the inventory).
 
-Ownership. Over stdio the user owns the profile, so every lease of the profile is reachable, as on the CLI. Over
+Ownership. Stdio control uses the local profile. Its views identify profile launches and leases of this session. Over
 HTTP the tools need an initialized MCP session (Mcp-Session-Id), and a session reaches only the leases it created:
 the name it gave is resolved once, checked, and the action receives that canonical handle. HTTP replies carry an
 explicit field list at every level: no profile paths, command lines, audit rows or errors of other sessions.
@@ -162,6 +162,47 @@ def http_owner(dispatcher, ctx):
     return scope
 
 
+def visible_leases(dispatcher, ctx):
+    """Use the request scope, never the identity of a cached diagnostics team."""
+    from .slot_holders import profile_visible_leases
+
+    http = ctx.http_client is not None
+    try:
+        owner = http_owner(dispatcher, ctx) if http else dispatcher._stdio_owner
+    except BridgeError:
+        return set()
+    home = ctx.profile_ctx.codex_home
+    handles = set() if http else profile_visible_leases(home)
+    with dispatcher._team_lock:
+        owners = _owners(dispatcher)
+        handles.difference_update(h for h, o in owners.items() if o != owner)
+        handles.update(h for h, o in owners.items() if o == owner)
+        handles.update(
+            h for h, lease in dispatcher._standalone.items() if lease.owner == owner and lease.manager.home == home
+        )
+    return handles
+
+
+def scope_capability_holders(dispatcher, ctx, result):
+    from .slot_holders import unknown_holder
+
+    owned = visible_leases(dispatcher, ctx)
+
+    def visible(label):
+        if ctx.http_client is None and label.get("kind") not in ("draft", "fork"):
+            return label
+        if label.get("handle") in owned and label.get("kind") in ("draft", "fork"):
+            return dict(label, profile="current") if ctx.http_client is not None else label
+        return unknown_holder()
+
+    slot = result.get("managed_slot", {})
+    if "holder" in slot:
+        slot["holder"] = visible(slot["holder"])
+    quota = result.get("quota", {})
+    if "holders" in quota:
+        quota["holders"] = [visible(label) for label in quota["holders"]]
+
+
 def require_http_session(dispatcher, handler):
     """Wrap an env_* handler: over HTTP it runs only inside an initialized MCP session (0.2.0)."""
 
@@ -194,7 +235,7 @@ def _authorize(dispatcher, ctx, manager, lease):
 
 
 def _remember(dispatcher, ctx, report, handle=None):
-    owner = http_owner(dispatcher, ctx)
+    owner = http_owner(dispatcher, ctx) or dispatcher._stdio_owner
     handle = handle or report.get("handle")
     if owner is not None and handle:
         with dispatcher._team_lock:
@@ -291,8 +332,12 @@ def _http_project(out):
                 continue
         kept[key] = value
     # HTTP has already scoped this lease to the session. Never copy profile or peer metadata.
-    if out.get("holder") and kept.get("handle"):
+    if (out.get("holder") or {}).get("handle") == kept.get("handle") and kept.get("handle"):
         kept["holder"] = dict(handle=kept["handle"], profile="current", kind="draft")
+    elif out.get("holder"):
+        from .slot_holders import unknown_holder
+
+        kept["holder"] = unknown_holder()
     return kept
 
 
@@ -338,9 +383,18 @@ def compact(report, code, *, verbose=False, http=False, operation=False):
     return out
 
 
-def _listing(report, code, *, verbose, http, owned):
+def _listing(report, code, *, verbose, http, owned, scope_stdio=False):
     rows = report.get("resources", [])
-    if http:
+    restricted = (
+        http
+        or scope_stdio
+        and any(
+            (r.get("kind") == "lease" and r.get("name") not in owned)
+            or ((r.get("holder") or {}).get("kind") in ("fork", "draft") and r["holder"].get("handle") not in owned)
+            for r in rows
+        )
+    )
+    if restricted:
         # Only this session's leases, only listed fields; profile-wide errors become a count.
         kept = [r for r in rows if r.get("kind") == "lease" and r.get("name") in owned]
         out = {
@@ -355,6 +409,19 @@ def _listing(report, code, *, verbose, http, owned):
             ],
             "error_count": len(report.get("errors") or {}),
         }
+        from .slot_holders import unknown_holder
+
+        occupied = []
+        for row in rows:
+            if row.get("kind") != "slot" or not row.get("holder"):
+                continue
+            label = row["holder"]
+            visible = label.get("kind") in ("draft", "fork") and label.get("handle") in owned
+            occupied.append(
+                dict(state=row.get("state"), holder=dict(label, profile="current") if visible else unknown_holder())
+            )
+        if occupied:
+            out["occupied_slots"] = occupied
         hidden = len(rows) - len(kept)
         if hidden:
             out["hidden_count"] = hidden
@@ -400,7 +467,11 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
 
     def finish(name, args, ctx, report, code, handle=None):
         if isinstance(report, dict) and report.get("schema") == "compute/1":
-            _remember(dispatcher, ctx, report, handle if ctx.http_client is not None else None)
+            if ctx.http_client is not None or (name == "compute_up" and not args.get("resume")):
+                _remember(dispatcher, ctx, report, handle)
+            elif report.get("state") == "released":
+                with dispatcher._team_lock:
+                    _owners(dispatcher).pop(report.get("handle"), None)
             return compact(
                 report,
                 code,
@@ -416,6 +487,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
         report, code = compute_calls.up(
             m,
             resume=resume,
+            session_bound=True,
             config_name=args.get("config"),
             name=args.get("name"),
             net=args.get("net"),
@@ -432,12 +504,28 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
     def h_list(args, ctx):
         owner = http_owner(dispatcher, ctx)
         report, code = compute_calls.inventory(environments(dispatcher, ctx), offline=bool(args.get("offline")))
-        with dispatcher._team_lock:
-            owned = {h for h, o in _owners(dispatcher).items() if o == owner} if owner else set()
-        return _listing(report, code, verbose=bool(args.get("verbose")), http=owner is not None, owned=owned)
+        owned = visible_leases(dispatcher, ctx)
+        return _listing(
+            report,
+            code,
+            verbose=bool(args.get("verbose")),
+            http=owner is not None,
+            owned=owned,
+            scope_stdio=owner is None,
+        )
 
     def h_status(args, ctx):
         m, lease = target(args, ctx)
+        if ctx.http_client is None:
+            from .compute_session import resolve_handle
+
+            # CLI recovery remains available. A stdio status lookup is a view too.
+            try:
+                handle = resolve_handle(m, lease)
+            except BridgeError:
+                handle = None
+            if handle and handle not in visible_leases(dispatcher, ctx) and m.record(handle) is not None:
+                raise BridgeError("Unknown compute lease in this session.", code="unknown_id")
         report, code = compute_calls.status(m, lease)
         return finish("compute_status", args, ctx, report, code, lease)
 

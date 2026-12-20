@@ -1756,6 +1756,8 @@ class Environments:
             owner=_sha(owner, 64) if owner is not None else None,
             create_intent=False,
         )
+        if root.parent.parent.name == "members":
+            row["member_digest"] = root.parent.name
         if compute_config is not None:
             from .cloud_worker_env import ConfigService
             from .compute_draft import context, publication, require
@@ -1768,6 +1770,7 @@ class Environments:
             row["compute"] = {
                 "schema": 1,
                 "generation": worker,
+                "session_bound": bool((compute_request or {}).get("session_bound")),
                 "class": "dot_draft",
                 "context": context(self),
                 "publication": publication(self, ident, cfg),

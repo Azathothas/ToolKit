@@ -3,10 +3,13 @@
 
 import hashlib
 import json
+from types import SimpleNamespace
 
+import pytest
 from test_fix_f import dots, server, tool  # noqa: F401
 
-from dot_bridge import dot_limits, mcp_compute, owned_compute, status, worker_plane
+from dot_bridge import compute_lifecycle, dot_limits, mcp_compute, owned_compute, status, worker_plane
+from dot_bridge.agents import AgentTeam
 from dot_bridge.container_lock import ContainerLock, compute_root
 from dot_bridge.env_access import Environments, executor_preflight
 
@@ -114,3 +117,101 @@ def test_worker_uses_public_prefix_only(tmp_path):
     busy = worker_plane.managed_reservation_status(tmp_path, None, None, rows)
     assert busy["holder"] == dict(kind="worker", profile="current", handle=key[:12])
     assert key not in str(busy) and "private" not in str(busy)
+
+
+def test_release_pending_requires_same_receipt(tmp_path):
+    root = compute_root(tmp_path, None)
+    slot = ContainerLock.compute(root, "cfg")
+    held = slot.acquire(client="env", worker=HANDLE, session=HANDLE)
+    row = dict(
+        mode="draft",
+        state="cleanup_pending",
+        release_pending=True,
+        account=root.name,
+        environment_config_id="cfg",
+        compute=dict(reservation=held),
+    )
+    manager = Environments(tmp_path, None, None)
+    manager._save({HANDLE: row})
+    for same in (True, False):
+        if not same:
+            slot._write(slot.path, dict(held, since=0))
+        label = dict(handle=HANDLE, kind="draft", profile="current")
+        assert compute_lifecycle.projection(tmp_path, HANDLE, row).get("holder") == (label if same else None)
+        assert dot_limits.quota(tmp_path).get("holders", []) == ([label] if same else [])
+        assert status.status_screen(tmp_path)["managed_compute"].get("holders", []) == ([label] if same else [])
+
+
+@pytest.mark.parametrize("names", [("alpha", "beta"), ("beta", "alpha")])
+def test_shared_home_has_no_verified_label(tmp_path, monkeypatch, names):
+    from dot_bridge.slot_holders import holder, unknown_holder
+
+    config = tmp_path / "profiles.json"
+    config.write_text(json.dumps({"profiles": {n: {"codexHomeDir": str(tmp_path)} for n in names}}))
+    monkeypatch.setenv("CG_PROFILES_CONFIG", str(config))
+    assert holder(tmp_path, HANDLE, "draft") == unknown_holder()
+
+
+def test_occupied_peer_draft_member_visibility(two_profiles_env):
+    alpha, beta = (two_profiles_env[k] for k in ("alpha", "beta"))
+    claims = SimpleNamespace(chatgpt_user_id="test-member")
+    auth = SimpleNamespace(read=lambda **_: SimpleNamespace(account_id="workspace", claims=claims))
+    asb = SimpleNamespace(auth=auth)
+    root = compute_root(alpha, asb)
+    slot = ContainerLock.compute(root, "cfg")
+    held = slot.acquire(client="env", worker=HANDLE, session=HANDLE)
+    manager = Environments(beta, None, asb)
+    row = dict(
+        mode="draft",
+        state="running",
+        account=root.name,
+        environment_config_id="cfg",
+        compute=dict(
+            context=dict(profile=str(beta), account=root.name, principal=root.parent.name),
+            reservation=held,
+            generation=HANDLE,
+        ),
+    )
+    manager._save({HANDLE: row})
+    assert slots(alpha, asb)[slot.dir.name[:14]] == dict(handle=HANDLE, profile="beta", kind="draft")
+    claims.chatgpt_user_id = "other-member"
+    assert slots(alpha, asb)[slot.dir.name[:14]] == dict(handle=None, profile=None, kind="unverified")
+
+
+@pytest.mark.parametrize("active", [False, True])
+def test_legacy_agent_and_queue_views(active):
+    gate = SimpleNamespace(holder=lambda: None, cooldown_left=lambda: 0)
+    team = SimpleNamespace(_container_lock=lambda: gate, _managed_queue=lambda: [1], _managed_agent_busy=lambda: active)
+    slot = AgentTeam._managed_slot(team, None)
+    assert not slot["free"] and slot["retry_after_s"] == 120
+    if active:
+        assert slot["holder"]["kind"] == "unverified"
+    else:
+        assert slot["state"] == "queued" and "holder" not in slot
+
+
+@pytest.mark.parametrize("args", [{}, {"refresh": True}, {"slot_only": True}])
+@pytest.mark.parametrize("transport", ["stdio", "http"])
+def test_capability_holder_visibility(tmp_path, dots, args, transport):  # noqa: F811
+    d = server(tmp_path, dots)
+    home = tmp_path / "home"
+    owner = d._stdio_owner if transport == "stdio" else json.dumps(["principal", "first"])
+    try:
+        manager = Environments(home, dots.backend, dots.asb)
+        root = compute_root(home, dots.asb)
+        manager._save({HANDLE: dict(mode="fork", state="running", account=root.name, owner="session-custody")})
+        ContainerLock.compute(root).acquire(client="fixture", worker=HANDLE, session=HANDLE)
+        for scope in (owner, json.dumps(["principal", "second"])):
+            mcp_compute._owners(d)[HANDLE] = scope if transport == "stdio" else owner
+            msg = {"id": 7, "method": "tools/call", "params": {"name": "agent_capabilities", "arguments": args}}
+            transport_args = {} if transport == "stdio" else dict(scope=scope, http_client=("test", ""))
+            result = d.handle_message(msg, **transport_args)["result"]["structuredContent"]
+            if scope == owner:
+                labels = [result["managed_slot"]["holder"]] if args.get("slot_only") else result["quota"]["holders"]
+                assert labels == [dict(handle=HANDLE, profile="current", kind="fork")]
+            else:
+                assert HANDLE not in str(result)
+                if "managed_slot" in result:
+                    assert not result["managed_slot"]["free"] and result["managed_slot"]["retry_after_s"] > 0
+    finally:
+        d.close()
