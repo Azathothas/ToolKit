@@ -3638,8 +3638,6 @@ class AgentTeam:
             info.update(
                 route="codex_subagent", model_accepted=outcome["status"] == "completed", effort_evidence="requested"
             )
-            if outcome.get("verified"):
-                info["verified"] = outcome["verified"]
             if outcome.get("artifacts"):
                 info["artifacts"] = outcome["artifacts"]
             if mapping := helper_settings(row, helper).get("model_alias"):
@@ -3718,8 +3716,6 @@ class AgentTeam:
                     "effort": getattr(result, "effort", None) or own["effort"],
                     "error_code": None if result.status == "completed" else "worker_failed",
                 }
-                if getattr(result, "verified", None) == "stream_only":
-                    outcomes[helper]["verified"] = "stream_only"
                 images = getattr(result, "images", None) if row["workspace"] == "off" else workspace_client.images
                 if images:
                     outcomes[helper]["artifacts"] = self.artifacts.collect(row, helper, images)

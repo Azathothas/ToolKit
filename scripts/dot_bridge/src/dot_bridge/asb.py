@@ -940,14 +940,7 @@ def scoped_items(client, thread_id: str, turn_id: str) -> list[dict]:
     ids: set[str] = set()
     image_names = generation_names()
     for _ in range(HISTORY_PAGES):
-        try:
-            page = client.list_items(
-                thread_id, turn_id=turn_id, limit=200, **({"cursor": cursors[-1]} if cursors else {})
-            )
-        except ThreadNotFoundError as exc:
-            if cursors:
-                raise AsbRpcError("Incomplete item history.", method=RPC_METHODS["LIST_ITEMS"]) from exc
-            raise
+        page = client.list_items(thread_id, turn_id=turn_id, limit=200, **({"cursor": cursors[-1]} if cursors else {}))
         if not isinstance(page, dict):
             break
         data = page.get("data")
@@ -1219,20 +1212,6 @@ class _TurnItems(GeneratedImages):
             if len(prior) == len(commentary_texts):
                 self.messages.invalid |= prior != commentary_texts
 
-    def stream_only_answer(self, exc, turn):
-        # A text-only fallback cannot establish artifact order or reconcile a partial item list.
-        cause = exc.__cause__
-        return (
-            isinstance(cause, ThreadNotFoundError)
-            and cause.method == RPC_METHODS["LIST_ITEMS"]
-            and cause.rpc_code in _RPC_NOT_FOUND_CODES
-            and turn_status_class(turn.get("status")) == "completed"
-            and not turn.get("error")
-            and turn.get("items") in (None, [], {}, {"values": []})
-            and not (self.pending or self._staged or self.images or self.history)
-            and not (self.messages.pending or self.messages.fragments or self.messages.mismatch())
-        )
-
     def finish(self, emit_text=None):
         super().finish(emit_text or self.messages.history_writer(self.history))
 
@@ -1265,7 +1244,11 @@ def _verified_history(client, thread_id: str, turn_id: str, images: GeneratedIma
         except GenerationError:
             raise
         except Exception as exc:
-            raise BridgeError("Completed turn answer unverified.", code="stream_lost") from exc
+            raise BridgeError(
+                "Completed turn answer unverified. For new work with workspace off, "
+                "use the history-backed default or ephemeral=false.",
+                code="stream_lost",
+            ) from exc
     images.finish(emit_text)
     images.history_verified = True
     return images.text
@@ -1315,7 +1298,6 @@ class AsbTurnResult:
     server_duration_ms: int | None = None
     reattached: bool = False
     images: list[dict] = field(default_factory=list)
-    verified: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -1338,8 +1320,6 @@ class AsbTurnResult:
             out["dropped_cross_thread_events"] = self.dropped_cross_thread_events
         if self.images:
             out["images"] = self.images
-        if self.verified:
-            out["verified"] = self.verified
         if self.reattached:
             out["reattached"] = True
         return out
@@ -2373,9 +2353,6 @@ class AsbClient:
         dropped_cross = 0
         server_duration_ms: int | None = None
         reattached = False
-        stream_owned = True
-        completed_message = False
-        verified = None
         reconnects_used = 0
         deadline = time.monotonic() + max(1.0, timeout)
         startup = worker_startup.get()
@@ -2571,8 +2548,6 @@ class AsbClient:
                 if ev_thread_id and ev_thread_id != active_thread_id:
                     dropped_cross += 1
                     continue
-                if not ev_turn_id or not ev_thread_id:
-                    stream_owned = False
                 if (correlated or ev_turn_id) and ev_turn_id != expected_turn_id:
                     dropped_cross += 1
                     continue
@@ -2587,16 +2562,6 @@ class AsbClient:
                 events_count += 1
                 running_at = None
                 poll_delay = _REOPEN_S
-                if ev_type not in (
-                    "turnCompleted",
-                    "turn/completed",
-                    "completed",
-                    "threadTokenUsageUpdated",
-                    "tokenUsage",
-                    "thread/tokenUsage/updated",
-                    "threadStatusChanged",
-                ):
-                    completed_message = False
                 if ev_type in ("itemCompleted", "item/completed", "rawResponseItemCompleted") and images.item(
                     ev_body.get("item", ev_body), ev_turn_id, active_thread_id, envelope=ev_body
                 ):
@@ -2615,13 +2580,6 @@ class AsbClient:
                     item = ev_body.get("item", ev_body)
                     snapshot = _message_snapshot(item, ev_body, direct=ev_type in ("agentMessage", "assistantMessage"))
                     if snapshot:
-                        message = item.get("agentMessage", item.get("assistantMessage", item))
-                        completed_item = ev_type in ("itemCompleted", "item/completed") and all(
-                            source.get("status") in (None, "completed") and not source.get("error")
-                            for source in (item, message)
-                        )
-                        stream_owned &= completed_item and not bool(messages.fragments.strip())
-                        completed_message = completed_item and bool(snapshot[1].strip()) and not snapshot[2]
                         messages.confirm(*snapshot)
                         if on_delta and messages.invalid:
                             raise BridgeError(_STREAM_MISMATCH, code="stream_lost")
@@ -2719,19 +2677,7 @@ class AsbClient:
                                 raise BridgeError("Missing turn scope after Attach loss.", code="stream_lost")
                             messages.verify_replay(self, active_thread_id, expected_turn_id, images)
                         else:
-                            try:
-                                _finish_images(self, active_thread_id, expected_turn_id, images)
-                            except BridgeError as exc:
-                                # Only a fresh, uninterrupted Attach can stand in for an unavailable
-                                # first page. Never reinterpret a partial snapshot or a draft as final.
-                                if not (
-                                    ephemeral
-                                    and stream_owned
-                                    and completed_message
-                                    and images.stream_only_answer(exc, turn_meta)
-                                ):
-                                    raise
-                                verified = "stream_only"
+                            _finish_images(self, active_thread_id, expected_turn_id, images)
                             if images.text:
                                 messages.verify(images)
                     if not meter.calls and isinstance(ev_body.get("usage"), dict):
@@ -2800,7 +2746,6 @@ class AsbClient:
             server_duration_ms=server_duration_ms,
             reattached=reattached,
             images=images.images,
-            verified=verified,
         )
 
     def _safe_interrupt(self, thread_id: str, turn_id: str | None) -> None:
@@ -4389,7 +4334,7 @@ class AsbTurnDriver:
             report["last"] = "history unverified"
             if _retry_history(exc, self._history_failures):
                 return False
-        self._finish(TURN_FAILED, code="stream_lost", message="Completed turn answer unverified.")
+        self._finish(TURN_FAILED, code="stream_lost", message="Completed turn answer unverified. For a new Codex worker or subagent delegation, use the history-backed default or ephemeral=false.")
         return True
 
     def _set_snapshot(self, text: str, ident: str | None = None, *, commentary=False) -> None:

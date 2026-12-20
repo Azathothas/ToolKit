@@ -897,7 +897,6 @@ class DelegationRecord:
     cancel_event: threading.Event = field(default_factory=threading.Event, repr=False)
     done_event: threading.Event = field(default_factory=threading.Event, repr=False)
 
-    verified: str | None = None
     remote_archive: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
@@ -919,8 +918,6 @@ class DelegationRecord:
             out["preview"] = redact_text(self.task)[:96]
         if self.remote_archive:
             out["remote_archive"] = self.remote_archive
-        if self.verified:
-            out["verified"] = self.verified
         if self.result_text is not None:
             out["text"] = self.result_text
         if self.thread_id:
@@ -1534,8 +1531,6 @@ class DelegationManager:
                 return rec.status
             rec.thread_id = result.thread_id
             rec.result_text = result.text
-            if getattr(result, "verified", None) == "stream_only":
-                rec.verified = "stream_only"
             rec.usage = result.usage
         return result.status
 

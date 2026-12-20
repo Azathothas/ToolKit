@@ -242,8 +242,8 @@ ERROR_CODES: dict[str, str] = {
     "request_key_conflict": f"This key identifies another request. {KEY_RULE} "
     "Use a new request_key for new work with agent_spawn or agent_send.",
     "stream_lost": (
-        "The bridge could not verify the final answer. For an ephemeral thread, "
-        "check the original turn before spending credits again. "
+        "The bridge could not verify the final answer. For new work, use the history-backed default "
+        "or ephemeral=false with workspace off. "
     )
     + DRAFT_RECOVERY,
     "upstream_unreachable": "Attach fault_code beside error_code. Run dot_bridge doctor --network.",

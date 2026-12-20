@@ -88,8 +88,11 @@ def test_one_shot_mode_selection(clients, wire_client, ephemeral):
         result = bridge_qa.call(server, "dot_delegate", mode="subagent", task="work", ephemeral=ephemeral)["result"]
         assert not result["isError"], result
         data = result["structuredContent"]
-        assert data["text"] == "answer"
-        assert data.get("verified") == ("stream_only" if ephemeral else None)
+        if ephemeral:
+            assert data["status"] == "failed" and data["error_code"] == "stream_lost"
+            assert "text" not in data
+        else:
+            assert data["text"] == "answer"
     finally:
         server.close()
     assert client.prewarm.call_args.kwargs["ephemeral"] is ephemeral
@@ -229,4 +232,21 @@ def test_cancelling_running_delegate_archives_once(clients, wire_client):
     assert result["remote_archive"] == "confirmed"
     manager.cancel(record["id"])
     client.archive_thread.assert_called_once_with("worker")
+    client.add_user_message.assert_called_once()
+
+
+def test_worker_history_loss_yields_no_answer(clients, wire_client):
+    client, _ = wire_client
+    bundle = Mock(asb=client)
+    bundle.sessions.model_resolver = clients.delegates.model_resolver
+    server = agent_client(clients.backend.auth.codex_home, "test", bundle)
+    try:
+        assert not agent_call(server, "spawn", name="unit", prompt="work", ephemeral=True)["isError"]
+        wait = agent_call(server, "wait", names=["unit"], timeout=2)["structuredContent"]["ready"][0]
+        for view in (wait, agent_call(server, "result", name="unit")["structuredContent"]):
+            assert view["status"] == "failed"
+            assert not view.get("text")
+        agent_call(server, "close", name="unit", discard_unread=True)
+    finally:
+        server.close()
     client.add_user_message.assert_called_once()
