@@ -519,18 +519,24 @@ def run_dots(bundle, home, row, prompt, assignments, stop, progress):
                     "No matching Dot report before deadline. Inspect the room.", code="execution_deadline"
                 )
             telemetry = {}
-            replies = wait_for_dot_reply(
-                bundle.backend,
-                dot=dot,
-                room_id=room,
-                after=cursor,
-                wait_seconds=min(20, left),
-                cancel_event=stop,
-                ws_client=bundle.ws,
-                telemetry_out=telemetry,
-                turn_post_id=receipt["after"],
-                evidence=evidence,
-            )
+            try:
+                replies = wait_for_dot_reply(
+                    bundle.backend,
+                    dot=dot,
+                    room_id=room,
+                    after=cursor,
+                    wait_seconds=min(20, left),
+                    cancel_event=stop,
+                    ws_client=bundle.ws,
+                    telemetry_out=telemetry,
+                    turn_post_id=receipt["after"],
+                    evidence=evidence,
+                )
+            except Exception as exc:
+                # A failed read never discards a refusal already seen, including on its delivered pages.
+                if evidence.outcome().kind == room_outcome.REFUSED:
+                    raise BridgeError(dot_limits.DAILY_MESSAGE, code=dot_limits.DAILY) from exc
+                raise
             # The shared verdict comes before any report: a refusal or contradictory copies end the run.
             evidence.add_messages(replies)
             room_outcome.raise_for(evidence.outcome())

@@ -262,7 +262,13 @@ def event_notices(ev: PushEvent) -> tuple[room_outcome.PushNotice, ...]:
     """The typed notices an event carries. An event built without envelopes falls back to its single code."""
     if ev.notices:
         return ev.notices
-    return (room_outcome.push_notice(ev.server_notice, ev.payload),) if ev.server_notice else ()
+    return (room_outcome.push_notice(ev.server_notice, ev.payload, ev.room_id),) if ev.server_notice else ()
+
+
+def notice_in_room(notice: room_outcome.PushNotice, ev: PushEvent, room_id: str) -> bool:
+    """A notice counts for this room when its own envelope's room (else the event's) is this room or none."""
+    owner = notice.room if notice.room is not None else ev.room_id
+    return owner in (None, room_id)
 
 
 def build_celsius_subscribe_batch(
@@ -384,9 +390,10 @@ def _parse_single_frame_obj(frame: dict[str, Any], *, backend=None, _depth: int 
         room_id = topic.split(":", 1)[1]
     offset = frame.get("offset") if "offset" in frame else (outer_body.get("offset") or body.get("offset"))
     is_throttled = bool(body.get(LIVE_FIELDS["is_throttled"]) or outer_body.get(LIVE_FIELDS["is_throttled"]))
-    # Each envelope owns its own message; an inner notice never hides an outer one (room_outcome).
-    inner = room_outcome.envelope_notices(body)
-    outer = room_outcome.envelope_notices(outer_body) if outer_body is not body else ()
+    # Each envelope owns its own message and room; an inner notice never hides an outer one (room_outcome).
+    event_room = str(room_id) if room_id is not None else None
+    inner = room_outcome.envelope_notices(body, room=event_room)
+    outer = room_outcome.envelope_notices(outer_body, room=event_room) if outer_body is not body else ()
     notices = tuple(dict.fromkeys((*outer, *inner)))
     codes = [n.code for n in (*inner, *outer)]
     server_notice = room_outcome.DAILY if room_outcome.DAILY in codes else next(iter(codes), None)
@@ -771,16 +778,19 @@ def _wait_for_dot_reply(
         options = {} if probe else {"deadline": deadline}
         if reply_root_message_id is not None:
             options["reply_root_message_id"] = reply_root_message_id
-        raw_items = backend.read_all_after(room_id, after, **options)
-        raw_items = evidence.select(
-            raw_items,
-            author_map,
-            dot_name,
-            waiting=True,
-            scoped=reply_root_message_id is not None,
-            cursor=after,
-            from_dot=is_from_dot,
-        )
+
+        def select(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            return evidence.select(
+                rows,
+                author_map,
+                dot_name,
+                waiting=True,
+                scoped=reply_root_message_id is not None,
+                cursor=after,
+                from_dot=is_from_dot,
+            )
+
+        raw_items = select(read_with_partial(backend, select, room_id, after, **options))
         replied = any(is_from_dot(m, author_map, dot_name) for m in raw_items)
         normalized = [normalize_message(m, author_map, dot_name=dot_name) for m in raw_items]
         return replied, normalized
@@ -812,6 +822,10 @@ def _wait_for_dot_reply(
                         return current
                     if telemetry_out is not None and ev.is_throttled:
                         telemetry_out["is_throttled"] = True
+                    # Each notice is judged by its own envelope's room, before the event's room check.
+                    for notice in event_notices(ev):
+                        if notice_in_room(notice, ev, room_id):
+                            evidence.add_push(notice)
                     if ev.room_id and ev.room_id != room_id:
                         if ev.batch_end and changed:
                             changed = False
@@ -819,8 +833,6 @@ def _wait_for_dot_reply(
                             if replied:
                                 return current
                         continue
-                    for notice in event_notices(ev):
-                        evidence.add_push(notice)
                     if ev.event_type in ("calpico-is-responding-heartbeat", "calpico-room-live-state"):
                         if on_progress:
                             progress_msg = (
@@ -1000,11 +1012,12 @@ class RoomLiveWatcher:
             self._update(server_notice=None, push_notices=())
 
     def _record_notice(self, ev: PushEvent) -> None:
-        notices = event_notices(ev)
+        # Each notice is judged by its own envelope's room (room_outcome.envelope_notices).
+        notices = [n for n in event_notices(ev) if notice_in_room(n, ev, self.room_id)]
         with self._cond:
-            fresh = tuple(n for n in notices if n not in self._snap.push_notices)
+            fresh = tuple(room_outcome.stamped(n) for n in notices if n not in self._snap.push_notices)
             if fresh:
-                code = ev.server_notice or room_outcome.primary_code(n.code for n in notices)
+                code = room_outcome.primary_code(n.code for n in notices)
                 self._update(server_notice=code, push_notices=(*self._snap.push_notices, *fresh))
 
     def _bump(self) -> None:
@@ -1028,7 +1041,11 @@ class RoomLiveWatcher:
                 self._our_sub = ev.subscription_id
                 self._record_notice(ev)
             return
-        if ev.event_type in (EV_LIVE_STATE, EV_LIVE_ERROR) and ev.room_id not in (None, self.room_id):
+        if ev.event_type == EV_LIVE_STATE and ev.room_id not in (None, self.room_id):
+            # Another room's live state: its subscription and revision are not ours.
+            return
+        if ev.event_type == EV_LIVE_ERROR and ev.room_id not in (None, self.room_id):
+            self._record_notice(ev)
             return
         if ev.event_type == EV_LIVE_STATE:
             sub = ev.subscription_id or ""
@@ -1053,14 +1070,13 @@ class RoomLiveWatcher:
             self._update(known=False, active=False, live_error=str(code) if isinstance(code, str) else "error")
             return
         if ev.event_type in MESSAGE_EVENTS or (ev.event_type == EV_SUBSCRIBED and ev.topic == _topic("messaging")):
+            self._record_notice(ev)
             if ev.event_type in MESSAGE_EVENTS and ev.room_id not in (None, self.room_id):
                 return
-            self._record_notice(ev)
             self._bump()
             return
-        if ev.room_id in (None, self.room_id):
-            # Heartbeats and other event types: their notices count, their state is not tracked here.
-            self._record_notice(ev)
+        # Heartbeats and other event types: their notices count, their state is not tracked here.
+        self._record_notice(ev)
 
     def _run(self) -> None:
         attempt = 0
@@ -1139,6 +1155,19 @@ class TurnTiming:
     live_ready_timeout: float = LIVE_READY_TIMEOUT
 
 
+def read_with_partial(
+    backend: DotsBackendClient, select: Callable[[list[dict[str, Any]]], Any], room_id: str, after: str, **options: Any
+) -> list[dict[str, Any]]:
+    """One history read. When it fails part way, the pages it delivered are recorded as evidence first."""
+    try:
+        return backend.read_all_after(room_id, after, **options)
+    except Exception as exc:
+        partial = getattr(exc, "room_partial_rows", None)
+        if isinstance(partial, list) and partial:
+            select(partial)
+        raise
+
+
 def collect_dot_replies(
     backend: DotsBackendClient,
     *,
@@ -1155,11 +1184,13 @@ def collect_dot_replies(
     `evidence` (default: fresh for `after`) also records the read's notice evidence for the shared verdict.
     `limit` is a saved reply range: unreferenced rows after it are not evidence (room_outcome.select).
     """
-    raw_items = backend.read_all_after(room_id, after, deadline=deadline)
+    turn = evidence or room_outcome.TurnEvidence(after)
+
+    def select(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return turn.select(rows, author_map, dot_name, limit=limit, from_dot=is_from_dot)
+
     meta_key, trigger_key = ROOM_MESSAGE_FIELDS["metadata"], ROOM_MESSAGE_FIELDS["turn_trigger"]
-    kept = (evidence or room_outcome.TurnEvidence(after)).select(
-        raw_items, author_map, dot_name, limit=limit, from_dot=is_from_dot
-    )
+    kept = select(read_with_partial(backend, select, room_id, after, deadline=deadline))
     unknown = 0
     for m in kept:
         meta = m.get(meta_key) if isinstance(m.get(meta_key), dict) else {}
@@ -1182,6 +1213,7 @@ def wait_for_room_turn(
     ignore_turn_hashes: frozenset[str] = frozenset(),
     replay_count: int | None = None,
     prior: dict[str, Any] | None = None,
+    range_proof: Callable[[list[dict[str, Any]]], bool] | None = None,
     deadline: float,
     cancel_event: threading.Event | None = None,
     timing: TurnTiming | None = None,
@@ -1194,7 +1226,8 @@ def wait_for_room_turn(
 
     Completion: the room-live turn first seen after our send reaches a terminal status. Fallback when the
     live view is unknown or never shows our turn: `quiet_seconds` without a new or edited Dot message while
-    no turn is active.
+    no turn is active. On replay, `range_proof(normalized)` says whether the saved range is unchanged; only
+    then do its unreferenced rows count as notice evidence (room_outcome.TurnEvidence.confirm_range).
     """
     t = timing or TurnTiming()
     now_fn = clock or time.monotonic
@@ -1215,9 +1248,10 @@ def wait_for_room_turn(
     last_status: str | None = None
     # One verdict for this post: REST reads, pushes and the saved receipt (`prior`).
     evidence = room_outcome.TurnEvidence(message_id, prior)
+    short_refusal = False
 
     def fetch() -> None:
-        nonlocal replies, signature, last_change
+        nonlocal replies, signature, last_change, short_refusal
         remaining = deadline - now_fn()
         if remaining <= 0:
             return
@@ -1233,8 +1267,14 @@ def wait_for_room_turn(
         )
         if replay_count is not None:
             replies = replies[:replay_count]
+            normalized = [normalize_message(m, author_map, dot_name=dot_name) for m in replies]
+            if len(replies) == replay_count and range_proof is not None and range_proof(normalized):
+                evidence.confirm_range()
             if len(replies) != replay_count:
-                raise RoomSendUncertainError("Missing room reply range.")
+                if evidence.outcome().kind != room_outcome.REFUSED:
+                    raise RoomSendUncertainError("Missing room reply range.")
+                # A verified refusal on the surviving post still decides; the changed range is never published.
+                replies, short_refusal = [], True
         sig = tuple((m.get("id"), m.get(ROOM_MESSAGE_FIELDS["updated_at"])) for m in replies)
         if sig != signature:
             signature = sig
@@ -1248,7 +1288,14 @@ def wait_for_room_turn(
         # A replay belongs to the historical message range. Current live
         # status may belong to a different request, including a later refusal.
         snap = watcher.snapshot() if watcher and replay_count is None else LiveSnapshot()
-        if complete:
+        for notice in snap.push_notices:
+            evidence.add_push(notice)
+        if snap.server_notice and not snap.push_notices:
+            # A view without push records still carries the room's latest notice.
+            evidence.add_push(room_outcome.PushNotice(snap.server_notice))
+        outcome = evidence.outcome()
+        if complete and outcome.kind == room_outcome.ANSWER:
+            # Only published text needs unambiguous identifiers; a refusal or contradiction withholds it.
             ids = [m.get("id") for m in replies]
             if not all(isinstance(mid, str) and mid.strip() for mid in ids) or len(set(ids)) != len(ids):
                 raise RoomSendUncertainError("Missing or ambiguous room reply identifiers.")
@@ -1259,12 +1306,6 @@ def wait_for_room_turn(
         result.turn_hash = id_hash(our_turn) if our_turn else None
         result.messages = [normalize_message(m, author_map, dot_name=dot_name) for m in replies]
         result.is_throttled = snap.is_throttled
-        for notice in snap.push_notices:
-            evidence.add_push(notice)
-        if snap.server_notice and not snap.push_notices:
-            # A view without push records still carries the room's latest notice.
-            evidence.add_push(room_outcome.PushNotice(snap.server_notice))
-        outcome = evidence.outcome()
         result.reply_range_verified = complete and outcome.kind != room_outcome.UNSURE
         result.error_code = code
         result.notice_receipt = evidence.receipt()
@@ -1293,6 +1334,8 @@ def wait_for_room_turn(
                     # No part of an unverified replay can be returned as partial output.
                     replies.clear()
                     continue
+                if short_refusal:
+                    return finish("failed", complete=False, completion="quiet_period")
                 return finish("completed", complete=True, completion="quiet_period")
             snap = watcher.snapshot() if watcher else LiveSnapshot()
             if snap.known:
@@ -1346,16 +1389,20 @@ def wait_for_room_turn(
     except RoomSendUncertainError:
         raise
     except Exception as exc:
-        # A history read that times out ends the wait like the deadline does: the evidence already seen
-        # still decides, so a refusal observed before the timeout is reported and saved (room_outcome).
-        if not read_timed_out(exc):
+        # A failed history read never discards the evidence already seen (room_outcome): a timeout ends the
+        # wait like the deadline does, and any other failure after a verified refusal reports that refusal,
+        # so it is saved. Without a refusal another failure stays the error it was.
+        timed_out = read_timed_out(exc)
+        if not timed_out and evidence.outcome().kind != room_outcome.REFUSED:
             raise
         if replay_count is not None:
             # No part of an unverified replay can be returned as partial output.
             replies.clear()
         if cancel_event is not None and cancel_event.is_set():
             return finish("cancelled", complete=False, code="cancelled")
-        return finish("timeout", complete=False, code="timeout")
+        if timed_out:
+            return finish("timeout", complete=False, code="timeout")
+        return finish("failed", complete=False, code=getattr(exc, "code", None) or "backend_error")
 
 
 def read_timed_out(exc: BaseException) -> bool:

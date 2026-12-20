@@ -24,9 +24,10 @@ Otherwise the turn's own completion rule stands.
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from . import dot_limits
@@ -42,6 +43,12 @@ WITHHELD = frozenset({DAILY, UNCERTAIN})
 ANSWER, REFUSED, UNSURE = "answer", "refused", "uncertain"
 LINKED, UNREFERENCED, FOREIGN = "linked", "unreferenced", "foreign"
 REFERENCE_KEYS = ("reply_to", "reply_to_message_id", "reply_root_message_id", "root_message_id")
+# One process-wide observation order for REST reads and pushes: notices are listed first-observed first.
+_SEQ = itertools.count(1)
+
+
+def next_seq() -> int:
+    return next(_SEQ)
 
 
 # --- References and linkage ----------------------------------------------------------------------------------
@@ -159,6 +166,10 @@ class PushNotice:
     parent: str | None = None
     root: str | None = None
     consistent: bool = True
+    # The room of the envelope that owns this notice (its message's room, else the envelope's, else the event's).
+    room: str | None = None
+    # When the notice was first observed (next_seq); not part of its identity.
+    seq: int = field(default=0, compare=False)
 
     @property
     def key(self) -> str:
@@ -179,35 +190,51 @@ class PushNotice:
         )
 
 
-def push_notice(code: str, payload: dict[str, Any]) -> PushNotice:
+def push_notice(code: str, payload: dict[str, Any], room: str | None = None) -> PushNotice:
     """The notice of one pushed message. `payload` is the message object, or an envelope holding it."""
     message = payload.get("message") if isinstance(payload.get("message"), dict) else payload
     mid = message.get("id")
     parent, root, consistent = references(message)
-    return PushNotice(code, mid if isinstance(mid, str) and mid.strip() else None, _ref(parent), _ref(root), consistent)
+    mid = mid if isinstance(mid, str) and mid.strip() else None
+    return PushNotice(code, mid, _ref(parent), _ref(root), consistent, room)
 
 
-def envelope_notices(*envelopes: Any) -> tuple[PushNotice, ...]:
+def _room_of(obj: dict[str, Any]) -> str | None:
+    room = obj.get("room_id") or obj.get("messaging_room_id")
+    return str(room) if room is not None and room != "" else None
+
+
+def envelope_notices(*envelopes: Any, room: str | None = None) -> tuple[PushNotice, ...]:
     """Typed notices of one decoded WebSocket event, given its envelopes outermost first.
 
     Each envelope owns its `message` object when it has one, else itself, and the notice keeps that
-    owner's ID and references. The code comes from `messages.notice_code`, the rule REST rows use. An
-    envelope-level `server_notice` beside a nested message counts only for codes other than the daily
-    refusal, as in 0.1.16. Every envelope is read: an inner notice never hides an outer one.
+    owner's ID, references and room (the message's room, else the envelope's, else `room`, the event's).
+    The code comes from `messages.notice_code`, the rule REST rows use. An envelope-level `server_notice`
+    beside a nested message counts only for codes other than the daily refusal, as in 0.1.16. A filtered
+    `message_error` owner carries no notice, as its REST row does not. Every envelope is read: an inner
+    notice never hides an outer one.
     """
     out: list[PushNotice] = []
     for envelope in envelopes:
         if not isinstance(envelope, dict):
             continue
         message = envelope.get("message") if isinstance(envelope.get("message"), dict) else envelope
+        if is_message_error(message):
+            continue
         code = notice_code(message)
         if code is None and message is not envelope:
             code = notice_code({"server_notice": envelope.get("server_notice")})
         if code:
-            notice = push_notice(code, message)
+            owner_room = _room_of(message) or (_room_of(envelope) if message is not envelope else None) or room
+            notice = push_notice(code, message, owner_room)
             if notice not in out:
                 out.append(notice)
     return tuple(out)
+
+
+def stamped(notice: PushNotice) -> PushNotice:
+    """The notice with its first-observed order, for a reader that records it now."""
+    return notice if notice.seq else replace(notice, seq=next_seq())
 
 
 def primary_code(codes: Any) -> str | None:
@@ -226,9 +253,11 @@ class _Item:
     reads: list[tuple[float, frozenset[str | None]]] = field(default_factory=list)
     pushed: list[str] = field(default_factory=list)
     prior: str | None = None
+    # First-observed order (next_seq; -1 for a receipt item, 0 for none yet).
+    seq: int = 0
 
     def copy(self) -> _Item:
-        return _Item(list(self.reads), list(self.pushed), self.prior)
+        return _Item(list(self.reads), list(self.pushed), self.prior, self.seq)
 
     def verdict(self) -> tuple[str | None, bool, bool]:
         """(code, daily, conflict).
@@ -287,7 +316,8 @@ def _groups(rows: list[Any]) -> tuple[list[_Group], set[str]]:
     order: list[list[dict[str, Any]]] = []
     present: set[str] = set()
     for row in rows:
-        if not isinstance(row, dict) or is_message_error(row):
+        # A filtered message_error copy is no observation of the message; only its deletion counts.
+        if not isinstance(row, dict) or (is_message_error(row) and not row.get("deleted_at")):
             continue
         mid = row.get("id")
         if isinstance(mid, str) and mid.strip():
@@ -355,18 +385,37 @@ class TurnEvidence:
 
     def __init__(self, post_id: str, prior: dict[str, Any] | None = None) -> None:
         self.post = post_id
+        # Reply text accepted for this turn (the boundary rule) ...
         self.accepted: set[str] = set()
+        # ... and every Dot reply linked to the post, the parents a chained notice may name.
+        self.linked: set[str] = set()
         self._items: dict[str, _Item] = {}
         self._seen: set[str] = set()
         self._pushes: list[PushNotice] = []
+        # A replayed range's rows that only its unchanged identity can make ours (confirm_range).
+        self._pending: list[_Group] = []
+        self._pending_linked: set[str] = set()
         prior = prior or {}
         self._prior_refused = prior.get("refused") is True
         for key, code in prior.get("notices") or ():
-            self._items.setdefault(key, _Item()).prior = code
+            # Receipt items are the earliest observations.
+            self._items.setdefault(key, _Item(seq=-1)).prior = code
 
-    def _linked(self, group: _Group, accepted: set[str]) -> bool:
+    def _linked(self, group: _Group, parents: set[str]) -> bool:
         # Every tied copy is judged: one linked copy makes the message ours.
-        return any(explicitly_linked(c, self.post, accepted) for c in group.copies)
+        return any(explicitly_linked(c, self.post, parents) for c in group.copies)
+
+    def _closure(self, groups: list[_Group], seeds: set[str], dot_rows: list[bool]) -> set[str]:
+        """Every Dot reply linked to the post through explicit references, from `seeds`, in any order."""
+        parents = set(seeds)
+        changed = True
+        while changed:
+            changed = False
+            for index, group in enumerate(groups):
+                if dot_rows[index] and group.mid and group.mid not in parents and self._linked(group, parents):
+                    parents.add(group.mid)
+                    changed = True
+        return parents
 
     def select(
         self,
@@ -383,57 +432,70 @@ class TurnEvidence:
         """Return this read's reply rows in creation order and record its notice evidence.
 
         `limit` is a saved reply range: rows after it are still returned (the caller truncates), but an
-        unreferenced row after it is not evidence. Explicit links count anywhere in the read. `cursor` is a
-        waiting reader's pagination cursor; it only matters when it is an accepted reply of this turn.
+        unreferenced row after it is not evidence, and an unreferenced row inside it is evidence only once
+        the caller proves the range unchanged (confirm_range). Explicit links count anywhere in the read.
+        `cursor` is a waiting reader's pagination cursor; it only matters when it is an accepted reply.
         """
         groups, present = _groups(rows)
         # Re-reading a range repeats its own decisions. Replies before the cursor carry over.
-        accepted = self.accepted - present
-        started = bool(accepted)
+        carried = self.accepted - present
+        accepted = set(carried)
+        # A waiting reader searches past other threads until its first reply of this wait (0.1.16).
+        started = bool(accepted) and not waiting
         direct_to = cursor if waiting and cursor and cursor != self.post and cursor in accepted else None
-        noted: set[int] = set()
+        dot_rows = [answer_row(g.rep, author_map, dot_name, from_dot) for g in groups]
         kept: list[dict[str, Any]] = []
-        stopped = False
+        text: dict[int, bool] = {}
+        fresh: set[str] = set()
 
-        def note(index: int, group: _Group) -> None:
-            if index not in noted:
-                noted.add(index)
-                self._observe(group)
+        for index, group in enumerate(groups):
+            row, dot_row = group.rep, dot_rows[index]
+            system = row.get("role") == "system"
+            if not dot_row and not system:
+                break
+            if system and not waiting:
+                continue
+            legacy = waiting and not scoped and not started
+            if matches(row, self.post, accepted, scoped=scoped, legacy_direct=legacy, direct_to=direct_to):
+                in_range = limit is None or len(kept) < limit
+                # Raw duplicates of one ID stay in the text rows: the caller rejects them as ambiguous.
+                kept.extend(group.raws if len(group.raws) > 1 else (row,))
+                text[index] = in_range
+                if dot_row:
+                    started = True
+                    if in_range and group.mid:
+                        accepted.add(group.mid)
+                        fresh.add(group.mid)
+                continue
+            # A waiting reader can encounter another thread before its first reply.
+            if dot_row and not (waiting and not started):
+                break
 
-        def evidence_row(row: dict[str, Any]) -> bool:
-            return row.get("role") == "system" or from_dot(row, author_map, dot_name)
-
+        provisional = limit is not None
+        prior_linked = self.linked - present
+        firm = self._closure(groups, carried | prior_linked | (set() if provisional else fresh), dot_rows)
+        everything = self._closure(groups, firm | fresh, dot_rows) if provisional else firm
+        pending: list[_Group] = []
         for index, group in enumerate(groups):
             row = group.rep
-            dot_row = answer_row(row, author_map, dot_name, from_dot)
-            system = row.get("role") == "system"
-            if not stopped:
-                if not dot_row and not system:
-                    stopped = True
-                elif not (system and not waiting):
-                    legacy = waiting and not scoped and not started
-                    if matches(row, self.post, accepted, scoped=scoped, legacy_direct=legacy, direct_to=direct_to):
-                        in_range = limit is None or len(kept) < limit
-                        # Raw duplicates of one ID stay in the text rows: the caller rejects them as ambiguous.
-                        kept.extend(group.raws if len(group.raws) > 1 else (row,))
-                        if in_range or self._linked(group, accepted):
-                            note(index, group)
-                        if dot_row:
-                            started = True
-                            if in_range and group.mid:
-                                accepted.add(group.mid)
-                        continue
-                    # A scoped search can encounter another thread before its first reply.
-                    if dot_row and not (waiting and not started):
-                        stopped = True
-            if evidence_row(row) and self._linked(group, accepted):
-                note(index, group)
-        # Chained notices resolve against the final accepted set, whatever their order in the read.
-        for index, group in enumerate(groups):
-            if index not in noted and evidence_row(group.rep) and self._linked(group, accepted):
-                note(index, group)
+            if not (row.get("role") == "system" or from_dot(row, author_map, dot_name)):
+                continue
+            in_range = text.get(index, False)
+            if self._linked(group, firm) or (in_range and not provisional):
+                self._observe(group)
+            elif in_range or self._linked(group, everything):
+                pending.append(group)
         self.accepted = accepted
+        self.linked = firm
+        self._pending, self._pending_linked = pending, everything
         return kept
+
+    def confirm_range(self) -> None:
+        """The replayed range is unchanged: its unreferenced rows are this turn's, as when it was saved."""
+        for group in self._pending:
+            self._observe(group)
+        self.linked |= self._pending_linked
+        self._pending, self._pending_linked = [], set()
 
     def _observe(self, group: _Group) -> None:
         if group.mid:
@@ -444,7 +506,9 @@ class TurnEvidence:
         self._seen.add(key)
         if key not in self._items and group.codes == {None}:
             return
-        self._items.setdefault(key, _Item()).reads.append((group.stamp, group.codes))
+        item = self._items.setdefault(key, _Item())
+        item.seq = item.seq or next_seq()
+        item.reads.append((group.stamp, group.codes))
 
     def add_messages(self, messages: list[dict[str, Any]]) -> None:
         """Record normalized messages a wait returned. A message already read raw keeps that verdict."""
@@ -459,15 +523,18 @@ class TurnEvidence:
 
     def add_push(self, notice: PushNotice) -> None:
         if notice.code and notice not in self._pushes:
-            self._pushes.append(notice)
+            self._pushes.append(stamped(notice))
 
     def _merged(self) -> dict[str, _Item]:
         merged = {key: item.copy() for key, item in self._items.items()}
         for push in self._pushes:
-            # Linkage is judged at verdict time: a push may reply to a reply accepted later.
-            if push.linked(self.post, self.accepted):
-                merged.setdefault(push.key, _Item()).pushed.append(push.code)
-        return merged
+            # Linkage is judged at verdict time: a push may reply to a reply linked later.
+            if push.linked(self.post, self.linked):
+                item = merged.setdefault(push.key, _Item())
+                item.pushed.append(push.code)
+                item.seq = min(item.seq, push.seq) if item.seq else push.seq
+        # Receipt items first, then first-observed order.
+        return dict(sorted(merged.items(), key=lambda kv: kv[1].seq))
 
     def _verdicts(self) -> list[tuple[str, str | None, bool, bool]]:
         return [(key, *item.verdict()) for key, item in self._merged().items()]

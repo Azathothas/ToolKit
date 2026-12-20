@@ -34,7 +34,7 @@ from . import faults, upstream, wire
 from .auth import AccountPin, AuthManager
 from .errors import AuthError, BackendError, BridgeError, UpstreamClientError, UsageLimitExceededError, ValidationError
 from .fileio import atomic_replace
-from .messages import NOTICE_COPIES, TIED_COPIES, normalize_message, notice_code, visible_messages
+from .messages import NOTICE_COPIES, TIED_COPIES, is_message_error, normalize_message, notice_code, visible_messages
 from .registry import process as bridge_env
 from .runtime_env import (
     DEFAULT_CODEX_DESKTOP_VERSION,
@@ -1050,54 +1050,68 @@ class DotsBackendClient:
         reply_root_message_id: str | None = None,
     ) -> list[dict[str, Any]]:
         found: list[dict[str, Any]] = []
-        cursor: str | None = after
-        seen_cursors: set[str] = {after}
-        positions: dict[str, int] = {}
+        try:
+            cursor: str | None = after
+            seen_cursors: set[str] = {after}
+            positions: dict[str, int] = {}
 
-        for _ in range(max_pages):
-            page = self.read_messages_raw(
-                room_id, limit=page_limit, after=cursor, reply_root_message_id=reply_root_message_id, deadline=deadline
-            )
-            raw_items = page.get("items") if isinstance(page.get("items"), list) else []
-            # Resolve overlapping pages before filtering. A deletion supersedes any visible copy.
-            for row in raw_items:
-                if not isinstance(row, dict):
-                    continue
-                mid = row.get("id")
-                if isinstance(mid, str):
-                    if mid in positions:
-                        index = positions[mid]
-                        old = found[index]
-                        updated = ROOM_MESSAGE_FIELDS["updated_at"]
-                        newer = room_message_time(row.get(updated)) > room_message_time(old.get(updated))
-                        if row.get("deleted_at") or (newer and not old.get("deleted_at")):
-                            found[index] = row
-                        elif not old.get("deleted_at") and room_message_time(row.get(updated)) == room_message_time(
-                            old.get(updated)
-                        ):
-                            found[index] = _tie(old, row)
+            for _ in range(max_pages):
+                page = self.read_messages_raw(
+                    room_id,
+                    limit=page_limit,
+                    after=cursor,
+                    reply_root_message_id=reply_root_message_id,
+                    deadline=deadline,
+                )
+                raw_items = page.get("items") if isinstance(page.get("items"), list) else []
+                # Resolve overlapping pages before filtering. A deletion supersedes any visible copy. A filtered
+                # message_error copy is not an observation of the message's notice: only its deletion counts.
+                for row in raw_items:
+                    if not isinstance(row, dict) or (is_message_error(row) and not row.get("deleted_at")):
                         continue
-                    positions[mid] = len(found)
-                found.append(row)
+                    mid = row.get("id")
+                    if isinstance(mid, str):
+                        if mid in positions:
+                            index = positions[mid]
+                            old = found[index]
+                            updated = ROOM_MESSAGE_FIELDS["updated_at"]
+                            newer = room_message_time(row.get(updated)) > room_message_time(old.get(updated))
+                            if row.get("deleted_at") or (newer and not old.get("deleted_at")):
+                                found[index] = row
+                            elif not old.get("deleted_at") and room_message_time(row.get(updated)) == room_message_time(
+                                old.get(updated)
+                            ):
+                                found[index] = _tie(old, row)
+                            continue
+                        positions[mid] = len(found)
+                    found.append(row)
 
-            next_cursor = page.get("next_cursor")
-            if isinstance(next_cursor, str) and next_cursor:
-                if next_cursor in seen_cursors:
+                next_cursor = page.get("next_cursor")
+                if isinstance(next_cursor, str) and next_cursor:
+                    if next_cursor in seen_cursors:
+                        break
+                    seen_cursors.add(next_cursor)
+                    cursor = next_cursor
+                    continue
+
+                # No explicit next_cursor: fall back to raw unfiltered page length.
+                if len(raw_items) < page_limit:
                     break
-                seen_cursors.add(next_cursor)
-                cursor = next_cursor
-                continue
-
-            # No explicit next_cursor: fall back to raw unfiltered page length.
-            if len(raw_items) < page_limit:
-                break
-            last_raw = raw_items[-1]
-            last_id = last_raw.get("id") if isinstance(last_raw, dict) else None
-            if not isinstance(last_id, str) or last_id in seen_cursors:
-                break
-            seen_cursors.add(last_id)
-            cursor = last_id
-
+                last_raw = raw_items[-1]
+                last_id = last_raw.get("id") if isinstance(last_raw, dict) else None
+                if not isinstance(last_id, str) or last_id in seen_cursors:
+                    break
+                seen_cursors.add(last_id)
+                cursor = last_id
+        except Exception as exc:
+            # The pages already delivered are still evidence of this read (room_outcome): a refusal seen
+            # on page one survives a failure on page two. Their text is never used as a reply.
+            if found:
+                try:
+                    exc.room_partial_rows = visible_messages({"items": found})  # type: ignore[attr-defined]
+                except AttributeError:
+                    pass
+            raise
         return visible_messages({"items": found})
 
     def prepare_room(self, room_id: str) -> str | None:
