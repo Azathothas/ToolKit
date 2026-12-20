@@ -135,8 +135,26 @@ def ssh(*cmd, **kwargs):
     )
 
 
+HOST_KEY_WAIT_S = 90
+
+
+def disk_host_key(clock=time.monotonic, sleep=time.sleep):
+    """Read the guest's host key from its disk, waiting for the guest to write it back (CMP-21).
+
+    The key is created inside the running guest; until the guest kernel writes it back, debugfs on the disk
+    image sees no key, and the old single read stopped admission before the trust step."""
+    deadline = clock() + HOST_KEY_WAIT_S
+    while True:
+        try:
+            return ssh_client.host_key(INBOX / "debugfs", VM / "root.ext4")
+        except (ValueError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            if clock() >= deadline:
+                raise
+            sleep(2)
+
+
 def identity():
-    key = ssh_client.host_key(INBOX / "debugfs", VM / "root.ext4")
+    key = disk_host_key()
     ssh_client.pin(LEASE, key)
     machine = ssh("cat /etc/machine-id", capture_output=True, text=True).stdout.strip()
     if not re.fullmatch("[0-9a-f]{32}", machine):
