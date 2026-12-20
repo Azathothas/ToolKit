@@ -45,9 +45,16 @@ def notice_code(message: dict[str, Any]) -> str | None:
     The daily refusal counts only in message_metadata; other codes may also sit at the top level.
     """
     meta = message.get("message_metadata") if isinstance(message.get("message_metadata"), dict) else {}
-    code = meta.get("server_notice") or message.get("server_notice")
-    if str(code).strip() == _DAILY and meta.get("server_notice") != _DAILY:
-        return None
+    typed = _clean(meta.get("server_notice"))
+    if typed is not None:
+        return typed
+    # A top-level code counts only when the metadata names none, and never as the daily refusal.
+    loose = _clean(message.get("server_notice"))
+    return None if loose == _DAILY else loose
+
+
+def _clean(code: Any) -> str | None:
+    # Whitespace is stripped before any comparison; a blank or non-string value is absent.
     return code.strip() if isinstance(code, str) and code.strip() else None
 
 
