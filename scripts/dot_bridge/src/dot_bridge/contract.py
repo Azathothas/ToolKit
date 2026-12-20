@@ -441,8 +441,8 @@ def _ephemeral_items(clients: Any) -> Any:
             for turn in (turns.get("data") or {}).get("values", []):
                 if turn_status_class(turn.get("status")) == "completed" and turn.get("id"):
                     return clients.asb.list_items(tid, turn_id=turn["id"], limit=1)
-            break
-    raise _Skip("no sampled ephemeral thread with a completed turn")
+            raise _Skip("no completed turn among up to five turns of the first sampled ephemeral thread")
+    raise _Skip("no ephemeral thread with an ID among up to 20 sampled threads")
 
 
 def _computer_rows(clients: Any) -> list[dict[str, Any]]:

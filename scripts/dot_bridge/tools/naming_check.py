@@ -1116,11 +1116,8 @@ def missing_fixture_fields(old, new, reg):
         # Removing a boolean constant from an MCP input schema admits both values.
         # Require the original named property, the same type and no replacement constraint.
         if (
-            len(path) == 6
-            and path[0] == "tools"
-            and path[2:4] == ("inputSchema", "properties")
-            and path[-1] == "const"
-            and isinstance(value, bool)
+            path == ("tools", '[[null, "dot_delegate"]]', "inputSchema", "properties", "ephemeral", "const")
+            and value is True
             and before[path[:-1]] == {"type": "boolean", "const": value}
             and after.get(path[:-1]) == {"type": "boolean"}
         ):
