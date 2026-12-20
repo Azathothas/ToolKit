@@ -542,10 +542,16 @@ class _ReplyJournal:
         row.update(evidence or {})
         if self.replaying and self.replay_count is not None:
             stored = self.rows[self.key]
-            if any(row[k] != stored.get(k) for k in ("post", "parent", "count", "replies")):
+            if row["post"] != stored.get("post") or row["parent"] != stored.get("parent"):
+                raise RoomSendUncertainError("The original room post changed.")
+            if row.get("refused") and not stored.get("refused"):
+                # A refusal verified on replay is saved against the verified post. The original range
+                # proof stays as it was, and the changed reply is never published (room_outcome).
+                row = {**stored, **(evidence or {}), "refused": True}
+            elif any(row[k] != stored.get(k) for k in ("count", "replies")):
                 raise RoomSendUncertainError("The original room reply is incomplete or changed.")
-            # The receipt only ever moves toward a refusal found on replay.
-            if not row.get("refused") or stored.get("refused"):
+            else:
+                # The receipt only ever moves toward a refusal.
                 return
         try:
             # The room lock protects the authoritative per-key fence. Keep
@@ -672,6 +678,28 @@ def send_room_message(
     return message_id, request_id, False
 
 
+def saved_refusal(backend: Any, room_id: str, idempotency_key: str) -> bool:
+    """True when the keyed receipt for this room and key records a verified refusal (room_outcome).
+
+    A read-only check for callers holding an earlier in-memory result for the same key.
+    """
+    home = getattr(getattr(backend, "auth", None), "codex_home", None)
+    if not isinstance(home, Path):
+        return False
+    folder = home / ".dot_bridge"
+    key = _digest([room_id, room_idempotency_token(room_id, idempotency_key)])
+    try:
+        row = json.loads((folder / "room-replies" / (key + ".json")).read_text(encoding="utf8"))["row"]
+    except FileNotFoundError:
+        try:
+            row = _legacy_rows(folder / "room-replies.json").get(key)
+        except (OSError, ValueError, TypeError, KeyError, RecursionError):
+            return False
+    except (OSError, ValueError, TypeError, KeyError, RecursionError):
+        return False
+    return isinstance(row, dict) and row.get("refused") is True
+
+
 def run_room_turn(
     backend: DotsBackendClient,
     *,
@@ -788,8 +816,8 @@ def run_room_turn(
                 if on_sent is not None:
                     on_sent(message_id)
                 ignore = frozenset(turn.turn_hash for turn in (pending, correcting) if turn and turn.turn_hash)
-                if journal and journal.replaying and journal.replay_count is None and journal.refused:
-                    # A saved refusal with no reply range: the verdict needs no further read.
+                if journal and journal.replaying and journal.refused:
+                    # A saved refusal is final for its key: no later read, edit, deletion or cache downgrades it.
                     result = RoomTurnResult(status="failed", complete=False, message_id=message_id, replayed=True)
                     result.notice_receipt = journal.evidence
                     room_outcome.apply(result, room_outcome.TurnEvidence(message_id, journal.evidence).outcome())
@@ -1184,6 +1212,13 @@ class DelegationManager:
             self._active_slots = max(0, self._active_slots - 1)
             self._slot_cond.notify_all()
 
+    def _shareable(self, prior: DelegationRecord | None, key: tuple[str, str]) -> bool:
+        """An earlier record for the same room key that a duplicate may share: queued or running work, or a
+        completed result whose keyed receipt has not since recorded a verified refusal (room_outcome)."""
+        if prior is None or prior.status not in ("queued", "running", "completed"):
+            return False
+        return prior.status != "completed" or not saved_refusal(self.backend, key[0], key[1])
+
     def _check_room_cycle(self, target_dot: str | None, source_dot: str | None) -> tuple[dict[str, Any], str]:
         target_obj, target_room = self.backend.resolve_dot(target_dot)
         if source_dot:
@@ -1277,7 +1312,7 @@ class DelegationManager:
         if key is not None:
             with self._lock:
                 prior = self._records.get(self._by_key.get(key, ""))
-            if prior is not None and prior.status in ("queued", "running", "completed"):
+            if self._shareable(prior, key):
                 # Same key: never a second room post. Wait for the first and share its outcome.
                 out = self.status(prior.id, wait=wait, timeout=timeout, cancel_event=cancel_event)
                 out["deduplicated"] = True
@@ -1318,7 +1353,7 @@ class DelegationManager:
         with self._lock:
             if key is not None:
                 prior = self._records.get(self._by_key.get(key, ""))
-                if prior is not None and prior.status in ("queued", "running", "completed"):
+                if self._shareable(prior, key):
                     winner = prior.id
                 else:
                     winner = None
