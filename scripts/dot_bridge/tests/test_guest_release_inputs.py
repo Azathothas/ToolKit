@@ -202,3 +202,30 @@ def test_bake_refusal_and_log_include_only_safe_tail(caplog, cleanup_status):
         assert "Operation not permitted" in message and len(message) < 600
         assert not any(word in message for word in ("private", "secret", "192.0", "junk", "Bearer"))
     assert service.execute.call_args.args[1][0] == "rm"
+
+
+def test_unknown_namespace_digest_never_executes(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    image = tmp_path / "image"
+    image.write_bytes(b"unknown")
+    monkeypatch.setattr(release_cache.shutil, "which", lambda _: str(image))
+    monkeypatch.setattr(release_cache, "download", lambda url, path: path.write_bytes(b"unknown"))
+    monkeypatch.setattr(release_cache, "debian_bubblewrap", lambda directory, path: path.write_bytes(b"unknown"))
+    probe = Mock()
+    monkeypatch.setattr(subprocess, "run", probe)
+    with pytest.raises(ValueError) as error:
+        release_cache.bake_namespace_helper(tmp_path)
+    assert str(error.value).count("unrecognized binary digest") == 3
+    probe.assert_not_called()
+    with pytest.raises(bake.BakeFailure):
+        bake.helper_receipt(
+            json.dumps(
+                {
+                    "source": "static",
+                    "sha256": release_cache.BWRAP_IMAGE,
+                    "version": release_cache.helper_pins()[release_cache.BWRAP_IMAGE],
+                    "rejected": {},
+                }
+            )
+        )

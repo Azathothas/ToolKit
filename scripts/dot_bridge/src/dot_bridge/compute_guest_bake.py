@@ -250,13 +250,16 @@ def inject(service, lease, config_id):
 
 def helper_receipt(output):
     """Persist only pinned metadata and bounded diagnostics from the draft."""
-    from .guest_kit.release_cache import failure_detail, helper_pins
+    from .guest_kit.release_cache import BWRAP_BINARY, BWRAP_STATIC, failure_detail, helper_pins
 
     try:
         data = json.loads(output)
         choices = ("static", "image", "debian")
         source = data["source"]
-        version = helper_pins()[data["sha256"]]
+        digest = data["sha256"]
+        version = helper_pins()[digest]
+        if source == "static" and digest != BWRAP_STATIC or source == "debian" and digest != BWRAP_BINARY:
+            raise ValueError
         rejected = data["rejected"]
         if version != data["version"] or list(rejected) != list(choices[: choices.index(source)]):
             raise ValueError

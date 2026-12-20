@@ -26,7 +26,7 @@ def test_default_launch_requires_enrollment(lease, monkeypatch):
     monkeypatch.setattr(lease.m, "start", start)
     admission.launch(lease.m, _build_parser().parse_args(["compute", "up"]))
     member = start.call_args.kwargs["compute_request"]
-    monkeypatch.setattr(node.tw.TailnetConfig, "from_env", lambda: node.tw.TailnetConfig())
+    monkeypatch.setattr(node.tw.TailnetConfig, "from_env", lambda path=None: node.tw.TailnetConfig(path))
     row = admitted_row(lease, guest_options=member["guest_options"], admission="certifying")
     check = admission.observe(lambda: node.enroll(lease.m, HANDLE, row, "portal"))
     row["compute"]["checks"].update(guest_tls={"ok": True}, guest_tailnet=check)
