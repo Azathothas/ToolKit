@@ -785,16 +785,17 @@ def _codex_cli(
         report.run(client, "codex_binary", lambda: (False, "no codex binary on PATH or in the app"))
         return
 
+    if problem := windows_image_problem(exe):
+        report.run(client, "codex_binary", lambda: (False, problem[:80]))
+        return
+
     def version() -> tuple[bool, str]:
-        if problem := windows_image_problem(exe):
-            return False, problem[:80]
         res = subprocess.run(
             [exe, "--version"], capture_output=True, text=True, timeout=30, env=_child_env(home, token)
         )
         return res.returncode == 0, (res.stdout or res.stderr).strip()[:80]
 
-    if not report.run(client, "codex_binary", version):
-        return
+    report.run(client, "codex_binary", version)
     if not live:
         report.skip(client, "live_exec", "needs --live")
         return

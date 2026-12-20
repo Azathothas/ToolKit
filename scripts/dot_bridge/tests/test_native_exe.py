@@ -112,3 +112,27 @@ def test_wire_rejection_skips_only_the_bad_candidate(tmp_path, monkeypatch):
     assert "no executable header" in checks["codex-cli"]["detail"]
     assert started == [[str(other), "--version"]]
     assert "Version probe failed" in checks["claude-code"]["detail"]
+
+
+def test_failed_cli_version_preserves_independent_checks(tmp_path, monkeypatch):
+    binary = tmp_path / "codex.cmd"
+    binary.touch()
+    calls = []
+
+    def fail_version(argv, **kwargs):
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 1, "", "synthetic version failure")
+
+    monkeypatch.setattr(subprocess, "run", fail_version)
+    monkeypatch.setattr(acceptance, "_client_refusal", lambda home: "synthetic refusal")
+    report = acceptance.Report()
+    acceptance._codex_cli(
+        report, tmp_path, live=True, model="sample", effort=None, codex_bin=str(binary), timeout=1, token=None
+    )
+    assert [(c.check, c.ok) for c in report.checks] == [
+        ("codex_binary", False),
+        ("live_exec", False),
+        ("gateway_confirms", False),
+    ]
+    assert "synthetic version failure" in report.checks[0].detail
+    assert calls == [[str(binary), "--version"]]
