@@ -235,10 +235,17 @@ def inject(service, lease, config_id):
             ["python3", "-IB", "-c", FINISH, stage, json.dumps(manifest), cache_program, json.dumps(tool_pins)],
             timeout=1800,
         )
-        return helper_receipt(output)
-    finally:
-        # The only eligible path is the fresh directory whose exclusive creation succeeded above.
-        exec_checked(["rm", "-rf", "--", stage])
+        receipt = helper_receipt(output)
+    except BaseException:
+        # Only the stage whose exclusive creation succeeded is eligible for cleanup.
+        # A secondary cleanup error must not replace the original staging refusal.
+        from contextlib import suppress
+
+        with suppress(Exception):
+            exec_checked(["rm", "-rf", "--", stage])
+        raise
+    exec_checked(["rm", "-rf", "--", stage])
+    return receipt
 
 
 def helper_receipt(output):

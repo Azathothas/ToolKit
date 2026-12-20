@@ -177,7 +177,8 @@ def test_bwrap_self_test_per_verified_candidate(tmp_path, monkeypatch, winner):
     assert probes == (["static", "image"] if winner == "image" else ["static", "image", "debian"])
 
 
-def test_bake_refusal_and_log_include_only_safe_tail(caplog):
+@pytest.mark.parametrize("cleanup_status", [0, 1])
+def test_bake_refusal_and_log_include_only_safe_tail(caplog, cleanup_status):
     from unittest.mock import Mock
 
     from dot_bridge.errors import BridgeError
@@ -188,7 +189,7 @@ def test_bake_refusal_and_log_include_only_safe_tail(caplog):
         "subprocess.CalledProcessError: Command '['/private/bwrap', 'token=secret']' returned non-zero exit status 1."
     )
     service = Mock()
-    service.execute.side_effect = [{"exit_code": 0}, {"exit_code": 1, "stderr": raw}, {"exit_code": 0}]
+    service.execute.side_effect = [{"exit_code": 0}, {"exit_code": 1, "stderr": raw}, {"exit_code": cleanup_status}]
     lease = dict(config_name="dot-bridge compute", environment_config_id="id", environment_id="env", snapshot=True)
     token = bake._active.set({})
     try:
