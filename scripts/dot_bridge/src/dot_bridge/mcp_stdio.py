@@ -477,7 +477,7 @@ class _EnvironmentLease:
 
     def close(self):
         try:
-            self.manager.stop(self.worker, owner=self.owner)
+            self.manager.stop(self.worker, owner=self.owner, session_close=True)
         except (BridgeError, OSError):
             # Environments journals unresolved cleanup for doctor / env gc.
             pass
@@ -2469,7 +2469,12 @@ def _env_tool_specs(dispatcher: Any, ro: dict[str, Any], destructive: dict[str, 
 
             worker = args.get("worker")
             if worker and not args.get("target") and _HANDLE.fullmatch(worker):
-                lease = dispatcher._owned_lease(ctx, worker)
+                try:
+                    lease = dispatcher._owned_lease(ctx, worker)
+                except BridgeError:
+                    if released := environments(ctx).released_status(worker, owner=dispatcher._env_owner(ctx)):
+                        return released
+                    raise
                 if pending := lease.manager.pending_status(worker, owner=lease.owner):
                     return pending
             access = _env_access(dispatcher, args, ctx)
@@ -2594,7 +2599,7 @@ def _env_tool_specs(dispatcher: Any, ro: dict[str, Any], destructive: dict[str, 
     return [
         ToolSpec(
             "env_start",
-            "Start managed compute without a model turn. Use worker on direct calls and env_stop.",
+            "Start a managed lease without a model turn. Stdio drafts end at session close.",
             {
                 "draft": {
                     "type": "boolean",

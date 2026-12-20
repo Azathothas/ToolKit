@@ -426,6 +426,12 @@ def test_env_parity_flow_on_a_draft_lease(tmp_path):
         ran, failed = call(d, "env_exec", worker=handle, argv=["uname", "-a"])
         assert not failed
         (root / "input.txt").write_bytes(b"payload\n")
+        for verb in ("push", "pull"):
+            params = dict(local="input.txt", remote="/workspace/in.txt")
+            out, failed = call(d, "compute_" + verb, lease=handle, **params)
+            assert failed and out["next"] == {"tool": "env_" + verb, "arguments": {"worker": handle, **params}}
+            out, failed = call(d, "env_" + verb, worker=handle, **{**params, "local": "../escape"})
+            assert failed and str(root) in out["error"] and "--allowed-file-root" in out["error"]
         pushed, failed = call(d, "env_push", worker=handle, local="input.txt", remote="/workspace/in.txt")
         assert not failed and pushed["sha256"] == hashlib.sha256(b"payload\n").hexdigest()
         listed, failed = call(d, "env_ls", worker=handle, path="/workspace")
@@ -439,6 +445,8 @@ def test_env_parity_flow_on_a_draft_lease(tmp_path):
         assert not failed and [e["verb"] for e in history["entries"]][-1] in ("info", "pull")
         stopped, failed = call(d, "env_stop", worker=handle)
         assert not failed and stopped["phase"] == "deleted"
+        released, failed = call(d, "env_status", worker=handle)
+        assert not failed and released["status"] == "released" and released["released_at"] > 0
         out, failed = call(d, "env_exec", worker="review", argv=["true"])
         assert failed and out["code"] == "validation_error" and "tool set compute" in out["error"]
     finally:
@@ -1007,3 +1015,40 @@ def test_stock_guest_core_failure_is_reported_through_mcp(lease, monkeypatch):  
         d.close()
     over_http = mcp_compute.compact(compute_lifecycle.command(f.m, "status", HANDLE)[0], 1, http=True)
     assert over_http["core_checks"]["R4"] is False and over_http["tool_checks"]["git"] is False
+
+
+def test_session_close_leaves_a_local_release_receipt(tmp_path):
+    from dot_bridge.env_access import Environments
+
+    upstream = Compute()
+    d = server(tmp_path, bundle=make_bundle(upstream))
+    try:
+        handle, failed = call(d, "env_start", draft=True)
+        assert not failed
+    finally:
+        d.close()
+    manager = Environments(tmp_path, None, None)
+    worker = handle["worker"]
+    report = manager.released_status(worker)
+    assert report["released_at"] > 0 and report["by"] == "mcp-session-close"
+    assert manager.record(worker) is None and manager.released_status(worker, owner="other") is None
+    assert manager.stop(worker, recover=True) == report
+    assert upstream.discards == ["owned"]
+
+
+def test_missing_handle_has_one_reason(tmp_path):
+    from dot_bridge.env_access import Environments
+
+    manager = Environments(tmp_path, None, None)
+    manager.path.parent.mkdir(parents=True, exist_ok=True)
+    source = tmp_path / "input"
+    source.write_bytes(b"x")
+    for report, _ in (
+        compute_calls.status(manager, HANDLE),
+        compute_calls.extend(manager, HANDLE, "2h"),
+        compute_calls.run(manager, HANDLE, ["true"]),
+        compute_calls.push(manager, HANDLE, source, "/out"),
+        compute_calls.pull(manager, HANDLE, "/out", tmp_path / "output"),
+        compute_calls.down(manager, HANDLE, print),
+    ):
+        assert report["reason"] == "no_active_record", report

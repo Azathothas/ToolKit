@@ -125,8 +125,9 @@ TEXT_FIELDS = ("detail", "warning", "error")
 # Verdict groups: each check reduced to its boolean `ok` (core_checks gate READY; tool_checks gate single commands).
 VERDICT_FIELDS = ("routes", "checks", "core_checks", "tool_checks")
 
-LEASE = {"type": "string", "description": "Lease handle, guest name or NAME.dbr."}
-VERBOSE = {"type": "boolean", "description": "Return the whole report."}
+LOCAL = {"type": "string", "description": "Relative to --allowed-file-root. Use /."}
+LEASE = {"type": "string", "description": "Handle, name or NAME.dbr."}
+VERBOSE = {"type": "boolean", "description": "Full report."}
 TIMEOUT = {"type": "integer", "minimum": 1000, "maximum": compute_calls.MAX_TIMEOUT_MS}
 
 
@@ -380,7 +381,7 @@ def _local(dispatcher, tool, path, *, create=False):
         return checked_path(root, path, create=create)
     except (OSError, ValueError, TypeError) as exc:
         raise ValidationError(
-            f"local must name a file by a relative path with / under the server's file root ({type(exc).__name__})."
+            f"local must be a relative path with / under the server file root {root} (--allowed-file-root)."
         ) from exc
 
 
@@ -394,6 +395,35 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
         m = environments(dispatcher, ctx)
         lease = _authorize(dispatcher, ctx, m, args[field]) if args.get(field) else args.get(field)
         return m, lease
+
+    def draft_hint(handler, env_tool):
+        def run(args, ctx):
+            owner = dispatcher._env_owner(ctx)
+            worker = args.get("lease") or args.get("resume")
+            with dispatcher._team_lock:
+                lease = dispatcher._standalone.get(worker)
+            if lease and lease.owner == owner and lease.manager.home == ctx.profile_ctx.codex_home:
+                row = lease.manager.record(worker)
+                if row and row.get("mode") == "draft" and "compute" not in row:
+                    fields = {
+                        "env_exec": ("argv", "timeout_ms", "output_bytes_cap"),
+                        "env_push": ("local", "remote"),
+                        "env_pull": ("local", "remote", "force"),
+                    }
+                    params = {k: args[k] for k in fields.get(env_tool, ()) if k in args}
+                    return {
+                        "schema": "compute/1",
+                        "state": "refused",
+                        "code": "env_draft",
+                        "reason": "env_draft",
+                        "error_code": "env_draft",
+                        "exit_code": 1,
+                        "error": f"This is an env draft. Use {env_tool}.",
+                        "next": {"tool": env_tool, "arguments": {"worker": worker, **params}},
+                    }
+            return handler(args, ctx)
+
+        return run
 
     def finish(name, args, ctx, report, code, handle=None):
         if isinstance(report, dict) and report.get("schema") == "compute/1":
@@ -522,11 +552,11 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
             },
             (),
             destructive,
-            h_up,
+            draft_hint(h_up, "env_status"),
         ),
         tool_spec(
             "compute_list",
-            "List this profile's leases and the other cloud resources and bridge records it can see.",
+            "List profile leases, cloud resources and bridge records.",
             {"offline": {"type": "boolean", "description": "Local records only."}, "verbose": VERBOSE},
             (),
             ro,
@@ -538,7 +568,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
             {"lease": LEASE, "verbose": VERBOSE},
             ("lease",),
             ro,
-            h_status,
+            draft_hint(h_status, "env_status"),
         ),
         tool_spec(
             "compute_exec",
@@ -552,36 +582,36 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
             },
             ("lease", "argv"),
             destructive,
-            h_exec,
+            draft_hint(h_exec, "env_exec"),
         ),
         tool_spec(
             "compute_push",
-            "Upload a file under the server's file root to the lease; sha256 checked on both sides.",
+            "Upload to the lease and verify SHA-256.",
             {
                 "lease": LEASE,
-                "local": {"type": "string"},
+                "local": LOCAL,
                 "remote": {"type": "string"},
                 "route": route,
                 "timeout_ms": TIMEOUT,
             },
             ("lease", "local", "remote"),
             destructive,
-            h_push,
+            draft_hint(h_push, "env_push"),
         ),
         tool_spec(
             "compute_pull",
-            "Download a lease file under the server's file root; sha256 checked on both sides.",
+            "Download from the lease and verify SHA-256.",
             {
                 "lease": LEASE,
                 "remote": {"type": "string"},
-                "local": {"type": "string"},
+                "local": LOCAL,
                 "force": {"type": "boolean"},
                 "route": route,
                 "timeout_ms": TIMEOUT,
             },
             ("lease", "remote", "local"),
             destructive,
-            h_pull,
+            draft_hint(h_pull, "env_pull"),
         ),
         tool_spec(
             "compute_extend",
@@ -589,7 +619,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
             {"lease": LEASE, "ttl": {"type": "string", "description": "For example 90m."}, "verbose": VERBOSE},
             ("lease", "ttl"),
             write,
-            h_extend,
+            draft_hint(h_extend, "env_status"),
         ),
         tool_spec(
             "compute_down",
@@ -597,7 +627,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
             {"lease": LEASE, "verbose": VERBOSE},
             ("lease",),
             destructive,
-            h_down,
+            draft_hint(h_down, "env_stop"),
         ),
         tool_spec(
             "compute_checkpoint",
@@ -605,7 +635,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
             {"lease": LEASE, "verbose": VERBOSE},
             ("lease",),
             destructive,
-            h_checkpoint,
+            draft_hint(h_checkpoint, "env_status"),
         ),
         tool_spec(
             "compute_reap",
@@ -613,7 +643,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
             {"lease": LEASE, "dry_run": {"type": "boolean"}, "verbose": VERBOSE},
             (),
             destructive,
-            h_reap,
+            draft_hint(h_reap, "env_status"),
         ),
     ]
 
@@ -671,19 +701,19 @@ def env_parity_specs(dispatcher, tool_spec, ro, destructive):
         ),
         tool_spec(
             "env_push",
-            "Upload a file under the server's file root (chunked, sha256-verified).",
-            {**ENV_TARGET_PROPS, "local": {"type": "string"}, "remote": {"type": "string"}},
+            "Upload in chunks and verify SHA-256.",
+            {**ENV_TARGET_PROPS, "local": LOCAL, "remote": {"type": "string"}},
             ("local", "remote"),
             destructive,
             h_push,
         ),
         tool_spec(
             "env_pull",
-            "Download a remote file under the server's file root (chunked, sha256-verified).",
+            "Download in chunks and verify SHA-256.",
             {
                 **ENV_TARGET_PROPS,
                 "remote": {"type": "string"},
-                "local": {"type": "string"},
+                "local": LOCAL,
                 "force": {"type": "boolean"},
             },
             ("remote", "local"),
