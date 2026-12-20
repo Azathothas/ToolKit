@@ -89,14 +89,16 @@ LAST_CA = ContextVar("compute_guest_lease_ca", default=None)
 # Runs in the lease container, whose HTTPS proxy is the one the guest's egress uses (CMP-20). The published
 # CA is kept when it verifies a real fetch there; otherwise the first installed CA certificate that does.
 LEASE_CA = """
-import hashlib,json,os,ssl,subprocess,sys
+import hashlib,json,os,ssl,subprocess,sys,tempfile
 from pathlib import Path
 inbox=Path("/workspace")/sys.argv[1]/"in"
 url=sys.argv[2]
 if inbox.resolve(strict=True)!=inbox: raise ValueError("unexpected lease inbox")
 def works(cafile):
-    argv=["curl","-fsS","--max-time","20","--cacert",str(cafile),"-o","/dev/null",url]
-    return subprocess.run(argv,capture_output=True).returncode==0
+    # An empty --capath keeps curl from also trusting the system store, which already holds the proxy CA.
+    with tempfile.TemporaryDirectory() as empty:
+        argv=["curl","-fsS","--max-time","20","--cacert",str(cafile),"--capath",empty,"-o","/dev/null",url]
+        return subprocess.run(argv,capture_output=True).returncode==0
 if works(inbox/"proxy-ca.pem"):
     print(json.dumps({"source":"publication"})); sys.exit(0)
 for path in sorted(Path("/usr/local/share/ca-certificates").glob("*.crt")):

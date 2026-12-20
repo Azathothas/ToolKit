@@ -373,3 +373,14 @@ def test_cmp20_lease_admission_selects_the_lease_containers_proxy_ca(monkeypatch
     reply = {"source": "environment", "file": "../x", "sha256": digest}
     with pytest.raises(BridgeError, match="Invalid lease proxy CA"):
         compute_guest.lease_proxy_ca(Mock(), HANDLE, row, published)
+
+
+def test_cmp20_ca_probes_do_not_fall_back_to_the_system_store():
+    # MEASURED in a lease: curl --cacert <public root> also loaded the default CApath (which holds the proxy
+    # CA) and passed, so the probe must pass an empty --capath.
+    from dot_bridge import compute_guest
+    from dot_bridge import compute_guest_bake as bake
+
+    for program in (compute_guest.LEASE_CA, bake.DETECT_CA):
+        assert '"--capath",empty' in program and "TemporaryDirectory" in program
+        compile(program, "probe", "exec")

@@ -228,7 +228,10 @@ import hashlib,json,os,ssl,subprocess,sys,tempfile
 from pathlib import Path
 probe,url=sys.argv[1],sys.argv[2]
 def works(cafile):
-    run=subprocess.run(["curl","-fsS","--max-time","20","--cacert",cafile,"-o","/dev/null",url],capture_output=True,text=True)
+    # An empty --capath keeps curl from also trusting the system store, which already holds the proxy CA.
+    with tempfile.TemporaryDirectory() as empty:
+        argv=["curl","-fsS","--max-time","20","--cacert",cafile,"--capath",empty,"-o","/dev/null",url]
+        run=subprocess.run(argv,capture_output=True,text=True)
     return run.returncode==0,(run.stderr.strip().splitlines() or [""])[-1][:160]
 try:
     ok,why=works(probe)
