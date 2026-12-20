@@ -767,6 +767,7 @@
       "--queue-timeout",
       "--mode",
       "--allow-codex-credits",
+      "--ephemeral",
       "--dot",
       "--model",
       "--effort",
@@ -2555,7 +2556,7 @@
   "sources": {
     "claim agents.__init__": "5Av/7GtpaXuN9y6orCq+IopNTxY32clYfyWTGFecyt8=",
     "claim agents._call": "nlNdAfoWw1N8NRpKfTXM//9oFAYtebWqN6zDLFU/CEE=",
-    "claim agents._dispatch": "GYT2CihlMdAjpb2DESyzk7CBNR8FDBuGUdLv44OTJcM=",
+    "claim agents._dispatch": "st4eWDczT+eyP3utOMoFiafC93B6qxaNFo0UWcxzj3k=",
     "claim gateway.run_gateway_command": "8ZW33t2p/zEtwj1yLKF0E9cSzZEmYGroQECZq/J34Hw=",
     "claim http_server._delete_session": "K8+PhutGpnQ73aTL2sjUDpWd3u7w2NPOHF6bMDnYeZ4=",
     "claim http_server._do_get_inner": "LaNMaVXx5tZTG9SbpzamRyEwAm2ucjEo4vhaBzlQ2po=",
