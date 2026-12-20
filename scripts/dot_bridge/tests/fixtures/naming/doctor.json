@@ -353,7 +353,8 @@
     "five_hour_window": {
       "used_percent": 20.0,
       "window_seconds": null,
-      "reset_at": null
+      "reset_at": null,
+      "source": "wham_usage"
     },
     "weekly_window": null,
     "rate_limit_reached_type": null,

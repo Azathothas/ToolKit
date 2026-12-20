@@ -156,7 +156,7 @@ def _codex_summary(home):
         result[slot] = {
             "used_percent": pct,
             "reset_at": reset or None,
-            "source": window.get("source") or (info.get("source") if pct is not None or reset else None),
+            "source": window.get("source"),
         }
     if stale:
         result["state"] = "stale"

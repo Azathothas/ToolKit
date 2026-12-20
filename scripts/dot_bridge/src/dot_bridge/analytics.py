@@ -2068,7 +2068,7 @@ def codex_summary(preflight, asb=None, *, wham=None):
             used_percent=pct,
             resets_at=win.get("reset_at"),
             limit_reached=None if pct is None else pct >= 100,
-            source=win.get("source") or (data.get("source") if pct is not None or win.get("reset_at") else None),
+            source=win.get("source"),
         )
     return result
 
@@ -2188,6 +2188,7 @@ class QuotaInspector:
                 parsed = _parse_window_entry(win, position=fallback_name)
                 if parsed is not None:
                     slot, info = parsed
+                    info["source"] = source
                     if slot == "five_hour":
                         five_hour_window = info
                     else:

@@ -95,10 +95,13 @@ def test_positional_cache_still_works(tmp_path):
     from dot_bridge.analytics import codex_summary
     from dot_bridge.quota_cache import store_preflight
 
-    old = dict(primary_used_percent=0, secondary_used_percent=69)
+    # Older caches can mix header counters into a WHAM preflight without per-window provenance.
+    old = dict(source="wham_usage", primary_used_percent=0, secondary_used_percent=69)
     store_preflight(tmp_path, old)
     assert codex_summary(old)["window_5h"]["used_percent"] == 0
     assert status._codex_summary(tmp_path)["weekly"]["used_percent"] == 69
+    assert codex_summary(old)["window_5h"]["source"] is None
+    assert status._codex_summary(tmp_path)["weekly"]["source"] is None
 
 
 def test_retry_evidence_survives_expiry(tmp_path, capsys, services, monkeypatch):
