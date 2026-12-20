@@ -2800,10 +2800,16 @@ class Environments:
 
     def _draft_owner(self, folder, held):
         from .profiles import discover_profiles
+        from .slot_holders import same_draft_member
 
         unknown = dict(state="owner_unverified", recovery="Check this draft in its original profile.")
         try:
-            homes = {p.codex_home: p.name for p in discover_profiles()}
+            homes = {}
+            ambiguous = set()
+            for profile in discover_profiles():
+                if profile.codex_home in homes:
+                    ambiguous.add(profile.codex_home)
+                homes[profile.codex_home] = profile.name
             homes.setdefault(self.home, None)
             journals = [
                 (home, profile, Environments(home, self.backend, self.asb).records()) for home, profile in homes.items()
@@ -2826,13 +2832,16 @@ class Environments:
         if len(selected) != 1:
             return unknown, None
         home, profile, worker, row = selected[0]
+        local_target = (worker, row) if pending and home == self.home else None
+        if home in ambiguous or not same_draft_member(self.home, home, folder, compute_root(self.home, self.asb), row):
+            return unknown, local_target
         state = row.get("state", "unknown")
         report = cleanup_report(row, worker, home=home) if pending else dict(state=state, recovery=f"Draft is {state}.")
         if profile:
             report.update(owner_profile=profile, recovery=report["recovery"] + f" Owning profile: {profile}.")
         prefix = f'dot_bridge --profile "{profile}"' if profile else "dot_bridge"
         report["next_call"] = f"{prefix} env gc --recheck {worker}" if pending else None
-        return report, (worker, row) if pending and home == self.home else None
+        return report, local_target
 
     def _draft_entry(self, folder, held):
         return self._draft_owner(folder, held)[0]

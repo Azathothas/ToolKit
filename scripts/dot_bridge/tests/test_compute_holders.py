@@ -174,7 +174,10 @@ def test_occupied_peer_draft_member_visibility(two_profiles_env):
     )
     manager._save({HANDLE: row})
     assert slots(alpha, asb)[slot.dir.name[:14]] == dict(handle=HANDLE, profile="beta", kind="draft")
+    viewer = Environments(alpha, None, asb)
+    assert viewer._draft_entry(slot.dir, held)["owner_profile"] == "beta"
     claims.chatgpt_user_id = "other-member"
+    assert viewer._draft_entry(slot.dir, held)["state"] == "owner_unverified"
     assert slots(alpha, asb)[slot.dir.name[:14]] == dict(handle=None, profile=None, kind="unverified")
 
 

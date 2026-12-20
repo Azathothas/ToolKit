@@ -76,6 +76,23 @@ def profile_holder(home, held):
     return unknown_holder()
 
 
+def same_draft_member(home, candidate, folder, member_root, row):
+    """Draft locks can be shared by distinct workspace members."""
+    if folder.parent == candidate / ".dot_bridge" / "compute" / "offline":
+        return True
+    context = (row.get("compute") or {}).get("context") or {}
+    principal = row.get("member_digest") or context.get("principal")
+    if not principal:
+        return candidate == home
+    if context and (
+        context.get("profile") != str(candidate.resolve())
+        or context.get("principal") != principal
+        or context.get("account") != folder.parent.name
+    ):
+        return False
+    return bool(member_root and member_root.parent.parent.name == "members" and principal == member_root.parent.name)
+
+
 def shared_holder(home, folder, held, *, member_root=None):
     """Join by account and exact claim in configured homes. Never return a raw session, path or config ID."""
     key, session = held.get("worker"), held.get("session")
@@ -101,22 +118,8 @@ def shared_holder(home, folder, held, *, member_root=None):
                     return unknown_holder()
                 if kind == "draft":
                     config = row.get("environment_config_id")
-                    if candidate != home:
-                        # Draft reservations are workspace-wide. Require a journal binding to this member.
-                        context = (row.get("compute") or {}).get("context") or {}
-                        if not (
-                            member_root
-                            and member_root.parent.parent.name == "members"
-                            and (
-                                row.get("member_digest") == member_root.parent.name
-                                or (
-                                    context.get("principal") == member_root.parent.name
-                                    and context.get("profile") == str(candidate)
-                                    and context.get("account") == member_root.name
-                                )
-                            )
-                        ):
-                            continue
+                    if not same_draft_member(home, candidate, folder, member_root, row):
+                        continue
                     if not config or folder.name != "draft-" + hashlib.sha256(config.encode()).hexdigest():
                         continue
                 elif kind != "fork" or folder.name != "fork":
