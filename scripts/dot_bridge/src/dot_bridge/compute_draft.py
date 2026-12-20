@@ -354,6 +354,54 @@ def record_deleted(manager, worker, row):
         record_failure(manager, worker, row, ConfirmedRefusal("Original compute draft was deleted."))
 
 
+FINAL_COPY_ATTEMPTS = 3
+FINAL_COPY_PATIENCE_S = 120
+FAILURES = (BridgeError, OSError, ValueError, TimeoutError, ConnectionError)
+UNREACHABLE_MARKERS = (
+    "ConnectionRefusedError",
+    "Connection refused",
+    "FileNotFoundError",
+    "guest supervisor",
+    "Checkpoint connection lost",
+)
+
+
+def redact_detail(exc):
+    from .errors import redact_text
+
+    return redact_text(str(exc))[:300]
+
+
+def guest_unreachable(exc):
+    """The guest supervisor or its transport is gone, as opposed to a refused or replaced lease."""
+    from .compute_admission import unavailable
+
+    return unavailable(exc) or any(marker in str(exc) for marker in UNREACHABLE_MARKERS)
+
+
+def abandon_final_copy(manager, worker, row, exc, now=None):
+    """Bound the final checkpoint so an unreachable guest cannot block retirement forever (CMP-24).
+
+    A lease that never completed admission could not run user commands, so one unreachable attempt is
+    enough. An admitted lease gets FINAL_COPY_ATTEMPTS attempts over at least FINAL_COPY_PATIENCE_S.
+    Returns the recorded reason, or None to keep retrying (or to raise a refusal that is not a transport loss)."""
+    import time
+
+    if not guest_unreachable(exc):
+        return None
+    member = row["compute"]
+    now = time.time() if now is None else now
+    if member.get("admission") != "admitted":
+        return "never_admitted_guest_unreachable"
+    attempts = member.get("final_copy_failures", 0) + 1
+    first = member.setdefault("final_copy_first_failure", now)
+    member["final_copy_failures"] = attempts
+    manager._store(worker, row)
+    if attempts >= FINAL_COPY_ATTEMPTS and now - first >= FINAL_COPY_PATIENCE_S:
+        return "guest_unreachable"
+    return None
+
+
 def retirement_proof(manager, worker, row):
     from .compute_admission import authority_check
 
@@ -406,9 +454,18 @@ def stop(manager, worker, row):
             manager._store(worker, row)
             if terminal_loss:
                 row["compute"]["incomplete_copy"] = incomplete_final_copy(manager, worker, row)
-            else:
-                receipt = copy_outputs(manager, worker, row)
-                row["compute"].update(checkpoint=receipt, final_copy=True)
+            elif not row["compute"].get("incomplete_copy"):
+                try:
+                    receipt = copy_outputs(manager, worker, row)
+                except FAILURES as exc:
+                    reason = abandon_final_copy(manager, worker, row, exc)
+                    if reason is None:
+                        raise
+                    row["compute"]["incomplete_copy"] = incomplete_final_copy(
+                        manager, worker, row, reason=reason, detail=redact_detail(exc)
+                    )
+                else:
+                    row["compute"].update(checkpoint=receipt, final_copy=True)
             manager._store(worker, row)
 
     rev, status = retirement_proof(manager, worker, row)

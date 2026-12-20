@@ -55,10 +55,12 @@ def verify_archive(source, declared, count):
     source.seek(0)
 
 
-def incomplete_final_copy(manager, worker, row):
+def incomplete_final_copy(manager, worker, row, *, reason="guest_deleted", detail=None):
     """Keep a local receipt even when cleanup removes the last lease registry row."""
     compute = row["compute"]
-    receipt = {"reason": "guest_deleted", "final_copy": False, "last_verified": compute.get("checkpoint")}
+    receipt = {"reason": reason, "final_copy": False, "last_verified": compute.get("checkpoint")}
+    if detail:
+        receipt["detail"] = detail
     home = manager.home.absolute()
     with pinned_parent(
         home, [".dot_bridge", "compute-output", worker, compute["generation"]], home.lstat(), create=True
