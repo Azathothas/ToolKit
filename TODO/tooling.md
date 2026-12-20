@@ -8165,3 +8165,57 @@ Require exit zero, complete documentation coverage and passing pause, worker-clo
 - MEASURED on 2026-12-19 on a Linux host with the full suite: the same failures and errors as 0.1.16 on that host, all environmental (no `pwsh`).
 - MEASURED locally on 2026-12-19 with `doc_spec.listings()` and UTF-8 JSON. Eight stdio results measured 8,022 bytes. Eight HTTP results measured at most 8,040 bytes.
 - The broader reset-clock model stays on a separate branch for a later release (`.tmp/t57/fix40/PARKED-RESET.md`). The reviews are in `.tmp/t57/fix36/review/rev-0117n.md`, `rev-0117n2.md` and `rev-0117n3.md`.
+
+## TOOL-106. Stamp 0.1.18: truthful help in released names, credit and usage diagnostics, duplicate-bind refusal, first recovery hits and history-backed worker threads (issue #152)
+
+**Source** The operator's release authorization for 0.1.18, the REV-0118, REV-0118b and REV-0118c reviews, the bug queue entries CX-7, NET-1, WIN-1b, GW-1, DOT-1 and CGP-1, and external issue #152.
+**Category** tooling, **Priority** P1, **Effort** M, **Status** done
+
+---
+
+## Problem
+
+The reviewed 0.1.18 candidate still reported version 0.1.17. Its wheel, `version --json`, generated install guides and skill pins named the old release, so the reviewed behaviour could not be published or installed under its own tag.
+
+## Premise
+
+MEASURED on 2026-12-20 by the independent REV-0118c review: the candidate at `6d56d70d` builds `dot_bridge-0.1.17-py3-none-any.whl` and its isolated install reports 0.1.17. The same review found 0 Blocker and 0 Major findings and three Minors that go to 0.1.19. READ in `pyproject.toml`: the package version is dynamic and comes from `src/dot_bridge/__init__.py`.
+
+## Approach
+
+Set `__version__` to 0.1.18 in `scripts/dot_bridge/src/dot_bridge/__init__.py` and regenerate the docs with `python -m dot_bridge.docs --write`. That updates the install guides in both READMEs and the five skills, with their pinned digests. Change nothing else in the product. The candidate itself carries the help in released names and the naming checker, Windows executable screening, payer-aware usage windows, workspace credit diagnostics, watch delivery and local fault attribution, the GW-1 duplicate-bind refusal, the DOT-1 first hit, profile window guidance and the issue #152 thread lifetime.
+
+⛔ No behaviour change in this stamp. A product change returns to behavioural review.
+
+## Consumers
+
+The installed CLI and MCP server, the gateway, Codex and Claude Code clients, the generated profile guides and skills, and the install and update paths that select a release by tag. See [Bridge installation](../docs/consumers.md). The version change is not breaking.
+
+## Prove
+
+Run from `scripts/dot_bridge` in the project environment, in a disposable test home, with no `CLAUDE*` or `RDV_*` variable set.
+
+```powershell
+.venv/Scripts/python.exe -c "import dot_bridge; print(dot_bridge.__version__)"
+.venv/Scripts/python.exe -m dot_bridge.docs --check
+.venv/Scripts/python.exe -I -B tools/naming_check.py fixtures --tree released
+.venv/Scripts/python.exe -m pytest -o addopts= -q -p no:cacheprovider tests/test_fix35_h4.py::test_listing_headroom tests/test_dot_recovery.py tests/test_gateway_bind.py tests/test_listener_overlap.py tests/test_ephemeral_history.py tests/test_network_json.py tests/test_review_cli_output.py tests/test_workspace_credits.py
+```
+
+Require 0.1.18, exit zero from every command, complete documentation coverage, all released fixtures verified and passing listing, recovery, bind, thread-lifetime, network and workspace credit regressions.
+
+## Closing
+
+**Closed 2026-12-20T19:30:00Z.** Stamped the 0.1.18 checkout on `help-truth` for release.
+
+```text
+0.1.18
+Bridge coverage 100%: 124 commands, 265 options, 25 profile verbs, 54 tools, 70 variants, 25 routes, 178 inputs, 252 files, 226 codes, 988 examples
+124 released fixtures verified
+103 passed in 48.45s
+```
+
+- MEASURED locally on 2026-12-20 with the released naming checker: validate, scan and inventory pass, with 35 new entries and zero unexplained removals.
+- MEASURED locally on 2026-12-20 with `doc_spec.listings()` and UTF-8 JSON. Eight stdio results measured at most 8,013 bytes. Sixteen HTTP results measured at most 8,040 bytes.
+- The three REV-0118c Minors stay open for 0.1.19: the Dot fork-worker `stream_lost` advice, the terminal-size patch in `test_fix22_g9.py` and the 75 ms cold capability read in the fixture renderer.
+- The wheel built from this commit, its isolated installation and the independent verdict on the stamp are separate later steps and are not recorded here. The reviews are in `.tmp/t57/fix36/review/rev-0118.md`, `rev-0118b.md` and `rev-0118c.md`.
