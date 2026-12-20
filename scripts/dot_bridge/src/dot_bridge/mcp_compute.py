@@ -376,18 +376,42 @@ def compact(report, code, *, verbose=False, http=False, operation=False):
     return out
 
 
+def _stdio_inventory(report, rows, owned):
+    from .slot_holders import unknown_holder
+
+    hidden = {r["name"] for r in rows if r.get("kind") == "lease" and r.get("name") not in owned}
+    visible = []
+    occupied = []
+    for row in rows:
+        if row.get("kind") in ("lease", "environment", "fork", "draft") and row.get("name") in hidden:
+            continue
+        label = row.get("holder") or {}
+        if row.get("kind") == "slot":
+            private = label.get("kind") in ("draft", "fork") and label.get("handle") not in owned
+            if private or row.get("owner") in hidden or hidden.intersection(row.get("action_argv") or ()):
+                name = row["name"] if row.get("name") in ("profile", "account") else "draft"
+                row = dict(kind="slot", name=name, state=row.get("state"), holder=unknown_holder())
+            if row.get("holder"):
+                occupied.append(dict(state=row.get("state"), holder=row["holder"]))
+        visible.append(row)
+    out = dict(report)
+    for key in ("errors", "error_classes"):
+        if isinstance(out.get(key), dict):
+            out[key] = {
+                k: v
+                for k, v in out[key].items()
+                if not (k.startswith(("lease ", "configuration ownership ")) and k.rsplit(" ", 1)[-1] not in owned)
+            }
+    if hidden or visible != rows:
+        out.update(hidden_count=len(rows) - len(visible), error_count=len(report.get("errors") or {}))
+        if occupied:
+            out["occupied_slots"] = occupied
+    return out, visible
+
+
 def _listing(report, code, *, verbose, http, owned, scope_stdio=False):
     rows = report.get("resources", [])
-    restricted = (
-        http
-        or scope_stdio
-        and any(
-            (r.get("kind") == "lease" and r.get("name") not in owned)
-            or ((r.get("holder") or {}).get("kind") in ("fork", "draft") and r["holder"].get("handle") not in owned)
-            for r in rows
-        )
-    )
-    if restricted:
+    if http:
         # Only this session's leases, only listed fields; profile-wide errors become a count.
         kept = [r for r in rows if r.get("kind") == "lease" and r.get("name") in owned]
         out = {
@@ -415,6 +439,8 @@ def _listing(report, code, *, verbose, http, owned, scope_stdio=False):
         if hidden:
             out["hidden_count"] = hidden
     else:
+        if scope_stdio:
+            report, rows = _stdio_inventory(report, rows, owned)
         if not verbose:
             rows = [
                 {

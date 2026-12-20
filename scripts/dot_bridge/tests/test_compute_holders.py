@@ -290,3 +290,29 @@ def test_interrupted_standalone_release(tmp_path, monkeypatch, mode):
     assert label in slots(tmp_path, None).values()
     slot._write(slot.path, dict(receipt, since=0))
     assert label not in dot_limits.quota(tmp_path).get("holders", [])
+
+
+@pytest.mark.parametrize("verbose", [False, True])
+def test_stdio_mixed_inventory(verbose):
+    other = "env-" + "b" * 32
+    own = dict(kind="lease", name=HANDLE, state="running", action_argv=["recover", HANDLE])
+    rows = [
+        own,
+        dict(kind="configuration", name="mine"),
+        dict(kind="slot", name="profile", state="free"),
+        *(dict(kind=kind, name=other) for kind in ("lease", "environment", "draft")),
+        dict(
+            kind="slot",
+            name="draft-12345678",
+            state="held",
+            holder=dict(kind="draft", handle=other),
+            action_argv=["recover", other],
+        ),
+    ]
+    report = dict(resources=rows, errors={"lease " + other: "unreadable"}, status="partial")
+    out = mcp_compute._listing(report, 0, verbose=verbose, http=False, owned={HANDLE}, scope_stdio=True)
+    assert [r["name"] for r in out["resources"]] == [HANDLE, "mine", "profile", "draft"]
+    assert out["resources"][-1]["holder"]["kind"] == "unverified"
+    assert other not in str(out) and "12345678" not in str(out)
+    if verbose:
+        assert out["resources"][0] == own
