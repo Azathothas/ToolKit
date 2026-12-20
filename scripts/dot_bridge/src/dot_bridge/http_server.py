@@ -218,15 +218,18 @@ class _GenerationTimeout(_GenerationFailed):
 
 
 def _room_text_or_raise(res: dict[str, Any]) -> str:
-    """A room result's text, or the typed failure. `complete: false` is a failure, never an answer."""
+    """A room result's text, or the typed failure. `complete: false` is a failure, never an answer.
+
+    A cancellation stays a cancellation, as in the result itself; a refusal beats every other outcome.
+    """
+    status = res.get("status")
+    if status == "cancelled":
+        raise _GenerationCancelled("Generation cancelled")
     if dot_limits.DAILY in (res.get("server_notice"), res.get("error_code")):
         raise BridgeError(dot_limits.DAILY_MESSAGE, code=dot_limits.DAILY)
-    status = res.get("status")
     if status == "completed" and res.get("complete") is not False:
         return str(res.get("text") or "")
     code = str(res.get("error_code") or ("incomplete" if status == "completed" else status or "room_failed"))
-    if status == "cancelled":
-        raise _GenerationCancelled("Generation cancelled")
     if status == "timeout" or code == "timeout":
         raise _GenerationTimeout("Generation timed out")
     exc = BridgeError(str(res.get("error") or "The Dot turn did not complete."), code=code)
@@ -4175,7 +4178,11 @@ def create_http_server(
                 if failover := res.get("failover_used"):
                     source, _, reason = failover["from"].partition(":")
                     log.update(fallback_from=source, fallback_reason=reason)
-                if dot_limits.DAILY in (res.get("server_notice"), res.get("error_code")):
+                # The session's own precedence: a cancellation stays a cancellation, then a refusal wins.
+                if res.get("status") != "cancelled" and dot_limits.DAILY in (
+                    res.get("server_notice"),
+                    res.get("error_code"),
+                ):
                     raise BridgeError(dot_limits.DAILY_MESSAGE, code=dot_limits.DAILY)
                 _require_completed(res.get("status"), res.get("error"))
                 return str(res.get("text") or ""), model, dict(res.get("usage") or {})
