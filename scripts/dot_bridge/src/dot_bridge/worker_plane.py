@@ -6142,6 +6142,11 @@ def workers_command(
         out.update(
             registry=rows, counts=_status_counts(rows), strategies=pool.strategy_status(), spares=pool.spare_status()
         )
+        evidence = dot_limits.health(pool.home)
+        if evidence.get("last_recovery_bounds"):
+            out.update(
+                {k: evidence[k] for k in ("last_recovery_bounds", "last_recovery_first_hit_at") if k in evidence}
+            )
         if pool.registry.recovered:
             out["registry_recovered"] = list(pool.registry.recovered)
         if pool.last_janitor.get("archived") or pool.last_janitor.get("failed") or pool.last_janitor.get("error"):

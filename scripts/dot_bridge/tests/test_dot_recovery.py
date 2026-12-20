@@ -2,10 +2,12 @@
 import json
 import time
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 from conftest import write_auth_json
 
 from dot_bridge import dot_limits as limits
+from dot_bridge.worker_plane import workers_command
 
 
 def test_recovery_keeps_first_hit_for_its_login(tmp_path):
@@ -25,9 +27,18 @@ def test_recovery_keeps_first_hit_for_its_login(tmp_path):
     limits.remember_success(home, key, observed=start + 90)
     bounds = [limits._stamp(start + 60), limits._stamp(start + 90)]
 
+    pool = Mock(home=home, last_scan={}, last_janitor={})
+    pool.discover_sources.return_value = []
+    pool.list_registry.return_value = []
+    pool.registry.recovered = []
+
     def check_recovery():
-        # Both public views reload the account store from disk.
-        for view in (limits.quota(home)["limits"]["worker"], limits.snapshot(home)["planes"]["worker"]):
+        # Each view reloads the account store from disk.
+        for view in (
+            limits.quota(home)["limits"]["worker"],
+            limits.snapshot(home)["planes"]["worker"],
+            workers_command(pool, "list"),
+        ):
             assert view["last_recovery_bounds"] == bounds
             assert view["last_recovery_first_hit_at"] == limits._stamp(start)
 
