@@ -1466,8 +1466,8 @@ function Get-AntigravityInstances {
     foreach ($p in $procs) {
         if ($p.Name -ieq 'language_server.exe') {
             $ppid = [int]$p.ParentProcessId
-            if (-not $lsByParent.ContainsKey($ppid)) { $lsByParent[$ppid] = [Collections.Generic.List[int]]::new() }
-            $lsByParent[$ppid].Add([int]$p.ProcessId)
+            if (-not $lsByParent.ContainsKey($ppid)) { $lsByParent[$ppid] = [Collections.Generic.List[object]]::new() }
+            $lsByParent[$ppid].Add($p)
         }
     }
 
@@ -1483,14 +1483,19 @@ function Get-AntigravityInstances {
         $full = $null
         if ($udd) { try { $full = Get-FullPath $udd } catch { $full = $udd } }
         $pidInt = [int]$p.ProcessId
-        $lsPids = @(if ($lsByParent.ContainsKey($pidInt)) { $lsByParent[$pidInt].ToArray() })
+        $servers = @(foreach ($child in $lsByParent[$pidInt]) {
+            if ($p.CreationDate -and $child.CreationDate -gt $p.CreationDate) {
+                [pscustomobject]@{ Pid = [int]$child.ProcessId; Started = $child.CreationDate }
+            }
+        })
         $list.Add([pscustomobject]@{
                 Pid                = $pidInt
                 ParentPid          = [int]$p.ParentProcessId
                 Exe                = $exe
                 UserDataDir        = $full
                 Started            = $p.CreationDate
-                LanguageServerPids = $lsPids
+                LanguageServerPids = @($servers | ForEach-Object { $_.Pid })
+                LanguageServers    = $servers
             })
     }
     return $list
@@ -1643,6 +1648,18 @@ function Get-GeminiActivityUtc([string]$GeminiDir) {
     return $latest
 }
 
+# CIM creation dates have microsecond precision. Pin before checking.
+function Get-VerifiedProcess($Spec) {
+    if (-not $Spec.Started) { return }
+    try {
+        $pr = [Diagnostics.Process]::GetProcessById($Spec.Pid)
+        $null = $pr.Handle
+        $delta = ($pr.StartTime.ToUniversalTime() - $Spec.Started.ToUniversalTime()).Ticks
+        if ([math]::Abs($delta) -lt 10 -and -not $pr.HasExited) { return $pr }
+    }
+    catch { return }
+}
+
 function Wait-ProcessesExit([int[]]$Ids, [int]$Seconds) {
     $deadline = [DateTime]::UtcNow.AddSeconds($Seconds)
     do {
@@ -1663,15 +1680,22 @@ function Stop-ProfileInstances {
     $lsIds = @($Instances | ForEach-Object { @($_.LanguageServerPids) } | Where-Object { $_ } | Select-Object -Unique)
     $allIds = @($ids + $lsIds | Select-Object -Unique)
     if (-not $PSCmdlet.ShouldProcess("Antigravity profile '$($View.Name)' (pid $($ids -join ', '))", 'Close')) { throw 'Cancelled.' }
-    foreach ($id in $ids) {
-        $pr = Get-Process -Id $id -ErrorAction SilentlyContinue
+    foreach ($instance in $Instances) {
+        $pr = Get-VerifiedProcess $instance
         if ($pr) { [void]$pr.CloseMainWindow() }
     }
     if (Wait-ProcessesExit $allIds 15) { Write-Ok "Closed '$($View.Name)'."; return }
     if (-not $Force) {
         throw "'$($View.Name)' is still running (it probably went to the tray). Quit it from the tray icon, or add -Force to terminate it."
     }
-    Stop-Process -Id $allIds -Force -ErrorAction SilentlyContinue
+    foreach ($instance in $Instances) {
+        foreach ($server in $instance.LanguageServers) {
+            $pr = Get-VerifiedProcess $server
+            if ($pr) { try { $pr.Kill() } catch [InvalidOperationException] { $null = $_ } }
+        }
+        $pr = Get-VerifiedProcess $instance
+        if ($pr) { try { $pr.Kill() } catch [InvalidOperationException] { $null = $_ } }
+    }
     if (-not (Wait-ProcessesExit $allIds 10)) { throw "Could not stop pid $($allIds -join ', ')." }
     Write-Warn "Terminated '$($View.Name)'."
 }
@@ -1997,7 +2021,8 @@ function Get-ConsoleAttachment([int[]]$Ids) {
     $outTask = $p.StandardOutput.ReadToEndAsync()
     $errTask = $p.StandardError.ReadToEndAsync()
     if (-not $p.WaitForExit(30000)) {
-        $p.Kill($true)
+        # The console probe runs in-process. Use its original handle.
+        $p.Kill()
         Write-Trace 'The console probe did not answer within 30s.'
         return $result
     }

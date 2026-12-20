@@ -57,6 +57,7 @@ param(
 )
 
 Set-StrictMode -Version Latest
+. (Join-Path $PSScriptRoot '../../../scripts/common/process-tree.ps1')
 $ErrorActionPreference = 'Stop'
 
 function Exit-Cannot {
@@ -362,7 +363,7 @@ function Measure-RealWindowFocus {
         "`$env:HERDR_CONFIG_PATH = '$clientConfig'"
         "`$env:HERDR_WINDOWS_INPUT_TRACE = '1'"
         "`$env:HERDR_LOG = 'herdr=info'"
-        "`$PID | Set-Content -LiteralPath '$pidFile'"
+        "`"`$PID `$([Diagnostics.Process]::GetCurrentProcess().StartTime.ToFileTimeUtc())`" | Set-Content -LiteralPath '$pidFile'"
         "& '$Herdr' --remote $Distribution --remote-keybindings server"
         'exit 0'
     ) -join "`n"
@@ -414,9 +415,14 @@ function Measure-RealWindowFocus {
         # The client goes with the probe, and so does its window: the wrapper
         # exits 0 when herdr ends, and the Terminal closes a tab that exited 0.
         if (Test-Path -LiteralPath $pidFile) {
-            $wrapper = [int](Get-Content -LiteralPath $pidFile -Raw).Trim()
-            Get-CimInstance Win32_Process -Filter "ParentProcessId = $wrapper" -ErrorAction SilentlyContinue |
-                ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+            $identity = (Get-Content -LiteralPath $pidFile -Raw).Trim() -split ' '
+            if ($identity.Count -eq 2) {
+                $wrapper = Get-PinnedProcess ([int]$identity[0]) ([datetime]::FromFileTimeUtc([long]$identity[1]))
+                if ($wrapper) {
+                    try { Stop-StartedTree $wrapper -ChildrenOnly }
+                    finally { $wrapper.Dispose() }
+                }
+            }
         }
     }
 }

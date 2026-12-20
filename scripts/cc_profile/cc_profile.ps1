@@ -1249,6 +1249,18 @@ function Get-DirActivityUtc([string]$Dir) {
     return $latest
 }
 
+# CIM creation dates have microsecond precision. Pin before checking.
+function Get-VerifiedProcess($Spec) {
+    if (-not $Spec.Started) { return }
+    try {
+        $pr = [Diagnostics.Process]::GetProcessById($Spec.Pid)
+        $null = $pr.Handle
+        $delta = ($pr.StartTime.ToUniversalTime() - $Spec.Started.ToUniversalTime()).Ticks
+        if ([math]::Abs($delta) -lt 10 -and -not $pr.HasExited) { return $pr }
+    }
+    catch { return }
+}
+
 function Wait-ProcessesExit([int[]]$Ids, [int]$Seconds) {
     $deadline = [DateTime]::UtcNow.AddSeconds($Seconds)
     do {
@@ -1266,15 +1278,18 @@ function Stop-ProfileInstances {
     param($View, [object[]]$Instances)
     $ids = @($Instances | ForEach-Object { $_.Pid })
     if (-not $PSCmdlet.ShouldProcess("Claude profile '$($View.Name)' (pid $($ids -join ', '))", 'Close')) { throw 'Cancelled.' }
-    foreach ($id in $ids) {
-        $pr = Get-Process -Id $id -ErrorAction SilentlyContinue
+    foreach ($instance in $Instances) {
+        $pr = Get-VerifiedProcess $instance
         if ($pr) { [void]$pr.CloseMainWindow() }
     }
     if (Wait-ProcessesExit $ids 15) { Write-Ok "Closed '$($View.Name)'."; return }
     if (-not $Force) {
         throw "'$($View.Name)' is still running (it probably went to the tray). Quit it from the tray icon, or add -Force to terminate it."
     }
-    Stop-Process -Id $ids -Force -ErrorAction SilentlyContinue
+    foreach ($instance in $Instances) {
+        $pr = Get-VerifiedProcess $instance
+        if ($pr) { try { $pr.Kill() } catch [InvalidOperationException] { $null = $_ } }
+    }
     if (-not (Wait-ProcessesExit $ids 10)) { throw "Could not stop pid $($ids -join ', ')." }
     Write-Warn "Terminated '$($View.Name)'."
 }
@@ -1587,7 +1602,8 @@ function Get-ConsoleAttachment([int[]]$Ids) {
     $outTask = $p.StandardOutput.ReadToEndAsync()
     $errTask = $p.StandardError.ReadToEndAsync()
     if (-not $p.WaitForExit(30000)) {
-        $p.Kill($true)
+        # The console probe runs in-process. Use its original handle.
+        $p.Kill()
         Write-Trace 'The console probe did not answer within 30s.'
         return $result
     }

@@ -1749,7 +1749,7 @@ function Get-ChatGptInstances {
         if ($udd) { try { $full = Get-FullPath $udd } catch { $full = $udd } }
 
         # Walk the descendant graph rooted at this main ChatGPT.exe process,
-        # requiring child CreationDate >= parent CreationDate to avoid PID reuse.
+        # requiring child CreationDate > parent CreationDate to avoid PID reuse.
         $rootPid = [int]$p.ProcessId
         $descendants = [Collections.Generic.List[int]]::new()
         $codexPids = [Collections.Generic.List[int]]::new()
@@ -1769,7 +1769,7 @@ function Get-ChatGptInstances {
             if (-not $childrenByParent.ContainsKey($cur)) { continue }
             foreach ($cid in $childrenByParent[$cur]) {
                 $cp = $procByPid[$cid]
-                if ($cp -and $parentProc -and $cp.CreationDate -and $parentProc.CreationDate -and ([datetime]$cp.CreationDate) -lt ([datetime]$parentProc.CreationDate)) {
+                if (-not $cp -or -not $parentProc -or -not $cp.CreationDate -or -not $parentProc.CreationDate -or ([datetime]$cp.CreationDate) -le ([datetime]$parentProc.CreationDate)) {
                     continue
                 }
                 if (-not $visited.Add($cid)) { continue }
@@ -1850,18 +1850,18 @@ function Get-CodexActivityUtc([string]$CodexDir) {
 }
 
 # Verifies a PID still belongs to the same process (same name and start time within
-# 2 seconds) so a recycled PID is never touched after waiting.
+# one CIM microsecond) so a recycled PID is never touched after waiting.
 function Get-VerifiedProcess($Spec) {
     $pr = Get-Process -Id $Spec.Pid -ErrorAction SilentlyContinue
     if (-not $pr) { return $null }
     if ($Spec.Name -and $pr.ProcessName -ine $Spec.Name) { return $null }
-    if ($Spec.StartedUtc) {
-        try {
-            $diff = [math]::Abs(($pr.StartTime.ToUniversalTime() - $Spec.StartedUtc).TotalSeconds)
-            if ($diff -gt 2.0) { return $null }
-        }
-        catch { return $null }
+    if (-not $Spec.StartedUtc) { return $null }
+    try {
+        $null = $pr.Handle
+        $diff = [math]::Abs(($pr.StartTime.ToUniversalTime() - $Spec.StartedUtc).Ticks)
+        if ($diff -ge 10) { return $null }
     }
+    catch { return $null }
     return $pr
 }
 
@@ -1911,7 +1911,7 @@ function Stop-ProfileInstances {
     }
     foreach ($sp in $allSpecs) {
         $pr = Get-VerifiedProcess $sp
-        if ($pr) { Stop-Process -Id $pr.Id -Force -ErrorAction SilentlyContinue }
+        if ($pr) { try { $pr.Kill() } catch [InvalidOperationException] { $null = $_ } }
     }
     if (-not (Wait-SpecsExit $allSpecs 10)) {
         $left = @($allSpecs | Where-Object { $null -ne (Get-VerifiedProcess $_) } | ForEach-Object { $_.Pid })
@@ -2363,7 +2363,8 @@ function Get-ConsoleAttachment([int[]]$Ids) {
     $outTask = $p.StandardOutput.ReadToEndAsync()
     $errTask = $p.StandardError.ReadToEndAsync()
     if (-not $p.WaitForExit(30000)) {
-        $p.Kill($true)
+        # The console probe runs in-process. Use its original handle.
+        $p.Kill()
         Write-Trace 'The console probe did not answer within 30s.'
         return $result
     }

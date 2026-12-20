@@ -16,7 +16,7 @@
     app, so the launch logic runs without launching anything.
 
     -Live adds the cases that start the real Claude desktop app with a throwaway
-    profile. They kill the process that launched it, both with taskkill /T and by
+    profile. They kill the process that launched it, both with a verified tree walk and by
     closing a kill-on-close job, close a pseudo-console terminal around it, and
     assert what survives. Then they end the app and assert that nothing restarts it.
 
@@ -64,6 +64,7 @@ if (-not $IsWindows) {
     exit 2
 }
 
+. (Join-Path $PSScriptRoot '../../common/process-tree.ps1')
 $script:RepoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\..'))
 $script:OrigTool = if ($Script) { [IO.Path]::GetFullPath($Script) } else { [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\cc_profile.ps1')) }
 if (-not [IO.File]::Exists($script:OrigTool)) { Write-Say "No script at $($script:OrigTool)." 'Red'; exit 2 }
@@ -118,7 +119,7 @@ function Start-Pwsh([string]$File, [string[]]$Arguments, [hashtable]$Env) {
 
 function Wait-Pwsh($Started, [int]$TimeoutSec = 180) {
     if (-not $Started.Process.WaitForExit($TimeoutSec * 1000)) {
-        $Started.Process.Kill($true)
+        Stop-StartedTree $Started.Process
         throw "a child did not finish within ${TimeoutSec}s"
     }
     $Started.Process.WaitForExit()
@@ -192,7 +193,7 @@ function Stop-ProfileApp([string]$UserDataDir) {
     $deadline = [DateTime]::UtcNow.AddSeconds(20)
     do {
         $left = @(Get-ProfileProcesses $UserDataDir)
-        foreach ($p in $left) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
+        foreach ($p in $left) { Stop-SnapshotProcess $p }
         if (-not $left.Count) { return }
         Start-Sleep -Milliseconds 500
     } while ([DateTime]::UtcNow -lt $deadline)
@@ -615,9 +616,20 @@ Add-Case 'the-console-probe-tells-attached-from-none' {
     $r = Invoke-Unit {
         $ping = [IO.Path]::Combine([Environment]::SystemDirectory, 'PING.EXE')
         $envList = [string[]]@("SystemRoot=$env:SystemRoot", "PATH=$([Environment]::SystemDirectory)")
+        $before = [datetime]::UtcNow
         $none = (Invoke-NativeStart $ping 'ping -n 30 127.0.0.1' $envList $HOME $false 0).Pid
         $hidden = (Invoke-NativeStart $ping 'ping -n 30 127.0.0.1' $envList $HOME $true 0).Pid
-        $gone = (Invoke-NativeStart $ping 'ping -n 1 127.0.0.1' $envList $HOME $false 10000).Pid
+        # Keep a handle to the exited process so its PID cannot be reused by the probe.
+        $finished = [Diagnostics.Process]::Start($ping, '-n 1 127.0.0.1')
+        $finished.WaitForExit()
+        $gone = $finished.Id
+        $probes = @(foreach ($id in @($none, $hidden)) {
+            $probe = [Diagnostics.Process]::GetProcessById($id)
+            $null = $probe.Handle
+            $row = Get-CimInstance Win32_Process -Filter "ProcessId = $id AND ParentProcessId = $PID" -Property ProcessId
+            if (-not $row -or $probe.StartTime.ToUniversalTime() -lt $before -or $probe.ProcessName -ine 'ping') { throw 'unexpected probe identity' }
+            $probe
+        })
         try {
             Start-Sleep -Milliseconds 500
             $states = Get-ConsoleAttachment @($none, $hidden, $gone)
@@ -626,7 +638,7 @@ Add-Case 'the-console-probe-tells-attached-from-none' {
                 "$($k[0])=$(if ($s) { $s.State } else { 'missing' })"
             }
         }
-        finally { Stop-Process -Id $none, $hidden -Force -ErrorAction SilentlyContinue }
+        finally { foreach ($probe in $probes) { if (-not $probe.HasExited) { $probe.Kill() } } }
     }
     Assert-Exit $r 0
     Assert-That ($r.Out -match 'DETACHED=none') "a process with no console was not read as none: $(Format-Snip $r.Out)"
@@ -1506,18 +1518,17 @@ Add-Case 'live-launch-survives-a-tree-kill-and-ends-with-the-app' -LiveOnly {
         Assert-That ($again.Out -match 'already running') 'a second launch did not focus the first'
         Start-Sleep -Seconds 3
         Assert-That (@(Get-ProfileProcesses $udd | Where-Object { $_.CommandLine -notmatch '--type=' }).Count -eq 1) 'a second main process started'
-        $kill = Start-Process -FilePath (Join-Path ([Environment]::SystemDirectory) 'taskkill.exe') -ArgumentList '/T', '/F', '/PID', $term.Process.Id -Wait -PassThru -WindowStyle Hidden
-        Assert-That ($kill.ExitCode -eq 0) "taskkill answered $($kill.ExitCode)"
+        Stop-StartedTree $term.Process
         Assert-That (Wait-Until { $term.Process.HasExited } 10) 'the terminal did not die'
         Start-Sleep -Seconds 3
         Assert-That ($null -ne (Get-Process -Id $main.ProcessId -ErrorAction SilentlyContinue)) 'the app died with the terminal'
-        Stop-Process -Id $main.ProcessId -Force
+        Stop-SnapshotProcess $main
         Assert-That (Wait-Until { -not @(Get-ProfileProcesses $udd).Count } 30) 'processes of the app outlived it'
         Start-Sleep -Seconds 5
         Assert-That (-not @(Get-ProfileProcesses $udd).Count) 'something started the app again'
     }
     finally {
-        if (-not $term.Process.HasExited) { $term.Process.Kill($true) }
+        if (-not $term.Process.HasExited) { Stop-StartedTree $term.Process }
         Stop-ProfileApp $udd
     }
 }
@@ -1540,7 +1551,7 @@ Add-Case 'live-a-kill-on-close-job-that-allows-breakaway-does-not-end-the-app' -
     }
     finally {
         if ($job -ne [IntPtr]::Zero) { [void][CcProfileTestJob]::CloseHandle($job) }
-        if (-not $term.Process.HasExited) { $term.Process.Kill($true) }
+        if (-not $term.Process.HasExited) { Stop-StartedTree $term.Process }
         Stop-ProfileApp $udd
     }
 }
@@ -1559,7 +1570,7 @@ Add-Case 'live-a-job-that-forbids-breakaway-is-reported' -LiveOnly {
     }
     finally {
         if ($job -ne [IntPtr]::Zero) { [void][CcProfileTestJob]::CloseHandle($job) }
-        if (-not $term.Process.HasExited) { $term.Process.Kill($true) }
+        if (-not $term.Process.HasExited) { Stop-StartedTree $term.Process }
         Stop-ProfileApp $udd
     }
 }
@@ -1833,8 +1844,8 @@ if ($Mutate) {
     }
 }
 
-Stop-ProfileApp $script:RunRoot
-$leftover = @(Get-ProfileProcesses $script:RunRoot).Count
+if ($Live) { Stop-ProfileApp $script:RunRoot }
+$leftover = if ($Live) { @(Get-ProfileProcesses $script:RunRoot).Count } else { 0 }
 if ($leftover) {
     $results.Add([pscustomobject]@{ Name = 'no-test-app-is-left-running'; Status = 'failed'; Seconds = 0; Detail = "$leftover process(es) of a test profile still run" })
     Write-Say "  FAIL  $leftover process(es) of a test profile are still running" 'Red'

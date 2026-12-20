@@ -44,6 +44,7 @@ param(
 )
 
 Set-StrictMode -Version Latest
+. (Join-Path $PSScriptRoot '../../../scripts/common/process-tree.ps1')
 $ErrorActionPreference = 'Stop'
 
 # The instance every case runs against, and the base it names. The children
@@ -2122,14 +2123,14 @@ try {
                 if (-not $up) { Start-Sleep -Milliseconds 500 }
             }
             if (-not $up) { return 'the container never appeared' }
-            $owner.Kill($true)
+            Stop-StartedTree $owner
             $owner.WaitForExit()
             $w = Invoke-Tool @('wait', $row.id, '--json')
             $wd = Read-ToolJson -Stdout $w.Out -What 'wait --json'
             (($w.Code -eq 6) -and ($wd.orphaned -eq $true) -and ($wd.result.exit -eq 6)).ToString()
         }
         finally {
-            if (-not $owner.HasExited) { $owner.Kill($true) }
+            if (-not $owner.HasExited) { Stop-StartedTree $owner }
         }
     }
 
