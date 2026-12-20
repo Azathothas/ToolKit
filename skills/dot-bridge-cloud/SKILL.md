@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Run compute without a Dot worker. Manage cloud workers and snapshots. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check slot lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=d7b1dd043818defcc71070ca96691008d9406a98f19d63e813d958b7609c0ef1 -->
+<!-- bridge-sha256: PinnedSha256=189c45a73c6fe86af77386e9339a2876f91fc24bf0b9fae628fdbd9a2fa5d681 -->
 
 # dot-bridge-cloud
 
@@ -146,7 +146,8 @@ needs setup, create and publish it once with `dot_bridge cloudenv create --confi
 Before allocation, confirm the selected member profile is signed in, its computer inventory is reachable and
 complete, and the private configuration has a verified publication. For default guest enrollment, the profile
 needs a local tailnet credential. See the tailnet setup guidance and set `DOT_BRIDGE_TS_CREDENTIAL_FILE` to the
-credential file for the launcher, maintenance timer and cleanup process. R8 needs a fresh profile timer tick.
+credential file for the launcher, maintenance timer and cleanup process. If enrollment returns HTTP 403, ask the
+operator to check tag ownership and permission to issue auth keys. R8 needs a fresh profile timer tick.
 Use an installed OpenSSH client for the SSH steps.
 
 1. Check `dot_bridge compute list --json`. On an occupied slot, read `holder.handle`, `holder.profile` and
@@ -158,7 +159,8 @@ Use an installed OpenSSH client for the SSH steps.
    immediately, including on partial setup. Wait for `state` to be `ready`. On failure, read `reason`,
    `detail` and `next_argv`.
    For a stale publication, use `dot_bridge cloudenv verify --config-name "dot-bridge compute"` to get the current
-   recovery step. Correct the reported credential, timer or trust prerequisite before resuming the same handle.
+   recovery step. If publication used a custom guest inbox, verify with the same inbox before any update.
+   Correct the reported credential, timer or trust prerequisite before resuming the same handle.
    Stop if the cause is unclear. Keep the handle for cleanup. The compute-cmp1 fixes for guest error detail and
    proxy CA trust are separate dependencies. A refusal can leave a lease allocated.
    Run a suitable next step as an argument array, preserving the profile and argument boundaries.
@@ -167,10 +169,12 @@ Use an installed OpenSSH client for the SSH steps.
    Use `ssh -F ./compute.conf dev.dbr uname -a` if you saved it as compute.conf. To use `ssh NAME.dbr`,
    include that file near the top of your SSH config and substitute the alias, here `ssh dev.dbr`.
    Refresh the file when leases change. Keep the bridge route available if stock SSH fails.
+   Install job tools in a separate work directory. Leave the verified snapshot and its executables intact.
 4. Read `expires_at` in `dot_bridge compute status HANDLE --json`. Checkpoint declared outputs regularly with
    `dot_bridge compute checkpoint HANDLE --json` and verify copies on the PC. Before expiry, request more time
    with `dot_bridge compute extend HANDLE --ttl 90m --json`. This requests 90 minutes from now. Check the
-   returned deadline. On a warning or short grant, checkpoint immediately and retrieve remaining files.
+   returned deadline. If the lease changed during observation, request status again.
+   On a warning or short grant, checkpoint immediately and retrieve remaining files.
 5. Always run `dot_bridge compute down HANDLE --json` in cleanup, even after a failed command or interrupted setup
    that returned a lease. Direct cleanup reports `retirement.lease_absent`. A delayed or repeated cleanup can
    return `state=released` without that field. Confirm the handle is absent with
@@ -184,11 +188,13 @@ Use an installed OpenSSH client for the SSH steps.
 Configure the client to start `dot_bridge mcp --tool-set compute` over stdio. Use one session throughout.
 Call `compute_up(ttl="2h")`, replace HANDLE with the returned handle and check `compute_status(lease="HANDLE")`.
 Once ready, call `compute_exec(lease="HANDLE", argv=["uname", "-a"])` and check `exit_code`.
-With a configured file root, try `compute_push(lease="HANDLE", local="input.txt", remote="/tmp/input.txt")`
+Use paths relative to the server's configured file root. For example, try
+`compute_push(lease="HANDLE", local="input.txt", remote="/tmp/input.txt")`
 and `compute_pull(lease="HANDLE", remote="/tmp/input.txt", local="copy.txt")` with a new destination.
 Use `compute_extend(lease="HANDLE", ttl="90m")` before expiry and check `expires_at`. Follow `next` on errors.
 Call `compute_checkpoint(lease="HANDLE")` for declared outputs. Always finish with `compute_down(lease="HANDLE")`
-and verify removal with `compute_list()`.
+and verify removal with `compute_list()`. If the session ends early or the list is partial, give the owner the
+handle and original profile for CLI cleanup and verification.
 
 ## Compute without model calls
 
