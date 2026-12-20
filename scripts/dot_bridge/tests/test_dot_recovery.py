@@ -44,6 +44,11 @@ def test_recovery_keeps_first_hit_for_its_login(tmp_path):
             assert view["last_recovery_first_hit_at"] == limits._stamp(start)
 
     check_recovery()
+    before = limits.health(home)
+    refuse(start - 45, "late earlier observation")
+    check_recovery()
+    assert limits.health(home) == before
+    assert before["state"] == "served" and before["count"] == 0
     limits.remember_success(home, key, observed=start + 120)
     check_recovery()
     assert "last_recovery_first_hit_at" not in limits.snapshot(other)["planes"]["worker"]

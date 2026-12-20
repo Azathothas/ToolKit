@@ -315,6 +315,8 @@ def _record(home, code, key, at, *, success=False, source=None, hint=None, turn=
             # Count distinct turns without replacing newer evidence or undoing a success.
             if digest and not success and old.get("count") and at > (old.get("success") or 0):
                 return dict(old, first=min(at, old["first"]), count=old["count"] + 1, seen=seen)
+            # Success closes the episode. With no lower bound for the preceding
+            # episode, a delayed refusal cannot safely be assigned to this recovery.
             return old
         # Retain the latest refusal / first success pair across subsequent
         # observations. A later success alone is not a recovery anchor.
