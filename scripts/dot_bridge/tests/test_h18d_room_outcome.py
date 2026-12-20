@@ -95,7 +95,10 @@ def test_unreadable_receipt_never_shares_a_cached_completion(tmp_path, path):
     assert len(room.posts) == 1
 
 
-@pytest.mark.parametrize("damage", ["truncated", "wrong-key", "bad-version", "empty-row", "bad-count", "bad-notices"])
+@pytest.mark.parametrize(
+    "damage",
+    ["truncated", "wrong-key", "bad-version", "empty-row", "bad-count", "bad-notices", "bad-item", "range-marker"],
+)
 def test_unreadable_receipt_without_a_saved_refusal_is_unknown(tmp_path, damage):
     room = FakeRoom(tmp_path)
     sock = ScriptedWs()
@@ -122,6 +125,10 @@ def test_unreadable_receipt_without_a_saved_refusal_is_unknown(tmp_path, damage)
         envelope["row"]["count"] = -1
     elif damage == "bad-notices":
         envelope["row"]["notices"] = None
+    elif damage == "bad-item":
+        envelope["row"]["notices"] = [["invalid", "info"]]
+    elif damage == "range-marker":
+        envelope["row"]["replies"] = delegate.REFUSED_RANGE
     shard.write_text("{" if damage == "truncated" else json.dumps(envelope))
     assert delegate.saved_refusal(room, ROOM, "k") == delegate.UNKNOWN
     # The caching manager takes the receipt path, which cannot verify the receipt: a typed failure.

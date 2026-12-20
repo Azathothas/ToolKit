@@ -15,7 +15,8 @@ from test_room_transport import FakeRoom, ScriptedWs, _manager
 
 
 @pytest.mark.parametrize("path", ["delegate", "messages", "responses"])
-def test_invalid_shard_after_persisted_refusal(tmp_path, path):
+@pytest.mark.parametrize("damage", ["null-row", "missing-flag-cache-first"])
+def test_invalid_shard_after_persisted_refusal(tmp_path, path, damage):
     room = FakeRoom(tmp_path)
     sockets = [ScriptedWs() for _ in range(3)]
     managers = [_manager(room, sock) for sock in sockets]
@@ -47,8 +48,16 @@ def test_invalid_shard_after_persisted_refusal(tmp_path, path):
     room.messages.pop()
     (shard,) = (tmp_path / ".dot_bridge" / "room-replies").glob("*.json")
     data = json.loads(shard.read_bytes())
-    shard.write_text(json.dumps({**data, "row": None}))
-    assert (call(2), call(0), len(room.posts)) == (refused, refused, 1)
+    if damage == "null-row":
+        data["row"] = None
+        order = (2, 0)
+    else:
+        del data["row"]["refused"]
+        # A fresh manager could repair this row before the caching manager sees it.
+        order = (0, 2)
+    shard.write_text(json.dumps(data))
+    assert [call(i) for i in order] == [refused, refused]
+    assert len(room.posts) == 1
 
 
 @pytest.mark.parametrize("linked", [True, False])

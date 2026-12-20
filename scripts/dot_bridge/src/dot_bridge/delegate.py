@@ -470,11 +470,16 @@ def _view_row(folder: Path, key: str) -> Any:
 
 
 def _valid_row(row: Any) -> bool:
-    def digest(value: Any) -> bool:
-        return isinstance(value, str) and len(value) == 64 and all(c in "0123456789abcdef" for c in value)
+    def digest(value: Any, length: int = 64) -> bool:
+        return isinstance(value, str) and len(value) == length and all(c in "0123456789abcdef" for c in value)
 
     if not room_outcome.valid_receipt(row) or "parent" not in row:
         return False
+    # A daily item and the refusal flag are written together. A torn row must not let a
+    # cached answer escape before a fresh replay notices the contradictory evidence.
+    for item, code in row.get("notices", []):
+        if not digest(item, 16) or code != code.strip() or (code == room_outcome.DAILY and not row.get("refused")):
+            return False
     if row["parent"] is not None and not digest(row["parent"]):
         return False
     count = row.get("count")
@@ -487,12 +492,13 @@ def _valid_row(row: Any) -> bool:
             and count == 0
             and row.get("replies") == _digest(None)
             and not row.get("refused")
+            and not row.get("notices")
         )
     if not digest(row.get("post")):
         return False
     replies = row.get("replies")
     if count:
-        return digest(replies)
+        return digest(replies) and replies not in (_digest(None), REFUSED_RANGE)
     # Earlier writers used the empty digest even for a zero-count refusal.
     return replies == _digest(None) or (row.get("refused") is True and replies == REFUSED_RANGE)
 
