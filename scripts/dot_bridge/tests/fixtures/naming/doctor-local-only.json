@@ -356,12 +356,19 @@
     },
     "weekly_window": null,
     "rate_limit_reached_type": null,
+    "workspace_credits": null,
     "cached": true,
     "fetched_at": "2024-01-02T12:00:00Z"
   },
   "codex": {
     "limit_reached": null,
     "asb_nulls": false,
+    "workspace_credits": {
+      "scope": "workspace",
+      "shared_by_members": true,
+      "state": "unknown",
+      "code": null
+    },
     "window_5h": {
       "used_percent": 20.0,
       "resets_at": null,

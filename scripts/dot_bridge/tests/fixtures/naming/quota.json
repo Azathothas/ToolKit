@@ -104,6 +104,12 @@
   "codex": {
     "limit_reached": null,
     "asb_nulls": false,
+    "workspace_credits": {
+      "scope": "workspace",
+      "shared_by_members": true,
+      "state": "unknown",
+      "code": null
+    },
     "window_5h": {
       "used_percent": 20.0,
       "resets_at": null,
