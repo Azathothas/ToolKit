@@ -59,6 +59,7 @@ from .errors import (
     UpstreamForbidden,
     UsageLimitExceededError,
     ValidationError,
+    WorkspaceCreditsExhaustedError,
     cloud_env_error_class,
     redact_text,
 )
@@ -709,6 +710,17 @@ def _unwrap_asb_error(
             retry_after = CLOUD_ENV_BUSY_RETRY_S
         return env_cls(
             full_msg,
+            method=method,
+            rpc_code=rpc_code,
+            status_code=status_code,
+            codex_error_info=codex_error_info,
+            retry_after=retry_after,
+        )
+    from .credits import workspace_exhausted
+
+    if workspace_exhausted(message) or workspace_exhausted(parsed) or workspace_exhausted(codex_error_info):
+        return WorkspaceCreditsExhaustedError(
+            WorkspaceCreditsExhaustedError.message,
             method=method,
             rpc_code=rpc_code,
             status_code=status_code,

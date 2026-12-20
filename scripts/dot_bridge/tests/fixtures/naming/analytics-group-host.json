@@ -582,7 +582,11 @@
     "qualifiers": [
       "Ledger conflicts   /   Cache measured only"
     ],
-    "context": [],
+    "context": [
+      "Pricing: bundled LiteLLM snapshot 2026-12-14",
+      "Codex quota - plan: unknown (cached 2024-01-02T12:00:00Z)",
+      "5-hour 20% used   Weekly ? used"
+    ],
     "notes": [
       "Bridge ledger: 1 metered rows and 0 matched rollouts.",
       "Ledger Home 1 | 1 files (within limits) | 2024-01-02T11:00:00Z to 2024-01-02T12:00:00Z | malformed 0 | duplicate terminals 0 | conflicts 3 (first terminal retained)",
@@ -899,6 +903,36 @@
     ]
   },
   "quota": null,
+  "cached_quota": {
+    "workspace_credits": {
+      "scope": "workspace",
+      "shared_by_members": true,
+      "state": "unknown",
+      "code": null
+    },
+    "plan_type": null,
+    "allowed": null,
+    "limit_reached": null,
+    "rate_limit_reached_type": null,
+    "windows": [
+      {
+        "name": "5-hour",
+        "used_percent": 20.0,
+        "reset_at": null,
+        "source": "wham_usage"
+      },
+      {
+        "name": "Weekly",
+        "used_percent": null,
+        "reset_at": null,
+        "source": null
+      }
+    ],
+    "credits": null,
+    "reset_credits_available": null,
+    "unavailable_models": [],
+    "cached_at": "2024-01-02T12:00:00Z"
+  },
   "warnings": [
     "Ledger conflicts: kept first terminal per identity, ignored 3 conflicting rows."
   ],

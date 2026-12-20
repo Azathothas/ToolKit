@@ -115,6 +115,10 @@ Use `dot_bridge status --live` to check the recorded loopback listener only. Thi
 
 Check `dot_bridge quota --json` for `codex.window_5h` and `codex.window_week`.
 Each window shows usage, reset time and whether it is full. Check `codex.limit_reached` for the plan.
+Check `codex.workspace_credits` separately. An `out_of_workspace_credits` refusal applies to the workspace
+and is shared by members even when a member window is below 100%. An unknown state gives no assurance of credit.
+Usage, stats and analytics show this under `quota.workspace_credits` or `cached_quota.workspace_credits`
+and show past rollout refusals separately. Codex credits require explicit opt-in with `--allow-codex-credits`.
 Doctor and status can show cached values. Null ASB counters are distinct from zero usage.
 In usage, stats and analytics, check `views.rollout_payers` for tokens by model provider and payer.
 A matched ledger entry takes precedence. The model provider default for `dot_bridge` is an estimate

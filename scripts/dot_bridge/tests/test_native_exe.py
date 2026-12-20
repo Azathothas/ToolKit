@@ -7,6 +7,7 @@ Application" dialog on the operator's desktop during every Windows test run (202
 
 import os
 import subprocess
+import sys
 
 import pytest
 from conftest import pe_header
@@ -15,6 +16,17 @@ from dot_bridge import acceptance, hosts, native_exe
 from dot_bridge.errors import ValidationError
 
 windows = pytest.mark.skipif(os.name != "nt", reason="the image loader check is Windows-only")
+
+
+@windows
+def test_session_suppresses_windows_error_dialogs():
+    import ctypes
+
+    flags = 0x0001 | 0x0002 | 0x8000
+    assert ctypes.windll.kernel32.GetErrorMode() & flags == flags
+    # Skip sitecustomize in the child so only the inherited mode can pass.
+    child = "import ctypes; print(ctypes.windll.kernel32.GetErrorMode())"
+    assert int(subprocess.check_output([sys.executable, "-I", "-S", "-c", child])) & flags == flags
 
 
 @windows

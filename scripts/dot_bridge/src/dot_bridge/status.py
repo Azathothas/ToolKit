@@ -126,6 +126,7 @@ def _codex_summary(home):
     from datetime import UTC, datetime
 
     from .analytics import quota_window
+    from .credits import workspace_credits
     from .quota_cache import load_preflight
 
     cached = load_preflight(home)
@@ -139,6 +140,7 @@ def _codex_summary(home):
     result = {"state": "cached", "fetched_at": stamp.isoformat(), "age_s": age}
     result["limit_reached"] = info.get("limit_reached") if isinstance(info.get("limit_reached"), bool) else None
     result["asb_nulls"] = info.get("asb_nulls") is True
+    result["workspace_credits"] = workspace_credits(info)
     stale = age >= 3600
     data = {**info, **(info.get("diagnostic_windows") or {})}
     for slot in ("five_hour", "weekly"):

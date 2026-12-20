@@ -16,12 +16,14 @@ import math
 import re
 import sys
 import tomllib
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager, redirect_stdout
+from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 from . import __version__, dot_limits, wire
+from . import network as transport
 from .acp import AcpAdapter, run_acp_stdio
 from .analytics import AnalyticsLedger, QuotaInspector, client_context, discover_unified_models
 from .asb import DEFAULT_APPROVAL_POLICY, DEFAULT_SANDBOX_MODE, AsbClient, _validate_effort
@@ -1611,6 +1613,18 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     return parser
 
 
+@contextmanager
+def _defer_json(enabled):
+    """Publish a single response only after the pool and both clients have closed."""
+    if not enabled:
+        yield
+        return
+    with redirect_stdout(StringIO()) as output:
+        yield
+    sys.stdout.write(output.getvalue())
+    sys.stdout.flush()
+
+
 def _emit(payload: Any, *, as_json: bool) -> None:
     if as_json:
         sys.stdout.write(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
@@ -1951,7 +1965,7 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
 
             failure = classify_upstream(exc, vars(args)) if isinstance(exc, BridgeError) else exc
             code = getattr(failure, "code", type(failure).__name__)
-            checks.update(code=code, error=redact_text(str(failure)))
+            checks.update(code=code, error=redact_text(str(failure)), **transport.failure(exc))
             checks["live_ping"] = {
                 "ok": False,
                 "error": getattr(exc, "code", code),
@@ -1987,9 +2001,10 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
         with DotsBackendClient(auth, base_url=args.base_url) as backend, AsbClient(auth, asb_url=args.asb_url) as asb:
             checks["contract"] = run_checks(SimpleNamespace(backend=backend, asb=asb), pctx.codex_home)
 
-    from .analytics import codex_summary
+    from .analytics import add_workspace_history, codex_summary
 
     checks["codex"] = codex_summary(checks.get("codex_quota", {}))
+    add_workspace_history(checks["codex"], pctx.codex_home)
     # Exhausted Codex credits are advice, never a failed check: Dots and rooms still operate.
     if "codex_quota" in checks:
         try:
@@ -3012,7 +3027,11 @@ def main(argv: list[str] | None = None) -> int:
 
         # Standard CLI commands
         auth = AuthManager(pctx.codex_home, allow_direct_refresh=args.allow_direct_refresh)
-        with DotsBackendClient(auth, base_url=args.base_url) as backend, AsbClient(auth, asb_url=args.asb_url) as asb:
+        with (
+            _defer_json(args.as_json),
+            DotsBackendClient(auth, base_url=args.base_url) as backend,
+            AsbClient(auth, asb_url=args.asb_url) as asb,
+        ):
             if args.command == "compute" or (args.command == "cloudenv" and args.cloudenv_verb == "list"):
                 from .owned_compute import inventory
 
@@ -3509,8 +3528,11 @@ def main(argv: list[str] | None = None) -> int:
         pending = exc.code == "cleanup_pending" or (
             isinstance(cleanup, dict) and cleanup.get("state") == "cleanup_pending"
         )
+        fault = transport.failure(exc)
         exc = classify_upstream(exc, resources)
         payload = {"error": str(exc), "code": exc.code}
+        if fault:
+            payload.update(ok=False, **fault)
         if exc.details.get("pre_admission"):
             payload.update(
                 {
@@ -3544,7 +3566,10 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as exc:
         msg = redact_text(str(exc))
         if args.as_json:
-            sys.stdout.write(json.dumps({"error": msg, "code": "unexpected_error"}, ensure_ascii=False) + "\n")
+            payload = {"error": msg, "code": "unexpected_error"}
+            if fault := transport.failure(exc):
+                payload.update(ok=False, code=fault["fault_code"], **fault)
+            _emit(payload, as_json=True)
             sys.stdout.flush()
         else:
             sys.stderr.write(f"dot_bridge: unexpected error: {msg}\n")

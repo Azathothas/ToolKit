@@ -236,7 +236,10 @@ def _room_text_or_raise(res: dict[str, Any]) -> str:
 
 
 # Codex reads these `response.failed` codes; anything else is retried as a transient failure.
-_CLIENT_ERROR_CODES = {"usage_limit_exceeded": "insufficient_quota"}
+_CLIENT_ERROR_CODES = {
+    "usage_limit_exceeded": "insufficient_quota",
+    "out_of_workspace_credits": "insufficient_quota",
+}
 # Turn failures of a worker's environment, by HTTP status (non-streaming responses).
 _ENVIRONMENT_FAILURE_STATUS = {
     dot_limits.DAILY: 429,

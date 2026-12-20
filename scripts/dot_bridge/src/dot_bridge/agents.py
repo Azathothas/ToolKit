@@ -29,7 +29,7 @@ from .activity import Changes, LiveActivity, Steering
 from .analytics import _ensure_private_dir
 from .arguments import check_assignment_names, codex_settings
 from .catalog import ModelCatalog, cached_models
-from .credits import billing_of, require_codex_credits
+from .credits import billing_of, require_codex_credits, workspace_exhausted, workspace_text
 from .dots_workers import (
     EPHEMERAL_REFUSAL,
     MEMBER_DONE,
@@ -181,6 +181,11 @@ def require_quota(snapshot):
         snapshot.get("allowed") is not False and snapshot.get("limit_reached") is not True
     ):
         return
+    if workspace_exhausted(snapshot):
+        raise BridgeError(
+            workspace_text(snapshot) + " Only explicit --allow-codex-credits routes are affected.",
+            code="out_of_workspace_credits",
+        )
     windows = [snapshot.get(key) or {} for key in ("five_hour_window", "weekly_window")]
     reset = max(
         (w["reset_at"] for w in windows if w.get("reset_at") and (w.get("used_percent") or 0) >= 100), default=None

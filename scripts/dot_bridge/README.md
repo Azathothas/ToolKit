@@ -727,6 +727,10 @@ Use `dot_bridge status --live` to check the recorded loopback listener only. Thi
 
 Check `dot_bridge quota --json` for `codex.window_5h` and `codex.window_week`.
 Each window shows usage, reset time and whether it is full. Check `codex.limit_reached` for the plan.
+Check `codex.workspace_credits` separately. An `out_of_workspace_credits` refusal applies to the workspace
+and is shared by members even when a member window is below 100%. An unknown state gives no assurance of credit.
+Usage, stats and analytics show this under `quota.workspace_credits` or `cached_quota.workspace_credits`
+and show past rollout refusals separately. Codex credits require explicit opt-in with `--allow-codex-credits`.
 Doctor and status can show cached values. Null ASB counters are distinct from zero usage.
 In usage, stats and analytics, check `views.rollout_payers` for tokens by model provider and payer.
 A matched ledger entry takes precedence. The model provider default for `dot_bridge` is an estimate
@@ -6308,6 +6312,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `not_submitted` | `agent_spec` | `Recovery found no submission or a verified rejection. Follow next_call. Reuse the original key only if request_key_reusable is true.` |
 | `orbit_daily_limit` | `agent_spec` | `Dot reached its daily limit. Check agent_capabilities before retrying.` |
 | `out_of_credits` | `agent_spec` | `Codex credits are exhausted until reset_at. Use backend=dots (Dot credits).` |
+| `out_of_workspace_credits` | `agent_spec` | `Members share the workspace’s Codex credits. Add credits or use Dot credits.` |
 | `outputs_incomplete` | `agent_spec` | `Check missing_outputs. Follow next_call to repair text blocks or recover managed files before close.` |
 | `partial_failure` | `agent_spec` | `Some assignments failed. Inspect failed_members. For partial exports, call agent_result with allow_partial=true.` |
 | `payload_too_large` | `http_server` | `Reduce the encoded and decoded body sizes before retrying.` |

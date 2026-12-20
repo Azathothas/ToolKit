@@ -28,7 +28,9 @@ from typing import TYPE_CHECKING, Any
 
 from filelock import FileLock, Timeout
 
+from . import network
 from .agent_spec import ERROR_CODES
+from .credits import workspace_credits, workspace_exhausted, workspace_text
 from .errors import FORBIDDEN_MESSAGES, GRPC_NAMES, AsbRpcError, BackendError, BridgeError, ValidationError, redact_text
 from .fileio import atomic_write_text, restrict_to_owner
 from .registry import FAILURES
@@ -556,10 +558,10 @@ def failure_summary(records):
                 if isinstance(raw_code, str) and raw_code in ERROR_CODES
                 else safe_detail(raw_code or "unknown")[:64]
             )
-            if code in ("dot_worker_limit", "orbit_daily_limit", "usage_limit_exceeded"):
+            if code in ("dot_worker_limit", "orbit_daily_limit", "usage_limit_exceeded", "out_of_workspace_credits"):
                 if stage == "unknown":
                     stage = "limit"
-                upstream = "Codex" if code == "usage_limit_exceeded" else "Dot"
+                upstream = "Codex" if code in ("usage_limit_exceeded", "out_of_workspace_credits") else "Dot"
             else:
                 upstream = safe_detail(item.get("upstream") or "unknown")[:64]
             detail = item.get("error_detail")
@@ -1988,7 +1990,11 @@ def component_error(report, field, exc):
         "asb_rpc_error",
         "usage_limit_exceeded",
     }
-    report[field] = exc.code if exc.code in public else "backend_error"
+    if workspace_exhausted(exc):
+        report[field] = "out_of_workspace_credits"
+    else:
+        report[field] = exc.code if exc.code in public else "backend_error"
+    report.update(network.failure(exc))
     report["status"] = "partial"
     report.setdefault("partial_reasons", []).append(field)
 
@@ -2013,6 +2019,14 @@ def attach_usage_sources(report, backend, *, history, breakdown, prefix="", reda
         attach("daily_token_breakdown", backend.get_daily_workspace_user_token_usage_breakdown)
 
 
+def _codex_fields(raw):
+    # Recognize explicit refusal messages before the quota allowlist drops free text.
+    fields = quota_fields(raw)
+    if isinstance(fields, dict) and workspace_exhausted(raw):
+        fields["workspace_credits"] = workspace_credits(raw)
+    return fields
+
+
 def _asb_quota_fields(raw):
     """Normalize only the Codex entry. Other limit IDs and their metadata stay private."""
     if isinstance(raw, dict) and not raw.get("rateLimits"):
@@ -2020,7 +2034,7 @@ def _asb_quota_fields(raw):
         values = by_id.get("values") if isinstance(by_id, dict) else None
         if isinstance(values, dict) and isinstance(values.get("codex"), dict):
             raw = {**raw, "rateLimits": values["codex"]}
-    return quota_fields(raw)
+    return _codex_fields(raw)
 
 
 def _asb_nulls(asb):
@@ -2060,6 +2074,7 @@ def codex_summary(preflight, asb=None, *, wham=None):
     result = {
         "limit_reached": reached if isinstance(reached, bool) else None,
         "asb_nulls": _asb_nulls(asb) or preflight.get("asb_nulls") is True,
+        "workspace_credits": workspace_credits(preflight, wham, asb),
     }
     for key, slot in (("window_5h", "five_hour"), ("window_week", "weekly")):
         win = quota_window(data, slot)
@@ -2071,6 +2086,29 @@ def codex_summary(preflight, asb=None, *, wham=None):
             source=win.get("source"),
         )
     return result
+
+
+def add_workspace_history(summary, home):
+    """A member-only refresh cannot confirm or clear a past workspace refusal.
+
+    Use only the selected home's recent ledger tail. This advisory is never
+    written to preflight or used to reject a turn.
+    """
+    records = AnalyticsLedger(home).read_records(since="24h", max_bytes=256 * 1024)
+    latest = None
+    for row in records:
+        if row.get("probe") or row.get("error_code") != "out_of_workspace_credits":
+            continue
+        try:
+            stamp = dt.datetime.fromisoformat(row["ts"]).astimezone(dt.UTC)
+        except (KeyError, TypeError, ValueError, OSError, OverflowError):
+            continue
+        if stamp <= dt.datetime.now(dt.UTC) and (latest is None or stamp > latest):
+            latest = stamp
+    if latest:
+        summary["workspace_credits"]["last_refusal"] = {
+            "code": "out_of_workspace_credits", "observed_at": latest.isoformat(),
+        }
 
 
 def codex_text(summary):
@@ -2086,8 +2124,9 @@ def codex_text(summary):
 
     reached = {True: "yes", False: "no", None: "unknown"}[summary["limit_reached"]]
     text = f"5h {window('window_5h')}, weekly {window('window_week')}, limit reached {reached}"
+    text += ". " + workspace_text(summary)
     if summary["asb_nulls"]:
-        text += ". ASB returned null usage or duration fields."
+        text += " ASB returned null usage or duration fields."
     return text
 
 
@@ -2195,7 +2234,9 @@ class QuotaInspector:
                         weekly_window = info
 
         try:
-            wham = quota_fields(self.backend.get_usage()) or {}
+            raw = self.backend.get_usage()
+            wham = quota_fields(raw) or {}
+            exhausted = workspace_exhausted(raw)
             source = "wham_usage" if wham else "none"
             plan_type = wham.get("plan_type")
             rl = wham.get("rate_limit") if isinstance(wham.get("rate_limit"), dict) else {}
@@ -2207,12 +2248,14 @@ class QuotaInspector:
             sw = rl.get("secondary_window") if isinstance(rl.get("secondary_window"), dict) else {}
             _ingest_windows([("primary", pw), ("secondary", sw)])
             rate_limit_type = wham.get("rate_limit_reached_type")
-        except BridgeError:
+        except BridgeError as exc:
+            exhausted = workspace_exhausted(exc)
             try:
                 raw = self.asb.read_account_rate_limits()
                 # Admission uses the original envelope. The by-ID view is diagnostic only.
                 asb_rl = quota_fields(raw) or {}
                 diagnostic = _asb_quota_fields(raw) or {}
+                exhausted |= workspace_exhausted(diagnostic)
                 source = "asb_rate_limits"
                 asb_nulls = _asb_nulls(diagnostic)
                 if isinstance(diagnostic, dict) and diagnostic != asb_rl:
@@ -2228,8 +2271,8 @@ class QuotaInspector:
                 if primary_used_pct is not None:
                     allowed = primary_used_pct < 100.0
                     limit_reached = primary_used_pct >= 100.0
-            except BridgeError:
-                pass
+            except BridgeError as fallback:
+                exhausted |= workspace_exhausted(fallback)
 
         # Enrich passively from inline x-codex-* headers captured on recent backend responses (zero extra calls).
         inline_parsed: dict[str, Any] | None = None
@@ -2275,7 +2318,9 @@ class QuotaInspector:
             snap["asb_nulls"] = True
         if inline_parsed:
             snap["inline_headers"] = inline_parsed
-        if source != "none":
+        if exhausted:
+            snap["workspace_credits"] = workspace_credits("out_of_workspace_credits")
+        if source != "none" or exhausted:
             # Persist for offline doctor advisories. Local import: quota_cache imports this module.
             from .quota_cache import store_preflight
 
@@ -2301,19 +2346,26 @@ class QuotaInspector:
             "dot_hidden_quota_signals": self.ledger.recent_dot_signals(since="24h"),
         }
         try:
-            out["wham_usage"] = quota_fields(self.backend.get_usage())
+            out["wham_usage"] = _codex_fields(self.backend.get_usage())
         except BridgeError as exc:
             component_error(out, "wham_usage_error", exc)
         try:
             out["asb_rate_limits"] = _asb_quota_fields(self.asb.read_account_rate_limits())
         except BridgeError as exc:
             component_error(out, "asb_rate_limits_error", exc)
+        state = workspace_credits(
+            out["preflight"], out.get("wham_usage"), out.get("wham_usage_error"),
+            out.get("asb_rate_limits"), out.get("asb_rate_limits_error"),
+        )
+        if workspace_exhausted(state):
+            out["preflight"]["workspace_credits"] = state
         out["codex"] = codex_summary(out["preflight"], out.get("asb_rate_limits"), wham=out.get("wham_usage"))
-        if out["codex"]["asb_nulls"] and out["preflight"]["source"] != "none":
+        add_workspace_history(out["codex"], self.ledger.codex_home)
+        if workspace_exhausted(state) or (out["codex"]["asb_nulls"] and out["preflight"]["source"] != "none"):
             from .quota_cache import store_preflight
 
             try:
-                store_preflight(self.ledger.codex_home, dict(out["preflight"], asb_nulls=True))
+                store_preflight(self.ledger.codex_home, dict(out["preflight"], asb_nulls=out["codex"]["asb_nulls"]))
             except OSError:
                 pass
         try:

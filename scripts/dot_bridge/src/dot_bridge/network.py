@@ -45,6 +45,34 @@ def progress(phase, **fields):
             row.update(phase=phase, **fields)
 
 
+def failure(exc, phase="request"):
+    """Recover transport evidence through client, strategy and pool wrappers."""
+    import httpx
+
+    seen = set()
+    while isinstance(exc, BaseException) and id(exc) not in seen:
+        seen.add(id(exc))
+        details = getattr(exc, "details", {}) or {}
+        if details.get("fault_code") == "upstream_unreachable":
+            return {
+                "fault_code": "upstream_unreachable",
+                "upstream": "network",
+                "phase": details.get("phase") or phase,
+                **{k: details[k] for k in ("address_family", "connect_ms", "remote_turn_created") if k in details},
+            }
+        if isinstance(exc, (socket.gaierror, ConnectionRefusedError, httpx.ConnectError, httpx.ConnectTimeout)):
+            phase = "connect"
+        elif isinstance(exc, (httpx.ReadError, httpx.ReadTimeout)):
+            phase = "read"
+        elif isinstance(exc, (httpx.WriteError, httpx.WriteTimeout)):
+            phase = "write"
+        elif not isinstance(exc, (ConnectionError, TimeoutError, httpx.TransportError, httpcore.NetworkError)):
+            exc = exc.__cause__
+            continue
+        return dict(fault_code="upstream_unreachable", upstream="network", phase=phase)
+    return {}
+
+
 def elapsed(start):
     return round((time.monotonic() - start) * 1000, 2)
 

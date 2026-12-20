@@ -110,3 +110,21 @@ def test_reports_hide_workspace_member_keys(two_profiles_env, clock, command):
         assert public == dict(local, member=f"Member {i}")
         assert f"Member {i} next check {local['next_check']}" in workspace["message"]
     assert workspace["earliest_recovery"] == original["earliest_recovery"]
+
+
+def test_scoped_worker_recovery_bounds(tmp_path, clock):
+    from datetime import UTC, datetime
+
+    write_auth_json(tmp_path, user_id="member", account_id="workspace")
+    key = limits.scope(tmp_path)
+    assert key
+    limits.remember_worker(tmp_path, typed("limit"))
+    clock.return_value += 30
+    limits.remember_worker(tmp_path, typed("limit"))
+    last_refusal = datetime.fromtimestamp(clock.return_value, UTC).isoformat()
+    clock.return_value += 60
+    limits.remember_success(tmp_path, key)
+    first_success = datetime.fromtimestamp(clock.return_value, UTC).isoformat()
+    clock.return_value += 120
+    limits.remember_success(tmp_path, key)
+    assert limits.snapshot(tmp_path)["planes"]["worker"]["last_recovery_bounds"] == [last_refusal, first_success]
