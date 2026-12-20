@@ -157,3 +157,31 @@ func TestOnlyALockFileSkipsTheHexRule(t *testing.T) {
 		}
 	}
 }
+
+func TestGoldenFixtureSkipsOnlyLongHex(t *testing.T) {
+	const dir = "scripts/dot_bridge/tests/fixtures/naming/"
+	const listed = dir + "doctor.json"
+	hex := strings.Repeat("af", 32)
+	for _, tc := range []struct {
+		name, file, value, finding string
+	}{
+		{"listed digest", listed, hex, ""},
+		{"private home", listed, home("/", "alice", "notes"), "an absolute home path"},
+		{"private email", listed, at("operator", "corp.co.uk"), "an email address"},
+		{"credential", listed, "ghp_" + strings.Repeat("X", 36), "a github token"},
+		{"new fixture", dir + "new.json", hex, "a long hex identifier"},
+		{"same basename elsewhere", "other/doctor.json", hex, "a long hex identifier"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tree := treeWithPages(t, map[string]string{tc.file: `{"value":"` + tc.value + `"}`})
+			result := Secrets(tree)
+			if tc.finding == "" {
+				if result.Problems != 0 {
+					t.Errorf("unexpected findings: %v", result.Detail)
+				}
+			} else if result.Problems != 1 || !strings.Contains(result.Detail[0], tc.finding) {
+				t.Errorf("want one %q finding, got %v", tc.finding, result.Detail)
+			}
+		})
+	}
+}

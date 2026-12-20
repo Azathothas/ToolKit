@@ -70,7 +70,7 @@ func Secrets(t *Tree) Result {
 			if m := homePathRe.FindString(ln.Text); m != "" && !genericHome(m) {
 				r.bad("%s:%d: an absolute home path: %s", f, ln.N, m)
 			}
-			if m := longHexRe.FindString(ln.Text); m != "" && !declaredPin(ln.Text) && !lockFile(f) {
+			if m := longHexRe.FindString(ln.Text); m != "" && !declaredPin(ln.Text) && !lockFile(f) && !goldenHexFixture(f) {
 				r.bad("%s:%d: a long hex identifier: %s", f, ln.N, m)
 			}
 		}
@@ -186,6 +186,33 @@ func reservedDomain(m string) bool {
 // reads the file.
 func lockFile(f string) bool {
 	return path.Base(f) == "uv.lock"
+}
+
+// goldenHexFixture names generated golden fixtures verified by naming_check fixtures.
+// Their long hex values are SHA-256 digests of synthetic text and deterministic test IDs.
+//
+// ⚠ EXACT FILES ONLY. A new fixture still goes through the long-hex rule.
+// Credential shapes, email addresses and home paths are checked in every fixture.
+func goldenHexFixture(f string) bool {
+	switch f {
+	case "scripts/dot_bridge/tests/fixtures/naming/agent_capabilities.json",
+		"scripts/dot_bridge/tests/fixtures/naming/agent_list.json",
+		"scripts/dot_bridge/tests/fixtures/naming/agent_result.json",
+		"scripts/dot_bridge/tests/fixtures/naming/agent_wait.json",
+		"scripts/dot_bridge/tests/fixtures/naming/analytics-group-account.json",
+		"scripts/dot_bridge/tests/fixtures/naming/analytics-group-pool.json",
+		"scripts/dot_bridge/tests/fixtures/naming/doctor-docs-only.json",
+		"scripts/dot_bridge/tests/fixtures/naming/doctor-local-only.json",
+		"scripts/dot_bridge/tests/fixtures/naming/doctor.json",
+		"scripts/dot_bridge/tests/fixtures/naming/env-gc-forget-env-00000000000000000000000000000001-dry-run.json",
+		"scripts/dot_bridge/tests/fixtures/naming/gateway-status-port-18426.json",
+		"scripts/dot_bridge/tests/fixtures/naming/install-mcp-dry-run.json",
+		"scripts/dot_bridge/tests/fixtures/naming/install-skill-target-codex-dry-run.json",
+		"scripts/dot_bridge/tests/fixtures/naming/post-install-dry-run.json",
+		"scripts/dot_bridge/tests/fixtures/naming/remote-mcp-example-port-18426.json":
+		return true
+	}
+	return false
 }
 
 // looksTextual keeps the scan off binary content, which git tracks and grep -I
