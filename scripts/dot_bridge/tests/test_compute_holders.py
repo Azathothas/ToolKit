@@ -316,3 +316,33 @@ def test_stdio_mixed_inventory(verbose):
     assert other not in str(out) and "12345678" not in str(out)
     if verbose:
         assert out["resources"][0] == own
+
+
+def test_cleanup_draft_names_follow_ownership(two_profiles_env, monkeypatch):
+    alpha, beta = (two_profiles_env[k] for k in ("alpha", "beta"))
+    claims = SimpleNamespace(chatgpt_user_id="member")
+    asb = SimpleNamespace(auth=SimpleNamespace(read=lambda **_: SimpleNamespace(account_id="workspace", claims=claims)))
+    root = compute_root(beta, asb)
+    slot = ContainerLock.compute(root, "config")
+    slot.acquire(client="env", worker=HANDLE, session=HANDLE)
+    manager = Environments(beta, None, asb)
+    manager._save(
+        {
+            HANDLE: dict(
+                mode="draft",
+                state="running",
+                account=root.name,
+                member_digest=root.parent.name,
+                environment_config_id="config",
+            )
+        }
+    )
+    viewer = Environments(alpha, None, asb)
+    monkeypatch.setattr(viewer, "_check_fork", lambda _: None)
+    alias = slot.dir.name[:14]
+    assert viewer.gc()["cleanup"][alias]["owner_profile"] == "beta"
+    claims.chatgpt_user_id = "another-member"
+    out = viewer.gc()
+    assert alias not in str(out) and HANDLE not in str(out)
+    assert out["pending"] == ["draft"] and out["cleanup"]["draft"]["state"] == "owner_unverified"
+    assert slot.owns(HANDLE)

@@ -2978,9 +2978,10 @@ class Environments:
                 held = ContainerLock(folder, durable=True).holder()
                 if held and any(not self._matches_draft(folder, e, known) for e in (held, *held.get("retiring", []))):
                     result["status"] = "cleanup_pending"
-                    result["pending"].append(folder.name[:14])
                     entry = self._draft_entry(folder, held)
-                    result.setdefault("cleanup", {})[folder.name[:14]] = entry
+                    name = "draft" if entry["state"] == "owner_unverified" else folder.name[:14]
+                    result["pending"].append(name)
+                    result.setdefault("cleanup", {})[name] = entry
                     result.setdefault("recovery", entry["recovery"])
         return result
 
