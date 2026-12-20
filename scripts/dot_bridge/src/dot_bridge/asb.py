@@ -4334,7 +4334,7 @@ class AsbTurnDriver:
             report["last"] = "history unverified"
             if _retry_history(exc, self._history_failures):
                 return False
-        self._finish(TURN_FAILED, code="stream_lost", message="Completed turn answer unverified. For a new Codex worker or subagent delegation, use the history-backed default or ephemeral=false.")
+        self._finish(TURN_FAILED, code="stream_lost", message="Completed turn answer unverified.")
         return True
 
     def _set_snapshot(self, text: str, ident: str | None = None, *, commentary=False) -> None:

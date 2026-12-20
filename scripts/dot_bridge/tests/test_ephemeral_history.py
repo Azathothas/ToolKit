@@ -337,3 +337,31 @@ def test_concurrent_restart_after_process_exit(clients, wire_client, tmp_path):
             release.set()
         assert request.result()["remote_archive"] == "confirmed"
     client.archive_thread.assert_called_once_with("worker")
+
+
+def test_stream_lost_advice_matches_the_worker_backend():
+    from dot_bridge import agent_spec, agents
+    from dot_bridge.errors import BridgeError
+
+    # Dot workers refuse ephemeral=false, so their stream_lost text keeps the backend-neutral advice.
+    for text in (
+        agent_spec.error_text("stream_lost"),
+        agent_spec.error_text("stream_lost", "dots"),
+        agents.error_message(BridgeError("lost", code="stream_lost"), "stream_lost", "dots"),
+    ):
+        assert "ephemeral=false" not in text and "Codex" not in text
+        assert text.endswith(agent_spec.DRAFT_RECOVERY)
+    driver = object.__new__(asb.AsbTurnDriver)
+    driver.signals, driver._history_failures, finished = {}, 0, {}
+    driver._finish = lambda status, **fields: finished.update(fields)
+    assert driver._history_failure(BridgeError("Completed turn answer unverified.", code="stream_lost"))
+    assert finished["code"] == "stream_lost"
+    assert "ephemeral=false" not in finished["message"] and "Codex" not in finished["message"]
+
+    # A Codex worker can still take the history-backed route, and its stored failure text names it.
+    for text in (
+        agent_spec.error_text("stream_lost", "codex"),
+        agents.error_message(BridgeError("lost", code="stream_lost"), "stream_lost", "codex"),
+    ):
+        assert "history-backed default or ephemeral=false with workspace off" in text
+        assert text.endswith(agent_spec.DRAFT_RECOVERY)

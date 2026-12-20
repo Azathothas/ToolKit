@@ -6095,7 +6095,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `session_limit` | `http_server` | `Check pending work and retry only after the indicated delay.` |
 | `session_not_found` | `http_server` | `Initialize a fresh MCP session under the same principal.` |
 | `strategy_failed` | `worker_plane` | `Check pending work and retry only after the indicated delay.` |
-| `stream_lost` | `agent_spec` | `The bridge could not verify the final answer. For new work, use the history-backed default or ephemeral=false with workspace off. For a partial draft, call agent_result with save_to and allow_partial=true.` |
+| `stream_lost` | `agent_spec` | `The bridge could not verify the final answer. For a partial draft, call agent_result with save_to and allow_partial=true.` |
 | `submission_error` | `async_cli` | `Inspect the redacted cause and operation status before retrying.` |
 | `tailnet_credential_auth_key` | `tailnet_worker` | `A join key cannot list or delete devices. Use an API token or OAuth client. Run dot_bridge tailnet setup.` |
 | `tailnet_join_failed` | `agent_spec` | `The container could not join the tailnet; the turn itself is unaffected.` |

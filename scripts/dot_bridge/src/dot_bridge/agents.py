@@ -566,14 +566,14 @@ def _poll_managed(root):
         time.sleep(0.2)
 
 
-def error_message(exc: BaseException, code: str) -> str:
+def error_message(exc: BaseException, code: str, model_provider: str | None = None) -> str:
     """The message an agent result shows for a failed turn: the bridge's own text for codes whose message
     the bridge writes, else the documented message of the code (agent_spec.ERROR_CODES), never generic
     quota text and never server text."""
     if code in spec_mod.OWN_MESSAGE_CODES or code.startswith(spec_mod.OWN_MESSAGE_PREFIXES):
-        message = redact_text(str(exc)) or spec_mod.error_text(code)
+        message = redact_text(str(exc)) or spec_mod.error_text(code, model_provider)
     else:
-        message = spec_mod.error_text(code)
+        message = spec_mod.error_text(code, model_provider)
     retry = getattr(exc, "retry_after", None)
     if code == "cloud_env_busy" and isinstance(retry, (int, float)) and retry > 0:
         message = message.replace("retry_after_s seconds", f"{math.ceil(retry)} seconds")
@@ -1116,7 +1116,7 @@ def _batch_failure(row, number, parts, settings):
         codes = {m["error_code"] for m in failed}
         status = "failed"
         code = codes.pop() if len(codes) == 1 else "batch_failed"
-        error = spec_mod.error_text(code)
+        error = spec_mod.error_text(code, row.get("backend", "codex"))
         if code == "cancelled":
             status = "cancelled"
         elif code == "model_unavailable":
@@ -4688,7 +4688,7 @@ class AgentTeam:
                     parts = getattr(exc, "parts", None)
                 if error_code in ("cloud_env_offline", "cloud_env_connecting"):
                     error_code, retry_after = "cloud_env_connecting", 5
-                error = error_message(exc, error_code)
+                error = error_message(exc, error_code, row.get("backend", "codex"))
                 if error_code == "cloud_env_busy":
                     value = getattr(exc, "retry_after", None)
                     retry_after = math.ceil(value) if isinstance(value, (int, float)) and value > 0 else 120
