@@ -128,6 +128,7 @@ def test_retry_evidence_survives_expiry(tmp_path, capsys, services, monkeypatch)
 @pytest.mark.parametrize("header_age", [0, 3600])
 def test_header_beside_weekly_wham(tmp_path, services, header_age):
     import time
+
     from dot_bridge.analytics import AnalyticsLedger, QuotaInspector
 
     backend, asb = services

@@ -94,6 +94,7 @@ def test_elapsed_workspace_hint_is_evidence_only(two_profiles_env, clock):
 @pytest.mark.parametrize("command", ["stats", "analytics"])
 def test_reports_hide_workspace_member_keys(two_profiles_env, clock, command):
     from datetime import UTC, datetime
+
     from test_usage_windows import report
 
     a, b = two_profiles_env["alpha"], two_profiles_env["beta"]

@@ -107,12 +107,14 @@
     "window_5h": {
       "used_percent": 20.0,
       "resets_at": null,
-      "limit_reached": false
+      "limit_reached": false,
+      "source": "wham_usage"
     },
     "window_week": {
       "used_percent": null,
       "resets_at": null,
-      "limit_reached": null
+      "limit_reached": null,
+      "source": null
     }
   },
   "reset_credits": {

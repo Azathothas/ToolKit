@@ -345,6 +345,7 @@
   "codex_quota": {
     "source": "wham_usage",
     "asb_nulls": null,
+    "diagnostic_windows": null,
     "allowed": true,
     "limit_reached": null,
     "primary_used_percent": 20.0,
@@ -365,12 +366,14 @@
     "window_5h": {
       "used_percent": 20.0,
       "resets_at": null,
-      "limit_reached": false
+      "limit_reached": false,
+      "source": "wham_usage"
     },
     "window_week": {
       "used_percent": null,
       "resets_at": null,
-      "limit_reached": null
+      "limit_reached": null,
+      "source": null
     }
   },
   "desktop": {
