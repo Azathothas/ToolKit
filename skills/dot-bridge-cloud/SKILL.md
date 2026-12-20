@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Manage cloud workers and snapshots. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check slot lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=e0f6e3604bd9222e5c11fa3fcc13cb03abee8caf11ed55a5f18bdfacc5061e38 -->
+<!-- bridge-sha256: PinnedSha256=16fe7c8850541855e6072bcf4e4f65b662cad991fccdb2bcee4e89b440f4aed4 -->
 
 # dot-bridge-cloud
 
@@ -458,6 +458,7 @@ dot_bridge compute up --ttl 2h --json
 | `--ram-percent {80,90}` | `optional` | `UML guest RAM share (default: 80).` |
 | `--persistent-tailnet` | `at most one in group 1` | `Require persistent tagged UML enrollment.` |
 | `--ephemeral-tailnet` | `at most one in group 1` | `Select ephemeral tagged UML enrollment.` |
+| `--tailscale-credential-file FILE` | `optional` | `Local Tailscale credential file (overrides DOT_BRIDGE_TS_CREDENTIAL_FILE).` |
 | `--plain` | `optional` | `Use the existing container SSH mode.` |
 | `--ttl TTL` | `optional, default 2h` | `Maximum lifetime from allocation, for example 90m.` |
 | `--output OUTPUT` | `optional, repeatable` | `Workspace-relative checkpoint output. Repeat for multiple paths.` |
@@ -584,6 +585,7 @@ dot_bridge compute extend HANDLE --ttl 90m --json
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `HANDLE` | `required` | `Exact handle from this profile's compute inventory.` |
+| `--tailscale-credential-file FILE` | `optional` | `Local Tailscale credential file (overrides DOT_BRIDGE_TS_CREDENTIAL_FILE).` |
 | `--ttl TTL` | `required` | `Requested lifetime from now, for example 90m.` |
 
 ### compute status
@@ -609,6 +611,7 @@ dot_bridge compute reap HANDLE --json
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `[HANDLE]` | `optional` | `Exact handle from this profile's compute inventory.` |
+| `--tailscale-credential-file FILE` | `optional` | `Local Tailscale credential file (overrides DOT_BRIDGE_TS_CREDENTIAL_FILE).` |
 | `--dry-run` | `optional` | `Inspect the pending lease without changes.` |
 
 ### compute checkpoint
@@ -634,6 +637,7 @@ dot_bridge compute down HANDLE --json
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `HANDLE` | `required` | `Exact handle from this profile's compute inventory.` |
+| `--tailscale-credential-file FILE` | `optional` | `Local Tailscale credential file (overrides DOT_BRIDGE_TS_CREDENTIAL_FILE).` |
 
 ### env
 
@@ -1150,7 +1154,7 @@ Check availability for `lease, ttl, verbose`.
 
 ### compute_list
 
-`List this profile's leases and the other cloud resources and bridge records it can see.`
+`List profile leases, cloud resources and bridge records.`
 
 `compute_list({"offline": true})`
 
@@ -1160,7 +1164,7 @@ Check availability for `offline, verbose`.
 
 ### compute_pull
 
-`Download a lease file under the server's file root; sha256 checked on both sides.`
+`Download from the lease and verify SHA-256.`
 
 `compute_pull({"lease": "HANDLE", "local": "output.txt", "remote": "work/out.txt"})`
 
@@ -1170,7 +1174,7 @@ Check availability for `force, lease, local, remote, route, timeout_ms`.
 
 ### compute_push
 
-`Upload a file under the server's file root to the lease; sha256 checked on both sides.`
+`Upload to the lease and verify SHA-256.`
 
 `compute_push({"lease": "HANDLE", "local": "input.txt", "remote": "work/in.txt"})`
 
@@ -1250,7 +1254,7 @@ Check availability for `path, target, worker`.
 
 ### env_pull
 
-`Download a remote file under the server's file root (chunked, sha256-verified).`
+`Download in chunks and verify SHA-256.`
 
 `env_pull({"local": "output.txt", "remote": "/workspace/in", "worker": "review"})`
 
@@ -1260,7 +1264,7 @@ Check availability for `force, local, remote, target, worker`.
 
 ### env_push
 
-`Upload a file under the server's file root (chunked, sha256-verified).`
+`Upload in chunks and verify SHA-256.`
 
 `env_push({"local": "input.txt", "remote": "/workspace/in", "worker": "review"})`
 
@@ -1280,7 +1284,7 @@ Check availability for `output_bytes_cap, path, target, worker`.
 
 ### env_start
 
-`Start managed compute without a model turn. Use worker on direct calls and env_stop.`
+`Start a managed lease without a model turn. Stdio drafts end at session close.`
 
 `env_start({"draft": false})`
 

@@ -2578,6 +2578,7 @@ dot_bridge compute up --ttl 2h --json
 | `--ram-percent {80,90}` | `optional` | `UML guest RAM share (default: 80).` |
 | `--persistent-tailnet` | `at most one in group 1` | `Require persistent tagged UML enrollment.` |
 | `--ephemeral-tailnet` | `at most one in group 1` | `Select ephemeral tagged UML enrollment.` |
+| `--tailscale-credential-file FILE` | `optional` | `Local Tailscale credential file (overrides DOT_BRIDGE_TS_CREDENTIAL_FILE).` |
 | `--plain` | `optional` | `Use the existing container SSH mode.` |
 | `--ttl TTL` | `optional, default 2h` | `Maximum lifetime from allocation, for example 90m.` |
 | `--output OUTPUT` | `optional, repeatable` | `Workspace-relative checkpoint output. Repeat for multiple paths.` |
@@ -2704,6 +2705,7 @@ dot_bridge compute extend HANDLE --ttl 90m --json
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `HANDLE` | `required` | `Exact handle from this profile's compute inventory.` |
+| `--tailscale-credential-file FILE` | `optional` | `Local Tailscale credential file (overrides DOT_BRIDGE_TS_CREDENTIAL_FILE).` |
 | `--ttl TTL` | `required` | `Requested lifetime from now, for example 90m.` |
 
 ### compute status
@@ -2729,6 +2731,7 @@ dot_bridge compute reap HANDLE --json
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `[HANDLE]` | `optional` | `Exact handle from this profile's compute inventory.` |
+| `--tailscale-credential-file FILE` | `optional` | `Local Tailscale credential file (overrides DOT_BRIDGE_TS_CREDENTIAL_FILE).` |
 | `--dry-run` | `optional` | `Inspect the pending lease without changes.` |
 
 ### compute checkpoint
@@ -2754,6 +2757,7 @@ dot_bridge compute down HANDLE --json
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `HANDLE` | `required` | `Exact handle from this profile's compute inventory.` |
+| `--tailscale-credential-file FILE` | `optional` | `Local Tailscale credential file (overrides DOT_BRIDGE_TS_CREDENTIAL_FILE).` |
 
 ### models
 
@@ -4410,7 +4414,7 @@ Required inputs are `lease`.
 Available with `http/compute, http/compute +credits, http/compute +credits +files, http/compute +credits +root, http/compute +credits +root +files, http/compute +files, http/compute +root, http/compute +root +files, http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/compute, stdio/compute +credits, stdio/compute +credits +podman, stdio/compute +credits +root, stdio/compute +credits +root +podman, stdio/compute +podman, stdio/compute +root, stdio/compute +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Copy a lease's declared outputs to the profile as a sha256-verified ZIP.","inputSchema":{"additionalProperties":false,"properties":{"lease":{"description":"Lease handle, guest name or NAME.dbr.","type":"string"},"verbose":{"description":"Return the whole report.","type":"boolean"}},"required":["lease"],"type":"object"},"name":"compute_checkpoint"}
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Copy a lease's declared outputs to the profile as a sha256-verified ZIP.","inputSchema":{"additionalProperties":false,"properties":{"lease":{"description":"Handle, name or NAME.dbr.","type":"string"},"verbose":{"description":"Full report.","type":"boolean"}},"required":["lease"],"type":"object"},"name":"compute_checkpoint"}
 ```
 
 ### compute_down
@@ -4424,7 +4428,7 @@ Required inputs are `lease`.
 Available with `http/compute, http/compute +credits, http/compute +credits +files, http/compute +credits +root, http/compute +credits +root +files, http/compute +files, http/compute +root, http/compute +root +files, http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/compute, stdio/compute +credits, stdio/compute +credits +podman, stdio/compute +credits +root, stdio/compute +credits +root +podman, stdio/compute +podman, stdio/compute +root, stdio/compute +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Checkpoint a lease, delete its draft, guest node and record, and verify they are gone.","inputSchema":{"additionalProperties":false,"properties":{"lease":{"description":"Lease handle, guest name or NAME.dbr.","type":"string"},"verbose":{"description":"Return the whole report.","type":"boolean"}},"required":["lease"],"type":"object"},"name":"compute_down"}
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Checkpoint a lease, delete its draft, guest node and record, and verify they are gone.","inputSchema":{"additionalProperties":false,"properties":{"lease":{"description":"Handle, name or NAME.dbr.","type":"string"},"verbose":{"description":"Full report.","type":"boolean"}},"required":["lease"],"type":"object"},"name":"compute_down"}
 ```
 
 ### compute_exec
@@ -4438,7 +4442,7 @@ Required inputs are `lease, argv`.
 Available with `http/compute, http/compute +credits, http/compute +credits +files, http/compute +credits +root, http/compute +credits +root +files, http/compute +files, http/compute +root, http/compute +root +files, http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/compute, stdio/compute +credits, stdio/compute +credits +podman, stdio/compute +credits +root, stdio/compute +credits +root +podman, stdio/compute +podman, stdio/compute +root, stdio/compute +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Run argv in an admitted lease over SSH (compute ssh). Returns exit_code, stdout and stderr (capped).","inputSchema":{"additionalProperties":false,"properties":{"argv":{"items":{"type":"string"},"minItems":1,"type":"array"},"lease":{"description":"Lease handle, guest name or NAME.dbr.","type":"string"},"output_bytes_cap":{"maximum":8388608,"minimum":1,"type":"integer"},"route":{"default":"auto","enum":["auto","portal","tailnet","rendezvous"],"type":"string"},"timeout_ms":{"maximum":600000,"minimum":1000,"type":"integer"}},"required":["lease","argv"],"type":"object"},"name":"compute_exec"}
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Run argv in an admitted lease over SSH (compute ssh). Returns exit_code, stdout and stderr (capped).","inputSchema":{"additionalProperties":false,"properties":{"argv":{"items":{"type":"string"},"minItems":1,"type":"array"},"lease":{"description":"Handle, name or NAME.dbr.","type":"string"},"output_bytes_cap":{"maximum":8388608,"minimum":1,"type":"integer"},"route":{"default":"auto","enum":["auto","portal","tailnet","rendezvous"],"type":"string"},"timeout_ms":{"maximum":600000,"minimum":1000,"type":"integer"}},"required":["lease","argv"],"type":"object"},"name":"compute_exec"}
 ```
 
 ### compute_extend
@@ -4452,12 +4456,12 @@ Required inputs are `lease, ttl`.
 Available with `http/compute, http/compute +credits, http/compute +credits +files, http/compute +credits +root, http/compute +credits +root +files, http/compute +files, http/compute +root, http/compute +root +files, http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/compute, stdio/compute +credits, stdio/compute +credits +podman, stdio/compute +credits +root, stdio/compute +credits +root +podman, stdio/compute +podman, stdio/compute +root, stdio/compute +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Extend a lease to ttl from now and verify the service deadline.","inputSchema":{"additionalProperties":false,"properties":{"lease":{"description":"Lease handle, guest name or NAME.dbr.","type":"string"},"ttl":{"description":"For example 90m.","type":"string"},"verbose":{"description":"Return the whole report.","type":"boolean"}},"required":["lease","ttl"],"type":"object"},"name":"compute_extend"}
+{"annotations":{"destructiveHint":false,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Extend a lease to ttl from now and verify the service deadline.","inputSchema":{"additionalProperties":false,"properties":{"lease":{"description":"Handle, name or NAME.dbr.","type":"string"},"ttl":{"description":"For example 90m.","type":"string"},"verbose":{"description":"Full report.","type":"boolean"}},"required":["lease","ttl"],"type":"object"},"name":"compute_extend"}
 ```
 
 ### compute_list
 
-`List this profile's leases and the other cloud resources and bridge records it can see.`
+`List profile leases, cloud resources and bridge records.`
 
 `compute_list({"offline": true})`
 
@@ -4466,12 +4470,12 @@ Required inputs are `none`.
 Available with `http/compute, http/compute +credits, http/compute +credits +files, http/compute +credits +root, http/compute +credits +root +files, http/compute +files, http/compute +root, http/compute +root +files, http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/compute, stdio/compute +credits, stdio/compute +credits +podman, stdio/compute +credits +root, stdio/compute +credits +root +podman, stdio/compute +podman, stdio/compute +root, stdio/compute +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"List this profile's leases and the other cloud resources and bridge records it can see.","inputSchema":{"additionalProperties":false,"properties":{"offline":{"description":"Local records only.","type":"boolean"},"verbose":{"description":"Return the whole report.","type":"boolean"}},"type":"object"},"name":"compute_list"}
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"List profile leases, cloud resources and bridge records.","inputSchema":{"additionalProperties":false,"properties":{"offline":{"description":"Local records only.","type":"boolean"},"verbose":{"description":"Full report.","type":"boolean"}},"type":"object"},"name":"compute_list"}
 ```
 
 ### compute_pull
 
-`Download a lease file under the server's file root; sha256 checked on both sides.`
+`Download from the lease and verify SHA-256.`
 
 `compute_pull({"lease": "HANDLE", "local": "output.txt", "remote": "work/out.txt"})`
 
@@ -4480,12 +4484,12 @@ Required inputs are `lease, remote, local`.
 Available with `http/compute, http/compute +credits, http/compute +credits +files, http/compute +credits +root, http/compute +credits +root +files, http/compute +files, http/compute +root, http/compute +root +files, http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/compute, stdio/compute +credits, stdio/compute +credits +podman, stdio/compute +credits +root, stdio/compute +credits +root +podman, stdio/compute +podman, stdio/compute +root, stdio/compute +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Download a lease file under the server's file root; sha256 checked on both sides.","inputSchema":{"additionalProperties":false,"properties":{"force":{"type":"boolean"},"lease":{"description":"Lease handle, guest name or NAME.dbr.","type":"string"},"local":{"type":"string"},"remote":{"type":"string"},"route":{"default":"auto","enum":["auto","portal","tailnet","rendezvous"],"type":"string"},"timeout_ms":{"maximum":600000,"minimum":1000,"type":"integer"}},"required":["lease","remote","local"],"type":"object"},"name":"compute_pull"}
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Download from the lease and verify SHA-256.","inputSchema":{"additionalProperties":false,"properties":{"force":{"type":"boolean"},"lease":{"description":"Handle, name or NAME.dbr.","type":"string"},"local":{"description":"Relative to --allowed-file-root. Use /.","type":"string"},"remote":{"type":"string"},"route":{"default":"auto","enum":["auto","portal","tailnet","rendezvous"],"type":"string"},"timeout_ms":{"maximum":600000,"minimum":1000,"type":"integer"}},"required":["lease","remote","local"],"type":"object"},"name":"compute_pull"}
 ```
 
 ### compute_push
 
-`Upload a file under the server's file root to the lease; sha256 checked on both sides.`
+`Upload to the lease and verify SHA-256.`
 
 `compute_push({"lease": "HANDLE", "local": "input.txt", "remote": "work/in.txt"})`
 
@@ -4494,7 +4498,7 @@ Required inputs are `lease, local, remote`.
 Available with `http/compute, http/compute +credits, http/compute +credits +files, http/compute +credits +root, http/compute +credits +root +files, http/compute +files, http/compute +root, http/compute +root +files, http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/compute, stdio/compute +credits, stdio/compute +credits +podman, stdio/compute +credits +root, stdio/compute +credits +root +podman, stdio/compute +podman, stdio/compute +root, stdio/compute +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Upload a file under the server's file root to the lease; sha256 checked on both sides.","inputSchema":{"additionalProperties":false,"properties":{"lease":{"description":"Lease handle, guest name or NAME.dbr.","type":"string"},"local":{"type":"string"},"remote":{"type":"string"},"route":{"default":"auto","enum":["auto","portal","tailnet","rendezvous"],"type":"string"},"timeout_ms":{"maximum":600000,"minimum":1000,"type":"integer"}},"required":["lease","local","remote"],"type":"object"},"name":"compute_push"}
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Upload to the lease and verify SHA-256.","inputSchema":{"additionalProperties":false,"properties":{"lease":{"description":"Handle, name or NAME.dbr.","type":"string"},"local":{"description":"Relative to --allowed-file-root. Use /.","type":"string"},"remote":{"type":"string"},"route":{"default":"auto","enum":["auto","portal","tailnet","rendezvous"],"type":"string"},"timeout_ms":{"maximum":600000,"minimum":1000,"type":"integer"}},"required":["lease","local","remote"],"type":"object"},"name":"compute_push"}
 ```
 
 ### compute_reap
@@ -4508,7 +4512,7 @@ Required inputs are `none`.
 Available with `http/compute, http/compute +credits, http/compute +credits +files, http/compute +credits +root, http/compute +credits +root +files, http/compute +files, http/compute +root, http/compute +root +files, http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/compute, stdio/compute +credits, stdio/compute +credits +podman, stdio/compute +credits +root, stdio/compute +credits +root +podman, stdio/compute +podman, stdio/compute +root, stdio/compute +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Reconcile pending cleanup for one lease (every pending lease on stdio without lease).","inputSchema":{"additionalProperties":false,"properties":{"dry_run":{"type":"boolean"},"lease":{"description":"Lease handle, guest name or NAME.dbr.","type":"string"},"verbose":{"description":"Return the whole report.","type":"boolean"}},"type":"object"},"name":"compute_reap"}
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Reconcile pending cleanup for one lease (every pending lease on stdio without lease).","inputSchema":{"additionalProperties":false,"properties":{"dry_run":{"type":"boolean"},"lease":{"description":"Handle, name or NAME.dbr.","type":"string"},"verbose":{"description":"Full report.","type":"boolean"}},"type":"object"},"name":"compute_reap"}
 ```
 
 ### compute_status
@@ -4522,7 +4526,7 @@ Required inputs are `lease`.
 Available with `http/compute, http/compute +credits, http/compute +credits +files, http/compute +credits +root, http/compute +credits +root +files, http/compute +files, http/compute +root, http/compute +root +files, http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/compute, stdio/compute +credits, stdio/compute +credits +podman, stdio/compute +credits +root, stdio/compute +credits +root +podman, stdio/compute +podman, stdio/compute +root, stdio/compute +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"Live proof, routes, checks, deadline and next step of one lease.","inputSchema":{"additionalProperties":false,"properties":{"lease":{"description":"Lease handle, guest name or NAME.dbr.","type":"string"},"verbose":{"description":"Return the whole report.","type":"boolean"}},"required":["lease"],"type":"object"},"name":"compute_status"}
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"Live proof, routes, checks, deadline and next step of one lease.","inputSchema":{"additionalProperties":false,"properties":{"lease":{"description":"Handle, name or NAME.dbr.","type":"string"},"verbose":{"description":"Full report.","type":"boolean"}},"required":["lease"],"type":"object"},"name":"compute_status"}
 ```
 
 ### compute_up
@@ -4536,7 +4540,7 @@ Required inputs are `none`.
 Available with `http/compute, http/compute +credits, http/compute +credits +files, http/compute +credits +root, http/compute +credits +root +files, http/compute +files, http/compute +root, http/compute +root +files, http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/compute, stdio/compute +credits, stdio/compute +credits +podman, stdio/compute +credits +root, stdio/compute +credits +root +podman, stdio/compute +podman, stdio/compute +root, stdio/compute +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Create a compute lease: a draft on a compute configuration with a guest (plain=true for none), then verify SSH routes and admission. No model turn. compute_down removes it. resume re-verifies a lease.","inputSchema":{"additionalProperties":false,"properties":{"config":{"description":"Owned compute configuration name.","type":"string"},"name":{"description":"Alias: dev gives dev.dbr.","type":"string"},"net":{"enum":["passt","podnet"],"type":"string"},"outputs":{"description":"Checkpoint paths.","items":{"type":"string"},"type":"array"},"plain":{"description":"No guest.","type":"boolean"},"ram_percent":{"enum":[80,90],"type":"integer"},"resume":{"description":"Lease handle, guest name or NAME.dbr.","type":"string"},"route":{"default":"auto","enum":["auto","portal","tailnet"],"type":"string"},"size":{"description":"For example 4v24g53d.","type":"string"},"tailnet":{"enum":["persistent","ephemeral"],"type":"string"},"ttl":{"default":"2h","type":"string"},"verbose":{"description":"Return the whole report.","type":"boolean"}},"type":"object"},"name":"compute_up"}
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Create a compute lease: a draft on a compute configuration with a guest (plain=true for none), then verify SSH routes and admission. No model turn. compute_down removes it. resume re-verifies a lease.","inputSchema":{"additionalProperties":false,"properties":{"config":{"description":"Owned compute configuration name.","type":"string"},"name":{"description":"Alias: dev gives dev.dbr.","type":"string"},"net":{"enum":["passt","podnet"],"type":"string"},"outputs":{"description":"Checkpoint paths.","items":{"type":"string"},"type":"array"},"plain":{"description":"No guest.","type":"boolean"},"ram_percent":{"enum":[80,90],"type":"integer"},"resume":{"description":"Handle, name or NAME.dbr.","type":"string"},"route":{"default":"auto","enum":["auto","portal","tailnet"],"type":"string"},"size":{"description":"For example 4v24g53d.","type":"string"},"tailnet":{"enum":["persistent","ephemeral"],"type":"string"},"ttl":{"default":"2h","type":"string"},"verbose":{"description":"Full report.","type":"boolean"}},"type":"object"},"name":"compute_up"}
 ```
 
 ### dot_activity
@@ -5189,7 +5193,7 @@ Available with `http/compute, http/compute +credits, http/compute +credits +file
 
 ### env_pull
 
-`Download a remote file under the server's file root (chunked, sha256-verified).`
+`Download in chunks and verify SHA-256.`
 
 `env_pull({"local": "output.txt", "remote": "/workspace/in", "worker": "review"})`
 
@@ -5198,12 +5202,12 @@ Required inputs are `remote, local`.
 Available with `http/compute, http/compute +credits, http/compute +credits +files, http/compute +credits +root, http/compute +credits +root +files, http/compute +files, http/compute +root, http/compute +root +files, http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/compute, stdio/compute +credits, stdio/compute +credits +podman, stdio/compute +credits +root, stdio/compute +credits +root +podman, stdio/compute +podman, stdio/compute +root, stdio/compute +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Download a remote file under the server's file root (chunked, sha256-verified).","inputSchema":{"additionalProperties":false,"properties":{"force":{"type":"boolean"},"local":{"type":"string"},"remote":{"type":"string"},"target":{"description":"dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only; exec, read and write on the PC through the cloud relay would bypass the desktop guard and the Plane 3 recorder, so they are refused.","enum":["dot-workspace","pc"],"type":"string"},"worker":{"description":"An env_start handle, managed agent name, worker key or key-hash prefix.","type":"string"}},"required":["remote","local"],"type":"object"},"name":"env_pull"}
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Download in chunks and verify SHA-256.","inputSchema":{"additionalProperties":false,"properties":{"force":{"type":"boolean"},"local":{"description":"Relative to --allowed-file-root. Use /.","type":"string"},"remote":{"type":"string"},"target":{"description":"dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only; exec, read and write on the PC through the cloud relay would bypass the desktop guard and the Plane 3 recorder, so they are refused.","enum":["dot-workspace","pc"],"type":"string"},"worker":{"description":"An env_start handle, managed agent name, worker key or key-hash prefix.","type":"string"}},"required":["remote","local"],"type":"object"},"name":"env_pull"}
 ```
 
 ### env_push
 
-`Upload a file under the server's file root (chunked, sha256-verified).`
+`Upload in chunks and verify SHA-256.`
 
 `env_push({"local": "input.txt", "remote": "/workspace/in", "worker": "review"})`
 
@@ -5212,7 +5216,7 @@ Required inputs are `local, remote`.
 Available with `http/compute, http/compute +credits, http/compute +credits +files, http/compute +credits +root, http/compute +credits +root +files, http/compute +files, http/compute +root, http/compute +root +files, http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/compute, stdio/compute +credits, stdio/compute +credits +podman, stdio/compute +credits +root, stdio/compute +credits +root +podman, stdio/compute +podman, stdio/compute +root, stdio/compute +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Upload a file under the server's file root (chunked, sha256-verified).","inputSchema":{"additionalProperties":false,"properties":{"local":{"type":"string"},"remote":{"type":"string"},"target":{"description":"dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only; exec, read and write on the PC through the cloud relay would bypass the desktop guard and the Plane 3 recorder, so they are refused.","enum":["dot-workspace","pc"],"type":"string"},"worker":{"description":"An env_start handle, managed agent name, worker key or key-hash prefix.","type":"string"}},"required":["local","remote"],"type":"object"},"name":"env_push"}
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Upload in chunks and verify SHA-256.","inputSchema":{"additionalProperties":false,"properties":{"local":{"description":"Relative to --allowed-file-root. Use /.","type":"string"},"remote":{"type":"string"},"target":{"description":"dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only; exec, read and write on the PC through the cloud relay would bypass the desktop guard and the Plane 3 recorder, so they are refused.","enum":["dot-workspace","pc"],"type":"string"},"worker":{"description":"An env_start handle, managed agent name, worker key or key-hash prefix.","type":"string"}},"required":["local","remote"],"type":"object"},"name":"env_push"}
 ```
 
 ### env_read
@@ -5231,7 +5235,7 @@ Available with `http/compute, http/compute +credits, http/compute +credits +file
 
 ### env_start
 
-`Start managed compute without a model turn. Use worker on direct calls and env_stop.`
+`Start a managed lease without a model turn. Stdio drafts end at session close.`
 
 `env_start({"draft": false})`
 
@@ -5240,7 +5244,7 @@ Required inputs are `none`.
 Available with `http/compute, http/compute +credits, http/compute +credits +files, http/compute +credits +root, http/compute +credits +root +files, http/compute +files, http/compute +root, http/compute +root +files, http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/compute, stdio/compute +credits, stdio/compute +credits +podman, stdio/compute +credits +root, stdio/compute +credits +root +podman, stdio/compute +podman, stdio/compute +root, stdio/compute +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Start managed compute without a model turn. Use worker on direct calls and env_stop.","inputSchema":{"additionalProperties":false,"properties":{"adopt_worker":{"description":"Local stdio only. Take over a CLI opt-in or a lease after its stdio process exits.","pattern":"^env-[a-f0-9]{32}$","type":"string"},"draft":{"description":"Use a separate draft slot on a configuration you own. Stop it with env_stop.","type":"boolean"}},"type":"object"},"name":"env_start"}
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Start a managed lease without a model turn. Stdio drafts end at session close.","inputSchema":{"additionalProperties":false,"properties":{"adopt_worker":{"description":"Local stdio only. Take over a CLI opt-in or a lease after its stdio process exits.","pattern":"^env-[a-f0-9]{32}$","type":"string"},"draft":{"description":"Use a separate draft slot on a configuration you own. Stop it with env_stop.","type":"boolean"}},"type":"object"},"name":"env_start"}
 ```
 
 ### env_status
