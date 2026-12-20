@@ -495,12 +495,17 @@ def test_session_cancellation_beats_a_refusal(tmp_path, path):
     sock.ready()
     sock.live("old", "completed", False)
     stop = threading.Event()
+    manager = _manager(room, sock)
     original = room.read_all_after
 
     def read(*a, **kw):
         result = original(*a, **kw)
         if result:
             stop.set()
+            # The delegation's own event, as DelegationManager.cancel sets it first. An outside event reaches
+            # the record through an observer every 0.1 s, so it would race this fast turn.
+            for rec in list(manager._records.values()):
+                rec.cancel_event.set()
         return result
 
     room.read_all_after = read
@@ -516,7 +521,7 @@ def test_session_cancellation_beats_a_refusal(tmp_path, path):
         p.room_timing = FAST
         r = p.run("project", "ping", plane="room", dot="Intern", timeout=4, cancel_event=stop)
     else:
-        r = _manager(room, sock).delegate("ping", mode="room", timeout=4, cancel_event=stop)
+        r = manager.delegate("ping", mode="room", timeout=4)
     assert r["status"] == "cancelled"
 
 
