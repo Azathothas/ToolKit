@@ -13,7 +13,7 @@ from contextlib import contextmanager
 
 from . import compute_keys, compute_transport
 from .compute_draft import access, field, local, require
-from .compute_errors import ConfirmedRefusal
+from .compute_errors import NO_ACTIVE_RECORD, ConfirmedRefusal
 from .compute_portal import lease_token
 from .errors import BridgeError
 
@@ -421,7 +421,7 @@ def resolve_handle(manager, host):
     if GUEST_NAME.fullmatch(value) or valid_alias(value):
         worker = guest_aliases(manager.records()).get(value)
         if not worker:
-            raise BridgeError("Unknown guest name.", code="no_active_record")
+            raise BridgeError("Unknown guest name.", code=NO_ACTIVE_RECORD)
         return worker
     return handle_of(host)
 

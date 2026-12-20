@@ -23,7 +23,7 @@ from . import compute_checkpoint, compute_keys, compute_lifecycle, compute_sessi
 from .cloud_env import EnvService
 from .cloud_worker_env import COMPUTE_CONFIG_NAME, CloudEnvConfigError, compute_config_name, require_compute_config
 from .compute_draft import DispatchAuthorityChanged, LeaseRowChanged, check_row, local, operation, proof, require
-from .compute_errors import ConfirmedRefusal, Outcome, classify_failure, stderr_detail
+from .compute_errors import NO_ACTIVE_RECORD, ConfirmedRefusal, Outcome, classify_failure, stderr_detail
 from .errors import BridgeError, redact_text
 from .install_mcp import launcher_command
 from .upstream import current_deadline, request_deadline
@@ -1486,7 +1486,7 @@ def connect(manager, args):
         with operation(manager, worker):
             row = manager.record(worker)
             if row is None:
-                out.update(reason="no_active_record", detail="No active compute lease.")
+                out.update(reason=NO_ACTIVE_RECORD, detail="No active compute lease.")
                 return out, 1
             require(row.get("state") == "running", "Compute lease is unavailable.")
             local(manager, worker, row)

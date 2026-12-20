@@ -59,6 +59,10 @@ def stderr_detail(raw, *, bake=False):
     return " ".join(line.split())[:400]
 
 
+# Public reason shared by every compute verb for a missing local lease.
+NO_ACTIVE_RECORD = "no_active_record"
+
+
 class Outcome(Enum):
     REFUSED = "definitive_refusal"
     TRANSIENT = "transient"

@@ -14,7 +14,7 @@ from pathlib import Path
 from filelock import Timeout
 
 from .compute_draft import check_row, field, local, operation, proof, require, undispatched
-from .compute_errors import classify_failure
+from .compute_errors import NO_ACTIVE_RECORD, classify_failure
 from .env_access import _HANDLE, RECHECK_S
 from .errors import BridgeError, redact_text
 from .install_mcp import launcher_command
@@ -229,7 +229,7 @@ def compute_extend(manager, lease, ttl):
             if row is None:
                 out.update(
                     state="refused",
-                    reason="no_active_record",
+                    reason=NO_ACTIVE_RECORD,
                     detail="No active compute lease.",
                     error_class="definitive_refusal",
                     clock_check_scope=CLOCK_CHECK_SCOPE,
@@ -672,7 +672,7 @@ def command(manager, action, worker, *, dry_run=False):
         row = manager.record(worker)
         if row is None:
             state = {"status": "observed", "checkpoint": "refused"}.get(action, "released")
-            out.update(state=state, reason="no_active_record")
+            out.update(state=state, reason=NO_ACTIVE_RECORD)
             return out, int(action == "checkpoint")
         check_row(manager, worker, row)
         out = projection(manager.home, worker, row)
@@ -680,7 +680,7 @@ def command(manager, action, worker, *, dry_run=False):
             with warn_during_command(manager, worker), operation(manager, worker):
                 row = manager.record(worker)
                 if row is None:
-                    out.update(state="refused" if action == "checkpoint" else "released", reason="no_active_record")
+                    out.update(state="refused" if action == "checkpoint" else "released", reason=NO_ACTIVE_RECORD)
                     return out, int(action == "checkpoint")
                 check_row(manager, worker, row)
                 if action == "checkpoint":
@@ -717,7 +717,7 @@ def command(manager, action, worker, *, dry_run=False):
                 return out, 0
             receipt = manager.gc(recheck=worker, compute_only=True)
             if worker in receipt.get("absent", ()):
-                return result(manager.home, worker, state="released", reason="no_active_record"), 0
+                return result(manager.home, worker, state="released", reason=NO_ACTIVE_RECORD), 0
             if worker in receipt.get("released", ()) and manager.record(worker) is None:
                 return result(manager.home, worker, state="released", reason="lease_reconciled"), 0
             out.update(state="pending", reason="cleanup_pending")
