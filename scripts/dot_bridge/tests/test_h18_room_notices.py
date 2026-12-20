@@ -62,7 +62,8 @@ def test_room_batch(tmp_path, rows, push, project):
         assert (result["status"], result["complete"], result.get("error_code")) == ("completed", True, None)
         assert result["text"] == "reply"
     expected = [code for code in rows if code] + [code for code in push if code not in rows]
-    assert result.get("server_notices", []) == expected
+    # Notices are listed first-observed first; here a push and the REST read race, so compare the items.
+    assert sorted(result.get("server_notices", [])) == sorted(expected)
 
 
 @pytest.mark.parametrize("reverse", [False, True])
