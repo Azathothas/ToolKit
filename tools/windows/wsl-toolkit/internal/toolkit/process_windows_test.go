@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"syscall"
 	"testing"
 	"time"
@@ -21,11 +22,19 @@ func TestTreeHelper(t *testing.T) {
 		return
 	}
 	mode := os.Getenv("WTK_TREE_MODE")
-	if mode == "shim" || mode == "orphan" {
+	if mode == "shim" || mode == "orphan" || mode == "exit" {
 		child := exec.Command(os.Args[0], "-test.run=^TestTreeHelper$")
 		child.Env = append(os.Environ(), "WTK_TREE_MODE=leaf")
 		if err := child.Start(); err != nil {
 			t.Fatal(err)
+		}
+		if mode == "exit" {
+			// Exit normally once the test has a handle to the grandchild.
+			var signal [1]byte
+			if _, err := os.Stdin.Read(signal[:]); err != nil {
+				t.Fatal(err)
+			}
+			return
 		}
 		if mode == "orphan" {
 			return
@@ -119,6 +128,31 @@ func TestCancelWindowsTree(t *testing.T) {
 	}
 }
 
+func TestJobCloseReapsChildOfExitedShim(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	c, file := treeCommand(t, ctx, "exit")
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	defer w.Close()
+	c.Stdin = r
+	done := make(chan error, 1)
+	go func() { done <- runProcess(c) }()
+	leaf, _, _ := fixtureHandle(t, file)
+	if _, err := w.Write([]byte{1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if result, err := syscall.WaitForSingleObject(leaf, 3000); err != nil || result != 0 {
+		t.Fatalf("child survived job close: %d %v", result, err)
+	}
+}
+
 func TestDeadAndReusedParent(t *testing.T) {
 	// Leave a real orphan, retaining a handle to its exited parent.
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -140,9 +174,10 @@ func TestDeadAndReusedParent(t *testing.T) {
 		t.Fatal(err)
 	}
 	victim, id, parent := fixtureHandle(t, filepath.Join(dir, "ready"))
-	if parent != dead {
-		t.Fatal("unexpected parent")
+	if parent != dead || !slices.Contains(processChildren()[dead], id) {
+		t.Fatal("the Windows snapshot did not link the orphan to its exited parent")
 	}
+	// Pass only the verified fixture edge into the simulated collision.
 	edges := map[uint32][]uint32{dead: {id}}
 	if err := stopTree(h, dead, edges); !errors.Is(err, os.ErrProcessDone) {
 		t.Fatalf("dead root: %v", err)
