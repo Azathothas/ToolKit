@@ -82,7 +82,11 @@ def references(message: dict[str, Any]) -> tuple[Any, Any, bool]:
 
 def _chained(parent: Any, root: Any, post: str, accepted: set[str]) -> bool:
     # A reply to one of this turn's linked rows, rooted at the post, at one of those rows, or naming no root.
-    return isinstance(parent, str) and parent in accepted and (root is None or root == post or root in accepted)
+    return (
+        isinstance(parent, str)
+        and parent in accepted
+        and (root is None or root == post or (isinstance(root, str) and root in accepted))
+    )
 
 
 def linkage(message: dict[str, Any], post: str, accepted: set[str]) -> str:
@@ -194,6 +198,10 @@ class PushNotice:
 def push_notice(code: str, payload: dict[str, Any], room: str | None = None) -> PushNotice:
     """The notice of one pushed message. `payload` is the message object, or an envelope holding it."""
     message = payload.get("message") if isinstance(payload.get("message"), dict) else payload
+    return _owner_notice(code, message, room)
+
+
+def _owner_notice(code: str, message: dict[str, Any], room: str | None) -> PushNotice:
     mid = message.get("id")
     parent, root, consistent = references(message)
     mid = mid if isinstance(mid, str) and mid.strip() else None
@@ -227,7 +235,7 @@ def envelope_notices(*envelopes: Any, room: str | None = None) -> tuple[PushNoti
             code = notice_code({"server_notice": envelope.get("server_notice")})
         if code:
             owner_room = _room_of(message) or (_room_of(envelope) if message is not envelope else None) or room
-            notice = push_notice(code, message, owner_room)
+            notice = _owner_notice(code, message, owner_room)
             if notice not in out:
                 out.append(notice)
     return tuple(out)
@@ -402,11 +410,11 @@ class TurnEvidence:
             # Receipt items are the earliest observations.
             self._items.setdefault(key, _Item(seq=-1)).prior = code
 
-    def _linked(self, group: _Group, parents: set[str]) -> bool:
+    def _linked(self, copies: tuple[dict[str, Any], ...], parents: set[str]) -> bool:
         # Every tied copy is judged: one linked copy makes the message ours.
-        return any(explicitly_linked(c, self.post, parents) for c in group.copies)
+        return any(explicitly_linked(c, self.post, parents) for c in copies)
 
-    def _closure(self, groups: list[_Group], seeds: set[str], rows: list[bool]) -> set[str]:
+    def _closure(self, groups: list[_Group], seeds: set[str], eligible: list[tuple[dict[str, Any], ...]]) -> set[str]:
         """Every Dot reply or system row linked to the post through explicit references, from `seeds`, in any
         order. Reply text keeps its own, narrower rule (`matches`)."""
         parents = set(seeds)
@@ -414,7 +422,7 @@ class TurnEvidence:
         while changed:
             changed = False
             for index, group in enumerate(groups):
-                if rows[index] and group.mid and group.mid not in parents and self._linked(group, parents):
+                if group.mid and group.mid not in parents and self._linked(eligible[index], parents):
                     parents.add(group.mid)
                     changed = True
         return parents
@@ -484,18 +492,17 @@ class TurnEvidence:
 
         provisional = limit is not None
         prior_linked = self.linked - present
-        evidence = [g.rep.get("role") == "system" or from_dot(g.rep, author_map, dot_name) for g in groups]
+        evidence = [
+            tuple(c for c in g.copies if c.get("role") == "system" or from_dot(c, author_map, dot_name)) for g in groups
+        ]
         firm = self._closure(groups, carried | prior_linked | (set() if provisional else fresh), evidence)
         everything = self._closure(groups, firm | fresh, evidence) if provisional else firm
         pending: list[_Group] = []
         for index, group in enumerate(groups):
-            row = group.rep
-            if not (row.get("role") == "system" or from_dot(row, author_map, dot_name)):
-                continue
             in_range = text.get(index, False)
-            if self._linked(group, firm) or (in_range and not provisional):
+            if self._linked(evidence[index], firm) or (in_range and not provisional):
                 self._observe(group)
-            elif in_range or self._linked(group, everything):
+            elif in_range or self._linked(evidence[index], everything):
                 pending.append(group)
         self.accepted = accepted
         self.linked = firm
@@ -514,7 +521,8 @@ class TurnEvidence:
             key = _message_key(group.mid)
         else:
             created = str(group.rep.get(ROOM_MESSAGE_FIELDS["created_at"]))
-            key = _hash("r:" + created + ":" + json.dumps(sorted(group.codes, key=str)))
+            content = group.rep.get("content") or group.rep.get("text")
+            key = _hash("r:" + json.dumps([created, sorted(group.codes, key=str), content], sort_keys=True))
         self._seen.add(key)
         if key not in self._items and group.codes == {None}:
             return
@@ -583,7 +591,7 @@ def valid_receipt(prior: Any) -> bool:
             isinstance(pair, list) and len(pair) == 2 and all(isinstance(v, str) and v for v in pair)
             for pair in notices
         )
-        and prior.get("refused", False) in (True, False)
+        and isinstance(prior.get("refused", False), bool)
     )
 
 

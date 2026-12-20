@@ -312,20 +312,14 @@ def _notice_copies(row: dict[str, Any]) -> set[str | None]:
     return set(marked) if isinstance(marked, list) else {notice_code(row)}
 
 
-_REFERENCE_KEYS = ("reply_to", "reply_to_message_id", "reply_root_message_id", "root_message_id")
-
-
 def _tie(old: dict[str, Any], row: dict[str, Any]) -> dict[str, Any]:
     """Two copies of one message with the same edit stamp. Keep the first for its text; when the copies
-    disagree on their typed notice or their references, record both notices and keep the other copy so
+    differ (including author, references or typed notice), record both notices and keep the other copy so
     that the room outcome judges each copy's linkage (room_outcome)."""
     first = {k: v for k, v in old.items() if k not in (NOTICE_COPIES, TIED_COPIES)}
     copies = [first, *(c for c in old.get(TIED_COPIES) or () if isinstance(c, dict))]
     clean = {k: v for k, v in row.items() if k not in (NOTICE_COPIES, TIED_COPIES)}
-    same = any(
-        notice_code(c) == notice_code(clean) and all(c.get(k) == clean.get(k) for k in _REFERENCE_KEYS) for c in copies
-    )
-    if same:
+    if clean in copies:
         return old
     return {
         **old,
