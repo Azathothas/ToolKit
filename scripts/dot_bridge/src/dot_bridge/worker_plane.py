@@ -38,7 +38,7 @@ from typing import Any
 from filelock import FileLock, Timeout
 from websockets.exceptions import WebSocketException
 
-from . import dot_limits
+from . import dot_limits, network
 from .analytics import _ensure_private_dir, estimate_tokens
 from .artifacts import FileScope
 from .asb import (
@@ -6003,6 +6003,7 @@ def probe_worker(
     marker = "PROBE-" + secrets.token_hex(4).upper()
     key = "probe:" + secrets.token_hex(8)
     report = ProbeReport(ok=False, requested={"model": model, "effort": effort, "context_window": context_window})
+    phase = "acquire"
     t0 = time.monotonic()
     try:
         session = pool.acquire(
@@ -6018,6 +6019,7 @@ def probe_worker(
         report.timings_ms["acquire"] = int((time.monotonic() - t0) * 1000)
         t1 = time.monotonic()
         # The marker is split so the prompt never contains it literally; only a real reply joins it.
+        phase = "admission"
         head, tail = marker[:9], marker[9:]
         handle = session.start_turn(
             f"Synthetic probe. Reply with only the concatenation of '{head}' and '{tail}', no spaces.",
@@ -6025,6 +6027,7 @@ def probe_worker(
             effort=effort,
         )
         report.timings_ms["admission"] = int((time.monotonic() - t1) * 1000)
+        phase = "turn"
         for _ in handle.events(timeout=timeout):
             pass
         if handle.status not in TERMINAL_TURN_STATES:
@@ -6046,6 +6049,7 @@ def probe_worker(
         report.confirmed["effort_verified"] = evidence != "unverified" and session.confirmed.get("effort") == effort
         if handle.status != TURN_COMPLETED:
             report.error_code, report.error = handle.error_code, handle.error_message
+            report.network_failure = network.failure(getattr(handle, "upstream_error", None), phase)
         report.ok = all(report.checks.values())
     except Exception as exc:
         if isinstance(exc, BridgeError):
@@ -6054,17 +6058,16 @@ def probe_worker(
             report.error_code, report.error = classify_turn_error(exc)
         if isinstance(exc, WorkerUnavailable):
             report.confirmed = {"reasons": exc.reasons}
-        details = getattr(exc, "details", {})
-        if details.get("fault_code") == "upstream_unreachable":
-            report.network_failure = {
-                k: details.get(k)
-                for k in ("fault_code", "upstream", "phase", "address_family", "connect_ms", "remote_turn_created")
-            }
+        report.network_failure = network.failure(exc, phase)
     finally:
         try:
             report.remote_archive = pool.release(key)["remote_archive"]
         except BridgeError as exc:
             report.remote_archive = "failed:" + exc.code
+            if not report.network_failure and (fault := network.failure(exc, "release")):
+                report.ok = False
+                report.network_failure = fault
+                report.error_code, report.error = exc.code, str(exc)
         report.timings_ms["total"] = int((time.monotonic() - t0) * 1000)
     return report
 
@@ -6135,6 +6138,7 @@ def workers_command(
             out["scan"] = pool.last_scan or {"cached": True}
         except BridgeError as exc:
             out["sources_error"] = exc.code
+            out.update(network.failure(exc, "discovery"))
         rows = pool.list_registry(show_ids=show_ids)
         managed = {pool.resolve_key_hash(item["key"]): item for item in rows if item.get("environment") == "managed"}
         for digest, view in _agent_recovery(pool, managed).items():

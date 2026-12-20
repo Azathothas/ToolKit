@@ -23,7 +23,7 @@ from itertools import chain
 from operator import attrgetter
 from typing import Any, TextIO
 
-from . import dot_limits
+from . import dot_limits, network
 from .agent_spec import ERROR_CODES
 from .analytics import (
     ATTEMPT_GROUPS,
@@ -1664,6 +1664,7 @@ def filter_window(
 @dataclass
 class ServerData:
     quota_raw: dict[str, Any] | None = None
+    network_failure: dict = field(default_factory=dict)
     attachments: dict[str, Any] = field(default_factory=dict)
     daily: dict[str, Any] | None = None
     errors: list[str] = field(default_factory=list)
@@ -1684,9 +1685,8 @@ def _fetch_server(backend: Any, args: argparse.Namespace) -> ServerData:
     def call(label: str, fn: Callable[[], Any]) -> Any:
         try:
             return fn()
-        except BridgeError as exc:
-            sd.errors.append(f"{label} unavailable: {type(exc).__name__}")
         except Exception as exc:  # noqa: BLE001 - network faults degrade the panel, never the local report
+            sd.network_failure.update(network.failure(exc))
             sd.errors.append(f"{label} unavailable: {type(exc).__name__}")
         return None
 
@@ -2032,6 +2032,7 @@ def run_usage(
 
             body["cost"] = cost_evidence(pctx.codex_home)
         if server.errors:
+            body.update(server.network_failure)
             body["errors"] = server.errors
             body["status"] = "partial"
         text = json.dumps(body, ensure_ascii=False, indent=2)
@@ -2156,6 +2157,7 @@ def run_usage(
             "totals": {k: v for k, v in total.to_dict(include_calls=detailed).items() if k not in ("key", "label")},
             "pricing": {"tables": book.describe(), "unpriced_models": unpriced},
             "quota": quota,
+            **server.network_failure,
             "warnings": warnings,
         }
         if detailed:

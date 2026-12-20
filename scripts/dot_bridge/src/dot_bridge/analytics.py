@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any
 
 from filelock import FileLock, Timeout
 
+from . import network
 from .agent_spec import ERROR_CODES
 from .errors import FORBIDDEN_MESSAGES, GRPC_NAMES, AsbRpcError, BackendError, BridgeError, ValidationError, redact_text
 from .fileio import atomic_write_text, restrict_to_owner
@@ -1989,6 +1990,7 @@ def component_error(report, field, exc):
         "usage_limit_exceeded",
     }
     report[field] = exc.code if exc.code in public else "backend_error"
+    report.update(network.failure(exc))
     report["status"] = "partial"
     report.setdefault("partial_reasons", []).append(field)
 
