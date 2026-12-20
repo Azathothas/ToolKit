@@ -1362,8 +1362,8 @@ def collect(
         warnings += scan.stats.warnings
         out_sources["codex"] = _stats_dict(scan.stats, profiles=[h.profile for h in homes])
         refusals = [
-            dict(workspace_credits("out_of_workspace_credits"), account=account, observed_at=stamp)
-            for account, stamp in scan.workspace_refusals
+            dict(workspace_credits("out_of_workspace_credits"), member=member_label, observed_at=stamp)
+            for member_label, stamp in scan.workspace_refusals
             if _in_window(stamp, since, until)
         ]
         if refusals:

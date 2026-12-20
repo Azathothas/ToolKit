@@ -664,7 +664,7 @@ def read_codex(homes: list[CodexHome], index: UsageIndex) -> CodexScan:
         files = discover_rollouts(home.codex_home, warnings=stats.warnings)
         keep.update(str(p) for p in files)
         for _path, entry in _scan_files(files, index, parse_rollout, stats, f"codex rollouts ({home.profile})"):
-            refusals.extend((f"Account {number}", stamp) for stamp in entry.get("workspace_refusals", []))
+            refusals.extend((f"Member {number}", stamp) for stamp in entry.get("workspace_refusals", []))
             skey = str(entry.get("session_key") or "")
             route = str(entry.get("route") or "codex")
             for row, digest, cache_known in zip(
