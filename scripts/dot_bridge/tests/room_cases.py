@@ -704,6 +704,7 @@ class Evidence:
         started = bool(accepted) and not waiting
         direct_to = cursor if waiting and cursor and cursor != POST and cursor in accepted else None
         text: list[tuple[Group, bool]] = []
+        window: list[tuple[Group, bool]] = []
         fresh: set[str] = set()
         for g in groups:
             row = g.rep
@@ -711,6 +712,9 @@ class Evidence:
             if not dot and not system:
                 break
             if system and not waiting:
+                # Section 3: a system row inside the reply window is notice evidence, never text.
+                if _text_match(row, accepted, False, None):
+                    window.append((g, limit is None or len(text) < limit))
                 continue
             legacy = waiting and not started
             if _text_match(row, accepted, legacy, direct_to):
@@ -727,7 +731,7 @@ class Evidence:
         provisional = limit is not None
         firm = self._closure(groups, carried | (self.parents - present) | (set() if provisional else fresh))
         everything = self._closure(groups, firm | fresh) if provisional else firm
-        in_text = {id(g): r for g, r in text}
+        in_text = {id(g): r for g, r in text + window}
         pending = []
         for g in groups:
             if not evidence_row(g.rep):

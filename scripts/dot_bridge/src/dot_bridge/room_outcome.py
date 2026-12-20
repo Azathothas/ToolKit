@@ -454,6 +454,10 @@ class TurnEvidence:
             if not dot_row and not system:
                 break
             if system and not waiting:
+                # A system row inside the reply window is this turn's notice evidence, never its text, as an
+                # unreferenced Dot reply or push is (0.1.16 counted it).
+                if matches(row, self.post, accepted, scoped=scoped, legacy_direct=False, direct_to=None):
+                    text[index] = limit is None or len(kept) < limit
                 continue
             legacy = waiting and not scoped and not started
             if matches(row, self.post, accepted, scoped=scoped, legacy_direct=legacy, direct_to=direct_to):

@@ -180,3 +180,32 @@ def test_found_by_a_new_consumer_project_responses_keeps_the_uncertain_code(tmp_
     case = _case([a, b])
     seen = _run(tmp_path, case, ("responses", "project-http"))
     assert seen == {"responses": [("uncertain",)], "project-http": [("uncertain",)]}
+
+
+def _system(rid, code, slot, **extra):
+    row = {"id": rid, "created_at": rc._stamp(1, slot), "role": "system", "message_metadata": {}, **extra}
+    row["content"] = {"type": "notice", "text": rc.SYSTEM_TEXT}
+    if code:
+        row["message_metadata"]["server_notice"] = code
+    return row
+
+
+@pytest.mark.parametrize("variant", ["plain", "dot-account", "raw-messages"])
+def test_found_by_the_release_comparison_a_window_system_notice_refuses(tmp_path, variant):
+    """1801-3581 and 1801-4241: an unreferenced typed system row inside the reply window was ignored, because
+    system rows never supply text and counted only when linked; 0.1.16 refused. It is this turn's evidence,
+    as an unreferenced reply or push is, and its text is still never published."""
+    extra = {"dot-account": {"account_user_id": "u-dot"}, "raw-messages": {"raw_messages": []}}.get(variant, {})
+    case = _case([_row("r1", rc.REPORT), _system("r2", rc.DAILY, 2, reply_to_message_id=None, **extra)])
+    seen = _run(tmp_path, case)
+    for consumer, actual in seen.items():
+        assert actual == rc.expect(case, consumer) == [("daily",)], consumer
+
+
+def test_a_system_notice_after_the_reply_window_stays_outside(tmp_path):
+    """The control: after a user message the same unreferenced system row is not this turn's."""
+    user = {**_row("u1", "a user message", parent=None, slot=2), "account_user_id": "u-me"}
+    case = _case([_row("r1", rc.REPORT), user, _system("r3", rc.DAILY, 3)])
+    seen = _run(tmp_path, case, ("delegate", "project", "messages", "responses", "project-http"))
+    for consumer, actual in seen.items():
+        assert actual == rc.expect(case, consumer) == [("completed", "report")], consumer
