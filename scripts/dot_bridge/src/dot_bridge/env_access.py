@@ -3190,15 +3190,14 @@ def executor_preflight(home, backend, asb, *, target=None, worker=None):
 
             gate = ContainerLock(home)
             if held := gate.holder():
-                label = profile_holder(home, held)
                 if held.get("state") == "stopping":
-                    return {
-                        **result("cloud_env_busy"),
-                        "state": "stopping",
-                        "next_call": "dot_bridge env gc",
-                        "holder": label,
-                    }
-                return {**result("cloud_env_busy", 120), "holder": label}
+                    out = {**result("cloud_env_busy"), "state": "stopping", "next_call": "dot_bridge env gc"}
+                else:
+                    out = result("cloud_env_busy", 120)
+                label = profile_holder(home, held)
+                if label["handle"]:
+                    out["holder"] = label
+                return out
             if left := gate.cooldown_left():
                 return result("cloud_env_busy", left)
             try:
@@ -3222,7 +3221,7 @@ def executor_preflight(home, backend, asb, *, target=None, worker=None):
                 rows = {}
             busy = managed_reservation_status(home, backend, asb, rows)
             out = result("cloud_env_busy", busy["retry_after_s"]) if busy else result()
-            if busy and "holder" in busy:
+            if busy and isinstance(busy.get("holder"), dict) and busy["holder"].get("handle"):
                 out["holder"] = busy["holder"]
             return out
         service = EnvService(asb)

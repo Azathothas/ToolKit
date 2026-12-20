@@ -8,7 +8,7 @@ from test_fix_f import dots, server, tool  # noqa: F401
 
 from dot_bridge import dot_limits, mcp_compute, owned_compute, status, worker_plane
 from dot_bridge.container_lock import ContainerLock, compute_root
-from dot_bridge.env_access import Environments
+from dot_bridge.env_access import Environments, executor_preflight
 
 HANDLE = "env-" + "a" * 32
 
@@ -98,10 +98,12 @@ def test_profile_gate_and_changed_generation(tmp_path, dots):  # noqa: F811
             slot = tool(d, "capabilities", slot_only=True)["structuredContent"]["managed_slot"]
             assert "private" not in str(slot)
             assert slot["holder"] == slots(home, dots.asb)["profile"]
+            preview = executor_preflight(home, dots.backend, dots.asb)
             if generation == "first":
-                assert slot["holder"] == dict(handle="build", profile="current", kind="agent")
+                assert slot["holder"] == preview["holder"] == dict(handle="build", profile="current", kind="agent")
             else:
                 assert slot["holder"]["kind"] == "unverified"
+                assert "holder" not in preview
     finally:
         d.close()
 
