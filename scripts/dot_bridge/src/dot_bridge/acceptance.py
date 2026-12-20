@@ -390,7 +390,7 @@ class StdioRpc:
         except subprocess.TimeoutExpired:
             from .runtime_env import terminate_process_tree
 
-            terminate_process_tree(self.proc.pid)
+            terminate_process_tree(self.proc)
             try:
                 self.proc.wait(timeout=5)
             except subprocess.TimeoutExpired:

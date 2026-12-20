@@ -50,7 +50,7 @@ from .credits import GATEWAY_OPT_IN_KEY, billing_of, refuse_codex_fallback, requ
 from .errors import AuthError, BridgeError, ValidationError
 from .fileio import atomic_replace, atomic_write_text
 from .registry import process as bridge_env
-from .runtime_env import locate_refresh_codex, terminate_process_tree, version_advisories
+from .runtime_env import locate_refresh_codex, terminate_process_tree, version_advisories, windows_start
 
 GATEWAY_PLANES = ("worker", "room", "subagent")
 DEPRECATED_MODES = {"dots-only": "room"}
@@ -1486,7 +1486,7 @@ def _stop_managed(root: Path, record: dict[str, Any]) -> bool:
     if forced:
         pid = record.get("pid")
         if isinstance(pid, int) and pid > 0 and _active(root):
-            terminate_process_tree(pid)
+            terminate_process_tree(pid, started=record.get("process_created"))
         if not _wait_inactive(root, 5.0):
             raise BridgeError("Gateway has not confirmed shutdown.", code="gateway_stop_timeout")
     _clean_stale(root)
@@ -1945,6 +1945,8 @@ def manage(
         with open(log_path, "ab") as log:
             proc, breakaway = _spawn_child(child_argv(home, instance, settings), log, env)
         record.update(pid=proc.pid, job_breakaway=breakaway)
+        if os.name == "nt":
+            record["process_created"] = windows_start(proc.pid)
         atomic_write_text(path, json.dumps(record))
         extra = dict(
             token_refresh=dict(token_refresh, last=load_refresh_report(home)),
@@ -1977,7 +1979,7 @@ def manage(
             (root / f"stop-{instance}").touch()
             if not _wait_inactive(root, STARTUP_STOP_GRACE_SECONDS) or proc.poll() is None:
                 # sys.executable may be a venv launcher with the interpreter as its child: end the tree.
-                terminate_process_tree(proc.pid)
+                terminate_process_tree(proc)
             proc.wait(timeout=5)
         _wait_inactive(root, 5.0)
         path.unlink(missing_ok=True)

@@ -828,26 +828,66 @@ def resolve_iana_timezone(*, tz_env: str | None = None, windows_tz_name: str | N
     return None
 
 
-def terminate_process_tree(pid: int, *, grace_seconds: float = 1.0) -> None:
-    """End a process tree: graceful first, forced after `grace_seconds`.
+def windows_start(pid: int) -> float | None:
+    """Capture a creation time while the caller still knows the process identity."""
+    import psutil
 
-    POSIX: SIGTERM to the process group (or the process), then SIGKILL only if it is still
-    alive when the grace runs out. Windows: `taskkill /T /F` at once. A console-less child
-    cannot be sent CTRL_BREAK from another console, so the graceful channel there is the
-    caller's own (the managed gateway's stop file), tried before this is called.
+    try:
+        return psutil.Process(pid).create_time()
+    except (psutil.Error, OSError):
+        return None
+
+
+def _stop_windows_tree(pid: int, started: float, parent: int | None = None) -> None:
+    import _winapi
+
+    import psutil
+
+    # Hold the same handle across validation, enumeration and termination.
+    # An intervening PID reuse cannot redirect the final call.
+    try:
+        handle = _winapi.OpenProcess(0x1000 | 0x100000 | 1, False, pid)  # query, synchronize, terminate
+    except OSError:
+        return
+    try:
+        proc = psutil.Process(pid)
+        if proc.create_time() != started or (parent is not None and proc.ppid() != parent):
+            return
+        if _winapi.WaitForSingleObject(handle, 0) != _winapi.WAIT_TIMEOUT:
+            return
+        try:
+            for child in proc.children():
+                if _winapi.WaitForSingleObject(handle, 0) != _winapi.WAIT_TIMEOUT:
+                    return
+                born = child.create_time()
+                if born > started:
+                    _stop_windows_tree(child.pid, born, pid)
+        except (psutil.Error, OSError):
+            pass  # The verified root can still be stopped.
+        _winapi.TerminateProcess(handle, 1)
+    except (psutil.Error, OSError):
+        pass  # Already gone or inaccessible.
+    finally:
+        _winapi.CloseHandle(handle)
+
+
+def terminate_process_tree(
+    target: int | subprocess.Popen, *, grace_seconds: float = 1.0, started: float | None = None
+) -> None:
+    """End an owned child or a process whose creation time was recorded.
+
+    POSIX retains its process-group grace period. On Windows the caller tries
+    its graceful channel first, then supplies a Popen (which pins the PID) or
+    the creation time captured when identifying a process outside this call.
     """
+    pid = target if isinstance(target, int) else target.pid
     if pid <= 0:
         return
     if os.name == "nt":
-        try:
-            subprocess.run(
-                ["taskkill", "/PID", str(pid), "/T", "/F"],
-                capture_output=True,
-                timeout=5,
-                check=False,
-            )
-        except (OSError, subprocess.SubprocessError):
-            pass  # already gone, or taskkill missing: nothing more this function can do
+        if not isinstance(target, int):
+            started = windows_start(pid)
+        if started is not None:
+            _stop_windows_tree(pid, started)
         return
     killpg = getattr(os, "killpg", None)
     getpgid = getattr(os, "getpgid", None)
@@ -935,7 +975,7 @@ def run_subprocess_tree_safe(
         stdout, stderr = proc.communicate(input=input_text, timeout=timeout)
         return subprocess.CompletedProcess(args, proc.returncode, stdout, stderr)
     except subprocess.TimeoutExpired:
-        terminate_process_tree(proc.pid)
+        terminate_process_tree(proc)
         try:
             proc.kill()
         except OSError:

@@ -31,7 +31,7 @@ from typing import Any
 
 from .errors import BridgeError, ValidationError, redact_text
 from .exec_recorder import EXEC_LOG_PREFIX, EXEC_LOG_SUFFIX, MAX_TEXT_PREVIEW_BYTES, decode_file_uri
-from .runtime_env import terminate_process_tree
+from .runtime_env import terminate_process_tree, windows_start
 
 MAX_EVENTS_PER_READ = 25_000
 MAX_COMMAND_OUTPUT_CHARS = 32 * 1024
@@ -598,10 +598,10 @@ def _read_windows_process_env(pid: int) -> dict[str, str] | None:
         k32.CloseHandle(h_void)
 
 
-def _scan_windows_proc_env(thread_id: str, tool_call_id: str | None, excluded_pids: set[int]) -> list[int]:
+def _scan_windows_proc_env(thread_id: str, tool_call_id: str | None, excluded_pids: set[int]) -> dict[int, float]:
     if os.name != "nt":
-        return []
-    matched: list[int] = []
+        return {}
+    matched: dict[int, float] = {}
     try:
         psapi = ctypes.WinDLL("psapi", use_last_error=True)
         psapi.EnumProcesses.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32)]
@@ -609,11 +609,14 @@ def _scan_windows_proc_env(thread_id: str, tool_call_id: str | None, excluded_pi
         pids = (ctypes.c_uint32 * 4096)()
         needed = ctypes.c_uint32(0)
         if not psapi.EnumProcesses(ctypes.byref(pids), ctypes.sizeof(pids), ctypes.byref(needed)):
-            return []
+            return {}
         count = needed.value // ctypes.sizeof(ctypes.c_uint32)
         for i in range(count):
             pid = int(pids[i])
             if pid <= 4 or pid in excluded_pids:
+                continue
+            started = windows_start(pid)
+            if started is None:
                 continue
             env_map = _read_windows_process_env(pid)
             if not env_map:
@@ -621,7 +624,7 @@ def _scan_windows_proc_env(thread_id: str, tool_call_id: str | None, excluded_pi
             if env_map.get("CODEX_THREAD_ID") == thread_id and (
                 tool_call_id is None or env_map.get("CODEX_TOOL_CALL_ID") == tool_call_id
             ):
-                matched.append(pid)
+                matched[pid] = started
     except Exception:
         return matched
     return matched
@@ -672,7 +675,8 @@ def find_and_kill_dot_processes(
             pass
 
     if os.name == "nt":
-        pids = _scan_windows_proc_env(tid, tcid, excluded)
+        starts = _scan_windows_proc_env(tid, tcid, excluded)
+        pids = list(starts)
     else:
         pids = _scan_linux_proc_env(tid, tcid, excluded)
 
@@ -681,7 +685,10 @@ def find_and_kill_dot_processes(
     if not dry_run:
         for pid in pids:
             try:
-                terminate_process_tree(pid)
+                if os.name == "nt":
+                    terminate_process_tree(pid, started=starts[pid])
+                else:
+                    terminate_process_tree(pid)
                 killed.append(pid)
             except Exception as exc:
                 errors.append(f"pid={pid}: {redact_text(str(exc))}")

@@ -125,7 +125,7 @@ def _sandbox():
 def _stop(proc):
     try:
         if proc.poll() is None:
-            terminate_process_tree(proc.pid)
+            terminate_process_tree(proc)
         try:
             proc.wait(timeout=3)
         except TimeoutExpired:
