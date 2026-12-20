@@ -47,6 +47,7 @@ class Socket:
         self._q: collections.deque[ws.PushEvent] = collections.deque()
         self._cond = threading.Condition()
         self._idle = False
+        self.barrier_error: str | None = None
         self._rev = 0
 
     def put(self, *events: ws.PushEvent) -> None:
@@ -79,7 +80,11 @@ class Socket:
 
     def settled(self, timeout: float = 2.0) -> None:
         with self._cond:
-            self._cond.wait_for(lambda: self._idle and not self._q, timeout)
+            if not self._cond.wait_for(lambda: self._idle and not self._q, timeout):
+                self.barrier_error = (
+                    f"Reader did not settle within {timeout}s: pending={len(self._q)}, idle={self._idle}"
+                )
+                raise AssertionError(self.barrier_error)
 
     def ready(self) -> None:
         self.put(ws.PushEvent(f"calpico-room-live:{rc.ROOM}", ws.EV_LIVE_READY, rc.ROOM, {}, subscription_id="sub-1"))
@@ -391,7 +396,12 @@ class Drivers:
                 managers[step["run"]] = self._consumer(room, consumer)
             target = managers[step["run"]]
             target.ws_client = sock
-            results.append(self._invoke(home, room, target, consumer, key))
+            try:
+                results.append(self._invoke(home, room, target, consumer, key))
+            finally:
+                # Managers and gateways can translate a backend exception into an ordinary failed result.
+                if sock.barrier_error:
+                    raise AssertionError(f"{consumer} {case['id']}: {sock.barrier_error}")
         return results
 
     def _consumer(self, room: Room, consumer: str) -> Any:

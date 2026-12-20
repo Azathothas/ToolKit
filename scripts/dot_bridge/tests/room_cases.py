@@ -109,8 +109,10 @@ def _set_refs(rng: random.Random, msg: dict[str, Any], targets: list[str]) -> No
     parent_kind = _pick(
         rng, [("post", 34), ("absent", 30), ("other", 9), ("row", 20), ("number", 2), ("contradiction", 3), ("list", 2)]
     )
-    root_kind = _pick(rng, [("absent", 58), ("post", 26), ("other", 5), ("row", 5), ("null", 6)])
-    values = {"post": POST, "other": OTHER, "number": 5, "list": ["x"]}
+    root_kind = _pick(
+        rng, [("absent", 58), ("post", 26), ("other", 1), ("list", 2), ("object", 2), ("row", 5), ("null", 6)]
+    )
+    values = {"post": POST, "other": OTHER, "number": 5, "list": ["x"], "object": {"target": OTHER}}
 
     def target(kind: str) -> Any:
         if kind == "row":
@@ -350,13 +352,13 @@ def _mutations(
 def generate(seed: int, count: int) -> list[dict[str, Any]]:
     """`count` deterministic cases for `seed`."""
     rng = random.Random(seed)
+    # Preserve the seeded histories while drawing the new failed-retry cancellation dimension.
+    retry_cancel = random.Random(f"{seed}:retry-cancel")
     cases = []
     for index in range(count):
         rows = _rows(rng)
         page = None if rng.random() < 0.6 else rng.randint(1, 3)
         steps: list[dict[str, Any]] = [{"run": 0, "fail": _failure(rng, rows, page), "cancel": rng.random() < 0.05}]
-        if steps[0]["fail"]:
-            steps[0]["cancel"] = False
         keyed = rng.random() < 0.6
         if keyed and rng.random() < 0.55:
             current = copy.deepcopy(rows)
@@ -365,7 +367,11 @@ def generate(seed: int, count: int) -> list[dict[str, Any]]:
                     ops, current = _mutations(rng, current, rows)
                     steps.append({"mutate": ops})
                 fail = _failure(rng, current, page)
-                retry = {"run": rng.randint(0, 1), "fail": fail, "cancel": not fail and rng.random() < 0.04}
+                retry = {
+                    "run": rng.randint(0, 1),
+                    "fail": fail,
+                    "cancel": (retry_cancel if fail else rng).random() < 0.04,
+                }
                 if rng.random() < 0.25:
                     retry["frames"] = _frames(rng, current)
                 steps.append(retry)
@@ -539,7 +545,7 @@ class Group:
         self.mid = mid
 
     def linked(self, parents: set[str]) -> bool:
-        return any(linked(c, parents) for c in self.tied)
+        return any(evidence_row(c) and linked(c, parents) for c in self.tied)
 
 
 def read_groups(raw: list[dict[str, Any]]) -> list[Group]:
@@ -677,7 +683,7 @@ class Evidence:
         return self.items[key]
 
     def observe(self, g: Group) -> None:
-        key = _key(g.mid, g.rep.get("created_at"), sorted(g.codes, key=str))
+        key = _key(g.mid, g.rep.get("created_at"), g.rep.get("content"), sorted(g.codes, key=str))
         if key not in self.items and g.codes == {None}:
             return
         self._item(key)["reads"].append((g.stamp, g.codes))
@@ -692,7 +698,7 @@ class Evidence:
         while changed:
             changed = False
             for g in groups:
-                if g.mid and g.mid not in parents and evidence_row(g.rep) and g.linked(parents):
+                if g.mid and g.mid not in parents and g.linked(parents):
                     parents.add(g.mid)
                     changed = True
         return parents
@@ -741,8 +747,6 @@ class Evidence:
         in_text = {id(g): r for g, r in text + window}
         pending = []
         for g in groups:
-            if not evidence_row(g.rep):
-                continue
             in_range = in_text.get(id(g), False)
             if g.linked(firm) or (in_range and not provisional):
                 self.observe(g)
@@ -835,7 +839,7 @@ def _signature(groups: list[Group]) -> str:
             answer_row(g.rep),
             row_text(g.rep),
             notice_code(g.rep),
-            g.rep.get("reply_to") if isinstance(g.rep.get("reply_to"), dict) else None,
+            g.rep.get("reply_to") if isinstance(g.rep.get("reply_to"), dict) and g.rep["reply_to"] else None,
         ]
         for g in groups
     ]
@@ -891,6 +895,8 @@ def _fresh(
         if raw:
             ev.read(raw)
         kind, _notices, receipt = ev.outcome()
+        if cancelled:
+            return {"result": ("cancelled",), "refused": kind == "refused", "receipt": receipt}
         if kind == "refused":
             return {"result": ("daily",), "refused": True, "receipt": receipt}
         return {"result": ("failed",), "error": "timeout" if failed == 504 else "backend"}
@@ -955,8 +961,9 @@ def _keyed_run(
             ev.read(raw, limit=receipt["count"])
         kind, _n, notices = ev.outcome()
         if kind == "refused":
-            return {"result": ("daily",)}, {**receipt, "refused": True, "notices": {**receipt["notices"], **notices}}
-        return {"result": ("failed",)}, receipt
+            receipt = {**receipt, "refused": True, "notices": {**receipt["notices"], **notices}}
+        result = "cancelled" if cancelled else "daily" if kind == "refused" else "failed"
+        return {"result": (result,)}, receipt
     text = ev.read(raw, limit=receipt["count"])[: receipt["count"]]
     if len(text) == receipt["count"] and _signature(text) == receipt["sig"]:
         ev.confirm()
@@ -1089,6 +1096,16 @@ def coverage(cases: list[dict[str, Any]]) -> dict[str, int]:
         add("read failure 504", any(s.get("fail") and s["fail"][1] == 504 for s in runs))
         add("read failure 502", any(s.get("fail") and s["fail"][1] == 502 for s in runs))
         add("read failure after page one", any(s.get("fail") and s["fail"][0] > 0 for s in runs))
+        add("cancelled failed read", any(s.get("cancel") and s.get("fail") for s in runs))
+        roots = [
+            obj.get(k)
+            for r in rows
+            for obj in (r, r.get("reply_to"))
+            if isinstance(obj, dict)
+            for k in ("root_message_id", "reply_root_message_id")
+        ]
+        for typ in (list, dict):
+            add(f"{typ.__name__} root", any(isinstance(root, typ) and root for root in roots))
         add("cancellation", any(s.get("cancel") for s in runs))
         add("keyed", case["keyed"])
         add("keyed retries", len(runs) > 1)

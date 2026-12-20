@@ -69,7 +69,7 @@ def test_generator_covers_every_dimension():
     coverage = rc.coverage(cases)
     # Each dimension occurs in at least 2% of the CI cases (deleted copies and late-page failures, which
     # need two rows of one ID or two pages, in at least 0.5%).
-    rare = {"deleted copy", "read failure after page one"}
+    rare = {"deleted copy", "read failure after page one", "cancelled failed read"}
     thin = {k: v for k, v in coverage.items() if v < (100 if k in rare else 400)}
     assert len(coverage) >= 50 and not thin, thin
 
