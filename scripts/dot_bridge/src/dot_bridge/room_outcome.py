@@ -444,7 +444,8 @@ class TurnEvidence:
         accepted = set(carried)
         # A waiting reader searches past other threads until its first reply of this wait (0.1.16).
         started = bool(accepted) and not waiting
-        direct_to = cursor if waiting and cursor and cursor != self.post and cursor in accepted else None
+        # The read position is an accepted reply of this turn even when an overlapping page delivers it again.
+        direct_to = cursor if waiting and cursor and cursor != self.post and cursor in self.accepted else None
         dot_rows = [answer_row(g.rep, author_map, dot_name, from_dot) for g in groups]
         kept: list[dict[str, Any]] = []
         text: dict[int, bool] = {}
@@ -460,6 +461,9 @@ class TurnEvidence:
                 # unreferenced Dot reply or push is (0.1.16 counted it).
                 if matches(row, self.post, accepted, scoped=scoped, legacy_direct=False, direct_to=None):
                     text[index] = limit is None or len(kept) < limit
+                    if text[index] and group.mid:
+                        # Like an unreferenced reply in the window, it is a row a chained notice may name.
+                        fresh.add(group.mid)
                 continue
             legacy = waiting and not scoped and not started
             if matches(row, self.post, accepted, scoped=scoped, legacy_direct=legacy, direct_to=direct_to):
@@ -471,7 +475,8 @@ class TurnEvidence:
                     started = True
                     if in_range and group.mid:
                         accepted.add(group.mid)
-                        fresh.add(group.mid)
+                if in_range and group.mid:
+                    fresh.add(group.mid)
                 continue
             # A waiting reader can encounter another thread before its first reply.
             if dot_row and not (waiting and not started):

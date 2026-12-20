@@ -211,15 +211,19 @@ def test_a_system_notice_after_the_reply_window_stays_outside(tmp_path):
         assert actual == rc.expect(case, consumer) == [("completed", "report")], consumer
 
 
-@pytest.mark.parametrize("shape", ["system-parent", "turn-root", "rootless-in-our-thread"])
+@pytest.mark.parametrize("shape", ["system-parent", "turn-root", "rootless-in-our-thread", "window-system-parent"])
 def test_found_by_the_release_comparison_a_daily_linked_into_this_turn_refuses(tmp_path, shape):
-    """1801-77, 1801-1502 and 1801-2309: 0.1.16's coordinator took any reply to its read position. A daily
+    """1801-77, 1801-1502, 1801-2309 and 1801-1750: 0.1.16's coordinator took any reply to its read position. A daily
     that replies to a system row answering our post (with our post as root), replies to our reply with
-    another of our replies as root, or names our reply as root without a parent, links explicitly into
-    this turn: every path refuses."""
+    another of our replies as root, names our reply as root without a parent, or replies to a system row
+    inside the reply window, links explicitly into this turn: every path refuses."""
     if shape == "system-parent":
         rows = [_row("r1", rc.REPORT), _system("s1", None, 2, reply_to_message_id=rc.POST)]
         rows.append(_row("r3", "daily", parent="s1", code=rc.DAILY, slot=3, reply_root_message_id=rc.POST))
+    elif shape == "window-system-parent":
+        # 1801-1750: a daily replying to an unreferenced system row inside the reply window.
+        rows = [_row("r1", rc.REPORT), _system("s1", None, 2, reply_to_message_id="")]
+        rows.append(_row("r3", "daily", parent="s1", code=rc.DAILY, slot=3))
     elif shape == "rootless-in-our-thread":
         rows = [_row("r1", "progress"), _row("r2", rc.REPORT, parent=None, code=rc.DAILY, reply_root_message_id="r1")]
     else:
@@ -232,3 +236,13 @@ def test_found_by_the_release_comparison_a_daily_linked_into_this_turn_refuses(t
     seen = _run(tmp_path, case)
     for consumer, actual in seen.items():
         assert actual == rc.expect(case, consumer) == [("daily",)], consumer
+
+
+def test_found_by_the_release_comparison_the_cursor_rule_survives_a_repeated_cursor_row(tmp_path):
+    """1804-181: an overlapping read delivered the coordinator's read position again, which dropped the rule
+    that takes a direct reply to it; the unreferenced daily after that reply was then never read."""
+    rows = [_row("r1", "text 1"), _row("r1", "text 1"), _row("r2", "text 2", parent=None, slot=2)]
+    rows[2]["reply_to"] = {"message_id": "r1"}
+    rows.append(_row("r3", "daily", parent=None, code=rc.DAILY, slot=3))
+    case = _case(rows)
+    assert _run(tmp_path, case, ("dots",)) == {"dots": [("daily",)]} and rc.expect(case, "dots") == [("daily",)]

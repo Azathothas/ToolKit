@@ -706,7 +706,7 @@ class Evidence:
         carried = self.accepted - present
         accepted = set(carried)
         started = bool(accepted) and not waiting
-        direct_to = cursor if waiting and cursor and cursor != POST and cursor in accepted else None
+        direct_to = cursor if waiting and cursor and cursor != POST and cursor in self.accepted else None
         text: list[tuple[Group, bool]] = []
         window: list[tuple[Group, bool]] = []
         fresh: set[str] = set()
@@ -719,6 +719,8 @@ class Evidence:
                 # Section 3: a system row inside the reply window is notice evidence, never text.
                 if _text_match(row, accepted, False, None):
                     window.append((g, limit is None or len(text) < limit))
+                    if window[-1][1] and g.mid:
+                        fresh.add(g.mid)
                 continue
             legacy = waiting and not started
             if _text_match(row, accepted, legacy, direct_to):
@@ -728,7 +730,8 @@ class Evidence:
                     started = True
                     if in_range and g.mid:
                         accepted.add(g.mid)
-                        fresh.add(g.mid)
+                if in_range and g.mid:
+                    fresh.add(g.mid)
                 continue
             if dot and not (waiting and not started):
                 break
