@@ -156,11 +156,16 @@ def _digest(exclude=()):
     return hashlib.sha256(json.dumps(inventory, sort_keys=True).encode()).hexdigest()
 
 
+# A new compute configuration is published by `create`, so it gets the same guest bake and manifest as a guarded
+# update; without it the first lease is refused until `cloudenv update` (CMP-38).
+GUEST_BAKE_VERBS = frozenset({"create", "update", "verify"})
+
+
 @contextmanager
 def requested(args):
     folder = getattr(args, "guest_inbox", None)
     dedicated = (
-        getattr(args, "cloudenv_verb", None) in {"update", "verify"}
+        getattr(args, "cloudenv_verb", None) in GUEST_BAKE_VERBS
         and compute_config_name(getattr(args, "config_name", None))
         and not getattr(args, "no_wait", False)
     )
@@ -168,10 +173,10 @@ def requested(args):
         yield
         return
     require(
-        args.cloudenv_verb in {"update", "verify"}
+        args.cloudenv_verb in GUEST_BAKE_VERBS
         and compute_config_name(args.config_name)
         and not getattr(args, "no_wait", False),
-        "A guest inbox requires a waited update of a dedicated dot-bridge compute configuration.",
+        "A guest inbox requires a waited create or update of a dedicated dot-bridge compute configuration.",
     )
     token = _active.set(inputs(Path(folder) if folder is not None else None))
     directory = _folder.set(str(Path(folder).resolve()) if folder is not None else None)

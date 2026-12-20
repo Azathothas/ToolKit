@@ -52,7 +52,7 @@ from typing import Any
 from filelock import FileLock, Timeout
 
 from .distribution import resource
-from .errors import AsbRpcError, BridgeError, CloudEnvBusyError, ValidationError
+from .errors import AsbRpcError, BridgeError, CloudEnvBusyError, ValidationError, redact_text
 from .install_mcp import launcher_command
 from .registry import process as bridge_env
 from .upstream import current_deadline, request_deadline
@@ -1344,11 +1344,88 @@ def guest_manifest(env, environment_id, *, expected=None, prior_recipe=None, rel
         argv.append(expected)
         if prior_recipe and not prior_recipe[1]:
             argv.append("plain-v1")
-    result = env.execute(environment_id, argv, cwd="/workspace", timeout_ms=180000)
+    # Verification runs the same approved program inside a wrapper that does not depend on directory order and
+    # names what changed when it refuses (CMP-38). It is still the one read-only call.
+    run = argv if expected is None else [*argv[:4], MANIFEST_VERIFY, *argv[4:]]
+    result = env.execute(environment_id, run, cwd="/workspace", timeout_ms=180000)
     actual = result["stdout"].strip()
     if result.get("exit_code") != 0 or not _HEX64.fullmatch(actual) or (expected is not None and actual != expected):
-        raise CloudEnvConfigError("Snapshot executable or manifest verification failed.")
+        detail = _manifest_difference(result.get("stderr")) if expected is not None else ""
+        raise CloudEnvConfigError("Snapshot executable or manifest verification failed." + detail)
     return actual
+
+
+# The bake walks installation trees with os.walk, whose order follows the filesystem's directory listing. A tree
+# reached through a symlinked directory (~/.local/opt/go -> go-1.27.5) is recorded under whichever name came first,
+# and a snapshot restores directories in a different order than the fresh build container listed them. That made
+# the first lease of every newly created configuration fail verification (CMP-38). This wrapper runs the approved
+# program unchanged; only when it reports a mismatch does it compare again with installation-tree entries keyed by
+# their resolved target, bytes, link and mode instead of by the alias they were walked through. Named entries (tool
+# lookups, guest inputs, system files) must still match exactly, as must the manifest's own digest. On a refusal it
+# reports the differing entries by installation directory and field name only, never digests or contents.
+MANIFEST_VERIFY = r"""
+import hashlib,json,sys
+source=sys.argv[1]
+sys.argv=["-c",*sys.argv[2:]]
+scope={"__name__":"compute_manifest"}
+def split(entries):
+    # Installation-tree entries are keyed by their resolved target; named entries keep their names.
+    named,tree={},{}
+    for key,value in entries.items():
+        if key.startswith("/") and isinstance(value,list) and len(value)>=4 and value[2]==key:
+            tree.setdefault(value[0],[]).append([value[1],*value[3:]])
+        else:
+            named[key]=value
+    return named,{k:sorted(v,key=json.dumps) for k,v in tree.items()}
+def refuse(reason,expected,files):
+    groups={}
+    if isinstance(expected,dict) and isinstance(files,dict):
+        for kind,fields,(before_all,after_all) in (
+            ("named",("target","digest","path","link","mode","uid","gid"),(split(expected)[0],split(files)[0])),
+            ("tree",("digest","link","mode","uid","gid"),(split(expected)[1],split(files)[1]))):
+            for key in sorted(set(before_all)|set(after_all)):
+                before,after=before_all.get(key),after_all.get(key)
+                if before==after: continue
+                if before is None: how="new"
+                elif after is None: how="missing"
+                else:
+                    pair=(before[0],after[0]) if kind=="tree" else (before,after)
+                    how=",".join(f for f,x,y in zip(fields,*pair) if x!=y) or "count"
+                where="/".join(key.split("/")[:6]) if key.startswith("/") else key
+                groups[(where,how)]=groups.get((where,how),0)+1
+    found=[f"{w} ({h}, {n} file{'s' if n>1 else ''})" for (w,h),n in sorted(groups.items(),key=lambda i:-i[1])]
+    print("manifest-difference: "+json.dumps({"reason":reason[:160],"entries":found[:4],"count":len(found)}),
+          file=sys.stderr)
+    sys.exit(1)
+try:
+    exec(compile(source,"compute-manifest","exec"),scope)
+except SystemExit as stop:
+    expected,files=scope.get("expected_files"),scope.get("files")
+    if (str(stop.code)!="compute manifest mismatch" or scope.get("mode")!="verify"
+            or not isinstance(expected,dict) or not isinstance(files,dict)):
+        refuse(str(stop.code),expected,files)
+    if split(expected)!=split(files):
+        refuse(str(stop.code),expected,files)
+    print(hashlib.sha256(scope["data"]).hexdigest())
+"""
+
+
+def _manifest_difference(stderr):
+    """The refusal's own report of what changed since the bake, or nothing (the diagnosis never replaces it)."""
+    try:
+        line = next(
+            line for line in reversed(str(stderr or "").splitlines()) if line.startswith("manifest-difference: ")
+        )
+        data = json.loads(line.removeprefix("manifest-difference: "))
+        entries = [redact_text(str(entry))[:160] for entry in data["entries"]][:4]
+        reason = redact_text(str(data["reason"]))[:160]
+        count = int(data["count"])
+    except (StopIteration, ValueError, KeyError, TypeError):
+        return ""
+    if not entries:
+        return f" The lease manifest check reported: {reason}."
+    more = f" and {count - len(entries)} more" if count > len(entries) else ""
+    return f" Changed since the bake: {'; '.join(entries)}{more}."
 
 
 _UPDATE_CALL = re.compile(r"`?(?:dot_bridge )?cloudenv (update|verify)\b`?(?!`? --config-name| offered)")
