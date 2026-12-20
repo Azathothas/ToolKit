@@ -469,6 +469,46 @@ def _view_row(folder: Path, key: str) -> Any:
         return None
 
 
+def _valid_row(row: Any) -> bool:
+    def digest(value: Any) -> bool:
+        return isinstance(value, str) and len(value) == 64 and all(c in "0123456789abcdef" for c in value)
+
+    if not room_outcome.valid_receipt(row) or "parent" not in row:
+        return False
+    if row["parent"] is not None and not digest(row["parent"]):
+        return False
+    count = row.get("count")
+    if type(count) is not int or count < 0:
+        return False
+    if "dispatching" in row:
+        return (
+            row["dispatching"] is True
+            and "post" not in row
+            and count == 0
+            and row.get("replies") == _digest(None)
+            and not row.get("refused")
+        )
+    if not digest(row.get("post")):
+        return False
+    replies = row.get("replies")
+    if count:
+        return digest(replies)
+    # Earlier writers used the empty digest even for a zero-count refusal.
+    return replies == _digest(None) or (row.get("refused") is True and replies == REFUSED_RANGE)
+
+
+def _read_shard(path: Path, key: str) -> dict[str, Any]:
+    shard = json.loads(path.read_text(encoding="utf8"))
+    if (
+        type(shard["version"]) is not int
+        or shard["version"] != 1
+        or shard["key"] != key
+        or not _valid_row(shard["row"])
+    ):
+        raise ValueError("Invalid room receipt")
+    return shard["row"]
+
+
 class _ReplyJournal:
     """Private proof of keyed reply ranges. Access only under the profile's room lock."""
 
@@ -485,17 +525,14 @@ class _ReplyJournal:
                 raise RoomSendUncertainError("Cannot verify prior room receipts.") from None
         if self.shard is not None:
             try:
-                shard = json.loads(self.shard.read_text(encoding="utf8"))
-                if shard["version"] != 1 or shard["key"] != self.key or not isinstance(shard["row"], dict):
-                    raise ValueError
-                self.rows[self.key] = shard["row"]
+                self.rows[self.key] = _read_shard(self.shard, self.key)
             except FileNotFoundError:
                 pass
             except (OSError, ValueError, TypeError, KeyError, RecursionError):
                 # An unreadable receipt cannot show that a refusal is absent. The verified rolling view can
                 # still show one: a saved refusal is final, so it decides. Anything else stays uncertain.
                 row = self.rows.get(self.key)
-                if not (isinstance(row, dict) and row.get("refused") is True):
+                if not (_valid_row(row) and row.get("refused") is True):
                     raise RoomSendUncertainError("Cannot verify this room receipt.") from None
         self.replaying = self.key in self.rows
         if parent and self.replaying != parent.replayed:
@@ -726,16 +763,19 @@ def saved_refusal(backend: Any, room_id: str, idempotency_key: str) -> str:
     for post_token in (token, correction_token(token)):
         key = _digest([room_id, post_token])
         try:
-            row = json.loads((folder / "room-replies" / (key + ".json")).read_text(encoding="utf8"))["row"]
+            row = _read_shard(folder / "room-replies" / (key + ".json"), key)
         except FileNotFoundError:
             row = _view_row(folder, key)
         except (OSError, ValueError, TypeError, KeyError, RecursionError):
             row = _view_row(folder, key)
-            if not (isinstance(row, dict) and row.get("refused") is True):
+            if not (_valid_row(row) and row.get("refused") is True):
                 verdict = UNKNOWN
                 continue
-        if isinstance(row, dict) and row.get("refused") is True:
-            return REFUSED
+        if row is not None:
+            if not _valid_row(row) or row.get("dispatching"):
+                verdict = UNKNOWN
+            elif row.get("refused") is True:
+                return REFUSED
     return verdict
 
 

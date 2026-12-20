@@ -95,7 +95,8 @@ def test_unreadable_receipt_never_shares_a_cached_completion(tmp_path, path):
     assert len(room.posts) == 1
 
 
-def test_unreadable_receipt_without_a_saved_refusal_is_unknown(tmp_path):
+@pytest.mark.parametrize("damage", ["truncated", "wrong-key", "bad-version", "empty-row", "bad-count", "bad-notices"])
+def test_unreadable_receipt_without_a_saved_refusal_is_unknown(tmp_path, damage):
     room = FakeRoom(tmp_path)
     sock = ScriptedWs()
     mgr = _manager(room, sock)
@@ -110,7 +111,18 @@ def test_unreadable_receipt_without_a_saved_refusal_is_unknown(tmp_path):
     assert _invoke(tmp_path, "delegate", room, sock, key="k", manager=mgr) is None
     assert delegate.saved_refusal(room, ROOM, "k") == delegate.CLEAR
     (shard,) = (tmp_path / ".dot_bridge" / "room-replies").glob("*.json")
-    shard.write_text("{")
+    envelope = json.loads(shard.read_bytes())
+    if damage == "wrong-key":
+        envelope["key"] = "other"
+    elif damage == "bad-version":
+        envelope["version"] = True
+    elif damage == "empty-row":
+        envelope["row"] = {}
+    elif damage == "bad-count":
+        envelope["row"]["count"] = -1
+    elif damage == "bad-notices":
+        envelope["row"]["notices"] = None
+    shard.write_text("{" if damage == "truncated" else json.dumps(envelope))
     assert delegate.saved_refusal(room, ROOM, "k") == delegate.UNKNOWN
     # The caching manager takes the receipt path, which cannot verify the receipt: a typed failure.
     sock.ready()
