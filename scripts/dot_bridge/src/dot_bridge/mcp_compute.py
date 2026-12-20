@@ -162,7 +162,7 @@ def http_owner(dispatcher, ctx):
     return scope
 
 
-def visible_leases(dispatcher, ctx):
+def visible_leases(dispatcher, ctx, *, home=None):
     """Use the request scope, never the identity of a cached diagnostics team."""
     from .slot_holders import profile_visible_leases
 
@@ -171,7 +171,7 @@ def visible_leases(dispatcher, ctx):
         owner = http_owner(dispatcher, ctx) if http else dispatcher._stdio_owner
     except BridgeError:
         return set()
-    home = ctx.profile_ctx.codex_home
+    home = home or ctx.profile_ctx.codex_home
     handles = set() if http else profile_visible_leases(home)
     with dispatcher._team_lock:
         owners = _owners(dispatcher)
@@ -184,23 +184,15 @@ def visible_leases(dispatcher, ctx):
 
 
 def scope_capability_holders(dispatcher, ctx, result):
-    from .slot_holders import unknown_holder
+    from .slot_holders import scoped_quota, visible_holder
 
+    http = ctx.http_client is not None
     owned = visible_leases(dispatcher, ctx)
-
-    def visible(label):
-        if ctx.http_client is None and label.get("kind") not in ("draft", "fork"):
-            return label
-        if label.get("handle") in owned and label.get("kind") in ("draft", "fork"):
-            return dict(label, profile="current") if ctx.http_client is not None else label
-        return unknown_holder()
-
     slot = result.get("managed_slot", {})
     if "holder" in slot:
-        slot["holder"] = visible(slot["holder"])
-    quota = result.get("quota", {})
-    if "holders" in quota:
-        quota["holders"] = [visible(label) for label in quota["holders"]]
+        result["managed_slot"] = dict(slot, holder=visible_holder(slot["holder"], owned, http=http))
+    if "quota" in result:
+        result["quota"] = scoped_quota(result["quota"], owned, http=http)
 
 
 def require_http_session(dispatcher, handler):
@@ -410,17 +402,13 @@ def _listing(report, code, *, verbose, http, owned, scope_stdio=False):
             ],
             "error_count": len(report.get("errors") or {}),
         }
-        from .slot_holders import unknown_holder
+        from .slot_holders import visible_holder
 
         occupied = []
         for row in rows:
             if row.get("kind") != "slot" or not row.get("holder"):
                 continue
-            label = row["holder"]
-            visible = label.get("kind") in ("draft", "fork") and label.get("handle") in owned
-            occupied.append(
-                dict(state=row.get("state"), holder=dict(label, profile="current") if visible else unknown_holder())
-            )
+            occupied.append(dict(state=row.get("state"), holder=visible_holder(row["holder"], owned, http=True)))
         if occupied:
             out["occupied_slots"] = occupied
         hidden = len(rows) - len(kept)

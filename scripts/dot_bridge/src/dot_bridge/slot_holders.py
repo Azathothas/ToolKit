@@ -31,6 +31,22 @@ def unknown_holder():
     return dict(handle=None, profile=None, kind="unverified")
 
 
+def visible_holder(label, owned, *, http):
+    if label.get("kind") in ("draft", "fork"):
+        if label.get("handle") in owned:
+            return dict(handle=label["handle"], profile="current", kind=label["kind"]) if http else label
+    elif not http:
+        return label
+    return unknown_holder()
+
+
+def scoped_quota(quota, owned=(), *, http=True):
+    """HTTP routes without a compute session can report occupancy only. Keep the local snapshot intact."""
+    if not isinstance(quota, dict) or "holders" not in quota:
+        return quota
+    return dict(quota, holders=[visible_holder(label, owned, http=http) for label in quota["holders"]])
+
+
 def holder(home, handle, kind, *, profile=None):
     if not isinstance(kind, str):
         return unknown_holder()

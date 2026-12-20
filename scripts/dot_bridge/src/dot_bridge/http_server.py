@@ -129,6 +129,7 @@ from .responses import ChatEncoder, ResponseHistory, ResponsesEncoder, Turn, out
 from .routes import DISPATCH, TEMPLATES
 from .runtime_env import detect_codex_cli_version
 from .sessions import clamp_timeout, parse_context_window_arg, parse_optional_int, validate_project_id
+from .slot_holders import scoped_quota
 from .upstream import circuits, current_deadline, request_deadline
 from .usage_sources import DOT_LEDGER_PLANES as DOT_LEDGER_PLANES
 from .usage_sources import month_bounds
@@ -872,7 +873,7 @@ class _ServerState:
         start, end = month_bounds(time.time() if now is None else now)
         estimate = self.dot_spend_estimate(home, start)
         used = estimate["cost_usd"] or 0.0
-        dot = dot_snapshot(home)
+        dot = scoped_quota(dot_snapshot(home))
         return {
             "dot": dot,
             "historical_estimate": estimate,
@@ -2615,7 +2616,7 @@ def create_http_server(
                 )
                 # Strip local server filesystem path from remote HTTP responses.
                 res.pop("ledger_path", None)
-                res["dot"] = dot_snapshot(pctx.codex_home)
+                res["dot"] = scoped_quota(dot_snapshot(pctx.codex_home))
                 analytics.attach_usage_sources(
                     res,
                     bundle.backend,
@@ -2636,6 +2637,8 @@ def create_http_server(
                     include_breakdown=self._query_bool(query, "include_breakdown"),
                     include_flags=self._query_bool(query, "include_flags"),
                 )
+                if "dot" in snap:
+                    snap = dict(snap, dot=scoped_quota(snap["dot"]))
                 self._send_json(200, snap)
             except BridgeError as exc:
                 self._send_bridge_error(exc)

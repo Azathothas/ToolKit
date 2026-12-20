@@ -222,3 +222,45 @@ def test_capability_holder_visibility(tmp_path, dots, args, transport):  # noqa:
                     assert not result["managed_slot"]["free"] and result["managed_slot"]["retry_after_s"] > 0
     finally:
         d.close()
+
+
+@pytest.mark.parametrize("http", [True, False])
+def test_full_quota_scopes_lease_holders(tmp_path, dots, http):  # noqa: F811
+    from test_mcp_compute import call, scope
+    from test_mcp_compute import server as full_server
+
+    d = full_server(tmp_path, tool_set="full", bundle=dots)
+    try:
+        manager = Environments(tmp_path, dots.backend, dots.asb)
+        manager._save({HANDLE: dict(mode="draft", state="running", owner="session-custody")})
+        dots.quota.snapshot.side_effect = lambda **_: {"dot": dot_limits.snapshot(tmp_path)}
+        for allowed in (False, True):
+            owner = scope("first") if http else d._stdio_owner
+            mcp_compute._owners(d)[HANDLE] = owner if allowed else scope("second")
+            private, failed = call(d, "dot_quota", http=http, scope=scope("first"))
+            assert not failed and HANDLE not in str(private)
+            result, failed = call(d, "dot_quota", http=http, scope=scope("first"), include_personal=True)
+            assert not failed
+            assert (HANDLE in str(result)) == allowed, result["dot"]["holders"]
+            assert result["dot"]["holders"][0]["kind"] == ("draft" if allowed else "unverified")
+    finally:
+        d.close()
+
+
+@pytest.mark.parametrize("path", ["/v1/analytics", "/v1/quota", "/v1/codex/usage"])
+def test_sessionless_http_quota_shows_only_occupancy(tmp_path, path):
+    from provider_harness import Harness
+
+    h = Harness(tmp_path)
+    try:
+        manager = Environments(h.home, h.backend, h.asb)
+        manager._save({HANDLE: dict(mode="draft", state="running", owner="session-custody")})
+        snapshot = dot_limits.snapshot(h.home)
+        h.bundle.quota.snapshot.return_value = {"dot": snapshot}
+        h.bundle.ledger.summarize.return_value = {}
+        response = h.get(path).json()
+        assert HANDLE not in str(response)
+        assert response["dot"]["holders"] == [dict(handle=None, profile=None, kind="unverified")]
+        assert snapshot["holders"][0]["handle"] == HANDLE
+    finally:
+        h.stop()
