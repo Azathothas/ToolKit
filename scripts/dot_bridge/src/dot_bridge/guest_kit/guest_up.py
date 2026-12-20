@@ -26,6 +26,50 @@ CONTROL = "guest.sock"
 ACTIONS = ("up", "stop", "restart", "kill", "status", "ident")
 
 
+STEP = {"name": None}
+_UNSAFE = re.compile(
+    r"[a-z][a-z0-9+.-]*://\S+|\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b|\b[0-9a-f]{0,4}(?::[0-9a-f]{0,4}){2,7}\b|\S+@\S+",
+    re.I,
+)
+
+
+def step(name):
+    """Name the stage a later failure belongs to. Diagnostics report it beside the exception type."""
+    STEP["name"] = name
+
+
+def scrubbed(text, limit=240):
+    """One bounded line without URLs, addresses or user@host forms."""
+    if isinstance(text, bytes):
+        text = text.decode(errors="replace")
+    line = " ".join(_UNSAFE.sub("[redacted]", str(text or "")).split())
+    return line[:limit]
+
+
+def describe(exc):
+    """Failing program, exit status and a scrubbed stderr tail; never argv, URLs or credentials."""
+    if isinstance(exc, (subprocess.CalledProcessError, subprocess.TimeoutExpired)):
+        cmd = exc.cmd if isinstance(exc.cmd, (list, tuple)) else [str(exc.cmd)]
+        program = Path(str(cmd[0])).name if cmd else "command"
+        if program == "ssh" and cmd and cmd[-1] != "root@127.0.0.1":
+            words = str(cmd[-1]).split()
+            program += " " + (Path(words[0]).name if words else "guest")
+        if isinstance(exc, subprocess.TimeoutExpired):
+            detail = f"{program} timed out after {int(exc.timeout or 0)} s"
+        else:
+            detail = f"{program} exited {exc.returncode}"
+        stderr = (exc.stderr or b"") if isinstance(exc.stderr, bytes) else (exc.stderr or "").encode()
+        lines = [scrubbed(line, 160) for line in stderr.decode(errors="replace").splitlines() if line.strip()]
+        if lines:
+            detail += ": " + " | ".join(lines[-2:])
+    else:
+        detail = scrubbed(str(exc)) or type(exc).__name__
+    cause = exc.__cause__
+    if cause is not None and cause is not exc and not isinstance(exc, subprocess.SubprocessError):
+        detail += " (cause: " + type(cause).__name__ + ": " + describe(cause) + ")"
+    return detail[:400]
+
+
 class PodnetUnavailable(RuntimeError):
     """The optional router could not start or provide verified HTTPS egress."""
 
@@ -135,6 +179,7 @@ def guest_engine():
 
 
 def boot(network, config):
+    step(f"verify guest inputs ({network})")
     verify.verify_kit(INBOX, podnet=network == "podnet")
     allocation = json.loads((LEASE / "allocation.json").read_bytes())
 
@@ -184,6 +229,7 @@ def boot(network, config):
         rows.append(hashlib.sha256(data).hexdigest() + " passt -")
         podnet.atomic_data(kit, "SHA256SUMS", ("\n".join(rows) + "\n").encode())
         cmd.extend(["--kit", str(kit)])
+    step(f"start guest ({network})")
     with portal.open_log(LEASE, "installer.log") as log:
         try:
             run_installer(cmd, log)
@@ -192,7 +238,9 @@ def boot(network, config):
                 raise PodnetUnavailable("guest did not start with podnet") from exc
             raise
     if network == "passt":
+        step("guest identity")
         identity()
+        step("proxy forward (passt)")
         start_forward()
     return check_guest(network, config)
 
@@ -299,11 +347,13 @@ def start_forward():
 
 
 def check_guest(network, config, observed=None):
+    step(f"router ({network})")
     if network == "podnet":
         router_pid = VM / "run/passt.pid"
         if not router_pid.is_file() or not (Path("/proc") / str(int(router_pid.read_text())) / "exe").exists():
             raise PodnetUnavailable("owned router stopped")
     if observed is None:
+        step("guest identity")
         try:
             observed = identity()
         except subprocess.CalledProcessError as exc:
@@ -317,9 +367,11 @@ def check_guest(network, config, observed=None):
                 raise PodnetUnavailable("guest router connectivity lost") from exc
             raise
     if network == "passt":
+        step("proxy forward (passt)")
         probe = ssh("ss -Hltn 'sport = :3128'", capture_output=True, text=True, timeout=10)
         if not probe.stdout.strip():
             start_forward()
+    step("guest trust")
     engine = guest_engine()
     # Supply the certificate as input, never as a command argument.
     cert = (INBOX / "proxy-ca.pem").read_bytes()
@@ -339,11 +391,19 @@ def check_guest(network, config, observed=None):
     ssh(
         shlex.join(["python3", "-I", "-c", program, config["ca_sha256"], network, engine, *allowed]),
         input=cert,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
         timeout=120,
     )
     ssh("sync", timeout=30)
+    step(f"guest HTTPS egress ({network})")
     try:
-        ssh("curl -fsSL --max-time 20 -o /dev/null https://pypi.org/simple/pip/", timeout=30)
+        ssh(
+            "curl -fsSL --max-time 20 -o /dev/null https://pypi.org/simple/pip/",
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            timeout=30,
+        )
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
         if network == "podnet":
             raise PodnetUnavailable("podnet egress unavailable") from exc
@@ -396,8 +456,11 @@ def supervisor():
                     else:
                         raise ValueError("unknown command")
                 except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
-                    # Diagnostics must not contain argv, URLs or credentials.
-                    reply = {"error": type(exc).__name__}
+                    # Diagnostics must not contain argv, URLs or credentials: describe() keeps the
+                    # program name, exit status, the stage and a scrubbed stderr tail only.
+                    reply = {"error": type(exc).__name__, "detail": describe(exc), "step": STEP["name"] or action}
+                    print(f"guest-up: {action} failed at {reply['step']}: {reply['detail']}", file=sys.stderr, flush=True)
+                STEP["name"] = None
                 try:
                     conn.sendall(json.dumps(reply).encode() + b"\n")
                 except BrokenPipeError:
@@ -426,15 +489,71 @@ def call(root, action):
                 raise TimeoutError("guest supervisor did not exit")
         finally:
             os.close(fd)
-    if result.get("error") == "CapacityLost":
-        raise CapacityLost("guest allocation or effective affinity changed")
-    if result.get("error") == "GuestStopped":
-        raise GuestStopped("guest kernel stopped")
-    if result.get("error") == "PodnetUnavailable":
-        raise PodnetUnavailable("podnet egress or startup failed")
-    if "error" in result:
-        raise RuntimeError("guest operation failed: " + result["error"])
+    raise_for(result)
     return result
+
+
+def raise_for(result):
+    """Turn a supervisor error reply into the matching exception, keeping its stage and detail."""
+    where = f" at {result['step']}" if result.get("step") else ""
+    detail = f": {result['detail']}" if result.get("detail") else ""
+    if result.get("error") == "CapacityLost":
+        raise CapacityLost("guest allocation or effective affinity changed" + detail)
+    if result.get("error") == "GuestStopped":
+        raise GuestStopped("guest kernel stopped" + detail)
+    if result.get("error") == "PodnetUnavailable":
+        raise PodnetUnavailable("podnet egress or startup failed" + where + detail)
+    if "error" in result:
+        raise RuntimeError("guest operation failed: " + result["error"] + where + detail)
+
+
+def _ppid(stat_text):
+    # "pid (comm) state ppid ..." where comm may contain spaces or parentheses.
+    return int(stat_text.rsplit(")", 1)[1].split()[1])
+
+
+def stale_namespaces(root, proc_root=Path("/proc")):
+    """Namespace sessions of this lease: the bwrap monitors whose argv binds this lease's private tmp."""
+    marker = os.fsencode(str(root / "tmp"))
+    found = []
+    for proc in proc_root.iterdir():
+        if not proc.name.isdecimal():
+            continue
+        try:
+            if proc.stat().st_uid != os.getuid():
+                continue
+            argv = (proc / "cmdline").read_bytes().split(b"\0")
+        except OSError:
+            continue
+        if argv and Path(os.fsdecode(argv[0])).name == "bwrap" and marker in argv:
+            found.append(int(proc.name))
+    return sorted(found)
+
+
+def reap_namespaces(root, proc_root=Path("/proc"), kill=os.kill):
+    """End leftover sessions of this lease before a new one starts (CMP-18).
+
+    A namespace's first process is the bwrap monitor's direct child; killing it makes the kernel end every
+    process in that PID namespace (guest kernel, router, RAM decoys, proxy forward). Then the monitor goes."""
+    import signal
+
+    monitors = stale_namespaces(root, proc_root)
+    if not monitors:
+        return []
+    children = []
+    for proc in proc_root.iterdir():
+        if proc.name.isdecimal():
+            try:
+                if _ppid((proc / "stat").read_text()) in monitors:
+                    children.append(int(proc.name))
+            except (OSError, ValueError, IndexError):
+                continue
+    for pid in [*children, *monitors]:
+        try:
+            kill(pid, getattr(signal, "SIGKILL", 9))
+        except ProcessLookupError:
+            pass
+    return monitors
 
 
 def spawn(root):
@@ -602,13 +721,15 @@ def lifecycle(root, args):
         if action != "up":
             raise
         call(root, "kill")
-    except PodnetUnavailable:
+    except PodnetUnavailable as exc:
         if action != "up":
             raise
         call(root, "kill")
-        fallback = True
+        fallback = str(exc) or True
     except (FileNotFoundError, ConnectionRefusedError):
         if action in ("kill", "stop", "status"):
+            if action != "status":
+                reap_namespaces(root)
             return {"state": "stopped"}
         if action == "ident":
             raise
@@ -639,6 +760,7 @@ def lifecycle(root, args):
     if not settings_path.exists():
         podnet.atomic_data(root, settings_path.name, json.dumps(config).encode())
     networks = ["podnet", "passt"] if config["net"] == "podnet" and not fallback else ["passt"]
+    first_failure = fallback if isinstance(fallback, str) else None
     for net in networks:
         try:
             verify.verify_kit(root / "in", podnet=net == "podnet")
@@ -646,15 +768,22 @@ def lifecycle(root, args):
             if net == "podnet":
                 continue
             raise
+        reap_namespaces(root)
         spawn(root)
         try:
             return call(root, net)
-        except PodnetUnavailable:
+        except PodnetUnavailable as exc:
             call(root, "kill")
+            reap_namespaces(root)
             if net != "podnet":
                 raise
-        except Exception:
+            first_failure = str(exc)
+        except Exception as exc:
             call(root, "kill")
+            reap_namespaces(root)
+            if first_failure:
+                # The passt fallback hides the first cause; report both.
+                raise RuntimeError(f"podnet failed: {first_failure}; passt fallback failed: {exc}"[:700]) from exc
             raise
     raise RuntimeError("guest failed on all configured networks")
 

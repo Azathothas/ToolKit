@@ -29,6 +29,9 @@ FILES = (
 )
 
 
+PREVIOUS_SUPERVISOR = "485cb69a5fbeb726ea71a9c117af64171c073d1098053390170e1ef1239ce249"
+
+
 def payload():
     return {name: (KIT / name).read_bytes().replace(b"\r\n", b"\n") for name in FILES}
 
@@ -38,7 +41,8 @@ def execute(manager, row, argv, timeout, **kwargs):
         row["environment_id"], argv, cwd="/workspace", output_bytes_cap=8192, timeout_ms=timeout * 1000, **kwargs
     )
     if reply.get("exit_code") != 0:
-        detail = stderr_detail(reply.get("stderr"))
+        # The kit reports its stage, program, exit status and a scrubbed stderr tail (CMP-17).
+        detail = stderr_detail(reply.get("stderr"), limit=800)
         require(False, "Guest kit operation failed. " + (detail or "Check the private installer log."))
     return reply["stdout"].strip()
 
@@ -107,6 +111,9 @@ def control(manager, worker, row, action, *options):
         hashes["tls_drill.sh"],
         "d43dbef10cd5fe1cb5987842572a58f5bb55b3dfb597c693cf1ff9fde8dd0ee5",
     ]
+    # Leases staged before the diagnostic supervisor (CMP-17) keep the preceding guest_up.py.
+    # It differs only in error detail, so stop, kill and status still reach it.
+    hashes["guest_up.py"] = [hashes["guest_up.py"], PREVIOUS_SUPERVISOR]
     if prior_recipe(row["compute"]):
         # Existing published leases can still carry the preceding staged kit.
         # Fresh bakes and the TLS admission command use the current release pins.
