@@ -882,7 +882,8 @@ def run_room_turn(
                 # The shared verdict decides; the receipt keeps what recovery needs to repeat it.
                 # A completed result proves its range; a refusal keeps the range it verified.
                 verified = result.complete or result.reply_range_verified
-                refused = result.error_code == dot_limits.DAILY
+                # A verified refusal is saved even when the request was cancelled: it is final for the key.
+                refused = result.notice_receipt.get("refused") is True
                 uncertain = result.error_code == room_outcome.UNCERTAIN
                 if journal and journal.replaying and journal.replay_count is None and not uncertain:
                     if not refused and (not verified or not result.messages):

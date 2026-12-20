@@ -1282,9 +1282,7 @@ def wait_for_room_turn(
             if on_progress and replies:
                 on_progress(f"Dot replied ({len(replies)} message(s))", {"messages": len(replies)})
 
-    def finish(
-        status: str, *, complete: bool, completion: str | None = None, code: str | None = None
-    ) -> RoomTurnResult:
+    def live() -> LiveSnapshot:
         # A replay belongs to the historical message range. Current live
         # status may belong to a different request, including a later refusal.
         snap = watcher.snapshot() if watcher and replay_count is None else LiveSnapshot()
@@ -1293,6 +1291,12 @@ def wait_for_room_turn(
         if snap.server_notice and not snap.push_notices:
             # A view without push records still carries the room's latest notice.
             evidence.add_push(room_outcome.PushNotice(snap.server_notice))
+        return snap
+
+    def finish(
+        status: str, *, complete: bool, completion: str | None = None, code: str | None = None
+    ) -> RoomTurnResult:
+        snap = live()
         outcome = evidence.outcome()
         if complete and outcome.kind == room_outcome.ANSWER:
             # Only published text needs unambiguous identifiers; a refusal or contradiction withholds it.
@@ -1393,6 +1397,7 @@ def wait_for_room_turn(
         # wait like the deadline does, and any other failure after a verified refusal reports that refusal,
         # so it is saved. Without a refusal another failure stays the error it was.
         timed_out = read_timed_out(exc)
+        live()
         if not timed_out and evidence.outcome().kind != room_outcome.REFUSED:
             raise
         if replay_count is not None:
