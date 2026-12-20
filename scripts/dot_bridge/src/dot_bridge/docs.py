@@ -874,7 +874,7 @@ def mcp_text(spec, owner=None):
     return "\n\n".join(out)
 
 
-def profile_text(ps):
+def profile_text(ps, *, skill=False):
     out = [
         "## Profile reference",
         "PowerShell binds the parameters first. The table shows the options "
@@ -886,8 +886,7 @@ def profile_text(ps):
         aliases = sorted(k for k, v in ps["CommandMap"].items() if v == name and k != name)
         out.append("### Profile " + name)
         out.append(
-            reason
-            + ". "
+            ("" if skill and name in {"doctor", "launch", "setup", "show"} else reason + ". ")
             + literal((name + " " + syntax).strip())
             + (". Aliases include " + literal(", ".join(aliases)) if aliases else "")
             + "."
@@ -1061,7 +1060,8 @@ def skills(spec):
             guide.strip(),
         ]
         if name == "cg-profile":
-            parts.append(profile_text(spec.profile))
+            parts.append("See the [profile command reference](https://github.com/Azathothas/ToolKit/blob/main/scripts/cg_profile/README.md#profile-reference) for command descriptions.")
+            parts.append(profile_text(spec.profile, skill=True))
         elif name == "dot-bridge":
             parts.extend([mcp_text(spec, name), cli_text(spec, name)])
         else:

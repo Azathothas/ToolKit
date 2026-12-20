@@ -7,7 +7,7 @@ Use dot-bridge for agent_spawn. Choose dot-bridge-operator for gateways. Choose 
 Before delegation, check tools/list and agent_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. A Dot worker with a container uses its shell.
 <!-- bridge-docs:end index -->
 
-Manages multiple isolated profiles of the Windows ChatGPT Desktop (`OpenAI.Codex`), one sign-in per profile (members of one workspace may use separate profiles), from a single PowerShell script.
+One PowerShell script manages isolated Windows ChatGPT Desktop profiles (`OpenAI.Codex`). Each profile has one sign-in. Members of one workspace can use separate profiles.
 
 ⚠ **Use PowerShell 7.5 or later on Windows.** Older versions exit with code 1. On Linux or macOS, supported versions exit with code 2.
 PowerShell 7.5 introduced `ConvertFrom-Json -DateKind`, preventing date-like strings in notes or configuration values from silently mutating on rewrite.
@@ -294,9 +294,10 @@ See the [bridge guide](../dot_bridge/README.md#operator-diagnostics) for `watch-
 If the CLI reports an empty provider name, run `dot_bridge doctor` with the affected home selected.
 Routine launch setup preserves existing provider settings and can show a repair notice.
 Run `dot_bridge post-install` for that home to repair a missing or blank name. Updates also repair it.
+
 For a home without that table, remove unused provider overrides from the command.
 If you need partial overrides, include `-c model_providers.dot_bridge.name="Dot_Bridge"` as well.
-A parent folder's config may not supply the name. Selecting a different provider still leaves the overrides in place.
+A parent folder's configuration may not supply the name. Selecting a different provider still leaves the overrides in place.
 
 ## Loopback gateway
 

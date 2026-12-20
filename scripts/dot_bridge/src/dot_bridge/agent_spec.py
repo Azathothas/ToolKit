@@ -157,7 +157,7 @@ ERROR_CODES: dict[str, str] = {
     "codex_credits_disabled": "backend=codex spends Codex credits, which this server does not allow. Use "
     "backend=dots (Dot credits). To allow Codex credits: " + CODEX_OPT_IN_HOW + ".",
     "out_of_credits": "Codex credits are exhausted until reset_at. Use backend=dots (Dot credits).",
-    "out_of_workspace_credits": "Members share the workspace’s Codex credits. Add credits or use Dot credits.",
+    "out_of_workspace_credits": "Members share the workspace's Codex credits. Add credits or use Dot credits.",
     "usage_limit_exceeded": "The Codex quota refused the turn. Use backend=dots or wait for the reset.",
     "recovering": "Observe recovery with the generation-pinned wait call, then check permitted actions.",
     "model_unavailable": "Dot refused this model for the account. Choose another model in agent_capabilities.",

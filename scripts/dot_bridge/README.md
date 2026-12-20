@@ -7,7 +7,7 @@ Use dot-bridge for agent_spawn. Choose dot-bridge-operator for gateways. Choose 
 Before delegation, check tools/list and agent_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. A Dot worker with a container uses its shell.
 <!-- bridge-docs:end index -->
 
-`dot_bridge` connects Codex CLI, ChatGPT Desktop, Claude Code and OpenAI-compatible clients to Dots: Dot workers and room turns through a gateway or an MCP server, plus env access and compute leases that run no model turn.
+`dot_bridge` connects Codex CLI, ChatGPT Desktop, Claude Code and OpenAI-compatible clients to Dots through a gateway or MCP server. Use Dot workers or room turns. Env access and compute leases run without a model turn.
 
 The default gateway requests a separate fork for each conversation. It sends the selected model, effort and context window to the worker. The access log distinguishes model acceptance, explicit configuration updates and reroutes. Effort and context can remain unconfirmed. By default, the client runs tools. A managed worker runs its own tools in a cloud container.
 
@@ -219,58 +219,7 @@ Use `required = true` under `[mcp_servers.dot_bridge]` for `codex exec` and remo
 
 ### Claude Code on Dot credits
 
-Install the native Claude Code CLI. Select the same profile for each step.
-Run `dot_bridge use dots` to configure the local provider.
-Gateway starts never inherit Codex credit consent. Check saved and active credit policies with `dot_bridge doctor`.
-
-On-demand clients require a Dot-only gateway. Stop a paid gateway before configuring worker mode.
-For a single session, preview `dot_bridge claude --dry-run`. Start with `dot_bridge claude`.
-Pass client arguments after `--`. The launcher starts the managed gateway and supplies a key helper.
-
-Keep credentials out of command arguments and settings. Keep the Dot provider selected while using the helper.
-Neither Claude command switches the Codex provider. The helper verifies the loopback origin and Dot-only ownership.
-Run `dot_bridge use --help` for common Claude credential and provider conflicts.
-
-Clear shell and Claude overrides before persistent setup.
-
-For persistent settings, preview `dot_bridge use claude --dry-run`. Apply with `dot_bridge use claude`.
-Check `dot_bridge use claude --status`. Restore with `dot_bridge use claude --rollback`.
-User scope is the default.
-
-Project scope writes `.claude/settings.json`. Local scope writes `.claude/settings.local.json`.
-
-Repeat the same `--scope` or user-level `--isolated-config DIR` selection for checks and rollback.
-Rollback preserves unrelated edits. Restore modified managed fields before retrying a blocked rollback.
-Check user, project and local overrides together. After an interrupted write, repeat the same setup or rollback command.
-
-
-Use `--model` for a visible Dot model or configured alias.
-Use `--haiku-model` for a separate model that supports low effort. Omit the effort suffix.
-Opt in with `dot_bridge use claude --claude-aliases recommended` or add the same flag to `serve`.
-
-Sonnet uses the selected profile default when available. Opus requests high effort if supported.
-Haiku uses a distinct low-effort model when available. Explicit profile aliases win.
-Check `alias_patterns` in `/v1/models`.
-
-Setup records the preset in `.dot_bridge/claude-settings-{digest}.json`. Scopes share it until the last rollback.
-Check `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_OPUS_MODEL` and `ANTHROPIC_DEFAULT_HAIKU_MODEL`.
-`ANTHROPIC_MODEL` selects the scope model. An explicit `--haiku-model` overrides Haiku for that scope.
-
-Claude shows its list prices. Bridge estimates use API prices. The estimate gives no remaining balance.
-
-Run `dot_bridge usage --source bridge --wire messages --by session --offline` for local estimates.
-Use `--claude-dir DIR` for custom transcripts. Use `--include-claude` for combined reporting.
-Unverified overlaps remain separate and can inflate partial totals.
-
-Conflicting session claims leave the Messages session unknown. The report counts the gateway winner once.
-
-Run `dot_bridge doctor --wire-test --json` for offline loopback checks in disposable homes.
-Absent clients skip their suites. Check for `skipped` when neither is installed. Replays use inert functions.
-Check each case's kind, features, version and first refusal.
-
-Select the Dot provider for ChatGPT Desktop, Codex CLI and OpenAI checks. Verify the Dot-only gateway first.
-Live MCP acceptance runs independently. Mixed checks can spend a Dot turn despite provider failures.
-To restore native Codex after finishing Dot work, run `dot_bridge use codex`.
+See [Claude Code setup and recovery](../../skills/dot-bridge-remote/SKILL.md#claude-code-on-dot-credits).
 
 ### Provider for native clients
 
@@ -721,141 +670,7 @@ Errors use `{"error": {"message", "type", "code"}}` with `X-Request-Id`. Termina
 
 ### Gateway checks and streaming
 
-Run `dot_bridge status` for provider and gateway details. Check quotas, MCP entries, Fleet and compute there.
-Use `dot_bridge status --json` for scripts. Inspect partial or stale data before acting.
-Use `dot_bridge status --live` to check the recorded loopback listener only. This check gives no remaining balance.
-
-Check `dot_bridge quota --json` for `codex.window_5h` and `codex.window_week`.
-Each window shows usage, reset time and whether it is full. Check `codex.limit_reached` for the plan.
-Check `codex.workspace_credits` separately. An `out_of_workspace_credits` refusal applies to the workspace
-and is shared by members even when a member window is below 100%. An unknown state gives no assurance of credit.
-Usage, stats and analytics show this under `quota.workspace_credits` or `cached_quota.workspace_credits`
-and show past rollout refusals separately. Codex credits require explicit opt-in with `--allow-codex-credits`.
-Doctor and status can show cached values. Null ASB counters are distinct from zero usage.
-In usage, stats and analytics, check `views.rollout_payers` for tokens by model provider and payer.
-A matched ledger entry takes precedence. The model provider default for `dot_bridge` is an estimate
-when billing evidence is absent.
-
-Run `dot_bridge doctor --network` for fresh DNS, TCP and TLS timings.
-Samples follow proxy settings. Authenticated proxies skip the credential-free sample.
-Use `--address-family 4` or `--address-family 6` to compare families.
-Live doctor treats sample failures as advisories.
-
-Gateway status and /readyz report cached timings by family.
-Sample failures never change readiness.
-
-Use `--log-level debug` for RPC timings. Warnings also reach stderr.
-MCP and gateway diagnostics rotate under .dot_bridge/logs.
-Doctor and status report MCP and gateway log paths.
-Contract reports response-header wait as server_ms.
-Use `dot_bridge contract --slow-limit 0` for functional checks alone.
-
-A local snapshot gives partial results. It cannot confirm authenticated health or account capacity.
-Cached Codex credit limit windows become stale after reset or one hour.
-Check the version with `dot_bridge -V` or `dot_bridge --version`.
-
-Preview uses local catalog inputs. Apply can fetch a newer gateway catalog. Catalog repairs count as changes.
-Doctor explains the ASB client version fallback. A generic transport failure cannot establish a version refusal.
-
-Fleet uses the profile sandbox by default. Use `--sandbox workspace-write` to allow edits.
-The `--out` option selects report paths. Use `--skip-git-repo-check` only for a trusted directory.
-
-### Dot worker refusals
-
-Check `dot_bridge quota`, `dot_bridge doctor`, `dot_bridge gateway status` or `agent_capabilities(refresh=true)`.
-Inspect `quota.limits.worker` in the capability result. Check `first_hit_at`, `count`, `observed_at` and `age_s`.
-Worker and room records are separate. Success clears the corresponding refusal.
-Evidence expires after a day. `local_active_workers` counts local active forks.
-
-The bridge checks the stream and `ListTurns` for structured `USAGE_LIMIT_EXCEEDED` errors.
-Tool output alone cannot trigger a refusal. Before streaming, `dot_worker_limit` gives HTTP 400.
-During streaming, check the error event. Codex quota refusals use `insufficient_quota`.
-
-A zone-less worker clock is read in UTC.
-A zone-less room clock uses this PC time zone.
-Check `reset_at`, `reset_source` and `reset_precision`.
-A probe becomes eligible at that time or after one hour.
-Eligible pool requests can move to another member.
-
-Without a clock, the delay starts at 10 minutes. Repeated typed refusals double the local delay to 60 minutes.
-Check `retry_after` and `probe_due`. Homes with the same account and user share one probe.
-After one hour without fresh evidence, check for `probe_due`. Run `dot_bridge workers probe` in that profile.
-The probe can spend Dot credits. An unknown state means there is no current evidence.
-If all known workspace members are refused, compare their next checks with the earliest recovery estimate.
-Local checks do not guarantee recovery.
-A pending probe has a separate ten-minute reservation.
-
-To try once, set `force=true` on `agent_spawn` or `agent_send`.
-For the gateway, send `x-dot-bridge-force: 1`.
-For the CLI, add `--force` to `fleet run`, `fleet send`, `workers probe`,
-`doctor --live --probe-worker` or `mcp-probe --spawn`. Fleet applies it to the first request only.
-
-A forced request can spend Dot credits. Replay keys still apply.
-Check the original submission before retrying. Use a fresh key only for separate work.
-
-### Fleet and room checks
-
-Fleet defaults to xhigh effort. A send inherits settings unless you override them.
-Check the selected account's model and effort before switching. Check replay status after an uncertain exit.
-
-Room jobs remain discoverable until process exit or history pruning.
-Only saved background subagents support restart recovery.
-
-The bridge fills a thread page across up to eight requests. Follow `next_call` on a partial page.
-Only supplied counts contribute to `hidden_count`. Treat message identifiers as opaque.
-Explicit room errors keep their classification.
-
-List configuration and catalog backups with `dot_bridge backups list`.
-Preview removals with `dot_bridge backups prune --dry-run`. Apply with `dot_bridge backups prune`.
-Rotation preserves the oldest verified copy and five newest copies.
-This default applies to each configuration and catalog.
-
-Use `--keep-backups 0` for unlimited retention on one invocation. The bridge checks `.dot_bridge/backup-index.json`.
-Legacy, replaced, edited and linked copies remain unverified. Rotation skips these and Claude restore copies.
-
-For older regular files run `dot_bridge backups prune --include-unindexed`. Review `would_remove` for each target.
-Repeat with the displayed `--confirm CODE` to remove that list. A change to a candidate requires a new review.
-
-Use `post-install --no-agents-md` or `setup-profile --no-agents-md` to remove the managed block and remember the choice.
-Resolve conflicts separately if you edited the block. The skills remain installed.
-
-After sign-in, `post-install` can offer a recognized cloud update. Review custom changes manually.
-For a guarded update use `dot_bridge cloudenv update --if-release REVISION`.
-Use the `upgrade_revision` from `cloudenv verify --json`. Verify again if the configuration changes.
-
-Check `dot_bridge gateway status`, `dot_bridge use status` or `dot_bridge doctor` before sending private requests.
-Check the port in a foreign listener warning. Look for the process ID and executable.
-A busy challenge alone cannot establish ownership. Managed HTTP calls verify the listener on the request connection.
-
-Codex CLI can still send a prompt after its helper fails. Close the client first.
-Choose a free port, for example `dot_bridge use dots --port 18427`.
-Check the failed gateway condition before reopening the client.
-
-Streaming waits up to eight seconds for confirmation before headers.
-Set `--confirm-wait-seconds` on `serve`, `gateway start` or `gateway configure --port PORT` to change the wait.
-Zero skips confirmation read-ahead. Admission and active hedge selection can still delay headers.
-The gateway waits through admission to preserve typed failures and `Retry-After`.
-
-Early failures can still return an HTTP error. After headers, inspect the stream for errors and late confirmation.
-
-Check the access log for `confirmed_effort` and `effort_evidence`.
-A recovered generic failure can retain `response.failed`. The gateway can stream buffered output.
-
-New gateway conversations share the profile fork limit with MCP.
-`x-dot-bridge-queue` and `x-dot-bridge-fork-queue-ms` report measured waits when headers go out.
-Check `gateway status` for current fork waiters. The access log records `queue_position` at entry within the gateway.
-When measured, `queue_ms` includes `admission_queue_ms` and `fork_queue_ms`.
-
-Unknown model names use `model_digest`. Hash the UTF-8 label with SHA-256. Compare the first 16 hex digits.
-To log a public diagnostic label literally, add `--log-model-name LABEL` to `serve` or `gateway configure`.
-Repeat the flag for each exact public label. Keep private names out of the log.
-
-Check `attempt_timings` for retries and hedges. Analytics and log review show stage percentiles.
-`attach_ms` measures turn startup. `first_output_ms` measures from the start of each try.
-For each try, check `acquire_ms`, `fork_ms` and `verify_ms` when present.
-
-Acquisition includes fork queue time, the fork call and verification. Reused sessions can skip acquisition.
-These intervals overlap. Missing timings remain unknown.
+See [Gateway checks, refusal handling and recovery](../../skills/dot-bridge-operator/SKILL.md#gateway-checks-and-streaming).
 
 ### Recovery and limits
 
@@ -1100,7 +915,7 @@ On `serve`, `--allowed-file-root` enables local file tools and `--mcp-result-roo
 Choose where to run your commands.
 
 - The Dot has its own workspace. Reach it with `--target dot-workspace`. Workers cannot use it.
-- Bridge limit: one container fork per workspace across profiles for the bridge host's OS user. Both `agent_spawn environment=managed` and `dot_bridge env start` use this slot. MEASURED 2026-12-19 (forkprobe): two members of one workspace each ran two no-turn forks simultaneously.
+- Bridge limit: one container fork per workspace across profiles for the bridge host's OS user. Both `agent_spawn environment=managed` and `dot_bridge env start` use this slot. See the [forkprobe results](naming/spec/COMPUTE-ONLY.md#31-fork-capacity-forkprobe-dogf93).
 - The bridge tracks a separate draft slot for each owned configuration. Use `dot_bridge env start --draft` to run commands without a model. Stop the draft with `dot_bridge env stop --worker HANDLE`.
 
 `managed_slot.free` reports fork capacity only. A busy fork can leave room for a draft.
@@ -1501,94 +1316,7 @@ The proxy binds loopback only, rejects browser `Origin` headers (HTTP 403), chec
 
 ### Reading the usage report
 
-Run `dot_bridge usage`, `dot_bridge analytics` or `dot_bridge stats` for the same overview.
-Check the pool rows to separate Dot and Codex activity. Check worker refusals and reset evidence separately from costs.
-Use `dot_bridge stats --table` or `dot_bridge analytics --table` for a plain table grouped by route by default.
-Choose `--json` separately. For `stats` and `analytics`, JSON includes bridge telemetry and `ledger_totals`.
-
-The headline shows API cost estimates, tokens, turns and sessions.
-It includes active days, cache reads and success rate.
-Model rows separate uncached input, cache reads, cache writes and output.
-
-Input excludes measured cache reads and writes. Output includes reasoning. Cache rates use measured input.
-
-API estimates use list prices. The route determines which credits paid for work. Unknown routes stay separate.
-Usage reports label each home anonymously. The terminal also labels accounts and configured pools anonymously.
-
-Pool details split by billing route. Partial reports name missing sources above the selected view.
-
-A question mark marks a day without coverage. A plus after worker completions marks a lower bound.
-Offline reports skip requested server checks and mark the result partial. Omit `--offline` to run them.
-
-Use `dot_bridge usage --view activity` for the calendar, peak day, longest streak and hourly profile.
-
-Run `dot_bridge usage --source bridge --view health` for errors, trends, throttling, hedging and slow models.
-Health reads the ledger. Check `gateway-access.jsonl` or your access log for early refusals.
-Look for `503 upstream_unavailable` on retries. Those requests do not enter the turn count.
-
-For both payers by member and model, run the first command. The next two select
-12-hour Dot windows and 5-hour Codex credit windows separately.
-
-```powershell
-dot_bridge usage --all-profiles --by window --align quota --then-by payer --then-by model
-dot_bridge usage --all-profiles --by window --window 12h --align quota --payer dot --then-by model
-dot_bridge usage --all-profiles --by window --window 5h --align quota --payer codex --then-by model
-```
-
-Use `--by payer` for totals. The estimate uses the serving ledger route first.
-Ambiguous billing stays unknown. Unmatched `dot_bridge` rollouts default to Dot credits and `openai` rollouts to
-Codex credits. Rollouts with a custom or missing provider have an unknown payer. Direct Claude transcripts count
-as Claude. The `--by pool` report still flags unmatched gateway traffic. Use `--source all` to include Claude.
-
-Quota grouping separates serving profiles and payers. The Codex credit report uses the five-hour
-WHAM reset (cached offline). Dot uses the midpoint between a worker refusal
-and the first observed recovery. The 12-hour span is a reporting choice.
-Both grids project one anchor across history. A fixed fallback ends at
-`--until` or now. Omit `--align quota` for fixed windows of any duration.
-Try `--window 24h --then-by account --then-by model` with `--by window`.
-Window reports count events from the start up to the exclusive end, show
-occupied intervals in UTC and local time, and clip counts to the selected
-range. Relative starts count back from the report end. Add `--json` for
-exact counts and alignment. Calls marked `~` use requests where model calls
-were unrecorded. Used alone, `--by account` combines usage with the same recorded identity
-across profile homes and keeps unattributed usage under unknown. For profile estimates,
-use `--by profile --then-by payer`. With multiple grouping levels, labels distinguish
-profile homes and separate recorded identities within each one. Member totals use the
-serving profile home when a ledger matches.
-
-Choose a grouping instead with `dot_bridge usage --by effort` or `dot_bridge usage --by status`.
-Use either `--by` or `--view`. The default window spans 30 days. Monthly groups default to all time.
-An `--until` date includes that local day. Hour rows include the date.
-
-Activity groups dates by local hour. The calendar shows recent weeks.
-Events count selected exchanges and transcript requests. The longest streak counts consecutive active dates.
-Ties favor the earliest date or hour.
-
-Turns include selected ledger outcomes. Codex turns need recorded boundaries.
-Average tokens per turn uses turns with measured counters. Fail/known shows failures and the known outcome count.
-Rates use known terminal outcomes. They exclude caller input errors.
-
-Health groups limits, refused input, upstream faults and cancellations. Throttled counts explicit flags.
-The chart groups tokens by credit pool over 14 local days.
-Failures include failed, timeout and error outcomes. Health shares use selected errors.
-
-Each error trend scales to its own 14-day peak. Probes stay separate.
-Losing branches contribute only tokens and cost. Overview and detail shares use known tokens.
-First-output percentiles use nearest ranks for measured winners. Zero milliseconds counts.
-
-The bridge reads ledger segments for the requested window. Check coverage before comparing totals.
-The report labels inferred matches between gateway records and Codex sessions. Ambiguous pairs stay separate.
-
-Add `--notes` for data limits, conflicts and pricing gaps. A plus sign marks an incomplete total.
-A question mark means unknown. A tilde marks estimated tokens or clipped labels. `Unpriced` means no price.
-
-The overview keeps compact quota details when available. Use `--offline` to skip online lookups.
-Wider terminals show more columns. Capable terminals use blocks. Pipes use ASCII across 100 columns.
-Set `NO_COLOR` or pass `--no-color` to disable color.
-
-For scripts, add `--json`. Schema v1 retains metered rows. Check `status` for incomplete coverage.
-Use `views` for the summary, models, pools, details, activity, health and notes.
-Read `views.details` for groups without token measurements. Fractions range from zero to one.
+See [Usage reports and billing evidence](../../skills/dot-bridge-operator/SKILL.md#reading-the-usage-report).
 
 `usage` reads token counts locally. Codex rollouts come from `$CODEX_HOME/sessions` and `archived_sessions`, including `.jsonl.zst`. The combined report joins response digests within a profile and uses the ledger timestamp, route and counters for each match. It keeps unmatched responses and warns about possible overlap in older records. `--source bridge` reads only the ledger. A rollout counts each `token_usage_record` once. Cumulative counters need a known baseline or per-call usage.
 
@@ -5399,6 +5127,7 @@ The --proxy option on env start and tailnet join setup install a guest shell hel
 Run `dot_bridge cloudenv pool add 1` only when you want another configuration.
 Plan for persistent configurations. Stop their machines before removal.
 Contention never adds configurations automatically.
+
 Numbered worker configurations are named 'dot-bridge vm-pool N'. Each adds a draft slot.
 Provisioning reports tool availability for pip, pytest,
 cmake, node and uv as booleans.
@@ -6312,7 +6041,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `not_submitted` | `agent_spec` | `Recovery found no submission or a verified rejection. Follow next_call. Reuse the original key only if request_key_reusable is true.` |
 | `orbit_daily_limit` | `agent_spec` | `Dot reached its daily limit. Check agent_capabilities before retrying.` |
 | `out_of_credits` | `agent_spec` | `Codex credits are exhausted until reset_at. Use backend=dots (Dot credits).` |
-| `out_of_workspace_credits` | `agent_spec` | `Members share the workspace’s Codex credits. Add credits or use Dot credits.` |
+| `out_of_workspace_credits` | `agent_spec` | `Members share the workspace's Codex credits. Add credits or use Dot credits.` |
 | `outputs_incomplete` | `agent_spec` | `Check missing_outputs. Follow next_call to repair text blocks or recover managed files before close.` |
 | `partial_failure` | `agent_spec` | `Some assignments failed. Inspect failed_members. For partial exports, call agent_result with allow_partial=true.` |
 | `payload_too_large` | `http_server` | `Reduce the encoded and decoded body sizes before retrying.` |

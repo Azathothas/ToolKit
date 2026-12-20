@@ -115,11 +115,14 @@ Use `dot_bridge status --live` to check the recorded loopback listener only. Thi
 
 Check `dot_bridge quota --json` for `codex.window_5h` and `codex.window_week`.
 Each window shows usage, reset time and whether it is full. Check `codex.limit_reached` for the plan.
+
 Check `codex.workspace_credits` separately. An `out_of_workspace_credits` refusal applies to the workspace
 and is shared by members even when a member window is below 100%. An unknown state gives no assurance of credit.
+
 Usage, stats and analytics show this under `quota.workspace_credits` or `cached_quota.workspace_credits`
 and show past rollout refusals separately. Codex credits require explicit opt-in with `--allow-codex-credits`.
 Doctor and status can show cached values. Null ASB counters are distinct from zero usage.
+
 In usage, stats and analytics, check `views.rollout_payers` for tokens by model provider and payer.
 A matched ledger entry takes precedence. The model provider default for `dot_bridge` is an estimate
 when billing evidence is absent.
@@ -167,8 +170,10 @@ Eligible pool requests can move to another member.
 
 Without a clock, the delay starts at 10 minutes. Repeated typed refusals double the local delay to 60 minutes.
 Check `retry_after` and `probe_due`. Homes with the same account and user share one probe.
+
 After one hour without fresh evidence, check for `probe_due`. Run `dot_bridge workers probe` in that profile.
 The probe can spend Dot credits. An unknown state means there is no current evidence.
+
 If all known workspace members are refused, compare their next checks with the earliest recovery estimate.
 Local checks do not guarantee recovery.
 A pending probe has a separate ten-minute reservation.
@@ -283,20 +288,26 @@ dot_bridge usage --all-profiles --by window --window 5h --align quota --payer co
 
 Use `--by payer` for totals. The estimate uses the serving ledger route first.
 Ambiguous billing stays unknown. Unmatched `dot_bridge` rollouts default to Dot credits and `openai` rollouts to
-Codex credits. Rollouts with a custom or missing provider have an unknown payer. Direct Claude transcripts count
+Codex credits. Rollouts with a custom or missing provider have an unknown payer.
+
+Direct Claude transcripts count
 as Claude. The `--by pool` report still flags unmatched gateway traffic. Use `--source all` to include Claude.
 
 Quota grouping separates serving profiles and payers. The Codex credit report uses the five-hour
 WHAM reset (cached offline). Dot uses the midpoint between a worker refusal
 and the first observed recovery. The 12-hour span is a reporting choice.
+
 Both grids project one anchor across history. A fixed fallback ends at
 `--until` or now. Omit `--align quota` for fixed windows of any duration.
 Try `--window 24h --then-by account --then-by model` with `--by window`.
+
 Window reports count events from the start up to the exclusive end, show
 occupied intervals in UTC and local time, and clip counts to the selected
 range. Relative starts count back from the report end. Add `--json` for
 exact counts and alignment. Calls marked `~` use requests where model calls
-were unrecorded. Used alone, `--by account` combines usage with the same recorded identity
+were unrecorded.
+
+Used alone, `--by account` combines usage with the same recorded identity
 across profile homes and keeps unattributed usage under unknown. For profile estimates,
 use `--by profile --then-by payer`. With multiple grouping levels, labels distinguish
 profile homes and separate recorded identities within each one. Member totals use the
@@ -947,9 +958,9 @@ def manual_prose(text):
             "Each assignment contributes its own usage and duration. Overall totals count the batch once. "
             "Rows without assignment measurements retain their batch groups.",
         ),
-        ("### Provider for native clients", CLAUDE_GUIDE),
-        ("`usage` reads token counts locally.", USAGE_GUIDE),
-        ("### Recovery and limits", GATEWAY_GUIDE),
+        ("### Provider for native clients", "### Claude Code on Dot credits\n\nSee [Claude Code setup and recovery](../../skills/dot-bridge-remote/SKILL.md#claude-code-on-dot-credits)."),
+        ("`usage` reads token counts locally.", "### Reading the usage report\n\nSee [Usage reports and billing evidence](../../skills/dot-bridge-operator/SKILL.md#reading-the-usage-report)."),
+        ("### Recovery and limits", "### Gateway checks and streaming\n\nSee [Gateway checks, refusal handling and recovery](../../skills/dot-bridge-operator/SKILL.md#gateway-checks-and-streaming)."),
         ("### Cloud worker environment (dot-bridge cloud worker)", MANAGED_PACKAGES),
     ):
         # Refresh the whole guide up to its fixed boundary, including older generated prose.
@@ -1888,6 +1899,7 @@ The --proxy option on env start and tailnet join setup install a guest shell hel
 Run `dot_bridge cloudenv pool add 1` only when you want another configuration.
 Plan for persistent configurations. Stop their machines before removal.
 Contention never adds configurations automatically.
+
 Numbered worker configurations are named 'dot-bridge vm-pool N'. Each adds a draft slot.
 Provisioning reports tool availability for pip, pytest,
 cmake, node and uv as booleans.

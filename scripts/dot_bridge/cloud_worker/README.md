@@ -130,7 +130,7 @@ See `TOOL-57` for the onboarding tests and build times.
 
 1. `cloudenv build` starts an onboarding environment without a thread via `CreateOnboardingDraft`.
    The build shares the configuration's draft slot with standalone drafts.
-   Bridge limit: one container fork per workspace for the bridge host's OS user.
+   See the [worker instructions](AGENTS.md#the-machine) for the fork limit.
 2. `bootstrap` writes the installer with `WriteFile`, starts it under `setsid` and polls for completion.
    The container runs it as `agent` (uid 1000). Use `rootbox` for packages that need root.
 3. The bridge checks the setup report even if the installer exits successfully.

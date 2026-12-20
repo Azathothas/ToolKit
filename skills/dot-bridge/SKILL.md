@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close Dot workers or opt-in Codex workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=1bec6d8875b8dccb9008b28b47b60eb7d5721e8ba0ad28c37cc6e9ac850e3893 -->
+<!-- bridge-sha256: PinnedSha256=951e0dcb3c5ad757fbd5d57d205cf2e08f12f506128b9f8a910f1d8592214389 -->
 
 # dot-bridge
 
@@ -341,7 +341,7 @@ agent_list()
 
 | Fact | Value |
 | --- | --- |
-| Containers | Bridge limit: one container fork per workspace for the bridge host's OS user and one draft slot per owned configuration. MEASURED 2026-12-19 (forkprobe): two members of one workspace each ran two no-turn forks simultaneously. A capacity refusal delays only that slot. Check `agent_list` for `assignment_status` and `queue_position`. |
+| Containers | Bridge limit: one container fork per workspace for the bridge host's OS user and one draft slot per owned configuration. MEASURED (forkprobe, DOGF:93): four no-turn forks ran together across two members of one workspace. A capacity refusal delays only that slot. Check `agent_list` for `assignment_status` and `queue_position`. |
 | Machine | Check `cw-session-start --status` on the named worker. The base runs as `agent` without sudo. Use `uv` or install packages in a virtual environment. |
 | Configuration | The operator's cloud worker provides `cw-session-start`, `rootbox`, `/workspace/AGENTS.md` and skills in `~/.agents/skills`. Check `settings.confirmed.*.environment_config`. Check `source` and `fallback`. An unavailable explicit selection blocks admission. |
 | Direct commands | If the fork is busy, try `dot_bridge env start --draft` on the operator host. Check the returned handle and stop it with `dot_bridge env stop --worker HANDLE`. |
@@ -411,7 +411,7 @@ Check `status` on short receipts. Detailed failures give `error_code`. Refusals 
 | --- | --- |
 | `codex_credits_disabled` | backend=codex spends Codex credits, which this server does not allow. Use backend=dots (Dot credits). To allow Codex credits: start the MCP server with --allow-codex-credits (for example `dot_bridge mcp --tool-set agents --allow-codex-credits`), then restart the host. The install-mcp command does not accept this flag. |
 | `out_of_credits` | Codex credits are exhausted until reset_at. Use backend=dots (Dot credits). |
-| `out_of_workspace_credits` | Members share the workspace’s Codex credits. Add credits or use Dot credits. |
+| `out_of_workspace_credits` | Members share the workspace's Codex credits. Add credits or use Dot credits. |
 | `usage_limit_exceeded` | The Codex quota refused the turn. Use backend=dots or wait for the reset. |
 | `recovering` | Observe recovery with the generation-pinned wait call, then check permitted actions. |
 | `model_unavailable` | Dot refused this model for the account. Choose another model in agent_capabilities. refused_since and age_s remain visible for one hour after the latest refusal. A successful turn on that model clears the observation. |
@@ -505,7 +505,7 @@ Check `status` on short receipts. Detailed failures give `error_code`. Refusals 
 ## Version
 
 <!-- agent_spec:begin stamp -->
-Tool spec `f8dd3ea1f4bc`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
+Tool spec `724f08065169`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
 <!-- agent_spec:end stamp -->
 
 By default, `agent_wait` includes answer pages, which can consume thousands of characters of context. Pass `include_text=false` for a short preview and read the answer with `agent_result`. If a receipt lists `files_incomplete`, use `allow_partial=true` with `extract_files` to recover files that open and close cleanly at the top level. Content inside a malformed or incomplete block is skipped. Execute `repair_call` to request the rest.

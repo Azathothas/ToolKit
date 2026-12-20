@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=d15430d03bfa69abf531749df5802c83752ee7450b105c3902740c816a685f17 -->
+<!-- bridge-sha256: PinnedSha256=d47f04daa33d7f41703aee93b75c62dedaddca4fceab99108a01c3b2a0fb6815 -->
 
 # dot-bridge-cloud
 
@@ -44,13 +44,14 @@ Use Dot credits. Check the route. Wait for the first turn.
 inputs_ready covers file staging only. It can be true before startup when you send no files. Before execution, check agent_list. Wait for exec_ready=true and inputs_ready=true.
 
 Bridge limit: one container fork per workspace for the bridge host's OS user and one draft slot per owned configuration.
-MEASURED 2026-12-19 (forkprobe): two members of one workspace each ran two no-turn forks simultaneously.
+MEASURED (forkprobe, DOGF:93): four no-turn forks ran together across two members of one workspace.
 A capacity refusal delays only the affected slot.
 
 Bridge limit: 8 running workers per MCP session.
 The gateway request body limit defaults to 64 MiB (--max-body-mib).
 The profile queue separately allows 8 managed jobs and 64 MiB,
 including queued follow-ups.
+
 Queued follow-ups count towards both limits. Check `queue_reason` and `queued_s` in `agent_list`.
 Set `queue_timeout_s` for queueing. The default is 300 seconds.
 

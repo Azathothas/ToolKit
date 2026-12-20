@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=b9e4fbd9c5979fa24208c77b763f710ab220993c621c6931b3a5e88e2e83524b -->
+<!-- bridge-sha256: PinnedSha256=edef62fca6fc1eeb62d2cc1d680b8375384b976f0424c3fdd40bff9300c0d96b -->
 
 # dot-bridge-operator
 
@@ -129,11 +129,14 @@ Use `dot_bridge status --live` to check the recorded loopback listener only. Thi
 
 Check `dot_bridge quota --json` for `codex.window_5h` and `codex.window_week`.
 Each window shows usage, reset time and whether it is full. Check `codex.limit_reached` for the plan.
+
 Check `codex.workspace_credits` separately. An `out_of_workspace_credits` refusal applies to the workspace
 and is shared by members even when a member window is below 100%. An unknown state gives no assurance of credit.
+
 Usage, stats and analytics show this under `quota.workspace_credits` or `cached_quota.workspace_credits`
 and show past rollout refusals separately. Codex credits require explicit opt-in with `--allow-codex-credits`.
 Doctor and status can show cached values. Null ASB counters are distinct from zero usage.
+
 In usage, stats and analytics, check `views.rollout_payers` for tokens by model provider and payer.
 A matched ledger entry takes precedence. The model provider default for `dot_bridge` is an estimate
 when billing evidence is absent.
@@ -181,8 +184,10 @@ Eligible pool requests can move to another member.
 
 Without a clock, the delay starts at 10 minutes. Repeated typed refusals double the local delay to 60 minutes.
 Check `retry_after` and `probe_due`. Homes with the same account and user share one probe.
+
 After one hour without fresh evidence, check for `probe_due`. Run `dot_bridge workers probe` in that profile.
 The probe can spend Dot credits. An unknown state means there is no current evidence.
+
 If all known workspace members are refused, compare their next checks with the earliest recovery estimate.
 Local checks do not guarantee recovery.
 A pending probe has a separate ten-minute reservation.
@@ -297,20 +302,26 @@ dot_bridge usage --all-profiles --by window --window 5h --align quota --payer co
 
 Use `--by payer` for totals. The estimate uses the serving ledger route first.
 Ambiguous billing stays unknown. Unmatched `dot_bridge` rollouts default to Dot credits and `openai` rollouts to
-Codex credits. Rollouts with a custom or missing provider have an unknown payer. Direct Claude transcripts count
+Codex credits. Rollouts with a custom or missing provider have an unknown payer.
+
+Direct Claude transcripts count
 as Claude. The `--by pool` report still flags unmatched gateway traffic. Use `--source all` to include Claude.
 
 Quota grouping separates serving profiles and payers. The Codex credit report uses the five-hour
 WHAM reset (cached offline). Dot uses the midpoint between a worker refusal
 and the first observed recovery. The 12-hour span is a reporting choice.
+
 Both grids project one anchor across history. A fixed fallback ends at
 `--until` or now. Omit `--align quota` for fixed windows of any duration.
 Try `--window 24h --then-by account --then-by model` with `--by window`.
+
 Window reports count events from the start up to the exclusive end, show
 occupied intervals in UTC and local time, and clip counts to the selected
 range. Relative starts count back from the report end. Add `--json` for
 exact counts and alignment. Calls marked `~` use requests where model calls
-were unrecorded. Used alone, `--by account` combines usage with the same recorded identity
+were unrecorded.
+
+Used alone, `--by account` combines usage with the same recorded identity
 across profile homes and keeps unattributed usage under unknown. For profile estimates,
 use `--by profile --then-by payer`. With multiple grouping levels, labels distinguish
 profile homes and separate recorded identities within each one. Member totals use the
@@ -2836,7 +2847,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `not_submitted` | `agent_spec` | `Recovery found no submission or a verified rejection. Follow next_call. Reuse the original key only if request_key_reusable is true.` |
 | `orbit_daily_limit` | `agent_spec` | `Dot reached its daily limit. Check agent_capabilities before retrying.` |
 | `out_of_credits` | `agent_spec` | `Codex credits are exhausted until reset_at. Use backend=dots (Dot credits).` |
-| `out_of_workspace_credits` | `agent_spec` | `Members share the workspace’s Codex credits. Add credits or use Dot credits.` |
+| `out_of_workspace_credits` | `agent_spec` | `Members share the workspace's Codex credits. Add credits or use Dot credits.` |
 | `outputs_incomplete` | `agent_spec` | `Check missing_outputs. Follow next_call to repair text blocks or recover managed files before close.` |
 | `partial_failure` | `agent_spec` | `Some assignments failed. Inspect failed_members. For partial exports, call agent_result with allow_partial=true.` |
 | `payload_too_large` | `http_server` | `Reduce the encoded and decoded body sizes before retrying.` |

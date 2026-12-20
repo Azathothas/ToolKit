@@ -2,7 +2,7 @@
 name: cg-profile
 description: "Create and isolate Windows ChatGPT profiles, select a backend, set up MCP, install launchers, recover settings and verify shortcuts."
 ---
-<!-- bridge-sha256: PinnedSha256=2a8be4e3af5283d7f59ce122dbcdfba812e5c62470ab8a683d45afaaaa9d217f -->
+<!-- bridge-sha256: PinnedSha256=d5055043804ec14dd7d9365b63bb23675b87b118133eebf0bf1c72f71dda17d1 -->
 
 # cg-profile
 
@@ -54,6 +54,8 @@ Use `cg_profile validate` before changes and `cg_profile doctor` after setup.
 
 Save a backup before editing. Use `cg_profile restore` to list recovery points.
 
+See the [profile command reference](https://github.com/Azathothas/ToolKit/blob/main/scripts/cg_profile/README.md#profile-reference) for command descriptions.
+
 ## Profile reference
 
 PowerShell binds the parameters first. The table shows the options each handler consumes. An unknown command selects launch by name, alias or email.
@@ -102,7 +104,7 @@ cg_profile discover
 
 ### Profile doctor
 
-Check isolation, bridge wiring, skills and the instruction block, profile gateway health, model provider, sign-in and plan expiry. `doctor`. Aliases include `check`.
+`doctor`. Aliases include `check`.
 
 ```powershell
 cg_profile doctor
@@ -134,7 +136,7 @@ cg_profile install -Profile demo -DryRun
 
 ### Profile launch
 
-Start the profile's instance: run setup if due, start the configured gateway when the profile selects dots, then the app. `launch PROFILE [-Restart [-Force]] [-DryRun] [-NoVerify] [-NoSetup] [-AppArgs ARGS] [-AllowElevated] [-FromShortcut]`. Aliases include `open, run, start`.
+`launch PROFILE [-Restart [-Force]] [-DryRun] [-NoVerify] [-NoSetup] [-AppArgs ARGS] [-AllowElevated] [-FromShortcut]`. Aliases include `open, run, start`.
 
 ```powershell
 cg_profile launch demo -DryRun
@@ -198,7 +200,7 @@ cg_profile set demo -Notes review -WhatIf
 
 ### Profile setup
 
-Update this profile's bridge wiring and profile gateway settings without starting the app or its gateway. `setup PROFILE [-DryRun] [-Json]`.
+`setup PROFILE [-DryRun] [-Json]`.
 
 ```powershell
 cg_profile setup demo -DryRun
@@ -214,7 +216,7 @@ cg_profile shortcut demo -WhatIf
 
 ### Profile show
 
-Show the profile's folders, signed-in email, plan and plan expiry. `show PROFILE [-Json]`. Aliases include `info`.
+`show PROFILE [-Json]`. Aliases include `info`.
 
 ```powershell
 cg_profile show demo -Json
