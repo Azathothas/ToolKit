@@ -1811,6 +1811,14 @@ lease as HANDLE.dbr without a known_hosts file. They get the same decision as `c
 the first full admission or after the proof is dropped. Each connection's ProxyCommand makes a live proof,
 and its KnownHostsCommand accepts that proof for 60 s. While the service cannot be reached, a proof up to
 300 s old is used, but only if it matches this lease, portal, host key and boot.
+While the lease timer holds the lease lock, `compute proxy` and `compute known-host` wait and then print
+`lease_busy` on stderr. Bridge limit (fixed): 150 s, within the proxy's setup budget. Nothing reaches the SSH
+stream before that decision.
+A guest busy with heavy disk or CPU work can answer its checks late. Status then reports `degraded` with the
+transient reason `cloud_env_busy`. The lease keeps its admission and last proof, and the timer checks again after
+30 s. Once the guest answers, the lease is ready again without a resume. Checks use the host key pinned from the
+guest disk at first boot instead of reading the disk image again. For write-heavy work such as test worktrees,
+prefer the guest's tmpfs (`/dev/shm`), which a guest restart clears.
 A scoped retry uses `dot_bridge compute up --resume HANDLE --json`.
 The portal is the default. An enrolled guest also offers `--route tailnet` after its node, key,
 login and transfers pass verification. Automatic fallback probes before sending a user command.
@@ -1834,7 +1842,7 @@ Retirement revokes the Worker lease and erases its local credentials.
 The exec-tunnel route remains reserved. Tailnet requires a verified enrolled guest.
 The platform's own sshd is never used.
 
-A waited update or verify of `dot-bridge compute` or `dot-bridge compute N` uses the packaged installer
+A waited create, update or verify of `dot-bridge compute` or `dot-bridge compute N` uses the packaged installer
 and release manifest by default. The bake fetches digest-pinned filesystem tools and the default podnet
 router. If both verified router downloads are unavailable, the bake still caches the VM and passt releases.
 The bake verifies bubblewrap from the host or the static release, with a pinned Debian package and apt mirror fallback.

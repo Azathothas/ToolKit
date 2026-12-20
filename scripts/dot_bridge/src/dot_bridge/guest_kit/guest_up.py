@@ -82,6 +82,21 @@ class GuestStopped(RuntimeError):
     """The owned namespace is alive but its recorded guest kernel has exited."""
 
 
+class GuestBusy(RuntimeError):
+    """A check of the running guest got no answer in time because the guest is saturated (heavy disk or CPU work).
+
+    Nothing about the guest changed: the caller keeps its last proof and asks again later (CMP-40)."""
+
+
+# EX_TEMPFAIL. The PC maps it to a transient answer that keeps the lease's proof (compute_guest.GUEST_BUSY_EXIT).
+BUSY_EXIT = 75
+# Set while the supervisor answers check, ident or status for a guest that is already running.
+PERIODIC = {"on": False}
+SSH_CONNECT_S = 20
+SSH_TRIES = 3
+_SSH_BUSY = ("timed out", "banner exchange", "connection reset", "connection closed by", "broken pipe")
+
+
 def run(*argv, **kwargs):
     return subprocess.run(argv, check=True, **kwargs)
 
@@ -122,8 +137,19 @@ def run_installer(cmd, log):
 
 
 def ssh(*cmd, **kwargs):
-    return run(
+    """One command in the guest over the pinned channel.
+
+    A guest busy with heavy disk work can take longer than a few seconds to accept a connection or send its banner,
+    so the connect budget is SSH_CONNECT_S (OpenSSH keeps the first -o value it reads). In a periodic check of a
+    running guest, a connection that stays unanswered after SSH_TRIES attempts, or a command that runs past its
+    timeout, raises GuestBusy instead of an error that reads as a changed or broken guest (CMP-40). A boot keeps the
+    original errors, so podnet still falls back to passt."""
+    if not kwargs.get("capture_output") and "stderr" not in kwargs:
+        kwargs["stderr"] = subprocess.PIPE
+    argv = [
         "/usr/bin/ssh",
+        "-o",
+        f"ConnectTimeout={SSH_CONNECT_S}",
         *ssh_client.strict_options(LEASE / "known_hosts"),
         "-i",
         str(VM / "key"),
@@ -131,8 +157,26 @@ def ssh(*cmd, **kwargs):
         "2022",
         "root@127.0.0.1",
         *cmd,
-        **kwargs,
-    )
+    ]
+    tries = SSH_TRIES if PERIODIC["on"] else 1
+    for attempt in range(tries):
+        try:
+            return run(*argv, **kwargs)
+        except subprocess.TimeoutExpired as exc:
+            if PERIODIC["on"]:
+                raise GuestBusy(describe(exc)) from exc
+            raise
+        except subprocess.CalledProcessError as exc:
+            if not PERIODIC["on"] or exc.returncode != 255 or not _busy_text(exc.stderr):
+                raise
+            if attempt + 1 == tries:
+                raise GuestBusy("guest SSH did not answer: " + describe(exc)) from exc
+            time.sleep(2)
+
+
+def _busy_text(stderr):
+    text = stderr.decode(errors="replace") if isinstance(stderr, bytes) else str(stderr or "")
+    return any(reason in text.lower() for reason in _SSH_BUSY)
 
 
 HOST_KEY_QUIET_S = 90
@@ -186,13 +230,38 @@ def disk_host_key(clock=time.monotonic, sleep=time.sleep, progress=guest_progres
             sleep(2)
 
 
+def pinned_key():
+    """The guest host key pinned from the guest disk at first boot, or None before the first pin."""
+    path = LEASE / "known_hosts"
+    if path.is_symlink():
+        raise ValueError("guest host key pin is not a regular file")
+    try:
+        line = path.read_bytes()
+    except FileNotFoundError:
+        return None
+    fields = line.split()
+    if (
+        not line.endswith(b"\n")
+        or len(fields) != 3
+        or fields[0] != b"[127.0.0.1]:2022"
+        or not re.fullmatch(rb"ssh-ed25519 [A-Za-z0-9+/]{68}", b" ".join(fields[1:]))
+    ):
+        raise ValueError("guest host key pin is damaged")
+    return b" ".join(fields[1:])
+
+
 def identity():
-    key = disk_host_key()
-    ssh_client.pin(LEASE, key)
-    machine = ssh("cat /etc/machine-id", capture_output=True, text=True).stdout.strip()
-    if not re.fullmatch("[0-9a-f]{32}", machine):
+    # The guest disk is read once, before the first pin (CMP-21, CMP-37). Every later connection is checked against
+    # that pin by OpenSSH (StrictHostKeyChecking=yes), which proves the running guest still holds the key. Reading the
+    # disk image again while the guest wrote heavily stalled checks for minutes and failed them (CMP-40).
+    key = pinned_key()
+    if key is None:
+        key = disk_host_key()
+        ssh_client.pin(LEASE, key)
+    reply = ssh("cat /etc/machine-id && hostname", capture_output=True, text=True, timeout=60).stdout.split()
+    if len(reply) != 2 or not re.fullmatch("[0-9a-f]{32}", reply[0]):
         raise ValueError("invalid guest machine identity")
-    name = ssh("hostname", capture_output=True, text=True).stdout.strip()
+    machine, name = reply
     if name != json.loads((LEASE / "allocation.json").read_bytes())["name"]:
         raise ValueError("guest hostname changed")
     return {"host_key": key.decode(), "machine_id": machine, "name": name}
@@ -446,7 +515,8 @@ def check_guest(network, config, observed=None):
         stderr=subprocess.PIPE,
         timeout=120,
     )
-    ssh("sync", timeout=30)
+    # Under heavy writeback a sync can take minutes; in a periodic check that is a busy guest, not a failure.
+    ssh("sync", timeout=120 if PERIODIC["on"] else 30)
     step(f"guest HTTPS egress ({network})")
     try:
         ssh(
@@ -456,10 +526,18 @@ def check_guest(network, config, observed=None):
             timeout=30,
         )
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
-        if network == "podnet":
-            raise PodnetUnavailable("podnet egress unavailable") from exc
-        raise
+        egress_failure(network, exc)
     return {**observed, "network": network, "engine": engine}
+
+
+def egress_failure(network, exc):
+    """Raise for a failed egress probe. Only a periodic check treats curl's own timeout (exit 28) as a busy guest:
+    restarting a saturated guest on passt would end its work (CMP-40). Other failures keep the podnet fallback."""
+    if PERIODIC["on"] and isinstance(exc, subprocess.CalledProcessError) and exc.returncode == 28:
+        raise GuestBusy("guest HTTPS egress timed out: " + describe(exc)) from exc
+    if network == "podnet":
+        raise PodnetUnavailable("podnet egress unavailable") from exc
+    raise exc
 
 
 def supervisor():
@@ -477,6 +555,8 @@ def supervisor():
                 if struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[1] != os.getuid():
                     continue
                 action = stream.readline(32).strip().decode("ascii")
+                # A check of a guest that is already up reports a saturated guest as busy (CMP-40); a boot does not.
+                PERIODIC["on"] = action in ("check", "status", "ident")
                 try:
                     if action in ("passt", "podnet"):
                         reply = boot(action, settings)
@@ -514,6 +594,7 @@ def supervisor():
                         f"guest-up: {action} failed at {reply['step']}: {reply['detail']}", file=sys.stderr, flush=True
                     )
                 STEP["name"] = None
+                PERIODIC["on"] = False
                 try:
                     conn.sendall(json.dumps(reply).encode() + b"\n")
                 except BrokenPipeError:
@@ -522,10 +603,23 @@ def supervisor():
                     return
 
 
-def call(root, action):
+SUPERVISOR_QUEUE_S = 60
+
+
+def call(root, action, *, clock=time.monotonic, sleep=time.sleep):
     with socket.socket(socket.AF_UNIX) as client:
         client.settimeout(1000)
-        client.connect(str(root / CONTROL))
+        until = clock() + SUPERVISOR_QUEUE_S
+        while True:
+            try:
+                client.connect(str(root / CONTROL))
+                break
+            except BlockingIOError as exc:
+                # The supervisor answers one request at a time and its queue is full: it is still working on another
+                # request for this guest. That is a busy guest, not a failed one (CMP-40).
+                if clock() >= until:
+                    raise GuestBusy("the guest supervisor is still answering another request") from exc
+                sleep(1)
         pid, uid, _ = struct.unpack("3i", client.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
         proc = Path("/proc") / str(pid)
         if uid != os.getuid() or not (proc / "cwd").samefile(root) or (proc / "ns/pid").samefile("/proc/self/ns/pid"):
@@ -554,6 +648,8 @@ def raise_for(result):
         raise CapacityLost("guest allocation or effective affinity changed" + detail)
     if result.get("error") == "GuestStopped":
         raise GuestStopped("guest kernel stopped" + detail)
+    if result.get("error") == "GuestBusy":
+        raise GuestBusy("guest busy" + where + detail)
     if result.get("error") == "PodnetUnavailable":
         raise PodnetUnavailable("podnet egress or startup failed" + where + detail)
     if "error" in result:
@@ -729,12 +825,7 @@ def main(*, receipt=False):
     os.umask(0o077)
     with os.fdopen(os.open(root / "guest.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "r+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        try:
-            result = lifecycle(root, args)
-        except CapacityLost:
-            if not receipt:
-                raise
-            result = {"error": "guest_capacity_changed"}
+        result = answer(root, args, receipt=receipt)
         if "host_key" in result:
             import endpoint
 
@@ -748,6 +839,19 @@ def main(*, receipt=False):
                     hashlib.sha256(wire).digest()
                 ).decode().rstrip("=")
         print(json.dumps(result))
+
+
+def answer(root, args, *, receipt=False):
+    """Run one lifecycle action. A busy guest ends the program with BUSY_EXIT and a one-line reason (CMP-40)."""
+    try:
+        return lifecycle(root, args)
+    except CapacityLost:
+        if not receipt:
+            raise
+        return {"error": "guest_capacity_changed"}
+    except GuestBusy as exc:
+        print("guest-up: busy: " + scrubbed(str(exc), 300), file=sys.stderr, flush=True)
+        raise SystemExit(BUSY_EXIT) from None
 
 
 def lifecycle(root, args):

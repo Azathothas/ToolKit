@@ -411,6 +411,21 @@ def guest_deadline(manager, worker, row, grant, clock):
     return grant
 
 
+def busy_tick(manager, worker, row):
+    """Record a timer tick whose guest work could not finish because the guest or its route was busy (CMP-40).
+
+    The proof is kept (the failure was transient). The tick keeps the timer visibly live and makes the next attempt
+    wait RECHECK_S, instead of asking a saturated guest again at once while holding the lease lock. It never
+    replaces the failure being reported."""
+    try:
+        local(manager, worker, row)
+        now = time.time()
+        row["compute"]["timer"] = dict(last_tick=now, next_due=now + RECHECK_S)
+        manager._store(worker, row)
+    except (BridgeError, OSError, ValueError, Timeout):
+        pass
+
+
 def maintain(manager, worker, row, *, now=None):
     """Run under this lease's operation lock after fresh ownership checks."""
     from .compute_checkpoint import copy_outputs
@@ -475,6 +490,8 @@ def maintain(manager, worker, row, *, now=None):
                         member.pop("guest_repair_pending")
                         manager._store(worker, row)
                     record_failure(manager, worker, row, exc)
+                    if unavailable(exc):
+                        busy_tick(manager, worker, row)
                     raise
             evidence = AdmissionEvidence.read(manager, worker, row)
             grant = evidence.apply(manager, worker, row, grant_cap=grant)
@@ -502,6 +519,10 @@ def maintain(manager, worker, row, *, now=None):
         except FAILURES as exc:
             if "admission" in member and getattr(exc, "admission_recorded_for", None) != worker:
                 record_failure(manager, worker, row, exc)
+            from .compute_admission import unavailable
+
+            if unavailable(exc):
+                busy_tick(manager, worker, row)
             raise
     else:
         checkpoint = member.get("checkpoint")

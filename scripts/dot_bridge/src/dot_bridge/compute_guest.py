@@ -12,6 +12,7 @@ from .cloud_worker_env import require_compute_config
 from .compute_draft import local, operation, require
 from .compute_errors import stderr_detail
 from .compute_session import handle_of
+from .errors import BridgeError
 
 KIT = Path(__file__).with_name("guest_kit")
 FILES = (
@@ -36,7 +37,11 @@ PREVIOUS_SUPERVISORS = (
     "7d5994d42ce2182d786eb1b0e9016c561dec8ed49576c7eba3c48e810c3fb523",
     "e6a625709502cab9dc939b34354d74d363e936cee92a59dfe06b3601a3fe5369",
     "698f2021a17a7cda5dc7715055e9fca8c4d04603db756233e2a2ec69a9b94cfd",
+    "e15f9d73be92ea69a70feef56e3a4b44a6e1e17ad7da9f10e13be551d6207bfc",
 )
+
+# The kit's exit status when a guest step timed out while the guest was saturated (EX_TEMPFAIL, CMP-40).
+GUEST_BUSY_EXIT = 75
 
 
 def payload():
@@ -47,7 +52,19 @@ def execute(manager, row, argv, timeout, **kwargs):
     reply = manager.service.execute(
         row["environment_id"], argv, cwd="/workspace", output_bytes_cap=8192, timeout_ms=timeout * 1000, **kwargs
     )
-    if reply.get("exit_code") != 0:
+    status = reply.get("exit_code")
+    if status == GUEST_BUSY_EXIT or status is None:
+        # A guest busy with heavy disk or CPU work answers late; that is no evidence about the lease. Report it
+        # as transient so the last proof is kept and the next timer tick checks again (CMP-40). A missing exit
+        # status means the service ended the command at its timeout: the outcome is unknown, not a refusal.
+        detail = stderr_detail(reply.get("stderr"), limit=400)
+        raise BridgeError(
+            "The UML guest is busy and did not answer in time. The lease keeps its admission and is checked "
+            "again shortly. " + (detail or "The guest kit command did not finish within its time limit."),
+            code="cloud_env_busy",
+            details={"reason": "guest_busy", "retry_after_s": 30},
+        )
+    if status != 0:
         # The kit reports its stage, program, exit status and a scrubbed stderr tail (CMP-17).
         detail = stderr_detail(reply.get("stderr"), limit=800)
         require(False, "Guest kit operation failed. " + (detail or "Check the private installer log."))
@@ -298,7 +315,7 @@ if any(p!=p.resolve(strict=True) for p in (known,key)): raise ValueError("unexpe
 if known.read_text()!="[127.0.0.1]:2022 "+sys.argv[2]+"\\n": raise ValueError("guest host key changed")
 os.execv("/usr/bin/ssh",["ssh","-F","/dev/null","-T","-o","StrictHostKeyChecking=yes",
     "-o","UserKnownHostsFile="+str(known),"-o","GlobalKnownHostsFile=/dev/null","-o","UpdateHostKeys=no",
-    "-o","IdentitiesOnly=yes","-o","IdentityAgent=none","-o","BatchMode=yes","-o","ConnectTimeout=5",
+    "-o","IdentitiesOnly=yes","-o","IdentityAgent=none","-o","BatchMode=yes","-o","ConnectTimeout=20",
     "-o","ClearAllForwardings=yes","-i",str(key),"-p","2022","agent@127.0.0.1",shlex.join(sys.argv[3:])])
 """
 
