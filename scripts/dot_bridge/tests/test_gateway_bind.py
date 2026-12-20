@@ -22,9 +22,8 @@ def test_listener_bind_and_clean_restart(server_class):
             assert first.socket.getsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE)
         else:
             assert first.socket.getsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR)
-        with pytest.raises(BridgeError) as refused:
-            with server_class(address, BaseHTTPRequestHandler):
-                pytest.fail("Second listener bound an occupied port")
+        with pytest.raises(BridgeError) as refused, server_class(address, BaseHTTPRequestHandler):
+            pytest.fail("Second listener bound an occupied port")
         assert refused.value.code == "gateway_port_in_use"
         assert str(address[1]) in str(refused.value)
     with server_class(address, BaseHTTPRequestHandler) as restarted:
@@ -37,8 +36,20 @@ def test_serve_reports_occupied_port(tmp_path, extra):
     write_auth_json(tmp_path)
     with GatewayServer(("127.0.0.1", 0), BaseHTTPRequestHandler) as held:
         port = str(held.server_port)
-        cmd = [sys.executable, "-m", "dot_bridge", "--json", "--codex-home", str(tmp_path),
-               "serve", "--port", port, "--token", "offline-fixture", *extra]
+        cmd = [
+            sys.executable,
+            "-m",
+            "dot_bridge",
+            "--json",
+            "--codex-home",
+            str(tmp_path),
+            "serve",
+            "--port",
+            port,
+            "--token",
+            "offline-fixture",
+            *extra,
+        ]
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
     assert result.returncode != 0
     reply = json.loads(result.stdout)
