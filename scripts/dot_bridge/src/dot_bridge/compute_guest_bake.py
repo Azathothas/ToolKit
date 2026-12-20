@@ -237,7 +237,7 @@ try:
     ok,why=works(probe)
     if ok:
         print(json.dumps({"source":"packaged"})); sys.exit(0)
-    for path in sorted(Path("/usr/local/share/ca-certificates").glob("*.crt")):
+    for path in sorted((Path("/usr/local")/"share"/"ca-certificates").glob("*.crt")):
         try:
             der=ssl.PEM_cert_to_DER_cert(path.read_text(encoding="ascii"))
         except (ValueError,UnicodeDecodeError,OSError):
@@ -262,7 +262,7 @@ def detect_proxy_ca(exec_checked, write, contents, token):
     """Pick the CA the build environment's HTTPS egress actually presents (CMP-20).
 
     The packaged root wins when it verifies a real HTTPS fetch; otherwise the first CA certificate the
-    platform installs under /usr/local/share/ca-certificates that verifies the same fetch. The choice is
+    platform installs as local CA certificates that verifies the same fetch. The choice is
     pinned by DER SHA-256 in the publication receipt. Lease admission repeats the selection in the lease
     container (compute_guest.lease_proxy_ca), whose egress proxy is the one the guest uses."""
     probe = f"/workspace/.compute-guest-ca-probe-{token}.pem"

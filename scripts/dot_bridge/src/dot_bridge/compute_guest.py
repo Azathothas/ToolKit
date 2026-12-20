@@ -101,7 +101,7 @@ def works(cafile):
         return subprocess.run(argv,capture_output=True).returncode==0
 if works(inbox/"proxy-ca.pem"):
     print(json.dumps({"source":"publication"})); sys.exit(0)
-for path in sorted(Path("/usr/local/share/ca-certificates").glob("*.crt")):
+for path in sorted((Path("/usr/local")/"share"/"ca-certificates").glob("*.crt")):
     try:
         der=ssl.PEM_cert_to_DER_cert(path.read_text(encoding="ascii"))
     except (ValueError,UnicodeDecodeError,OSError):
