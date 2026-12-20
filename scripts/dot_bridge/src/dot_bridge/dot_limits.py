@@ -315,20 +315,25 @@ def _record(home, code, key, at, *, success=False, source=None, hint=None, turn=
             # Count distinct turns without replacing newer evidence or undoing a success.
             if digest and not success and old.get("count") and at > (old.get("success") or 0):
                 return dict(old, first=min(at, old["first"]), count=old["count"] + 1, seen=seen)
+            # Success closes the episode. With no lower bound for the preceding
+            # episode, a delayed refusal cannot safely be assigned to this recovery.
             return old
         # Retain the latest refusal / first success pair across subsequent
         # observations. A later success alone is not a recovery anchor.
         recovery = old.get("recovery")
+        recovery_first = old.get("recovery_first")
         if success:
             if old.get("count") and at > old["at"]:
                 recovery = [old["at"], at]
-            return dict(at=at, success=at, count=0, seen=seen, recovery=recovery)
+                recovery_first = old.get("first")
+            return dict(at=at, success=at, count=0, seen=seen, recovery=recovery, recovery_first=recovery_first)
         count = old.get("count", 0) + 1
         return dict(
             at=at,
             first=old.get("first", at),
             success=old.get("success"),
             recovery=recovery,
+            recovery_first=recovery_first,
             count=count,
             source=source,
             hint=hint,
@@ -391,6 +396,38 @@ def _retire_probe(row, now):
     return row
 
 
+def _recovery_fields(row, now):
+    result = {}
+    bounds = row.get("recovery")
+    if isinstance(bounds, list) and len(bounds) == 2 and all(type(t) in (int, float) and 0 < t <= now for t in bounds):
+        result["last_recovery_bounds"] = [_stamp(t) for t in bounds]
+        first = row.get("recovery_first")
+        if type(first) in (int, float) and 0 < first <= bounds[0]:
+            result["last_recovery_first_hit_at"] = _stamp(first)
+    return result
+
+
+def worker_recovery(home):
+    """Read only the current login's recovery evidence for the worker listing."""
+    if not (key := scope(home)):
+        return {}
+    try:
+        shared = _read(_path(home, WORKER), strict=True).get(key, {})
+        row = _merge_legacy(home, WORKER, key, shared)
+        if not row:
+            return {}
+        if type(row["at"]) not in (int, float) or type(row["count"]) is not int or row["count"] < 0:
+            raise ValueError
+        fields = _recovery_fields(row, time.time())
+        if row.get("recovery") is not None and "last_recovery_bounds" not in fields:
+            raise ValueError
+        if row.get("recovery_first") is not None and "last_recovery_first_hit_at" not in fields:
+            fields["recovery_error"] = "Invalid first refusal in worker recovery evidence."
+        return fields
+    except (AttributeError, KeyError, OSError, TypeError, ValueError, OverflowError):
+        return {"recovery_error": "Could not read worker recovery evidence for this account."}
+
+
 def _state(home, key, code, now, *, row=None):
     if row is None:
         row = _account(home, code, key)
@@ -413,9 +450,7 @@ def _state(home, key, code, now, *, row=None):
         limit_type=code if count else None,
         reset_at=None,
     )
-    bounds = row.get("recovery")
-    if isinstance(bounds, list) and len(bounds) == 2 and all(type(t) in (int, float) and 0 < t <= now for t in bounds):
-        result["last_recovery_bounds"] = [_stamp(t) for t in bounds]
+    result.update(_recovery_fields(row, now))
     if not count or code != WORKER or now < at:
         return result
     if row.get("probe_finished") or (row.get("probe_dispatch") and row.get("probe_until", 0) <= now):
@@ -774,6 +809,8 @@ def quota(home):
                 "member",
                 "first_hit_at",
                 "last_refusal_at",
+                "last_recovery_bounds",
+                "last_recovery_first_hit_at",
                 "last_success_at",
                 "reset_at",
                 "reset_source",

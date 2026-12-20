@@ -2712,9 +2712,15 @@ def main(argv: list[str] | None = None) -> int:
                 log_dir=log_dir,
                 policy=policy,
             )
-            sys.stderr.write(f"dot_bridge exec proxy listening on {proxy.listen_url} -> {proxy.upstream_url}\n")
-            sys.stderr.flush()
-            proxy.serve_forever()
+
+            def announce():
+                print(
+                    f"dot_bridge exec proxy listening on {proxy.listen_url} -> {proxy.upstream_url}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+
+            proxy.serve_forever(on_ready=announce)
             return 0
 
         if args.command == "exec":

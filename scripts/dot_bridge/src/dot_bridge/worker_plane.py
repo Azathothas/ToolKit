@@ -6155,6 +6155,7 @@ def workers_command(
         out.update(
             registry=rows, counts=_status_counts(rows), strategies=pool.strategy_status(), spares=pool.spare_status()
         )
+        out.update(dot_limits.worker_recovery(pool.home))
         if pool.registry.recovered:
             out["registry_recovered"] = list(pool.registry.recovered)
         if pool.last_janitor.get("archived") or pool.last_janitor.get("failed") or pool.last_janitor.get("error"):
