@@ -273,6 +273,8 @@ class _Group:
     stamp: float
     codes: frozenset[str | None]
     mid: str | None
+    # Every raw row of this ID the caller passed. More than one stays visible to the reply-ID check.
+    raws: tuple[dict[str, Any], ...] = ()
 
 
 def _groups(rows: list[Any]) -> tuple[list[_Group], set[str]]:
@@ -313,7 +315,7 @@ def _groups(rows: list[Any]) -> tuple[list[_Group], set[str]]:
             codes |= set(marked) if isinstance(marked, list) else {notice_code(c)}
         mid = tied[0].get("id")
         known = isinstance(mid, str) and mid in present
-        groups.append(_Group(tied[0], tuple(tied), stamp, frozenset(codes), mid if known else None))
+        groups.append(_Group(tied[0], tuple(tied), stamp, frozenset(codes), mid if known else None, tuple(copies)))
     groups.sort(key=lambda g: room_message_time(g.rep.get(created)))
     out: list[_Group] = []
     i = 0
@@ -412,7 +414,8 @@ class TurnEvidence:
                     legacy = waiting and not scoped and not started
                     if matches(row, self.post, accepted, scoped=scoped, legacy_direct=legacy, direct_to=direct_to):
                         in_range = limit is None or len(kept) < limit
-                        kept.append(row)
+                        # Raw duplicates of one ID stay in the text rows: the caller rejects them as ambiguous.
+                        kept.extend(group.raws if len(group.raws) > 1 else (row,))
                         if in_range or self._linked(group, accepted):
                             note(index, group)
                         if dot_row:
