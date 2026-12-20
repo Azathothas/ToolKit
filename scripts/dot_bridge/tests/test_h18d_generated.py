@@ -209,3 +209,23 @@ def test_a_system_notice_after_the_reply_window_stays_outside(tmp_path):
     seen = _run(tmp_path, case, ("delegate", "project", "messages", "responses", "project-http"))
     for consumer, actual in seen.items():
         assert actual == rc.expect(case, consumer) == [("completed", "report")], consumer
+
+
+@pytest.mark.parametrize("shape", ["system-parent", "turn-root"])
+def test_found_by_the_release_comparison_a_daily_linked_into_this_turn_refuses(tmp_path, shape):
+    """1801-77 and 1801-1502: 0.1.16's coordinator took any direct reply to its read position. A daily that
+    replies to a system row answering our post (with our post as root), or replies to our reply with
+    another of our replies as root, links explicitly into this turn: every path refuses."""
+    if shape == "system-parent":
+        rows = [_row("r1", rc.REPORT), _system("s1", None, 2, reply_to_message_id=rc.POST)]
+        rows.append(_row("r3", "daily", parent="s1", code=rc.DAILY, slot=3, reply_root_message_id=rc.POST))
+    else:
+        rows = [
+            _row("r1", "progress", parent=None, root_message_id=rc.POST),
+            _row("r2", rc.REPORT, parent=None, slot=2),
+        ]
+        rows.append(_row("r3", "daily", parent="r1", code=rc.DAILY, slot=3, reply_root_message_id="r2"))
+    case = _case(rows)
+    seen = _run(tmp_path, case)
+    for consumer, actual in seen.items():
+        assert actual == rc.expect(case, consumer) == [("daily",)], consumer

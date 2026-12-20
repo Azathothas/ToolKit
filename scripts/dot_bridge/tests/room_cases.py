@@ -473,12 +473,16 @@ def references(message: dict[str, Any]) -> tuple[Any, Any, bool]:
 
 
 def linked(message: dict[str, Any], parents: set[str]) -> bool:
-    """Section 3: replies to the post; or no parent and the post as root; or replies to a linked Dot reply
-    of this turn with the post or no root."""
+    """Section 3: replies to the post; or no parent and the post as root; or replies to a linked row of this
+    turn (a Dot reply or system row) with the post, a linked row or no root."""
     parent, root, consistent = references(message)
     if not consistent:
         return False
-    return parent == POST or (parent is None and root == POST) or (parent in parents and root in (None, POST))
+    return (
+        parent == POST
+        or (parent is None and root == POST)
+        or (parent in parents and (root in (None, POST) or root in parents))
+    )
 
 
 def unreferenced(message: dict[str, Any]) -> bool:
@@ -688,7 +692,7 @@ class Evidence:
         while changed:
             changed = False
             for g in groups:
-                if g.mid and g.mid not in parents and answer_row(g.rep) and g.linked(parents):
+                if g.mid and g.mid not in parents and evidence_row(g.rep) and g.linked(parents):
                     parents.add(g.mid)
                     changed = True
         return parents
@@ -759,7 +763,7 @@ class Evidence:
                 (p["parent"] is None and p["root"] is None)
                 or p["parent"] == POST
                 or (p["parent"] is None and p["root"] == POST)
-                or (p["parent"] in self.parents and p["root"] in (None, POST))
+                or (p["parent"] in self.parents and (p["root"] in (None, POST) or p["root"] in self.parents))
             )
             if counts:
                 key = _key(p["id"], p["code"], p["parent"], p["root"], p["consistent"])

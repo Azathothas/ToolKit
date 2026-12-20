@@ -81,8 +81,8 @@ def references(message: dict[str, Any]) -> tuple[Any, Any, bool]:
 
 
 def _chained(parent: Any, root: Any, post: str, accepted: set[str]) -> bool:
-    # A reply to one of this turn's accepted Dot replies, rooted at the post or naming no root.
-    return isinstance(parent, str) and parent in accepted and (root is None or root == post)
+    # A reply to one of this turn's linked rows, rooted at the post, at one of those rows, or naming no root.
+    return isinstance(parent, str) and parent in accepted and (root is None or root == post or root in accepted)
 
 
 def linkage(message: dict[str, Any], post: str, accepted: set[str]) -> str:
@@ -405,14 +405,15 @@ class TurnEvidence:
         # Every tied copy is judged: one linked copy makes the message ours.
         return any(explicitly_linked(c, self.post, parents) for c in group.copies)
 
-    def _closure(self, groups: list[_Group], seeds: set[str], dot_rows: list[bool]) -> set[str]:
-        """Every Dot reply linked to the post through explicit references, from `seeds`, in any order."""
+    def _closure(self, groups: list[_Group], seeds: set[str], rows: list[bool]) -> set[str]:
+        """Every Dot reply or system row linked to the post through explicit references, from `seeds`, in any
+        order. Reply text keeps its own, narrower rule (`matches`)."""
         parents = set(seeds)
         changed = True
         while changed:
             changed = False
             for index, group in enumerate(groups):
-                if dot_rows[index] and group.mid and group.mid not in parents and self._linked(group, parents):
+                if rows[index] and group.mid and group.mid not in parents and self._linked(group, parents):
                     parents.add(group.mid)
                     changed = True
         return parents
@@ -477,8 +478,9 @@ class TurnEvidence:
 
         provisional = limit is not None
         prior_linked = self.linked - present
-        firm = self._closure(groups, carried | prior_linked | (set() if provisional else fresh), dot_rows)
-        everything = self._closure(groups, firm | fresh, dot_rows) if provisional else firm
+        evidence = [g.rep.get("role") == "system" or from_dot(g.rep, author_map, dot_name) for g in groups]
+        firm = self._closure(groups, carried | prior_linked | (set() if provisional else fresh), evidence)
+        everything = self._closure(groups, firm | fresh, evidence) if provisional else firm
         pending: list[_Group] = []
         for index, group in enumerate(groups):
             row = group.rep
