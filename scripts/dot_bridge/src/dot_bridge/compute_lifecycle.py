@@ -261,11 +261,20 @@ def compute_extend(manager, lease, ttl):
                     raise RenewalPrecondition("Compute lease has expired.", code="lease_expired")
 
             check_time(old_end)
-            if member.get("ssh"):
-                evidence = AdmissionEvidence.read(manager, worker, row)
-                if evidence.failure is not None:
+            guest_note = None
+            evidence = AdmissionEvidence.read(manager, worker, row) if member.get("ssh") else None
+            if evidence is not None and evidence.failure is not None:
+                from .compute_draft import guest_unreachable
+
+                if not guest_unreachable(evidence.failure):
                     evidence.apply(manager, worker, row)
                     raise evidence.failure
+                # Renewal is a service grant; an unreachable guest supervisor must not block it (CMP-23).
+                guest_note = "Guest unreachable; renewed the service lease only. " + (
+                    stderr_detail(str(evidence.failure)) or type(evidence.failure).__name__
+                )
+                evidence = None
+            if evidence is not None:
                 grant = evidence.grant
             else:
                 with authority_check(manager, worker, row):
@@ -291,6 +300,8 @@ def compute_extend(manager, lease, ttl):
             manager._store(worker, row)
             out = projection(manager.home, worker, row)
             out["clock_check_scope"] = CLOCK_CHECK_SCOPE
+            if guest_note:
+                out["guest"] = guest_note[:400]
             if out["short_grant"]:
                 detail = "The verified service grant ends before the requested deadline. Checkpoint before expiry."
                 out.update(
@@ -626,6 +637,9 @@ def admission_status(manager, worker, row):
     return derive(manager, worker, status_observation(manager, worker, row))
 
 
+LEASE_BUSY_RETRY_S = 15
+
+
 def command(manager, action, worker, *, dry_run=False):
     from .compute_session import GUEST_NAME, SUFFIX, resolve_handle, valid_alias
 
@@ -668,6 +682,7 @@ def command(manager, action, worker, *, dry_run=False):
         out.update(error_class="definitive_refusal", detail="Use a compute handle or an existing guest alias.")
         return out, 2
     out = result(manager.home, worker)
+    row = None
     try:
         row = manager.record(worker)
         if row is None:
@@ -732,7 +747,10 @@ def command(manager, action, worker, *, dry_run=False):
 
                 with operation(manager, worker):
                     current = manager.record(worker)
-                    require(current == row, "Compute lease changed.")
+                    if current != row:
+                        from .compute_draft import LeaseRowChanged
+
+                        raise LeaseRowChanged("Compute lease changed.", code="environment_unverified")
                     _, status = retirement_proof(manager, worker, current)
                 if status.get("phase") == "deleted":
                     out["reason"] = "unrecovered_output"
@@ -775,9 +793,23 @@ def command(manager, action, worker, *, dry_run=False):
             if row.get("create_at") is not None:
                 out["allocated_at"] = utc(row["create_at"])
         return out, 0
-    except (BridgeError, OSError, ValueError, OverflowError, KeyError, TypeError, Timeout) as exc:
+    except Timeout:
+        # The profile's maintenance timer holds the lease lock while it renews, checks or retires this
+        # lease (CMP-19). That is contention, not an unverified environment: report it as transient.
         out.update(
-            state="pending" if out["recovery_argv"] else "refused",
+            state="pending",
+            reason="lease_busy",
+            detail="The lease maintenance timer is working on this lease. Retry shortly.",
+            error_class="transient",
+            retry_after_s=LEASE_BUSY_RETRY_S,
+            cleanup_wait=action in ("down", "reap"),
+        )
+        return out, 1
+    except (BridgeError, OSError, ValueError, OverflowError, KeyError, TypeError) as exc:
+        live = action == "status" and isinstance(row, dict) and row.get("state") == "running"
+        out.update(
+            # A status read of a live, allocated lease reports it degraded with the cause, never refused (CMP-23).
+            state="pending" if out["recovery_argv"] else "degraded" if live else "refused",
             reason=getattr(exc, "code", "environment_unverified"),
             detail=redact_text(str(exc))[:400],
             error_class=classify_failure(exc).value,
@@ -791,8 +823,12 @@ def down(manager, worker, progress):
     deadline = time.monotonic() + 360
     progress("Checkpointing and retiring the compute lease.")
     report, code = command(manager, "down", worker)
+    action = "down"
     while code and report.get("cleanup_wait") and time.monotonic() < deadline:
         progress(report["detail"])
-        time.sleep(min(5, max(0, deadline - time.monotonic())))
-        report, code = command(manager, "reap", report["handle"])
+        time.sleep(min(report.get("retry_after_s") or 5, max(0, deadline - time.monotonic())))
+        # Lock contention before retirement started repeats down; afterwards reap continues it.
+        if report.get("reason") != "lease_busy":
+            action = "reap"
+        report, code = command(manager, action, report["handle"] or worker)
     return report, code

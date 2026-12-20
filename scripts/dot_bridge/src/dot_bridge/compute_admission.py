@@ -811,7 +811,9 @@ def current_observation(manager, worker, sampled, *, replacement=False, observed
         replacement = isinstance(evidence.failure, compute_session.Replaced)
     current = manager.record(worker)
     states = ("running", "cleanup_pending") if replacement or (evidence and evidence.invalidates) else ("running",)
-    require(current and current.get("state") in states, "Compute lease changed.")
+    if not (current and current.get("state") in states):
+        # A concurrent writer (normally the lease timer) moved the row: retryable, not a refusal (CMP-22).
+        raise LeaseRowChanged("Compute lease changed.", code="environment_unverified")
     local(manager, worker, current)
     keys = ("generation", "context", "publication", "reservation", "request", "response", "ssh")
     require(
@@ -826,7 +828,8 @@ def current_observation(manager, worker, sampled, *, replacement=False, observed
         # A changed check fences a successful read. Its independently observed
         # shorter deadline still binds this machine at the sampled revision.
         AdmissionEvidence.partial(sampled["compute"], evidence.grant).apply(manager, worker, current)
-    require(valid, "Compute lease changed.")
+    if not valid:
+        raise LeaseRowChanged("Compute lease changed.", code="environment_unverified")
     return current
 
 
@@ -1269,6 +1272,9 @@ def fenced(manager, worker):
     return out
 
 
+LEASE_CHANGED_RETRY_S = 15
+
+
 def launch(manager, args):
     worker = args.resume
     if worker and not worker.removesuffix(compute_session.SUFFIX).startswith("env-"):
@@ -1378,6 +1384,13 @@ def launch(manager, args):
             ssh_argv=None,
             attach_argv=None,
         )
+        if isinstance(exc, LeaseRowChanged):
+            out.update(
+                error_class=Outcome.TRANSIENT.value,
+                retry_after_s=LEASE_CHANGED_RETRY_S,
+                detail=(out["detail"] or "Compute lease changed.")
+                + " A concurrent update changed the lease record; retry the same command.",
+            )
         if reason == "invalid_input":
             out.update(next_argv=None, error_class=Outcome.REFUSED.value)
         elif worker and foreign:
