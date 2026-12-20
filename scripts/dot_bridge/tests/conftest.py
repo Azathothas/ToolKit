@@ -26,6 +26,16 @@ import db_offline_guard  # noqa: E402
 os.environ["PYTHONPATH"] = os.pathsep.join([str(OFFLINE_DIR), *[p for p in [os.environ.get("PYTHONPATH")] if p]])
 
 
+def pytest_sessionstart(session: pytest.Session) -> None:
+    """Suppress Windows hard-error dialogs in pytest and its child processes."""
+    if sys.platform == "win32":
+        import ctypes
+
+        kernel = ctypes.windll.kernel32
+        # SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX
+        kernel.SetErrorMode(kernel.GetErrorMode() | 0x0001 | 0x0002 | 0x8000)
+
+
 def pe_header(machine: int = 0x8664) -> bytes:
     """Minimal Windows header for tests that mock the actual process."""
     dos = bytearray(64)
