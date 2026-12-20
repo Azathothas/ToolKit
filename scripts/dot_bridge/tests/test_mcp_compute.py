@@ -302,7 +302,7 @@ def test_compute_extend_runs_compute_extend_for_sufficient_and_short_grants(runn
 def test_checkpoint_and_reap_call_the_cli_code_paths(monkeypatch, tmp_path):
     seen = []
 
-    def command(manager, action, handle, *, dry_run=False):
+    def command(manager, action, handle, *, dry_run=False, visible=None):
         seen.append((action, handle, dry_run))
         return {"schema": "compute/1", "state": "observed", "handle": handle, "reason": "would_recheck"}, 0
 
@@ -1009,3 +1009,24 @@ def test_stock_guest_core_failure_is_reported_through_mcp(lease, monkeypatch):  
         d.close()
     over_http = mcp_compute.compact(compute_lifecycle.command(f.m, "status", HANDLE)[0], 1, http=True)
     assert over_http["core_checks"]["R4"] is False and over_http["tool_checks"]["git"] is False
+
+
+@pytest.mark.parametrize("verbose", [False, True])
+def test_stdio_reap_visibility(lease, monkeypatch, verbose):  # noqa: F811
+    f = lease
+    other = "env-" + "b" * 32
+    own = dict(f.row, state="cleanup_pending", compute=dict(f.row["compute"], session_bound=False))
+    foreign = dict(own, compute=dict(own["compute"], generation=other, session_bound=True))
+    f.m._save({HANDLE: own, other: foreign})
+    monkeypatch.setattr(mcp_compute, "environments", lambda dispatcher, ctx: f.m)
+    d = server(f.m.home)
+    try:
+        out, _ = call(d, "compute_reap", dry_run=True, verbose=verbose)
+        assert [r["handle"] for r in out["results"]] == [HANDLE]
+        assert other not in str(out)
+        refused, failed = call(d, "compute_reap", lease=other, dry_run=True)
+        assert failed and refused["code"] == "unknown_id"
+        cli, _ = compute_calls.reap(f.m, dry_run=True)
+        assert {r["handle"] for r in cli["results"]} == {HANDLE, other}
+    finally:
+        d.close()

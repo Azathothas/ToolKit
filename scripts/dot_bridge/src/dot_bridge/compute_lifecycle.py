@@ -622,7 +622,7 @@ def admission_status(manager, worker, row):
     return derive(manager, worker, status_observation(manager, worker, row))
 
 
-def command(manager, action, worker, *, dry_run=False):
+def command(manager, action, worker, *, dry_run=False, visible=None):
     from .compute_session import GUEST_NAME, SUFFIX, resolve_handle, valid_alias
 
     if isinstance(worker, str) and (
@@ -647,8 +647,12 @@ def command(manager, action, worker, *, dry_run=False):
                 error_class=classify_failure(exc).value,
             )
             return out, 1
+        if visible is not None:
+            errors = {k: v for k, v in errors.items() if not k.startswith("lease ") or k[6:] in visible}
         items = []
         for handle, row in rows.items():
+            if visible is not None and handle not in visible:
+                continue
             if isinstance(row.get("compute"), dict) and (
                 row.get("state") == "cleanup_pending" or undispatched(row) or row["compute"].get("checkpoint_required")
             ):

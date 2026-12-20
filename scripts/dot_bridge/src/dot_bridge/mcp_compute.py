@@ -529,18 +529,21 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
             scope_stdio=owner is None,
         )
 
+    def visible_target(m, lease, owned):
+        from .compute_session import resolve_handle
+
+        try:
+            handle = resolve_handle(m, lease)
+        except BridgeError:
+            return lease
+        if handle not in owned and m.record(handle) is not None:
+            raise BridgeError("Unknown compute lease in this session.", code="unknown_id")
+        return handle
+
     def h_status(args, ctx):
         m, lease = target(args, ctx)
         if ctx.http_client is None:
-            from .compute_session import resolve_handle
-
-            # CLI recovery remains available. A stdio status lookup is a view too.
-            try:
-                handle = resolve_handle(m, lease)
-            except BridgeError:
-                handle = None
-            if handle and handle not in visible_leases(dispatcher, ctx) and m.record(handle) is not None:
-                raise BridgeError("Unknown compute lease in this session.", code="unknown_id")
+            lease = visible_target(m, lease, visible_leases(dispatcher, ctx))
         report, code = compute_calls.status(m, lease)
         return finish("compute_status", args, ctx, report, code, lease)
 
@@ -592,7 +595,10 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
         if ctx.http_client is not None and not args.get("lease"):
             raise ValidationError("Over HTTP compute_reap needs the lease of this session to reconcile.")
         m, lease = target(args, ctx)
-        report, code = compute_calls.reap(m, lease, dry_run=bool(args.get("dry_run")))
+        owned = visible_leases(dispatcher, ctx) if ctx.http_client is None else None
+        if owned is not None and lease:
+            lease = visible_target(m, lease, owned)
+        report, code = compute_calls.reap(m, lease, dry_run=bool(args.get("dry_run")), visible=owned)
         return finish("compute_reap", args, ctx, report, code, lease)
 
     def h_down(args, ctx):
