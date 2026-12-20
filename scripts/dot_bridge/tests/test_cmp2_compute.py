@@ -335,12 +335,8 @@ def test_cmp21_identity_waits_for_the_guest_to_write_its_host_key(monkeypatch):
 
     now = [0.0]
     monkeypatch.setattr(guest_up.ssh_client, "host_key", host_key)
-    assert guest_up.disk_host_key(clock=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s)) == (
-        b"ssh-ed25519 AAAA"
-    )
-    monkeypatch.setattr(guest_up.ssh_client, "host_key", Mock(side_effect=ValueError("not available")))
-    with pytest.raises(ValueError, match="not available"):
-        guest_up.disk_host_key(clock=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + 50))
+    tick = lambda s: now.__setitem__(0, now[0] + s)  # noqa: E731
+    assert guest_up.disk_host_key(clock=lambda: now[0], sleep=tick, progress=lambda: ("busy",)) == b"ssh-ed25519 AAAA"
 
 
 def test_cmp20_lease_admission_selects_the_lease_containers_proxy_ca(monkeypatch):
@@ -482,3 +478,53 @@ def test_cmp26_unattributed_enrollment_is_found_by_its_fresh_hostname():
     assert node.owned_devices(api, dict(record, attribute_bound=False)) == [tw._device_id(devices[1])]
     api.enrollment_id.side_effect = lambda node_id: "e" * 32 if node_id == tw._device_id(devices[0]) else None
     assert node.owned_devices(api, record) == [tw._device_id(devices[0])]
+
+
+def test_cmp37_host_key_wait_follows_guest_progress(monkeypatch):
+    missing = ValueError("guest SSH key is not available on the guest disk")
+    now = [0.0]
+
+    def tick(seconds):
+        now[0] += seconds
+
+    # A guest that keeps writing for 247 s (the failure in pass 3c) gets its key read, past the old 90 s.
+    monkeypatch.setattr(
+        guest_up.ssh_client,
+        "host_key",
+        lambda *a: b"ssh-ed25519 AAAA" if now[0] >= 247 else (_ for _ in ()).throw(missing),
+    )
+    assert guest_up.disk_host_key(clock=lambda: now[0], sleep=tick, progress=lambda: (now[0],)) == b"ssh-ed25519 AAAA"
+    # A quiet guest is given up after HOST_KEY_QUIET_S, with the stage in the message.
+    now[0] = 0.0
+    monkeypatch.setattr(guest_up.ssh_client, "host_key", Mock(side_effect=missing))
+    with pytest.raises(ValueError, match="no progress for 9[0-9] s"):
+        guest_up.disk_host_key(clock=lambda: now[0], sleep=tick, progress=lambda: ("same",))
+    # A stopped kernel ends the wait at once; a busy guest still stops at the hard limit.
+    now[0] = 0.0
+    with pytest.raises(ValueError, match="kernel stopped"):
+        guest_up.disk_host_key(clock=lambda: now[0], sleep=tick, progress=lambda: None)
+    now[0] = 0.0
+    with pytest.raises(ValueError, match=f"within {guest_up.HOST_KEY_LIMIT_S} s"):
+        guest_up.disk_host_key(clock=lambda: now[0], sleep=tick, progress=lambda: (now[0],))
+
+
+def test_cmp36_lock_timeout_in_connect_is_reported_without_the_lock_path(lease, monkeypatch):  # noqa: F811
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    from dot_bridge import compute_admission as admission
+
+    attempts = []
+
+    @contextmanager
+    def busy(*_a, **_kw):
+        attempts.append(1)
+        raise Timeout("C:/profile/.dot_bridge/env/x.lock")
+        yield
+
+    monkeypatch.setattr(admission, "operation", busy)
+    monkeypatch.setattr(admission.time, "sleep", lambda s: None)
+    out, code = admission.connect(lease.m, SimpleNamespace(handle=HANDLE, host=False))
+    assert len(attempts) == admission.LEASE_BUSY_ATTEMPTS  # retried before reporting
+    assert code == 1 and out["reason"] == "lease_busy" and out["error_class"] == "transient"
+    assert ".lock" not in (out.get("detail") or "") and out["retry_after_s"] == 15
