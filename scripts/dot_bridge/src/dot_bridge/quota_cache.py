@@ -17,6 +17,7 @@ from .fileio import atomic_write_text as _atomic_write_text
 CACHE_VERSION = 1
 _KEYS = (
     "source",
+    "asb_nulls",
     "allowed",
     "limit_reached",
     "primary_used_percent",

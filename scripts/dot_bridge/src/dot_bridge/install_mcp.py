@@ -661,6 +661,21 @@ def config_writer(fn):
     return locked
 
 
+def provider_name_advice(home, entry):
+    """A dotted CLI override can create an incomplete provider even when OpenAI is selected."""
+    if isinstance(entry, dict):
+        name = entry.get("name")
+        if isinstance(name, str) and name.strip():
+            return None
+        return "The dot_bridge provider needs a name. Run dot_bridge post-install for this home."
+    if home != Path.home() / ".codex":
+        return (
+            "This home has no dot_bridge provider. Remove unused model_providers.dot_bridge overrides "
+            'or include -c model_providers.dot_bridge.name="Dot_Bridge" with any partial overrides.'
+        )
+    return None
+
+
 @config_writer
 def update_codex_config(
     codex_home: Path,
@@ -745,6 +760,7 @@ def update_codex_config(
     mcp_changed = changed
     provider = None
     provider_changes = []
+    advice = None
     if not uninstall:
         from .desktop import _provider_entry
 
@@ -754,9 +770,16 @@ def update_codex_config(
             if provider is not None:
                 provider_changes.append("provider auth")
         existing_provider = _provider_entry(data)
-        if existing_provider.get("name") == _LEGACY_PROVIDER_NAME:
+        providers = data.get("model_providers")
+        entry = providers.get(DEFAULT_MODEL_PROVIDER_ID) if isinstance(providers, dict) else None
+        advice = provider_name_advice(resolved_home, entry)
+        # Profile refresh preserves user-managed provider settings. Report the repair there,
+        # and apply it on explicit install or update.
+        repair_name = isinstance(entry, dict) and advice and not preserve_settings
+        if _legacy_provider_label(existing_provider, resolved_home) or repair_name:
             provider = {**(provider or existing_provider), "name": DEFAULT_MODEL_PROVIDER_NAME}
             provider_changes.append("provider name")
+            advice = None
         changed |= provider is not None
     rendered = original_text
     if changed:
@@ -797,6 +820,7 @@ def update_codex_config(
         "mcp_changed": mcp_changed,
         "provider_changed": provider is not None,
         "provider_changes": provider_changes,
+        "provider_advice": advice,
         "status": "no change" if not changed else "would update" if dry_run else "updated",
         **(maintenance if changed and not dry_run else {}),
         "changed": changed,
@@ -916,6 +940,23 @@ def _repinned_auth(entry: dict[str, Any], home: Path) -> dict[str, Any] | None:
 PROVIDER_RETRIES = {"request_max_retries": 4, "stream_max_retries": 6, "stream_idle_timeout_ms": 90000}
 
 
+def _legacy_provider_label(entry, home):
+    """Recognize historical stubs and managed gateways without renaming custom providers."""
+    if entry.get("name") != _LEGACY_PROVIDER_NAME or _custom_credentials(entry):
+        return False
+    if entry.keys() <= {"name", "requires_openai_auth"}:
+        return True
+    base = entry.get("base_url")
+    if base is None:
+        return _repinned_auth(entry, home) is not None
+    return (
+        isinstance(base, str)
+        and bool(re.fullmatch(r"http://(?:127\.0\.0\.1|localhost):[0-9]+/v1", base))
+        and entry.get("model_catalog_url") in (base + "/codex/models", base + "/codex/models/all")
+        and managed_usage_matches(entry, base)
+    )
+
+
 def migrated_provider(config: dict[str, Any], home: Path) -> dict[str, Any] | None:
     """Move only a managed command for this home, leaving routing and credential choices intact."""
     from .desktop import _provider_entry
@@ -978,6 +1019,8 @@ def _setup_local(
         changes.append("MCP")
     if not dots:
         changes.extend(mcp["provider_changes"])
+        if mcp.get("provider_advice") and (mcp["mcp_changed"] or state["backend"] == "dots"):
+            notices.append(mcp["provider_advice"])
     if mcp["switching"]:
         notices.append(mcp["switching"])
     docs = refresh(home, preview=dry_run, no_agents_md=no_agents_md)
@@ -1550,10 +1593,10 @@ def update_codex_provider_config(
         if isinstance(previous, dict):
             # Profile setup passes the stored label explicitly. Keep it byte-for-byte on refresh.
             previous_name = previous.get("name")
-            if isinstance(previous_name, str) and name in (None, previous_name):
+            if isinstance(previous_name, str) and previous_name.strip() and name in (None, previous_name):
                 desired["name"] = (
                     DEFAULT_MODEL_PROVIDER_NAME
-                    if pid == DEFAULT_MODEL_PROVIDER_ID and previous_name == _LEGACY_PROVIDER_NAME
+                    if pid == DEFAULT_MODEL_PROVIDER_ID and _legacy_provider_label(previous, resolved_home)
                     else previous_name
                 )
             for key in PROVIDER_RETRIES:

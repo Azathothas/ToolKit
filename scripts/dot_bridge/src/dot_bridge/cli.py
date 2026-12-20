@@ -490,6 +490,19 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         display.add_argument(
             "--view", choices=("overview", "activity", "health"), help="Select a report (default: overview)."
         )
+        report.add_argument(
+            "--then-by",
+            action="append",
+            choices=("window", "payer", "model", "profile", "account"),
+            help="Add a grouping level to one of these keys (repeatable).",
+        )
+        report.add_argument("--window", help="Fixed window length, e.g. 5h, 12h (default), 24h or 30m.")
+        report.add_argument(
+            "--align",
+            choices=("fixed", "quota"),
+            help="End at --until or now, or use per-member Codex resets and Dot recoveries.",
+        )
+        report.add_argument("--payer", choices=("dot", "codex", "claude"), help="Filter by estimated payer.")
         report.add_argument("--notes", action="store_true", help="Expand data notes, ledger limits and quota details.")
         report.add_argument("--since", help="Window start: 24h, 7d, 30m, 2026-12-01 (local day) or ISO-8601.")
         report.add_argument("--until", help="Window end (exclusive; a date includes that whole local day).")
@@ -505,7 +518,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         report.add_argument(
             "--claude-dir", action="append", help="Claude config or projects dir (repeatable; default: auto-discover)."
         )
-        report.add_argument("--all-profiles", action="store_true", help="Read rollouts of every discovered cg_profile.")
+        report.add_argument(
+            "--all-profiles", action="store_true", help="Combine discovered profiles and show member totals."
+        )
         report.add_argument("--offline", action="store_true", help="No network: no quota panel, no pricing refresh.")
         report.add_argument("--refresh-pricing", action="store_true", help="Re-fetch the LiteLLM price list now.")
         report.add_argument("--server", action="store_true", help="Show the /wham daily per-model usage breakdown.")
@@ -1606,6 +1621,22 @@ def _emit(payload: Any, *, as_json: bool) -> None:
     sys.stdout.flush()
 
 
+def _emit_quota_report(report, as_json):
+    from .analytics import codex_text
+
+    if not as_json:
+        cached = report.get("codex_quota", {})
+        when = f" (cached {cached['fetched_at']})" if cached.get("cached") else ""
+        print(f"Codex quota{when}  {codex_text(report['codex'])}")
+        dot = report.get("dot") or report.get("dot_quota") or {}
+        if workspace := dot.get("workspace"):
+            print(workspace["message"])
+        worker = dot.get("planes", {}).get("worker", {})
+        if worker.get("probe_due"):
+            print(f"Dot worker probe due. Run {worker['probe_command']} for this profile.")
+    _emit(report, as_json=as_json)
+
+
 def _codex_credit_status(home: Path, hosts: dict[str, Any], policies=None) -> str:
     """Summarize installed and saved policies without granting permission to this invocation."""
     from .desktop import gateway_policies
@@ -1789,6 +1820,7 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
         "configured": False,
         "default_provider": None,
     }
+    prov_entry = None
     if config_toml.is_file():
         try:
             parsed = tomllib.loads(config_toml.read_text(encoding="utf-8-sig"))
@@ -1824,6 +1856,10 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
         except (OSError, tomllib.TOMLDecodeError) as exc:
             mcp_status["error"] = str(exc)
             issues.append(f"Invalid config.toml: {exc}")
+    from .install_mcp import provider_name_advice
+
+    if advice := provider_name_advice(pctx.codex_home, prov_entry):
+        (issues if isinstance(prov_entry, dict) else advisories).append(advice)
     from .documentation import inspect_docs
     from .hosts import inspect_hosts, skill_advisories, skill_repair, skill_status
 
@@ -1951,6 +1987,9 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
         with DotsBackendClient(auth, base_url=args.base_url) as backend, AsbClient(auth, asb_url=args.asb_url) as asb:
             checks["contract"] = run_checks(SimpleNamespace(backend=backend, asb=asb), pctx.codex_home)
 
+    from .analytics import codex_summary
+
+    checks["codex"] = codex_summary(checks.get("codex_quota", {}))
     # Exhausted Codex credits are advice, never a failed check: Dots and rooms still operate.
     if "codex_quota" in checks:
         try:
@@ -2771,7 +2810,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == "doctor":
             report = _run_doctor(args, pctx)
-            _emit(report, as_json=args.as_json)
+            _emit_quota_report(report, args.as_json)
             return 0 if report["ok"] else 1
 
         if args.command == "mcp":
@@ -3282,7 +3321,7 @@ def main(argv: list[str] | None = None) -> int:
 
                 snap["cost"] = cost_evidence(pctx.codex_home, balance=(snap.get("dot") or {}).get("remaining"))
                 snap["cost"]["historical_estimate"].update(monthly_dot_estimate(pctx.codex_home))
-                _emit(snap, as_json=args.as_json)
+                _emit_quota_report(snap, args.as_json)
                 return 0
 
             if args.command in ("analytics", "stats"):

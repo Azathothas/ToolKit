@@ -113,6 +113,12 @@ Run `dot_bridge status` for provider and gateway details. Check quotas, MCP entr
 Use `dot_bridge status --json` for scripts. Inspect partial or stale data before acting.
 Use `dot_bridge status --live` to check the recorded loopback listener only. This check gives no remaining balance.
 
+Check `dot_bridge quota --json` for `codex.window_5h` and `codex.window_week`.
+Each window shows usage, reset time and whether it is full. Check `codex.limit_reached` for the plan.
+Doctor and status can show cached values. Null ASB counters are distinct from zero usage.
+In usage, stats and analytics, check `views.rollout_payers` for tokens by provider and payer.
+A matched ledger entry takes precedence. The Dot provider default is an estimate when billing evidence is absent.
+
 Run `dot_bridge doctor --network` for fresh DNS, TCP and TLS timings.
 Samples follow proxy settings. Authenticated proxies skip the credential-free sample.
 Use `--address-family 4` or `--address-family 6` to compare families.
@@ -156,7 +162,10 @@ Eligible pool requests can move to another member.
 
 Without a clock, the delay starts at 10 minutes. Repeated typed refusals double the local delay to 60 minutes.
 Check `retry_after` and `probe_due`. Homes with the same account and user share one probe.
-A refusal expires after one hour without fresh evidence.
+After one hour without fresh evidence, check for `probe_due`. Run `dot_bridge workers probe` in that profile.
+The probe can spend Dot credits. An unknown state means there is no current evidence.
+If all known workspace members are refused, compare their next checks with the earliest recovery estimate.
+Local checks do not guarantee recovery.
 A pending probe has a separate ten-minute reservation.
 
 To try once, set `force=true` on `agent_spawn` or `agent_send`.
@@ -257,6 +266,36 @@ Use `dot_bridge usage --view activity` for the calendar, peak day, longest strea
 Run `dot_bridge usage --source bridge --view health` for errors, trends, throttling, hedging and slow models.
 Health reads the ledger. Check `gateway-access.jsonl` or your access log for early refusals.
 Look for `503 upstream_unavailable` on retries. Those requests do not enter the turn count.
+
+For both payers by member and model, run the first command. The next two select
+12-hour Dot windows and 5-hour Codex windows separately.
+
+```powershell
+dot_bridge usage --all-profiles --by window --align quota --then-by payer --then-by model
+dot_bridge usage --all-profiles --by window --window 12h --align quota --payer dot --then-by model
+dot_bridge usage --all-profiles --by window --window 5h --align quota --payer codex --then-by model
+```
+
+Use `--by payer` for totals. The estimate uses the serving ledger route first.
+Ambiguous billing stays unknown. Unmatched `dot_bridge` rollouts default to Dot, other Codex rollouts to
+Codex and direct Claude transcripts to Claude. The pool view still flags
+unmatched gateway traffic. Use `--source all` to include Claude.
+
+Quota grouping separates serving profiles and payers. Codex uses the five-hour
+WHAM reset (cached offline). Dot uses the midpoint between a worker refusal
+and the first observed recovery. The 12-hour span is a reporting choice.
+Both grids project one anchor across history. A fixed fallback ends at
+`--until` or now. Omit `--align quota` for fixed windows of any duration.
+Try `--window 24h --then-by account --then-by model` with `--by window`.
+Window reports count events from the start up to the exclusive end, show
+occupied intervals in UTC and local time, and clip counts to the selected
+range. Relative starts count back from the report end. Add `--json` for
+exact counts and alignment. Calls marked `~` use requests where model calls
+were unrecorded. Standalone `--by account` combines the same recorded account
+across homes and keeps unattributed usage under unknown. For home estimates,
+use `--by profile --then-by payer`. Multi-level account labels distinguish
+homes and split multiple recorded accounts in a home. Member totals use the
+serving home when a ledger matches.
 
 Choose a grouping instead with `dot_bridge usage --by effort` or `dot_bridge usage --by status`.
 Use either `--by` or `--view`. The default window spans 30 days. Monthly groups default to all time.
@@ -1083,8 +1122,8 @@ MANUAL_ROWS = (
         "| `usage` | Quota panel,",
         "| `usage` | Overview by model, day and credit pool. Add `--notes` for details. |\n"
         "| `usage --view` | Choose `overview`, `activity` or `health`. |\n"
-        "| `usage --by` | Group by model, day, hour, month, session, effort, status, source, route, profile, "
-        "account, pool, surface or client. |",
+        "| `usage --by` | Group by window, payer, model, day, hour, month, session, effort, status, source, route, "
+        "profile, account, pool, surface or client. |",
     ),
     (
         "| `cloud_env_busy` | The account's one container",

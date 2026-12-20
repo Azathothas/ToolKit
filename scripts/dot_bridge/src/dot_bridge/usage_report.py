@@ -19,6 +19,7 @@ import sys
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from itertools import chain
 from operator import attrgetter
 from typing import Any, TextIO
 
@@ -36,7 +37,6 @@ from .analytics import (
     failure_summary,
     quota_fields,
 )
-from .credits import CODEX_CREDIT_NAMES
 from .errors import BridgeError, ValidationError, redact_mapping
 from .pricing import PriceBook, load_pricebook
 from .profiles import ProfileContext, discover_profiles
@@ -51,8 +51,10 @@ from .usage_sources import (
     UsageIndex,
     UsageRecord,
     _int,
+    credit_pool,
     discover_claude_dirs,
     hash_id,
+    ledger_credit,
     read_bridge,
     read_claude,
     read_codex,
@@ -70,6 +72,7 @@ from .usage_table import (
     render_table,
 )
 from .usage_views import Display
+from .usage_windows import Grouping, codex_anchor, dot_anchor, member
 
 USAGE_SCHEMA_VERSION = 1
 GROUP_BY_CHOICES = (
@@ -82,6 +85,8 @@ GROUP_BY_CHOICES = (
     "status",
     "source",
     "route",
+    "payer",
+    "window",
     "profile",
     *ATTEMPT_GROUPS,
 )
@@ -108,6 +113,11 @@ Input = input_tokens - cached - cache-write); Cache Read = cached input; Cache C
 cache writes; Output includes reasoning; Total = Input + Output + Cache Create + Cache Read.
 Cost is the API-equivalent at list prices (LiteLLM price list, pricing.json overrides);
 models without a price show `Unpriced`, never $0. Days and months are local time.
+Per member and model (add --json for the same rows):
+  usage --all-profiles --by window --align quota --payer dot --window 12h --then-by model
+  usage --all-profiles --by window --align quota --payer codex --window 5h --then-by model
+Omit --payer and --window for both. Quota uses 5h Codex resets and Dot recovery
+midpoints where available. Otherwise windows end at --until or now.
 """
 
 # ---------------------------------------------------------------------------- redaction
@@ -209,6 +219,8 @@ class Group:
     reasoning: int | None = 0
     total: int = 0
     requests: int = 0
+    calls: int = 0
+    estimated_calls: bool = False
     cost: float = 0.0
     priced_tokens: int = 0
     unpriced_tokens: int = 0
@@ -240,6 +252,12 @@ class Group:
             self.reasoning += rec.reasoning
         self.total += rec.total
         self.requests += rec.requests
+        calls = getattr(rec, "event", {}).get("model_calls")
+        if type(calls) is int and calls >= 0:
+            self.calls += calls
+        else:
+            self.calls += rec.requests
+            self.estimated_calls = True
         if cost is None:
             self.unpriced_tokens += rec.total
         else:
@@ -257,7 +275,7 @@ class Group:
             m[1] += cost
             m[2] = 1
 
-    def to_dict(self) -> dict[str, Any]:
+    def to_dict(self, *, include_calls=False) -> dict[str, Any]:
         return {
             "key": self.key,
             "label": self.label,
@@ -268,6 +286,7 @@ class Group:
             "reasoning": self.reasoning,
             "total": self.total,
             "requests": self.requests,
+            **({"calls": self.calls, "estimated_calls": self.estimated_calls} if include_calls else {}),
             "cost_usd": self.cost_or_none,
             "partial_cost": self.partial,
             "unpriced_tokens": self.unpriced_tokens,
@@ -288,9 +307,10 @@ class _AttemptUsage(UsageRecord):
     surface: str = ""
     client: str = ""
     event: dict[str, Any] = field(default_factory=dict, repr=False)
+    serving_profile: str = ""
 
     def to_dict(self):
-        return {key: getattr(self, key) for key in (*UsageRecord.__slots__, *ATTEMPT_GROUPS)}
+        return {key: getattr(self, key) for key in (*UsageRecord.__slots__, *ATTEMPT_GROUPS, "payer")}
 
 
 def _attempt_usage(records: list[UsageRecord], rows: list[dict[str, Any]], profile: str):
@@ -324,6 +344,7 @@ def _attempt_usage(records: list[UsageRecord], rows: list[dict[str, Any]], profi
                 hash_id(row.get("thread_id")),
                 "",
                 requests=0,
+                ledger_payer=ledger_credit(row.get("plane"), row),
                 response_key=row.get("response_digest") or "",
                 cache_known=False,
             )
@@ -334,6 +355,7 @@ def _attempt_usage(records: list[UsageRecord], rows: list[dict[str, Any]], profi
             row.get("surface") or "",
             row.get("client") or "",
             row,
+            profile,
         )
         if row.get("winner") is False:
             attempt.requests, attempt.response_key = 0, ""
@@ -343,6 +365,8 @@ def _attempt_usage(records: list[UsageRecord], rows: list[dict[str, Any]], profi
 
 
 def group_key(rec: UsageRecord, by: str, tz: dt.tzinfo) -> tuple[str, str]:
+    if by == "payer":
+        return rec.payer, rec.payer.title()
     if by in ("host", "project"):
         value = getattr(rec, "event", {}).get("project_id" if by == "project" else by) or "unknown"
         return value, value
@@ -385,7 +409,7 @@ def aggregate(
         cost = rec.cost(book)
         if cost is None:
             unpriced.add(rec.model)
-        key, label = group_key(rec, by, tz)
+        key, label = views.key(rec) if views else group_key(rec, by, tz)
         g = groups.get(key)
         if g is None:
             g = groups[key] = Group(key=key, label=label)
@@ -393,7 +417,7 @@ def aggregate(
         total.add(rec, cost, breakdown=views is None or views.breakdown)
         if views is not None:
             views.observe(rec, g, cost)
-    if by in ("day", "month", "hour"):
+    if by in ("day", "month", "hour") or (views and views.grouping):
         ordered = sorted(groups.values(), key=lambda g: g.key)
     else:
         ordered = sorted(groups.values(), key=lambda g: (g.priced_tokens == 0, -g.cost, -g.total, g.key))
@@ -430,20 +454,6 @@ _TERMINAL = {
 _FAILURE = {"failed", "partial_failure", "timeout", "error"}
 
 
-_DOT_PLANES = {
-    "worker",
-    "dot_worker",
-    "dot_worker_shared",
-    "dot_coordinator",
-    "dot",
-    "room",
-    "dot_room",
-    "dots",
-    "forked_dot_thread",
-    "shared_dot_thread",
-    "dot_credits",
-}
-_CODEX_PLANES = CODEX_CREDIT_NAMES | {"codex-review", "codex-subagent", "codex_credits"}
 _HEDGE_DIGEST = _digest("attempt", "hedge")
 _PRIMARY_DIGEST = _digest("attempt", "primary")
 _ERROR_GROUPS = ("Limits", "Refused input", "Upstream faults", "Cancelled")
@@ -479,26 +489,6 @@ def _error_group(code, status):
     ):
         return "Limits"
     return "Refused input" if status == "refused" and code == "unknown" else "Upstream faults"
-
-
-def _credit(rec):
-    # A gateway can use either backend. A configured pool digest proves neither.
-    event = rec.event if isinstance(rec, _AttemptUsage) else {}
-    hints = (
-        rec.route,
-        event.get("billing_basis"),
-        event.get("route"),
-        event.get("provider"),
-        event.get("model_provider"),
-    )
-    dot = codex = False
-    for value in hints:
-        if isinstance(value, str):
-            dot |= value in _DOT_PLANES
-            codex |= value in _CODEX_PLANES
-    if dot == codex:
-        return "Unknown"
-    return "Dot" if dot else "Codex"
 
 
 def _ratio(a, b):
@@ -600,7 +590,10 @@ class _Metrics:
 
 
 class _Views:
-    def __init__(self, by, tz, since, until, now, *, breakdown=True):
+    def __init__(self, by, tz, since, until, now, *, breakdown=True, grouping=None, members=()):
+        self.grouping = grouping
+        self.members = {name: Group(name, name) for name in members}
+        self.show_members = bool(members)
         self.breakdown = breakdown
         self.by, self.tz = by, tz
         self.end = ((until - dt.timedelta(microseconds=1)) if until else now).astimezone(tz).date()
@@ -622,10 +615,19 @@ class _Views:
         self.unknown_codes = 0
         self.coverage = Counter()
         self.gateway_tokens = 0
+        self.rollout_payers = Counter()
         self.invalid_dates = 0
         self.contradictions = 0
 
+    def key(self, rec):
+        return self.grouping.key(rec) if self.grouping else group_key(rec, self.by, self.tz)
+
     def observe(self, rec, g, cost, *, metered=True):
+        if self.show_members and metered:
+            name = member(rec)
+            if name not in self.members:
+                self.members[name] = Group(name, name)
+            self.members[name].add(rec, cost, breakdown=False)
         event = rec.event if isinstance(rec, _AttemptUsage) else None
         loser = not rec.requests and metered
         status = None
@@ -679,7 +681,10 @@ class _Views:
                     self.health["refused"] += status == "refused"
         turn = (rec.profile, rec.session_key, rec.turn_key) if rec.source == "codex" and rec.turn_key else None
         self.metrics.add(status, sample, partial, known, turn, rec.total, event)
-        credit = _credit(rec)
+        credit = credit_pool(rec)
+        if provider := rec.rollout_provider:
+            payer, basis = rec.attribution
+            self.rollout_payers[provider, payer, basis] += rec.total
         if credit == "Unknown" and rec.route == "gateway":
             self.gateway_tokens += rec.total
             if rec.source == "codex":
@@ -697,7 +702,7 @@ class _Views:
                 self.details[g.key] = g, _Metrics()
             metrics = self.details[g.key][1]
         metrics.add(status, sample, partial, known, turn, rec.total, event)
-        if self.by == "model":
+        if self.by == "model" and not self.grouping:
             self.models[rec.model] = g, metrics
         else:
             if rec.model not in self.models:
@@ -746,7 +751,7 @@ class _Views:
     def finish(self, groups, total, extras):
         ordered = [g.key for g in groups]
         for rec in extras:
-            key, label = group_key(rec, self.by, self.tz)
+            key, label = self.key(rec)
             if self.by == "pool":
                 self.observe(rec, Group(key, label), None, metered=False)
                 continue
@@ -772,7 +777,7 @@ class _Views:
                 started = _parse_ts(self.details[key][0].first_ts or "")
                 date = started.astimezone(self.tz).strftime("%b %d") if started else ""
                 row["label"] = f"Session {number} {date}".rstrip()
-        if self.by in ("account", "pool"):
+        if self.by in ("account", "pool") and not self.grouping:
             keys = [k[0] if self.by == "pool" else k for k in ordered]
             aliases = {key: f"{self.by.title()} {i}" for i, key in enumerate(sorted(set(keys) - {"unknown"}), 1)}
             for key, item, row in zip(keys, ordered, details, strict=True):
@@ -849,6 +854,10 @@ class _Views:
             missing_usage_rows=self.metrics.unknown_usage,
             model_count=len(models),
             gateway_tokens=self.gateway_tokens,
+            rollout_payers=[
+                dict(provider=provider, payer=payer, basis=basis, tokens=tokens)
+                for (provider, payer, basis), tokens in sorted(self.rollout_payers.items())
+            ],
             summary=dict(
                 self.metrics.report(total, total),
                 sessions=len(self.sessions) or None,
@@ -1130,6 +1139,7 @@ class Collected:
     gaps: list[str] = field(default_factory=list)
     ledger_rows: list[dict] = field(default_factory=list)
     dot: dict = field(default_factory=dict)
+    homes: list[CodexHome] = field(default_factory=list)
 
 
 def _stats_dict(stats: ScanStats, **extra: Any) -> dict[str, Any]:
@@ -1179,7 +1189,7 @@ def _legacy_matches(records, attempts, rollouts, claims, origins, profile_counts
             and rec.cache_known
             and rec.input + rec.cached_input
             and rec.output
-            and _credit(rec) != "Unknown"
+            and credit_pool(rec) != "Unknown"
         ):
             continue
         at = _parse_ts(rec.ts)
@@ -1253,8 +1263,10 @@ def _cross_home_matches(records, rollouts, claims, candidates, *, since=None, un
         if not at or not logged or abs((at - logged).total_seconds()) > 5:
             continue
         claims[key] += 1
-        if (rec.route in _DOT_PLANES or rec.route in _CODEX_PLANES) and _credit(rec) != "Unknown":
-            pairs[key] = index, rec.route
+        if rec.ledger_payer == "Unknown":
+            original.ledger_payer = "Unknown"
+        else:
+            pairs[key] = index, rec.route, rec.ledger_payer
     return {key: pair for key, pair in pairs.items() if claims[key] == 1}
 
 
@@ -1268,6 +1280,7 @@ def _limit_report(snapshot, rows, number):
             "first_hit_at",
             "last_refusal_at",
             "last_success_at",
+            "last_recovery_bounds",
             "observed_at",
             "reset_at",
             "reset_source",
@@ -1279,7 +1292,7 @@ def _limit_report(snapshot, rows, number):
             "retry_after",
             "retry_after_source",
         )
-        planes[plane] = {key: value.get(key) for key in fields}
+        planes[plane] = {key: value.get(key) for key in fields if key != "last_recovery_bounds" or key in value}
         planes[plane]["refusals"] = sum(
             not row.get("probe")
             and row.get("winner") is not False
@@ -1304,6 +1317,8 @@ def collect(
     now: dt.datetime | None = None,
     project: str | None = None,
     client: str | None = None,
+    payer: str | None = None,
+    include_recovery: bool = False,
 ) -> Collected:
     sdir = state_dir(pctx.codex_home)
     warnings: list[str] = []
@@ -1386,6 +1401,9 @@ def collect(
             ledger_rows.extend(window_rows)
             if now is not None:
                 snap = dot_limits.snapshot(home.codex_home, now=now.timestamp(), records=bstats.ledger_rows)
+                if not include_recovery:
+                    for plane in snap["planes"].values():
+                        plane.pop("last_recovery_bounds", None)
                 limits.append(_limit_report(snap, window_rows, number))
                 if number == 1:
                     primary_dot = {
@@ -1448,11 +1466,11 @@ def collect(
                 matches = _cross_home_matches(
                     records, rollouts, claims, _other_ledgers(pctx, warnings), since=since, until=until
                 )
-            for key, (index, route) in matches.items():
+            for key, (index, route, pool) in matches.items():
                 match = rollouts[key][0]
                 if index is None:
                     # Evidence only. Keep the client's profile, time, counters and turn.
-                    rec = records[match] = replace(records[match], route=route)
+                    rec = records[match] = replace(records[match], route=route, ledger_payer=pool)
                 else:
                     # With --all-profiles the attempt itself is in the report. Merge it once.
                     cross[index] = key
@@ -1462,6 +1480,9 @@ def collect(
                     cross_tokens += rec.total
         inferred_count = inferred_tokens = 0
         conflicts = {key for key, n in claims.items() if n != 1 or len(rollouts[key]) != 1}
+        for key in conflicts:
+            for match in rollouts[key]:
+                records[match].ledger_payer = "Unknown"
         for index, (home, rec, key) in enumerate(attempts):
             key = cross.get(index, inferred.get(index, key))
             if key in rollouts and key not in conflicts:
@@ -1493,6 +1514,7 @@ def collect(
                     rec,
                     profile=original.profile,
                     source=original.source,
+                    rollout_provider=original.rollout_provider,
                     session_key=original.session_key,
                     turn_key=original.turn_key,
                     model=original.model if rec.model == UNKNOWN_MODEL else rec.model,
@@ -1535,11 +1557,6 @@ def collect(
             "estimated_rows": estimated,
             "scope": scopes,
         }
-        if with_activity:
-            out_sources["bridge"].update(
-                activity={k: v for k, v in _aggregate_bucket(ledger_rows).items() if k != "server_notices"},
-                probe_tokens=sum(_int(r.get("total_tokens")) for r in ledger_rows if r.get("probe")),
-            )
     if "codex" in sources:
         out_sources["codex"]["homes"] = [f"Home {i}" for i in range(1, len(homes) + 1)]
 
@@ -1595,12 +1612,25 @@ def collect(
     # rollouts and transcripts can still fall outside the requested window.
     if has_rollouts or "claude" in sources:
         records = filter_window(records, since, until)
+    if payer:
+        # Join before filtering. A serving attempt can override the client provider.
+        records = [rec for rec in records if rec.payer == payer]
+        unmetered = [rec for rec in unmetered if rec.payer == payer]
+        selected_events = {id(r.event) for r in chain(records, unmetered) if isinstance(r, _AttemptUsage)}
+        ledger_rows = [row for row in ledger_rows if id(row) in selected_events]
+    if with_activity and "bridge" in sources:
+        out_sources["bridge"].update(
+            activity={k: v for k, v in _aggregate_bucket(ledger_rows).items() if k != "server_notices"},
+            probe_tokens=sum(_int(r.get("total_tokens")) for r in ledger_rows if r.get("probe")),
+        )
     if "codex" in sources:
         reasons = Counter()
         for rec in records:
             if rec.route != "gateway" or rec.source != "codex":
                 continue
             key = (origins[rec.profile], rec.response_key)
+            if rec.ledger_payer not in (None, "Unknown"):
+                continue
             if isinstance(rec, _AttemptUsage):
                 reason = "matched record lacks a clear billing route"
             elif "bridge" not in sources:
@@ -1609,11 +1639,13 @@ def collect(
                 reason = "no response key"
             elif key in conflicts:
                 reason = "ambiguous matches"
+            elif rec.ledger_payer == "Unknown":
+                reason = "matched record lacks a clear billing route"
             else:
                 reason = "no matching bridge record"
             reasons[reason] += rec.total
         out_sources["codex"]["unmatched_gateway_tokens"] = dict(reasons)
-    return Collected(records, out_sources, warnings, unmetered, gaps, ledger_rows, primary_dot)
+    return Collected(records, out_sources, warnings, unmetered, gaps, ledger_rows, primary_dot, homes)
 
 
 def _in_window(raw, since, until):
@@ -1894,6 +1926,32 @@ def _data_notes(collected, total, unpriced, warnings, book, views, data, quota, 
     )
 
 
+def _anchors(grouping, collected, pctx, primary, factory, args, now):
+    needed = {(member(r), r.payer) for r in chain(collected.records, collected.unmetered)}
+    limits = collected.sources.get("bridge", {}).get("dot_limits", [])
+    for i, home in enumerate(collected.homes):
+        name = home.profile
+        if (name, "dot") in needed:
+            # Even --source codex can contain Dot gateway rollouts.
+            snapshot = limits[i] if limits else dot_limits.snapshot(home.codex_home, now=now.timestamp())
+            grouping.anchors[name, "dot"] = dot_anchor(snapshot["planes"]["worker"])
+        if (name, "codex") not in needed:
+            continue
+        raw = primary if i == 0 else None
+        if i and factory:
+            ctx = replace(pctx, name=name, codex_home=home.codex_home, email=None)
+            try:
+                backend = factory(ctx, args)
+                try:
+                    raw = backend.get_usage()
+                finally:
+                    if close := getattr(backend, "close", None):
+                        close()
+            except Exception:
+                collected.warnings.append(f"Quota lookup failed for Account {i + 1}. Using local evidence.")
+        grouping.anchors[name, "codex"] = codex_anchor(raw, home.codex_home)
+
+
 def run_usage(
     args: argparse.Namespace,
     pctx: ProfileContext,
@@ -1906,6 +1964,8 @@ def run_usage(
     legacy_server: dict | None = None,
 ) -> int:
     stream = out or sys.stdout
+    # astimezone(None) uses the historical system offset for each boundary.
+    window_tz = tz
     tz = tz or _local_tz()
     now = now or dt.datetime.now(dt.UTC)
     analytics = getattr(args, "command", None) in ("stats", "analytics")
@@ -1919,10 +1979,19 @@ def run_usage(
             raise ValidationError("Use --table with --by or omit --table to select a view.")
         selected_by = selected_by or "route"
     by = selected_by or "model"
+    payer = getattr(args, "payer", None)
+    until = parse_bound(args.until, tz=tz, end=True, now=now)
+    grouping = Grouping.options(args, by, until or now, window_tz)
+    if len(grouping.levels) > 1 and not args.by:
+        raise ValidationError("Choose --by before adding --then-by.")
+    windowed = "window" in grouping.levels
+    if windowed:
+        until = grouping.end
+    detailed = windowed or by == "payer" or len(grouping.levels) > 1
     # Keep legacy JSON scripts local unless they explicitly request a server component.
     online = not args.offline and not (
         (plain or (analytics and args.as_json))
-        and not (args.server or args.raw or args.credits or args.refresh_pricing)
+        and not (args.server or args.raw or args.credits or args.refresh_pricing or grouping.quota)
     )
     wire = getattr(args, "wire", None) or getattr(args, "surface", None)
     project, client = getattr(args, "project", None), getattr(args, "client", None)
@@ -1982,8 +2051,7 @@ def run_usage(
         sources = {src_arg} | ({"claude"} if args.include_claude else set())
 
     since_raw = args.since if args.since is not None else (None if by == "month" else DEFAULT_WINDOW)
-    since = parse_bound(since_raw, tz=tz, end=False, now=now)
-    until = parse_bound(args.until, tz=tz, end=True, now=now)
+    since = parse_bound(since_raw, tz=tz, end=False, now=grouping.end if windowed else now)
     if since and until and since >= until:
         raise ValidationError("--since must be earlier than --until.")
 
@@ -1994,6 +2062,8 @@ def run_usage(
     collected = collect(
         pctx,
         with_activity=True,
+        payer=payer,
+        include_recovery=detailed,
         now=now,
         project=project,
         client=client,
@@ -2007,9 +2077,33 @@ def run_usage(
         until=until,
     )
     records = collected.records
-    views = _Views(by, tz, since, until, now, breakdown=args.as_json or by == "day")
+    members = [home.profile for home in collected.homes]
+    if grouping.quota:
+        factory = (backend_factory or _default_backend_factory) if online else None
+        _anchors(grouping, collected, pctx, server.quota_raw, factory, args, now)
+    if detailed and "account" in grouping.levels:
+        grouping.set_accounts(members, chain(records, collected.unmetered))
+    views = _Views(
+        by,
+        tz,
+        since,
+        until,
+        now,
+        breakdown=args.as_json or by == "day",
+        grouping=grouping if detailed else None,
+        members=members if args.all_profiles and detailed else (),
+    )
     groups, total, unpriced = aggregate(records, by, book, tz=tz, views=views)
     data = views.finish(groups, total, collected.unmetered)
+    if detailed and not args.as_json:
+        data["levels"] = grouping.levels
+        data["usage_rows"] = [g.to_dict(include_calls=True) | grouping.fields[g.key] for g in groups]
+        data["usage_total"] = total.to_dict(include_calls=True)
+    if args.all_profiles and detailed:
+        data["member_totals"] = [
+            g.to_dict(include_calls=True) | {"account": grouping.accounts.get(g.key, f"Account {i}")}
+            for i, g in enumerate(views.members.values(), 1)
+        ]
     bridge = collected.sources.get("bridge", {})
     data["dot_limits"] = bridge.get("dot_limits", [])
     data["ledger"] = bridge.get("activity")
@@ -2060,13 +2154,20 @@ def run_usage(
                 "timezone": tz_label,
             },
             "sources": collected.sources,
-            "conventions": CONVENTIONS,
+            "conventions": dict(CONVENTIONS),
             "rows": [],
-            "totals": {k: v for k, v in total.to_dict().items() if k not in ("key", "label")},
+            "totals": {k: v for k, v in total.to_dict(include_calls=detailed).items() if k not in ("key", "label")},
             "pricing": {"tables": book.describe(), "unpriced_models": unpriced},
             "quota": quota,
             "warnings": warnings,
         }
+        if detailed:
+            doc["group_levels"] = grouping.levels
+            doc["conventions"]["calls"] = "Recorded model calls, using requests where missing (estimated_calls)."
+        if payer:
+            doc["payer"] = payer
+        if args.all_profiles and detailed:
+            doc["member_totals"] = data.pop("member_totals")
         doc["totals"].update(
             partial_model_calls=bool(bridge.get("activity", {}).get("unknown_model_call_rows")),
             partial_cost=data["summary"]["partial_cost"],
@@ -2113,7 +2214,9 @@ def run_usage(
                 "Claude shows list prices. Bridge estimates use the served model, excluding Dot balances."
             )
         for g in groups:
-            row = g.to_dict()
+            row = g.to_dict(include_calls=detailed)
+            if detailed:
+                row.update(grouping.fields[g.key])
             frac, basis = share_of(g, total)
             row["share"] = round(frac, 6) if frac is not None else None
             row["share_basis"] = basis
@@ -2152,6 +2255,13 @@ def run_usage(
         parts = ["\n".join(display.lines), render_analytics(collected.ledger_rows, group, style)]
     else:
         parts = [display.render(data, title, selected_by, view, args.limit if by == "session" else None, show_notes)]
+    if data["rollout_payers"]:
+        parts.append(
+            "\n".join(
+                f"Rollout payer {row['payer']} via {row['provider']} ({row['basis']})  {row['tokens']:,} tokens"
+                for row in data["rollout_payers"]
+            )
+        )
     if show_notes and quota:
         parts.append(render_quota(quota, style, tz=tz, now=now))
     if args.credits:
