@@ -424,6 +424,7 @@ Only the operator manages membership. Verify the joined peer before SSH or SCP.
 
 Tailnet setup only checks tag policy. If registration repeatedly returns 403, ask for a trusted HTTPS control relay.
 Set `DOT_BRIDGE_TS_CONTROL_RELAY` or save its URL in `~/.config/dot_bridge/control-relay`. Retry the join below.
+The relay carries the joining device's control, DERP and SSH traffic. Key minting and device API calls do not use it.
 The leading colon selects the worker side. Compare the file digest after each transfer.
 
 ```sh

@@ -97,6 +97,12 @@ cloud install --ephemeral --persistence none --no-login --prefix ~/.dtn --hostna
 
 The default uses stock Tailscale control and DERP. Set `DOT_BRIDGE_TS_CONTROL_RELAY` to an HTTPS URL
 for a custom control relay during setup. The bridge also accepts a per-user relay at join time.
+The relay carries only the joining device's own traffic: Tailscale control (registration), DERP and SSH.
+The bridge passes it to the worker or guest install. If registration from a container repeatedly returns
+403, the container cannot reach Tailscale control directly and needs the relay. Auth-key minting and revocation,
+device listing and deletion run from this PC against the Tailscale API and do not use the relay.
+A plan without custom device attributes refuses a key request that sets one with 403; compute then mints
+the key without it and finds the guest's device by its fresh hostname.
 
 The pin is `PodUtils/pods` `b91b501`, the head of PRs #14 and #15 (sealed-runner supervision under
 `setsid`, the rootless SSH groups helper, `--derp-ws-stock`, `cloud --auth-key-file`). ⚠ Those PRs

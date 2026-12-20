@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Manage cloud workers and snapshots. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check slot lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=16fe7c8850541855e6072bcf4e4f65b662cad991fccdb2bcee4e89b440f4aed4 -->
+<!-- bridge-sha256: PinnedSha256=069bb9d0d0c728c3b3177d07c9baab7cf53336ce7d19db1559612aae1895215b -->
 
 # dot-bridge-cloud
 
@@ -119,6 +119,7 @@ Only the operator manages membership. Verify the joined peer before SSH or SCP.
 
 Tailnet setup only checks tag policy. If registration repeatedly returns 403, ask for a trusted HTTPS control relay.
 Set `DOT_BRIDGE_TS_CONTROL_RELAY` or save its URL in `~/.config/dot_bridge/control-relay`. Retry the join below.
+The relay carries the joining device's control, DERP and SSH traffic. Key minting and device API calls do not use it.
 The leading colon selects the worker side. Compare the file digest after each transfer.
 
 ```sh
