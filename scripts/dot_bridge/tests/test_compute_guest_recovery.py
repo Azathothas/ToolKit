@@ -177,6 +177,10 @@ def test_host_plan_observes_its_own_route(lease, monkeypatch, host_ok, guest_ok)
 def test_allocation_defaults_keep_sizing_and_fallback(lease, monkeypatch, flag, network, persistent):
     manager = lease.m
     monkeypatch.setattr(admission, "selection", lambda *_: "fixture")
+    # Required enrollment checks a credential before allocation (CMP-32); give it a synthetic one.
+    credential = manager.home / "synthetic-tailnet-credential"
+    credential.write_text("tskey-api-synthetic", encoding="utf8")
+    monkeypatch.setenv("DOT_BRIDGE_TS_CREDENTIAL_FILE", str(credential))
     args = _build_parser().parse_args(["compute", "up", *flag])
     start = Mock(side_effect=ConnectionError("fixture stops at allocation"))
     monkeypatch.setattr(manager, "start", start)

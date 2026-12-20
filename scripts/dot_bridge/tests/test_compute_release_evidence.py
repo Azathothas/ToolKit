@@ -22,12 +22,18 @@ from dot_bridge.errors import BridgeError
 
 def test_default_launch_requires_enrollment(lease, monkeypatch):
     monkeypatch.setattr(admission, "selection", lambda *_: "fixture")
+    monkeypatch.delenv("DOT_BRIDGE_TS_CREDENTIAL_FILE", raising=False)
+    monkeypatch.delenv("DOT_BRIDGE_TS_OAUTH_FILE", raising=False)
     start = Mock(side_effect=ConnectionError("capture allocation"))
     monkeypatch.setattr(lease.m, "start", start)
-    admission.launch(lease.m, _build_parser().parse_args(["compute", "up"]))
-    member = start.call_args.kwargs["compute_request"]
+    # Persistent enrollment is the default: without a credential the launch refuses before allocation (CMP-32).
+    out, code = admission.launch(lease.m, _build_parser().parse_args(["compute", "up"]))
+    assert code and out["reason"] == "invalid_input" and "--ephemeral-tailnet" in out["detail"]
+    start.assert_not_called()
+    # A lease whose credential disappears after allocation still degrades with the same guidance.
+    options = dict(net="podnet", ram_percent=80, size=None, persistent=True, enrollment_optional=False)
     monkeypatch.setattr(node.tw.TailnetConfig, "from_env", lambda path=None: node.tw.TailnetConfig(path))
-    row = admitted_row(lease, guest_options=member["guest_options"], admission="certifying")
+    row = admitted_row(lease, guest_options=options, admission="certifying")
     check = admission.observe(lambda: node.enroll(lease.m, HANDLE, row, "portal"))
     row["compute"]["checks"].update(guest_tls={"ok": True}, guest_tailnet=check)
     lease.m._store(HANDLE, row)
