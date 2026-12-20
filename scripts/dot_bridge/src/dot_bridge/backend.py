@@ -34,7 +34,7 @@ from . import faults, upstream, wire
 from .auth import AccountPin, AuthManager
 from .errors import AuthError, BackendError, BridgeError, UpstreamClientError, UsageLimitExceededError, ValidationError
 from .fileio import atomic_replace
-from .messages import NOTICE_COPIES, normalize_message, notice_code, visible_messages
+from .messages import NOTICE_COPIES, TIED_COPIES, normalize_message, notice_code, visible_messages
 from .registry import process as bridge_env
 from .runtime_env import (
     DEFAULT_CODEX_DESKTOP_VERSION,
@@ -310,6 +310,28 @@ _SENSITIVE_SUFFIXES = frozenset({".pem", ".key", ".p12", ".pfx", ".kdbx"})
 def _notice_copies(row: dict[str, Any]) -> set[str | None]:
     marked = row.get(NOTICE_COPIES)
     return set(marked) if isinstance(marked, list) else {notice_code(row)}
+
+
+_REFERENCE_KEYS = ("reply_to", "reply_to_message_id", "reply_root_message_id", "root_message_id")
+
+
+def _tie(old: dict[str, Any], row: dict[str, Any]) -> dict[str, Any]:
+    """Two copies of one message with the same edit stamp. Keep the first for its text; when the copies
+    disagree on their typed notice or their references, record both notices and keep the other copy so
+    that the room outcome judges each copy's linkage (room_outcome)."""
+    first = {k: v for k, v in old.items() if k not in (NOTICE_COPIES, TIED_COPIES)}
+    copies = [first, *(c for c in old.get(TIED_COPIES) or () if isinstance(c, dict))]
+    clean = {k: v for k, v in row.items() if k not in (NOTICE_COPIES, TIED_COPIES)}
+    same = any(
+        notice_code(c) == notice_code(clean) and all(c.get(k) == clean.get(k) for k in _REFERENCE_KEYS) for c in copies
+    )
+    if same:
+        return old
+    return {
+        **old,
+        NOTICE_COPIES: sorted(_notice_copies(old) | {notice_code(clean)}, key=str),
+        TIED_COPIES: [*copies[1:], clean],
+    }
 
 
 def room_message_time(value: Any) -> float:
@@ -1050,16 +1072,10 @@ class DotsBackendClient:
                         newer = room_message_time(row.get(updated)) > room_message_time(old.get(updated))
                         if row.get("deleted_at") or (newer and not old.get("deleted_at")):
                             found[index] = row
-                        elif (
-                            not old.get("deleted_at")
-                            and room_message_time(row.get(updated)) == room_message_time(old.get(updated))
-                            and notice_code(row) not in _notice_copies(old)
+                        elif not old.get("deleted_at") and room_message_time(row.get(updated)) == room_message_time(
+                            old.get(updated)
                         ):
-                            # Contradictory copies with no newer edit: keep the first, record both notices.
-                            found[index] = {
-                                **old,
-                                NOTICE_COPIES: sorted(_notice_copies(old) | {notice_code(row)}, key=str),
-                            }
+                            found[index] = _tie(old, row)
                         continue
                     positions[mid] = len(found)
                 found.append(row)

@@ -33,11 +33,17 @@ def visible_messages(page: dict[str, Any]) -> list[dict[str, Any]]:
 
 # read_all_after marks a message whose copies in one read disagree on their typed notice (room_outcome).
 NOTICE_COPIES = "_dot_bridge_notice_copies"
+# ... and keeps every tied copy (same ID, same edit stamp) whose notice or references differ, so that
+# room_outcome judges the linkage of each copy rather than only the first.
+TIED_COPIES = "_dot_bridge_tied_copies"
 _DAILY = "orbit_daily_limit"
 
 
 def notice_code(message: dict[str, Any]) -> str | None:
-    """The typed server notice of a raw room message. The daily refusal counts only in message_metadata."""
+    """The typed server notice of one message object: the single rule for REST rows and WebSocket messages.
+
+    The daily refusal counts only in message_metadata; other codes may also sit at the top level.
+    """
     meta = message.get("message_metadata") if isinstance(message.get("message_metadata"), dict) else {}
     code = meta.get("server_notice") or message.get("server_notice")
     if str(code).strip() == _DAILY and meta.get("server_notice") != _DAILY:
