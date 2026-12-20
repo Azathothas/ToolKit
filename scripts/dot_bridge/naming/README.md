@@ -59,8 +59,8 @@ Every `--reason` must be a real reason: at least `[checker].reason_min_chars` (1
   among them) are info only wherever they sit. The report counts the files skipped as out of scope.
 - `gc_profile`, `cc_profile` and `ag_profile` hold no Dot or Codex text (their only "Dot" is PowerShell
   dot-sourcing), so none of them is a source.
-- CLI and MCP surfaces come from a runtime dump. `naming_dump.py` runs with the tree's own interpreter
-  (the package virtual environment), builds the parser with `cli._build_parser()`, lists the MCP tools of every tool set
+- CLI and MCP surfaces come from a runtime dump. Run `uv sync` in `scripts/dot_bridge` to create its `.venv` directory.
+  With that interpreter, `naming_dump.py` builds the parser with `cli._build_parser()`, lists the MCP tools of every tool set
   and mode with `doc_spec.listings()`, renders the server instructions, and copies `ERROR_CODES`, `ERROR_ALIASES`,
   `FAILURES`, `ENVIRONMENT` and `FILES`. It starts no turn and changes nothing. A failing section is reported and the
   others still run.
@@ -122,8 +122,9 @@ existing hits in the baseline, but they can never be accepted, added or raised; 
   `--report FILE`), so a hand edit shows in review.
 - A count ratchet cannot see a swap inside one fingerprint: a word removed from one row and added to another row under
   the same heading keeps the count, and passes.
-- The baselines were re-recorded by the round 6 checker (scope, new surfaces, mentions, pending), with
-  `no_account_scope` strict on the released tree and frozen on the compute lines.
+- The round 6 checker re-recorded the baselines for scope, new surfaces, mentions and pending findings.
+  The `reason` field in the [released baseline](baseline-released.json) records the date of that run.
+  `no_account_scope` is strict on the released tree and frozen on the compute lines.
 
 ## Allow markers
 

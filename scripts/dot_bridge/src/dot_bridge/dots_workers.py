@@ -157,7 +157,7 @@ def catalog_window(row: dict | None) -> int:
     return spec.CONTEXT_WINDOW_FALLBACK
 
 
-# Conservative Dot request ceiling after the 2026-12-17 ajam probe:
+# Conservative Dot request ceiling after the 2026-12-17 profile probe:
 # 872000 requested, 258400 effective. This is a bridge policy, not a catalog limit.
 DOT_WINDOW_CEILINGS = {"gpt-6.2-sol": 272000}
 

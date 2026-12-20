@@ -958,7 +958,7 @@ def manual_prose(text):
             "Each assignment contributes its own usage and duration. Overall totals count the batch once. "
             "Rows without assignment measurements retain their batch groups.",
         ),
-        ("### Provider for native clients", "### Claude Code on Dot credits\n\nSee [Claude Code setup and recovery](../../skills/dot-bridge-remote/SKILL.md#claude-code-on-dot-credits)."),
+        ("### Provider for native clients", "### Claude Code on Dot credits\n\nRun `dot_bridge use --help` for credential conflicts. See [Claude Code setup and recovery](../../skills/dot-bridge-remote/SKILL.md#claude-code-on-dot-credits)."),
         ("`usage` reads token counts locally.", "### Reading the usage report\n\nSee [Usage reports and billing evidence](../../skills/dot-bridge-operator/SKILL.md#reading-the-usage-report)."),
         ("### Recovery and limits", "### Gateway checks and streaming\n\nSee [Gateway checks, refusal handling and recovery](../../skills/dot-bridge-operator/SKILL.md#gateway-checks-and-streaming)."),
         ("### Cloud worker environment (dot-bridge cloud worker)", MANAGED_PACKAGES),

@@ -219,7 +219,7 @@ Use `required = true` under `[mcp_servers.dot_bridge]` for `codex exec` and remo
 
 ### Claude Code on Dot credits
 
-See [Claude Code setup and recovery](../../skills/dot-bridge-remote/SKILL.md#claude-code-on-dot-credits).
+Run `dot_bridge use --help` for credential conflicts. See [Claude Code setup and recovery](../../skills/dot-bridge-remote/SKILL.md#claude-code-on-dot-credits).
 
 ### Provider for native clients
 

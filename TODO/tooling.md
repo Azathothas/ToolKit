@@ -7579,7 +7579,7 @@ Open. The design is approved. Implementation, measured host budgets and L1 to L9
 
 `dot_bridge usage` puts a large share of tokens in the "Not recorded" credit pool. The operator's recent
 usage went almost entirely through Dot and barely touched the Codex quota, yet the report shows far less
-Dot than expected. MEASURED 2026-12-17 on the ajam profile: 0.1.6 showed Dot about 1.2B and Not recorded
+Dot than expected. MEASURED 2026-12-17 on the selected profile: 0.1.6 showed Dot about 1.2B and Not recorded
 3.9B (49.5%). The 0.1.7 report code on a copy of the same data showed Dot 2.2B and Not recorded 2.5B
 (33.1%), of which 2.4B had "no matching bridge record". The operator's own reading was about 850M for
 Dot against 3.9B or more not recorded.
@@ -7934,7 +7934,7 @@ completed until extraction failed.
 
 ## Premise
 
-MEASURED on 2026-12-18 UTC. The ajam account's refusal reset at 07:00Z
+MEASURED on 2026-12-18 UTC. The selected account's refusal reset at 07:00Z
 while the bridge refused until 12:45Z; a forced probe succeeded at 07:17Z.
 The polaris profile held 66 idle forks and 10 ambiguous fork attempts.
 
@@ -8136,7 +8136,7 @@ During long runs, the released 0.1.16 gateway refused a valid tool result after 
 
 ## Premise
 
-MEASURED on 2026-12-18 and 2026-12-19: at least nine pause conflicts on the two runner gateways during long runs. MEASURED on 2026-12-19: ajam's worker plane was refused at 05:12:31Z with the hint "Try again at 7:17 AM" and was served at 07:20:30Z, so the hint meant 07:17 UTC. Worker (ASB) calls send no client time zone.
+MEASURED on 2026-12-18 and 2026-12-19: at least nine pause conflicts on the two runner gateways during long runs. MEASURED on 2026-12-19: the selected profile's worker plane was refused at 05:12:31Z with the hint "Try again at 7:17 AM" and was served at 07:20:30Z, so the hint meant 07:17 UTC. Worker (ASB) calls send no client time zone.
 
 ## Approach
 

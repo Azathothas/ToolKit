@@ -852,7 +852,7 @@ than trusting this**.
 
 | # | reference | bytes | depth reached |
 | --- | --- | --- | --- |
-| S1 | `paste.ajam.dev/raw/HI6Zgb`, the operator's own `.bashrc` | 19,433 | read in full |
+| S1 | Private shell configuration snapshot, the operator's own `.bashrc` | 19,433 | read in full |
 | S2 | `pkgforge/devscripts` `Linux/extraxtor.sh` | 25,059 | header, structure, and four functions read in full |
 | S3 | `pkgforge/devscripts` `Linux/install_nix.sh` | 3,458 | read in full |
 | S4 | `pkgforge/devscripts` `Linux/install_zig.sh` | 2,362 | read in full |
