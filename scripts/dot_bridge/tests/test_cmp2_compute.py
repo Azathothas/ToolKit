@@ -208,3 +208,131 @@ def test_cmp18_resume_ends_leftover_namespaces_of_this_lease_only(tmp_path, monk
     assert guest_up.stale_namespaces(root, proc) == [100, 300]
     assert guest_up.reap_namespaces(root, proc, kill=lambda pid, sig: killed.append((pid, sig))) == [100, 300]
     assert sorted(killed) == [(p, getattr(signal, "SIGKILL", 9)) for p in (100, 101, 300, 301)]
+
+
+def _environment_ca():
+    import hashlib
+    import re
+    import ssl
+
+    import certifi
+
+    for pem in re.findall(r"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----", open(certifi.where()).read(), re.S):
+        digest = hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest()
+        from dot_bridge.compute_guest_bake import PACKAGED_CA_PIN
+
+        if digest != PACKAGED_CA_PIN:
+            return ssl.DER_cert_to_PEM_cert(ssl.PEM_cert_to_DER_cert(pem)), digest
+    raise AssertionError("no certificate")
+
+
+def test_cmp20_bake_pins_the_environment_proxy_ca_when_the_packaged_root_fails():
+    import json
+
+    from dot_bridge import compute_guest_bake as bake
+
+    pem, digest = _environment_ca()
+    writes = {}
+    replies = {
+        "environment": {"source": "environment", "file": "environment-proxy-ca.crt", "pem": pem, "sha256": digest},
+        "packaged": {"source": "packaged"},
+        "none": {"source": "none", "detail": "curl: (60) SSL certificate problem"},
+    }
+    contents = {"proxy-ca.pem": b"packaged", "proxy-ca.sha256": (bake.PACKAGED_CA_PIN + "\n").encode()}
+    for case, reply in replies.items():
+        run = Mock(return_value=json.dumps(reply))
+        if case == "none":
+            with pytest.raises(bake.BakeFailure, match="--guest-inbox"):
+                bake.detect_proxy_ca(run, writes.__setitem__, contents, "t")
+            continue
+        receipt, staged = bake.detect_proxy_ca(run, writes.__setitem__, contents, "t")
+        assert run.call_args.args[0][:3] == ["python3", "-IB", "-c"]
+        if case == "environment":
+            assert receipt == {"source": "environment", "sha256": digest, "file": "environment-proxy-ca.crt"}
+            assert staged == pem.encode()
+        else:
+            assert receipt == {"source": "packaged", "sha256": bake.PACKAGED_CA_PIN} and staged is None
+    assert list(writes) == ["/workspace/.compute-guest-ca-probe-t.pem"]
+
+
+def test_cmp20_inject_stages_the_detected_ca_and_keeps_an_operator_override(monkeypatch):
+    import hashlib
+    import json
+
+    from dot_bridge import compute_guest_bake as bake
+
+    pem, digest = _environment_ca()
+    lease = {"config_name": "dot-bridge compute", "environment_config_id": "c", "snapshot": True, "environment_id": "e"}
+    monkeypatch.setattr(bake, "helper_receipt", lambda output: {"source": "image"})
+    monkeypatch.setattr(bake, "compute_config_name", lambda name: True)
+
+    def run(service, contents):
+        token = bake._active.set(contents)
+        try:
+            bake.inject(service, lease, "c")
+            return bake.proxy_ca_receipt()
+        finally:
+            bake._active.reset(token)
+
+    def service_for(detect):
+        service = Mock()
+
+        def execute(env, argv, **kw):
+            if argv[:3] == ["python3", "-IB", "-c"] and "probe" in argv[3]:
+                return {"exit_code": 0, "stdout": json.dumps(detect)}
+            return {"exit_code": 0, "stdout": "{}"}
+
+        service.execute.side_effect = execute
+        return service
+
+    packaged = {"proxy-ca.pem": b"packaged", "proxy-ca.sha256": (bake.PACKAGED_CA_PIN + "\n").encode()}
+    service = service_for({"source": "environment", "file": "x.crt", "pem": pem, "sha256": digest})
+    assert run(service, dict(packaged))["source"] == "environment"
+    staged = {c.args[1].rsplit("/", 1)[1]: c.args[2] for c in service.write_file.call_args_list}
+    assert staged["proxy-ca.pem.0"] == pem.encode() and staged["proxy-ca.sha256.0"] == (digest + "\n").encode()
+    operator = {"proxy-ca.pem": b"operator", "proxy-ca.sha256": (hashlib.sha256(b"x").hexdigest() + "\n").encode()}
+    service = service_for({"source": "none"})
+    assert run(service, operator)["source"] == "operator"
+    assert not any("probe" in str(c) for c in service.write_file.call_args_list)
+
+
+def test_cmp25_plain_verify_accepts_a_pinned_ca_but_an_operator_ca_must_match(monkeypatch):
+    from dot_bridge import cloud_worker_env as cloud
+    from dot_bridge import compute_guest_bake as bake
+
+    base = {"setup.sh": b"s", "kit.pin": b"k"}
+    packaged = {**base, "proxy-ca.pem": b"p", "proxy-ca.sha256": (bake.PACKAGED_CA_PIN + "\n").encode()}
+    operator = {**base, "proxy-ca.pem": b"o", "proxy-ca.sha256": b"0" * 64 + b"\n"}
+    token = bake._active.set(operator)
+    published = {"guest_inbox": bake.desired_digest(), "guest_inbox_core": bake.desired_core_digest()}
+    bake._active.reset(token)
+    token = bake._active.set(packaged)
+    try:
+        assert cloud._inbox_matches(published)  # plain verify: the CA pinned at bake time is accepted
+        assert not cloud._inbox_matches({"guest_inbox": published["guest_inbox"]})  # older receipt: full match
+    finally:
+        bake._active.reset(token)
+    token = bake._active.set({**operator, "proxy-ca.pem": b"other", "proxy-ca.sha256": b"1" * 64 + b"\n"})
+    try:
+        assert not cloud._inbox_matches(published)  # a different operator CA must rebake
+    finally:
+        bake._active.reset(token)
+
+
+def test_cmp21_identity_waits_for_the_guest_to_write_its_host_key(monkeypatch):
+    reads = iter([ValueError("guest SSH key is not available on the guest disk")] * 3 + [b"ssh-ed25519 AAAA"])
+
+    def host_key(*args):
+        item = next(reads)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    now = [0.0]
+    monkeypatch.setattr(guest_up.ssh_client, "host_key", host_key)
+    assert guest_up.disk_host_key(clock=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s)) == (
+        b"ssh-ed25519 AAAA"
+    )
+    monkeypatch.setattr(guest_up.ssh_client, "host_key", Mock(side_effect=ValueError("not available")))
+    with pytest.raises(ValueError, match="not available"):
+        guest_up.disk_host_key(clock=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + 50))
