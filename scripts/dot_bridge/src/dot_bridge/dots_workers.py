@@ -537,7 +537,10 @@ def run_dots(bundle, home, row, prompt, assignments, stop, progress):
                 if evidence.outcome().kind == room_outcome.REFUSED:
                     raise BridgeError(dot_limits.DAILY_MESSAGE, code=dot_limits.DAILY) from exc
                 raise
-            # The shared verdict comes before any report: a refusal or contradictory copies end the run.
+            # A cancellation stays a cancellation (room_outcome precedence). Then the shared verdict comes
+            # before any report: a refusal or contradictory copies end the run.
+            if stop.is_set():
+                raise CancelledError
             evidence.add_messages(replies)
             room_outcome.raise_for(evidence.outcome())
             for msg in replies:
