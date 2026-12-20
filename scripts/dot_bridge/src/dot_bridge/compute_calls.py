@@ -208,11 +208,11 @@ def _connect(manager, lease, argv, route, capture):
         report, code = connect(manager, args)
         completed = getattr(args, "completed", None)
         # The lease maintenance timer briefly holds the lease lock; nothing ran yet, so retry (CMP-19).
-        if completed is not None or report is None or report.get("reason") != "Timeout":
+        if completed is not None or report is None or report.get("reason") not in ("Timeout", "lease_busy"):
             break
         if attempt + 1 < LEASE_BUSY_ATTEMPTS:
             time.sleep(LEASE_BUSY_WAIT_S)
-    if completed is None and report is not None and report.get("reason") == "Timeout":
+    if completed is None and report is not None and report.get("reason") in ("Timeout", "lease_busy"):
         report.update(
             reason="lease_busy",
             detail="The lease maintenance timer is working on this lease. Retry shortly.",

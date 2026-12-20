@@ -19,6 +19,8 @@ from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
+from filelock import Timeout
+
 from . import compute_checkpoint, compute_keys, compute_lifecycle, compute_session, compute_transport
 from .cloud_env import EnvService
 from .cloud_worker_env import COMPUTE_CONFIG_NAME, CloudEnvConfigError, compute_config_name, require_compute_config
@@ -1489,7 +1491,14 @@ def connect_host(manager, worker, args):
     return None, proc.returncode
 
 
-def connect(manager, args):
+LEASE_BUSY_ATTEMPTS = 3
+LEASE_BUSY_WAIT_S = 5
+
+
+def connect(manager, args, *, attempt=0):
+    """`compute ssh|attach`. The lease lock is taken before any SSH process starts, so while the lease timer
+    holds it the call is retried briefly and then reported as `lease_busy` (transient), never as the raw
+    lock-file error (CMP-36)."""
     from .compute_rendezvous import selected
 
     worker = args.handle
@@ -1577,6 +1586,21 @@ def connect(manager, args):
             return attach_or_run(manager, worker, member, grant, chosen, args)
     except FAILURES as exc:
         reason = getattr(exc, "code", type(exc).__name__)
+        if isinstance(exc, Timeout):
+            if attempt + 1 < LEASE_BUSY_ATTEMPTS:
+                time.sleep(LEASE_BUSY_WAIT_S)
+                return connect(manager, args, attempt=attempt + 1)
+            out = dict(
+                out,
+                state="pending",
+                reason="lease_busy",
+                detail="The lease maintenance timer is working on this lease. Retry shortly.",
+                error_class=Outcome.TRANSIENT.value,
+                retry_after_s=15,
+                ssh_argv=None,
+                attach_argv=None,
+            )
+            return out, 1
         if derived is not None and derived.get("reason") == "insufficient_lifetime":
             # derive already chose the checkpoint recovery; keep its reason and action.
             out = {**derived, "state": "refused", "ssh_argv": None, "attach_argv": None}
