@@ -113,10 +113,10 @@ Input = input_tokens - cached - cache-write); Cache Read = cached input; Cache C
 cache writes; Output includes reasoning; Total = Input + Output + Cache Create + Cache Read.
 Cost is the API-equivalent at list prices (LiteLLM price list, pricing.json overrides);
 models without a price show `Unpriced`, never $0. Days and months are local time.
-Per member and model (add --json for the same rows):
+Group usage by member and model (add --json for the same rows):
   usage --all-profiles --by window --align quota --payer dot --window 12h --then-by model
   usage --all-profiles --by window --align quota --payer codex --window 5h --then-by model
-Omit --payer and --window for both. Quota uses 5h Codex resets and Dot recovery
+Omit --payer and --window for both. Quota uses 5h Codex credit resets and Dot recovery
 midpoints where available. Otherwise windows end at --until or now.
 """
 
@@ -1941,11 +1941,11 @@ def _anchors(grouping, collected, pctx, primary, factory, args, now):
         if i and factory:
             ctx = replace(pctx, name=name, codex_home=home.codex_home, email=None)
             try:
-                backend = factory(ctx, args)
+                quota_client = factory(ctx, args)
                 try:
-                    raw = backend.get_usage()
+                    raw = quota_client.get_usage()
                 finally:
-                    if close := getattr(backend, "close", None):
+                    if close := getattr(quota_client, "close", None):
                         close()
             except Exception:
                 collected.warnings.append(f"Quota lookup failed for Account {i + 1}. Using local evidence.")
@@ -2082,7 +2082,7 @@ def run_usage(
         factory = (backend_factory or _default_backend_factory) if online else None
         _anchors(grouping, collected, pctx, server.quota_raw, factory, args, now)
     if detailed and "account" in grouping.levels:
-        grouping.set_accounts(members, chain(records, collected.unmetered))
+        grouping.set_member_labels(members, chain(records, collected.unmetered))
     views = _Views(
         by,
         tz,
@@ -2101,7 +2101,7 @@ def run_usage(
         data["usage_total"] = total.to_dict(include_calls=True)
     if args.all_profiles and detailed:
         data["member_totals"] = [
-            g.to_dict(include_calls=True) | {"account": grouping.accounts.get(g.key, f"Account {i}")}
+            g.to_dict(include_calls=True) | {"account": grouping.profile_labels.get(g.key, f"Account {i}")}
             for i, g in enumerate(views.members.values(), 1)
         ]
     bridge = collected.sources.get("bridge", {})

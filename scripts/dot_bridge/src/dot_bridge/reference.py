@@ -116,8 +116,8 @@ Use `dot_bridge status --live` to check the recorded loopback listener only. Thi
 Check `dot_bridge quota --json` for `codex.window_5h` and `codex.window_week`.
 Each window shows usage, reset time and whether it is full. Check `codex.limit_reached` for the plan.
 Doctor and status can show cached values. Null ASB counters are distinct from zero usage.
-In usage, stats and analytics, check `views.rollout_payers` for tokens by provider and payer.
-A matched ledger entry takes precedence. The Dot provider default is an estimate when billing evidence is absent.
+In usage, stats and analytics, check `views.rollout_payers` for tokens by model provider and payer.
+A matched ledger entry takes precedence. The model provider default for `dot_bridge` is an estimate when billing evidence is absent.
 
 Run `dot_bridge doctor --network` for fresh DNS, TCP and TLS timings.
 Samples follow proxy settings. Authenticated proxies skip the credential-free sample.
@@ -268,7 +268,7 @@ Health reads the ledger. Check `gateway-access.jsonl` or your access log for ear
 Look for `503 upstream_unavailable` on retries. Those requests do not enter the turn count.
 
 For both payers by member and model, run the first command. The next two select
-12-hour Dot windows and 5-hour Codex windows separately.
+12-hour Dot windows and 5-hour Codex credit windows separately.
 
 ```powershell
 dot_bridge usage --all-profiles --by window --align quota --then-by payer --then-by model
@@ -277,11 +277,11 @@ dot_bridge usage --all-profiles --by window --window 5h --align quota --payer co
 ```
 
 Use `--by payer` for totals. The estimate uses the serving ledger route first.
-Ambiguous billing stays unknown. Unmatched `dot_bridge` rollouts default to Dot, other Codex rollouts to
-Codex and direct Claude transcripts to Claude. The pool view still flags
+Ambiguous billing stays unknown. Unmatched `dot_bridge` rollouts default to Dot credits, other Codex CLI rollouts to
+Codex credits and direct Claude transcripts to Claude. The `--by pool` report still flags
 unmatched gateway traffic. Use `--source all` to include Claude.
 
-Quota grouping separates serving profiles and payers. Codex uses the five-hour
+Quota grouping separates serving profiles and payers. The Codex credit report uses the five-hour
 WHAM reset (cached offline). Dot uses the midpoint between a worker refusal
 and the first observed recovery. The 12-hour span is a reporting choice.
 Both grids project one anchor across history. A fixed fallback ends at
@@ -291,11 +291,11 @@ Window reports count events from the start up to the exclusive end, show
 occupied intervals in UTC and local time, and clip counts to the selected
 range. Relative starts count back from the report end. Add `--json` for
 exact counts and alignment. Calls marked `~` use requests where model calls
-were unrecorded. Standalone `--by account` combines the same recorded account
-across homes and keeps unattributed usage under unknown. For home estimates,
-use `--by profile --then-by payer`. Multi-level account labels distinguish
-homes and split multiple recorded accounts in a home. Member totals use the
-serving home when a ledger matches.
+were unrecorded. Used alone, `--by account` combines usage with the same recorded identity
+across profile homes and keeps unattributed usage under unknown. For profile estimates,
+use `--by profile --then-by payer`. With multiple grouping levels, labels distinguish
+profile homes and separate recorded identities within each one. Member totals use the
+serving profile home when a ledger matches.
 
 Choose a grouping instead with `dot_bridge usage --by effort` or `dot_bridge usage --by status`.
 Use either `--by` or `--view`. The default window spans 30 days. Monthly groups default to all time.

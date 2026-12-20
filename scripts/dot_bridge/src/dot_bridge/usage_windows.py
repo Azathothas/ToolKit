@@ -91,9 +91,9 @@ class Grouping:
     end: dt.datetime
     tz: dt.tzinfo | None
     anchors: dict = field(default_factory=dict)
-    accounts: dict = field(default_factory=dict)
+    profile_labels: dict = field(default_factory=dict)
     fields: dict = field(default_factory=dict)
-    account_labels: dict = field(default_factory=dict)
+    member_labels: dict = field(default_factory=dict)
     intervals: dict = field(default_factory=dict)
 
     @classmethod
@@ -106,7 +106,7 @@ class Grouping:
         if len(levels) != len(set(levels)):
             raise ValidationError("Choose distinct grouping levels.")
         if len(levels) > 1 and by not in ("window", "payer", "profile", "account", "model"):
-            raise ValidationError("Combine --then-by with window, payer, profile, account or model.")
+            raise ValidationError("Choose a --by value from the choices listed for --then-by.")
         if align == "quota":
             if "payer" not in levels:
                 levels.append("payer")
@@ -114,18 +114,18 @@ class Grouping:
                 levels.append("profile")
         return cls(levels, duration("12h" if window is None else window), align == "quota", end.astimezone(dt.UTC), tz)
 
-    def set_accounts(self, members, records):
-        """Preserve distinct ledger accounts even if one home has changed login."""
+    def set_member_labels(self, members, records):
+        """Distinguish recorded identities when a profile has changed login."""
         observed = {name: set() for name in members}
         for rec in records:
             values = observed.setdefault(member(rec), set())
-            if account := getattr(rec, "account", None):
-                values.add(account)
+            if recorded_id := getattr(rec, "account", None):
+                values.add(recorded_id)
         for i, (name, values) in enumerate(observed.items(), 1):
-            self.accounts[name] = f"Account {i}"
+            self.profile_labels[name] = f"Account {i}"
             if len(values) > 1:
-                for j, account in enumerate(sorted(values), 1):
-                    self.account_labels[name, account] = f"Account {i}.{j}"
+                for j, recorded_id in enumerate(sorted(values), 1):
+                    self.member_labels[name, recorded_id] = f"Account {i}.{j}"
 
     def interval(self, rec):
         size = self.size
@@ -161,7 +161,7 @@ class Grouping:
                 fields[level] = self.interval(rec)
             elif level == "account":
                 name = member(rec)
-                fields[level] = self.account_labels.get((name, getattr(rec, "account", None)), self.accounts[name])
+                fields[level] = self.member_labels.get((name, getattr(rec, "account", None)), self.profile_labels[name])
             elif level == "profile":
                 fields[level] = member(rec)
             else:

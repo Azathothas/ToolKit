@@ -52,7 +52,7 @@ DECOMPRESS_TIMEOUT_SECONDS = 120
 _ROLLOUT_TYPES = (b'"token_usage_record"', b'"token_count"', b'"turn_context"', b'"session_meta"')
 
 
-_DOT_PLANES = {
+_DOT_CREDIT_HINTS = {
     "worker",
     "dot_worker",
     "dot_worker_shared",
@@ -65,7 +65,7 @@ _DOT_PLANES = {
     "shared_dot_thread",
     "dot_credits",
 }
-_CODEX_PLANES = CODEX_CREDIT_NAMES | {"codex-review", "codex-subagent", "codex_credits"}
+_CODEX_CREDIT_HINTS = CODEX_CREDIT_NAMES | {"codex-review", "codex-subagent", "codex_credits"}
 
 
 def ledger_credit(route, event):
@@ -80,8 +80,8 @@ def ledger_credit(route, event):
     dot = codex = False
     for value in hints:
         if isinstance(value, str):
-            dot |= value in _DOT_PLANES
-            codex |= value in _CODEX_PLANES
+            dot |= value in _DOT_CREDIT_HINTS
+            codex |= value in _CODEX_CREDIT_HINTS
     if dot == codex:
         return "Unknown"
     return "Dot" if dot else "Codex"

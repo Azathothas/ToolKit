@@ -454,7 +454,7 @@ def _workspace(home, data, now):
     current_pair = identity(current)
     if not current_pair or hashlib.sha256(current_pair.encode()).hexdigest()[:16] != data["member"]:
         return {}
-    account = current.account_id.strip().casefold()
+    workspace_id = current.account_id.strip().casefold()
     members = {data["member"]: data}
     for candidate in {profile.codex_home for profile in profiles} - {home}:
         try:
@@ -462,7 +462,7 @@ def _workspace(home, data, now):
         except (AuthError, ValueError, OSError):
             continue
         pair = identity(creds)
-        if not pair or creds.account_id.strip().casefold() != account:
+        if not pair or creds.account_id.strip().casefold() != workspace_id:
             continue
         key = hashlib.sha256(pair.encode()).hexdigest()
         if key[:16] in members:
