@@ -128,7 +128,8 @@ def filesystem_tool_pins():
 
 def operator_ca(contents):
     """True when the operator supplied the proxy CA through --guest-inbox."""
-    return contents.get("proxy-ca.sha256", b"").decode("ascii").strip() != PACKAGED_CA_PIN
+    pin = contents.get("proxy-ca.sha256")
+    return pin is not None and pin.decode("ascii").strip() != PACKAGED_CA_PIN
 
 
 def desired_digest():
@@ -259,7 +260,8 @@ def detect_proxy_ca(exec_checked, write, contents, token):
 
     The packaged root wins when it verifies a real HTTPS fetch; otherwise the first CA certificate the
     platform installs under /usr/local/share/ca-certificates that verifies the same fetch. The choice is
-    pinned by DER SHA-256 in the publication receipt. None verifying refuses the bake with the override."""
+    pinned by DER SHA-256 in the publication receipt. Lease admission repeats the selection in the lease
+    container (compute_guest.lease_proxy_ca), whose egress proxy is the one the guest uses."""
     probe = f"/workspace/.compute-guest-ca-probe-{token}.pem"
     write(probe, contents["proxy-ca.pem"])
     data = json.loads(exec_checked(["python3", "-IB", "-c", DETECT_CA, probe, CA_PROBE_URL], timeout=120))
@@ -270,11 +272,12 @@ def detect_proxy_ca(exec_checked, write, contents, token):
         digest = hashlib.sha256(ssl.PEM_cert_to_DER_cert(data["pem"])).hexdigest()
         require(digest == data["sha256"] and re.fullmatch(r"[\w.-]{1,96}", data["file"]), "Invalid detected proxy CA.")
         return {"source": "environment", "sha256": digest, "file": data["file"]}, pem
-    raise BakeFailure(
-        "Guest HTTPS egress check failed in the bake container with the packaged root and every installed "
-        "CA (" + stderr_detail(data.get("detail", ""))[:160] + "). Supply the proxy CA with --guest-inbox "
-        "proxy-ca.pem and proxy-ca.sha256."
+    # The bake container's egress can differ from a lease's: admission selects the lease's proxy CA again.
+    logging.getLogger(__name__).warning(
+        "No CA verified HTTPS egress in the bake container (%s); keeping the packaged root.",
+        stderr_detail(data.get("detail", ""))[:160],
     )
+    return {"source": "packaged", "sha256": PACKAGED_CA_PIN, "verified": False}, None
 
 
 def inject(service, lease, config_id):
@@ -305,7 +308,10 @@ def inject(service, lease, config_id):
     exec_checked(["mkdir", "-m", "700", "--", stage])
     try:
         staged = dict(contents)
-        if operator_ca(contents):
+        proxy_ca = None
+        if not all(name in contents for name in CA_FILES):
+            pass  # an inventory without CA files has nothing to select
+        elif operator_ca(contents):
             proxy_ca = {"source": "operator", "sha256": contents["proxy-ca.sha256"].decode("ascii").strip()}
         else:
             proxy_ca, pem = detect_proxy_ca(

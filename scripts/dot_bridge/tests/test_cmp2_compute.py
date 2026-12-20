@@ -31,11 +31,13 @@ def _deleted_after_discard(f, monkeypatch):
     monkeypatch.setattr(f.m, "_wait", lambda *a, **kw: {"phase": "deleted"})
 
 
-def test_cmp24_never_admitted_lease_retires_when_the_supervisor_is_gone(lease, monkeypatch):
+def test_cmp24_never_admitted_lease_retires_when_the_supervisor_is_gone(lease, monkeypatch):  # noqa: F811
     f = lease
     row = _never_admitted(f)
     _deleted_after_discard(f, monkeypatch)
-    monkeypatch.setattr(checkpoint, "copy_outputs", Mock(side_effect=BridgeError(REFUSED, code="environment_unverified")))
+    monkeypatch.setattr(
+        checkpoint, "copy_outputs", Mock(side_effect=BridgeError(REFUSED, code="environment_unverified"))
+    )
     result = draft.stop(f.m, HANDLE, row)
     assert result["incomplete_copy"]["reason"] == "never_admitted_guest_unreachable"
     assert "Connection refused" in result["incomplete_copy"]["detail"]
@@ -45,7 +47,7 @@ def test_cmp24_never_admitted_lease_retires_when_the_supervisor_is_gone(lease, m
     assert receipt.is_file()
 
 
-def test_cmp24_a_refusal_that_is_not_a_transport_loss_still_blocks(lease, monkeypatch):
+def test_cmp24_a_refusal_that_is_not_a_transport_loss_still_blocks(lease, monkeypatch):  # noqa: F811
     f = lease
     row = _never_admitted(f)
     _deleted_after_discard(f, monkeypatch)
@@ -55,7 +57,7 @@ def test_cmp24_a_refusal_that_is_not_a_transport_loss_still_blocks(lease, monkey
     assert f.m.record(HANDLE)["state"] == "cleanup_pending"
 
 
-def test_cmp24_admitted_lease_gets_bounded_attempts_before_giving_up(lease):
+def test_cmp24_admitted_lease_gets_bounded_attempts_before_giving_up(lease):  # noqa: F811
     f = lease
     row = f.m.record(HANDLE)
     row["compute"].update(guest_options={}, admission="admitted")
@@ -68,7 +70,7 @@ def test_cmp24_admitted_lease_gets_bounded_attempts_before_giving_up(lease):
     assert draft.abandon_final_copy(f.m, HANDLE, row, BridgeError("Invalid checkpoint archive member.")) is None
 
 
-def test_cmp19_timer_lock_contention_is_transient_and_retried(lease, monkeypatch):
+def test_cmp19_timer_lock_contention_is_transient_and_retried(lease, monkeypatch):  # noqa: F811
     f = lease
 
     @contextmanager
@@ -136,7 +138,7 @@ def test_cmp17_kit_detail_survives_the_client_boundary(monkeypatch):
     assert "at guest trust" in str(refusal.value) and "END" in str(refusal.value)
 
 
-def test_cmp23_extend_renews_the_service_grant_when_the_guest_is_unreachable(lease, monkeypatch):
+def test_cmp23_extend_renews_the_service_grant_when_the_guest_is_unreachable(lease, monkeypatch):  # noqa: F811
     from test_compute_lifecycle import spec
 
     from dot_bridge import compute_admission as admission
@@ -162,7 +164,7 @@ def test_cmp23_extend_renews_the_service_grant_when_the_guest_is_unreachable(lea
     assert m.record(HANDLE)["compute"]["ttl_seconds"] == 1900
 
 
-def test_cmp23_status_of_a_live_lease_is_degraded_not_refused(lease, monkeypatch):
+def test_cmp23_status_of_a_live_lease_is_degraded_not_refused(lease, monkeypatch):  # noqa: F811
     m = lease.m
 
     def changed(*args, **kwargs):
@@ -173,7 +175,7 @@ def test_cmp23_status_of_a_live_lease_is_degraded_not_refused(lease, monkeypatch
     assert code == 1 and out["state"] == "degraded" and "admission changed" in out["detail"]
 
 
-def test_cmp22_lease_row_change_is_retryable(lease, monkeypatch):
+def test_cmp22_lease_row_change_is_retryable(lease, monkeypatch):  # noqa: F811
     from dot_bridge import compute_admission as admission
     from dot_bridge.compute_draft import LeaseRowChanged
 
@@ -217,7 +219,9 @@ def _environment_ca():
 
     import certifi
 
-    for pem in re.findall(r"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----", open(certifi.where()).read(), re.S):
+    with open(certifi.where(), encoding="ascii") as bundle:
+        text = bundle.read()
+    for pem in re.findall(r"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----", text, re.S):
         digest = hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem)).hexdigest()
         from dot_bridge.compute_guest_bake import PACKAGED_CA_PIN
 
@@ -242,8 +246,9 @@ def test_cmp20_bake_pins_the_environment_proxy_ca_when_the_packaged_root_fails()
     for case, reply in replies.items():
         run = Mock(return_value=json.dumps(reply))
         if case == "none":
-            with pytest.raises(bake.BakeFailure, match="--guest-inbox"):
-                bake.detect_proxy_ca(run, writes.__setitem__, contents, "t")
+            receipt, staged = bake.detect_proxy_ca(run, writes.__setitem__, contents, "t")
+            assert receipt == {"source": "packaged", "sha256": bake.PACKAGED_CA_PIN, "verified": False}
+            assert staged is None
             continue
         receipt, staged = bake.detect_proxy_ca(run, writes.__setitem__, contents, "t")
         assert run.call_args.args[0][:3] == ["python3", "-IB", "-c"]
@@ -262,14 +267,14 @@ def test_cmp20_inject_stages_the_detected_ca_and_keeps_an_operator_override(monk
     from dot_bridge import compute_guest_bake as bake
 
     pem, digest = _environment_ca()
-    lease = {"config_name": "dot-bridge compute", "environment_config_id": "c", "snapshot": True, "environment_id": "e"}
+    draft = {"config_name": "dot-bridge compute", "environment_config_id": "c", "snapshot": True, "environment_id": "e"}
     monkeypatch.setattr(bake, "helper_receipt", lambda output: {"source": "image"})
     monkeypatch.setattr(bake, "compute_config_name", lambda name: True)
 
     def run(service, contents):
         token = bake._active.set(contents)
         try:
-            bake.inject(service, lease, "c")
+            bake.inject(service, draft, "c")
             return bake.proxy_ca_receipt()
         finally:
             bake._active.reset(token)
@@ -336,3 +341,35 @@ def test_cmp21_identity_waits_for_the_guest_to_write_its_host_key(monkeypatch):
     monkeypatch.setattr(guest_up.ssh_client, "host_key", Mock(side_effect=ValueError("not available")))
     with pytest.raises(ValueError, match="not available"):
         guest_up.disk_host_key(clock=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + 50))
+
+
+def test_cmp20_lease_admission_selects_the_lease_containers_proxy_ca(monkeypatch):
+    import json
+
+    from dot_bridge import compute_guest
+
+    _, digest = _environment_ca()
+    published = "a" * 64
+    row = {"environment_id": "e", "compute": {}}
+    calls = []
+
+    def execute(manager, row_, argv, timeout):
+        calls.append(argv)
+        return json.dumps(reply)
+
+    monkeypatch.setattr(compute_guest, "execute", execute)
+    reply = {"source": "environment", "file": "environment-proxy-ca.crt", "sha256": digest}
+    assert compute_guest.lease_proxy_ca(Mock(), HANDLE, row, published) == digest
+    assert compute_guest.LAST_CA.get() == {
+        "source": "environment",
+        "sha256": digest,
+        "file": "environment-proxy-ca.crt",
+    }
+    assert row["compute"] == {}  # never mutated: check_row must still match the stored lease
+    assert calls[-1][4:] == [HANDLE, compute_guest.CA_PROBE_URL]
+    reply = {"source": "publication"}
+    assert compute_guest.lease_proxy_ca(Mock(), HANDLE, row, published) == published
+    assert compute_guest.LAST_CA.get()["source"] == "publication"
+    reply = {"source": "environment", "file": "../x", "sha256": digest}
+    with pytest.raises(BridgeError, match="Invalid lease proxy CA"):
+        compute_guest.lease_proxy_ca(Mock(), HANDLE, row, published)

@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 import re
+from contextvars import ContextVar
 from pathlib import Path
 
 from . import compute_keys
@@ -29,7 +30,12 @@ FILES = (
 )
 
 
-PREVIOUS_SUPERVISOR = "485cb69a5fbeb726ea71a9c117af64171c073d1098053390170e1ef1239ce249"
+# Supervisors staged by earlier builds of this release line; they differ only in diagnostics and waits.
+PREVIOUS_SUPERVISORS = (
+    "485cb69a5fbeb726ea71a9c117af64171c073d1098053390170e1ef1239ce249",
+    "7d5994d42ce2182d786eb1b0e9016c561dec8ed49576c7eba3c48e810c3fb523",
+    "e6a625709502cab9dc939b34354d74d363e936cee92a59dfe06b3601a3fe5369",
+)
 
 
 def payload():
@@ -75,7 +81,63 @@ print(pin.decode("ascii").strip())
     )
     require(re.fullmatch("[a-f0-9]{64}", fingerprint), "Guest CA fingerprint unavailable.")
     require(fingerprint == published_pin, "Staged guest proxy CA pin differs from the approved publication.")
-    return fingerprint
+    return lease_proxy_ca(manager, worker, row, fingerprint)
+
+
+CA_PROBE_URL = "https://pypi.org/simple/pip/"
+LAST_CA = ContextVar("compute_guest_lease_ca", default=None)
+# Runs in the lease container, whose HTTPS proxy is the one the guest's egress uses (CMP-20). The published
+# CA is kept when it verifies a real fetch there; otherwise the first installed CA certificate that does.
+LEASE_CA = """
+import hashlib,json,os,ssl,subprocess,sys
+from pathlib import Path
+inbox=Path("/workspace")/sys.argv[1]/"in"
+url=sys.argv[2]
+if inbox.resolve(strict=True)!=inbox: raise ValueError("unexpected lease inbox")
+def works(cafile):
+    argv=["curl","-fsS","--max-time","20","--cacert",str(cafile),"-o","/dev/null",url]
+    return subprocess.run(argv,capture_output=True).returncode==0
+if works(inbox/"proxy-ca.pem"):
+    print(json.dumps({"source":"publication"})); sys.exit(0)
+for path in sorted(Path("/usr/local/share/ca-certificates").glob("*.crt")):
+    try:
+        der=ssl.PEM_cert_to_DER_cert(path.read_text(encoding="ascii"))
+    except (ValueError,UnicodeDecodeError,OSError):
+        continue
+    pem=ssl.DER_cert_to_PEM_cert(der)
+    text=subprocess.run(["openssl","x509","-noout","-ext","basicConstraints"],input=pem,capture_output=True,text=True).stdout
+    if "CA:TRUE" not in text:
+        continue
+    tmp=inbox/(".ca-"+os.urandom(8).hex())
+    with os.fdopen(os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600),"w") as f:
+        f.write(pem); f.flush(); os.fsync(f.fileno())
+    if works(tmp):
+        os.replace(tmp,inbox/"proxy-ca.pem")
+        digest=hashlib.sha256(der).hexdigest()
+        print(json.dumps({"source":"environment","file":path.name,"sha256":digest})); sys.exit(0)
+    os.unlink(tmp)
+print(json.dumps({"source":"publication","verified":False}))
+"""
+
+
+def lease_proxy_ca(manager, worker, row, published):
+    """Return the CA SHA-256 the guest must trust: the published one, or the lease container's proxy CA.
+
+    The choice is recorded in the lease receipt (`guest_ca`). An operator CA from --guest-inbox is the
+    published one, so it is kept whenever it verifies; nothing is removed when none verifies."""
+    choice = json.loads(execute(manager, row, ["python3", "-IB", "-c", LEASE_CA, worker, CA_PROBE_URL], 180))
+    # The receipt is written by the caller under its own store (setup); the row is not mutated here, so a
+    # later check_row still matches the stored lease.
+    if choice.get("source") == "environment":
+        require(
+            re.fullmatch("[a-f0-9]{64}", str(choice.get("sha256")))
+            and re.fullmatch(r"[\w.-]{1,96}", str(choice.get("file"))),
+            "Invalid lease proxy CA selection.",
+        )
+        LAST_CA.set({"source": "environment", "sha256": choice["sha256"], "file": choice["file"]})
+        return choice["sha256"]
+    LAST_CA.set({"source": "publication", "sha256": published, "verified": choice.get("verified", True)})
+    return published
 
 
 VERIFY = """
@@ -113,7 +175,7 @@ def control(manager, worker, row, action, *options):
     ]
     # Leases staged before the diagnostic supervisor (CMP-17) keep the preceding guest_up.py.
     # It differs only in error detail, so stop, kill and status still reach it.
-    hashes["guest_up.py"] = [hashes["guest_up.py"], PREVIOUS_SUPERVISOR]
+    hashes["guest_up.py"] = [hashes["guest_up.py"], *PREVIOUS_SUPERVISORS]
     if prior_recipe(row["compute"]):
         # Existing published leases can still carry the preceding staged kit.
         # Fresh bakes and the TLS admission command use the current release pins.
@@ -325,6 +387,8 @@ def setup(manager, worker, row, platform_key):
     member["guest_engine"] = data.get("engine", "inproc")
     member["guest_net"] = data["network"]
     member["guest_ca_sha256"] = cert
+    if (choice := LAST_CA.get()) and choice.get("sha256") == cert:
+        member["guest_ca"] = choice
     member["portal_host_key"] = platform_key
     manager._store(worker, row)
 

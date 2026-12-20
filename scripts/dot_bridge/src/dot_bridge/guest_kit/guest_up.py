@@ -477,7 +477,9 @@ def supervisor():
                     # Diagnostics must not contain argv, URLs or credentials: describe() keeps the
                     # program name, exit status, the stage and a scrubbed stderr tail only.
                     reply = {"error": type(exc).__name__, "detail": describe(exc), "step": STEP["name"] or action}
-                    print(f"guest-up: {action} failed at {reply['step']}: {reply['detail']}", file=sys.stderr, flush=True)
+                    print(
+                        f"guest-up: {action} failed at {reply['step']}: {reply['detail']}", file=sys.stderr, flush=True
+                    )
                 STEP["name"] = None
                 try:
                     conn.sendall(json.dumps(reply).encode() + b"\n")

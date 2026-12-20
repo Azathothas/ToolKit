@@ -2045,7 +2045,11 @@ def _inbox_matches(record):
     desired = _desired_inbox()
     if desired is None or record.get("guest_inbox") == desired:
         return True
-    return not _operator_ca() and record.get("guest_inbox_core") is not None and record["guest_inbox_core"] == _desired_core()
+    return (
+        not _operator_ca()
+        and record.get("guest_inbox_core") is not None
+        and record["guest_inbox_core"] == _desired_core()
+    )
 
 
 def _proxy_ca_receipt():
