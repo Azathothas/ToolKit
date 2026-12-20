@@ -99,6 +99,7 @@ from .errors import (
     UpstreamForbidden,
     UsageLimitExceededError,
     ValidationError,
+    WorkspaceCreditsExhaustedError,
 )
 from .fileio import atomic_replace
 from .fork_ledger import FINAL_STATES, ForkLedger, epoch_of, peek_made
@@ -1523,7 +1524,9 @@ class WorkerSession:
                 raise
         except UsageLimitExceededError as exc:
             self.pool._record(self, status="idle")
-            if self.route != ROUTE_CODEX_PREWARM and not isinstance(exc, (DotWorkerLimitError, Throttled)):
+            if self.route != ROUTE_CODEX_PREWARM and not isinstance(
+                exc, (DotWorkerLimitError, Throttled, WorkspaceCreditsExhaustedError)
+            ):
                 dot_limits.remember_worker(self.pool.home, exc, key=driver.limit_scope)
                 raise DotWorkerLimitError(
                     str(exc),
@@ -3998,7 +4001,7 @@ class WorkerPool:
                 created = strategy(request)
             except UsageLimitExceededError as exc:
                 self._note_strategy(name, "failed", exc.code, [])
-                if isinstance(exc, (DotWorkerLimitError, Throttled)):
+                if isinstance(exc, (DotWorkerLimitError, Throttled, WorkspaceCreditsExhaustedError)):
                     raise
                 dot_limits.remember_worker(self.home, exc)
                 raise DotWorkerLimitError(
