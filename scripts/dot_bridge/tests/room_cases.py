@@ -480,7 +480,7 @@ def linked(message: dict[str, Any], parents: set[str]) -> bool:
         return False
     return (
         parent == POST
-        or (parent is None and root == POST)
+        or (parent is None and (root == POST or root in parents))
         or (parent in parents and (root in (None, POST) or root in parents))
     )
 
@@ -762,7 +762,7 @@ class Evidence:
             counts = p["consistent"] and (
                 (p["parent"] is None and p["root"] is None)
                 or p["parent"] == POST
-                or (p["parent"] is None and p["root"] == POST)
+                or (p["parent"] is None and (p["root"] == POST or p["root"] in self.parents))
                 or (p["parent"] in self.parents and (p["root"] in (None, POST) or p["root"] in self.parents))
             )
             if counts:

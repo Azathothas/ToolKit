@@ -211,14 +211,17 @@ def test_a_system_notice_after_the_reply_window_stays_outside(tmp_path):
         assert actual == rc.expect(case, consumer) == [("completed", "report")], consumer
 
 
-@pytest.mark.parametrize("shape", ["system-parent", "turn-root"])
+@pytest.mark.parametrize("shape", ["system-parent", "turn-root", "rootless-in-our-thread"])
 def test_found_by_the_release_comparison_a_daily_linked_into_this_turn_refuses(tmp_path, shape):
-    """1801-77 and 1801-1502: 0.1.16's coordinator took any direct reply to its read position. A daily that
-    replies to a system row answering our post (with our post as root), or replies to our reply with
-    another of our replies as root, links explicitly into this turn: every path refuses."""
+    """1801-77, 1801-1502 and 1801-2309: 0.1.16's coordinator took any reply to its read position. A daily
+    that replies to a system row answering our post (with our post as root), replies to our reply with
+    another of our replies as root, or names our reply as root without a parent, links explicitly into
+    this turn: every path refuses."""
     if shape == "system-parent":
         rows = [_row("r1", rc.REPORT), _system("s1", None, 2, reply_to_message_id=rc.POST)]
         rows.append(_row("r3", "daily", parent="s1", code=rc.DAILY, slot=3, reply_root_message_id=rc.POST))
+    elif shape == "rootless-in-our-thread":
+        rows = [_row("r1", "progress"), _row("r2", rc.REPORT, parent=None, code=rc.DAILY, reply_root_message_id="r1")]
     else:
         rows = [
             _row("r1", "progress", parent=None, root_message_id=rc.POST),

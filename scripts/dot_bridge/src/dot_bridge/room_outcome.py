@@ -92,7 +92,8 @@ def linkage(message: dict[str, Any], post: str, accepted: set[str]) -> str:
         return FOREIGN
     if parent is None and root is None:
         return UNREFERENCED
-    if post and (parent == post or (parent is None and root == post) or _chained(parent, root, post, accepted)):
+    rooted = parent is None and (root == post or (isinstance(root, str) and root in accepted))
+    if post and (parent == post or rooted or _chained(parent, root, post, accepted)):
         return LINKED
     return FOREIGN
 
@@ -185,7 +186,7 @@ class PushNotice:
             return True
         return bool(post) and (
             self.parent == post
-            or (self.parent is None and self.root == post)
+            or (self.parent is None and (self.root == post or (isinstance(self.root, str) and self.root in accepted)))
             or _chained(self.parent, self.root, post, accepted)
         )
 
