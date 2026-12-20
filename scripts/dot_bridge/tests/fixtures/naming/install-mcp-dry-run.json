@@ -10,6 +10,7 @@
       "mcp_changed": true,
       "provider_changed": false,
       "provider_changes": [],
+      "provider_advice": "This home has no dot_bridge provider. Remove unused model_providers.dot_bridge overrides or include -c model_providers.dot_bridge.name=\"Dot_Bridge\" with any partial overrides.",
       "status": "would update",
       "changed": true,
       "dry_run": true,

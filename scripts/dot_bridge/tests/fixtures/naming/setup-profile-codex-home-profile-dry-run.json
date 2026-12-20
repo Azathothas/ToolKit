@@ -11,6 +11,7 @@
   ],
   "dry_run": true,
   "notices": [
+    "This home has no dot_bridge provider. Remove unused model_providers.dot_bridge overrides or include -c model_providers.dot_bridge.name=\"Dot_Bridge\" with any partial overrides.",
     "Sign in first. Cloud setup will retry at launch or on first use."
   ],
   "backend": "codex",

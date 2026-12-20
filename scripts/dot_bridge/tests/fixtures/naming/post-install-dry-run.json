@@ -102,6 +102,7 @@
     "action": "check",
     "detail": "After setup, doctor checks sign-in."
   },
+  "provider_advice": "This home has no dot_bridge provider. Remove unused model_providers.dot_bridge overrides or include -c model_providers.dot_bridge.name=\"Dot_Bridge\" with any partial overrides.",
   "mode": "dry_run",
   "exit_code": 0
 }

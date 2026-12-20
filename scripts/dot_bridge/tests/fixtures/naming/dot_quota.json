@@ -6,7 +6,7 @@
     "content": [
       {
         "type": "text",
-        "text": "{\"preflight\": {\"source\": \"wham_usage\", \"plan_type\": \"pro\", \"allowed\": true, \"limit_reached\": null, \"primary_used_percent\": 20.0, \"secondary_used_percent\": null, \"five_hour_window\": {\"used_percent\": 20.0, \"window_seconds\": null, \"reset_at\": null}, \"weekly_window\": null, \"rate_limit_reached_type\": null}, \"dot\": {\"provider\": \"Dot\", \"activity\": {\"worker_completions\": 1, \"room_completions\": 0, \"tool_pauses\": 0, \"cached_input\": 0, \"uncached_input\": 0, \"output\": 0, \"unmeasured\": 1, \"window\": \"24h\"}, \"state\": \"served\", \"limit_type\": null, \"first_hit_at\": null, \"last_refusal_at\": null, \"planes\": {\"worker\": {\"state\": \"served\", \"limit_type\": null, \"first_hit_at\": null, \"last_refusal_at\": null, \"last_success_at\": \"2024-01-02T11:00:00+00:00\", \"observed_at\": \"2024-01-02T11:00:00+00:00\", \"source\": \"worker\", \"retry_hint\": null, \"notice\": null, \"estimated_reset_at\": null, \"last_recovery_bounds\": null, \"confidence\": \"unknown\", \"allowance\": null, \"remaining\": null, \"reset_at\": null}, \"room\": {\"state\": \"unknown\", \"limit_type\": null, \"first_hit_at\": null, \"last_refusal_at\": null, \"last_success_at\": null, \"observed_at\": null, \"source\": \"server_notice\", \"retry_hint\": null, \"notice\": null, \"estimated_reset_at\": null, \"last_recovery_bounds\": null, \"confidence\": \"unknown\", \"allowance\": null, \"remaining\": null, \"reset_at\": null}}, \"local_active_workers\": 0, \"worker_limit\": null, \"verified_block\": false, \"allowance\": null, \"remaining\": null, \"reset_at\": null, \"coverage\": \"Bridge activity, estimated coverage\", \"partial\": true}, \"dot_hidden_quota_signals\": {\"window\": \"24h\", \"throttled_events\": 0, \"server_notices\": {}, \"last_notice\": null, \"last_notice_ts\": null}, \"wham_usage\": {\"plan_type\": \"pro\", \"rate_limit\": {\"allowed\": true, \"primary_window\": {\"used_percent\": 20}}}, \"asb_rate_limits\": {\"rateLimits\": {\"primary\": {\"usedPercent\": 20}}}, \"reset_credits\": {\"credits\": 2}}"
+        "text": "{\"preflight\": {\"source\": \"wham_usage\", \"plan_type\": \"pro\", \"allowed\": true, \"limit_reached\": null, \"primary_used_percent\": 20.0, \"secondary_used_percent\": null, \"five_hour_window\": {\"used_percent\": 20.0, \"window_seconds\": null, \"reset_at\": null}, \"weekly_window\": null, \"rate_limit_reached_type\": null}, \"dot\": {\"provider\": \"Dot\", \"activity\": {\"worker_completions\": 1, \"room_completions\": 0, \"tool_pauses\": 0, \"cached_input\": 0, \"uncached_input\": 0, \"output\": 0, \"unmeasured\": 1, \"window\": \"24h\"}, \"state\": \"served\", \"limit_type\": null, \"first_hit_at\": null, \"last_refusal_at\": null, \"planes\": {\"worker\": {\"state\": \"served\", \"limit_type\": null, \"first_hit_at\": null, \"last_refusal_at\": null, \"last_success_at\": \"2024-01-02T11:00:00+00:00\", \"observed_at\": \"2024-01-02T11:00:00+00:00\", \"source\": \"worker\", \"retry_hint\": null, \"notice\": null, \"estimated_reset_at\": null, \"last_recovery_bounds\": null, \"confidence\": \"unknown\", \"allowance\": null, \"remaining\": null, \"reset_at\": null}, \"room\": {\"state\": \"unknown\", \"limit_type\": null, \"first_hit_at\": null, \"last_refusal_at\": null, \"last_success_at\": null, \"observed_at\": null, \"source\": \"server_notice\", \"retry_hint\": null, \"notice\": null, \"estimated_reset_at\": null, \"last_recovery_bounds\": null, \"confidence\": \"unknown\", \"allowance\": null, \"remaining\": null, \"reset_at\": null}}, \"local_active_workers\": 0, \"worker_limit\": null, \"verified_block\": false, \"allowance\": null, \"remaining\": null, \"reset_at\": null, \"coverage\": \"Bridge activity, estimated coverage\", \"partial\": true}, \"dot_hidden_quota_signals\": {\"window\": \"24h\", \"throttled_events\": 0, \"server_notices\": {}, \"last_notice\": null, \"last_notice_ts\": null}, \"wham_usage\": {\"plan_type\": \"pro\", \"rate_limit\": {\"allowed\": true, \"primary_window\": {\"used_percent\": 20}}}, \"asb_rate_limits\": {\"rateLimits\": {\"primary\": {\"usedPercent\": 20}}}, \"codex\": {\"limit_reached\": null, \"asb_nulls\": false, \"window_5h\": {\"used_percent\": 20.0, \"resets_at\": null, \"limit_reached\": false}, \"window_week\": {\"used_percent\": null, \"resets_at\": null, \"limit_reached\": null}}, \"reset_credits\": {\"credits\": 2}}"
       }
     ],
     "structuredContent": {
@@ -109,6 +109,20 @@
           }
         }
       },
+      "codex": {
+        "limit_reached": null,
+        "asb_nulls": false,
+        "window_5h": {
+          "used_percent": 20.0,
+          "resets_at": null,
+          "limit_reached": false
+        },
+        "window_week": {
+          "used_percent": null,
+          "resets_at": null,
+          "limit_reached": null
+        }
+      },
       "reset_credits": {
         "credits": 2
       }
@@ -134,7 +148,7 @@
       "content": [
         {
           "type": "text",
-          "text": "{\"preflight\": {\"source\": \"wham_usage\", \"plan_type\": \"pro\", \"allowed\": true, \"limit_reached\": null, \"primary_used_percent\": 20.0, \"secondary_used_percent\": null, \"five_hour_window\": {\"used_percent\": 20.0, \"window_seconds\": null, \"reset_at\": null}, \"weekly_window\": null, \"rate_limit_reached_type\": null}, \"dot\": {\"provider\": \"Dot\", \"activity\": {\"worker_completions\": 1, \"room_completions\": 0, \"tool_pauses\": 0, \"cached_input\": 0, \"uncached_input\": 0, \"output\": 0, \"unmeasured\": 1, \"window\": \"24h\"}, \"state\": \"served\", \"limit_type\": null, \"first_hit_at\": null, \"last_refusal_at\": null, \"planes\": {\"worker\": {\"state\": \"served\", \"limit_type\": null, \"first_hit_at\": null, \"last_refusal_at\": null, \"last_success_at\": \"2024-01-02T11:00:00+00:00\", \"observed_at\": \"2024-01-02T11:00:00+00:00\", \"source\": \"worker\", \"retry_hint\": null, \"notice\": null, \"estimated_reset_at\": null, \"last_recovery_bounds\": null, \"confidence\": \"unknown\", \"allowance\": null, \"remaining\": null, \"reset_at\": null}, \"room\": {\"state\": \"unknown\", \"limit_type\": null, \"first_hit_at\": null, \"last_refusal_at\": null, \"last_success_at\": null, \"observed_at\": null, \"source\": \"server_notice\", \"retry_hint\": null, \"notice\": null, \"estimated_reset_at\": null, \"last_recovery_bounds\": null, \"confidence\": \"unknown\", \"allowance\": null, \"remaining\": null, \"reset_at\": null}}, \"local_active_workers\": 0, \"worker_limit\": null, \"verified_block\": false, \"allowance\": null, \"remaining\": null, \"reset_at\": null, \"coverage\": \"Bridge activity, estimated coverage\", \"partial\": true}, \"dot_hidden_quota_signals\": {\"window\": \"24h\", \"throttled_events\": 0, \"server_notices\": {}, \"last_notice\": null, \"last_notice_ts\": null}, \"wham_usage\": {\"plan_type\": \"pro\", \"rate_limit\": {\"allowed\": true, \"primary_window\": {\"used_percent\": 20}}}, \"asb_rate_limits\": {\"rateLimits\": {\"primary\": {\"usedPercent\": 20}}}, \"reset_credits\": {\"credits\": 2}, \"plan_limit_history\": {}}"
+          "text": "{\"preflight\": {\"source\": \"wham_usage\", \"plan_type\": \"pro\", \"allowed\": true, \"limit_reached\": null, \"primary_used_percent\": 20.0, \"secondary_used_percent\": null, \"five_hour_window\": {\"used_percent\": 20.0, \"window_seconds\": null, \"reset_at\": null}, \"weekly_window\": null, \"rate_limit_reached_type\": null}, \"dot\": {\"provider\": \"Dot\", \"activity\": {\"worker_completions\": 1, \"room_completions\": 0, \"tool_pauses\": 0, \"cached_input\": 0, \"uncached_input\": 0, \"output\": 0, \"unmeasured\": 1, \"window\": \"24h\"}, \"state\": \"served\", \"limit_type\": null, \"first_hit_at\": null, \"last_refusal_at\": null, \"planes\": {\"worker\": {\"state\": \"served\", \"limit_type\": null, \"first_hit_at\": null, \"last_refusal_at\": null, \"last_success_at\": \"2024-01-02T11:00:00+00:00\", \"observed_at\": \"2024-01-02T11:00:00+00:00\", \"source\": \"worker\", \"retry_hint\": null, \"notice\": null, \"estimated_reset_at\": null, \"last_recovery_bounds\": null, \"confidence\": \"unknown\", \"allowance\": null, \"remaining\": null, \"reset_at\": null}, \"room\": {\"state\": \"unknown\", \"limit_type\": null, \"first_hit_at\": null, \"last_refusal_at\": null, \"last_success_at\": null, \"observed_at\": null, \"source\": \"server_notice\", \"retry_hint\": null, \"notice\": null, \"estimated_reset_at\": null, \"last_recovery_bounds\": null, \"confidence\": \"unknown\", \"allowance\": null, \"remaining\": null, \"reset_at\": null}}, \"local_active_workers\": 0, \"worker_limit\": null, \"verified_block\": false, \"allowance\": null, \"remaining\": null, \"reset_at\": null, \"coverage\": \"Bridge activity, estimated coverage\", \"partial\": true}, \"dot_hidden_quota_signals\": {\"window\": \"24h\", \"throttled_events\": 0, \"server_notices\": {}, \"last_notice\": null, \"last_notice_ts\": null}, \"wham_usage\": {\"plan_type\": \"pro\", \"rate_limit\": {\"allowed\": true, \"primary_window\": {\"used_percent\": 20}}}, \"asb_rate_limits\": {\"rateLimits\": {\"primary\": {\"usedPercent\": 20}}}, \"codex\": {\"limit_reached\": null, \"asb_nulls\": false, \"window_5h\": {\"used_percent\": 20.0, \"resets_at\": null, \"limit_reached\": false}, \"window_week\": {\"used_percent\": null, \"resets_at\": null, \"limit_reached\": null}}, \"reset_credits\": {\"credits\": 2}, \"plan_limit_history\": {}}"
         }
       ],
       "structuredContent": {
@@ -235,6 +249,20 @@
             "primary": {
               "usedPercent": 20
             }
+          }
+        },
+        "codex": {
+          "limit_reached": null,
+          "asb_nulls": false,
+          "window_5h": {
+            "used_percent": 20.0,
+            "resets_at": null,
+            "limit_reached": false
+          },
+          "window_week": {
+            "used_percent": null,
+            "resets_at": null,
+            "limit_reached": null
           }
         },
         "reset_credits": {
@@ -248,7 +276,7 @@
       "content": [
         {
           "type": "text",
-          "text": "{\"preflight\": {\"source\": \"wham_usage\", \"plan_type\": \"pro\", \"allowed\": true, \"limit_reached\": null, \"primary_used_percent\": 20.0, \"secondary_used_percent\": null, \"five_hour_window\": {\"used_percent\": 20.0, \"window_seconds\": null, \"reset_at\": null}, \"weekly_window\": null, \"rate_limit_reached_type\": null}, \"dot\": {\"provider\": \"Dot\", \"activity\": {\"worker_completions\": 1, \"room_completions\": 0, \"tool_pauses\": 0, \"cached_input\": 0, \"uncached_input\": 0, \"output\": 0, \"unmeasured\": 1, \"window\": \"24h\"}, \"state\": \"served\", \"limit_type\": null, \"first_hit_at\": null, \"last_refusal_at\": null, \"planes\": {\"worker\": {\"state\": \"served\", \"limit_type\": null, \"first_hit_at\": null, \"last_refusal_at\": null, \"last_success_at\": \"2024-01-02T11:00:00+00:00\", \"observed_at\": \"2024-01-02T11:00:00+00:00\", \"source\": \"worker\", \"retry_hint\": null, \"notice\": null, \"estimated_reset_at\": null, \"last_recovery_bounds\": null, \"confidence\": \"unknown\", \"allowance\": null, \"remaining\": null, \"reset_at\": null}, \"room\": {\"state\": \"unknown\", \"limit_type\": null, \"first_hit_at\": null, \"last_refusal_at\": null, \"last_success_at\": null, \"observed_at\": null, \"source\": \"server_notice\", \"retry_hint\": null, \"notice\": null, \"estimated_reset_at\": null, \"last_recovery_bounds\": null, \"confidence\": \"unknown\", \"allowance\": null, \"remaining\": null, \"reset_at\": null}}, \"local_active_workers\": 0, \"worker_limit\": null, \"verified_block\": false, \"allowance\": null, \"remaining\": null, \"reset_at\": null, \"coverage\": \"Bridge activity, estimated coverage\", \"partial\": true}, \"dot_hidden_quota_signals\": {\"window\": \"24h\", \"throttled_events\": 0, \"server_notices\": {}, \"last_notice\": null, \"last_notice_ts\": null}, \"wham_usage\": {\"plan_type\": \"pro\", \"rate_limit\": {\"allowed\": true, \"primary_window\": {\"used_percent\": 20}}}, \"asb_rate_limits\": {\"rateLimits\": {\"primary\": {\"usedPercent\": 20}}}, \"reset_credits\": {\"credits\": 2}, \"daily_token_breakdown\": {}}"
+          "text": "{\"preflight\": {\"source\": \"wham_usage\", \"plan_type\": \"pro\", \"allowed\": true, \"limit_reached\": null, \"primary_used_percent\": 20.0, \"secondary_used_percent\": null, \"five_hour_window\": {\"used_percent\": 20.0, \"window_seconds\": null, \"reset_at\": null}, \"weekly_window\": null, \"rate_limit_reached_type\": null}, \"dot\": {\"provider\": \"Dot\", \"activity\": {\"worker_completions\": 1, \"room_completions\": 0, \"tool_pauses\": 0, \"cached_input\": 0, \"uncached_input\": 0, \"output\": 0, \"unmeasured\": 1, \"window\": \"24h\"}, \"state\": \"served\", \"limit_type\": null, \"first_hit_at\": null, \"last_refusal_at\": null, \"planes\": {\"worker\": {\"state\": \"served\", \"limit_type\": null, \"first_hit_at\": null, \"last_refusal_at\": null, \"last_success_at\": \"2024-01-02T11:00:00+00:00\", \"observed_at\": \"2024-01-02T11:00:00+00:00\", \"source\": \"worker\", \"retry_hint\": null, \"notice\": null, \"estimated_reset_at\": null, \"last_recovery_bounds\": null, \"confidence\": \"unknown\", \"allowance\": null, \"remaining\": null, \"reset_at\": null}, \"room\": {\"state\": \"unknown\", \"limit_type\": null, \"first_hit_at\": null, \"last_refusal_at\": null, \"last_success_at\": null, \"observed_at\": null, \"source\": \"server_notice\", \"retry_hint\": null, \"notice\": null, \"estimated_reset_at\": null, \"last_recovery_bounds\": null, \"confidence\": \"unknown\", \"allowance\": null, \"remaining\": null, \"reset_at\": null}}, \"local_active_workers\": 0, \"worker_limit\": null, \"verified_block\": false, \"allowance\": null, \"remaining\": null, \"reset_at\": null, \"coverage\": \"Bridge activity, estimated coverage\", \"partial\": true}, \"dot_hidden_quota_signals\": {\"window\": \"24h\", \"throttled_events\": 0, \"server_notices\": {}, \"last_notice\": null, \"last_notice_ts\": null}, \"wham_usage\": {\"plan_type\": \"pro\", \"rate_limit\": {\"allowed\": true, \"primary_window\": {\"used_percent\": 20}}}, \"asb_rate_limits\": {\"rateLimits\": {\"primary\": {\"usedPercent\": 20}}}, \"codex\": {\"limit_reached\": null, \"asb_nulls\": false, \"window_5h\": {\"used_percent\": 20.0, \"resets_at\": null, \"limit_reached\": false}, \"window_week\": {\"used_percent\": null, \"resets_at\": null, \"limit_reached\": null}}, \"reset_credits\": {\"credits\": 2}, \"daily_token_breakdown\": {}}"
         }
       ],
       "structuredContent": {
@@ -349,6 +377,20 @@
             "primary": {
               "usedPercent": 20
             }
+          }
+        },
+        "codex": {
+          "limit_reached": null,
+          "asb_nulls": false,
+          "window_5h": {
+            "used_percent": 20.0,
+            "resets_at": null,
+            "limit_reached": false
+          },
+          "window_week": {
+            "used_percent": null,
+            "resets_at": null,
+            "limit_reached": null
           }
         },
         "reset_credits": {

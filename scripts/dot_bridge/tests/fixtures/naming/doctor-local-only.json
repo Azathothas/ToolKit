@@ -344,6 +344,7 @@
   },
   "codex_quota": {
     "source": "wham_usage",
+    "asb_nulls": null,
     "allowed": true,
     "limit_reached": null,
     "primary_used_percent": 20.0,
@@ -357,6 +358,20 @@
     "rate_limit_reached_type": null,
     "cached": true,
     "fetched_at": "2024-01-02T12:00:00Z"
+  },
+  "codex": {
+    "limit_reached": null,
+    "asb_nulls": false,
+    "window_5h": {
+      "used_percent": 20.0,
+      "resets_at": null,
+      "limit_reached": false
+    },
+    "window_week": {
+      "used_percent": null,
+      "resets_at": null,
+      "limit_reached": null
+    }
   },
   "desktop": {
     "backend": {
@@ -406,5 +421,7 @@
   "issues": [
     "No ChatGPT login in profile/auth.json. Run `codex login` for this profile."
   ],
-  "advisories": []
+  "advisories": [
+    "This home has no dot_bridge provider. Remove unused model_providers.dot_bridge overrides or include -c model_providers.dot_bridge.name=\"Dot_Bridge\" with any partial overrides."
+  ]
 }

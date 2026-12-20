@@ -101,6 +101,20 @@
       }
     }
   },
+  "codex": {
+    "limit_reached": null,
+    "asb_nulls": false,
+    "window_5h": {
+      "used_percent": 20.0,
+      "resets_at": null,
+      "limit_reached": false
+    },
+    "window_week": {
+      "used_percent": null,
+      "resets_at": null,
+      "limit_reached": null
+    }
+  },
   "reset_credits": {
     "credits": 2
   },

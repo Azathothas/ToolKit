@@ -331,7 +331,8 @@ def test_account_is_recorded_identity_across_homes(two_profiles_env, shared):
     assert len({r["key"] for r in rows}) == len(rows)
     assert "group_levels" not in doc and "member_totals" not in doc
     assert "calls" not in doc["conventions"]
-    assert "last_recovery_bounds" not in json.dumps(doc)
+    # The released 0.1.17 report always carries last_recovery_bounds in its Dot planes (released golden fixtures).
+    assert "last_recovery_bounds" in json.dumps(doc)
     assert all(len(r) == 18 and not {"calls", "estimated_calls", "account", "profile"}.intersection(r) for r in rows)
     if shared:
         assert rows[0]["key"] == report(home, "--by", "account")["rows"][0]["key"]

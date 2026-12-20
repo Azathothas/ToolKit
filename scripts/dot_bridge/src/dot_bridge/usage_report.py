@@ -1292,7 +1292,7 @@ def _limit_report(snapshot, rows, number):
             "retry_after",
             "retry_after_source",
         )
-        planes[plane] = {key: value.get(key) for key in fields if key != "last_recovery_bounds" or key in value}
+        planes[plane] = {key: value.get(key) for key in fields}
         planes[plane]["refusals"] = sum(
             not row.get("probe")
             and row.get("winner") is not False
@@ -1401,9 +1401,6 @@ def collect(
             ledger_rows.extend(window_rows)
             if now is not None:
                 snap = dot_limits.snapshot(home.codex_home, now=now.timestamp(), records=bstats.ledger_rows)
-                if not include_recovery:
-                    for plane in snap["planes"].values():
-                        plane.pop("last_recovery_bounds", None)
                 limits.append(_limit_report(snap, window_rows, number))
                 if number == 1:
                     primary_dot = {
