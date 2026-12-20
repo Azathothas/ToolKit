@@ -33,6 +33,7 @@ from .analytics import (
     _parse_since_ts,
     _parse_window_entry,
     _percentile,
+    add_workspace_history,
     client_scope,
     failure_summary,
     quota_fields,
@@ -2150,6 +2151,8 @@ def run_usage(
     if server.workspace_refused:
         quota = quota or summarize_quota({})
         quota["workspace_credits"] = workspace_credits("out_of_workspace_credits")
+    if quota and "bridge" in sources:
+        add_workspace_history(quota, pctx.codex_home)
     offset = now.astimezone(tz).strftime("%z")
     tz_label = f"UTC{offset[:3]}:{offset[3:]}" if offset else "UTC"
 
@@ -2294,7 +2297,7 @@ def run_usage(
                 for row in data["rollout_payers"]
             )
         )
-    if quota and (show_notes or workspace_exhausted(quota)):
+    if quota and (show_notes or workspace_exhausted(quota) or quota["workspace_credits"].get("last_refusal")):
         parts.append(render_quota(quota, style, tz=tz, now=now))
     if refusals := collected.sources.get("codex", {}).get("workspace_refusals"):
         parts.append(f"Recorded {len(refusals)} Codex workspace credit refusals (shared by members).")

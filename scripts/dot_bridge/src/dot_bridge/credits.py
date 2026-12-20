@@ -71,7 +71,10 @@ def workspace_credits(*sources):
 def workspace_text(summary):
     if workspace_exhausted(summary):
         return WorkspaceCreditsExhaustedError.message
-    return "Workspace balance unknown (Codex credits shared by members)."
+    text = "Workspace balance unknown (Codex credits shared by members)."
+    if previous := (summary.get("workspace_credits") or {}).get("last_refusal"):
+        text += f" Last workspace credit refusal at {previous['observed_at']}."
+    return text
 
 
 def billing_of(plane_or_route: str | None) -> str:

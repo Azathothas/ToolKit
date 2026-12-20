@@ -2001,9 +2001,10 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
         with DotsBackendClient(auth, base_url=args.base_url) as backend, AsbClient(auth, asb_url=args.asb_url) as asb:
             checks["contract"] = run_checks(SimpleNamespace(backend=backend, asb=asb), pctx.codex_home)
 
-    from .analytics import codex_summary
+    from .analytics import add_workspace_history, codex_summary
 
     checks["codex"] = codex_summary(checks.get("codex_quota", {}))
+    add_workspace_history(checks["codex"], pctx.codex_home)
     # Exhausted Codex credits are advice, never a failed check: Dots and rooms still operate.
     if "codex_quota" in checks:
         try:

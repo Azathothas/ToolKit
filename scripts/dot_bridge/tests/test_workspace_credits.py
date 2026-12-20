@@ -106,3 +106,23 @@ def test_usage_refusal_and_rollout(tmp_path, monkeypatch, capsys, services):
     observations = report["sources"]["codex"]["workspace_refusals"]
     assert len(observations) == 1 and observations[0]["code"] == CODE
     assert "private@example.test" not in json.dumps(report)
+
+
+def test_recent_refusal_survives_a_member_only_read(tmp_path, services, capsys):
+    from dot_bridge.analytics import AnalyticsLedger
+
+    backend, rpc = services
+    backend.get_rate_limit_reset_credits.return_value = {}
+    backend.get_last_codex_rate_limit_headers.return_value = ({}, 0)
+    backend.get_usage.return_value = dict(rate_limit=WINDOW)
+    rpc.read_account_rate_limits.return_value = {}
+    AnalyticsLedger(tmp_path).record_turn(profile="one", plane="subagent", status="failed", error_code=CODE)
+    for command in ("quota", "doctor", "analytics"):
+        _, report = invoke(tmp_path, capsys, command)
+        summary = report["cached_quota" if command == "analytics" else "codex"]
+        state = summary["workspace_credits"]
+        assert state["last_refusal"]["code"] == CODE
+        assert state["last_refusal"]["observed_at"]
+        assert state["state"] == "unknown"
+        # Only a current explicit refusal affects admission.
+        agents.require_quota(summary)

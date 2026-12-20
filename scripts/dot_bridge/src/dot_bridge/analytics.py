@@ -2085,6 +2085,29 @@ def codex_summary(preflight, asb=None, *, wham=None):
     return result
 
 
+def add_workspace_history(summary, home):
+    """A member-only refresh cannot confirm or clear a past workspace refusal.
+
+    Use only the selected home's recent ledger tail. This advisory is never
+    written to preflight or used to reject a turn.
+    """
+    records = AnalyticsLedger(home).read_records(since="24h", max_bytes=256 * 1024)
+    latest = None
+    for row in records:
+        if row.get("probe") or row.get("error_code") != "out_of_workspace_credits":
+            continue
+        try:
+            stamp = dt.datetime.fromisoformat(row["ts"]).astimezone(dt.UTC)
+        except (KeyError, TypeError, ValueError, OSError, OverflowError):
+            continue
+        if stamp <= dt.datetime.now(dt.UTC) and (latest is None or stamp > latest):
+            latest = stamp
+    if latest:
+        summary["workspace_credits"]["last_refusal"] = {
+            "code": "out_of_workspace_credits", "observed_at": latest.isoformat(),
+        }
+
+
 def codex_text(summary):
     def window(key):
         win = summary[key]
@@ -2318,6 +2341,7 @@ class QuotaInspector:
         if workspace_exhausted(state):
             out["preflight"]["workspace_credits"] = state
         out["codex"] = codex_summary(out["preflight"], out.get("asb_rate_limits"), wham=out.get("wham_usage"))
+        add_workspace_history(out["codex"], self.ledger.codex_home)
         if workspace_exhausted(state) or (out["codex"]["asb_nulls"] and out["preflight"]["source"] != "none"):
             from .quota_cache import store_preflight
 
