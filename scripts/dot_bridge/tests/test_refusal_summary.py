@@ -89,3 +89,23 @@ def test_elapsed_workspace_hint_is_evidence_only(two_profiles_env, clock):
         "2026-12-10T08:10:00+00:00",
     ]
     assert any(r["reset_at"] == "2026-12-10T08:01:00+00:00" for r in group["members"])
+
+
+@pytest.mark.parametrize("command", ["stats", "analytics"])
+def test_reports_hide_workspace_member_keys(two_profiles_env, clock, command):
+    from datetime import UTC, datetime
+    from test_usage_windows import report
+
+    a, b = two_profiles_env["alpha"], two_profiles_env["beta"]
+    for name, home in (("alpha", a), ("beta", b)):
+        write_auth_json(home, user_id=name, account_id="workspace")
+        limits.remember_worker(home, typed("limit"))
+        clock.return_value += 60
+    original = limits.snapshot(a)["workspace"]
+    doc = report(a, command=command, now=datetime.fromtimestamp(clock.return_value, UTC))
+    workspace = doc["dot"]["workspace"]
+    for i, (local, public) in enumerate(zip(original["members"], workspace["members"], strict=True), 1):
+        assert local["member"] not in json.dumps(doc)
+        assert public == dict(local, member=f"Member {i}")
+        assert f"Member {i} next check {local['next_check']}" in workspace["message"]
+    assert workspace["earliest_recovery"] == original["earliest_recovery"]

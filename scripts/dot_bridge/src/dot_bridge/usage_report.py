@@ -1400,7 +1400,9 @@ def collect(
             )
             ledger_rows.extend(window_rows)
             if now is not None:
-                snap = dot_limits.snapshot(home.codex_home, now=now.timestamp(), records=bstats.ledger_rows)
+                snap = dot_limits.snapshot(
+                    home.codex_home, now=now.timestamp(), records=bstats.ledger_rows, redact_members=True
+                )
                 limits.append(_limit_report(snap, window_rows, number))
                 if number == 1:
                     primary_dot = {

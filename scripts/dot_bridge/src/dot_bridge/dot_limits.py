@@ -438,7 +438,7 @@ def _state(home, key, code, now, *, row=None):
     return result
 
 
-def _workspace(home, data, now):
+def _workspace(home, data, now, *, redact_members=False):
     """Report only confirmed peers of this login. Never use the summary for admission."""
     if data.get("state") != "refused" or not data.get("member"):
         return {}
@@ -475,11 +475,11 @@ def _workspace(home, data, now):
         return {}
     rows = [
         dict(
-            member=member,
+            member=f"Member {index}" if redact_members else member,
             next_check=_stamp(now) if row["probe_due"] else row["retry_after"],
             reset_at=row.get("reset_at"),
         )
-        for member, row in sorted(members.items())
+        for index, (member, row) in enumerate(sorted(members.items()), 1)
     ]
     # Keep the historical hint on the member, even after the recheck comes due.
     earliest = min(max(row["reset_at"] or row["next_check"], row["next_check"]) for row in rows)
@@ -816,7 +816,7 @@ def _planes(home, now, *, since, scope=None, records=None):
     return planes, rows
 
 
-def snapshot(home, *, now=None, records=None):
+def snapshot(home, *, now=None, records=None, redact_members=False):
     now = time.time() if now is None else now
     scope = {}
     planes, rows = _planes(home, now, since="7d", scope=scope, records=records)
@@ -833,7 +833,7 @@ def snapshot(home, *, now=None, records=None):
     activity = _activity(rows, now)
     return dict(
         provider="Dot",
-        **_workspace(home, planes["worker"], now),
+        **_workspace(home, planes["worker"], now, redact_members=redact_members),
         activity=activity,
         state=overall,
         limit_type=refused[-1]["limit_type"] if refused else None,
