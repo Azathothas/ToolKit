@@ -104,7 +104,7 @@ def _clients(**kw):
 def test_default_checks_pass_on_current_shapes_and_skip_without_worker(tmp_path):
     report = run_checks(_clients(), tmp_path)
     statuses = {c["name"]: c["status"] for c in report["checks"]}
-    skipped = {"asb.read_thread", "asb.list_turns", "values.enums"}
+    skipped = {"asb.ephemeral_items", "asb.read_thread", "asb.list_turns", "values.enums"}
     assert all(statuses[n] == "skipped" for n in skipped)
     assert all(s == "ok" for n, s in statuses.items() if n not in skipped), statuses
     assert report["ok"] is True

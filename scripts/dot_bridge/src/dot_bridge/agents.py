@@ -80,7 +80,7 @@ from .workspace_turn import run_workspace_turn
 NAME = {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"}
 TEXT = {"type": "string", "minLength": 1}
 BOOL = {"type": "boolean"}
-# Workers are always ephemeral; true (or leaving it out) is accepted, false is refused with a reason.
+# Named workers are archived on close. The thread persistence default depends on the route.
 EPHEMERAL = {"type": "boolean", "default": True}
 # Check the upper bound only after loading this profile's catalog, even on the first call.
 WINDOW = {
@@ -3638,6 +3638,8 @@ class AgentTeam:
             info.update(
                 route="codex_subagent", model_accepted=outcome["status"] == "completed", effort_evidence="requested"
             )
+            if outcome.get("verified"):
+                info["verified"] = outcome["verified"]
             if outcome.get("artifacts"):
                 info["artifacts"] = outcome["artifacts"]
             if mapping := helper_settings(row, helper).get("model_alias"):
@@ -3673,7 +3675,7 @@ class AgentTeam:
             kwargs = dict(
                 files=self.artifacts.scope(row["id"], row["turn"], helper),
                 thread_id=threads.get(helper),
-                ephemeral=True,
+                ephemeral=helper in row.get("ephemeral_helpers", helpers),
                 archive_after=False,
                 on_thread_ready=ready,
                 on_progress=on_progress,
@@ -3716,6 +3718,8 @@ class AgentTeam:
                     "effort": getattr(result, "effort", None) or own["effort"],
                     "error_code": None if result.status == "completed" else "worker_failed",
                 }
+                if getattr(result, "verified", None) == "stream_only":
+                    outcomes[helper]["verified"] = "stream_only"
                 images = getattr(result, "images", None) if row["workspace"] == "off" else workspace_client.images
                 if images:
                     outcomes[helper]["artifacts"] = self.artifacts.collect(row, helper, images)
@@ -3882,8 +3886,10 @@ class AgentTeam:
             else:
                 timeout = spec_mod.SPAWN_TIMEOUT_DEFAULT_S
             payload["assignments"] = [dict(a) for a in args.get("assignments", [])]
+            old_default = current is not None and "ephemeral_helpers" not in current
+            default = payload["backend"] != "codex" or payload["workspace"] != "off" or old_default
             for settings in [payload, *payload["assignments"]]:
-                settings.setdefault("ephemeral", True)
+                settings.setdefault("ephemeral", payload.get("ephemeral", default))
                 if "effort" in settings:
                     settings["effort"] = settings["effort"].strip().lower()
                 if "model" in settings:
@@ -10209,6 +10215,12 @@ class AgentTeam:
                         for task in args.get("assignments") or [args]
                         if "model" not in task
                     }
+                if backend == "codex":
+                    row["ephemeral_helpers"] = [
+                        item["name"]
+                        for item in args.get("assignments") or [args]
+                        if row["workspace"] != "off" or item.get("ephemeral", args.get("ephemeral", False))
+                    ]
                 if substitution:
                     row["substitutions"] = {"1": substitution}
                     row["generation_substitutions"] = substitution.copy()
@@ -10807,7 +10819,14 @@ class AgentTeam:
                     archive = row["cancel_archive"]
             else:
                 for tid in threads:
+                    if tid in row.get("archived_threads", ()):
+                        continue
                     bundle.asb.archive_thread(tid)
+                    # Close can be retried after a later member fails to archive.
+                    with self.lock:
+                        current = self._reload(path, row["id"])
+                        current.setdefault("archived_threads", []).append(tid)
+                        self._save(current)
         except Exception:
             with self.lock:
                 current = self._reload(path, row["id"])

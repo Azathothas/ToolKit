@@ -1517,6 +1517,7 @@ class McpDispatcher:
                 name=args.get("name"),
                 queue_timeout=args.get("queue_timeout"),
                 dot=args.get("dot"),
+                ephemeral=args.get("ephemeral", False),
                 mode=str(args.get("mode") or "room"),
                 wait=bool(args.get("wait", True)),
                 model=args.get("model"),
@@ -2077,7 +2078,7 @@ class McpDispatcher:
                 {
                     "task": {"type": "string", "minLength": 1},
                     "name": {"type": "string", "minLength": 1},
-                    "ephemeral": {"type": "boolean", "const": True},
+                    "ephemeral": {"type": "boolean"},
                     "queue_timeout": {"type": "number", "minimum": 0, "maximum": 120},
                     "dot": DOT_PROP,
                     "mode": {"type": "string", "enum": ["room", "subagent"], "default": "room"},

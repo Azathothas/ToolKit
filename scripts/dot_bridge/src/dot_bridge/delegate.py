@@ -39,7 +39,7 @@ from filelock import FileLock, Timeout
 from . import dot_limits
 from .analytics import AnalyticsLedger, ModelCapabilityResolver, _ensure_private_dir, estimate_tokens
 from .arguments import check_dot_tier, check_model
-from .asb import DEFAULT_APPROVAL_POLICY, DEFAULT_ASB_EFFORT, DEFAULT_SANDBOX_MODE, AsbClient
+from .asb import DEFAULT_APPROVAL_POLICY, DEFAULT_ASB_EFFORT, DEFAULT_SANDBOX_MODE, AsbClient, archive_after_turn
 from .backend import DotsBackendClient, RoomSendUncertainError, dot_display_label
 from .credits import require_codex_credits
 from .errors import (
@@ -883,7 +883,7 @@ class DelegationRecord:
     error: str | None = None
     error_code: str | None = None
     request_id: str | None = None
-    ephemeral: bool = True
+    ephemeral: bool = False
     name: str | None = None
     durable: bool = False
     generation: str = field(default_factory=lambda: uuid.uuid4().hex, repr=False, init=False)
@@ -896,6 +896,9 @@ class DelegationRecord:
     retry_after: float | None = None
     cancel_event: threading.Event = field(default_factory=threading.Event, repr=False)
     done_event: threading.Event = field(default_factory=threading.Event, repr=False)
+
+    verified: str | None = None
+    remote_archive: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -914,6 +917,10 @@ class DelegationRecord:
         }
         if self.durable:
             out["preview"] = redact_text(self.task)[:96]
+        if self.remote_archive:
+            out["remote_archive"] = self.remote_archive
+        if self.verified:
+            out["verified"] = self.verified
         if self.result_text is not None:
             out["text"] = self.result_text
         if self.thread_id:
@@ -1177,7 +1184,7 @@ class DelegationManager:
         effort: str | None = None,
         model_context_window: int | str | None = None,
         service_tier: str | None = None,
-        ephemeral: bool = True,
+        ephemeral: bool = False,
         tools: list[dict[str, Any]] | None = None,
         tool_handler: Callable[[str, dict[str, Any]], Any] | None = None,
         timeout: float = DEFAULT_DELEGATE_TIMEOUT,
@@ -1373,12 +1380,6 @@ class DelegationManager:
                 with self._lock:
                     if not rec.cancel_event.is_set() or isinstance(exc, RoomSendUncertainError):
                         rec.fail(exc)
-                    tid_for_cleanup = rec.thread_id
-                if mode == "subagent" and tid_for_cleanup and rec.ephemeral:
-                    try:
-                        self.asb.archive_thread(tid_for_cleanup)
-                    except Exception:
-                        pass
             finally:
                 with self._lock:
                     if rec.finished_at is None:
@@ -1449,6 +1450,16 @@ class DelegationManager:
             # Analytics must never change a task's outcome.
             pass
 
+    def _archive_subagent(self, rec):
+        with self._lock:
+            tid = rec.thread_id
+            if not tid or rec.remote_archive is not None:
+                return
+            rec.remote_archive = "pending"
+        confirmed = archive_after_turn(self.asb, tid)
+        with self._lock:
+            rec.remote_archive = "confirmed" if confirmed else "unconfirmed"
+
     def _run_subagent(
         self,
         rec: DelegationRecord,
@@ -1465,8 +1476,8 @@ class DelegationManager:
     ) -> str:
         def _record_thread(tid: str) -> None:
             with self._lock:
-                if not rec.done_event.is_set():
-                    rec.thread_id = tid
+                rec.thread_id = tid
+            self._checkpoint(rec)
 
         started = time.monotonic()
         try:
@@ -1486,7 +1497,7 @@ class DelegationManager:
                 cancel_event=rec.cancel_event,
                 on_thread_ready=_record_thread,
                 on_progress=on_progress,
-                archive_after=rec.ephemeral,
+                archive_after=False,
             )
         except Exception as exc:
             self._record_turn(
@@ -1501,6 +1512,8 @@ class DelegationManager:
                 wall_ms=int((time.monotonic() - started) * 1000),
             )
             raise
+        finally:
+            self._archive_subagent(rec)
 
         self._record_turn(
             profile=self.profile_name,
@@ -1521,6 +1534,8 @@ class DelegationManager:
                 return rec.status
             rec.thread_id = result.thread_id
             rec.result_text = result.text
+            if getattr(result, "verified", None) == "stream_only":
+                rec.verified = "stream_only"
             rec.usage = result.usage
         return result.status
 
@@ -1683,7 +1698,6 @@ class DelegationManager:
             rec.cancel_event.set()
             active_thread_id = rec.thread_id
             is_subagent_running = rec.mode == "subagent" and rec.status == "running"
-            is_ephemeral = rec.ephemeral
 
         # Wake any queued waiter immediately so cancellation does not stall on the condition timeout.
         with self._slot_cond:
@@ -1694,13 +1708,9 @@ class DelegationManager:
                 self.asb.interrupt_turn(active_thread_id)
             except Exception:
                 pass
-            if is_ephemeral:
-                try:
-                    self.asb.archive_thread(active_thread_id)
-                except Exception:
-                    pass
 
-        rec.done_event.wait(timeout=1.0)
+        if not rec.done_event.wait(timeout=1.0) and is_subagent_running:
+            self._archive_subagent(rec)
         with self._lock:
             if rec.status in ("running", "queued"):
                 rec.status = "cancelled"
