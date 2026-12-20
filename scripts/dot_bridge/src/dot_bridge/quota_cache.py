@@ -25,6 +25,7 @@ _KEYS = (
     "five_hour_window",
     "weekly_window",
     "rate_limit_reached_type",
+    "workspace_credits",
 )
 
 

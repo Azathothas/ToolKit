@@ -35,21 +35,21 @@ from pathlib import Path
 from typing import Any
 
 from .analytics import STATE_DIR_NAME, AnalyticsLedger, response_digest
-from .credits import CODEX_CREDIT_NAMES
+from .credits import CODEX_CREDIT_NAMES, workspace_exhausted
 from .fileio import atomic_write_text
 from .pricing import context_tier
 from .registry import process as bridge_env
 
 INDEX_SCHEMA_VERSION = 1
 # Both v5 candidates lack part of the combined provider and event-time data.
-CODEX_PARSER_VERSION = 6
+CODEX_PARSER_VERSION = 7
 CLAUDE_PARSER_VERSION = 5
 CODEX_INDEX_FILENAME = "usage-index.json"
 CLAUDE_INDEX_FILENAME = "usage-index-claude.json"
 HASH_NAMESPACE = b"dot_bridge.usage.v1\x00"
 UNKNOWN_MODEL = "unknown"
 DECOMPRESS_TIMEOUT_SECONDS = 120
-_ROLLOUT_TYPES = (b'"token_usage_record"', b'"token_count"', b'"turn_context"', b'"session_meta"')
+_ROLLOUT_TYPES = (b'"token_usage_record"', b'"token_count"', b'"turn_context"', b'"session_meta"', b'"error"')
 
 
 _DOT_CREDIT_HINTS = {
@@ -454,6 +454,7 @@ def parse_rollout(data: bytes) -> dict[str, Any]:
     effort: str | None = None
     turn_key = ""
     turn_keys: set[str] = set()
+    workspace_refusals = []
     seen_responses: set[str] = set()
     record_since_tc = False
     prev_total: dict[str, int] | None = None
@@ -543,6 +544,9 @@ def parse_rollout(data: bytes) -> dict[str, Any]:
                 turn_keys.add(tkey)
             add(obj.get("timestamp"), str(payload.get("model") or model), usage, tkey, response_digest(rid))
             record_since_tc = True
+        elif typ == "event_msg" and payload.get("type") == "error":
+            if workspace_exhausted(payload) and (stamp := _epoch_from_iso(obj.get("timestamp"))) is not None:
+                workspace_refusals.append(_iso_from_epoch(stamp))
         elif typ == "event_msg" and payload.get("type") == "token_count":
             info = payload.get("info")
             if not isinstance(info, dict):
@@ -588,6 +592,7 @@ def parse_rollout(data: bytes) -> dict[str, Any]:
     return {
         "session_key": session_key,
         "route": _route_for_session(meta),
+        "workspace_refusals": workspace_refusals,
         "provider": meta.get("model_provider") if meta.get("model_provider") in ("dot_bridge", "openai") else None,
         "gateway": str(meta.get("model_provider") or "") == "dot_bridge",
         "turn_keys": sorted(turn_keys),
@@ -642,6 +647,7 @@ def _scan_files(
 class CodexScan:
     records: list[UsageRecord]
     stats: ScanStats
+    workspace_refusals: list[tuple[str, str]] = field(default_factory=list)
 
 
 def read_codex(homes: list[CodexHome], index: UsageIndex) -> CodexScan:
@@ -649,7 +655,8 @@ def read_codex(homes: list[CodexHome], index: UsageIndex) -> CodexScan:
     records: list[UsageRecord] = []
     roots: list[Path] = []
     keep: set[str] = set()
-    for home in homes:
+    refusals = []
+    for number, home in enumerate(homes, 1):
         seen = set()
         roots += [home.codex_home / "sessions", home.codex_home / "archived_sessions"]
         if not any(p.is_dir() for p in roots[-2:]) or any(p.exists() and not p.is_dir() for p in roots[-2:]):
@@ -657,6 +664,7 @@ def read_codex(homes: list[CodexHome], index: UsageIndex) -> CodexScan:
         files = discover_rollouts(home.codex_home, warnings=stats.warnings)
         keep.update(str(p) for p in files)
         for _path, entry in _scan_files(files, index, parse_rollout, stats, f"codex rollouts ({home.profile})"):
+            refusals.extend((f"Account {number}", stamp) for stamp in entry.get("workspace_refusals", []))
             skey = str(entry.get("session_key") or "")
             route = str(entry.get("route") or "codex")
             for row, digest, cache_known in zip(
@@ -697,7 +705,7 @@ def read_codex(homes: list[CodexHome], index: UsageIndex) -> CodexScan:
             f"{stats.files_undecodable} compressed rollout(s) skipped: no zstd decoder "
             "(Python 3.14+, the zstandard package, zstd or 7-Zip on PATH)"
         )
-    return CodexScan(records, stats)
+    return CodexScan(records, stats, refusals)
 
 
 # --------------------------------------------------------------------------- bridge ledger

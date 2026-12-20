@@ -37,6 +37,7 @@ from .analytics import (
     failure_summary,
     quota_fields,
 )
+from .credits import workspace_credits, workspace_exhausted, workspace_text
 from .errors import BridgeError, ValidationError, redact_mapping
 from .pricing import PriceBook, load_pricebook
 from .profiles import ProfileContext, discover_profiles
@@ -485,6 +486,7 @@ def _error_group(code, status):
         return "Refused input"
     if (
         code in {"busy", "cloud_env_busy", "throttled", "rate_limited", "quota_exceeded", "too_many_requests"}
+        or code == "out_of_workspace_credits"
         or "limit" in code
     ):
         return "Limits"
@@ -882,6 +884,7 @@ class _Views:
 def summarize_quota(raw: dict[str, Any], *, now: float | None = None) -> dict[str, Any]:
     """Allowlisted, identifier-free view of /wham/usage."""
     out: dict[str, Any] = {
+        "workspace_credits": workspace_credits(raw),
         "plan_type": quota_fields(raw.get("plan_type"), "plan_type"),
         "allowed": None,
         "limit_reached": None,
@@ -974,7 +977,9 @@ def render_quota(q: dict[str, Any], style: Style, *, tz: dt.tzinfo, now: dt.date
         head += " - LIMIT REACHED"
         if q.get("rate_limit_reached_type"):
             head += f" ({q['rate_limit_reached_type']})"
-    lines = [style.paint(head, "bold+bad" if q.get("limit_reached") else "bold")]
+    if q.get("cached_at"):
+        head += f" (cached {q['cached_at']})"
+    lines = [style.paint(head, "bold+bad" if q.get("limit_reached") else "bold"), workspace_text(q)]
     rows = []
     for w in q.get("windows") or []:
         pct = w.get("used_percent")
@@ -1355,6 +1360,13 @@ def collect(
             gaps.append("codex")
         warnings += scan.stats.warnings
         out_sources["codex"] = _stats_dict(scan.stats, profiles=[h.profile for h in homes])
+        refusals = [
+            dict(workspace_credits("out_of_workspace_credits"), account=account, observed_at=stamp)
+            for account, stamp in scan.workspace_refusals
+            if _in_window(stamp, since, until)
+        ]
+        if refusals:
+            out_sources["codex"]["workspace_refusals"] = refusals
         if scan.stats.bad_lines:
             warnings.append(f"Skipped {scan.stats.bad_lines} malformed or unmeasurable rollout events.")
         records.extend(scan.records)
@@ -1665,6 +1677,7 @@ def filter_window(
 class ServerData:
     quota_raw: dict[str, Any] | None = None
     network_failure: dict = field(default_factory=dict)
+    workspace_refused: bool = False
     attachments: dict[str, Any] = field(default_factory=dict)
     daily: dict[str, Any] | None = None
     errors: list[str] = field(default_factory=list)
@@ -1687,6 +1700,7 @@ def _fetch_server(backend: Any, args: argparse.Namespace) -> ServerData:
             return fn()
         except Exception as exc:  # noqa: BLE001 - network faults degrade the panel, never the local report
             sd.network_failure.update(network.failure(exc))
+            sd.workspace_refused |= workspace_exhausted(exc)
             sd.errors.append(f"{label} unavailable: {type(exc).__name__}")
         return None
 
@@ -2033,6 +2047,8 @@ def run_usage(
             body["cost"] = cost_evidence(pctx.codex_home)
         if server.errors:
             body.update(server.network_failure)
+            if server.workspace_refused:
+                body["workspace_credits"] = workspace_credits("out_of_workspace_credits")
             body["errors"] = server.errors
             body["status"] = "partial"
         text = json.dumps(body, ensure_ascii=False, indent=2)
@@ -2118,6 +2134,22 @@ def run_usage(
     quota = None
     if isinstance(server.quota_raw, dict):
         quota = summarize_quota(server.quota_raw, now=now.timestamp())
+    else:
+        from .analytics import codex_summary
+        from .quota_cache import load_preflight
+
+        if cached := load_preflight(pctx.codex_home):
+            summary = codex_summary(cached["preflight"])
+            quota = summarize_quota(summary)
+            quota.update(cached_at=cached["fetched_at"], limit_reached=summary["limit_reached"])
+            for slot, name in (("window_5h", "5-hour"), ("window_week", "Weekly")):
+                window = summary[slot]
+                quota["windows"].append(
+                    dict(name=name, used_percent=window["used_percent"], reset_at=window["resets_at"])
+                )
+    if server.workspace_refused:
+        quota = quota or summarize_quota({})
+        quota["workspace_credits"] = workspace_credits("out_of_workspace_credits")
     offset = now.astimezone(tz).strftime("%z")
     tz_label = f"UTC{offset[:3]}:{offset[3:]}" if offset else "UTC"
 
@@ -2156,7 +2188,8 @@ def run_usage(
             "rows": [],
             "totals": {k: v for k, v in total.to_dict(include_calls=detailed).items() if k not in ("key", "label")},
             "pricing": {"tables": book.describe(), "unpriced_models": unpriced},
-            "quota": quota,
+            "quota": quota if server.quota_raw is not None or server.workspace_refused else None,
+            **({"cached_quota": quota} if quota and "cached_at" in quota else {}),
             **server.network_failure,
             "warnings": warnings,
         }
@@ -2261,8 +2294,10 @@ def run_usage(
                 for row in data["rollout_payers"]
             )
         )
-    if show_notes and quota:
+    if quota and (show_notes or workspace_exhausted(quota)):
         parts.append(render_quota(quota, style, tz=tz, now=now))
+    if refusals := collected.sources.get("codex", {}).get("workspace_refusals"):
+        parts.append(f"Recorded {len(refusals)} Codex workspace credit refusals (shared by members).")
     if args.credits:
         parts.append("Dot balance unverified. Dot quote unpriced. Historical estimates use usage price tables.")
     if args.server:
