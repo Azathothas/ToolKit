@@ -424,3 +424,61 @@ def test_cmp19_mcp_transfers_retry_through_timer_contention(monkeypatch):
     report, code, proc, _ = compute_calls._connect(Mock(), HANDLE, ["true"], "auto", Mock(timeout_s=5))
     assert proc is None and report["reason"] == "lease_busy" and report["error_class"] == "transient"
     assert ".lock" not in report["detail"]
+
+
+def test_cmp26_key_mint_falls_back_when_custom_attributes_are_not_on_the_plan():
+    import io
+    import json
+    import urllib.error
+
+    from dot_bridge import tailnet_worker as tw
+
+    bodies = []
+
+    class Reply(io.BytesIO):
+        status = 200
+        headers = {}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def opener(req, timeout):
+        body = json.loads(req.data)
+        bodies.append(body)
+        if "nodeAttributes" in body["capabilities"]["devices"]["create"]:
+            # MEASURED 2026-12-20: 403 "feature not available on current billing plan".
+            raise urllib.error.HTTPError(req.full_url, 403, "Forbidden", {}, io.BytesIO(b"{}"))
+        return Reply(json.dumps({"id": "kid-1", "key": "tskey-auth-synthetic"}).encode())
+
+    api = tw.TailscaleApi(None, "synthetic-token", opener=opener)
+    kid, key = api.mint_key(
+        "tag:dot-cloud-workers", expiry_s=300, description="t", persistent=True, enrollment_id="a" * 32
+    )
+    assert (kid, key) == ("kid-1", "tskey-auth-synthetic") and api.last_mint_attributed is False
+    assert [("nodeAttributes" in b["capabilities"]["devices"]["create"]) for b in bodies] == [True, False]
+    assert bodies[1]["capabilities"]["devices"]["create"] == {
+        "reusable": False,
+        "ephemeral": False,
+        "preauthorized": True,
+        "tags": ["tag:dot-cloud-workers"],
+    }
+
+
+def test_cmp26_unattributed_enrollment_is_found_by_its_fresh_hostname():
+    from dot_bridge import compute_guest_tailnet as node
+    from dot_bridge import tailnet_worker as tw
+
+    devices = [
+        {"nodeId": "n1", "hostname": "guest-a"},
+        {"nodeId": "n2", "hostname": "guest-b"},
+    ]
+    api = Mock()
+    api.tagged_devices.return_value = devices
+    api.enrollment_id.side_effect = AssertionError("no attribute lookups without attributes")
+    record = {"tag": "tag:dot-cloud-workers", "enrollment_id": "e" * 32, "host_sha": tw.sha("guest-b")}
+    assert node.owned_devices(api, dict(record, attribute_bound=False)) == [tw._device_id(devices[1])]
+    api.enrollment_id.side_effect = lambda node_id: "e" * 32 if node_id == tw._device_id(devices[0]) else None
+    assert node.owned_devices(api, record) == [tw._device_id(devices[0])]

@@ -35,6 +35,19 @@ print(marker+" "+action)
 """
 
 
+def owned_devices(api, record):
+    """Tagged devices of this enrollment: by its custom attribute, or by its fresh hostname when the key was
+    minted without attributes (CMP-26)."""
+    devices = api.tagged_devices(record["tag"])
+    if record.get("attribute_bound") is False:
+        return [
+            tw._device_id(d)
+            for d in devices
+            if isinstance(d.get("hostname"), str) and tw.sha(d["hostname"]) == record.get("host_sha")
+        ]
+    return [tw._device_id(d) for d in devices if api.enrollment_id(tw._device_id(d)) == record["enrollment_id"]]
+
+
 def workers(manager, member):
     path = getattr(manager, "tailscale_credential_file", None) or member.get("tailscale_credential_file")
     config = tw.TailnetConfig.from_env(path)
@@ -195,6 +208,8 @@ def enroll(manager, worker, row, route):
         persistent=persistent,
         enrollment_id=record["enrollment_id"],
     )
+    # Without custom node attributes (a paid Tailscale feature) the device is found by its fresh hostname.
+    record["attribute_bound"] = bool(getattr(api, "last_mint_attributed", record["enrollment_id"] is not None))
     # Only the addressed guest's client receives the one-use credential on its encrypted session's stdin.
     # Never put it in a remote/local file, environment, argv, exception detail or lease receipt.
     try:
@@ -307,8 +322,7 @@ def retire(manager, worker, row, *, terminal=False):
     if not record.get("node_sha"):
         marker = record.get("enrollment_id")
         if marker:
-            devices = api.tagged_devices(record["tag"])
-            owned = [tw._device_id(d) for d in devices if api.enrollment_id(tw._device_id(d)) == marker]
+            owned = owned_devices(api, record)
             if (
                 not owned
                 and record.get("guarded_handoff") is True

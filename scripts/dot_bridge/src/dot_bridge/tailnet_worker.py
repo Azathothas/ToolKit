@@ -527,11 +527,20 @@ class TailscaleApi:
             "expirySeconds": int(expiry_s),
             "description": description,
         }
+        self.last_mint_attributed = False
         if enrollment_id is not None:
             if not re.fullmatch(r"[0-9a-f]{32}", enrollment_id):
                 raise ValueError("Invalid enrollment reference.")
             body["capabilities"]["devices"]["create"]["nodeAttributes"] = {"custom:computeEnrollment": enrollment_id}
         status, data = self._request("POST", "/tailnet/-/keys", "/tailnet/-/keys", body=body)
+        if status == 403 and enrollment_id is not None:
+            # Custom node attributes are a paid feature: Tailscale answers 403 "feature not available on current
+            # billing plan" (MEASURED 2026-12-20, CMP-26) while the same key without them is issued. Retry once
+            # without the attribute; callers then bind the device by its fresh hostname instead.
+            del body["capabilities"]["devices"]["create"]["nodeAttributes"]
+            status, data = self._request("POST", "/tailnet/-/keys", "/tailnet/-/keys", body=body)
+        else:
+            self.last_mint_attributed = enrollment_id is not None
         key, kid = (data.get("key"), data.get("id")) if isinstance(data, dict) else (None, None)
         if (
             status != 200
