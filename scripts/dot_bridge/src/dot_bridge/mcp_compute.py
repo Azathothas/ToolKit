@@ -190,7 +190,7 @@ def scope_capability_holders(dispatcher, ctx, result):
     owned = visible_leases(dispatcher, ctx)
     slot = result.get("managed_slot", {})
     if "holder" in slot:
-        result["managed_slot"] = dict(slot, holder=visible_holder(slot["holder"], owned, http=http))
+        slot["holder"] = visible_holder(slot["holder"], owned, http=http)
     if "quota" in result:
         result["quota"] = scoped_quota(result["quota"], owned, http=http)
 
