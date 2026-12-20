@@ -401,3 +401,26 @@ def test_cmp32_default_guest_enrollment_checks_the_credential_before_allocation(
     manager.start.assert_not_called()
     up(manager, persistent_tailnet=False)  # optional enrollment may allocate without a credential
     manager.start.assert_called_once()
+
+
+def test_cmp19_mcp_transfers_retry_through_timer_contention(monkeypatch):
+    from dot_bridge import compute_admission, compute_calls
+
+    busy = {"reason": "Timeout", "detail": "The file lock 'x.lock' could not be acquired."}
+    replies = iter([(dict(busy), 1), (dict(busy), 1), ({"state": "ready"}, 0)])
+
+    def connect(manager, args):
+        report, code = next(replies)
+        if code == 0:
+            args.completed = Mock(returncode=0, stdout=b"", stderr=b"")
+        return report, code
+
+    monkeypatch.setattr(compute_admission, "connect", connect)
+    monkeypatch.setattr(compute_calls.time, "sleep", lambda s: None)
+    monkeypatch.setattr("dot_bridge.compute_session.resolve_handle", lambda m, name: HANDLE)
+    report, code, proc, handle = compute_calls._connect(Mock(), HANDLE, ["true"], "auto", Mock(timeout_s=5))
+    assert code == 0 and proc is not None and handle == HANDLE
+    replies = iter([(dict(busy), 1)] * compute_calls.LEASE_BUSY_ATTEMPTS)
+    report, code, proc, _ = compute_calls._connect(Mock(), HANDLE, ["true"], "auto", Mock(timeout_s=5))
+    assert proc is None and report["reason"] == "lease_busy" and report["error_class"] == "transient"
+    assert ".lock" not in report["detail"]

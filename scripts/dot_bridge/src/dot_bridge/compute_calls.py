@@ -193,15 +193,32 @@ def _timeout_s(timeout_ms, default_ms=DEFAULT_TIMEOUT_MS):
     return value / 1000
 
 
+LEASE_BUSY_ATTEMPTS = 4
+LEASE_BUSY_WAIT_S = 5
+
+
 def _connect(manager, lease, argv, route, capture):
     """`compute ssh LEASE -- ARGV` through `capture`: (report, code, finished process or None, handle)."""
     from .compute_admission import connect
     from .compute_session import resolve_handle
 
-    args = _args(lease, route, remote_command=list(argv))
-    args.capture = capture
-    report, code = connect(manager, args)
-    completed = getattr(args, "completed", None)
+    for attempt in range(LEASE_BUSY_ATTEMPTS):
+        args = _args(lease, route, remote_command=list(argv))
+        args.capture = capture
+        report, code = connect(manager, args)
+        completed = getattr(args, "completed", None)
+        # The lease maintenance timer briefly holds the lease lock; nothing ran yet, so retry (CMP-19).
+        if completed is not None or report is None or report.get("reason") != "Timeout":
+            break
+        if attempt + 1 < LEASE_BUSY_ATTEMPTS:
+            time.sleep(LEASE_BUSY_WAIT_S)
+    if completed is None and report is not None and report.get("reason") == "Timeout":
+        report.update(
+            reason="lease_busy",
+            detail="The lease maintenance timer is working on this lease. Retry shortly.",
+            error_class="transient",
+            retry_after_s=15,
+        )
     if report is not None and report.get("reason") == "TimeoutExpired":
         # connect reports any failure as a refusal; a deadline is the caller's own timeout, not admission.
         report.update(
