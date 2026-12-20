@@ -1788,6 +1788,7 @@ def _finish_approval(service, pending, record, timeout_s, *, lease=None):
                 manifest=record["manifest"],
                 **({"namespace_helper": record["namespace_helper"]} if "namespace_helper" in record else {}),
                 **({"guest_inbox": record["guest_inbox"]} if "guest_inbox" in record else {}),
+                **{key: record[key] for key in ("guest_inbox_core", "proxy_ca") if key in record},
             )
             _atomic_write_json(path, history)
     try:
@@ -2023,6 +2024,36 @@ def _desired_inbox():
     return desired_digest()
 
 
+def _desired_core():
+    from .compute_guest_bake import desired_core_digest
+
+    return desired_core_digest()
+
+
+def _operator_ca():
+    from .compute_guest_bake import _active, operator_ca
+
+    contents = _active.get()
+    return contents is not None and operator_ca(contents)
+
+
+def _inbox_matches(record):
+    """A plain verify accepts any proxy CA the publication pinned at bake time; an operator CA must match.
+
+    Without --guest-inbox the CA is chosen from the build environment, so only the other guest inputs are
+    compared (CMP-25). Receipts from before this rule carry no core digest and still need the full match."""
+    desired = _desired_inbox()
+    if desired is None or record.get("guest_inbox") == desired:
+        return True
+    return not _operator_ca() and record.get("guest_inbox_core") is not None and record["guest_inbox_core"] == _desired_core()
+
+
+def _proxy_ca_receipt():
+    from .compute_guest_bake import proxy_ca_receipt
+
+    return proxy_ca_receipt()
+
+
 def published_manifest(asb, home, cfg, spec):
     from .container_lock import compute_root
 
@@ -2042,7 +2073,7 @@ def published_manifest(asb, home, cfg, spec):
         and str(record["revision"]) == str(_field(cfg, "version_revision"))
         and record.get("recipe") == hashlib.sha256(spec.install_script.encode()).hexdigest()
         and _HEX64.fullmatch(str(record.get("manifest", "")))
-        and (_desired_inbox() is None or record.get("guest_inbox") == _desired_inbox())
+        and _inbox_matches(record)
     ):
         return record
     return None
@@ -3173,6 +3204,8 @@ def _build_snapshot(
                 name=spec.name,
                 manifest=manifest,
                 **({"namespace_helper": helper} if helper else {}),
+                **({"proxy_ca": proxy_ca} if (proxy_ca := _proxy_ca_receipt()) else {}),
+                **({"guest_inbox_core": core} if (core := _desired_core()) else {}),
                 generation=req["idempotency_key"],
                 created=time.time(),
                 onboarding_thread=lease["onboarding_thread"],
@@ -3207,6 +3240,7 @@ def _build_snapshot(
             "published": True,
             "seconds": round(clock() - t0, 1),
             **({"namespace_helper": helper} if helper else {}),
+            **({"proxy_ca": proxy_ca} if (proxy_ca := _proxy_ca_receipt()) else {}),
             "install": {k: boot.get(k) for k in ("exit_code", "seconds", "setup", "tailbridge")},
             "skipped_root_steps": [] if boot["setup"].get("as_root") else ["apt", "sudo", "profile-d"],
             "config": config_view(after),

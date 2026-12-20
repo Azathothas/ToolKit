@@ -18,6 +18,13 @@ from .guest_kit.verify import accepted, read_pins
 
 _active = ContextVar("compute_guest_bake", default=None)
 _folder = ContextVar("compute_guest_folder", default=None)
+_proxy_ca = ContextVar("compute_guest_proxy_ca", default=None)
+
+# The packaged public root is only the fallback "proxy CA": a TLS-intercepting egress proxy needs its own
+# CA, which the bake reads from the build environment itself (CMP-20). An operator inbox CA still wins.
+PACKAGED_CA_PIN = "96bcec06264976f37460779acf28c5a7cfe8a3c0aae11a8ffcee05c0bddf08c6"
+CA_FILES = ("proxy-ca.pem", "proxy-ca.sha256")
+CA_PROBE_URL = "https://pypi.org/simple/pip/"
 
 
 def inbox_args():
@@ -119,11 +126,29 @@ def filesystem_tool_pins():
     return {name: pins["PIN_" + name.upper()] for name in ("debugfs", "resize2fs", "e2fsck")}
 
 
+def operator_ca(contents):
+    """True when the operator supplied the proxy CA through --guest-inbox."""
+    return contents.get("proxy-ca.sha256", b"").decode("ascii").strip() != PACKAGED_CA_PIN
+
+
 def desired_digest():
+    return _digest()
+
+
+def desired_core_digest():
+    """The guest inputs without the proxy CA: the CA is chosen at bake time unless the operator pins one."""
+    return _digest(exclude=CA_FILES)
+
+
+def proxy_ca_receipt():
+    return _proxy_ca.get()
+
+
+def _digest(exclude=()):
     contents = _active.get()
     if contents is None:
         return None
-    inventory = {name: hashlib.sha256(data).hexdigest() for name, data in contents.items()}
+    inventory = {name: hashlib.sha256(data).hexdigest() for name, data in contents.items() if name not in exclude}
     inventory["release_cache.py"] = hashlib.sha256(CACHE_PROGRAM.read_bytes()).hexdigest()
     inventory["bake_program"] = hashlib.sha256(FINISH.encode()).hexdigest()
     inventory["tool_pins"] = filesystem_tool_pins()
@@ -149,11 +174,13 @@ def requested(args):
     )
     token = _active.set(inputs(Path(folder) if folder is not None else None))
     directory = _folder.set(str(Path(folder).resolve()) if folder is not None else None)
+    detected = _proxy_ca.set(None)
     try:
         yield
     finally:
         _active.reset(token)
         _folder.reset(directory)
+        _proxy_ca.reset(detected)
 
 
 FINISH = """
@@ -195,6 +222,61 @@ class BakeFailure(BridgeError):
     code = "environment_unverified"
 
 
+DETECT_CA = """
+import hashlib,json,os,ssl,subprocess,sys,tempfile
+from pathlib import Path
+probe,url=sys.argv[1],sys.argv[2]
+def works(cafile):
+    run=subprocess.run(["curl","-fsS","--max-time","20","--cacert",cafile,"-o","/dev/null",url],capture_output=True,text=True)
+    return run.returncode==0,(run.stderr.strip().splitlines() or [""])[-1][:160]
+try:
+    ok,why=works(probe)
+    if ok:
+        print(json.dumps({"source":"packaged"})); sys.exit(0)
+    for path in sorted(Path("/usr/local/share/ca-certificates").glob("*.crt")):
+        try:
+            der=ssl.PEM_cert_to_DER_cert(path.read_text(encoding="ascii"))
+        except (ValueError,UnicodeDecodeError,OSError):
+            continue
+        pem=ssl.DER_cert_to_PEM_cert(der)
+        with tempfile.NamedTemporaryFile("w",suffix=".pem",delete=False) as f:
+            f.write(pem)
+        try:
+            text=subprocess.run(["openssl","x509","-noout","-ext","basicConstraints"],input=pem,capture_output=True,text=True).stdout
+            if "CA:TRUE" in text and works(f.name)[0]:
+                print(json.dumps({"source":"environment","file":path.name,"pem":pem,"sha256":hashlib.sha256(der).hexdigest()}))
+                sys.exit(0)
+        finally:
+            os.unlink(f.name)
+    print(json.dumps({"source":"none","detail":why}))
+finally:
+    os.unlink(probe)
+"""
+
+
+def detect_proxy_ca(exec_checked, write, contents, token):
+    """Pick the CA the build environment's HTTPS egress actually presents (CMP-20).
+
+    The packaged root wins when it verifies a real HTTPS fetch; otherwise the first CA certificate the
+    platform installs under /usr/local/share/ca-certificates that verifies the same fetch. The choice is
+    pinned by DER SHA-256 in the publication receipt. None verifying refuses the bake with the override."""
+    probe = f"/workspace/.compute-guest-ca-probe-{token}.pem"
+    write(probe, contents["proxy-ca.pem"])
+    data = json.loads(exec_checked(["python3", "-IB", "-c", DETECT_CA, probe, CA_PROBE_URL], timeout=120))
+    if data.get("source") == "packaged":
+        return {"source": "packaged", "sha256": PACKAGED_CA_PIN}, None
+    if data.get("source") == "environment":
+        pem = data["pem"].encode("ascii")
+        digest = hashlib.sha256(ssl.PEM_cert_to_DER_cert(data["pem"])).hexdigest()
+        require(digest == data["sha256"] and re.fullmatch(r"[\w.-]{1,96}", data["file"]), "Invalid detected proxy CA.")
+        return {"source": "environment", "sha256": digest, "file": data["file"]}, pem
+    raise BakeFailure(
+        "Guest HTTPS egress check failed in the build environment with the packaged root and every installed "
+        "CA (" + stderr_detail(data.get("detail", ""))[:160] + "). Supply the proxy CA with --guest-inbox "
+        "proxy-ca.pem and proxy-ca.sha256."
+    )
+
+
 def inject(service, lease, config_id):
     contents = _active.get()
     if contents is None:
@@ -222,8 +304,18 @@ def inject(service, lease, config_id):
 
     exec_checked(["mkdir", "-m", "700", "--", stage])
     try:
+        staged = dict(contents)
+        if operator_ca(contents):
+            proxy_ca = {"source": "operator", "sha256": contents["proxy-ca.sha256"].decode("ascii").strip()}
+        else:
+            proxy_ca, pem = detect_proxy_ca(
+                exec_checked, lambda path, data: service.write_file(env, path, data), contents, stage[-32:]
+            )
+            if pem is not None:
+                staged.update({"proxy-ca.pem": pem, "proxy-ca.sha256": (proxy_ca["sha256"] + "\n").encode("ascii")})
+        _proxy_ca.set(proxy_ca)
         manifest = {}
-        for name, data in contents.items():
+        for name, data in staged.items():
             count = 0
             for offset in range(0, len(data), 512 * 1024):
                 service.write_file(env, f"{stage}/{name}.{count}", data[offset : offset + 512 * 1024])
