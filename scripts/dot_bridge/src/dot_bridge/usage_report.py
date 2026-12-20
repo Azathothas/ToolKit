@@ -267,8 +267,11 @@ class Group:
             self.estimated_tokens += rec.total
         if not breakdown:
             return
-        self.first_ts = rec.ts if self.first_ts is None or rec.ts < self.first_ts else self.first_ts
-        self.last_ts = rec.ts if self.last_ts is None or rec.ts > self.last_ts else self.last_ts
+        if instant := _parse_ts(rec.ts):
+            if self.first_ts is None or instant < _parse_ts(self.first_ts):
+                self.first_ts = rec.ts
+            if self.last_ts is None or instant > _parse_ts(self.last_ts):
+                self.last_ts = rec.ts
         m = self.models.setdefault(rec.model, [0, 0.0, 0])
         m[0] += rec.total
         if cost is not None:

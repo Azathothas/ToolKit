@@ -510,3 +510,20 @@ def test_reconcile_two_members_and_both_quota_grids(two_profiles_env):
             assert filtered["totals"]["total"] == total
             assert len(filtered["rows"]) == 4
             assert all(r["payer"] == payer for r in filtered["rows"])
+
+
+@pytest.mark.parametrize("flags", [(), ("--by", "account"), ("--by", "window", "--align", "quota")])
+def test_subsecond_event_extrema(tmp_path, flags):
+    write_rollout(
+        tmp_path,
+        "pair",
+        rollout(
+            meta(),
+            rec("a", _u(20), MODEL, ts="2026-12-10T10:00:02Z"),
+            rec("b", _u(30), MODEL, ts="2026-12-10T10:00:02.500Z"),
+        ),
+    )
+    (row,) = report(tmp_path, *flags)["rows"]
+    assert row["total"] == 50
+    assert row["first_ts"] == "2026-12-10T10:00:02Z"
+    assert row["last_ts"] == "2026-12-10T10:00:02.500000Z"
