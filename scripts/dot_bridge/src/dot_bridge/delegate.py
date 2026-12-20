@@ -897,6 +897,8 @@ class DelegationRecord:
     cancel_event: threading.Event = field(default_factory=threading.Event, repr=False)
     done_event: threading.Event = field(default_factory=threading.Event, repr=False)
 
+    archive_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    owner_pid: int = field(default=0, repr=False)
     remote_archive: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
@@ -1014,7 +1016,7 @@ class DelegationManager:
         except (OSError, ValueError, KeyError, TypeError):
             return False
 
-    def _checkpoint(self, rec):
+    def _checkpoint(self, rec, *, unfinished=False):
         if not self.results_root or not rec.durable:
             return
         from .sessions import _atomic_write_json, _ensure_private_dir
@@ -1027,8 +1029,13 @@ class DelegationManager:
                 raise DelegationError(
                     "Delegation checkpoint changed. Preserve the current result.", code="invalid_registry"
                 )
-            _atomic_write_json(path, {"version": 1, "generation": rec.generation, "result": rec.to_dict()})
-            if rec.finished_at:
+            result = rec.to_dict()
+            if unfinished:
+                result["finished_at"] = None
+            _atomic_write_json(
+                path, {"version": 1, "generation": rec.generation, "owner_pid": rec.owner_pid, "result": result}
+            )
+            if result["finished_at"]:
                 (root / (rec.id + ".cancel")).unlink(missing_ok=True)
                 files = sorted(root.glob("dlg_*.json"), key=lambda p: p.stat().st_mtime_ns, reverse=True)
                 for path in files[MAX_RECORD_HISTORY:]:
@@ -1054,6 +1061,52 @@ class DelegationManager:
             pass
         raise DelegationError("Unreadable delegation result. Keep the checkpoint.", code="invalid_registry")
 
+    def _recover_archive(self, worker_id):
+        """Recheck the stale snapshot and persist the archive claim before sending the RPC."""
+        from .container_lock import _pid_alive
+        from .sessions import _atomic_write_json
+
+        path = self.results_root / (worker_id + ".json")
+        lock = FileLock(self.results_root / "results.lock", timeout=5)
+        with lock:
+            result = self._saved(worker_id)
+            if (
+                result.get("error_code") != "owner_heartbeat_lost"
+                or result.get("finished_at")
+                or result.get("mode") != "subagent"
+                or not result.get("thread_id")
+            ):
+                return result
+            data = json.loads(path.read_text(encoding="utf8"))
+            pid = data.get("owner_pid")
+            # Earlier writers supplied no process identity. Silence cannot prove their death.
+            if type(pid) is not int or pid < 0 or (pid and _pid_alive(pid)):
+                return result
+            generation = data["generation"]
+            claimed = result.get("remote_archive")
+            result.update(
+                finished_at=dt.datetime.now(dt.UTC).isoformat(),
+                remote_archive="confirmed" if claimed == "confirmed" else "unconfirmed",
+            )
+            data["result"] = result
+            _atomic_write_json(path, data)
+            path.with_suffix(".cancel").unlink(missing_ok=True)
+        if not claimed and archive_after_turn(self.asb, result["thread_id"]):
+            with lock:
+                if path.exists():
+                    current = json.loads(path.read_text(encoding="utf8"))
+                    if current["generation"] == generation:
+                        current["result"]["remote_archive"] = "confirmed"
+                        _atomic_write_json(path, current)
+                result["remote_archive"] = "confirmed"
+        return result
+
+    def _saved_status(self, worker_id):
+        result = self._saved(worker_id)
+        if result.get("error_code") == "owner_heartbeat_lost" and not result.get("finished_at"):
+            return self._recover_archive(worker_id)
+        return result
+
     def request_stop(self, worker_id):
         record = self._saved(worker_id)
         if not record or not self.results_root:
@@ -1063,6 +1116,8 @@ class DelegationManager:
             if record.get("status") in ("running", "queued"):
                 (self.results_root / (worker_id + ".cancel")).touch()
                 record.update(remote_cancel="requested", retry_advice="Check delegate status.")
+        if record.get("status") == "uncertain" and not record.get("finished_at"):
+            return self._recover_archive(worker_id)
         return record
 
     def recent(self):
@@ -1275,6 +1330,7 @@ class DelegationManager:
             ephemeral=ephemeral,
             name=name,
             background=not wait,
+            owner_pid=os.getpid(),
             durable=bool(self.results_root and not wait and mode == "subagent"),
             response_id=response_id,
             idempotency_key=str(idempotency_key) if idempotency_key is not None else None,
@@ -1448,14 +1504,19 @@ class DelegationManager:
             pass
 
     def _archive_subagent(self, rec):
-        with self._lock:
-            tid = rec.thread_id
-            if not tid or rec.remote_archive is not None:
-                return
-            rec.remote_archive = "pending"
-        confirmed = archive_after_turn(self.asb, tid)
-        with self._lock:
-            rec.remote_archive = "confirmed" if confirmed else "unconfirmed"
+        # Let both cancellation and the finalizer observe the same archive receipt.
+        with rec.archive_lock:
+            with self._lock:
+                tid = rec.thread_id
+                if not tid or rec.remote_archive is not None:
+                    return
+                rec.remote_archive = "unconfirmed"
+            # Persist the claim before dispatch so owner loss cannot replay the archive.
+            self._checkpoint(rec, unfinished=True)
+            if archive_after_turn(self.asb, tid):
+                with self._lock:
+                    rec.remote_archive = "confirmed"
+                self._checkpoint(rec, unfinished=True)
 
     def _run_subagent(
         self,
@@ -1474,7 +1535,7 @@ class DelegationManager:
         def _record_thread(tid: str) -> None:
             with self._lock:
                 rec.thread_id = tid
-            self._checkpoint(rec)
+            self._checkpoint(rec, unfinished=True)
 
         started = time.monotonic()
         try:
@@ -1655,7 +1716,7 @@ class DelegationManager:
         with self._lock:
             rec = self._records.get(delegation_id)
         if rec is None:
-            saved = self._saved(delegation_id)
+            saved = self._saved_status(delegation_id)
             if not saved:
                 raise DelegationError("Unknown delegation id. Check dot_delegate_list.", code="unknown_id")
             deadline = time.monotonic() + timeout
@@ -1667,7 +1728,7 @@ class DelegationManager:
             ):
                 if (cancel_event or threading.Event()).wait(min(0.15, max(0, deadline - time.monotonic()))):
                     raise CancelledError
-                saved = self._saved(delegation_id)
+                saved = self._saved_status(delegation_id)
                 if not saved:
                     raise DelegationError("Result expired. Start a new worker.", code="expired")
             return saved

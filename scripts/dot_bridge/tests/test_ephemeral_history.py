@@ -250,3 +250,90 @@ def test_worker_history_loss_yields_no_answer(clients, wire_client):
     finally:
         server.close()
     client.add_user_message.assert_called_once()
+
+
+@pytest.mark.parametrize("first", ["status", "request_stop"])
+@pytest.mark.parametrize("confirmed", [False, True])
+def test_dead_owner_archive_claim(clients, wire_client, tmp_path, first, confirmed):
+    import os
+    from dot_bridge.delegate import DelegationRecord
+
+    client, _ = wire_client
+    manager = clients.delegates
+    manager.results_root = tmp_path / "results"
+    record = DelegationRecord(
+        "dlg_0123456789abcdef",
+        "subagent",
+        "work",
+        None,
+        None,
+        status="running",
+        durable=True,
+        thread_id="worker",
+        owner_pid=os.getpid(),
+    )
+    manager._checkpoint(record)
+    path = manager.results_root / (record.id + ".json")
+    os.utime(path, (0, 0))
+    assert manager.status(record.id)["status"] == "uncertain"
+    client.archive_thread.assert_not_called()
+
+    # Save the review's ownerless record and expire its heartbeat.
+    record.owner_pid = 0
+    manager._checkpoint(record)
+    os.utime(path, (0, 0))
+    if not confirmed:
+        client.archive_thread.side_effect = OSError("lost acknowledgement")
+    result = getattr(manager, first)(record.id)
+    assert result["status"] == "uncertain"
+    assert result["remote_archive"] == ("confirmed" if confirmed else "unconfirmed")
+    assert manager.request_stop(record.id) == manager.status(record.id) == result
+    client.archive_thread.assert_called_once_with("worker")
+    client.add_user_message.assert_not_called()
+
+
+def test_concurrent_restart_after_process_exit(clients, wire_client, tmp_path):
+    import os
+    import subprocess
+    import sys
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from dot_bridge.delegate import DelegationRecord
+
+    client, _ = wire_client
+    manager = clients.delegates
+    manager.results_root = tmp_path / "results"
+    with subprocess.Popen([sys.executable, "-c", "pass"]) as owner:
+        assert owner.wait(timeout=10) == 0
+        owner_pid = owner.pid
+    del owner  # Release the Windows process handle before checking liveness.
+    record = DelegationRecord(
+        "dlg_0123456789abcdef",
+        "subagent",
+        "work",
+        None,
+        None,
+        status="running",
+        durable=True,
+        thread_id="worker",
+        owner_pid=owner_pid,
+    )
+    manager._checkpoint(record)
+    os.utime(manager.results_root / (record.id + ".json"), (0, 0))
+    entered, release = Event(), Event()
+
+    def archive(tid):
+        entered.set()
+        assert release.wait(5)
+
+    client.archive_thread.side_effect = archive
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        request = pool.submit(manager.request_stop, record.id)
+        try:
+            assert entered.wait(5)
+            assert manager.status(record.id)["remote_archive"] == "unconfirmed"
+        finally:
+            release.set()
+        assert request.result()["remote_archive"] == "confirmed"
+    client.archive_thread.assert_called_once_with("worker")
