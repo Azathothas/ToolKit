@@ -920,7 +920,7 @@ def summarize_quota(raw: dict[str, Any], *, now: float | None = None) -> dict[st
                             break
             else:
                 name = "5-hour" if slot == "five_hour" else "Weekly"
-            out["windows"].append({"name": f"{prefix}{name}", **info})
+            out["windows"].append({"name": f"{prefix}{name}", "source": "wham_usage", **info})
 
     windows_of(raw.get("rate_limit"), "")
     windows_of(raw.get("code_review_rate_limit"), "Code review ")
