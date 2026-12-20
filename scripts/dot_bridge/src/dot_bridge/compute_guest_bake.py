@@ -271,7 +271,7 @@ def detect_proxy_ca(exec_checked, write, contents, token):
         require(digest == data["sha256"] and re.fullmatch(r"[\w.-]{1,96}", data["file"]), "Invalid detected proxy CA.")
         return {"source": "environment", "sha256": digest, "file": data["file"]}, pem
     raise BakeFailure(
-        "Guest HTTPS egress check failed in the build environment with the packaged root and every installed "
+        "Guest HTTPS egress check failed in the bake container with the packaged root and every installed "
         "CA (" + stderr_detail(data.get("detail", ""))[:160] + "). Supply the proxy CA with --guest-inbox "
         "proxy-ca.pem and proxy-ca.sha256."
     )
