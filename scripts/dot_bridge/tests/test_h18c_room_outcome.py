@@ -37,7 +37,11 @@ def _invoke(tmp_path, path, room, sock, *, key=None, manager=None, timeout=4):
         finally:
             h.stop()
     if path == "delegate":
-        r = (manager or _manager(room, sock)).delegate("ping", mode="room", timeout=timeout, idempotency_key=key)
+        mgr = manager or _manager(room, sock)
+        r = mgr.delegate("ping", mode="room", timeout=timeout, idempotency_key=key)
+        if r["status"] in ("queued", "running"):
+            # A loaded host can outlast the caller's wait; the verdict is the finished record's.
+            r = mgr.status(r["id"], wait=True, timeout=30)
     else:
         p = sessions.ProjectSessionManager(room, Mock(), ws_client=sock)
         p.model_resolver.resolve.return_value = ("model", "low", None)
@@ -47,7 +51,8 @@ def _invoke(tmp_path, path, room, sock, *, key=None, manager=None, timeout=4):
         assert r["complete"] is False
     if r.get("error_code") in (D, U):
         assert not r.get("messages") and not r.get("text")
-    return r.get("error_code") if r["status"] != "completed" else None
+    # Never read an unfinished or unexplained status as success.
+    return None if r["status"] == "completed" else (r.get("error_code") or r["status"])
 
 
 def _ok(path):
