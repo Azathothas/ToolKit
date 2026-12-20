@@ -228,7 +228,7 @@ function Test-Orphan($Snap, $Proc, $Msys) {
 
 # Windows pids of Proc and of its MSYS descendants. taskkill /T misses those,
 # because their Windows parents are dead exec stubs.
-function Get-KillPids($Proc, $Msys) {
+function Get-KillPids($Proc, $Msys, $Snap) {
     $pids = New-Object System.Collections.Generic.List[int]
     $pids.Add([int]$Proc.ProcessId)
     $x = $Msys[[int]$Proc.ProcessId]
@@ -236,6 +236,9 @@ function Get-KillPids($Proc, $Msys) {
         foreach ($e in $x.T.Values) {
             $cur = $e; $n = 0
             while ($cur -and $cur.Ppid -ne 1 -and $n -lt 64) {
+                $parent = $x.T[$cur.Ppid]
+                if (-not $parent -or -not $Snap[$parent.Win].CreationDate -or
+                    $Snap[$cur.Win].CreationDate -le $Snap[$parent.Win].CreationDate) { break }
                 if ($cur.Ppid -eq $x.E.Pid) { $pids.Add([int]$e.Win); break }
                 $cur = $x.T[$cur.Ppid]; $n++
             }
@@ -254,18 +257,18 @@ function Get-ScriptRoot($Snap, $Proc, $Msys) {
         if ($x) { $anchor = $cur }
         if ($x -and $x.E.Ppid -ne 1) {
             $pe = $x.T[$x.E.Ppid]
-            if ($pe -and $Snap.ContainsKey($pe.Win)) { $cur = $Snap[$pe.Win]; continue }
+            if ($pe -and $Snap[$pe.Win].CreationDate -and $Snap[$pe.Win].CreationDate -lt $cur.CreationDate) { $cur = $Snap[$pe.Win]; continue }
             break
         }
         $par = $Snap[[int]$cur.ParentProcessId]
-        if (-not $par -or $par.CreationDate -gt $cur.CreationDate -or -not (Test-IsInterp $par)) { break }
+        if (-not $par.CreationDate -or $par.CreationDate -ge $cur.CreationDate -or -not (Test-IsInterp $par)) { break }
         $cur = $par
     }
     $app = $null
     $par = $Snap[[int]$cur.ParentProcessId]
     if ($par -and $par.CreationDate -le $cur.CreationDate) { $app = $par }
     $kill = @([int]$cur.ProcessId)
-    if ($anchor) { $kill += @(Get-KillPids $anchor $Msys) }
+    if ($anchor) { $kill += @(Get-KillPids $anchor $Msys $Snap) }
     [pscustomobject]@{ Root = $cur; App = $app; Orphan = [bool](Test-Orphan $Snap $cur $Msys); Kill = @($kill | Select-Object -Unique) }
 }
 
@@ -282,7 +285,7 @@ function Find-OrphanLoops($Snap, $Msys) {
         Where-Object { $_.Count -ge $script:Cfg.OrphanMinCopies } |
         ForEach-Object {
             $g = @($_.Group | Sort-Object CreationDate)
-            [pscustomobject]@{ CommandLine = $_.Name; Procs = $g; Kill = @($g | ForEach-Object { Get-KillPids $_ $Msys } | Select-Object -Unique) }
+            [pscustomobject]@{ CommandLine = $_.Name; Procs = $g; Kill = @($g | ForEach-Object { Get-KillPids $_ $Msys $Snap } | Select-Object -Unique) }
         }
 }
 
@@ -516,7 +519,7 @@ function New-Report([string]$Trigger, [double]$DefPct) {
                 kind    = 'leak'
                 title   = "$($g.Procs.Count) leaked copies of $(Get-ShortText $g.CommandLine 70)"
                 text    = "$($g.Procs.Count) identical copies are running, and the process that started each one is gone (started $(($g.Procs | ForEach-Object { $_.CreationDate.ToString('MM-dd HH:mm') }) -join ', ')). A loop restarted without stopping the old copy leaves these behind, and each keeps starting processes that Defender inspects.`n``$(Get-ShortText $g.CommandLine 300)``"
-                fix     = (@('# Every leaked copy, with its whole process tree.') + @($g.Kill | ForEach-Object { "taskkill /T /F /PID $_" })) -join "`n"
+                fix     = '# Use the verified mitigate command above for these leaked copies.'
                 targets = $targets
             }
     }
@@ -528,9 +531,7 @@ function New-Report([string]$Trigger, [double]$DefPct) {
         # one process a minute is listed, and is never a target.
         $minCount = [math]::Max(5, $script:Cfg.SpawnRatePerSec / 4) * $sec
         $loops = @($spawn.Roots | Where-Object { (Test-IsInterp $_.Info.Root) -and $_.Count -ge $minCount } | Select-Object -First 3)
-        $fix = ($loops | ForEach-Object {
-                "# $(Get-ShortText $_.Info.Root.CommandLine 120)`n" + (($_.Info.Kill | ForEach-Object { "taskkill /T /F /PID $_" }) -join "`n")
-            }) -join "`n"
+        $fix = '# Review the owner and use mitigate with -IncludeOwned only if it should stop.'
         $targets = @(foreach ($r in $loops) {
                 $rootPid = [int]$r.Info.Root.ProcessId
                 foreach ($k in $r.Info.Kill) {
@@ -649,7 +650,7 @@ function Get-TargetVerdict($Target, $Snap, $Msys, [string]$RootVerdict = '', [st
     $was = if ($Target.created -is [datetime]) { $Target.created.ToUniversalTime() }
     else { [datetime]::Parse([string]$Target.created, $null, [Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime() }
     $now = $p.CreationDate.ToUniversalTime()
-    if ([math]::Abs(($now - $was).TotalSeconds) -gt 2 -or [string]$p.CommandLine -ne [string]$Target.commandLine) {
+    if ([math]::Abs(($now - $was).Ticks) -ge 10 -or [string]$p.CommandLine -ne [string]$Target.commandLine) {
         return [pscustomobject]@{ Verdict = 'REUSED'; Why = "pid $($Target.pid) now belongs to a different process ($($p.Name), started $($p.CreationDate))"; Owner = $null }
     }
     if ($Target.role -eq 'descendant' -and $RootVerdict -in 'SAFE', 'ORPHANED') { return [pscustomobject]@{ Verdict = $RootVerdict; Why = "a child of the $RootVerdict root above it"; Owner = $null } }
@@ -696,7 +697,7 @@ function Invoke-Verify([string]$Path) {
                         $v = [pscustomobject]@{ Verdict = 'SAFE'; Why = 'a leaked copy, named in the leak finding of this report'; Owner = $null }
                     }
                     if ($t.role -eq 'root') { $rootVerdict = $v.Verdict }
-                    $rows.Add([pscustomobject]@{ pid = $t.pid; name = $t.name; role = $t.role; commandLine = $t.commandLine; verdict = $v.Verdict; why = $v.Why; owner = $v.Owner })
+                    $rows.Add([pscustomobject]@{ pid = $t.pid; created = $t.created; name = $t.name; role = $t.role; commandLine = $t.commandLine; verdict = $v.Verdict; why = $v.Why; owner = $v.Owner })
                 }
                 if (@($rows | Where-Object { $_.verdict -eq 'SAFE' }).Count) { $verdict = 'SAFE TO KILL' }
                 elseif (@($rows | Where-Object { $_.verdict -eq 'ORPHANED' }).Count) { $verdict = 'ORPHANED' }
@@ -742,45 +743,71 @@ function Test-KillAllowed([string]$Verdict, [bool]$Owned, [bool]$Orphaned) {
     $Verdict -eq 'SAFE' -or ($Owned -and $Verdict -eq 'OWNED') -or ($Orphaned -and $Verdict -eq 'ORPHANED')
 }
 
+# Pin every identity before descending. A late child can be attributed
+# only within the verified lifetime of a parent that we actually stopped.
+function Stop-RecordedTree($Snap, [int]$ProcessId, $Created, $Gone) {
+    if (-not $Created -or $Gone.ContainsKey($ProcessId)) { return }
+    $p = $null
+    try {
+        $p = [Diagnostics.Process]::GetProcessById($ProcessId)
+        $null = $p.Handle
+        $start = $p.StartTime.ToUniversalTime()
+        if ($p.HasExited -or [math]::Abs(($start - ([datetime]$Created).ToUniversalTime()).Ticks) -ge 10) { return }
+        foreach ($child in $Snap.Values) {
+            if ($child.ParentProcessId -eq $ProcessId -and $child.CreationDate -and
+                $child.CreationDate.ToUniversalTime() -gt $start -and -not $p.HasExited) {
+                $null = Stop-RecordedTree $Snap $child.ProcessId $child.CreationDate $Gone
+            }
+        }
+        if ($p.HasExited) { return }
+        $p.Kill()
+        if ($p.WaitForExit(1000)) {
+            $Gone[$ProcessId] = @{ Start = $start; End = $p.ExitTime.ToUniversalTime() }
+        }
+        return $true
+    }
+    catch [ArgumentException] { return }
+    catch [InvalidOperationException] { return }
+    catch [ComponentModel.Win32Exception] { return }
+    finally { if ($p) { $p.Dispose() } }
+}
+
+function Test-LateChild($Child, $Gone) {
+    $life = $Gone[[int]$Child.ParentProcessId]
+    if (-not $life -or -not $Child.CreationDate -or $Gone.ContainsKey([int]$Child.ProcessId)) { return $false }
+    $born = $Child.CreationDate.ToUniversalTime()
+    $born -gt $life.Start -and $born -lt $life.End
+}
+
 function Invoke-Mitigate([string]$Path) {
     $doc = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json
     $before = Invoke-Verify $Path
     $killed = New-Object System.Collections.Generic.List[object]
     $left = New-Object System.Collections.Generic.List[object]
     $done = @{}
+    $gone = @{}
+    $snap = Get-Snap
     foreach ($fd in $before.findings) {
         foreach ($t in $fd.targets) {
             if ($done.ContainsKey([int]$t.pid)) { continue }
             $done[[int]$t.pid] = $true
             $go = Test-KillAllowed $t.verdict $script:KillOwned $script:KillOrphaned
             if (-not $go) { if ($t.verdict -in 'OWNED', 'ORPHANED') { $left.Add($t) }; continue }
-            & taskkill.exe /T /F /PID $t.pid 2>&1 | Out-Null
-            $killed.Add($t)
+            if (Stop-RecordedTree $snap $t.pid $t.created $gone) { $killed.Add($t) }
         }
         if ($fd.kind -eq 'trace' -and $fd.verdict -eq 'STILL PRESENT') {
             $src = @($doc.findings)[$fd.index - 1]
             foreach ($s in @($src.sessions)) { & logman.exe stop $s -ets 2>&1 | Out-Null; $killed.Add([pscustomobject]@{ pid = 0; name = $s; verdict = 'trace' }) }
         }
     }
-    # A child forked in the moment of the kill escapes taskkill /T. Sweep children of what
-    # was killed, started after it, for up to three rounds.
-    $gone = @{}   # pid -> its start time, UTC
-    foreach ($k in $killed) {
-        if (-not $k.pid) { continue }
-        $src = @($doc.findings.targets | Where-Object { [int]$_.pid -eq [int]$k.pid } | Select-Object -First 1)
-        $gone[[int]$k.pid] = if ($src.Count -and $src[0].created) { ([datetime]$src[0].created).ToUniversalTime() } else { [datetime]::MinValue }
-    }
+    # Retain the three sweeps for children forked during cleanup.
     foreach ($round in 1..3) {
         Start-Sleep -Seconds 1
         $snapNow = Get-Snap
-        $strays = @($snapNow.Values | Where-Object {
-                $gone.ContainsKey([int]$_.ParentProcessId) -and -not $gone.ContainsKey([int]$_.ProcessId) -and
-                $_.CreationDate.ToUniversalTime() -ge $gone[[int]$_.ParentProcessId]
-            })
+        $strays = @($snapNow.Values | Where-Object { Test-LateChild $_ $gone })
         if (-not $strays.Count) { break }
         foreach ($p in $strays) {
-            & taskkill.exe /T /F /PID $p.ProcessId 2>&1 | Out-Null
-            $gone[[int]$p.ProcessId] = $p.CreationDate.ToUniversalTime()
+            if (-not (Stop-RecordedTree $snapNow $p.ProcessId $p.CreationDate $gone)) { continue }
             $killed.Add([pscustomobject]@{ pid = [int]$p.ProcessId; name = $p.Name; verdict = "child of a killed process (round $round)"; commandLine = $p.CommandLine })
         }
     }
@@ -811,7 +838,8 @@ function Invoke-OrphanCheck {
     foreach ($g in @(Find-OrphanLoops $snap $msys)) {
         $sig = 'orphan-' + (Get-Signature $g.CommandLine)
         if ($script:Cfg.AutoKillOrphans) {
-            foreach ($k in $g.Kill) { & taskkill.exe /T /F /PID $k 2>&1 | Out-Null }
+            $gone = @{}
+            foreach ($k in $g.Kill) { $null = Stop-RecordedTree $snap $k $snap[$k].CreationDate $gone }
             Write-StormLog "auto-killed $($g.Procs.Count) leaked copies: $(Get-ShortText $g.CommandLine 200)"
             if (-not (Test-Cooldown $sig)) { Send-Alert "Killed $($g.Procs.Count) leaked loops" (Get-ShortText $g.CommandLine 180) $null '' }
             continue

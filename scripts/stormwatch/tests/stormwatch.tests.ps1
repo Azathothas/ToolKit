@@ -67,8 +67,8 @@ Assert-Case 'orphan-native: a missing parent is orphaned' ([bool](Test-Orphan $s
 Assert-Case 'orphan-native: a parent younger than its child is a reused pid' ([bool](Test-Orphan $s $reuse $noMsys))
 
 # --- orphan, MSYS processes: Windows parents are dead exec stubs, the msys table decides
-$wrap = New-Proc 200 100 'bash.exe' 'C:\Tools\Git\bin\bash.exe -c "./loop.sh"' 30 'C:\Tools\Git\bin\bash.exe'
-$top = New-Proc 201 200 'bash.exe' 'bash -c ./loop.sh' 30 $usr
+$wrap = New-Proc 200 100 'bash.exe' 'C:\Tools\Git\bin\bash.exe -c "./loop.sh"' 32 'C:\Tools\Git\bin\bash.exe'
+$top = New-Proc 201 200 'bash.exe' 'bash -c ./loop.sh' 31 $usr
 $loop = New-Proc 202 777 'bash.exe' 'bash ./loop.sh' 30 $usr
 $kid = New-Proc 203 778 'bash.exe' 'bash ./work.sh' 0 $usr
 $leak1 = New-Proc 210 779 'bash.exe' 'bash ./loop.sh' 90 $usr
@@ -89,6 +89,14 @@ Assert-Case 'root: an owned loop is not orphaned' (-not $r.Orphan)
 Assert-Case 'root: the kill list holds the msys children taskkill /T cannot reach' ((@(200, 201, 202, 203) | Where-Object { $r.Kill -notcontains $_ }).Count -eq 0) "kill=$($r.Kill -join ',')"
 $rl = Get-ScriptRoot $s2 $leak1 $m2
 Assert-Case 'root: a leaked copy is its own root and orphaned' ($rl.Root.ProcessId -eq 210 -and $rl.Orphan)
+
+$lifetime = @{ 778 = @{ Start = $kid.CreationDate.ToUniversalTime().AddMinutes(-1); End = $kid.CreationDate.ToUniversalTime().AddMinutes(1) } }
+Assert-Case 'sweep: a child born during the verified lifetime counts' (Test-LateChild $kid $lifetime)
+$lifetime[778].End = $kid.CreationDate.ToUniversalTime().AddSeconds(-1)
+Assert-Case 'sweep: a child of a replacement process is safe' (-not (Test-LateChild $kid $lifetime))
+$kid.CreationDate = $loop.CreationDate.AddMinutes(-1)
+Assert-Case 'msys: a child older than its parent is not selected' ((Get-KillPids $top $m2 $s2) -notcontains 203)
+$kid.CreationDate = Get-Date
 
 # --- leaked copies
 $script:Cfg.OrphanMinAgeMin = 10; $script:Cfg.OrphanMinCopies = 2; $script:Cfg.OrphanIgnore = @()
