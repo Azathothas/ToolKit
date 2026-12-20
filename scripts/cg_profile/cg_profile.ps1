@@ -1907,6 +1907,9 @@ function Stop-ProfileInstances {
     }
     if (Wait-SpecsExit $allSpecs 15) { Write-Ok "Closed '$($View.Name)'."; return $true }
     if (-not $Force) {
+        if (-not $View.IsDefault) {
+            throw "'$($View.Name)' is still running. Use 'launch $($View.Name)' to reopen its window or 'stop $($View.Name) -Force' to terminate this profile."
+        }
         throw "'$($View.Name)' is still running (it probably went to the tray). Quit it from the tray icon, or add -Force to terminate it."
     }
     foreach ($sp in $allSpecs) {
@@ -3625,6 +3628,9 @@ function Invoke-Doctor($Cfg, $ReadResult) {
     $instances = @(Get-ChatGptInstances)
     $states = Get-ConsoleAttachment @($instances | ForEach-Object { $_.Pid })
     $accountOwners = @{}
+    if ($views.Count -gt 1) {
+        Write-Warn "When several profiles are open, ChatGPT Desktop may show only one tray icon. Minimize a window to keep it on the taskbar. Use 'launch NAME' to reopen a closed profile window."
+    }
     foreach ($v in $views) {
         $tag = "profile '$($v.Name)'"
         try {

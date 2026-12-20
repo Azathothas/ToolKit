@@ -138,6 +138,12 @@ Sign in once in the new window. Run `cg_profile setup NAME` after sign-in. Use `
 | `edit`, `backup`, `restore [N]` | edit a validated copy, take a manual snapshot, or roll back to a backup |
 | `help`, `version` | print CLI reference or script version |
 
+### Closing and reopening a profile window
+
+Minimize the window when you want to keep a profile on the taskbar. If you close it, run `cg_profile list` to check its PID. Use `cg_profile launch NAME` or the profile's shortcut to reopen it. A running profile keeps its process. If it exited, the launcher starts it again.
+
+The production Windows app in MSIX 26.1215.5372.0 requests the same notification-area icon ID for every profile. The icon count alone cannot tell you which profiles are running. To quit a specific profile, use `cg_profile stop NAME`. If it stays in the background, `cg_profile stop NAME -Force` ends its process tree.
+
 ### Default profile
 
 `default` represents the stock ChatGPT Desktop installation using MSIX default app data and `~/.codex`.
