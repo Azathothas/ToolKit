@@ -130,7 +130,7 @@ def shared_holder(home, folder, held, *, member_root=None):
                 if row.get("account") != folder.parent.name or row.get("reservation_released"):
                     continue
                 kind = row.get("mode")
-                if row.get("release_pending") and (row.get("compute") or {}).get("reservation") != held:
+                if row.get("release_pending") and _release_receipt(row) != held:
                     return unknown_holder()
                 if kind == "draft":
                     config = row.get("environment_config_id")
@@ -169,6 +169,10 @@ def shared_holder(home, folder, held, *, member_root=None):
     return matches[0] if len(matches) == 1 else unknown_holder()
 
 
+def _release_receipt(row):
+    return row["compute"].get("reservation") if "compute" in row else row.get("release_receipt")
+
+
 def lease_holds_slot(home, key, row):
     if row.get("reservation_released"):
         return False
@@ -178,19 +182,34 @@ def lease_holds_slot(home, key, row):
     # original receipt, including its acquisition time, without opening credentials.
     workspace = row.get("account")
     config = row.get("environment_config_id")
-    if row.get("mode") != "draft" or not isinstance(config, str) or not config or not isinstance(workspace, str):
+    if not isinstance(workspace, str) or row.get("mode") not in ("draft", "fork"):
+        return False
+    if row["mode"] == "fork":
+        config = None
+    elif not isinstance(config, str) or not config:
         return False
     if workspace == "offline":
         root = home / ".dot_bridge" / "compute" / workspace
     elif _WORKER.fullmatch(workspace):
-        root = Path.home() / ".dot_bridge" / "compute" / workspace
+        base = Path.home() / ".dot_bridge" / "compute"
+        member = row.get("member_digest")
+        if config is None and member:
+            if not isinstance(member, str) or not _WORKER.fullmatch(member):
+                return False
+            base = base / "members" / member
+        root = base / workspace
     else:
         return False
-    receipt = (row.get("compute") or {}).get("reservation")
-    if not isinstance(receipt, dict) or receipt.get("session") != key or receipt.get("worker") != key:
-        return False
+    receipt = _release_receipt(row)
     try:
-        return ContainerLock.compute(root, config).holder() == receipt
+        held = ContainerLock.compute(root, config).holder() or {}
+        entries = (held, *held.get("retiring", []))
+        if receipt is None and "compute" not in row:
+            # Older standalone journals have only the lease key. Count the occupied slot anonymously.
+            return any(entry.get("session") == key == entry.get("worker") for entry in entries)
+        return (
+            isinstance(receipt, dict) and receipt.get("session") == key == receipt.get("worker") and receipt in entries
+        )
     except _UNREADABLE:
         return False
 
@@ -207,6 +226,8 @@ def journal_holders(home, gate, leases, workers):
             continue
         if row.get("state") in ("running", "starting", "cleanup_pending"):
             item = holder(home, key, row.get("mode"), profile=profile)
+            if row.get("release_pending") and not _release_receipt(row):
+                item = unknown_holder()
             if item not in result:
                 result.append(item)
     for key, row in workers.items():

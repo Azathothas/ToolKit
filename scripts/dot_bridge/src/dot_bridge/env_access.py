@@ -2740,6 +2740,16 @@ class Environments:
             return cleanup_report(row, worker, home=self.home)
         slot = self._reservation(row)
         if slot.owns(worker):
+            if "compute" not in row and not row.get("release_pending"):
+                held = slot.holder() or {}
+                row["release_receipt"] = next(
+                    (
+                        item
+                        for item in (held, *held.get("retiring", []))
+                        if item.get("session") == worker == item.get("worker")
+                    ),
+                    None,
+                )
             row.update(state="cleanup_pending", release_pending=True)
             self._store(worker, row)
             if slot.release(session=worker, worker=worker, stopped=True) != "released":
@@ -2747,6 +2757,7 @@ class Environments:
         elif not row.get("release_pending") or not slot.released(worker, worker):
             raise ValidationError("The reservation changed. Recheck the current owner.")
         row.pop("release_pending", None)
+        row.pop("release_receipt", None)
         row.update(state="unverified_stopped", reservation_released=True)
         self._store(worker, row)
         slot.settled(worker)

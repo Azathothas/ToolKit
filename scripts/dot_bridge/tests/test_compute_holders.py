@@ -264,3 +264,29 @@ def test_sessionless_http_quota_shows_only_occupancy(tmp_path, path):
         assert snapshot["holders"][0]["handle"] == HANDLE
     finally:
         h.stop()
+
+
+@pytest.mark.parametrize("mode", ["fork", "draft"])
+def test_interrupted_standalone_release(tmp_path, monkeypatch, mode):
+    manager = Environments(tmp_path, None, None)
+    root = compute_root(tmp_path, None)
+    config = "cfg" if mode == "draft" else None
+    row = dict(account=root.name, mode=mode, state="cleanup_pending", environment_config_id=config)
+    manager._save({HANDLE: row})
+    slot = ContainerLock.compute(root, config)
+    receipt = slot.acquire(client="env", worker=HANDLE, session=HANDLE)
+
+    def interrupt(**kwargs):
+        raise InterruptedError
+
+    monkeypatch.setattr(slot, "release", interrupt)
+    monkeypatch.setattr(manager, "_reservation", lambda _: slot)
+    with pytest.raises(InterruptedError):
+        manager._settle_stopped(HANDLE, row)
+    assert manager.record(HANDLE)["release_pending"] and slot.holder() == receipt
+    label = dict(kind=mode, handle=HANDLE, profile="current")
+    assert dot_limits.quota(tmp_path)["holders"] == [label]
+    assert status.status_screen(tmp_path)["managed_compute"]["holders"] == [label]
+    assert label in slots(tmp_path, None).values()
+    slot._write(slot.path, dict(receipt, since=0))
+    assert label not in dot_limits.quota(tmp_path).get("holders", [])
