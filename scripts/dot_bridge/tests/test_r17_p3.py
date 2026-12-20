@@ -355,7 +355,8 @@ def test_a09_scoped_expiry(tmp_path, dots, monkeypatch, ending):
     worker = "env-" + "f" * 32
     scope = json.dumps(["alice", "s"])
 
-    def stop(self, handle, *, owner=None):
+    def stop(self, handle, *, owner=None, session_close=False):
+        assert session_close
         assert not d._team_lock.locked() and not state.mcp_lock.locked()
         stopped.append((handle, owner))
         return {"status": "released"}
