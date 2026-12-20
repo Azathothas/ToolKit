@@ -3990,6 +3990,7 @@ class WorkerPool:
     def _create_worker(self, request: CreateRequest) -> Created:
         reasons: list[str] = []
         last_error = None
+        fault = {}
         for name in self.strategies:
             startup_timeout(FORK_QUEUE_TIMEOUT_S)
             strategy = getattr(self, "_strategy_" + name)
@@ -4014,6 +4015,7 @@ class WorkerPool:
                 raise
             except StrategyFailed as exc:
                 last_error = exc
+                fault = network.failure(exc, "acquire") or fault
                 self._note_strategy(name, exc.outcome, exc.code, exc.reasons)
                 reasons.extend(f"{name}:{r}" for r in (exc.reasons or [exc.code]))
                 if exc.code == "inherited_history":
@@ -4025,6 +4027,7 @@ class WorkerPool:
             except BridgeError as exc:
                 self._note_strategy(name, "failed", exc.code, [])
                 last_error = exc
+                fault = network.failure(exc, "acquire") or fault
                 startup = worker_startup.get()
                 if startup and startup.archive == "failed":
                     raise
@@ -4052,7 +4055,10 @@ class WorkerPool:
                 else "Managed worker creation failed. Check agent_result for acquisition and cleanup details."
             )
             raise BridgeError(reason, code="worker_unavailable") from last_error
-        raise WorkerUnavailable("No worker creation strategy succeeded.", reasons) from last_error
+        # Disabled or unimplemented alternatives may follow a failed network strategy.
+        failure = WorkerUnavailable("No worker creation strategy succeeded.", reasons)
+        failure.details.update(fault)
+        raise failure from last_error
 
     # --- sub-agent policy ---
 

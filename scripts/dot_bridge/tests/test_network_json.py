@@ -68,3 +68,19 @@ def test_blocked_http_connector(command, monkeypatch, tmp_path, capsys):
     assert blocked.called
     assert result["fault_code"] == "upstream_unreachable"
     assert result["phase"] == "connect"
+
+
+def test_probe_with_real_pool_and_blocked_connector(tmp_path, monkeypatch, capsys):
+    from dot_bridge import asb, backend
+
+    write_auth_json(tmp_path)
+    blocked = Mock(side_effect=OSError("offline"))
+    monkeypatch.setattr(network, "connect", blocked)
+    monkeypatch.setattr(asb, "backoff", lambda *a, **kw: 0)
+    monkeypatch.setattr(backend.DotsBackendClient, "_backoff_delay", lambda *a, **kw: 0)
+    cli.main(["--codex-home", str(tmp_path), "workers", "probe", "--force", "--json"])
+    result = json.loads(capsys.readouterr().out)
+    assert blocked.called
+    assert result["ok"] is False
+    assert result.get("fault_code") == "upstream_unreachable", str(result)
+    assert result["phase"] == "connect"
