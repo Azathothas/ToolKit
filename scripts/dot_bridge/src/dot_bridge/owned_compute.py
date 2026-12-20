@@ -465,7 +465,7 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
             else:
                 entry(
                     "slot",
-                    lock.dir.name[:14],
+                    lock.dir.name[:14] if label["handle"] else "draft",
                     held.get("state") or "held",
                     source="draft reservation",
                     holder=label,

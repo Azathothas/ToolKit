@@ -332,8 +332,9 @@ def _http_project(out):
                 continue
         kept[key] = value
     # HTTP has already scoped this lease to the session. Never copy profile or peer metadata.
-    if (out.get("holder") or {}).get("handle") == kept.get("handle") and kept.get("handle"):
-        kept["holder"] = dict(handle=kept["handle"], profile="current", kind="draft")
+    label = out.get("holder") or {}
+    if kept.get("handle") and label.get("handle") == kept["handle"] and label.get("kind") in ("draft", "fork"):
+        kept["holder"] = dict(handle=kept["handle"], profile="current", kind=label["kind"])
     elif out.get("holder"):
         from .slot_holders import unknown_holder
 

@@ -80,6 +80,8 @@ def test_draft_and_http_projection(tmp_path):
     assert worker_plane.managed_reservation_status(tmp_path, None, None, {}) is None
     report = dict(handle=HANDLE, holder=dict(label, profile="private", session="hidden"))
     assert mcp_compute.compact(report, 0, http=True)["holder"] == label
+    report["holder"]["kind"] = "fork"
+    assert mcp_compute.compact(report, 0, http=True)["holder"] == dict(label, kind="fork")
     listing = dict(resources=[dict(kind="slot", holder=label), dict(kind="lease", name=HANDLE, compute=report)])
     other = mcp_compute._listing(listing, 0, http=True, verbose=True, owned=set())
     assert HANDLE not in str(other) and not other["resources"]
@@ -178,7 +180,9 @@ def test_occupied_peer_draft_member_visibility(two_profiles_env):
     assert viewer._draft_entry(slot.dir, held)["owner_profile"] == "beta"
     claims.chatgpt_user_id = "other-member"
     assert viewer._draft_entry(slot.dir, held)["state"] == "owner_unverified"
-    assert slots(alpha, asb)[slot.dir.name[:14]] == dict(handle=None, profile=None, kind="unverified")
+    hidden = slots(alpha, asb)
+    assert hidden["draft"] == dict(handle=None, profile=None, kind="unverified")
+    assert slot.dir.name[:14] not in hidden
 
 
 @pytest.mark.parametrize("active", [False, True])
