@@ -1326,6 +1326,7 @@ FAILURES = {
         "other", "cloud_env", "Inspect the redacted cause and operation status before retrying."
     ),
     "pc_root_required": Failure("other", "cloud_env", "Correct the input or enable the required server feature."),
+    "gateway_port_in_use": Failure("other", "gateway", "Run dot_bridge gateway status and stop the other instance."),
     "port_in_use": Failure("other", "gateway", "Select an unused loopback port and verify the current owner."),
     "pricing_fetch": Failure("other", "pricing", "Inspect the redacted cause and operation status before retrying."),
     "pricing_invalid": Failure("other", "pricing", "Correct the input or enable the required server feature."),

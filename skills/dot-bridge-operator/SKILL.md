@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=7ae380e1ba5b47c56c237b0d771d2038259ca1abd67d753e80ab8246cd16552f -->
+<!-- bridge-sha256: PinnedSha256=57546cb1069643e99065642e41467fc654000c7896fae14cc22b41bc6cf54391 -->
 
 # dot-bridge-operator
 
@@ -2775,6 +2775,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `forbidden_host` | `http_server` | `Check the configured host allowlist and request authority.` |
 | `forbidden_origin` | `http_server` | `Use an authorized native client for the loopback endpoint.` |
 | `gateway_busy` | `gateway` | `The gateway is busy. Retry gateway status before sending work.` |
+| `gateway_port_in_use` | `gateway` | `Run dot_bridge gateway status and stop the other instance.` |
 | `gateway_record_invalid` | `gateway` | `Check ownership and the managed record before repair.` |
 | `gateway_running` | `gateway` | `Check the lease and active requests before changing gateway settings.` |
 | `gateway_settings_changed` | `gateway` | `Compare saved and effective settings before a conditional stop.` |

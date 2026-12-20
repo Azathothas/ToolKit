@@ -959,10 +959,12 @@ def _port_free(port: int) -> bool:
     return True
 
 
-def _listener_pid(port: int) -> int | None:
+def _listener_pid(port: int, host: str = "127.0.0.1") -> int | None:
     """Best effort only. Inspect listeners without signalling any process."""
     windows = os.name == "nt"
     if windows:
+        address = "127.0.0.1" if host == "localhost" else host.strip("[]")
+        wildcard = address in ("0.0.0.0", "::", "")
         cmd = ["netstat.exe", "-ano", "-p", "tcp"]
     elif sys.platform == "darwin":
         cmd = ["lsof", "-nP", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"]
@@ -984,7 +986,8 @@ def _listener_pid(port: int) -> int | None:
         if windows:
             if (
                 len(parts) == 5
-                and parts[1] in (f"127.0.0.1:{port}", f"0.0.0.0:{port}", f"[::]:{port}")
+                and parts[1].endswith(f":{port}")
+                and (wildcard or parts[1].rsplit(":", 1)[0].strip("[]") in (address, "0.0.0.0", "::"))
                 and parts[2].endswith(":0")
                 and parts[-1].isdigit()
             ):

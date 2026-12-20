@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import collections
 import datetime as dt
+import errno
 import gzip
 import hashlib
 import hmac
@@ -93,7 +94,7 @@ from .errors import (
     redact_text,
     upstream_status,
 )
-from .gateway import DEFAULT_CONFIRM_WAIT, WORKER_TIMEOUT_LIMITS_S, confirm_wait
+from .gateway import DEFAULT_CONFIRM_WAIT, WORKER_TIMEOUT_LIMITS_S, _listener_pid, confirm_wait
 from .mcp_stdio import McpDispatcher, _rpc_error, client_identity, delivers
 from .media import MediaError
 from .model_aliases import (
@@ -1034,7 +1035,30 @@ class _Route(Enum):
         return next((r for r in cls if path == r.value), cls.OTHER)
 
 
-class GatewayServer(ThreadingHTTPServer):
+class BridgeHTTPServer(ThreadingHTTPServer):
+    if sys.platform == "win32":
+        allow_reuse_address = False
+
+    _bind_address = ThreadingHTTPServer.server_bind
+
+    def server_bind(self):
+        if sys.platform == "win32":
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        try:
+            self._bind_address()
+        except OSError as exc:
+            host, port = self.server_address[:2]
+            if not port or (exc.errno != errno.EADDRINUSE and getattr(exc, "winerror", None) not in (10013, 10048)):
+                raise
+            pid = _listener_pid(port, host)
+            owner = f" by PID {pid}" if pid else " or reserved"
+            raise BridgeError(
+                f"Port {port} on {host} is in use{owner}. Run dot_bridge gateway status and stop the other instance.",
+                code="gateway_port_in_use",
+            ) from exc
+
+
+class GatewayServer(BridgeHTTPServer):
     """Closing the server also closes the worker bridge (spares archived, bindings detached)."""
 
     daemon_threads = True
