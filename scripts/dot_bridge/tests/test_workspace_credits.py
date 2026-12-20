@@ -36,6 +36,35 @@ def test_rest_workspace_refusal(tmp_path, status):
     assert caught.value.code == CODE
 
 
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Workspace routing discovery failed. Check whether your workspace is out of credits.",
+        "Your workspace is out of credits?",
+        "Your workspace is out of credits if both checks fail.",
+    ],
+)
+def test_possible_workspace_refusal_preserves_backend_error(tmp_path, message):
+    write_auth_json(tmp_path)
+    raw = {"error": {"message": message}}
+    transport = httpx.MockTransport(lambda request: httpx.Response(400, json=raw))
+    with httpx.Client(transport=transport) as client:
+        backend = DotsBackendClient(AuthManager(tmp_path), http_client=client)
+        with pytest.raises(BridgeError) as caught:
+            backend.get_usage()
+    assert caught.value.code == "backend_error"
+    assert codex_summary({}, wham=raw)["workspace_credits"]["state"] == "unknown"
+
+
+@pytest.mark.parametrize("role", ["owner", "member"])
+@pytest.mark.parametrize("reason", ["credits_depleted", "usage_limit_reached"])
+def test_scoped_protocol_reason_keeps_member_window(role, reason):
+    raw = dict(rate_limit=WINDOW, rate_limit_reached_type={"type": f"workspace_{role}_{reason}"})
+    report = codex_summary({}, wham=raw)
+    assert report["window_5h"]["used_percent"] == 94
+    assert report["workspace_credits"]["state"] == "unknown"
+
+
 def test_workspace_not_a_dot_or_member_limit():
     exc = asb._unwrap_asb_error("Attach", None, {"message": MESSAGE, "code": "usage_limit_exceeded"})
     assert isinstance(exc, UsageLimitExceededError) and exc.code == CODE

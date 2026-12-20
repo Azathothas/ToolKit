@@ -3028,7 +3028,7 @@ def main(argv: list[str] | None = None) -> int:
         # Standard CLI commands
         auth = AuthManager(pctx.codex_home, allow_direct_refresh=args.allow_direct_refresh)
         with (
-            _defer_json(args.as_json),
+            _defer_json(args.as_json and args.command != "watch"),
             DotsBackendClient(auth, base_url=args.base_url) as backend,
             AsbClient(auth, asb_url=args.asb_url) as asb,
         ):
@@ -3569,8 +3569,7 @@ def main(argv: list[str] | None = None) -> int:
             payload = {"error": msg, "code": "unexpected_error"}
             if fault := transport.failure(exc):
                 payload.update(ok=False, code=fault["fault_code"], **fault)
-            _emit(payload, as_json=True)
-            sys.stdout.flush()
+            print(json.dumps(payload, ensure_ascii=False), flush=True)
         else:
             sys.stderr.write(f"dot_bridge: unexpected error: {msg}\n")
             sys.stderr.flush()
