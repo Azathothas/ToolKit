@@ -782,20 +782,43 @@ def authorize(manager, host, *, purpose):
     - Never for a replaced lease or after the proof was invalidated.
     - A wrapper session ticket stands for the live proof `compute ssh` just made, until that proof changes.
     - known-host also accepts the live proof its own connection's ProxyCommand made within FRESH_LIVE_S.
-    - Otherwise a live proof now; a cached proof only while the authority is unavailable."""
-    retry_until = min(current_deadline() or float("inf"), time.monotonic() + 60)
-    try:
-        return _authorize(manager, host, purpose)
-    except LeaseRowChanged:
-        if time.monotonic() >= retry_until:
-            raise
-    with request_deadline(retry_until):
-        while True:
-            try:
+    - Otherwise a live proof now; a cached proof only while the authority is unavailable.
+
+    Nothing is relayed or printed before this returns, so while the lease timer holds the lease lock (a checkpoint
+    can hold it about a minute) the decision is retried within the caller's deadline and then reported as
+    `lease_busy`, never as the raw lock-file timeout that made stock ssh, scp and rsync fail (CMP-39)."""
+    start = time.monotonic()
+    deadline = current_deadline() or float("inf")
+    retry_until = min(deadline, start + 60)
+    busy_until = min(deadline, start + LEASE_BUSY_BUDGET_S)
+    changed = False
+    while True:
+        try:
+            with request_deadline(retry_until) if changed else nullcontext():
                 return _authorize(manager, host, purpose)
-            except LeaseRowChanged:
-                if time.monotonic() >= retry_until:
-                    raise
+        except LeaseRowChanged:
+            if time.monotonic() >= retry_until:
+                raise
+            changed = True
+        except Timeout as exc:
+            if time.monotonic() + LEASE_BUSY_WAIT_S >= busy_until:
+                raise lease_busy() from exc
+            time.sleep(LEASE_BUSY_WAIT_S)
+            # The timer stores its tick as it lets go of the lock, so the next decision often samples a row that
+            # changes under it: give it the usual window for that again (measured live, CMP-39).
+            retry_until = min(deadline, time.monotonic() + 60)
+
+
+# Stock OpenSSH has no ConnectTimeout unless the user sets one; the proxy's own setup deadline still applies.
+LEASE_BUSY_BUDGET_S = 150
+
+
+def lease_busy():
+    return BridgeError(
+        "The lease maintenance timer is working on this lease. Retry shortly.",
+        code="lease_busy",
+        details={"reason": "lease_busy", "retry_after_s": 15},
+    )
 
 
 def _authority(row):
