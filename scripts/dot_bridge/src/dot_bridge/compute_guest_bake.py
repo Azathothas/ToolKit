@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import logging
 import re
 import secrets
 import ssl
@@ -206,8 +207,14 @@ def inject(service, lease, config_id):
 
     def exec_checked(argv, timeout=120):
         result = service.execute(env, argv, cwd="/workspace", timeout_ms=timeout * 1000)
-        detail = stderr_detail(result.get("stderr"))
-        require(result.get("exit_code") == 0, "Guest snapshot input staging failed. " + detail)
+        status = result.get("exit_code")
+        if status != 0:
+            detail = stderr_detail(result.get("stderr"), bake=True)
+            code = status if type(status) is int and -255 <= status <= 255 else "unknown"
+            message = f"Guest snapshot input staging failed. {argv[0]} exit {code}. {detail}"
+            logging.getLogger(__name__).error("%s", message)
+            raise BridgeError(message, code="environment_unverified")
+        return result.get("stdout")
 
     exec_checked(["mkdir", "-m", "700", "--", stage])
     try:
@@ -220,10 +227,33 @@ def inject(service, lease, config_id):
             manifest[name] = [hashlib.sha256(data).hexdigest(), count]
         cache_program = CACHE_PROGRAM.read_text(encoding="utf8")
         tool_pins = {name: read_pins()["PIN_" + name.upper()] for name in ("debugfs", "e2fsck", "resize2fs")}
-        exec_checked(
+        output = exec_checked(
             ["python3", "-IB", "-c", FINISH, stage, json.dumps(manifest), cache_program, json.dumps(tool_pins)],
             timeout=1800,
         )
+        return helper_receipt(output)
     finally:
         # The only eligible path is the fresh directory whose exclusive creation succeeded above.
         exec_checked(["rm", "-rf", "--", stage])
+
+
+def helper_receipt(output):
+    """Persist only pinned metadata and bounded diagnostics from the draft."""
+    from .guest_kit.release_cache import failure_detail, helper_pins
+
+    try:
+        data = json.loads(output)
+        choices = ("static", "image", "debian")
+        source = data["source"]
+        version = helper_pins()[data["sha256"]]
+        rejected = data["rejected"]
+        if version != data["version"] or list(rejected) != list(choices[: choices.index(source)]):
+            raise ValueError
+        return {
+            "source": source,
+            "version": version,
+            "sha256": data["sha256"],
+            "rejected": {key: failure_detail(value) for key, value in rejected.items()},
+        }
+    except (KeyError, TypeError, ValueError, AttributeError):
+        raise BridgeError("Invalid namespace helper bake receipt.", code="environment_unverified") from None

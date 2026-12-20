@@ -1786,6 +1786,7 @@ def _finish_approval(service, pending, record, timeout_s, *, lease=None):
                 revision=revision,
                 recipe=hashlib.sha256(spec.install_script.encode()).hexdigest(),
                 manifest=record["manifest"],
+                **({"namespace_helper": record["namespace_helper"]} if "namespace_helper" in record else {}),
                 **({"guest_inbox": record["guest_inbox"]} if "guest_inbox" in record else {}),
             )
             _atomic_write_json(path, history)
@@ -3088,7 +3089,7 @@ def _build_snapshot(
         _require_setup(boot)
         from .compute_guest_bake import inject
 
-        inject(environments, lease, config_id)
+        helper = inject(environments, lease, config_id)
         manifest = guest_manifest(environments, env_id) if lease is not None else None
         draft = service._call("READ_ONBOARDING", {"environment_config_id": config_id, "draft_id": draft_id})
         cfg = _field(draft, "config") if isinstance(_field(draft, "config"), dict) else {}
@@ -3127,6 +3128,7 @@ def _build_snapshot(
                 marker,
                 name=spec.name,
                 manifest=manifest,
+                **({"namespace_helper": helper} if helper else {}),
                 generation=req["idempotency_key"],
                 created=time.time(),
                 onboarding_thread=lease["onboarding_thread"],
@@ -3160,6 +3162,7 @@ def _build_snapshot(
         return after, {
             "published": True,
             "seconds": round(clock() - t0, 1),
+            **({"namespace_helper": helper} if helper else {}),
             "install": {k: boot.get(k) for k in ("exit_code", "seconds", "setup", "tailbridge")},
             "skipped_root_steps": [] if boot["setup"].get("as_root") else ["apt", "sudo", "profile-d"],
             "config": config_view(after),

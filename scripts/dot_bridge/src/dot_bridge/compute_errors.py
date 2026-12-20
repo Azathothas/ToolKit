@@ -38,8 +38,12 @@ def redact_addresses(text):
     return _IPV4.sub(_redact_address, _IPV6.sub(_redact_address, text))
 
 
-def stderr_detail(raw):
+def stderr_detail(raw, *, bake=False):
     """Return one diagnostic line without PEM, SSH identities or embedded command payloads."""
+    if bake:
+        from .guest_kit.release_cache import failure_detail
+
+        return failure_detail(raw)
     from .errors import redact_text
 
     text = raw.decode(errors="replace") if isinstance(raw, bytes) else str(raw or "")

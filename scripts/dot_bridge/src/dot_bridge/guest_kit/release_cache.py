@@ -68,6 +68,7 @@ def download(url, destination):
             url,
         ],
         check=True,
+        stderr=subprocess.PIPE,
     )
 
 
@@ -80,11 +81,9 @@ def fetch_release(url, destination, alternate=None):
         except FileNotFoundError as exc:
             raise ValueError("Missing /usr/bin/curl. Restore curl in the build environment and retry.") from exc
         except subprocess.CalledProcessError as exc:
-            status = exc.returncode
+            failure = command_failure(exc)
     asset = url.rsplit("/", 1)[-1]
-    raise ReleaseUnavailable(
-        f"Could not fetch {asset} (curl exit {status}). Check access to the pinned release and retry."
-    )
+    raise ReleaseUnavailable(f"Could not fetch {asset} ({failure}). Check access to the pinned release and retry.")
 
 
 def bake_router(directory, manifest):
@@ -184,7 +183,9 @@ def debian_bubblewrap(directory, helper):
         fetch_release("https://deb.debian.org/debian/pool/main/b/bubblewrap/" + name, package)
     except ReleaseUnavailable:
         package.unlink(missing_ok=True)
-        subprocess.run(["apt-get", "download", "bubblewrap=" + BWRAP_VERSION], cwd=directory, check=True)
+        subprocess.run(
+            ["apt-get", "download", "bubblewrap=" + BWRAP_VERSION], cwd=directory, check=True, stderr=subprocess.PIPE
+        )
         packages = list(directory.glob("bubblewrap_*.deb"))
         if len(packages) != 1:
             raise ValueError("unexpected bubblewrap package set") from None
@@ -192,7 +193,7 @@ def debian_bubblewrap(directory, helper):
     with package.open("rb") as stream:
         if hashlib.file_digest(stream, "sha256").hexdigest() != BWRAP_DEB:
             raise ValueError("bubblewrap package verification failed")
-    archive = subprocess.check_output(["dpkg-deb", "--fsys-tarfile", str(package)])
+    archive = subprocess.check_output(["dpkg-deb", "--fsys-tarfile", str(package)], stderr=subprocess.PIPE)
     with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
         entry = tar.getmember("./usr/bin/bwrap")
         if not entry.isfile() or entry.size > 8 * 1024 * 1024:
@@ -202,45 +203,149 @@ def debian_bubblewrap(directory, helper):
     package.unlink()
 
 
+# SHA-256 of /usr/bin/bwrap from bubblewrap 0.12.0-1~deb13u1 (amd64).
+BWRAP_IMAGE = "573236e5328ac2ebb08f59ae3a9805b4f8d12bdef14be8af4450d5463294985f"
+
+
+def helper_pins():
+    return {BWRAP_STATIC: "0.13.1", BWRAP_IMAGE: "0.12.0-1~deb13u1", BWRAP_BINARY: BWRAP_VERSION}
+
+
+# Commands can print URLs, credentials or even the entire staging program. Only
+# copy known diagnostic phrases, including when reading old traceback output.
+COMMANDS = ("curl", "openssl", "apt-get", "dpkg-deb", "bwrap", "zstd", "mkdir", "python3", "rm")
+CAUSES = (
+    "mount_setattr()",
+    'failed at "/newroot"',
+    "Operation not permitted",
+    "Permission denied",
+    "No such file or directory",
+    "No space left on device",
+    "Read-only file system",
+    "Invalid argument",
+    "Function not implemented",
+    "Connection refused",
+    "Could not resolve host",
+    "Failed to connect",
+    "Connection timed out",
+    "Operation timed out",
+    "SSL certificate problem",
+    "certificate has expired",
+    "Could not read certificate",
+    "Unable to locate package",
+    "not found",
+    "verification failed",
+    "digest mismatch",
+    "invalid bubblewrap archive",
+    "unexpected bubblewrap package set",
+    "Missing /usr/bin/curl",
+    "Missing proxy-ca.pem",
+    "proxy CA pin mismatch",
+    "expected a valid CA",
+    "invalid compressed guest image",
+    "empty guest image",
+    "damaged guest input",
+    "unsafe guest input",
+    "invalid previous guest inbox",
+    "self-test timed out",
+    "image binary unavailable",
+    "unrecognized binary digest",
+)
+
+
+def safe_tail(raw):
+    text = raw.decode(errors="replace") if isinstance(raw, bytes) else str(raw or "")
+    tail = []
+    for line in text[-8192:].splitlines()[-6:]:
+        parts = [phrase for phrase in CAUSES if phrase in line]
+        if match := re.search(r"requested URL returned error: (\d{3})\b", line):
+            parts.append(match[0])
+        if parts:
+            tail.append(" ".join(parts))
+    return " / ".join(tail[-3:])[:240]
+
+
+def command_failure(exc):
+    cmd = Path(exc.cmd[0] if isinstance(exc.cmd, (list, tuple)) else exc.cmd).name
+    step = "bwrap self-test" if cmd == "bwrap" else cmd if cmd in COMMANDS else "child"
+    return f"{step} exit {exc.returncode}: {safe_tail(exc.stderr) or '[redacted]'}"
+
+
+def failure_detail(raw):
+    """Decode a bake diagnostic with the same allowlist on either side of staging."""
+    text = raw.decode(errors="replace") if isinstance(raw, bytes) else str(raw or "")
+    text = text[-8192:]
+    if "bubblewrap candidates failed: " in text:
+        text = text.rsplit("bubblewrap candidates failed: ", 1)[1]
+        failures = re.findall(r"(static|image|debian): ([^;\n]*)", text)
+        return "; ".join(f"{key}: {_step_detail(value)}" for key, value in failures[:3])
+    return _step_detail(text)
+
+
+def _step_detail(text):
+    commands = "|".join(COMMANDS)
+    step = re.search(rf"\b({commands})( self-test)? exit (-?\d{{1,3}})\b", text)
+    if not step:
+        step = re.search(rf"(?:/|')({commands})'.*?returned non-zero exit status (\d{{1,3}})\b", text)
+    label = ""
+    if step:
+        label = ("bwrap self-test" if step[1] == "bwrap" else step[1]) + f" exit {step.groups()[-1]}: "
+    return label + (safe_tail(text) or "[redacted]")
+
+
 def bake_namespace_helper(directory):
-    """Prefer an installed pinned binary or the static release. Also accept the verified Debian package."""
+    """Test each pinned candidate inside this draft, retaining only the winner."""
     helper = directory / "bwrap"
-    installed = shutil.which("bwrap")
-    pins = {BWRAP_STATIC, BWRAP_BINARY}
-    if installed:
-        shutil.copyfile(installed, helper)
-        if binary_digest(helper) not in pins:
-            helper.unlink()
-    if not helper.exists():
+    rejected = {}
+    for source in ("static", "image", "debian"):
+        helper.unlink(missing_ok=True)
         try:
-            fetch_release(BWRAP_STATIC_URL, helper)
-        except ReleaseUnavailable:
-            helper.unlink(missing_ok=True)
+            pins = helper_pins()
+            if source == "static":
+                fetch_release(BWRAP_STATIC_URL, helper)
+                pins = {BWRAP_STATIC: pins[BWRAP_STATIC]}
+            elif source == "image":
+                installed = shutil.which("bwrap")
+                if not installed:
+                    raise ValueError("image binary unavailable")
+                shutil.copyfile(installed, helper)
+            else:
+                debian_bubblewrap(directory, helper)
+                pins = {BWRAP_BINARY: BWRAP_VERSION}
+            digest = binary_digest(helper)
+            if digest not in pins:
+                raise ValueError("unrecognized binary digest")
+            helper.chmod(0o700)
+            subprocess.run(
+                [
+                    str(helper),
+                    "--unshare-user",
+                    "--unshare-pid",
+                    "--ro-bind",
+                    "/",
+                    "/",
+                    "--proc",
+                    "/proc",
+                    "--dev",
+                    "/dev",
+                    "--",
+                    "/usr/bin/true",
+                ],
+                check=True,
+                stderr=subprocess.PIPE,
+                timeout=30,
+            )
+        except subprocess.CalledProcessError as exc:
+            rejected[source] = command_failure(exc)
+        except subprocess.TimeoutExpired:
+            rejected[source] = "self-test timed out"
+        except (ValueError, OSError, KeyError, tarfile.TarError) as exc:
+            rejected[source] = str(exc) if isinstance(exc, ValueError) else safe_tail(exc) or type(exc).__name__
         else:
-            if binary_digest(helper) != BWRAP_STATIC:
-                helper.unlink()
-    if not helper.exists():
-        debian_bubblewrap(directory, helper)
-    if binary_digest(helper) not in pins:
-        raise ValueError("bubblewrap binary verification failed")
-    helper.chmod(0o700)
-    subprocess.run(
-        [
-            str(helper),
-            "--unshare-user",
-            "--unshare-pid",
-            "--ro-bind",
-            "/",
-            "/",
-            "--proc",
-            "/proc",
-            "--dev",
-            "/dev",
-            "--",
-            "/usr/bin/true",
-        ],
-        check=True,
-    )
+            return {"source": source, "version": pins[digest], "sha256": digest, "rejected": rejected}
+    helper.unlink(missing_ok=True)
+    reasons = "; ".join(f"{key}: {value}" for key, value in rejected.items())
+    raise ValueError(f"bubblewrap candidates failed: {reasons}")
 
 
 def bake(directory):
@@ -304,9 +409,15 @@ def serve(argv):
 
 if __name__ == "__main__":
     if len(sys.argv) in {3, 4} and sys.argv[1] == "--bake":
-        if len(sys.argv) == 4:
-            default_inputs(Path(sys.argv[2]), json.loads(sys.argv[3]))
-        bake_namespace_helper(Path(sys.argv[2]))
-        bake(Path(sys.argv[2]))
+        try:
+            if len(sys.argv) == 4:
+                default_inputs(Path(sys.argv[2]), json.loads(sys.argv[3]))
+            receipt = bake_namespace_helper(Path(sys.argv[2]))
+            bake(Path(sys.argv[2]))
+            print(json.dumps(receipt))
+        except subprocess.CalledProcessError as exc:
+            sys.exit(command_failure(exc))
+        except ReleaseUnavailable as exc:
+            sys.exit(failure_detail(exc))
     else:
         serve(sys.argv[1:])

@@ -97,7 +97,7 @@ def test_static_namespace_helper_uses_release_digest(tmp_path, monkeypatch):
 
     monkeypatch.setattr(release_cache, "download", fetch)
 
-    def probe(argv, *, check):
+    def probe(argv, *, check, stderr, timeout):
         assert Path(argv[0]).read_bytes() == body and check
 
     monkeypatch.setattr(release_cache.subprocess, "run", probe)
@@ -127,3 +127,77 @@ def test_installer_log_keeps_cause_and_scrubs_legacy_output(tmp_path):
     with log.open("wb") as stream:
         guest_up.run_installer(cmd, stream)
     assert log.read_text().strip() == "join failed at [redacted] and [redacted]"
+
+
+@pytest.mark.parametrize("winner", ["image", "debian", None])
+def test_bwrap_self_test_per_verified_candidate(tmp_path, monkeypatch, winner):
+    image = tmp_path / "image"
+    image.write_bytes(b"image")
+    for key, data in [("STATIC", b"static"), ("IMAGE", b"image"), ("BINARY", b"debian")]:
+        monkeypatch.setattr(release_cache, "BWRAP_" + key, hashlib.sha256(data).hexdigest())
+    monkeypatch.setattr(release_cache.shutil, "which", lambda _: str(image))
+    monkeypatch.setattr(release_cache, "download", lambda url, path: path.write_bytes(b"static"))
+    monkeypatch.setattr(release_cache, "debian_bubblewrap", lambda d, path: path.write_bytes(b"debian"))
+    probes = []
+
+    def run(argv, **options):
+        probes.append(Path(argv[0]).read_text())
+        assert options["check"] and options["stderr"] == subprocess.PIPE
+        assert argv[1:] == [
+            "--unshare-user",
+            "--unshare-pid",
+            "--ro-bind",
+            "/",
+            "/",
+            "--proc",
+            "/proc",
+            "--dev",
+            "/dev",
+            "--",
+            "/usr/bin/true",
+        ]
+        if probes[-1] != winner:
+            raise subprocess.CalledProcessError(
+                1, argv, stderr=b'bwrap: mount_setattr() failed at "/newroot": Operation not permitted token=secret'
+            )
+
+    monkeypatch.setattr(subprocess, "run", run)
+    if winner is None:
+        with pytest.raises(ValueError, match="static: .*image: .*debian: ") as error:
+            release_cache.bake_namespace_helper(tmp_path)
+        assert str(error.value).count("Operation not permitted") == 3
+        assert "secret" not in str(error.value) and not (tmp_path / "bwrap").exists()
+    else:
+        receipt = bake.helper_receipt(json.dumps(release_cache.bake_namespace_helper(tmp_path)))
+        assert receipt["source"] == winner == (tmp_path / "bwrap").read_text()
+        assert receipt["version"] == ("0.12.0-1~deb13u1" if winner == "image" else release_cache.BWRAP_VERSION)
+        assert receipt["sha256"] == hashlib.sha256(winner.encode()).hexdigest()
+        assert list(receipt["rejected"]) == probes[:-1]
+        assert "mount_setattr()" in receipt["rejected"]["static"]
+    assert probes == (["static", "image"] if winner == "image" else ["static", "image", "debian"])
+
+
+def test_bake_refusal_and_log_include_only_safe_tail(caplog):
+    from unittest.mock import Mock
+
+    from dot_bridge.errors import BridgeError
+
+    raw = (
+        "junk\n" * 5000 + "Authorization: Bearer private 192.0.2.1\n"
+        'bwrap: mount_setattr() failed at "/newroot": Operation not permitted\n'
+        "subprocess.CalledProcessError: Command '['/private/bwrap', 'token=secret']' returned non-zero exit status 1."
+    )
+    service = Mock()
+    service.execute.side_effect = [{"exit_code": 0}, {"exit_code": 1, "stderr": raw}, {"exit_code": 0}]
+    lease = dict(config_name="dot-bridge compute", environment_config_id="id", environment_id="env", snapshot=True)
+    token = bake._active.set({})
+    try:
+        with pytest.raises(BridgeError) as error:
+            bake.inject(service, lease, "id")
+    finally:
+        bake._active.reset(token)
+    for message in (caplog.text, str(error.value)):
+        assert "bwrap self-test exit 1" in message and "mount_setattr()" in message
+        assert "Operation not permitted" in message and len(message) < 600
+        assert not any(word in message for word in ("private", "secret", "192.0", "junk", "Bearer"))
+    assert service.execute.call_args.args[1][0] == "rm"
