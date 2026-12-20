@@ -1,6 +1,6 @@
 # CLI help audit (dot_bridge released and compute lines, cg_profile)
 
-Stage: naming round 6 (spec v3). Date: 2026-12-19. Read-only: help came from parser dumps (`cli._build_parser()` walk in
+Stage: naming round 6 (spec v3). Read-only: help came from parser dumps (`cli._build_parser()` walk in
 each line's venv, `python -I`) and MCP tool dumps (`doc_spec.listings()`), plus the cg_profile source. Nothing ran
 that creates, starts, stops, updates or deletes anything.
 
@@ -314,7 +314,7 @@ value the parser does not offer (critique G2).
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | W01 | RDA | R README:10 | `dot_bridge` connects Codex, Claude Code and OpenAI-compatible clients to Dot workers through a local gateway or MCP server. | dot_bridge connects Codex CLI, ChatGPT Desktop, Claude Code and OpenAI-compatible clients to Dots: Dot workers and room turns through a gateway or an MCP server, plus env access and compute leases that run no model turn. | Omits room turns, compute and env access. | G01 | IA H75 |
 | W02 | RDA | R README:56 | Plane 1 is the Dot room API. Plane 2 is the ASB gRPC protocol (`worker` and `subagent`). Plane 3 is the exec recorder. | backend-api serves Dots, rooms and threads. The ASB API creates forks, drafts and containers. The exec recorder records Codex CLI exec-server threads. | Plane numbers cut across turn route names. | G01 | IA H76 |
-| W03 | RDA | R README:1086; R cloud_env.py:12; R recipes.py:302 | The bridge reserves one managed fork slot per account. All its profiles share it. | Bridge limit: one container fork at a time per workspace, among the profiles of one Windows user on this PC. Measured 2026-12-19: the service ran 2 forks per member and 4 at once. | A bridge lock stated as a service fact. | G01 | IA H77 |
+| W03 | RDA | R README:1086; R cloud_env.py:12; R recipes.py:302 | The bridge reserves one managed fork slot per account. All its profiles share it. | Bridge limit: one container fork at a time per workspace, among the profiles of one Windows user on this PC. MEASURED (DOGF:93): the service ran 2 forks per member and 4 at once. | A bridge lock stated as a service fact. | G01 | IA H77 |
 | W04 | RDA | R README:1193-1236; R reference.py:297-340 | Check `docker info` inside the guest.; Export workspace results before releasing the guest. | Check `docker info` inside the container.; Export results from /workspace before you stop the lease. | On the released line 'guest' meant the container; on the compute line it is the UML guest. | G01 | IA H78 |
 | W05 | RDA | R README:5290, 5292 | Export results before you stop the worker.; Run `dot_bridge env start --json` and use the returned worker handle. | Export results before you stop the lease.; Run `dot_bridge env start --json` and use the returned lease handle. | env start creates no worker. | G01 | IA H79 |
 | W06 | RDA | R README:5294 | The default verifies a managed Orbit fork without submitting a model turn. | The default starts a no-turn fork with a container and runs no model turn. | Codename; 'managed'. | G01 | IA H80 |
@@ -359,7 +359,7 @@ value the parser does not offer (critique G2).
 | Id | Lines | Where | Current text (exact) | Proposed text | Why | Requires (G01 = 0.1.x patch) | Ref |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | K01 | R | SK-DB:3, SK-CL:3 (skill descriptions); capabilities INDEX (R capabilities.py:13-21) | named MCP workers; Manage cloud workers and snapshots. ... check slot lifetime.; Choose dot-bridge-cloud for containers. ... Workers use their own shell. | Dot workers; Manage leases, configurations, snapshots and container Dot workers. ... check lease lifetime.; Choose dot-bridge-compute for leases, configurations and the tailnet. ... Dot workers use their own shell. | Two more names for Dot workers; a slot has no lifetime. | RN-1701 | IB 7 |
-| K02 | R | SK-DB:344, SK-DB:391, SK-CL:46-47, SK-RM:429 | Profiles on the account share these slots | Bridge limit: the profiles of one Windows user share these slots, per workspace (per member after fix #5). Measured 2026-12-19: the service ran 2 forks per member and 4 at once. | A local lock stated as a platform fact (disproved 2026-12-16 and 2026-12-19). | G01 | IB 4 |
+| K02 | R | SK-DB:344, SK-DB:391, SK-CL:46-47, SK-RM:429 | Profiles on the account share these slots | Bridge limit: the profiles of one Windows user share these slots, per workspace (per member after fix #5). MEASURED (DOGF:93): the service ran 2 forks per member and 4 at once. | A local lock stated as a platform fact (see V1-report.md:48 and DOGF:93). | G01 | IB 4 |
 | K03 | R | SK-CL:49 | Each profile allows 8 live managed jobs and 64 MiB of input. | Bridge limits: 8 running workers per MCP session and 64 MiB of input per request (gateway --max-body-mib). | Bridge admission limits phrased like a service quota. | G01 | IB 4 |
 | K04 | R | SK-CL:148 | CLI stop cannot stop a running MCP lease. Use a new managed worker after release. | env stop from the CLI cannot stop a lease another MCP session still owns; stop it from that MCP session, or adopt it with env_start adopt_lease after its owner process exits. | Hidden constraint; 'managed worker'. | G01 | IB 9 |
 <!-- /generated:help_findings -->
@@ -472,7 +472,7 @@ section 3 (H23, H46, H47, H60).
 | watch-codex | `log_file` |
 | workers | `workers_action` |
 
-## Appendix A. Mechanical scan (snapshot, 2026-12-19)
+## Appendix A. Mechanical scan (round 6 snapshot)
 
 Output of `checks/scan_help.py` (strict, baseline and after entries; review-level words such as bare route, session and home are left out here). Lines R, D, A as above. "Flagged by" names the banned entry (B-...) or retired word. "Say instead" lists the candidate terms; the judged findings in section 3 choose among them. Rerun: `python -I checks/scan_help.py terms.toml R=released.json,tools-released.txt D=dogfood.json,tools-dogfood.txt A=c10a.json` with dumps from `checks/dump_cli.py`.
 

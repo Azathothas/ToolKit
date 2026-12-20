@@ -1,11 +1,11 @@
 # Compute-only use: dot_bridge with no Dot worker
 
-Stage: naming round 6 (spec v3). Date: 2026-12-19. Read-only research; every claim cites a file and line or says
+Stage: naming round 6 (spec v3). Read-only research; every claim cites a file and line or says
 "not measured". Keys: `R` released 0.1.16 (06a48fa7), `D` compute-dogfood (a4c2219e), `A` c10a, `DC` D's
 `cloud_worker`, `DESIGN`, `DOGF` (`kit\DOGFOOD-result.md`), `BENCH` (`kit\dogfood\bench\RESULT.md`), `FRIC`
 (`kit\dogfood\FRICTION-LOG.md`), `PODSSH` (`naming\PODSSH-FIT.md`).
 
-Operator ruling (2026-12-19): compute-only use is first class. The operator and their own native subagents (for
+Operator ruling: compute-only use is first class. The operator and their own native subagents (for
 example Claude Code subagents) must be able to use dot_bridge purely for compute, with no Dot worker. Section 5 lists
 the three REQUIRED 0.2.0 work items.
 
@@ -15,8 +15,8 @@ the three REQUIRED 0.2.0 work items.
 > no Dot worker at all?
 
 **Partly today, fully after 0.2.0.** A draft lease and a no-turn fork lease have **no Dot worker and no model turn**,
-so they run no model call (drafts: DOGF:70, measured 2026-12-19; forks: created with no turn by forkprobe on
-2026-12-19, 4 ran at once, DOGF:93; their token counters were not read). Whether container time counts against any quota is **not measured**.
+so they run no model call (draft measurement, DOGF:70). The forkprobe test ran four forks together without a turn (DOGF:93).
+The test did not read their token counters or measure whether container time counts against quota.
 
 "No Dot worker" is not "no Dot side". Every draft and every compute up reads the member's Dot computer list from
 backend-api first and refuses an incomplete or ambiguous list (R env_access.py:971-1001, 1022-1035; D
@@ -53,9 +53,9 @@ guest on the PC (BENCH:37-42; DOGF:89, 111-115).
 
 ## 3. Measured service facts this spec relies on
 
-### 3.1 Fork capacity (2026-12-19 05:20-05:24Z)
+### 3.1 Fork capacity (forkprobe, DOGF:93)
 
-Two no-turn forks per member on two members of one workspace (ajam, polaris), four at once, none refused, no
+Two no-turn forks per member on two members of one workspace, four at once, none refused, no
 `caas_session_limit_reached` (DOGF:93; FRIC:62-67). The bridge keys the container fork slot by workspace
 (`sha256(account_id)`, R container_lock.py:64-72; R env_access.py:1526-1527), so it serializes members that the
 service ran together: the second member's spawn hit `queue_timeout` while the first held the slot (DOGF:93).
@@ -160,7 +160,7 @@ tailnet), with raw output saved to an evidence file.
 ### R3. Persistent exec session through podssh
 
 - **Goal:** one warm connection per lease, sessions that outlive a call, and jobs, through podssh (PODSSH:6-11;
-  PodUtils/podssh is the operator's own repo: patches, PRs and issues are allowed).
+  PodUtils/podssh is the operator's own repository: patches, PRs and issues are allowed).
 - **podssh change (PR on PodUtils/podssh):** accept a configured `ProxyCommand` or an `exec:` road, and a pinned host
   key source equivalent to `KnownHostsCommand` (today it refuses both, exit 78; PODSSH:14). dot_bridge pins the
   podssh binary by sha256, like podnet (dependency `podssh-road`).
@@ -169,7 +169,7 @@ tailnet), with raw output saved to an evidence file.
   (F25; never-remove rule).
 - **Owner area:** compute transport and session.
 - **Files likely touched:** D `compute_session.py` (ssh_config, resolve_handle), `compute_transport.py`, `cli.py`
-  (compute exec), pin table beside podnet's, tests; podssh repo: road and host-key code.
+  (compute exec), pin table beside podnet's, tests; podssh repository: road and host-key code.
 - **Pass test (live):** warm per-command latency through the mux, measured against the 3.9-4.4 s DERP baseline
   (BENCH:22) and reported with raw timings; a podssh session survives the client process exiting and is reattached;
   the portal route and the tailnet route both work through podssh; with podssh absent, the OpenSSH fallback runs the
@@ -178,7 +178,7 @@ tailnet), with raw output saved to an evidence file.
 ### R4. Lease renewal: `compute extend` and an expiry warning
 
 - **Goal:** a long compute-only job never loses its lease without warning. `compute extend` is in the ruled command
-  set (`compute up|ls|status|ssh|attach|extend|down|reap`, operator ruling 2026-12-18) and is not built. An unrenewed
+  set (`compute up|ls|status|ssh|attach|extend|down|reap`, operator ruling in the compute design) and is not built. An unrenewed
   draft stopped at 6 h despite traffic (DESIGN.md:302).
 - **Design:** `compute extend LEASE --ttl D` (RN-1904) and `compute_extend` in tool set `compute`; `compute status`
   and `compute list` show the expiry time; the profile timer warns before expiry.

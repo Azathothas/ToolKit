@@ -313,7 +313,7 @@ def detect_tree(reg: dict, root: Path) -> str:
     else its folder name ([checker].tree_folders), else released (red team L7)."""
     for key, value in reg.get("roots", {}).items():
         try:
-            if key in TREE_NAMES and Path(value).resolve() == root:
+            if key in TREE_NAMES and Path(value).expanduser().resolve() == root:
                 return key
         except (OSError, ValueError):
             continue
@@ -1129,7 +1129,7 @@ def committed_fixture_changes(root, folder, reg):
     """Compare changed or deleted fixtures against the original contracts, HEAD and its merge base."""
     relative = folder.resolve().relative_to(root).as_posix()
     # main first receives these contracts after their initial capture on the naming branch.
-    revisions = {"HEAD", "4d7506ee7312254c4c477ffc1dfd21387c388c90"}
+    revisions = {"HEAD", "4d7506ee7312254c4c477ffc1dfd21387c388c90"}  # PinnedCommit: original fixture contract.
     base = git(root, "merge-base", "HEAD", reg.get("checker", {}).get("baseline_base", "main"))
     if base.returncode == 0:
         revisions.add(base.stdout.strip())

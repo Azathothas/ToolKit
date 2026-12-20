@@ -73,7 +73,7 @@
 [meta]
 schema = "dot-bridge-terms/2"
 version = "v3"
-stage = "naming round 6: spec v3 (revised after the round 6 red team, redteam-spec.md RT-01..RT-30, and the operator decisions of 2026-12-19)"
+stage = "naming round 6: spec v3 (revised after the round 6 red team, redteam-spec.md RT-01..RT-30, and the operator decisions from round 6)"
 date = 2026-12-19
 glossary = "GLOSSARY.md"
 rules = "NAMING-RULES.md"
@@ -84,11 +84,11 @@ term_id_pattern = '^[a-z][a-z0-9_]*$'
 rename_id_pattern = '^RN-[0-9]{4}$'
 
 [roots]
-released = "C:/Users/AjamX/Downloads/ToolKit"
-dogfood = "C:/Users/AjamX/Downloads/ToolKit-wt/dogfood"
-c10a = "C:/Users/AjamX/Downloads/ToolKit-wt/c10a"
-user_skills = "C:/Users/AjamX/claude-profiles/avalyn/.claude/skills"
-t57 = "C:/Users/AjamX/Downloads/ToolKit/.tmp/t57"
+released = "~/Downloads/ToolKit"
+dogfood = "~/Downloads/ToolKit-wt/dogfood"
+c10a = "~/Downloads/ToolKit-wt/c10a"
+user_skills = "~/.claude/skills"
+t57 = "~/Downloads/ToolKit/.tmp/t57"
 
 [owners]
 openai_service = "OpenAI's backend: ChatGPT backend-api, ASB API, Codex Cloud."
@@ -744,11 +744,11 @@ items = [
 
 # ---------------------------------------------------------------------------------------------------------------
 # Inventory of names that exist today (RT-07). validate.py refuses a rename whose target is already one of them
-# (unless the same row renames it away). Source: the DOT_BRIDGE_* keys of R registry.py ENVIRONMENT, read 2026-12-19.
+# (unless the same row renames it away). Source: the DOT_BRIDGE_* keys of R registry.py ENVIRONMENT, read in round 6.
 # ---------------------------------------------------------------------------------------------------------------
 
 [inventory]
-source = "R registry.py ENVIRONMENT (main 06a48fa7), read-only grep 2026-12-19"
+source = "R registry.py ENVIRONMENT (main 06a48fa7), read-only grep in round 6"
 env_vars = [
   "DOT_BRIDGE_ADDRESS_FAMILY",
   "DOT_BRIDGE_ASB_URL",
@@ -929,10 +929,10 @@ items = [
     { value = "podnet", status = "defined", help = "podnet's unix-eth network: the guest reaches the network with no proxy settings inside it." },
     { value = "passt", status = "defined", help = "passt user-mode networking. The automatic fallback when podnet fails, and a selectable option." },
   ] },
-  { id = "lease_class", term = "lease_class", default = "draft", used_by = ["lease row lease_class", "compute/1 lease_class", "compute up --lease-class (planned)", "guest name <kind> segment"], note = "One axis, named by launch path (decision D05, 2026-12-19). No value says Dot. The guest name carries the value with hyphens (codex-cloud-task, local-wsl) because a hostname has no underscores. Each help says who pays at launch.", values = [
-    { value = "draft", status = "defined", help = "A threadless onboarding draft on a configuration (CreateOnboardingDraft, start_thread false). At launch: no model turn and no model tokens (measured 2026-12-19, DOGF:70). Container time against any quota: not measured." },
+  { id = "lease_class", term = "lease_class", default = "draft", used_by = ["lease row lease_class", "compute/1 lease_class", "compute up --lease-class (planned)", "guest name <kind> segment"], note = "One axis, named by launch path (decision D05). No value says Dot. The guest name carries the value with hyphens (codex-cloud-task, local-wsl) because a hostname has no underscores. Each help says who pays at launch.", values = [
+    { value = "draft", status = "defined", help = "A threadless onboarding draft on a configuration (CreateOnboardingDraft, start_thread false). At launch: no model turn and no model tokens (measured DOGF:70). Container time against any quota: not measured." },
     { value = "build_draft", status = "defined", help = "The threaded onboarding draft a bake uses (start_thread true; R env_access.py:1285-1316). At launch: the bake sends no model turn; whether its thread runs one, and container time against any quota: not measured." },
-    { value = "fork", status = "defined", help = "A no-turn fork of a Dot source thread with a container (ThreadService/Fork plus a configuration). At launch: no model turn (created with no turn by forkprobe 2026-12-19, 4 ran at once, DOGF:93; token counters not read). Container time against any quota: not measured." },
+    { value = "fork", status = "defined", help = "A no-turn fork of a Dot source thread with a container (ThreadService/Fork plus a configuration). At launch: no model turn (created with no turn by forkprobe, 4 ran at once, DOGF:93; token counters not read). Container time against any quota: not measured." },
     { value = "codex_cloud_task", status = "planned", help = "A Codex Cloud task (DESIGN increment 6). At launch: Codex credits, only behind explicit opt-in (--allow-codex-credits)." },
     { value = "local_wsl", status = "planned", help = "A local WSL guest on the PC (DESIGN increment 5). At launch: no service capacity and no credits." },
     { value = "auto", status = "planned", help = "Selection policy for compute up --lease-class, not a lease class: draft first, local_wsl after an eligible capacity refusal (DESIGN increment 5)." },
@@ -1143,7 +1143,7 @@ id = "shared_state"
 canonical = "shared state"
 kind = "identity"
 status = "defined"
-definition = "The bridge folder ~/.dot_bridge in the Windows user's home folder, shared by every profile of that Windows user on this PC: container fork slots, draft slots, cooldowns and Dot worker limit records."
+definition = "All profiles of one Windows user share the bridge folder `~/.dot_bridge` on this PC. It stores container fork slots, draft slots, cooldowns and Dot worker limit records."
 owner = "dot_bridge"
 needs_all = ["windows_user"]
 relations = [{ type = "has", target = "container_fork_slot" }, { type = "has", target = "draft_slot" }]
@@ -1191,7 +1191,7 @@ id = "remote_host"
 canonical = "remote host"
 kind = "identity"
 status = "defined"
-definition = "A computer that reaches a forwarded gateway through a reverse forward: a guest, a server, or another PC. It needs a POSIX shell and Python 3.8 or newer (3.11 for a custom remote config file)."
+definition = "A computer that reaches a forwarded gateway through a reverse forward: a guest, a server, or another PC. It needs a POSIX shell and Python 3.8 or newer (3.11 for a custom remote configuration file)."
 owner = "operator"
 needs_all = []
 relations = [{ type = "reached_through", target = "reverse_forward" }]
@@ -1275,7 +1275,7 @@ id = "chatgpt_desktop"
 canonical = "ChatGPT Desktop"
 kind = "product"
 status = "defined"
-definition = "The ChatGPT desktop app that cg_profile launches, one isolated instance per profile (product name: decision D03, 2026-12-19)."
+definition = "The ChatGPT desktop app that cg_profile launches, one isolated instance per profile (product name: decision D03)."
 owner = "codex_cli"
 needs_all = ["profile"]
 relations = [{ type = "kind_of", target = "agent" }]
@@ -1285,7 +1285,7 @@ banned = [
   { id = "B-chatgpt_desktop-2", pattern = '(?i)\b(Codex Desktop|Codex app|Dot Desktop)\b', surfaces = ["@user_text"], say = ["chatgpt_desktop"], hint = "The product is ChatGPT Desktop (decision D03).", check = "regex", enforce = "baseline" },
   { id = "B-chatgpt_desktop-3", pattern = '(?<!ChatGPT )(?<!Claude )\bDesktop\b', surfaces = ["@user_text"], say = ["chatgpt_desktop"], hint = "Write ChatGPT Desktop or Claude Desktop in full.", check = "regex", enforce = "baseline" },
 ]
-note = "R and D carry 6 'Codex app', 3 'Dot Desktop' and 24 'Codex Desktop' hits in src and README (2026-12-19), for example R cli.py:1356, 1420; R cloud_worker_env.py:777-808; R acceptance.py:7, 508 (RN-0107)."
+note = "R and D carry 6 'Codex app', 3 'Dot Desktop' and 24 'Codex Desktop' hits in src and README. Examples include R cli.py:1356, 1420; R cloud_worker_env.py:777-808; R acceptance.py:7, 508 (RN-0107)."
 
 [[term]]
 id = "codex_cloud"
@@ -1518,7 +1518,7 @@ id = "linked_pc"
 canonical = "linked PC"
 kind = "dot_side"
 status = "defined"
-definition = "A PC linked to a Dot as one of its Dot computers. env --pc reaches it through the ChatGPT Desktop exec relay for status and info only."
+definition = "A PC linked to a Dot as one of its Dot computers. Use `env --pc` for status and info through the ChatGPT Desktop exec relay."
 owner = "openai_service"
 needs_all = ["dot", "pc"]
 relations = [{ type = "kind_of", target = "dot_computer" }]
@@ -1533,7 +1533,7 @@ id = "local_work"
 canonical = "Local Work"
 kind = "dot_side"
 status = "defined"
-definition = "The upstream feature that lets a Dot run tools on a Linux computer with no desktop app open, signed in as the same member (local-work serve, today computer serve)."
+definition = "This feature lets a Dot run tools on a Linux computer without opening the desktop app. Sign in as the same member. Use `local-work serve` (currently `computer serve`)."
 owner = "openai_service"
 needs_all = ["dot", "member"]
 relations = [{ type = "uses", target = "local_work_host" }]
@@ -1683,7 +1683,7 @@ id = "guest_bake"
 canonical = "guest bake"
 kind = "resource"
 status = "defined"
-definition = "A bake of a compute configuration that also installs the guest kit and its eight pinned inputs, so compute up can boot a guest (configuration update --configuration \"dot-bridge compute\" --guest-inbox DIR)."
+definition = "A compute configuration bake that installs the guest kit and its eight pinned inputs. This lets `compute up` boot a guest. Run `configuration update --configuration \"dot-bridge compute\" --guest-inbox DIR`."
 owner = "dot_bridge"
 needs_all = ["compute_configuration", "guest_kit"]
 relations = [{ type = "kind_of", target = "bake" }]
@@ -1710,7 +1710,7 @@ id = "draft"
 canonical = "draft"
 kind = "resource"
 status = "defined"
-definition = "An onboarding draft with no thread (`start_thread` false), so no Dot worker and no model turn can run in it. env start --draft and compute up create drafts (lease class draft). It needs a verified owned configuration with no current upstream draft, a free draft slot, a reachable backend-api and a complete Dot computer list: the bridge reads the member's computer inventory before every draft and refuses an incomplete or ambiguous list."
+definition = "With `start_thread` false, a draft has no thread, Dot worker or model turn. Both `env start --draft` and `compute up` create leases of class `draft`. A draft needs a verified owned configuration with no current upstream draft and a free draft slot. The bridge needs a reachable backend-api. Before every draft, it reads the member's Dot computer inventory and refuses an incomplete or ambiguous list."
 owner = "openai_service"
 needs_all = ["configuration", "backend_api", "dot_computer"]
 needs_free = ["draft_slot"]
@@ -1727,7 +1727,7 @@ id = "build_draft"
 canonical = "build draft"
 kind = "resource"
 status = "defined"
-definition = "An onboarding draft with a thread, made by a bake. Like a draft it is held by a lease and occupies the configuration's draft slot, so no draft can start on that configuration during a bake. Lease class build_draft, never draft (RT-14)."
+definition = "A bake creates this onboarding draft with a thread. A lease holds it in the configuration's draft slot. No other draft can start there during the bake. The lease class is `build_draft` (RT-14)."
 owner = "openai_service"
 needs_all = ["configuration"]
 needs_free = ["draft_slot"]
@@ -1743,7 +1743,7 @@ id = "container"
 canonical = "container"
 kind = "resource"
 status = "defined"
-definition = "The platform's Linux sandbox of a fork or an onboarding draft (upstream `environment_id`, prefix `ccarenv_`). We call it the container. Its isolation technology is not documented, and it has no lifetime guarantee. /workspace inside it survives restarts until the fork or draft is deleted (operator ruling, DESIGN.md:236)."
+definition = "The platform's Linux sandbox of a fork or an onboarding draft (upstream `environment_id`, prefix `ccarenv_`). We call it the container. Its isolation technology is not documented, and it has no lifetime guarantee. Files in `/workspace` survive restarts until the fork or draft is deleted (operator ruling, DESIGN.md:236)."
 owner = "openai_service"
 needs_all = []
 needs_any = [["fork", "onboarding_draft"]]
@@ -1811,7 +1811,7 @@ owner = "dot_bridge"
 needs_all = ["guest"]
 relations = [{ type = "part_of", target = "guest" }]
 forms = { prose = "guest name", json_field = "guest_name", format = "<cpus>v<ram>g<disk>d-<kind>-<YYYYMMDDHHMMSSmmm>" }
-note = "Decision D05 (2026-12-19) drops the payer segment of the DESIGN.md:244-249 ruling. D guest_kit/sizing.py:47-48, 62 build names today; the recognizer D compute_session.py:360 (and compute_guest.py:290-291) accepts only dots-draft names, narrower than what the planner makes: fix it with RN-0915. Decision D06: lease handle, guest name and SSH host alias are three forms one positional LEASE accepts."
+note = "Decision D05 drops the payer segment of the DESIGN.md:244-249 ruling. D guest_kit/sizing.py:47-48, 62 build names today. The recognizer D compute_session.py:360 (and compute_guest.py:290-291) accepts only dots-draft names, narrower than what the planner makes. Fix it with RN-0915. Decision D06: lease handle, guest name and SSH host alias are three forms one positional LEASE accepts."
 
 [[term]]
 id = "ssh_host_alias"
@@ -1918,7 +1918,7 @@ id = "numbered_configuration"
 canonical = "numbered configuration"
 kind = "resource"
 status = "defined"
-definition = "An extra configuration with a number in its name, created to get one more draft slot: worker configurations named 'dot-bridge vm-pool N' (configuration add --count N, today `cloudenv pool add`) and compute configurations named 'dot-bridge compute N'. Existing names are recognized forever."
+definition = "An extra configuration with a numbered name adds a draft slot. Worker configurations use 'dot-bridge vm-pool N'. Create them with `configuration add --count N` (currently `cloudenv pool add`). Compute configurations use 'dot-bridge compute N'. Existing names remain valid."
 owner = "openai_service"
 needs_all = ["configuration"]
 relations = [{ type = "kind_of", target = "configuration" }]
@@ -1930,7 +1930,7 @@ id = "lease_sshd"
 canonical = "lease sshd"
 kind = "resource"
 status = "defined"
-definition = "The OpenSSH daemon each compute lease starts in the container as the agent login, on a loopback port, key-only, with a per-lease host key pinned before READY. It sets DisableForwarding, so it cannot carry a reverse forward."
+definition = "Each compute lease starts this OpenSSH daemon in the container as the agent login. It listens on loopback and accepts keys only. Admission pins the per-lease host key before READY. DisableForwarding prevents a reverse forward."
 owner = "dot_bridge"
 needs_all = ["compute_lease"]
 relations = [{ type = "runs_in", target = "container" }]
@@ -2043,11 +2043,11 @@ canonical = "container fork slot"
 kind = "bridge_record"
 status = "defined"
 scope = "bridge"
-definition = "Bridge limit: one fork with a container at a time per workspace today (per member after fix #5), counted only among the profiles of one Windows user on this PC. Container Dot workers and no-turn forks share it. Service behaviour measured 2026-12-19: 2 forks per member and 4 at once ran with no refusal."
+definition = "The bridge allows one container fork at a time per workspace across profiles of one Windows user on this PC. Fix #5 proposes one per member. Container Dot workers and no-turn forks share the slot. See the measured service behaviour below."
 owner = "dot_bridge"
 needs_all = ["shared_state", "workspace"]
 relations = [{ type = "guards", target = "no_turn_fork" }, { type = "kind_of", target = "slot" }]
-measured = "2026-12-19: 2 no-turn forks per member, 4 at once, no refusal (DOGF:93; FRIC:62-67). 2026-12-16: an ajam fork and a polaris fork together (V1-report.md:48)."
+measured = "DOGF:93 recorded 2 no-turn forks per member, 4 at once, no refusal (DOGF:93; FRIC:62-67). V1-report.md:48 recorded forks from two members together (V1-report.md:48)."
 forms = { prose = "container fork slot", json_field = "container_fork_slot", state_path = "~/.dot_bridge/slots/{workspace_digest}/fork/container-fork-slot.json" }
 banned = [
   { id = "B-container_fork_slot-1", pattern = '(?i)\b(managed|account) fork slots?\b|\bone managed fork per account\b|\bfork slot per account\b|\bmanaged fork per account\b', surfaces = ["@checked"], say = ["container_fork_slot"], check = "regex", enforce = "baseline" },
@@ -2061,11 +2061,11 @@ canonical = "draft slot"
 kind = "bridge_record"
 status = "defined"
 scope = "bridge"
-definition = "Bridge limit: one draft or build draft per configuration, in shared state. Service facts: two drafts did run together on one configuration (V1-report.md:6); a simultaneous create was refused with HTTP 409 (V1-report.md:22); the configuration record names one current draft. Numbered configurations add draft slots."
+definition = "The bridge reserves one slot per configuration for a draft or build draft in shared state. Two drafts ran together on one configuration (V1-report.md:6). A simultaneous create returned HTTP 409 (V1-report.md:22). The configuration record names one current draft. Numbered configurations add draft slots."
 owner = "dot_bridge"
 needs_all = ["shared_state", "configuration"]
 relations = [{ type = "guards", target = "draft" }, { type = "kind_of", target = "slot" }]
-measured = "V1-report.md:6, 22 (2026-12-16)."
+measured = "V1-report.md:6, 22."
 forms = { prose = "draft slot", state_path = "~/.dot_bridge/slots/{workspace_digest}/{configuration}/draft-slot.json" }
 note = "R cloud_worker_env.py:677-682; R env_access.py:1515-1531."
 
@@ -2164,7 +2164,7 @@ id = "core_checks"
 canonical = "core checks"
 kind = "bridge_record"
 status = "proposed"
-definition = "Proposal: the admission checks every compute lease needs, whatever runs in it: R1 identity, R2 SSH and data, R3 tmux, R4 base commands (including tmux and nc), R6 clock and network, R7 privileges, R8 remaining life, and the guest_tls checks for base clients."
+definition = "Proposed admission checks for every compute lease. R1 checks identity, R2 SSH and data, R3 tmux, and R4 base commands including tmux and nc. R6 checks the clock and network, R7 privileges and R8 remaining life. The guest_tls checks cover base clients."
 owner = "dot_bridge"
 needs_all = ["admission"]
 relations = [{ type = "part_of", target = "admission" }]
@@ -2175,7 +2175,7 @@ id = "tool_checks"
 canonical = "tool checks"
 kind = "bridge_record"
 status = "proposed"
-definition = "Proposal, not built: R5 agent CLIs and the agent-CLI clients of guest_tls (`node`, `uv` and the like) become tool checks, required only for a lease meant for a guest agent or an attached worker. No check is removed; each keeps its evidence."
+definition = "Proposed checks for leases intended for a guest agent or attached worker. They cover R5 agent CLIs and the agent clients of guest_tls, including `node` and `uv`. Each check keeps its evidence."
 owner = "dot_bridge"
 needs_all = ["admission"]
 relations = [{ type = "part_of", target = "admission" }]
@@ -2287,7 +2287,7 @@ id = "dot_worker"
 canonical = "Dot worker"
 kind = "actor"
 status = "defined"
-definition = "A Dot thread that the bridge drives to run model turns on Dot credits. Usually a fork of a source thread (worker strategies fork, fork_full); it can also be a Dot thread created directly (prewarm_dot, opt-in, no source thread needed) or the source thread used in place (source_in_place, disabled by default, reported as dot_worker_shared). Only the fork strategies need a source thread and take a fork creation slot. The MCP server, an MCP endpoint and a gateway create Dot workers, and so do the CLI commands workers probe, doctor --live, mcp-probe --spawn and acceptance --live. Its worker tools are none, container or pc_readonly."
+definition = "A bridge-driven Dot thread runs model turns on Dot credits with worker tools none, container or pc_readonly. Only the usual source-thread strategies, `fork` and `fork_full`, take a fork creation slot. The opt-in strategy `prewarm_dot` creates a thread directly without a source. The disabled-by-default `source_in_place` uses the source thread itself and reports `dot_worker_shared`. MCP servers, MCP endpoints and gateways can create workers, as can `workers probe`, `doctor --live`, `mcp-probe --spawn` and `acceptance --live`."
 owner = "dot_bridge"
 needs_all = ["profile", "dot"]
 needs_free = ["fork_creation_slot"]
@@ -2518,7 +2518,7 @@ id = "env_access"
 canonical = "env access"
 kind = "compute"
 status = "defined"
-definition = "No-model command access to a lease, a container Dot worker, the Dot cloud computer or (status and info only) a linked PC: the env command family and the env_* MCP tools. Every call is audited locally (env history). It uses the exec channel, or the ChatGPT Desktop exec relay for a linked PC. env is short for env access, never for anything else."
+definition = "The `env` commands and `env_*` MCP tools operate without a model call. They reach a lease, a container Dot worker or the Dot cloud computer over the exec channel. On a linked PC, the ChatGPT Desktop exec relay supports status and info only. Each call appears in local `env history`. The abbreviation env means env access."
 owner = "dot_bridge"
 needs_all = []
 needs_any = [["lease", "dot_worker", "dot_cloud_computer", "linked_pc"]]
@@ -2548,7 +2548,7 @@ id = "pc_agent"
 canonical = "PC agent"
 kind = "compute"
 status = "defined"
-definition = "Your agent on the PC (Claude Code, Codex CLI and their native subagents) driving a lease from outside, one SSH round trip or env access call per command. It uses no Dot worker only when its model provider is not a gateway on turn route dot_worker."
+definition = "Claude Code, Codex CLI or a native subagent running on the PC can drive a lease from outside. Each command takes one SSH round trip or env access call. A model provider using gateway turn route `dot_worker` uses a Dot worker."
 owner = "operator"
 needs_all = ["agent"]
 needs_any = [["compute_lease", "env_access", "tailscale_ssh_access"]]
@@ -2575,7 +2575,7 @@ id = "attached_worker"
 canonical = "attached worker"
 kind = "compute"
 status = "planned"
-definition = "Planned: a Dot worker owned by or lent to a compute lease that works inside its guest (DESIGN increments 3 and 4, 0.2.x). compute up --agent and --fork are not built."
+definition = "Planned Dot worker owned by or lent to a compute lease. It works inside the guest (DESIGN increments 3 and 4, 0.2.x). The planned options are `compute up --agent` and `--fork`."
 owner = "dot_bridge"
 needs_all = ["dot_worker", "guest"]
 relations = [{ type = "kind_of", target = "dot_worker" }, { type = "kind_of", target = "drive_pattern" }]
@@ -2604,7 +2604,7 @@ id = "mcp_server"
 canonical = "MCP server"
 kind = "serving"
 status = "defined"
-definition = "dot_bridge mcp: a stdio process that offers MCP tools (tool sets workers, full and compute) to one client, for one profile by default; --allow-cross-profile and the per-call profile field widen it."
+definition = "The `dot_bridge mcp` stdio process offers MCP tools to one client. Tool sets are workers, full and compute. The default scope is one profile. Use `--allow-cross-profile` and the per-call profile field to widen it."
 owner = "dot_bridge"
 needs_all = ["profile"]
 relations = [{ type = "serves", target = "tool_set" }]
@@ -2641,7 +2641,7 @@ id = "mcp_entry"
 canonical = "MCP entry"
 kind = "serving"
 status = "defined"
-definition = "An entry in a client's settings that starts the MCP server or points at an MCP endpoint (the Codex CLI table `[mcp_servers.dot_bridge]`, Claude Code settings). install-mcp writes it."
+definition = "Client settings that start an MCP server or point to an MCP endpoint. Examples include the Codex CLI table `[mcp_servers.dot_bridge]` and Claude Code settings. Use `install-mcp` to write the entry."
 owner = "codex_cli"
 needs_all = []
 needs_any = [["mcp_server", "mcp_endpoint"]]
@@ -2664,7 +2664,7 @@ id = "gateway"
 canonical = "gateway"
 kind = "serving"
 status = "defined"
-definition = "A running dot_bridge serve: an HTTP server with a model API at /v1 (Responses, Chat Completions, Anthropic Messages) and an MCP endpoint at /mcp. Its turn route decides who answers and pays. It can also have file roots."
+definition = "The HTTP server started by `dot_bridge serve`. Its model API at `/v1` supports Responses, Chat Completions and Anthropic Messages. Its MCP endpoint is `/mcp`. The turn route determines who answers and pays. The gateway can also have file roots."
 owner = "dot_bridge"
 needs_all = ["profile"]
 relations = [{ type = "has", target = "mcp_endpoint" }]
@@ -2695,7 +2695,7 @@ id = "forwarded_gateway"
 canonical = "forwarded gateway"
 kind = "serving"
 status = "defined"
-definition = "A fresh gateway on the PC that a remote host reaches through a forward relay and a reverse forward. forwarded-gateway plan (today `remote-mcp`) prints the plan; it never touches the profile gateway. The plan also wires the remote host's model provider, and runs on turn route dot_worker with tool set workers by default."
+definition = "A new gateway on the PC that a remote host reaches through a forward relay and reverse forward. Use `forwarded-gateway plan` (currently `remote-mcp`) to print the plan. The profile gateway stays untouched. The plan wires the remote host's model provider. It defaults to turn route dot_worker and tool set workers."
 owner = "dot_bridge"
 needs_all = ["gateway", "forward_relay", "reverse_forward", "remote_host"]
 relations = [{ type = "kind_of", target = "gateway" }]
@@ -2711,7 +2711,7 @@ id = "container_model_alias"
 canonical = "container model alias"
 kind = "serving"
 status = "defined"
-definition = "A model name <slug>-cloud that a gateway lists in /v1/codex/models: the same model run as a container Dot worker (worker tools container), on Dot credits. serve --expose-cloud-models adds them. It is a second way to choose worker tools container; the older <slug>@cloud suffix also works. Nothing about Codex Cloud."
+definition = "The gateway lists `<slug>-cloud` in `/v1/codex/models` when started with `serve --expose-cloud-models`. The alias runs the same model as a container Dot worker on Dot credits. It selects worker tools container, as does the older `<slug>@cloud` suffix. It has no connection to Codex Cloud."
 owner = "dot_bridge"
 needs_all = ["gateway"]
 relations = [{ type = "uses", target = "worker_tools" }, { type = "pays_with", target = "dot_credits" }]
@@ -2735,7 +2735,7 @@ id = "model_provider"
 canonical = "model provider"
 kind = "serving"
 status = "defined"
-definition = "An entry in a client's settings that sends the client's model calls somewhere: to a gateway's /v1 (the Codex CLI table `[model_providers.dot_bridge]`, Claude Code settings), or to the client's built-in OpenAI model provider. use bridge|openai and cg_profile model-provider switch it."
+definition = "Client settings that direct model calls to a gateway's `/v1` or the built-in OpenAI model provider. The settings live in the Codex CLI table `[model_providers.dot_bridge]` or Claude Code settings. Switch model providers with `use bridge|openai` or `cg_profile model-provider`."
 owner = "codex_cli"
 needs_all = ["gateway"]
 relations = [{ type = "configures", target = "gateway" }]
@@ -2749,7 +2749,7 @@ id = "profile_pool"
 canonical = "profile pool"
 kind = "serving"
 status = "defined"
-definition = "A consented set of profiles one gateway may use to create Dot workers. Two kinds: member (profiles signed in as distinct members of one workspace; what profile-pool create writes) and workspace (profiles in distinct workspaces; hand-written profile pool files). Both stay."
+definition = "A set of profiles one gateway has consent to use for creating Dot workers. Member profile pools contain distinct members of one workspace. Use `profile-pool create` to write it. Workspace profile pools use hand-written profile pool files for profiles in distinct workspaces. Both kinds remain supported."
 owner = "dot_bridge"
 needs_all = ["profile", "gateway"]
 relations = [{ type = "contains", target = "profile" }]
@@ -2795,7 +2795,7 @@ id = "desktop_auth_mode"
 canonical = "ChatGPT Desktop auth mode"
 kind = "serving"
 status = "defined"
-definition = "How ChatGPT Desktop authenticates to its profile gateway: own_token (default; turns Remote Control off) or signed_in (its own ChatGPT sign-in). cg_profile model-provider PROFILE bridge -OwnToken|-SignedIn chooses it."
+definition = "ChatGPT Desktop uses this mode to authenticate to its profile gateway. The default, `own_token`, turns Remote Control off. With `signed_in`, ChatGPT Desktop uses its own ChatGPT sign-in. Select the mode with `cg_profile model-provider PROFILE bridge -OwnToken|-SignedIn`."
 owner = "codex_cli"
 needs_all = ["profile_gateway"]
 relations = [{ type = "part_of", target = "profile_gateway" }]
@@ -2825,7 +2825,7 @@ id = "ssh_route"
 canonical = "SSH route"
 kind = "network"
 status = "defined"
-definition = "How SSH bytes reach a compute lease's sshd: portal (default), tailnet (guest mode, when a guest node exists), rendezvous (opt-in bulk route, c10a), tunnel (reserved). auto is the selection policy, not an SSH route. READY needs portal verified."
+definition = "SSH reaches the compute lease's sshd through portal by default. Tailnet needs a guest node in guest mode. On c10a, rendezvous supports opt-in bulk transfer, while tunnel is reserved. The `auto` selection policy chooses an SSH route. READY requires a verified portal."
 owner = "dot_bridge"
 needs_all = ["compute_lease"]
 relations = [{ type = "reached_through", target = "owner_portal" }]
@@ -2952,7 +2952,7 @@ id = "guest_node"
 canonical = "guest node"
 kind = "network"
 status = "defined"
-definition = "The guest's own tagged tailnet node, named by the guest name: ephemeral by default when a tailnet credential is configured, persistent with --persistent-tailnet (the ruled default, not yet the code default). compute down deletes it and verifies it is gone."
+definition = "The guest's tagged tailnet node takes the guest name. With a tailnet credential, it defaults to ephemeral. Use `--persistent-tailnet` for persistence. The ruling selects persistence as the future default. Run `compute down` to delete the guest node and verify removal."
 owner = "tailscale"
 needs_all = ["guest", "tailnet"]
 relations = [{ type = "kind_of", target = "tailnet_node" }]
@@ -3049,7 +3049,7 @@ items = [
 items = [
   { a = "workspace", b = "member", why = "A workspace contains members; the auth account_id is the workspace id, not a member id." },
   { a = "workspace", b = "profile", why = "A profile is a local identity; several profiles can sign in to one workspace." },
-  { a = "member", b = "profile", why = "A profile signs in as a member; two profiles can be two members of one workspace (ajam, polaris)." },
+  { a = "member", b = "profile", why = "A profile signs in as a member; two profiles can be two members of one workspace." },
   { a = "member", b = "assignment", why = "A batch unit is an assignment, never a member." },
   { a = "member", b = "operator", why = "The operator is the human; a member is a ChatGPT user." },
   { a = "workspace", b = "dot_cloud_computer", why = "The Dot cloud computer was called the Dot workspace." },
@@ -3517,14 +3517,14 @@ items = [
   # G01: text only. The full list of help strings is CLI-HELP-AUDIT.md; these rows carry the cross-surface ones.
   { id = "RN-0101", group = "G01", term = "compute", surface = "cli_help", from = ["Inspect compute owned by this profile."], to = ["List this profile's leases and the other cloud resources and bridge records it can see.", "Create, reach, inspect and remove compute leases: drafts with a guest by default. They run no model turn, so no model tokens; container time against a quota is not measured."], split = true, status = "proposed", note = "True per release line (RT-06): the released line's compute has only ls (R cli.py:513-517), so it gets the first text; the compute line (D cli.py:514-592) gets the second. Turns on rule credits_statement for the compute line." },
   { id = "RN-0102", group = "G01", term = "container_fork_slot", surface = "cli_help", from = ["Profiles share one managed fork per account."], to = ["Bridge limit: one container fork at a time per workspace on this Windows user; the profile gate also applies."], status = "proposed", note = "R cli.py:1326-1327. Truthful before fix #5." },
-  { id = "RN-0103", group = "G01", term = "container_fork_slot", surface = "prose", from = ["The bridge reserves one managed fork slot per account. All its profiles share it."], to = ["Bridge limit: one container fork at a time per workspace, among the profiles of one Windows user on this PC. Measured 2026-12-19: the service ran 2 forks per member and 4 at once."], status = "proposed", note = "R README:1086; R cloud_env.py:12; R recipes.py:302." },
+  { id = "RN-0103", group = "G01", term = "container_fork_slot", surface = "prose", from = ["The bridge reserves one managed fork slot per account. All its profiles share it."], to = ["Bridge limit: one container fork at a time per workspace, among the profiles of one Windows user on this PC. MEASURED (DOGF:93): the service ran 2 forks per member and 4 at once."], status = "proposed", note = "R README:1086; R cloud_env.py:12; R recipes.py:302." },
   { id = "RN-0104", group = "G01", term = "spawn", surface = "mcp_text", from = ["For Dot delegation only."], to = ["For Dot workers, and Codex workers when this server allows Codex credits."], status = "proposed", note = "R agent_spec.py:586. Full text: [shared_texts] server_instructions_workers." },
   { id = "RN-0105", group = "G01", term = "fork_creation_slot", surface = "mcp_text", from = ["2 forks/profile across processes."], to = ["Bridge limit: 2 fork creations at once per profile across processes (DOT_BRIDGE_FORK_CONCURRENCY)."], status = "proposed", note = "R agent_spec.py:593." },
   { id = "RN-0106", group = "G01", term = "mcp_session", surface = "mcp_text", from = ["agent_list: 8 running workers max."], to = ["Bridge limit: 8 running workers per MCP session (fixed)."], status = "proposed", note = "R agent_spec.py:592; IA H71." },
-  { id = "RN-0107", group = "G01", term = "chatgpt_desktop", surface = "cli_help", from = ["Codex app", "Dot Desktop", "Codex Desktop"], to = ["ChatGPT Desktop", "ChatGPT Desktop", "ChatGPT Desktop"], status = "proposed", note = "Text only (decision D03). R and D carry 6, 3 and 24 hits in src and README, for example R cli.py:1356 ('Dot Desktop API'), 1420; R cloud_worker_env.py:777-808 ('in the Codex app'); R acceptance.py:7, 508." },
+  { id = "RN-0107", group = "G01", term = "chatgpt_desktop", surface = "cli_help", from = ["Codex app", "Dot Desktop", "Codex Desktop"], to = ["ChatGPT Desktop", "ChatGPT Desktop", "ChatGPT Desktop"], status = "proposed", note = "Text only (decision D03). R and D carry 6, 3 and 24 hits in src and README. Examples include R cli.py:1356 ('Dot Desktop API'), 1420; R cloud_worker_env.py:777-808 ('in the Codex app'); R acceptance.py:7, 508." },
 
   # G02: MCP tools and fields.
-  { id = "RN-0201", group = "G02", term = "worker", surface = "mcp_tool", from = ["agent_adopt", "agent_close", "agent_list", "agent_result", "agent_send", "agent_spawn", "agent_wait"], to = ["worker_adopt", "worker_close", "worker_list", "worker_result", "worker_send", "worker_spawn", "worker_wait"], status = "confirmed", note = "Decision D01, approved 2026-12-19. Old names dropped, no aliases. Use the spelling in the MCP dispatch table only. The test helper remains independent." },
+  { id = "RN-0201", group = "G02", term = "worker", surface = "mcp_tool", from = ["agent_adopt", "agent_close", "agent_list", "agent_result", "agent_send", "agent_spawn", "agent_wait"], to = ["worker_adopt", "worker_close", "worker_list", "worker_result", "worker_send", "worker_spawn", "worker_wait"], status = "confirmed", note = "Decision D01, approved in round 6. Old names dropped, no aliases. Use the spelling in the MCP dispatch table only. The test helper remains independent." },
   { id = "RN-0202", group = "G02", term = "bridge_limit", surface = "mcp_tool", from = ["agent_capabilities"], to = ["bridge_capabilities"], status = "confirmed", note = "Decision D01. It reports the server's roots, credits, slots and limits." },
   { id = "RN-0203", group = "G02", term = "tool_set", surface = "cli_name", from = ["--tool-set agents", "--mcp-tool-set agents"], to = ["--tool-set workers", "--mcp-tool-set workers"], status = "confirmed", note = "Decision D01." },
   { id = "RN-0204", group = "G02", term = "turn_route", surface = "mcp_field", from = ["agent_spawn backend=dots", "agent_spawn backend=codex"], to = ["worker_spawn turn_route=dot_worker", "worker_spawn turn_route=codex_worker"], status = "proposed" },
@@ -3550,7 +3550,7 @@ items = [
   { id = "RN-0305", group = "G03", term = "lease", surface = "error_code", from = ["cloud_env_expired"], to = ["lease_ended", "worker_container_ended", "container_ended"], split = true, status = "proposed", requires = ["error-site-audit"], note = "lease_ended: bridge lease rows only (missing row, wrong owner process, lease not running; R env_access.py:1258-1264). worker_container_ended: a container Dot worker's container is gone or released (R env_access.py:388-392; mcp_stdio.py:2360-2364; agents.py:2141; result_files.py:1232); recovery is to spawn the worker again, not to start a lease. container_ended: the service stopped the container (R env_access.py:1384-1386) or said 'lease has expired' (needle, R errors.py:574-575)." },
   { id = "RN-0306", group = "G03", term = "container", surface = "error_code", from = ["environment_not_found", "environment_not_ready"], to = ["dot_computer_not_found", "container_not_ready"], status = "proposed", requires = ["error-site-audit"], note = "environment_not_found is raised only when no Dot cloud computer or linked PC is listed (R cloud_env.py:488-492), so it names the Dot computer, not a container (RT-01). container_not_ready: R env_access.py:406, 1583; mcp_stdio.py:2381. Keep details.reason under tailnet_unavailable and introduce the top-level code only at its mapped sites." },
   { id = "RN-0307", group = "G03", term = "worker_tools", surface = "error_code", from = ["environment_unsupported"], to = ["worker_tools_unsupported", "env_target_unsupported", "configuration_error"], split = true, status = "proposed", requires = ["error-site-audit"], note = "Use configuration_error for a supported pc_readonly choice with a missing or invalid root. worker_tools_unsupported: the environment= worker choice (R agent_spec.py:221; cloud_env.py:83; pool.py:387). env_target_unsupported: env exec, read and write on --pc (R env_access.py:544-545) and a worker thread that holds only the PC relay or the Dot cloud computer (R env_access.py:467-471)." },
-  { id = "RN-0308", group = "G03", term = "lease", surface = "error_code", from = ["environment_unverified"], to = ["slot_scope_unverified", "slot_scope_changed", "lease_owner_unverified", "container_unverified", "dot_computer_list_incomplete", "worker_container_unverified", "configuration_error", "validation_error", "admission_incomplete", "admission_observation_changed", "admission_refusal_unverified", "admission_revision_changed", "admission_session_changed", "admission_ticket_invalid", "compute_checkpoint_archive_damaged", "compute_checkpoint_collection_failed", "compute_checkpoint_digest_mismatch", "compute_checkpoint_directory_unprotected", "compute_checkpoint_home_unverified", "compute_checkpoint_part_incomplete", "compute_checkpoint_payload_invalid", "compute_checkpoint_range_failed", "compute_checkpoint_range_incomplete", "compute_checkpoint_receipt_invalid", "compute_path_forbidden", "configuration_ca_incomplete", "configuration_ca_unverified", "configuration_draft_changed", "configuration_draft_still_referenced", "configuration_input_digest_mismatch", "configuration_manifest_unverified", "configuration_owner_changed", "configuration_publication_changed", "configuration_recipe_changed", "configuration_snapshot_binding_changed", "configuration_staging_failed", "container_replaced", "env_preflight_unverified", "guest_allocation_invalid", "guest_boot_unverified", "guest_ca_pin_changed", "guest_ca_unverified", "guest_capacity_changed", "guest_clock_sample_inconclusive", "guest_clock_session_failed", "guest_clock_skew", "guest_home_unverified", "guest_host_key_conflict", "guest_identity_changed", "guest_identity_invalid", "guest_kit_command_failed", "guest_kit_response_invalid", "guest_listener_changed", "guest_listener_unverified", "guest_mode_required", "guest_name_ambiguous", "guest_name_invalid", "guest_name_not_found", "guest_probe_cleanup_failed", "guest_proxy_unverified", "guest_tls_unverified", "guest_tmux_attach_failed", "guest_tmux_start_failed", "guest_tmux_workload_changed", "guest_tool_version_unverified", "guest_tools_unverified", "guest_workspace_setup_failed", "lease_alias_invalid", "lease_allocation_time_invalid", "lease_binding_unverified", "lease_checkpoint_unavailable", "lease_cleanup_generation_changed", "lease_cleanup_pending", "lease_client_identity_unprotected", "lease_client_identity_unverified", "lease_command_failed", "lease_daemon_identity_unverified", "lease_daemon_key_changed", "lease_daemon_key_unverified", "lease_daemon_process_unverified", "lease_deadline_invalid", "lease_ended", "lease_generation_changed", "lease_grant_invalid", "lease_host_binding_changed", "lease_identity_cleanup_unverified", "lease_identity_directory_unprotected", "lease_identity_layout_invalid", "lease_launch_request_missing", "lease_lifetime_insufficient", "lease_listener_port_invalid", "lease_listener_unverified", "lease_observation_changed", "lease_receipt_invalid", "lease_ssh_identity_changed", "lease_state_changed", "lease_ttl_invalid", "slot_release_unconfirmed", "slot_hold_changed", "ssh_route_alias_invalid", "ssh_route_command_failed", "ssh_route_credentials_invalid", "ssh_route_download_unverified", "ssh_route_expiry_invalid", "ssh_route_export_unverified", "ssh_route_frame_invalid", "ssh_route_guest_portal_failed", "ssh_route_handle_invalid", "ssh_route_host_key_changed", "ssh_route_host_key_conflict", "ssh_route_host_listener_unverified", "ssh_route_host_login_failed", "ssh_route_host_probe_failed", "ssh_route_key_invalid", "ssh_route_key_refusal_unverified", "ssh_route_login_failed", "ssh_route_login_user_changed", "ssh_route_nonce_unverified", "ssh_route_not_enabled", "ssh_route_pin_alias_invalid", "ssh_route_pin_file_invalid", "ssh_route_pin_path_invalid", "ssh_route_portal_key_changed", "ssh_route_portal_not_ready", "ssh_route_portal_origin_changed", "ssh_route_portal_preflight_refused", "ssh_route_portal_token_invalid", "ssh_route_portal_unverified", "ssh_route_positive_control_failed", "ssh_route_revocation_origin_changed", "ssh_route_revocation_pending", "ssh_route_unverified", "ssh_route_upload_unverified", "ssh_route_wrong_key_accepted", "tailnet_capabilities_unverified", "tailnet_device_binding_changed", "tailnet_device_receipt_missing", "tailnet_device_removal_unverified", "tailnet_device_unverified", "tailnet_enrollment_pending", "tailnet_enrollment_unverified", "tailnet_file_receipt_invalid", "tailnet_guest_command_failed", "tailnet_guest_not_ready", "tailnet_guest_status_unverified", "tailnet_hostname_conflict", "tailnet_install_pin_changed", "tailnet_node_changed", "tailnet_node_unverified", "tailnet_peer_address_invalid", "tailnet_peer_changed", "tailnet_peer_status_unverified"], split = true, status = "proposed", requires = ["error-site-audit"], note = "The per-site decisions below distinguish operator input validation and configuration repair from proof failures. Retain separate recovery metadata when reusing validation_error and configuration_error. 57 raise sites in R (count 2026-12-19). Cannot verify compute account (R container_lock.py:70); compute account changed (R env_access.py:1206-1209); lease owner unverified (R env_access.py:1274-1275); receipt and live checks (D compute_*); computer inventory incomplete or ambiguous (R cloud_env.py:472-494; R env_access.py:986-1012, 1027, 1032) -> dot_computer_list_incomplete; container Dot worker attachment checks (R env_access.py:345-467) -> worker_container_unverified. Keep the detail field of compute-dogfood a4c2219e on every compute verb." },
+  { id = "RN-0308", group = "G03", term = "lease", surface = "error_code", from = ["environment_unverified"], to = ["slot_scope_unverified", "slot_scope_changed", "lease_owner_unverified", "container_unverified", "dot_computer_list_incomplete", "worker_container_unverified", "configuration_error", "validation_error", "admission_incomplete", "admission_observation_changed", "admission_refusal_unverified", "admission_revision_changed", "admission_session_changed", "admission_ticket_invalid", "compute_checkpoint_archive_damaged", "compute_checkpoint_collection_failed", "compute_checkpoint_digest_mismatch", "compute_checkpoint_directory_unprotected", "compute_checkpoint_home_unverified", "compute_checkpoint_part_incomplete", "compute_checkpoint_payload_invalid", "compute_checkpoint_range_failed", "compute_checkpoint_range_incomplete", "compute_checkpoint_receipt_invalid", "compute_path_forbidden", "configuration_ca_incomplete", "configuration_ca_unverified", "configuration_draft_changed", "configuration_draft_still_referenced", "configuration_input_digest_mismatch", "configuration_manifest_unverified", "configuration_owner_changed", "configuration_publication_changed", "configuration_recipe_changed", "configuration_snapshot_binding_changed", "configuration_staging_failed", "container_replaced", "env_preflight_unverified", "guest_allocation_invalid", "guest_boot_unverified", "guest_ca_pin_changed", "guest_ca_unverified", "guest_capacity_changed", "guest_clock_sample_inconclusive", "guest_clock_session_failed", "guest_clock_skew", "guest_home_unverified", "guest_host_key_conflict", "guest_identity_changed", "guest_identity_invalid", "guest_kit_command_failed", "guest_kit_response_invalid", "guest_listener_changed", "guest_listener_unverified", "guest_mode_required", "guest_name_ambiguous", "guest_name_invalid", "guest_name_not_found", "guest_probe_cleanup_failed", "guest_proxy_unverified", "guest_tls_unverified", "guest_tmux_attach_failed", "guest_tmux_start_failed", "guest_tmux_workload_changed", "guest_tool_version_unverified", "guest_tools_unverified", "guest_workspace_setup_failed", "lease_alias_invalid", "lease_allocation_time_invalid", "lease_binding_unverified", "lease_checkpoint_unavailable", "lease_cleanup_generation_changed", "lease_cleanup_pending", "lease_client_identity_unprotected", "lease_client_identity_unverified", "lease_command_failed", "lease_daemon_identity_unverified", "lease_daemon_key_changed", "lease_daemon_key_unverified", "lease_daemon_process_unverified", "lease_deadline_invalid", "lease_ended", "lease_generation_changed", "lease_grant_invalid", "lease_host_binding_changed", "lease_identity_cleanup_unverified", "lease_identity_directory_unprotected", "lease_identity_layout_invalid", "lease_launch_request_missing", "lease_lifetime_insufficient", "lease_listener_port_invalid", "lease_listener_unverified", "lease_observation_changed", "lease_receipt_invalid", "lease_ssh_identity_changed", "lease_state_changed", "lease_ttl_invalid", "slot_release_unconfirmed", "slot_hold_changed", "ssh_route_alias_invalid", "ssh_route_command_failed", "ssh_route_credentials_invalid", "ssh_route_download_unverified", "ssh_route_expiry_invalid", "ssh_route_export_unverified", "ssh_route_frame_invalid", "ssh_route_guest_portal_failed", "ssh_route_handle_invalid", "ssh_route_host_key_changed", "ssh_route_host_key_conflict", "ssh_route_host_listener_unverified", "ssh_route_host_login_failed", "ssh_route_host_probe_failed", "ssh_route_key_invalid", "ssh_route_key_refusal_unverified", "ssh_route_login_failed", "ssh_route_login_user_changed", "ssh_route_nonce_unverified", "ssh_route_not_enabled", "ssh_route_pin_alias_invalid", "ssh_route_pin_file_invalid", "ssh_route_pin_path_invalid", "ssh_route_portal_key_changed", "ssh_route_portal_not_ready", "ssh_route_portal_origin_changed", "ssh_route_portal_preflight_refused", "ssh_route_portal_token_invalid", "ssh_route_portal_unverified", "ssh_route_positive_control_failed", "ssh_route_revocation_origin_changed", "ssh_route_revocation_pending", "ssh_route_unverified", "ssh_route_upload_unverified", "ssh_route_wrong_key_accepted", "tailnet_capabilities_unverified", "tailnet_device_binding_changed", "tailnet_device_receipt_missing", "tailnet_device_removal_unverified", "tailnet_device_unverified", "tailnet_enrollment_pending", "tailnet_enrollment_unverified", "tailnet_file_receipt_invalid", "tailnet_guest_command_failed", "tailnet_guest_not_ready", "tailnet_guest_status_unverified", "tailnet_hostname_conflict", "tailnet_install_pin_changed", "tailnet_node_changed", "tailnet_node_unverified", "tailnet_peer_address_invalid", "tailnet_peer_changed", "tailnet_peer_status_unverified"], split = true, status = "proposed", requires = ["error-site-audit"], note = "The per-site decisions below distinguish operator input validation and configuration repair from proof failures. Retain separate recovery metadata when reusing validation_error and configuration_error. 57 raise sites in R (count in round 6). Cannot verify compute account (R container_lock.py:70); compute account changed (R env_access.py:1206-1209); lease owner unverified (R env_access.py:1274-1275); receipt and live checks (D compute_*); computer inventory incomplete or ambiguous (R cloud_env.py:472-494; R env_access.py:986-1012, 1027, 1032) -> dot_computer_list_incomplete; container Dot worker attachment checks (R env_access.py:345-467) -> worker_container_unverified. Keep the detail field of compute-dogfood a4c2219e on every compute verb." },
   { id = "RN-0309", group = "G03", term = "container", surface = "error_code", from = ["environment_replaced"], to = ["container_replaced"], status = "proposed", requires = ["merge-020"] },
   { id = "RN-0310", group = "G03", term = "source_thread", surface = "error_code", from = ["worker_unavailable (env start: No Orbit source. Try --draft.)"], to = ["source_thread_missing (No usable source thread. Try env start --draft.)"], status = "proposed", note = "Only the env start raise site (R env_access.py:1324). worker_unavailable stays for real workers." },
   { id = "RN-0311", group = "G03", term = "room", surface = "error_code", from = ["orbit_daily_limit"], to = ["room_daily_limit"], status = "proposed", note = "Our code only; the upstream server_notice value orbit_daily_limit stays." },
@@ -3627,18 +3627,18 @@ items = [
   { id = "RN-0905", group = "G09", term = "lease_class", surface = "json_field", from = ["class (compute/1)"], to = ["lease_class"], status = "proposed", requires = ["merge-020"], note = "Merge with RN-0908. Derive lease_class from the old class and validate backend before removing it. Block contradictions." },
   { id = "RN-0906", group = "G09", term = "ssh_route", surface = "json_field", from = ["route_requested", "route_chosen", "route_reason", "routes"], to = ["ssh_route_requested", "ssh_route_chosen", "ssh_route_reason", "ssh_routes"], status = "proposed", requires = ["merge-020"], migration = "migrate_compute_records" },
   { id = "RN-0907", group = "G09", term = "ssh_target", surface = "json_field", from = ["execution_target=uml", "execution_target=container"], to = ["ssh_target=guest", "ssh_target=container"], status = "proposed", requires = ["merge-020"], migration = "migrate_compute_records" },
-  { id = "RN-0908", group = "G09", term = "lease_class", surface = "json_field", from = ["backend=cloud (compute/1)"], to = ["lease_class (draft or fork; both imply the old cloud value)"], merge = true, approved = true, status = "proposed", requires = ["merge-020"], note = "Decision D05 (one launch-path axis): backend=cloud carries nothing lease_class does not (draft and fork imply cloud; local_wsl implies local). Merge confirmed by the session 2026-12-19: the information stays, only the field name goes. Keep the class chosen by RN-0905. Never write the literal cloud over the launch class." },
+  { id = "RN-0908", group = "G09", term = "lease_class", surface = "json_field", from = ["backend=cloud (compute/1)"], to = ["lease_class (draft or fork; both imply the old cloud value)"], merge = true, approved = true, status = "proposed", requires = ["merge-020"], note = "Decision D05 (one launch-path axis): backend=cloud carries nothing lease_class does not (draft and fork imply cloud; local_wsl implies local). Merge confirmed by the session in round 6: the information stays, only the field name goes. Keep the class chosen by RN-0905. Never write the literal cloud over the launch class." },
   { id = "RN-0909", group = "G09", term = "container", surface = "json_field", from = ["host_plane"], to = ["container_ssh"], status = "proposed", requires = ["merge-020"], migration = "migrate_compute_records" },
   { id = "RN-0910", group = "G09", term = "tailnet_node", surface = "json_field", from = ["node"], to = ["tailnet_node"], status = "proposed", requires = ["merge-020"], migration = "migrate_compute_records", note = "Preserve tailnet_node inside changed as a reason value independently of the new object key." },
   { id = "RN-0911", group = "G09", term = "ssh_route", surface = "config_key", from = ["[dot_bridge.compute] bulk_route"], to = ["[dot_bridge.compute] bulk_ssh_route"], status = "proposed", requires = ["merge-020"], migration = "migrate_compute_config_bulk_route" },
-  { id = "RN-0912", group = "G09", term = "ssh_target", surface = "relay_protocol", from = ["X-Dot-Plane: host"], to = ["X-Dot-SSH-Target: container"], status = "proposed", requires = ["relay-rebake"], migration = "rebake_portal_relay_once", note = "No old-name support, and no manual step: update rebakes every compute configuration whose snapshot carries the old relay; compute up rebakes a configuration that is still stale before use, and refuses only when that rebake fails, naming the cause (session decision 2026-12-19, self-reconcile rule)." },
+  { id = "RN-0912", group = "G09", term = "ssh_target", surface = "relay_protocol", from = ["X-Dot-Plane: host"], to = ["X-Dot-SSH-Target: container"], status = "proposed", requires = ["relay-rebake"], migration = "rebake_portal_relay_once", note = "No old-name support, and no manual step: update rebakes every compute configuration whose snapshot carries the old relay; compute up rebakes a configuration that is still stale before use, and refuses only when that rebake fails, naming the cause (session decision in round 6, self-reconcile rule)." },
   { id = "RN-0913", group = "G09", term = "lease_class", surface = "cli_name", from = ["compute up --backend cloud|auto|local (planned)", "compute up --kind codex (planned)"], to = ["compute up --lease-class draft|auto|local_wsl", "compute up --lease-class codex_cloud_task"], status = "proposed", requires = ["increment-5", "increment-6"], note = "Planned flags in DESIGN.md:24, named before they are built. codex_cloud_task needs --allow-codex-credits." },
   { id = "RN-0914", group = "G09", term = "compute_lease", surface = "py_identifier", from = ["owned_compute.py", "member = row['compute']"], to = ["compute_inventory.py", "record = row['compute']"], status = "proposed", note = "Use record only in the compute row scope. Keep the unrelated journal local separate." },
   { id = "RN-0915", group = "G09", term = "guest_name", surface = "json_field", from = ["<cpus>v<ram>g<disk>d-<payer>-<kind>-<UTC ms> (payer dots|codex; kind draft|fork|cloud|wsl)"], to = ["<cpus>v<ram>g<disk>d-<kind>-<UTC ms> (kind draft|fork|codex-cloud-task|local-wsl)"], status = "proposed", requires = ["merge-020"], migration = "cleanup_paths_recognize_old_guest_names", note = "Decision D05: payer segment dropped (D guest_kit/sizing.py:47-48, 62). Only compute down, compute reap and env gc keep recognizing old names, so nothing is orphaned (names resolve to leases at D compute_lifecycle.py:375-380; nodes are deleted by recorded id, D compute_guest_tailnet.py:221-245, tailnet_worker.py:1355-1377, 1523-1600). Also fix the recognizer, which accepts only dots-draft (D compute_session.py:360; compute_guest.py:290-291)." },
   { id = "RN-0916", group = "G09", term = "lease", surface = "cli_name", from = ["compute ssh|attach|proxy|known-host|status|checkpoint|down|reap handle (positional)"], to = ["compute ssh|attach|proxy|known-host|status|checkpoint|down|reap LEASE (positional lease)"], status = "proposed", requires = ["merge-020"], note = "Decision D06, RT-22: LEASE accepts the lease handle env-<32 hex>, the guest name and NAME.dbr (D cli.py:544-589; compute_session.py:385-391)." },
 
   # G10: Dot family, local-work, recorder.
-  { id = "RN-1001", group = "G10", term = "dot", surface = "cli_name", from = ["list", "send", "read", "react", "mark-read", "upload", "download", "elicitation", "threads", "computers", "automations", "activity", "plugins", "watch"], to = ["dot list", "dot send", "dot read", "dot react", "dot mark-read", "dot upload", "dot download", "dot elicitation", "dot threads", "dot computers", "dot automations", "dot activity", "dot plugins", "dot watch"], status = "confirmed", note = "Decision D02, approved 2026-12-19. All verbs and options kept; old names dropped." },
+  { id = "RN-1001", group = "G10", term = "dot", surface = "cli_name", from = ["list", "send", "read", "react", "mark-read", "upload", "download", "elicitation", "threads", "computers", "automations", "activity", "plugins", "watch"], to = ["dot list", "dot send", "dot read", "dot react", "dot mark-read", "dot upload", "dot download", "dot elicitation", "dot threads", "dot computers", "dot automations", "dot activity", "dot plugins", "dot watch"], status = "confirmed", note = "Decision D02, approved in round 6. All verbs and options kept; old names dropped." },
   { id = "RN-1002", group = "G10", term = "dot_cloud_computer", surface = "cli_name", from = ["environment (status, wake, recreate)"], to = ["dot cloud-computer status|wake|recreate"], status = "confirmed" },
   { id = "RN-1003", group = "G10", term = "dot_runtime", surface = "cli_name", from = ["runtime pause|resume"], to = ["dot runtime pause|resume"], status = "confirmed" },
   { id = "RN-1004", group = "G10", term = "local_work", surface = "cli_name", from = ["computer"], to = ["local-work"], status = "proposed", note = "computer serve becomes local-work serve; every option kept." },
@@ -3871,21 +3871,21 @@ items = [
 
 [decisions]
 items = [
-  { id = "D01", question = "Rename the eight agent_* MCP tools to worker_* (agent_capabilities to bridge_capabilities) and tool set agents to workers?", proposal = "Yes: frees agent for your own agents.", decision = "Approved. Old names dropped, no aliases. Ships in 0.2.0 (G02).", decided = "operator, 2026-12-19", default = "Approved. Old names dropped, no aliases. Ships in 0.2.0 (G02).", affects = ["RN-0201", "RN-0202", "RN-0203"] },
-  { id = "D02", question = "Move the 14 top-level Dot commands, environment and runtime under dot?", proposal = "Yes: matches MCP dot_*.", decision = "Approved. Old names dropped, no aliases. Ships in 0.2.0 (G10).", decided = "operator, 2026-12-19", default = "Approved. Old names dropped, no aliases. Ships in 0.2.0 (G10).", affects = ["RN-1001", "RN-1002", "RN-1003"] },
-  { id = "D03", question = "Product name for the desktop app that cg_profile launches.", proposal = "One proper name.", decision = "ChatGPT Desktop. Banned: Codex Desktop, Codex app, Dot Desktop, bare Desktop. So ChatGPT Desktop auth mode, ChatGPT Desktop exec relay, ChatGPT Desktop agent.", decided = "operator, 2026-12-19", default = "ChatGPT Desktop. Banned: Codex Desktop, Codex app, Dot Desktop, bare Desktop. So ChatGPT Desktop auth mode, ChatGPT Desktop exec relay, ChatGPT Desktop agent.", affects = ["RN-0107", "RN-0710"] },
-  { id = "D04", question = "State migration for renamed state files, stored fields and saved cg_profile keys?", proposal = "Migrate in place with a backup.", decision = "One-time migration on update and on first start, idempotent, with a backup; afterwards the old names are gone. No reader kept for old names.", decided = "session default, 2026-12-19", default = "One-time migration on update and on first start, idempotent, with a backup; afterwards the old names are gone. No reader kept for old names.", affects = ["RN-1501", "RN-1502", "RN-1503", "RN-1504", "RN-1505", "RN-1506", "RN-1507", "RN-1508", "RN-1509", "RN-1510", "RN-0411", "RN-0504", "RN-1203", "RN-1606"] },
-  { id = "D05", question = "Capacity axis and guest-name payer segment (Q1, Q2)?", proposal = "Name the axis by launch path, not by product.", decision = "Lease class values draft, build_draft, fork, codex_cloud_task (planned), local_wsl (planned); no value says Dot. Guest names <cpus>v<ram>g<disk>d-<kind>-<UTC ms>, payer segment dropped. Each class states who pays at launch. Cleanup paths (down, reap, gc) still find old names; nothing else does.", decided = "operator, 2026-12-19", default = "Lease class values draft, build_draft, fork, codex_cloud_task (planned), local_wsl (planned); no value says Dot. Guest names <cpus>v<ram>g<disk>d-<kind>-<UTC ms>, payer segment dropped. Each class states who pays at launch. Cleanup paths (down, reap, gc) still find old names; nothing else does.", affects = ["RN-0803", "RN-0908", "RN-0913", "RN-0915"] },
-  { id = "D06", question = "Lease handle env-<32 hex>, guest name, NAME.dbr SSH host alias: confirm the three names and one positional?", proposal = "Confirm.", decision = "Confirmed. Every compute command takes all three through a positional named LEASE.", decided = "session default, 2026-12-19", default = "Confirmed. Every compute command takes all three through a positional named LEASE.", affects = ["RN-0916", "RN-1906"] },
-  { id = "D07", question = "Rename skill dot-bridge-cloud to dot-bridge-compute?", proposal = "Yes.", decision = "Yes.", decided = "session default, 2026-12-19", default = "Yes.", affects = ["RN-1701"] },
-  { id = "D08", question = "Alias merges: gateway --mode dots-only into room; cloud_env_offline into container_connecting; compute up --config and --config-name; cg_profile adopt into discover?", proposal = "Merge only true name duplicates after verifying identical behaviour.", decision = "Merged: dots-only (R gateway.py:56), compute up --config/--config-name (D cli.py:526), cg_profile adopt (CGP:142). Not merged: cloud_env_offline is not a duplicate and is split per raise site.", decided = "session default, 2026-12-19", default = "Merged: dots-only (R gateway.py:56), compute up --config/--config-name (D cli.py:526), cg_profile adopt (CGP:142). Not merged: cloud_env_offline is not a duplicate and is split per raise site.", affects = ["RN-0304", "RN-0406", "RN-0603", "RN-1605"] },
-  { id = "D09", question = "compute list keeps listing Dot workers, slots, configurations and gateways after leases. One command or two?", proposal = "One command.", decision = "One command with an honest first sentence; nothing removed.", decided = "session default, 2026-12-19", default = "One command with an honest first sentence; nothing removed.", affects = ["RN-0807"] },
-  { id = "D10", question = "Refused choices stay offered?", proposal = "Yes.", decision = "Yes: they stay offered and the help says why they are refused.", decided = "session default, 2026-12-19", default = "Yes: they stay offered and the help says why they are refused.", affects = ["RN-0404"] },
-  { id = "D11", question = "Compute-only first class (tool set compute, MCP env parity, compute exec, admission split)?", proposal = "Yes.", decision = "Yes, and R1-R3 of COMPUTE-ONLY.md are required 0.2.0 work.", decided = "session default, 2026-12-19", default = "Yes, and R1-R3 of COMPUTE-ONLY.md are required 0.2.0 work.", affects = ["RN-1902", "RN-1903", "RN-1905", "RN-1908"] },
-  { id = "D12", question = "Q3: may error codes split per raise site, even where that adds codes?", proposal = "Yes.", decision = "Yes.", decided = "session default, 2026-12-19", default = "Yes.", affects = ["RN-0301", "RN-0303", "RN-0304", "RN-0305", "RN-0306", "RN-0307", "RN-0308"] },
-  { id = "D13", question = "Q4: use builtin instead of use openai?", proposal = "Yes.", decision = "Yes: builtin replaces openai and covers each client's own provider.", decided = "session default, 2026-12-19", default = "Yes: builtin replaces openai and covers each client's own provider.", affects = ["RN-1106", "RN-1601"] },
-  { id = "D14", question = "Timing of help fixes and renames?", proposal = "Help truth first.", decision = "Help-truth fixes for today's commands ship as a 0.1.x patch (G01), true per release line. Every rename ships in 0.2.0 with the compute-only work.", decided = "operator, 2026-12-19", default = "Help-truth fixes for today's commands ship as a 0.1.x patch (G01), true per release line. Every rename ships in 0.2.0 with the compute-only work.", affects = ["RN-0101", "RN-0807"] },
-  { id = "D15", question = "Backward compatibility for old names?", proposal = "None.", decision = "No aliases, no legacy readers. Never remove a capability, fallback, route or redundant path; document each. State and saved keys migrate once.", decided = "operator, 2026-12-19", default = "No aliases, no legacy readers. Never remove a capability, fallback, route or redundant path; document each. State and saved keys migrate once.", affects = [] },
+  { id = "D01", question = "Rename the eight agent_* MCP tools to worker_* (agent_capabilities to bridge_capabilities) and tool set agents to workers?", proposal = "Yes: frees agent for your own agents.", decision = "Approved. Old names dropped, no aliases. Ships in 0.2.0 (G02).", decided = "operator", default = "Approved. Old names dropped, no aliases. Ships in 0.2.0 (G02).", affects = ["RN-0201", "RN-0202", "RN-0203"] },
+  { id = "D02", question = "Move the 14 top-level Dot commands, environment and runtime under dot?", proposal = "Yes: matches MCP dot_*.", decision = "Approved. Old names dropped, no aliases. Ships in 0.2.0 (G10).", decided = "operator", default = "Approved. Old names dropped, no aliases. Ships in 0.2.0 (G10).", affects = ["RN-1001", "RN-1002", "RN-1003"] },
+  { id = "D03", question = "Product name for the desktop app that cg_profile launches.", proposal = "One proper name.", decision = "ChatGPT Desktop. Banned: Codex Desktop, Codex app, Dot Desktop, bare Desktop. So ChatGPT Desktop auth mode, ChatGPT Desktop exec relay, ChatGPT Desktop agent.", decided = "operator", default = "ChatGPT Desktop. Banned: Codex Desktop, Codex app, Dot Desktop, bare Desktop. So ChatGPT Desktop auth mode, ChatGPT Desktop exec relay, ChatGPT Desktop agent.", affects = ["RN-0107", "RN-0710"] },
+  { id = "D04", question = "State migration for renamed state files, stored fields and saved cg_profile keys?", proposal = "Migrate in place with a backup.", decision = "One-time migration on update and on first start, idempotent, with a backup; afterwards the old names are gone. No reader kept for old names.", decided = "session default", default = "One-time migration on update and on first start, idempotent, with a backup; afterwards the old names are gone. No reader kept for old names.", affects = ["RN-1501", "RN-1502", "RN-1503", "RN-1504", "RN-1505", "RN-1506", "RN-1507", "RN-1508", "RN-1509", "RN-1510", "RN-0411", "RN-0504", "RN-1203", "RN-1606"] },
+  { id = "D05", question = "Capacity axis and guest-name payer segment (Q1, Q2)?", proposal = "Name the axis by launch path, not by product.", decision = "Lease class values draft, build_draft, fork, codex_cloud_task (planned), local_wsl (planned); no value says Dot. Guest names <cpus>v<ram>g<disk>d-<kind>-<UTC ms>, payer segment dropped. Each class states who pays at launch. Cleanup paths (down, reap, gc) still find old names; nothing else does.", decided = "operator", default = "Lease class values draft, build_draft, fork, codex_cloud_task (planned), local_wsl (planned); no value says Dot. Guest names <cpus>v<ram>g<disk>d-<kind>-<UTC ms>, payer segment dropped. Each class states who pays at launch. Cleanup paths (down, reap, gc) still find old names; nothing else does.", affects = ["RN-0803", "RN-0908", "RN-0913", "RN-0915"] },
+  { id = "D06", question = "Lease handle env-<32 hex>, guest name, NAME.dbr SSH host alias: confirm the three names and one positional?", proposal = "Confirm.", decision = "Confirmed. Every compute command takes all three through a positional named LEASE.", decided = "session default", default = "Confirmed. Every compute command takes all three through a positional named LEASE.", affects = ["RN-0916", "RN-1906"] },
+  { id = "D07", question = "Rename skill dot-bridge-cloud to dot-bridge-compute?", proposal = "Yes.", decision = "Yes.", decided = "session default", default = "Yes.", affects = ["RN-1701"] },
+  { id = "D08", question = "Alias merges: gateway --mode dots-only into room; cloud_env_offline into container_connecting; compute up --config and --config-name; cg_profile adopt into discover?", proposal = "Merge only true name duplicates after verifying identical behaviour.", decision = "Merged: dots-only (R gateway.py:56), compute up --config/--config-name (D cli.py:526), cg_profile adopt (CGP:142). Not merged: cloud_env_offline is not a duplicate and is split per raise site.", decided = "session default", default = "Merged: dots-only (R gateway.py:56), compute up --config/--config-name (D cli.py:526), cg_profile adopt (CGP:142). Not merged: cloud_env_offline is not a duplicate and is split per raise site.", affects = ["RN-0304", "RN-0406", "RN-0603", "RN-1605"] },
+  { id = "D09", question = "compute list keeps listing Dot workers, slots, configurations and gateways after leases. One command or two?", proposal = "One command.", decision = "One command with an honest first sentence; nothing removed.", decided = "session default", default = "One command with an honest first sentence; nothing removed.", affects = ["RN-0807"] },
+  { id = "D10", question = "Refused choices stay offered?", proposal = "Yes.", decision = "Yes: they stay offered and the help says why they are refused.", decided = "session default", default = "Yes: they stay offered and the help says why they are refused.", affects = ["RN-0404"] },
+  { id = "D11", question = "Compute-only first class (tool set compute, MCP env parity, compute exec, admission split)?", proposal = "Yes.", decision = "Yes, and R1-R3 of COMPUTE-ONLY.md are required 0.2.0 work.", decided = "session default", default = "Yes, and R1-R3 of COMPUTE-ONLY.md are required 0.2.0 work.", affects = ["RN-1902", "RN-1903", "RN-1905", "RN-1908"] },
+  { id = "D12", question = "Q3: may error codes split per raise site, even where that adds codes?", proposal = "Yes.", decision = "Yes.", decided = "session default", default = "Yes.", affects = ["RN-0301", "RN-0303", "RN-0304", "RN-0305", "RN-0306", "RN-0307", "RN-0308"] },
+  { id = "D13", question = "Q4: use builtin instead of use openai?", proposal = "Yes.", decision = "Yes: builtin replaces openai and covers each client's own provider.", decided = "session default", default = "Yes: builtin replaces openai and covers each client's own provider.", affects = ["RN-1106", "RN-1601"] },
+  { id = "D14", question = "Timing of help fixes and renames?", proposal = "Help truth first.", decision = "Help-truth fixes for today's commands ship as a 0.1.x patch (G01), true per release line. Every rename ships in 0.2.0 with the compute-only work.", decided = "operator", default = "Help-truth fixes for today's commands ship as a 0.1.x patch (G01), true per release line. Every rename ships in 0.2.0 with the compute-only work.", affects = ["RN-0101", "RN-0807"] },
+  { id = "D15", question = "Backward compatibility for old names?", proposal = "None.", decision = "No aliases, no legacy readers. Never remove a capability, fallback, route or redundant path; document each. State and saved keys migrate once.", decided = "operator", default = "No aliases, no legacy readers. Never remove a capability, fallback, route or redundant path; document each. State and saved keys migrate once.", affects = [] },
 ]
 
 # =============================================================================================================
@@ -3918,9 +3918,9 @@ items = [
 # Released lines refer to 06a48fa7, compute lines to 2fd57546. Zero denotes a single-lineage site.
 [g03_site_decisions]
 recovery_rules = [
-  "Keep the proof classifier and dispatch behavior when changing a spelling. In D compute_errors.py:68–153, cleanup_wait is transient, local observation conflicts remain unknown, and the final proof-scope branch treats environment_unverified as refused. Preserve higher-priority transport, HTTP and RPC classifications. Slot busy errors still carry their backoff.",
-  "In D compute_admission.py:565–647 a failed proof can fence tickets and a shorter observed grant still binds. Choose ls for a missing row, down for replacement, up --resume for a running row, and reap for cleanup_pending (recovery, lines 1168–1180). A derived insufficient_lifetime result keeps its checkpoint action at lines 1457–1462. Preserve next_argv selected by the entry point.",
-  "Checkpoint publication requires archive validation, a fresh machine check and a matching local row (D compute_checkpoint.py:329–369). On retry only guest-mode blocks with the matching archive digest, expected length and stored block hash are reusable. Plain-container copies refetch the data. Keep the previous verified receipt until publication succeeds.",
+  "Keep the proof classifier and dispatch behavior when changing a spelling. In D compute_errors.py:68-153, cleanup_wait is transient, local observation conflicts remain unknown, and the final proof-scope branch treats environment_unverified as refused. Preserve higher-priority transport, HTTP and RPC classifications. Slot busy errors still carry their backoff.",
+  "In D compute_admission.py:565-647 a failed proof can fence tickets and a shorter observed grant still binds. Choose ls for a missing row, down for replacement, up --resume for a running row, and reap for cleanup_pending (recovery, lines 1168-1180). A derived insufficient_lifetime result keeps its checkpoint action at lines 1457-1462. Preserve next_argv selected by the entry point.",
+  "Checkpoint publication requires archive validation, a fresh machine check and a matching local row (D compute_checkpoint.py:329-369). On retry only guest-mode blocks with the matching archive digest, expected length and stored block hash are reusable. Plain-container copies refetch the data. Keep the previous verified receipt until publication succeeds.",
   "Carry fields describe the proposed error record. Include observations available at the failure stage, retain sanitized detail, and omit unavailable values. Reference a slot hold or device by its bound identity. Keep private keys, tokens and raw receipts out of error records.",
 ]
 items = [

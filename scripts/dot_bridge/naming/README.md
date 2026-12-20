@@ -21,7 +21,7 @@ Run Python isolated, from any folder. A `dot_bridge.py` in a parent folder canno
 ```
 python -I -B scripts/dot_bridge/tools/naming_check.py validate
 python -I -B scripts/dot_bridge/tools/naming_check.py scan
-python -I -B scripts/dot_bridge/tools/naming_check.py scan --tree dogfood --root C:/Users/AjamX/Downloads/ToolKit-wt/dogfood
+python -I -B scripts/dot_bridge/tools/naming_check.py scan --tree dogfood --root ../ToolKit-wt/dogfood
 python -I -B scripts/dot_bridge/tools/naming_check.py scan --show error --report naming-report.txt
 ```
 
@@ -60,7 +60,7 @@ Every `--reason` must be a real reason: at least `[checker].reason_min_chars` (1
 - `gc_profile`, `cc_profile` and `ag_profile` hold no Dot or Codex text (their only "Dot" is PowerShell
   dot-sourcing), so none of them is a source.
 - CLI and MCP surfaces come from a runtime dump. `naming_dump.py` runs with the tree's own interpreter
-  (`scripts/dot_bridge/.venv`), builds the parser with `cli._build_parser()`, lists the MCP tools of every tool set
+  (the package virtual environment), builds the parser with `cli._build_parser()`, lists the MCP tools of every tool set
   and mode with `doc_spec.listings()`, renders the server instructions, and copies `ERROR_CODES`, `ERROR_ALIASES`,
   `FAILURES`, `ENVIRONMENT` and `FILES`. It starts no turn and changes nothing. A failing section is reported and the
   others still run.
@@ -122,7 +122,7 @@ existing hits in the baseline, but they can never be accepted, added or raised; 
   `--report FILE`), so a hand edit shows in review.
 - A count ratchet cannot see a swap inside one fingerprint: a word removed from one row and added to another row under
   the same heading keeps the count, and passes.
-- The baselines were re-recorded on 2026-12-19 by the round 6 checker (scope, new surfaces, mentions, pending), with
+- The baselines were re-recorded by the round 6 checker (scope, new surfaces, mentions, pending), with
   `no_account_scope` strict on the released tree and frozen on the compute lines.
 
 ## Allow markers

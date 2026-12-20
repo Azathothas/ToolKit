@@ -167,7 +167,10 @@ def unknown_parts(reg: dict) -> list[str]:
 ZERO_WIDTH = {"\u200b", "\u200c", "\u200d", "\u2060", "\ufeff", "\u00ad"}
 SPACES = {"\u00a0", "\u2007", "\u202f", "\u2009", "\u200a", "\u2002", "\u2003"}
 HOMOGLYPHS = str.maketrans(
-    "аеорсухіјѕԁԛԝАВЕКМНОРСТХІЈЅԌΑΒΕΖΗΙΚΜΝΟΡΤΥΧαοιν",
+    "\u0430\u0435\u043e\u0440\u0441\u0443\u0445\u0456\u0458\u0455\u0501\u051b"
+    "\u051d\u0410\u0412\u0415\u041a\u041c\u041d\u041e\u0420\u0421\u0422\u0425"
+    "\u0406\u0408\u0405\u050c\u0391\u0392\u0395\u0396\u0397\u0399\u039a\u039c"
+    "\u039d\u039f\u03a1\u03a4\u03a5\u03a7\u03b1\u03bf\u03b9\u03bd",
     "aeopcyxijsdqwABEKMHOPCTXIJSGABEZHIKMNOPTYXaoiv",
 )
 MIXED_WORD = re.compile(r"[^\W\d_]+(?:[\u200b\u200c\u200d\u2060\ufeff\u00ad][^\W\d_]+)*")
@@ -179,7 +182,7 @@ def confusable_letter(ch: str) -> bool:
 
 def suspicious_words(text: str) -> list[tuple[int, int, str]]:
     """Words that mix ASCII letters with Cyrillic or Greek letters, or hide a zero-width character: (start, end,
-    why). Plain non-ASCII words (café, naïve, a Greek word on its own) are not reported."""
+    why). Plain non-ASCII words (caf\xe9, na\xefve, a Greek word on its own) are not reported."""
     out = []
     for m in MIXED_WORD.finditer(text):
         w = m.group(0)
@@ -1099,7 +1102,8 @@ def build_docs(reg: dict, help_audit: Path | None = None) -> dict[str, str]:
                 lines.append(f"  - *Measured:* {t['measured']}")
             cf = confusable.get(t["id"], [])
             if cf:
-                lines.append("  - *Never mix with:* " + "; ".join(f"{n[o]} ({w.rstrip('.')})" for o, w in cf) + ".")
+                names = ", ".join(n[o] for o, _ in cf)
+                lines.append(f"  - *Never mix with:* {names}. See [Never-mix pairs](#9-never-mix-pairs).")
             words = sorted(set(retired_for.get(t["id"], [])))
             if words:
                 lines.append("  - *Takes over from retired words:* " + ", ".join(words) + ".")
@@ -1145,8 +1149,8 @@ def build_docs(reg: dict, help_audit: Path | None = None) -> dict[str, str]:
     lines = []
     for e in items(reg, "enums"):
         lines.append(
-            f"- **{e['id']}** (term {n[e['term']]}; default `{e.get('default', '')}`): "
-            + "; ".join(
+            f"- **{e['id']}** (term {n[e['term']]}; default `{e.get('default', '')}`):\n  - "
+            + "\n  - ".join(
                 f"`{v['value']}`"
                 + (f" ({v['status']})" if v["status"] != "defined" else "")
                 + (f": {v['help']}" if v.get("help") else "")
@@ -1196,7 +1200,10 @@ def build_docs(reg: dict, help_audit: Path | None = None) -> dict[str, str]:
             lines.append("\nOne-time migration steps shared with other groups: " + ", ".join(g["migrations"]) + ".")
         if g.get("files"):
             lines.append("\nFiles covered by this group:\n")
-            lines.extend(f"- `{file}`" for file in g["files"])
+            for file in g["files"]:
+                compute_only = Path(file).name.startswith(("compute_", "test_compute_")) and file.endswith(".py")
+                ref = f"release/0.2.0:{file}" if compute_only else file
+                lines.append(f"- `{ref}`")
         lines.append("")
         lines.append(_table(["Id", "Surface", "From", "To", "Requires", "One-time migration", "Notes"], rows))
         lines.append("")
@@ -1205,9 +1212,9 @@ def build_docs(reg: dict, help_audit: Path | None = None) -> dict[str, str]:
         lines.append("### G03 per-site decisions\n")
         lines.append(
             "R is 06a48fa7 and D is 2fd57546. Each row specifies a proposed migration. "
-            "A question blocks the rename at that site. Carry the listed observations when available. "
+            "A question blocks the rename at that site. Carry the listed observations when available.\n\n"
             "Keep the canonical recovery text for a code and the caller-specific next action together. "
-            "Retry instructions apply after the stated checks. They do not authorize replay of a submitted operation.\n"
+            "Retry instructions apply after the stated checks. Never replay a submitted operation on that basis.\n"
         )
         lines.extend(rule + "\n" for rule in reg["g03_site_decisions"].get("recovery_rules", []))
         site_rows = []
@@ -1220,8 +1227,8 @@ def build_docs(reg: dict, help_audit: Path | None = None) -> dict[str, str]:
             site_rows.append(
                 [
                     row["file"],
-                    str(row["R"] or "—"),
-                    str(row["D"] or "—"),
+                    str(row["R"] or "-"),
+                    str(row["D"] or "-"),
                     row["old"],
                     row["predicate"],
                     row.get("check"),

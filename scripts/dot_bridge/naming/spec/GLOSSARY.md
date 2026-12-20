@@ -1,6 +1,6 @@
 # Dot and Codex glossary, spec v3
 
-Stage: naming round 6 (spec v3, after the round 6 red team and the operator decisions of 2026-12-19). Date: 2026-12-19. Design work only: no code changed, no live call, no secret read.
+Stage: naming round 6 (spec v3, after the round 6 red team and the operator decisions from round 6). Design work only: no code changed, no live call, no secret read.
 Help text was read from the `naming` (0.1.16) and `dogfood` venv parser dumps, read-only.
 
 - **Source of truth:** `terms.toml` in this folder. This file explains it. Sections between
@@ -33,11 +33,11 @@ Old names mixed six separate questions. Each question now has its own word, and 
 
 Three facts the old names hid:
 
-1. The auth `account_id` is the **workspace** id. ajam and polaris are two **members** of one workspace. The bridge keys
+1. The auth `account_id` is the **workspace** id. The probe used two **members** of one workspace. The bridge keys
    its container fork slot by workspace (R container_lock.py:64-72), so it serializes two members that the service
    ran side by side (DOGF:93, FRIC:62-67).
-2. A draft lease or a no-turn fork lease runs **no model turn**, so it spends no model tokens (drafts measured
-   2026-12-19, DOGF:70; forks created with no turn by forkprobe the same day, token counters not read). Whether container time counts against a
+2. Drafts and no-turn forks run **no model turn** and spend no model tokens (draft measurements at
+   DOGF:70; forkprobe at DOGF:93, token counters not read). Whether container time counts against a
    quota is **not measured**. A planned `codex_cloud_task` lease would spend Codex credits behind explicit opt-in.
    Model turns spend credits, and the turn route decides which.
 3. An agent whose model provider is a gateway is not "free of Dot workers": on the default turn route `dot_worker`
@@ -120,7 +120,7 @@ works on stock guests because it bypasses admission (BENCH:16). `COMPUTE-ONLY.md
 | --- | --- | --- |
 | **workspace** | The ChatGPT space that holds members and billing. For a personal plan it is that person's own space. Upstream id: `chatgpt_account_id` (auth field `account_id`). | A profile, a folder, the Dot cloud computer, a file root, `/workspace`. |
 | **member** | One ChatGPT user in a workspace (`chatgpt_user_id`). Owns Dots and configurations. | An assignment, a profile, the operator. |
-| **profile** | The identity the bridge acts as: a profile home plus launch settings. From a cg_profile entry, the `default` profile or `--codex-home`. | A member. Two profiles can be two members of one workspace (ajam, polaris). Two profiles can also share one profile home on purpose (`shareCodexHome`). |
+| **profile** | The identity the bridge acts as: a profile home plus launch settings. From a cg_profile entry, the `default` profile or `--codex-home`. | A member. Two profiles can be two members of one workspace. Two profiles can also share one profile home on purpose (`shareCodexHome`). |
 | **Windows user** | One Windows sign-in on the PC. Shared state, and so every bridge slot, belongs to it. | A member. Another Windows user or PC has its own slots for the same workspace. |
 | account | Retired. It meant workspace, member, profile, a pool id or a Linux login. | Anything of ours. Upstream literals keep it in code font. |
 
@@ -434,8 +434,8 @@ The chains the operator asked about, in order (each step must exist or be free b
 | service limit | service | A limit the OpenAI service enforces, seen as a refusal (for example caas_session_limit_reached, the Dot's daily limit, a Codex quota limit). Help says Service limit, with the measurement date or not measured. |  |
 | bridge limit | bridge | A limit dot_bridge enforces itself: slots, the profile gate, 4 assignments per spawn, 8 running workers per MCP session, the 30 s wait cap. Help says Bridge limit and names the setting that changes it, or says fixed. |  |
 | slot | bridge | A bridge-local lock file that lets at most N holders use something at once. Holding a slot is holding, never reserving. A slot is never a service fact and has no lifetime of its own. |  |
-| container fork slot | bridge | Bridge limit: one fork with a container at a time per workspace today (per member after fix #5), counted only among the profiles of one Windows user on this PC. Container Dot workers and no-turn forks share it. Service behaviour measured 2026-12-19: 2 forks per member and 4 at once ran with no refusal. | 2026-12-19: 2 no-turn forks per member, 4 at once, no refusal (DOGF:93; FRIC:62-67). 2026-12-16: an ajam fork and a polaris fork together (V1-report.md:48). |
-| draft slot | bridge | Bridge limit: one draft or build draft per configuration, in shared state. Service facts: two drafts did run together on one configuration (V1-report.md:6); a simultaneous create was refused with HTTP 409 (V1-report.md:22); the configuration record names one current draft. Numbered configurations add draft slots. | V1-report.md:6, 22 (2026-12-16). |
+| container fork slot | bridge | The bridge allows one container fork at a time per workspace across profiles of one Windows user on this PC. Fix #5 proposes one per member. Container Dot workers and no-turn forks share the slot. See the measured service behaviour below. | DOGF:93 recorded 2 no-turn forks per member, 4 at once, no refusal (DOGF:93; FRIC:62-67). V1-report.md:48 recorded forks from two members together (V1-report.md:48). |
+| draft slot | bridge | The bridge reserves one slot per configuration for a draft or build draft in shared state. Two drafts ran together on one configuration (V1-report.md:6). A simultaneous create returned HTTP 409 (V1-report.md:22). The configuration record names one current draft. Numbered configurations add draft slots. | V1-report.md:6, 22. |
 | fork creation slot | bridge | Bridge limit: fork creations at once per profile across processes, default 2 (range 1-8), set by DOT_BRIDGE_FORK_CREATION_SLOTS (today DOT_BRIDGE_FORK_CONCURRENCY). Only the fork and fork_full worker strategies take one. |  |
 | profile gate | bridge | Bridge limit: one container request in flight per profile (lock file D/profile-gate.json, today `D/managed-container.json`). A second request is refused at once; the profile queue orders waiting requests. |  |
 | profile queue | bridge | The on-disk first-in first-out queue of container requests of one profile (reason `managed_fifo` today). queue_timeout_s bounds the wait. |  |
@@ -447,8 +447,8 @@ Measured service facts to quote (and only these):
 
 | Fact | Evidence |
 | --- | --- |
-| 2 no-turn forks per member and 4 at once ran with no refusal and no `caas_session_limit_reached`. | 2026-12-19, DOGF:93, FRIC:62-67 |
-| An ajam fork and a polaris fork ran together. | 2026-12-16, V1-report.md:48 |
+| 2 no-turn forks per member and 4 at once ran with no refusal and no `caas_session_limit_reached`. | DOGF:93, FRIC:62-67 |
+| Forks from two members ran together. | V1-report.md:48 |
 | Two drafts ran together on one configuration. | V1-report.md:6 |
 | A simultaneous create on one configuration was refused (HTTP 409, RPC 10). | V1-report.md:22 |
 | An unrenewed draft stopped at its original 6 h deadline despite exec traffic. | DESIGN.md:302 (FOSS finding #4) |
@@ -456,8 +456,7 @@ Measured service facts to quote (and only these):
 
 ## 7. Canonical entries
 
-Each entry: **canonical** (`id`). Definition. Owner. Needs. Relations. Measured facts. Never mix with. Retired words it
-takes over. Forms (the spellings on each surface; `NAMING-RULES.md` says how they are derived). Evidence.
+Each entry gives the canonical name, ID, definition, owner, prerequisites and relations. It lists measured facts, confusable terms, retired words, forms and evidence. See `NAMING-RULES.md` for spelling on each surface.
 
 <!-- generated:glossary_entries -->
 ### Identity and scope
@@ -466,24 +465,24 @@ takes over. Forms (the spellings on each surface; `NAMING-RULES.md` says how the
   - *Owner:* The human operator.
   - *Needs first:* nothing.
   - *Relations:* owns profile.
-  - *Never mix with:* member (The operator is the human; a member is a ChatGPT user); agent (The operator is the human; an agent is software).
+  - *Never mix with:* member, agent. See [Never-mix pairs](#9-never-mix-pairs).
 - **PC** (`pc`). The operator's Windows computer, where dot_bridge, cg_profile and the clients run.
   - *Owner:* The operator's Windows PC, its Windows users and their files (cg_profile, profile homes).
   - *Needs first:* nothing.
   - *Relations:* has Windows user.
-  - *Never mix with:* linked PC (Every linked PC is a PC; the operator's PC is a linked PC only if linked to a Dot); gateway host (The gateway host is usually the PC, but a gateway can run elsewhere).
+  - *Never mix with:* linked PC, gateway host. See [Never-mix pairs](#9-never-mix-pairs).
   - *Takes over from retired words:* host (bare), machine.
 - **Windows user** (`windows_user`). One Windows sign-in on the PC. Shared state, and so every bridge slot, is per Windows user: another Windows user or another PC has its own slots for the same workspace.
   - *Owner:* The operator's Windows PC, its Windows users and their files (cg_profile, profile homes).
   - *Needs first:* PC.
   - *Relations:* has shared state.
-  - *Never mix with:* member (Shared state is per Windows user; slots were keyed by workspace; neither is a member).
+  - *Never mix with:* member. See [Never-mix pairs](#9-never-mix-pairs).
   - *Evidence:* R container_lock.py:64-72 (Path.home() / .dot_bridge / compute / sha256(workspace id)).
 - **workspace** (`workspace`). The ChatGPT space that holds members and billing: a team or business workspace, or the single-person space of a personal plan. Upstream calls its id `chatgpt_account_id` (auth field `account_id`).
   - *Owner:* OpenAI's backend: ChatGPT backend-api, ASB API, Codex Cloud.
   - *Needs first:* nothing.
   - *Relations:* contains member.
-  - *Never mix with:* member (A workspace contains members; the auth account_id is the workspace id, not a member id); profile (A profile is a local identity; several profiles can sign in to one workspace); Dot cloud computer (The Dot cloud computer was called the Dot workspace); file root (workspace=off|read|write meant file access, not the ChatGPT workspace).
+  - *Never mix with:* member, profile, Dot cloud computer, file root. See [Never-mix pairs](#9-never-mix-pairs).
   - *Takes over from retired words:* account.
   - *Forms:* plural `workspaces`; id_field `workspace_id`; digest_field `workspace_digest`.
   - *Evidence:* R auth.py:100-108, 143-146.
@@ -491,7 +490,7 @@ takes over. Forms (the spellings on each surface; `NAMING-RULES.md` says how the
   - *Owner:* The ChatGPT workspace and its admins.
   - *Needs first:* workspace.
   - *Relations:* part of workspace; owns Dot; owns configuration; pays with Dot credits; pays with Codex credits.
-  - *Never mix with:* workspace (A workspace contains members; the auth account_id is the workspace id, not a member id); profile (A profile signs in as a member; two profiles can be two members of one workspace (ajam, polaris)); assignment (A batch unit is an assignment, never a member); operator (The operator is the human; a member is a ChatGPT user); Windows user (Shared state is per Windows user; slots were keyed by workspace; neither is a member).
+  - *Never mix with:* workspace, profile, assignment, operator, Windows user. See [Never-mix pairs](#9-never-mix-pairs).
   - *Takes over from retired words:* account, user (for a workspace member).
   - *Forms:* plural `members`; id_field `member_id`; digest_field `member_digest`.
   - *Evidence:* Service scope of Dot credits per member: bridge assumption, not measured (R dot_limits.py:189-203).
@@ -499,7 +498,7 @@ takes over. Forms (the spellings on each surface; `NAMING-RULES.md` says how the
   - *Owner:* The operator's Windows PC, its Windows users and their files (cg_profile, profile homes).
   - *Needs first:* profile home.
   - *Relations:* has profile home; signed in as member.
-  - *Never mix with:* workspace (A profile is a local identity; several profiles can sign in to one workspace); member (A profile signs in as a member; two profiles can be two members of one workspace (ajam, polaris)).
+  - *Never mix with:* workspace, member. See [Never-mix pairs](#9-never-mix-pairs).
   - *Takes over from retired words:* account.
   - *Forms:* cli_flag `--profile`; mcp_field `profile`.
   - *Evidence:* CGP:153, 1135, 1214-1219.
@@ -507,45 +506,45 @@ takes over. Forms (the spellings on each surface; `NAMING-RULES.md` says how the
   - *Owner:* The operator's Windows PC, its Windows users and their files (cg_profile, profile homes).
   - *Needs first:* nothing.
   - *Relations:* has profile state.
-  - *Never mix with:* shared state (~/.codex and ~/.dot_bridge both live in the Windows user's home folder).
+  - *Never mix with:* shared state. See [Never-mix pairs](#9-never-mix-pairs).
   - *Takes over from retired words:* home (bare).
   - *Forms:* cli_flag `--codex-home`; env_var `CODEX_HOME`; path_key `H`.
 - **profile state** (`profile_state`). The bridge folder inside one profile home, $CODEX_HOME/.dot_bridge: leases, the profile gate, the profile queue, fork creation slots and profile gateway records. Path key D.
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* profile home.
   - *Relations:* part of profile home.
-  - *Never mix with:* shared state (Same folder name .dot_bridge; one per profile home, one per Windows user).
+  - *Never mix with:* shared state. See [Never-mix pairs](#9-never-mix-pairs).
   - *Forms:* path `$CODEX_HOME/.dot_bridge`; path_key `D`.
-- **shared state** (`shared_state`). The bridge folder ~/.dot_bridge in the Windows user's home folder, shared by every profile of that Windows user on this PC: container fork slots, draft slots, cooldowns and Dot worker limit records.
+- **shared state** (`shared_state`). All profiles of one Windows user share the bridge folder `~/.dot_bridge` on this PC. It stores container fork slots, draft slots, cooldowns and Dot worker limit records.
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* Windows user.
   - *Relations:* has container fork slot; has draft slot.
-  - *Never mix with:* profile state (Same folder name .dot_bridge; one per profile home, one per Windows user); profile home (~/.codex and ~/.dot_bridge both live in the Windows user's home folder).
+  - *Never mix with:* profile state, profile home. See [Never-mix pairs](#9-never-mix-pairs).
   - *Forms:* path `~/.dot_bridge`.
 - **profiles file** (`profiles_file`). The cg_profile JSON file that lists profiles and their settings (default ~/.cg_profiles.json). cg_profile backup copies it.
   - *Owner:* The operator's Windows PC, its Windows users and their files (cg_profile, profile homes).
   - *Needs first:* nothing.
   - *Relations:* contains profile.
-  - *Never mix with:* configuration (cg_profile's config file is the profiles file; a configuration is an upstream recipe).
+  - *Never mix with:* configuration. See [Never-mix pairs](#9-never-mix-pairs).
   - *Forms:* cli_flag `--profiles-file`; cg_profile_key `-ProfilesFile`; path `~/.cg_profiles.json`.
 - **principal** (`principal`). The identity of a gateway caller: tok:<digest>:<profile>, loopback-anon, or the profile gateway itself (value `managed-gateway` today, `profile-gateway` proposed).
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* gateway.
   - *Relations:* part of gateway.
-  - *Never mix with:* owner process (A gateway caller versus a local process).
+  - *Never mix with:* owner process. See [Never-mix pairs](#9-never-mix-pairs).
   - *Forms:* value_of `principal_kind.tok`.
   - *Evidence:* R profiles.py:390, 500.
 - **gateway host** (`gateway_host`). The computer that runs a gateway, normally the PC. Operator commands for that gateway run there.
   - *Owner:* The operator's Windows PC, its Windows users and their files (cg_profile, profile homes).
   - *Needs first:* gateway.
   - *Relations:* has gateway.
-  - *Never mix with:* PC (The gateway host is usually the PC, but a gateway can run elsewhere); remote host (A remote host reaches a forwarded gateway that runs on the gateway host).
+  - *Never mix with:* PC, remote host. See [Never-mix pairs](#9-never-mix-pairs).
   - *Takes over from retired words:* host (bare).
-- **remote host** (`remote_host`). A computer that reaches a forwarded gateway through a reverse forward: a guest, a server, or another PC. It needs a POSIX shell and Python 3.8 or newer (3.11 for a custom remote config file).
+- **remote host** (`remote_host`). A computer that reaches a forwarded gateway through a reverse forward: a guest, a server, or another PC. It needs a POSIX shell and Python 3.8 or newer (3.11 for a custom remote configuration file).
   - *Owner:* The human operator.
   - *Needs first:* nothing.
   - *Relations:* reached through reverse forward.
-  - *Never mix with:* gateway host (A remote host reaches a forwarded gateway that runs on the gateway host).
+  - *Never mix with:* gateway host. See [Never-mix pairs](#9-never-mix-pairs).
   - *Takes over from retired words:* host (bare).
   - *Evidence:* README:529; R remote_mcp.py:408-412.
 
@@ -577,20 +576,20 @@ takes over. Forms (the spellings on each surface; `NAMING-RULES.md` says how the
   - *Owner:* Codex CLI and ChatGPT Desktop, and their settings files.
   - *Needs first:* nothing.
   - *Relations:* kind of agent.
-  - *Never mix with:* ChatGPT Desktop (Two products).
+  - *Never mix with:* ChatGPT Desktop. See [Never-mix pairs](#9-never-mix-pairs).
   - *Takes over from retired words:* Codex (bare), Dot agent / Codex agent.
-- **ChatGPT Desktop** (`chatgpt_desktop`). The ChatGPT desktop app that cg_profile launches, one isolated instance per profile (product name: decision D03, 2026-12-19).
+- **ChatGPT Desktop** (`chatgpt_desktop`). The ChatGPT desktop app that cg_profile launches, one isolated instance per profile (product name: decision D03).
   - *Owner:* Codex CLI and ChatGPT Desktop, and their settings files.
   - *Needs first:* profile.
   - *Relations:* kind of agent.
-  - *Never mix with:* Codex CLI (Two products).
+  - *Never mix with:* Codex CLI. See [Never-mix pairs](#9-never-mix-pairs).
   - *Takes over from retired words:* Codex (bare).
-  - *Evidence:* R and D carry 6 'Codex app', 3 'Dot Desktop' and 24 'Codex Desktop' hits in src and README (2026-12-19), for example R cli.py:1356, 1420; R cloud_worker_env.py:777-808; R acceptance.py:7, 508 (RN-0107).
+  - *Evidence:* R and D carry 6 'Codex app', 3 'Dot Desktop' and 24 'Codex Desktop' hits in src and README. Examples include R cli.py:1356, 1420; R cloud_worker_env.py:777-808; R acceptance.py:7, 508 (RN-0107).
 - **Codex Cloud** (`codex_cloud`). OpenAI's cloud coding product. Its own docs call a configuration an `environment`. A Codex Cloud task as a lease (lease class codex_cloud_task) is planned (DESIGN increment 6); it would spend Codex credits behind explicit opt-in.
   - *Owner:* OpenAI's backend: ChatGPT backend-api, ASB API, Codex Cloud.
   - *Needs first:* member.
   - *Relations:* pays with Codex credits.
-  - *Never mix with:* container model alias (A -cloud model is a container Dot worker on Dot credits, not Codex Cloud (RT-05)); Codex credits (A product versus a quota; Codex in a product name says nothing about who pays).
+  - *Never mix with:* container model alias, Codex credits. See [Never-mix pairs](#9-never-mix-pairs).
   - *Takes over from retired words:* Codex (bare).
 - **Claude Code** (`claude_code`). Anthropic's command-line coding agent. It has native subagents. dot_bridge can wire it to a gateway (dot_bridge claude, use bridge --client claude-code).
   - *Owner:* Claude Code and its settings files.
@@ -604,12 +603,12 @@ takes over. Forms (the spellings on each surface; `NAMING-RULES.md` says how the
   - *Owner:* OpenAI's backend: ChatGPT backend-api, ASB API, Codex Cloud.
   - *Needs first:* member.
   - *Relations:* part of quota.
-  - *Never mix with:* lease class (Each lease class says who pays at launch: draft and fork run no model turn; codex_cloud_task spends Codex credits); Codex credits (Two separate quotas).
+  - *Never mix with:* lease class, Codex credits. See [Never-mix pairs](#9-never-mix-pairs).
 - **Codex credits** (`codex_credits`). The Codex quota: plan usage limits and any purchased Codex credits. Codex workers and the client's built-in OpenAI model provider spend it. Opt-in for bridge calls with --allow-codex-credits. Scope (member or workspace): not measured.
   - *Owner:* OpenAI's backend: ChatGPT backend-api, ASB API, Codex Cloud.
   - *Needs first:* member.
   - *Relations:* part of quota.
-  - *Never mix with:* Dot credits (Two separate quotas); Codex Cloud (A product versus a quota; Codex in a product name says nothing about who pays).
+  - *Never mix with:* Dot credits, Codex Cloud. See [Never-mix pairs](#9-never-mix-pairs).
   - *Takes over from retired words:* Codex (bare).
   - *Forms:* cli_flag `--allow-codex-credits`; cg_profile_key `gateway.allowCodexCredits`.
 - **quota** (`quota`). The model-use allowance the service reports for a profile's sign-in: Dot credits and Codex credits, each with limit windows. The quota command shows both.
@@ -617,34 +616,34 @@ takes over. Forms (the spellings on each surface; `NAMING-RULES.md` says how the
   - *Needs first:* member.
   - *Relations:* has limit window.
   - *Measured:* Scope (member or workspace): not measured (DESIGN.md:322). Never call it this member's quota (RT-19).
-  - *Never mix with:* bridge limit (The quota is the service's allowance; bridge limits are local).
+  - *Never mix with:* bridge limit. See [Never-mix pairs](#9-never-mix-pairs).
   - *Forms:* cli_family `quota`; mcp_tool_prefix `quota`.
 - **billing basis** (`billing_basis`). What Dot quota admission rests on for a worker strategy: client_service_label (prewarm_dot), forked_dot_thread (fork, fork_full), shared_dot_thread (source_in_place) or codex_credits (Prewarm Codex workers).
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* worker strategy.
   - *Relations:* part of worker strategy.
-  - *Never mix with:* turn route (What quota admission rests on versus who answers).
+  - *Never mix with:* turn route. See [Never-mix pairs](#9-never-mix-pairs).
   - *Forms:* json_field `billing_basis`.
   - *Evidence:* R worker_plane.py:141-147.
 - **service limit** (`service_limit`). A limit the OpenAI service enforces, seen as a refusal (for example caas_session_limit_reached, the Dot's daily limit, a Codex quota limit). Help says Service limit, with the measurement date or not measured.
   - *Owner:* OpenAI's backend: ChatGPT backend-api, ASB API, Codex Cloud.
   - *Needs first:* nothing.
-  - *Never mix with:* slot (A slot is a bridge lock, never a service fact); bridge limit (Help must say which one it states).
+  - *Never mix with:* slot, bridge limit. See [Never-mix pairs](#9-never-mix-pairs).
 - **bridge limit** (`bridge_limit`). A limit dot_bridge enforces itself: slots, the profile gate, 4 assignments per spawn, 8 running workers per MCP session, the 30 s wait cap. Help says Bridge limit and names the setting that changes it, or says fixed.
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* nothing.
-  - *Never mix with:* service limit (Help must say which one it states); quota (The quota is the service's allowance; bridge limits are local).
+  - *Never mix with:* service limit, quota. See [Never-mix pairs](#9-never-mix-pairs).
 - **limit window** (`limit_window`). A quota reset period, such as five hours or a week.
   - *Owner:* OpenAI's backend: ChatGPT backend-api, ASB API, Codex Cloud.
   - *Needs first:* quota.
   - *Relations:* part of quota.
-  - *Never mix with:* context window (Both were 'window').
+  - *Never mix with:* context window. See [Never-mix pairs](#9-never-mix-pairs).
   - *Takes over from retired words:* window (bare).
   - *Forms:* json_field `limit_window`.
 - **context window** (`context_window`). The number of tokens a model can hold for one thread. 872000 is the bridge's fallback maximum when the model maximum is unknown.
   - *Owner:* OpenAI's backend: ChatGPT backend-api, ASB API, Codex Cloud.
   - *Needs first:* nothing.
-  - *Never mix with:* limit window (Both were 'window').
+  - *Never mix with:* limit window. See [Never-mix pairs](#9-never-mix-pairs).
   - *Takes over from retired words:* window (bare).
   - *Forms:* cli_flag `--context-window`; json_field `context_window`.
   - *Evidence:* R agent_spec.py:92.
@@ -655,21 +654,21 @@ takes over. Forms (the spellings on each surface; `NAMING-RULES.md` says how the
   - *Owner:* OpenAI's backend: ChatGPT backend-api, ASB API, Codex Cloud.
   - *Needs first:* member.
   - *Relations:* has room; has source thread; has Dot cloud computer; has Dot runtime.
-  - *Never mix with:* room (The room is the Dot's main conversation; a room turn is the Dot answering itself).
+  - *Never mix with:* room. See [Never-mix pairs](#9-never-mix-pairs).
   - *Takes over from retired words:* Orbit, dots (identifier or value).
   - *Forms:* plural `Dots`; cli_family `dot`; cli_flag `--dot`; mcp_tool_prefix `dot`.
 - **room** (`room`). The Dot's persistent main conversation. A room turn is the Dot answering itself; room turns are serialized per Dot.
   - *Owner:* OpenAI's backend: ChatGPT backend-api, ASB API, Codex Cloud.
   - *Needs first:* Dot.
   - *Relations:* part of Dot; pays with Dot credits.
-  - *Never mix with:* Dot (The room is the Dot's main conversation; a room turn is the Dot answering itself); Dot worker (Both pay Dot credits; the room is serialized, Dot workers are separate threads); source thread (Forks copy source threads, not the room).
+  - *Never mix with:* Dot, Dot worker, source thread. See [Never-mix pairs](#9-never-mix-pairs).
   - *Takes over from retired words:* Dot agent / Codex agent, Orbit, coordinator, dots (identifier or value).
   - *Forms:* value_of `turn_route.room`; error_prefix `room`.
 - **source thread** (`source_thread`). A thread of the Dot's own worker (upstream originator orbit_cca*) with a first turn, which forks copy. The Dot creates these. The bridge seeds one only when none is usable, by the source seed policy. Source threads belong to the member's Dot, so every profile of that member shares them.
   - *Owner:* OpenAI's backend: ChatGPT backend-api, ASB API, Codex Cloud.
   - *Needs first:* Dot.
   - *Relations:* part of Dot.
-  - *Never mix with:* room (Forks copy source threads, not the room); Dot worker (A Dot worker is usually a fork of a source thread; source_in_place uses the source itself).
+  - *Never mix with:* room, Dot worker. See [Never-mix pairs](#9-never-mix-pairs).
   - *Takes over from retired words:* Orbit.
   - *Forms:* json_field `source_thread`.
   - *Evidence:* R worker_plane.py:131, 3184, 3246; R env_access.py:1316-1321, 1634.
@@ -682,29 +681,29 @@ takes over. Forms (the spellings on each surface; `NAMING-RULES.md` says how the
   - *Owner:* OpenAI's backend: ChatGPT backend-api, ASB API, Codex Cloud.
   - *Needs first:* Dot.
   - *Relations:* part of Dot; kind of Dot computer.
-  - *Never mix with:* workspace (The Dot cloud computer was called the Dot workspace); container (The Dot cloud computer is never a lease container); Dot runtime (Separate upstream resources until a probe ties them together).
+  - *Never mix with:* workspace, container, Dot runtime. See [Never-mix pairs](#9-never-mix-pairs).
   - *Takes over from retired words:* environment (bare).
   - *Forms:* cli_family `dot cloud-computer`; cli_flag `--dot-cloud-computer`; mcp_tool_prefix `dot_cloud_computer`; error_prefix `dot_cloud_computer`; value_of `env_target.dot_cloud_computer`.
 - **Dot runtime** (`dot_runtime`). An upstream resource of a Dot that can be paused and resumed (API /tbo/{dot}/runtime). Its relation to the Dot cloud computer is not verified, so it keeps its own name and commands.
   - *Owner:* OpenAI's backend: ChatGPT backend-api, ASB API, Codex Cloud.
   - *Needs first:* Dot.
   - *Relations:* part of Dot.
-  - *Never mix with:* Dot cloud computer (Separate upstream resources until a probe ties them together).
+  - *Never mix with:* Dot cloud computer. See [Never-mix pairs](#9-never-mix-pairs).
   - *Forms:* cli_family `dot runtime`; mcp_tool_prefix `dot_runtime`.
   - *Evidence:* R wire.py:393; R backend.py:1715-1754 (critique B12).
 - **Dot computer** (`dot_computer`). Any computer linked to a Dot: a linked PC, the Dot cloud computer, or a Local Work host. The dot computers command lists them.
   - *Owner:* OpenAI's backend: ChatGPT backend-api, ASB API, Codex Cloud.
   - *Needs first:* Dot.
   - *Relations:* part of Dot.
-  - *Never mix with:* linked PC (A linked PC is one kind of Dot computer).
+  - *Never mix with:* linked PC. See [Never-mix pairs](#9-never-mix-pairs).
   - *Forms:* plural `Dot computers`.
-- **linked PC** (`linked_pc`). A PC linked to a Dot as one of its Dot computers. env --pc reaches it through the ChatGPT Desktop exec relay for status and info only.
+- **linked PC** (`linked_pc`). A PC linked to a Dot as one of its Dot computers. Use `env --pc` for status and info through the ChatGPT Desktop exec relay.
   - *Owner:* OpenAI's backend: ChatGPT backend-api, ASB API, Codex Cloud.
   - *Needs first:* Dot; PC.
   - *Relations:* kind of Dot computer.
-  - *Never mix with:* PC (Every linked PC is a PC; the operator's PC is a linked PC only if linked to a Dot); Dot computer (A linked PC is one kind of Dot computer); Local Work host (Both are Dot computers; Local Work runs with no window on Linux).
+  - *Never mix with:* PC, Dot computer, Local Work host. See [Never-mix pairs](#9-never-mix-pairs).
   - *Forms:* cli_flag `--pc`; value_of `env_target.pc`.
-- **Local Work** (`local_work`). The upstream feature that lets a Dot run tools on a Linux computer with no desktop app open, signed in as the same member (local-work serve, today computer serve).
+- **Local Work** (`local_work`). This feature lets a Dot run tools on a Linux computer without opening the desktop app. Sign in as the same member. Use `local-work serve` (currently `computer serve`).
   - *Owner:* OpenAI's backend: ChatGPT backend-api, ASB API, Codex Cloud.
   - *Needs first:* Dot; member.
   - *Relations:* uses Local Work host.
@@ -713,13 +712,13 @@ takes over. Forms (the spellings on each surface; `NAMING-RULES.md` says how the
   - *Owner:* The human operator.
   - *Needs first:* Local Work.
   - *Relations:* kind of Dot computer.
-  - *Never mix with:* linked PC (Both are Dot computers; Local Work runs with no window on Linux).
+  - *Never mix with:* linked PC. See [Never-mix pairs](#9-never-mix-pairs).
   - *Takes over from retired words:* host (bare).
 - **room fallback** (`room_fallback`). Answering a turn in the room when a Dot worker cannot: the gateway's fallback turn route room, or a spawn that reports fallback true. Its refusals are room_fallback_declined, room_fallback_incomplete, room_fallback_unconfirmed and room_fallback_changed.
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* room.
   - *Relations:* falls back to room.
-  - *Never mix with:* Codex worker (The only fallback is the room; Codex credits are never a fallback).
+  - *Never mix with:* Codex worker. See [Never-mix pairs](#9-never-mix-pairs).
   - *Forms:* error_prefix `room_fallback`.
 
 ### Threads and turns
@@ -736,12 +735,12 @@ takes over. Forms (the spellings on each surface; `NAMING-RULES.md` says how the
   - *Owner:* OpenAI's backend: ChatGPT backend-api, ASB API, Codex Cloud.
   - *Needs first:* source thread.
   - *Relations:* created from source thread.
-  - *Never mix with:* container (A fork is a thread; it gets a container only with a configuration); no-turn fork (A no-turn fork is a fork used only for its container); draft (A fork has a thread; a draft has none).
+  - *Never mix with:* container, no-turn fork, draft. See [Never-mix pairs](#9-never-mix-pairs).
 - **no-turn fork** (`no_turn_fork`). A fork used only for its container: no model turn ever runs in it. env start without --draft creates one (lease class fork). It needs a source thread and holds the container fork slot that container Dot workers also need.
   - *Owner:* OpenAI's backend: ChatGPT backend-api, ASB API, Codex Cloud.
   - *Needs first:* source thread; one of: worker configuration or base configuration. *Needs free at runtime:* container fork slot, profile gate.
   - *Relations:* kind of fork.
-  - *Never mix with:* Dot worker (Both are forks with containers; a no-turn fork never runs a model turn); fork (A no-turn fork is a fork used only for its container).
+  - *Never mix with:* Dot worker, fork. See [Never-mix pairs](#9-never-mix-pairs).
   - *Forms:* value_of `lease_class.fork`.
   - *Evidence:* R env_access.py:1316-1324, 1463-1473.
 
@@ -751,7 +750,7 @@ takes over. Forms (the spellings on each surface; `NAMING-RULES.md` says how the
   - *Owner:* OpenAI's backend: ChatGPT backend-api, ASB API, Codex Cloud.
   - *Needs first:* member.
   - *Relations:* has configuration revision.
-  - *Never mix with:* profiles file (cg_profile's config file is the profiles file; a configuration is an upstream recipe); snapshot (A snapshot is the image of one configuration revision).
+  - *Never mix with:* profiles file, snapshot. See [Never-mix pairs](#9-never-mix-pairs).
   - *Takes over from retired words:* environment (bare), recipe.
   - *Forms:* plural `configurations`; cli_family `configuration`; cli_flag `--configuration`; json_field `configuration`; id_field `configuration_id`; error_prefix `configuration`.
 - **configuration revision** (`configuration_revision`). One published version of a configuration (for example rev 12).
@@ -763,44 +762,44 @@ takes over. Forms (the spellings on each surface; `NAMING-RULES.md` says how the
   - *Owner:* OpenAI's backend: ChatGPT backend-api, ASB API, Codex Cloud.
   - *Needs first:* configuration revision; bake.
   - *Relations:* part of configuration revision.
-  - *Never mix with:* configuration (A snapshot is the image of one configuration revision); checkpoint (A checkpoint copies outputs to the profile; a snapshot is a configuration image); profiles file backup (cg_profile backups were called registry snapshots).
+  - *Never mix with:* configuration, checkpoint, profiles file backup. See [Never-mix pairs](#9-never-mix-pairs).
   - *Forms:* json_field `snapshot`.
 - **bake** (`bake`). Build a configuration revision's snapshot in a build draft and publish it (configuration bake, today cloudenv build).
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* configuration. *Needs free at runtime:* draft slot.
   - *Relations:* creates snapshot; uses build draft.
-  - *Never mix with:* build draft (A bake uses a build draft; a build draft is not a bake); guest bake (A guest bake is a bake of a compute configuration with the guest kit).
-- **guest bake** (`guest_bake`). A bake of a compute configuration that also installs the guest kit and its eight pinned inputs, so compute up can boot a guest (configuration update --configuration "dot-bridge compute" --guest-inbox DIR).
+  - *Never mix with:* build draft, guest bake. See [Never-mix pairs](#9-never-mix-pairs).
+- **guest bake** (`guest_bake`). A compute configuration bake that installs the guest kit and its eight pinned inputs. This lets `compute up` boot a guest. Run `configuration update --configuration "dot-bridge compute" --guest-inbox DIR`.
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* compute configuration; guest kit.
   - *Relations:* kind of bake.
-  - *Never mix with:* bake (A guest bake is a bake of a compute configuration with the guest kit).
+  - *Never mix with:* bake. See [Never-mix pairs](#9-never-mix-pairs).
   - *Forms:* cli_flag `--guest-inbox`.
   - *Evidence:* FRIC:21 (8 inputs).
 - **onboarding draft** (`onboarding_draft`). What upstream `CreateOnboardingDraft` returns: a container from a configuration, with a thread (`start_thread` true) or without one. A configuration record names one current onboarding draft.
   - *Owner:* OpenAI's backend: ChatGPT backend-api, ASB API, Codex Cloud.
   - *Needs first:* configuration.
   - *Relations:* created from configuration.
-  - *Never mix with:* draft (A draft is the threadless kind of onboarding draft).
-- **draft** (`draft`). An onboarding draft with no thread (`start_thread` false), so no Dot worker and no model turn can run in it. env start --draft and compute up create drafts (lease class draft). It needs a verified owned configuration with no current upstream draft, a free draft slot, a reachable backend-api and a complete Dot computer list: the bridge reads the member's computer inventory before every draft and refuses an incomplete or ambiguous list.
+  - *Never mix with:* draft. See [Never-mix pairs](#9-never-mix-pairs).
+- **draft** (`draft`). With `start_thread` false, a draft has no thread, Dot worker or model turn. Both `env start --draft` and `compute up` create leases of class `draft`. A draft needs a verified owned configuration with no current upstream draft and a free draft slot. The bridge needs a reachable backend-api. Before every draft, it reads the member's Dot computer inventory and refuses an incomplete or ambiguous list.
   - *Owner:* OpenAI's backend: ChatGPT backend-api, ASB API, Codex Cloud.
   - *Needs first:* configuration; backend-api; Dot computer. *Needs free at runtime:* draft slot.
   - *Relations:* kind of onboarding draft.
-  - *Never mix with:* fork (A fork has a thread; a draft has none); build draft (Both are onboarding drafts; a build draft has a thread and serves a bake); onboarding draft (A draft is the threadless kind of onboarding draft); partial answer (Answer text cut short is a partial answer).
+  - *Never mix with:* fork, build draft, onboarding draft, partial answer. See [Never-mix pairs](#9-never-mix-pairs).
   - *Forms:* cli_flag `--draft`; id_field `draft_id`; value_of `lease_class.draft`.
   - *Evidence:* D compute_draft.py:180-192, 198-216; R env_access.py:971-1001, 1022-1035, 1287-1296 (RT-15).
-- **build draft** (`build_draft`). An onboarding draft with a thread, made by a bake. Like a draft it is held by a lease and occupies the configuration's draft slot, so no draft can start on that configuration during a bake. Lease class build_draft, never draft (RT-14).
+- **build draft** (`build_draft`). A bake creates this onboarding draft with a thread. A lease holds it in the configuration's draft slot. No other draft can start there during the bake. The lease class is `build_draft` (RT-14).
   - *Owner:* OpenAI's backend: ChatGPT backend-api, ASB API, Codex Cloud.
   - *Needs first:* configuration. *Needs free at runtime:* draft slot.
   - *Relations:* kind of onboarding draft.
-  - *Never mix with:* draft (Both are onboarding drafts; a build draft has a thread and serves a bake); bake (A bake uses a build draft; a build draft is not a bake).
+  - *Never mix with:* draft, bake. See [Never-mix pairs](#9-never-mix-pairs).
   - *Forms:* value_of `lease_class.build_draft`.
   - *Evidence:* R cloud_worker_env.py:2299-2315; R env_access.py:1292-1296.
-- **container** (`container`). The platform's Linux sandbox of a fork or an onboarding draft (upstream `environment_id`, prefix `ccarenv_`). We call it the container. Its isolation technology is not documented, and it has no lifetime guarantee. /workspace inside it survives restarts until the fork or draft is deleted (operator ruling, DESIGN.md:236).
+- **container** (`container`). The platform's Linux sandbox of a fork or an onboarding draft (upstream `environment_id`, prefix `ccarenv_`). We call it the container. Its isolation technology is not documented, and it has no lifetime guarantee. Files in `/workspace` survive restarts until the fork or draft is deleted (operator ruling, DESIGN.md:236).
   - *Owner:* OpenAI's backend: ChatGPT backend-api, ASB API, Codex Cloud.
   - *Needs first:* one of: fork or onboarding draft.
   - *Relations:* part of fork.
-  - *Never mix with:* file root (/workspace in a container is a folder, not a file root); fork (A fork is a thread; it gets a container only with a configuration); guest (The guest runs inside the container in guest mode); lease (A lease is the bridge's record; the container is the service's sandbox); Dot cloud computer (The Dot cloud computer is never a lease container); platform sandbox (We call the sandbox the container; its hosting technology is unknown).
+  - *Never mix with:* file root, fork, guest, lease, Dot cloud computer, platform sandbox. See [Never-mix pairs](#9-never-mix-pairs).
   - *Takes over from retired words:* VM, box, environment (bare), machine.
   - *Forms:* error_prefix `container`; value_of `ssh_target.container`.
   - *Evidence:* V1-report.md:3, 7.
@@ -808,7 +807,7 @@ takes over. Forms (the spellings on each surface; `NAMING-RULES.md` says how the
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* compute lease; guest bake; profile timer.
   - *Relations:* runs in container.
-  - *Never mix with:* container (The guest runs inside the container in guest mode).
+  - *Never mix with:* container. See [Never-mix pairs](#9-never-mix-pairs).
   - *Takes over from retired words:* VM, machine.
   - *Forms:* cli_family `compute guest`; json_field `guest`; value_of `compute_mode.guest`.
   - *Evidence:* DESIGN.md:220-249, 314-316.
@@ -816,13 +815,13 @@ takes over. Forms (the spellings on each surface; `NAMING-RULES.md` says how the
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* compute lease.
   - *Relations:* part of compute record.
-  - *Never mix with:* SSH target (A guest-mode lease has both a guest sshd and a lease sshd); worker tools (Where commands run in a lease versus where a Dot worker's tools run); lease class (Launch path (draft, fork, ...) versus guest or plain).
+  - *Never mix with:* SSH target, worker tools, lease class. See [Never-mix pairs](#9-never-mix-pairs).
   - *Forms:* json_field `compute_mode`; value_of `compute_mode.guest`.
 - **SSH target** (`ssh_target`). Which sshd an SSH connection reaches inside a guest-mode lease: the guest sshd (default) or the lease sshd in the container. Not the compute mode: a guest-mode lease has both.
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* compute lease.
   - *Relations:* part of compute record.
-  - *Never mix with:* SSH route (How bytes travel versus which sshd they reach); compute mode (A guest-mode lease has both a guest sshd and a lease sshd).
+  - *Never mix with:* SSH route, compute mode. See [Never-mix pairs](#9-never-mix-pairs).
   - *Takes over from retired words:* plane.
   - *Forms:* cli_flag `--ssh-target`; json_field `ssh_target`; value_of `ssh_target.guest`.
   - *Evidence:* D compute_lifecycle.py:354; D compute_admission.py:1131 (execution_target uml|container); D cli.py:553, 562 (--host).
@@ -830,14 +829,14 @@ takes over. Forms (the spellings on each surface; `NAMING-RULES.md` says how the
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* guest.
   - *Relations:* part of guest.
-  - *Never mix with:* lease handle (env-<32 hex> versus the guest's fixed name); SSH host alias (GUESTNAME.dbr is one alias form; human aliases differ).
+  - *Never mix with:* lease handle, SSH host alias. See [Never-mix pairs](#9-never-mix-pairs).
   - *Forms:* json_field `guest_name`; format `<cpus>v<ram>g<disk>d-<kind>-<YYYYMMDDHHMMSSmmm>`.
-  - *Evidence:* Decision D05 (2026-12-19) drops the payer segment of the DESIGN.md:244-249 ruling. D guest_kit/sizing.py:47-48, 62 build names today; the recognizer D compute_session.py:360 (and compute_guest.py:290-291) accepts only dots-draft names, narrower than what the planner makes: fix it with RN-0915. Decision D06: lease handle, guest name and SSH host alias are three forms one positional LEASE accepts.
+  - *Evidence:* Decision D05 drops the payer segment of the DESIGN.md:244-249 ruling. D guest_kit/sizing.py:47-48, 62 build names today. The recognizer D compute_session.py:360 (and compute_guest.py:290-291) accepts only dots-draft names, narrower than what the planner makes. Fix it with RN-0915. Decision D06: lease handle, guest name and SSH host alias are three forms one positional LEASE accepts.
 - **SSH host alias** (`ssh_host_alias`). A name ending in .dbr that compute ssh-config maps to a lease: HANDLE.dbr, GUESTNAME.dbr, or a human alias such as dev.dbr (compute up --name dev). Plain ssh, scp and rsync use it.
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* lease.
   - *Relations:* reached through SSH route.
-  - *Never mix with:* lease handle (NAME.dbr maps to a lease; it is not the handle); guest name (GUESTNAME.dbr is one alias form; human aliases differ).
+  - *Never mix with:* lease handle, guest name. See [Never-mix pairs](#9-never-mix-pairs).
   - *Forms:* cli_flag `--name`; suffix `.dbr`.
 - **guest network** (`guest_network`). How the guest reaches the network: podnet (default by operator ruling) or passt. passt is the automatic fallback when podnet fails and a selectable option. Both stay. The compute-dogfood code still defaults to passt until dependency podnet-default closes.
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
@@ -853,7 +852,7 @@ takes over. Forms (the spellings on each surface; `NAMING-RULES.md` says how the
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* lease.
   - *Relations:* part of lease.
-  - *Never mix with:* compute mode (Launch path (draft, fork, ...) versus guest or plain); Dot worker (Lease class draft or fork names a container with no Dot worker in it; a draft has no thread at all (RT-03)); Dot credits (Each lease class says who pays at launch: draft and fork run no model turn; codex_cloud_task spends Codex credits).
+  - *Never mix with:* compute mode, Dot worker, Dot credits. See [Never-mix pairs](#9-never-mix-pairs).
   - *Takes over from retired words:* Dot compute / Codex compute, backend (bare).
   - *Forms:* json_field `lease_class`; cli_flag `--lease-class`; value_of `lease_class.draft`.
   - *Evidence:* Decision D05 (Q1, Q2 of redteam-spec.md): the axis is named by launch path, not by product. Replaces the v2 terms capacity source and capacity kind and the guest-name payer segment. DESIGN.md:12-16, 24.
@@ -861,48 +860,48 @@ takes over. Forms (the spellings on each surface; `NAMING-RULES.md` says how the
   - *Owner:* OpenAI's backend: ChatGPT backend-api, ASB API, Codex Cloud.
   - *Needs first:* configuration.
   - *Relations:* kind of configuration; falls back to base configuration.
-  - *Never mix with:* compute configuration (compute up never uses the worker configuration); base configuration (The base configuration is the fallback when the worker configuration does not resolve); offline configuration (network=false spawns use the offline one).
+  - *Never mix with:* compute configuration, base configuration, offline configuration. See [Never-mix pairs](#9-never-mix-pairs).
   - *Forms:* env_var `DOT_BRIDGE_WORKER_CONFIGURATION`; state_path `D/worker-configuration.json`.
   - *Evidence:* R cloud_worker_env.py:666-704; R worker_plane.py:4136-4166.
 - **base configuration** (`base_configuration`). The upstream base configuration `asenvcfg_base`. Forks use it when the worker configuration does not resolve (fallback true, with the reason in detail). configuration select base chooses it on purpose.
   - *Owner:* OpenAI's backend: ChatGPT backend-api, ASB API, Codex Cloud.
   - *Needs first:* nothing.
   - *Relations:* kind of configuration.
-  - *Never mix with:* worker configuration (The base configuration is the fallback when the worker configuration does not resolve).
+  - *Never mix with:* worker configuration. See [Never-mix pairs](#9-never-mix-pairs).
   - *Evidence:* R cloud_worker_env.py:81; R worker_plane.py:4145-4166; README:1138.
 - **offline configuration** (`offline_configuration`). A worker configuration with network disabled, used by worker_spawn network=false (configuration offline show|create).
   - *Owner:* OpenAI's backend: ChatGPT backend-api, ASB API, Codex Cloud.
   - *Needs first:* configuration.
   - *Relations:* kind of worker configuration.
-  - *Never mix with:* worker configuration (network=false spawns use the offline one).
+  - *Never mix with:* worker configuration. See [Never-mix pairs](#9-never-mix-pairs).
   - *Forms:* env_var `DOT_BRIDGE_WORKER_CONFIGURATION_OFFLINE`.
 - **compute configuration** (`compute_configuration`). A configuration dedicated to compute leases: 'dot-bridge compute' or 'dot-bridge compute N'. It takes the guest bake; the worker configuration is never used for compute up.
   - *Owner:* OpenAI's backend: ChatGPT backend-api, ASB API, Codex Cloud.
   - *Needs first:* configuration.
   - *Relations:* kind of configuration.
-  - *Never mix with:* worker configuration (compute up never uses the worker configuration).
+  - *Never mix with:* worker configuration. See [Never-mix pairs](#9-never-mix-pairs).
   - *Forms:* display_name `dot-bridge compute`.
   - *Evidence:* D cloud_worker_env.py:79-95; FRIC:4.
-- **numbered configuration** (`numbered_configuration`). An extra configuration with a number in its name, created to get one more draft slot: worker configurations named 'dot-bridge vm-pool N' (configuration add --count N, today `cloudenv pool add`) and compute configurations named 'dot-bridge compute N'. Existing names are recognized forever.
+- **numbered configuration** (`numbered_configuration`). An extra configuration with a numbered name adds a draft slot. Worker configurations use 'dot-bridge vm-pool N'. Create them with `configuration add --count N` (currently `cloudenv pool add`). Compute configurations use 'dot-bridge compute N'. Existing names remain valid.
   - *Owner:* OpenAI's backend: ChatGPT backend-api, ASB API, Codex Cloud.
   - *Needs first:* configuration.
   - *Relations:* kind of configuration.
-  - *Never mix with:* profile pool (Both were called pools).
+  - *Never mix with:* profile pool. See [Never-mix pairs](#9-never-mix-pairs).
   - *Takes over from retired words:* pool (bare).
   - *Forms:* display_name `dot-bridge vm-pool N, dot-bridge compute N`.
   - *Evidence:* R cloud_worker_env.py:68, 73; R cli.py:872-879; DOGF:92.
-- **lease sshd** (`lease_sshd`). The OpenSSH daemon each compute lease starts in the container as the agent login, on a loopback port, key-only, with a per-lease host key pinned before READY. It sets DisableForwarding, so it cannot carry a reverse forward.
+- **lease sshd** (`lease_sshd`). Each compute lease starts this OpenSSH daemon in the container as the agent login. It listens on loopback and accepts keys only. Admission pins the per-lease host key before READY. DisableForwarding prevents a reverse forward.
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* compute lease.
   - *Relations:* runs in container.
-  - *Never mix with:* Tailscale SSH access (Tailscale SSH lands on the guest's own sshd identity, not the lease sshd); guest sshd (Container side versus guest side).
+  - *Never mix with:* Tailscale SSH access, guest sshd. See [Never-mix pairs](#9-never-mix-pairs).
   - *Forms:* value_of `ssh_target.container`.
   - *Evidence:* DESIGN.md:217; DC lease-sshd.conf:15.
 - **guest sshd** (`guest_sshd`). The OpenSSH daemon inside the guest on 127.0.0.1:2022, key-only, host key pinned before READY. It allows a loopback reverse forward (GatewayPorts no).
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* guest.
   - *Relations:* runs in guest.
-  - *Never mix with:* lease sshd (Container side versus guest side).
+  - *Never mix with:* lease sshd. See [Never-mix pairs](#9-never-mix-pairs).
   - *Forms:* value_of `ssh_target.guest`.
   - *Evidence:* DESIGN.md:221; D guest_kit/trust.py:115-120.
 
@@ -912,7 +911,7 @@ takes over. Forms (the spellings on each surface; `NAMING-RULES.md` says how the
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* profile; one of: draft or build draft or no-turn fork.
   - *Relations:* records container.
-  - *Never mix with:* Dot worker (env start creates a lease with no worker; --worker HANDLE mixed them); container (A lease is the bridge's record; the container is the service's sandbox); owner lock (Child, session and pool leases were process locks).
+  - *Never mix with:* Dot worker, container, owner lock. See [Never-mix pairs](#9-never-mix-pairs).
   - *Takes over from retired words:* managed, standalone.
   - *Forms:* plural `leases`; cli_flag `--lease`; cli_positional `lease`; mcp_field `lease`; json_field `lease`; error_prefix `lease`; state_path `D/env/leases.json`.
   - *Evidence:* R env_access.py:1606-1616.
@@ -920,7 +919,7 @@ takes over. Forms (the spellings on each surface; `NAMING-RULES.md` says how the
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* lease.
   - *Relations:* part of lease.
-  - *Never mix with:* guest name (env-<32 hex> versus the guest's fixed name); SSH host alias (NAME.dbr maps to a lease; it is not the handle).
+  - *Never mix with:* guest name, SSH host alias. See [Never-mix pairs](#9-never-mix-pairs).
   - *Forms:* format `env-<32 hex>`.
 - **compute lease** (`compute_lease`). A lease that compute up created, with a compute record: admission, SSH routes, compute mode, guest and checkpoint. It is a draft lease today; no-turn fork compute leases are planned (DESIGN increment 3).
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
@@ -941,31 +940,31 @@ takes over. Forms (the spellings on each surface; `NAMING-RULES.md` says how the
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* nothing.
   - *Relations:* kind of bridge limit.
-  - *Never mix with:* service limit (A slot is a bridge lock, never a service fact).
+  - *Never mix with:* service limit. See [Never-mix pairs](#9-never-mix-pairs).
   - *Takes over from retired words:* reservation.
   - *Forms:* plural `slots`.
-- **container fork slot** (`container_fork_slot`). Bridge limit: one fork with a container at a time per workspace today (per member after fix #5), counted only among the profiles of one Windows user on this PC. Container Dot workers and no-turn forks share it. Service behaviour measured 2026-12-19: 2 forks per member and 4 at once ran with no refusal.
+- **container fork slot** (`container_fork_slot`). The bridge allows one container fork at a time per workspace across profiles of one Windows user on this PC. Fix #5 proposes one per member. Container Dot workers and no-turn forks share the slot. See the measured service behaviour below.
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* shared state; workspace.
   - *Relations:* guards no-turn fork; kind of slot.
-  - *Measured:* 2026-12-19: 2 no-turn forks per member, 4 at once, no refusal (DOGF:93; FRIC:62-67). 2026-12-16: an ajam fork and a polaris fork together (V1-report.md:48).
-  - *Never mix with:* fork creation slot (Both were 'fork slot': one container fork per workspace versus 2 fork creations per profile); draft slot (Forks and drafts are limited separately); profile gate (Per profile versus per workspace; both are part of container admission).
+  - *Measured:* DOGF:93 recorded 2 no-turn forks per member, 4 at once, no refusal (DOGF:93; FRIC:62-67). V1-report.md:48 recorded forks from two members together (V1-report.md:48).
+  - *Never mix with:* fork creation slot, draft slot, profile gate. See [Never-mix pairs](#9-never-mix-pairs).
   - *Takes over from retired words:* fork slot (ambiguous).
   - *Forms:* json_field `container_fork_slot`; state_path `~/.dot_bridge/slots/{workspace_digest}/fork/container-fork-slot.json`.
   - *Evidence:* R container_lock.py:64-72; R worker_plane.py:4884-4890.
-- **draft slot** (`draft_slot`). Bridge limit: one draft or build draft per configuration, in shared state. Service facts: two drafts did run together on one configuration (V1-report.md:6); a simultaneous create was refused with HTTP 409 (V1-report.md:22); the configuration record names one current draft. Numbered configurations add draft slots.
+- **draft slot** (`draft_slot`). The bridge reserves one slot per configuration for a draft or build draft in shared state. Two drafts ran together on one configuration (V1-report.md:6). A simultaneous create returned HTTP 409 (V1-report.md:22). The configuration record names one current draft. Numbered configurations add draft slots.
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* shared state; configuration.
   - *Relations:* guards draft; kind of slot.
-  - *Measured:* V1-report.md:6, 22 (2026-12-16).
-  - *Never mix with:* container fork slot (Forks and drafts are limited separately).
+  - *Measured:* V1-report.md:6, 22.
+  - *Never mix with:* container fork slot. See [Never-mix pairs](#9-never-mix-pairs).
   - *Forms:* state_path `~/.dot_bridge/slots/{workspace_digest}/{configuration}/draft-slot.json`.
   - *Evidence:* R cloud_worker_env.py:677-682; R env_access.py:1515-1531.
 - **fork creation slot** (`fork_creation_slot`). Bridge limit: fork creations at once per profile across processes, default 2 (range 1-8), set by DOT_BRIDGE_FORK_CREATION_SLOTS (today DOT_BRIDGE_FORK_CONCURRENCY). Only the fork and fork_full worker strategies take one.
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* profile state.
   - *Relations:* guards fork; kind of slot.
-  - *Never mix with:* container fork slot (Both were 'fork slot': one container fork per workspace versus 2 fork creations per profile).
+  - *Never mix with:* container fork slot. See [Never-mix pairs](#9-never-mix-pairs).
   - *Takes over from retired words:* fork slot (ambiguous).
   - *Forms:* env_var `DOT_BRIDGE_FORK_CREATION_SLOTS`; json_field `fork_creation_slots`; state_path `D/workers/fork-creation-slot-{index}.lock`.
   - *Evidence:* R registry.py:163; R worker_plane.py:895-899.
@@ -973,7 +972,7 @@ takes over. Forms (the spellings on each surface; `NAMING-RULES.md` says how the
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* profile state.
   - *Relations:* kind of slot.
-  - *Never mix with:* container fork slot (Per profile versus per workspace; both are part of container admission).
+  - *Never mix with:* container fork slot. See [Never-mix pairs](#9-never-mix-pairs).
   - *Forms:* state_path `D/profile-gate.json`.
   - *Evidence:* R container_lock.py:147-188.
 - **profile queue** (`profile_queue`). The on-disk first-in first-out queue of container requests of one profile (reason `managed_fifo` today). queue_timeout_s bounds the wait.
@@ -985,7 +984,7 @@ takes over. Forms (the spellings on each surface; `NAMING-RULES.md` says how the
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* profile gate; profile queue; cooldown; container fork slot.
   - *Relations:* guards no-turn fork.
-  - *Never mix with:* admission (Compute readiness checks versus locks before a container fork).
+  - *Never mix with:* admission. See [Never-mix pairs](#9-never-mix-pairs).
   - *Forms:* json_field `container_admission`.
   - *Evidence:* R agents.py:3540-3568.
 - **cooldown** (`cooldown`). Bridge backoff after a service capacity refusal, 5 to 600 s, kept in shared state (and a wait estimate in profile state).
@@ -998,37 +997,37 @@ takes over. Forms (the spellings on each surface; `NAMING-RULES.md` says how the
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* compute record.
   - *Relations:* part of compute record.
-  - *Never mix with:* container admission (Compute readiness checks versus locks before a container fork).
+  - *Never mix with:* container admission. See [Never-mix pairs](#9-never-mix-pairs).
   - *Forms:* json_field `checks`.
   - *Evidence:* D compute_admission.py:207-208, 376-383, 424, 870-878; DOGF:91.
-- **core checks** (`core_checks`, proposed). Proposal: the admission checks every compute lease needs, whatever runs in it: R1 identity, R2 SSH and data, R3 tmux, R4 base commands (including tmux and nc), R6 clock and network, R7 privileges, R8 remaining life, and the guest_tls checks for base clients.
+- **core checks** (`core_checks`, proposed). Proposed admission checks for every compute lease. R1 checks identity, R2 SSH and data, R3 tmux, and R4 base commands including tmux and nc. R6 checks the clock and network, R7 privileges and R8 remaining life. The guest_tls checks cover base clients.
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* admission.
   - *Relations:* part of admission.
-  - *Never mix with:* tool checks (Proposed split of admission).
-- **tool checks** (`tool_checks`, proposed). Proposal, not built: R5 agent CLIs and the agent-CLI clients of guest_tls (`node`, `uv` and the like) become tool checks, required only for a lease meant for a guest agent or an attached worker. No check is removed; each keeps its evidence.
+  - *Never mix with:* tool checks. See [Never-mix pairs](#9-never-mix-pairs).
+- **tool checks** (`tool_checks`, proposed). Proposed checks for leases intended for a guest agent or attached worker. They cover R5 agent CLIs and the agent clients of guest_tls, including `node` and `uv`. Each check keeps its evidence.
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* admission.
   - *Relations:* part of admission.
-  - *Never mix with:* core checks (Proposed split of admission).
+  - *Never mix with:* core checks. See [Never-mix pairs](#9-never-mix-pairs).
   - *Evidence:* Critique A5: R4 lists tmux, which R3 uses, and nc for the plain-mode probe, so R4 stays core.
 - **checkpoint** (`checkpoint`). Copy a compute lease's declared outputs (under /workspace) to a folder in the profile, verified by hash (compute checkpoint; compute down checkpoints first).
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* lease.
   - *Relations:* part of compute record.
-  - *Never mix with:* snapshot (A checkpoint copies outputs to the profile; a snapshot is a configuration image).
+  - *Never mix with:* snapshot. See [Never-mix pairs](#9-never-mix-pairs).
   - *Forms:* cli_flag `--output`.
 - **owner process** (`owner_process`). The local process that owns a lease or a gateway record. Leases taken over after it exits use worker_adopt or env_start adopt_lease.
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* nothing.
-  - *Never mix with:* owner lock (The process versus its lock file); principal (A gateway caller versus a local process).
+  - *Never mix with:* owner lock, principal. See [Never-mix pairs](#9-never-mix-pairs).
   - *Takes over from retired words:* owner (bare).
   - *Forms:* json_field `owner_pid`.
 - **owner lock** (`owner_lock`). A process lock file that says which owner process holds a gateway, an MCP session's workers or a lease (`D/gateway.owner`, `D/agents/{mcp session}.owner`, `D/workers/{owner}.owner`, `D/env/env-{handle}.owner`). Not a lease.
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* owner process.
   - *Relations:* part of owner process.
-  - *Never mix with:* owner process (The process versus its lock file); lease (Child, session and pool leases were process locks).
+  - *Never mix with:* owner process, lease. See [Never-mix pairs](#9-never-mix-pairs).
   - *Takes over from retired words:* owner (bare).
   - *Forms:* suffix `.owner`.
   - *Evidence:* R registry.py:563, 792, 832, 909-910.
@@ -1039,13 +1038,13 @@ takes over. Forms (the spellings on each surface; `NAMING-RULES.md` says how the
   - *Owner:* The human operator.
   - *Needs first:* nothing.
   - *Relations:* uses model provider.
-  - *Never mix with:* worker (An agent is the operator's runtime; a worker is a model thread the bridge drives); Dot worker (agent_spawn created Dot workers, not agents); operator (The operator is the human; an agent is software).
+  - *Never mix with:* worker, Dot worker, operator. See [Never-mix pairs](#9-never-mix-pairs).
   - *Forms:* plural `agents`.
 - **subagent** (`subagent`). A child agent that an agent runtime starts natively: Claude Code subagents, Codex CLI multi_agent subagents, or a Dot worker's own collaboration subagents (--worker-subagents client|worker). Never a Codex worker.
   - *Owner:* The human operator.
   - *Needs first:* agent.
   - *Relations:* part of agent.
-  - *Never mix with:* Dot worker (A subagent is native to an agent runtime; a Dot worker is a bridge-driven Dot thread); Codex worker (The Codex-credit child thread was called a subagent).
+  - *Never mix with:* Dot worker, Codex worker. See [Never-mix pairs](#9-never-mix-pairs).
   - *Forms:* cli_flag `--worker-subagents`; env_var `DOT_BRIDGE_WORKER_SUBAGENTS`; value_of `worker_subagents.client`.
 - **gateway-backed agent** (`gateway_backed_agent`). An agent whose model provider is a gateway: fleet sessions, guest agents, dot_bridge claude. Each of its conversations spends the credits of the gateway's turn route; on the default turn route dot_worker each conversation is a model-only Dot worker.
   - *Owner:* The human operator.
@@ -1055,13 +1054,13 @@ takes over. Forms (the spellings on each surface; `NAMING-RULES.md` says how the
 - **worker** (`worker`). A model thread the bridge creates or drives to run turns: a Dot worker or a Codex worker. Nothing else is a worker in our text; the Dot's own upstream threads that forks copy are source threads to us.
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* profile.
-  - *Never mix with:* agent (An agent is the operator's runtime; a worker is a model thread the bridge drives).
+  - *Never mix with:* agent. See [Never-mix pairs](#9-never-mix-pairs).
   - *Forms:* plural `workers`; cli_family `worker`; cli_flag `--worker`; mcp_tool_prefix `worker`; error_prefix `worker`.
-- **Dot worker** (`dot_worker`). A Dot thread that the bridge drives to run model turns on Dot credits. Usually a fork of a source thread (worker strategies fork, fork_full); it can also be a Dot thread created directly (prewarm_dot, opt-in, no source thread needed) or the source thread used in place (source_in_place, disabled by default, reported as dot_worker_shared). Only the fork strategies need a source thread and take a fork creation slot. The MCP server, an MCP endpoint and a gateway create Dot workers, and so do the CLI commands workers probe, doctor --live, mcp-probe --spawn and acceptance --live. Its worker tools are none, container or pc_readonly.
+- **Dot worker** (`dot_worker`). A bridge-driven Dot thread runs model turns on Dot credits with worker tools none, container or pc_readonly. Only the usual source-thread strategies, `fork` and `fork_full`, take a fork creation slot. The opt-in strategy `prewarm_dot` creates a thread directly without a source. The disabled-by-default `source_in_place` uses the source thread itself and reports `dot_worker_shared`. MCP servers, MCP endpoints and gateways can create workers, as can `workers probe`, `doctor --live`, `mcp-probe --spawn` and `acceptance --live`.
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* profile; Dot. *Needs free at runtime:* fork creation slot.
   - *Relations:* kind of worker; pays with Dot credits; created from source thread.
-  - *Never mix with:* room (Both pay Dot credits; the room is serialized, Dot workers are separate threads); source thread (A Dot worker is usually a fork of a source thread; source_in_place uses the source itself); Codex worker (Dot credits versus Codex credits; never a fallback from one to the other); subagent (A subagent is native to an agent runtime; a Dot worker is a bridge-driven Dot thread); agent (agent_spawn created Dot workers, not agents); no-turn fork (Both are forks with containers; a no-turn fork never runs a model turn); lease (env start creates a lease with no worker; --worker HANDLE mixed them); lease class (Lease class draft or fork names a container with no Dot worker in it; a draft has no thread at all (RT-03)); room model prefix (A dot: model answers in the room; no Dot worker runs).
+  - *Never mix with:* room, source thread, Codex worker, subagent, agent, no-turn fork, lease, lease class, room model prefix. See [Never-mix pairs](#9-never-mix-pairs).
   - *Takes over from retired words:* Dot agent / Codex agent, dots (identifier or value).
   - *Forms:* plural `Dot workers`; value_of `turn_route.dot_worker`; error_prefix `dot_worker`.
   - *Evidence:* R worker_plane.py:134-139, 3901-3913, 3955-3964, 3986-3988; R cli.py:356, 697-699, 796, 1070 (CLI creators, RT-27). The fork creation slot is free-at-runtime only for fork strategies.
@@ -1069,7 +1068,7 @@ takes over. Forms (the spellings on each surface; `NAMING-RULES.md` says how the
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* profile; Codex credits.
   - *Relations:* kind of worker; pays with Codex credits.
-  - *Never mix with:* Dot worker (Dot credits versus Codex credits; never a fallback from one to the other); subagent (The Codex-credit child thread was called a subagent); room fallback (The only fallback is the room; Codex credits are never a fallback).
+  - *Never mix with:* Dot worker, subagent, room fallback. See [Never-mix pairs](#9-never-mix-pairs).
   - *Takes over from retired words:* Codex (bare).
   - *Forms:* plural `Codex workers`; value_of `turn_route.codex_worker`.
   - *Evidence:* RT-02. Billing basis table R worker_plane.py:141-147 (prewarm = codex_credits, prewarm_orbit = client_service_label). Drivers: R agents.py:3634, 3766; R provider_bridge.py:90, 94, 1423-1424; R worker_plane.py:133, 173. The thread source aeon_child (R asb.py:1679) marks every Prewarm thread, Dot workers included, so it never identifies a Codex worker.
@@ -1077,24 +1076,24 @@ takes over. Forms (the spellings on each surface; `NAMING-RULES.md` says how the
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* Dot worker.
   - *Relations:* part of Dot worker.
-  - *Never mix with:* compute mode (Where commands run in a lease versus where a Dot worker's tools run).
+  - *Never mix with:* compute mode. See [Never-mix pairs](#9-never-mix-pairs).
   - *Forms:* cli_flag `--worker-tools`; mcp_field `worker_tools`; json_field `worker_tools`; cg_profile_key `gateway.workerTools`; error_prefix `worker_tools`; value_of `worker_tools.none`.
 - **turn route** (`turn_route`). Who answers a model turn: room (Dot credits), dot_worker (Dot credits) or codex_worker (Codex credits, opt-in), plus echo for tests. It decides who pays. A room model prefix selects room. Your own agent is not a turn route; it is the caller.
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* nothing.
-  - *Never mix with:* SSH route (Both were 'route': who answers a model turn versus how SSH bytes travel); worker strategy (Both were 'worker plane'); billing basis (What quota admission rests on versus who answers).
+  - *Never mix with:* SSH route, worker strategy, billing basis. See [Never-mix pairs](#9-never-mix-pairs).
   - *Takes over from retired words:* backend (bare), mode (for the turn route), plane, route (bare).
   - *Forms:* cli_flag `--turn-route, --default-turn-route, --force-turn-route, --fallback-turn-route`; mcp_field `turn_route`; json_field `turn_route`; cg_profile_key `gateway.defaultTurnRoute`; http_header `x-dot-bridge-turn-route`; error_prefix `turn_route`; value_of `turn_route.dot_worker`.
 - **spawn** (`spawn`). Create workers with worker_spawn (today agent_spawn): one name with one prompt, or a batch of assignments.
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* one of: MCP server or MCP endpoint.
   - *Relations:* creates worker.
-  - *Never mix with:* delegation (A delegation never uses a Dot worker).
+  - *Never mix with:* delegation. See [Never-mix pairs](#9-never-mix-pairs).
 - **assignment** (`assignment`). One prompt in a spawn, served by one worker.
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* spawn.
   - *Relations:* part of spawn.
-  - *Never mix with:* member (A batch unit is an assignment, never a member).
+  - *Never mix with:* member. See [Never-mix pairs](#9-never-mix-pairs).
   - *Takes over from retired words:* helper (as a unit of work).
   - *Forms:* json_field `assignments`.
 - **batch** (`batch`). A spawn with two or more assignments.
@@ -1106,21 +1105,21 @@ takes over. Forms (the spellings on each surface; `NAMING-RULES.md` says how the
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* gateway; Dot worker.
   - *Relations:* kind of Dot worker; part of Dot worker set.
-  - *Never mix with:* Dot worker set (A spare worker is one member of a Dot worker set).
+  - *Never mix with:* Dot worker set. See [Never-mix pairs](#9-never-mix-pairs).
   - *Takes over from retired words:* pool (bare).
   - *Forms:* cli_flag `--worker-spares`; env_var `DOT_BRIDGE_WORKER_SPARES`.
 - **Dot worker set** (`dot_worker_set`). One process's set of Dot workers and spare workers for a profile, with its worker strategies and owner lock (class `WorkerPool` today).
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* profile.
   - *Relations:* has Dot worker.
-  - *Never mix with:* spare worker (A spare worker is one member of a Dot worker set); profile pool (Both were 'pool').
+  - *Never mix with:* spare worker, profile pool. See [Never-mix pairs](#9-never-mix-pairs).
   - *Takes over from retired words:* pool (bare).
   - *Forms:* py_class `DotWorkerSet`; py_module `dot_worker_set`.
 - **worker strategy** (`worker_strategy`). How a Dot worker set creates Dot workers, tried in order: prewarm_dot, fork, fork_full, source_in_place, worker_tool_create (reserved: refused until built).
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* nothing.
   - *Relations:* part of Dot worker set.
-  - *Never mix with:* turn route (Both were 'worker plane').
+  - *Never mix with:* turn route. See [Never-mix pairs](#9-never-mix-pairs).
   - *Forms:* cli_flag `--worker-strategy`; cg_profile_key `gateway.workerStrategy`; env_var `DOT_BRIDGE_WORKER_STRATEGIES`; value_of `worker_strategy.fork`.
 - **worker generation** (`worker_generation`). The generation id of a spawn, used to recheck or recover it.
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
@@ -1130,19 +1129,19 @@ takes over. Forms (the spellings on each surface; `NAMING-RULES.md` says how the
 - **delegation** (`delegation`). A one-shot job (delegation start, MCP delegation_start): a room turn (Dot credits) or a Codex worker turn (Codex credits, opt-in). It never uses a Dot worker.
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* one of: room or Codex worker.
-  - *Never mix with:* spawn (A delegation never uses a Dot worker); project session (One-shot job versus persistent project conversation).
+  - *Never mix with:* spawn, project session. See [Never-mix pairs](#9-never-mix-pairs).
   - *Forms:* plural `delegations`; cli_family `delegation`; mcp_tool_prefix `delegation`.
 - **project session** (`project_session`). A persistent project conversation that runs on the room or on a Codex worker, with optional parallel fanout and supervision (project run, MCP project_*).
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* one of: room or Codex worker.
-  - *Never mix with:* delegation (One-shot job versus persistent project conversation); fleet session (Room or Codex worker versus a local Codex CLI session on a gateway).
+  - *Never mix with:* delegation, fleet session. See [Never-mix pairs](#9-never-mix-pairs).
   - *Takes over from retired words:* session (bare).
   - *Forms:* cli_family `project`; mcp_tool_prefix `project`.
 - **fleet session** (`fleet_session`). A named local Codex CLI session started by fleet run, whose model provider is the profile gateway. A gateway-backed agent: it spends the credits of the gateway's turn route (Dot credits by default).
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* profile gateway; Codex CLI; model provider.
   - *Relations:* kind of gateway-backed agent.
-  - *Never mix with:* project session (Room or Codex worker versus a local Codex CLI session on a gateway); MCP session (Both were 'session').
+  - *Never mix with:* project session, MCP session. See [Never-mix pairs](#9-never-mix-pairs).
   - *Takes over from retired words:* session (bare).
   - *Forms:* cli_family `fleet`.
   - *Evidence:* R fleet.py:92-139.
@@ -1153,81 +1152,81 @@ takes over. Forms (the spellings on each surface; `NAMING-RULES.md` says how the
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* profile.
   - *Relations:* uses compute lease.
-  - *Never mix with:* env access (Two command families that both reach leases: env (exec channel) and compute (SSH)).
+  - *Never mix with:* env access. See [Never-mix pairs](#9-never-mix-pairs).
   - *Takes over from retired words:* Dot compute / Codex compute.
   - *Forms:* cli_family `compute`; mcp_tool_prefix `compute`; value_of `tool_set.compute`.
 - **compute-only use** (`compute_only_use`). Using dot_bridge only for leases, with no Dot worker and no bridge model turn, so your agents and their native subagents drive the compute. It needs a driving agent whose model is not a gateway on turn route dot_worker.
   - *Owner:* The human operator.
   - *Needs first:* profile; one of: env access or compute lease or Tailscale SSH access.
-- **env access** (`env_access`). No-model command access to a lease, a container Dot worker, the Dot cloud computer or (status and info only) a linked PC: the env command family and the env_* MCP tools. Every call is audited locally (env history). It uses the exec channel, or the ChatGPT Desktop exec relay for a linked PC. env is short for env access, never for anything else.
+- **env access** (`env_access`). The `env` commands and `env_*` MCP tools operate without a model call. They reach a lease, a container Dot worker or the Dot cloud computer over the exec channel. On a linked PC, the ChatGPT Desktop exec relay supports status and info only. Each call appears in local `env history`. The abbreviation env means env access.
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* one of: lease or Dot worker or Dot cloud computer or linked PC.
   - *Relations:* uses exec channel.
-  - *Never mix with:* exec channel (Env access is the bridge feature; the exec channel is the service transport); compute (Two command families that both reach leases: env (exec channel) and compute (SSH)).
+  - *Never mix with:* exec channel, compute. See [Never-mix pairs](#9-never-mix-pairs).
   - *Takes over from retired words:* direct, environment (bare).
   - *Forms:* cli_family `env`; mcp_tool_prefix `env`; error_prefix `env`; value_of `env_target.lease`.
 - **drive pattern** (`drive_pattern`). Who decides and where commands run when an agent drives compute: PC agent, guest agent, container Dot worker, attached worker (planned).
   - *Owner:* The human operator.
   - *Needs first:* nothing.
-- **PC agent** (`pc_agent`). Your agent on the PC (Claude Code, Codex CLI and their native subagents) driving a lease from outside, one SSH round trip or env access call per command. It uses no Dot worker only when its model provider is not a gateway on turn route dot_worker.
+- **PC agent** (`pc_agent`). Claude Code, Codex CLI or a native subagent running on the PC can drive a lease from outside. Each command takes one SSH round trip or env access call. A model provider using gateway turn route `dot_worker` uses a Dot worker.
   - *Owner:* The human operator.
   - *Needs first:* agent; one of: compute lease or env access or Tailscale SSH access.
   - *Relations:* kind of drive pattern.
   - *Measured:* 3.9-4.4 s per command over Tailscale SSH through DERP (BENCH:22); 5.2-5.4 s per fresh ssh through the owner portal (DESIGN.md:262). The measured PC agent was a fleet session (gateway-backed, Dot workers): 74 s (BENCH:33).
-  - *Never mix with:* guest agent (Driving from the PC versus running in the guest).
+  - *Never mix with:* guest agent. See [Never-mix pairs](#9-never-mix-pairs).
 - **guest agent** (`guest_agent`). An agent installed in the guest (Codex CLI today) whose model provider is a forwarded gateway; commands run natively in the guest. On the default turn route dot_worker each conversation is a model-only Dot worker behind the gateway, spending Dot credits and a fork creation slot. To use no Dot worker, run the gateway on turn route room or give the guest agent its own model provider. A manual procedure today, not a bridge command.
   - *Owner:* The human operator.
   - *Needs first:* guest; Codex CLI; forwarded gateway; one of: Tailscale SSH access or SSH route.
   - *Relations:* kind of drive pattern; kind of gateway-backed agent.
   - *Measured:* 33.2 s against 74 s for the PC agent on the same task (BENCH:24-33).
-  - *Never mix with:* PC agent (Driving from the PC versus running in the guest); attached worker (An agent on a forwarded gateway versus a planned Dot worker inside the guest); container Dot worker (Both were called guest workers or cloud workers).
+  - *Never mix with:* PC agent, attached worker, container Dot worker. See [Never-mix pairs](#9-never-mix-pairs).
   - *Evidence:* R remote_mcp.py:507-509 (--default-plane worker); R worker_plane.py:2; DOGF:89; FRIC:44-49.
-- **attached worker** (`attached_worker`, planned). Planned: a Dot worker owned by or lent to a compute lease that works inside its guest (DESIGN increments 3 and 4, 0.2.x). compute up --agent and --fork are not built.
+- **attached worker** (`attached_worker`, planned). Planned Dot worker owned by or lent to a compute lease. It works inside the guest (DESIGN increments 3 and 4, 0.2.x). The planned options are `compute up --agent` and `--fork`.
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* Dot worker; guest.
   - *Relations:* kind of Dot worker; kind of drive pattern.
-  - *Never mix with:* guest agent (An agent on a forwarded gateway versus a planned Dot worker inside the guest).
+  - *Never mix with:* guest agent. See [Never-mix pairs](#9-never-mix-pairs).
   - *Evidence:* DESIGN.md:320, 340; DOGF:89.
 - **Tailscale SSH access** (`tailscale_ssh_access`). SSH straight to a guest node with Tailscale SSH, as the agent login, outside bridge admission. It works on stock guests today. It needs a guest node and a tailnet policy that lets the operator reach tag:dot-cloud-workers. It is not an SSH route of the bridge.
   - *Owner:* The operator's tailnet on Tailscale.
   - *Needs first:* guest node.
   - *Relations:* reached through tailnet.
   - *Measured:* 3.9-4.4 s per fresh SSH over DERP (BENCH:16, 22; FRIC:42).
-  - *Never mix with:* SSH route (Tailscale SSH access bypasses admission; it is not an SSH route of the bridge); lease sshd (Tailscale SSH lands on the guest's own sshd identity, not the lease sshd).
+  - *Never mix with:* SSH route, lease sshd. See [Never-mix pairs](#9-never-mix-pairs).
 
 ### Serving and wiring
 
-- **MCP server** (`mcp_server`). dot_bridge mcp: a stdio process that offers MCP tools (tool sets workers, full and compute) to one client, for one profile by default; --allow-cross-profile and the per-call profile field widen it.
+- **MCP server** (`mcp_server`). The `dot_bridge mcp` stdio process offers MCP tools to one client. Tool sets are workers, full and compute. The default scope is one profile. Use `--allow-cross-profile` and the per-call profile field to widen it.
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* profile.
   - *Relations:* serves tool set.
-  - *Never mix with:* gateway (stdio process versus HTTP server); MCP endpoint (Same tools; process versus /mcp on a gateway).
+  - *Never mix with:* gateway, MCP endpoint. See [Never-mix pairs](#9-never-mix-pairs).
   - *Forms:* cli_family `mcp`.
 - **MCP endpoint** (`mcp_endpoint`). /mcp on a gateway: the same tools over HTTP (tool sets workers, full, legacy). Destructive tools need --enable-destructive-tools there.
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* gateway.
   - *Relations:* part of gateway.
-  - *Never mix with:* MCP server (Same tools; process versus /mcp on a gateway).
+  - *Never mix with:* MCP server. See [Never-mix pairs](#9-never-mix-pairs).
   - *Forms:* path `/mcp`.
 - **MCP session** (`mcp_session`). One client connection to an MCP server or MCP endpoint. Named workers belong to it; 8 running workers per MCP session is a bridge limit.
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* one of: MCP server or MCP endpoint.
-  - *Never mix with:* fleet session (Both were 'session').
+  - *Never mix with:* fleet session. See [Never-mix pairs](#9-never-mix-pairs).
   - *Takes over from retired words:* session (bare).
-- **MCP entry** (`mcp_entry`). An entry in a client's settings that starts the MCP server or points at an MCP endpoint (the Codex CLI table `[mcp_servers.dot_bridge]`, Claude Code settings). install-mcp writes it.
+- **MCP entry** (`mcp_entry`). Client settings that start an MCP server or point to an MCP endpoint. Examples include the Codex CLI table `[mcp_servers.dot_bridge]` and Claude Code settings. Use `install-mcp` to write the entry.
   - *Owner:* Codex CLI and ChatGPT Desktop, and their settings files.
   - *Needs first:* one of: MCP server or MCP endpoint.
   - *Relations:* configures MCP server.
-  - *Never mix with:* model provider (Two client entries: model calls versus tools).
+  - *Never mix with:* model provider. See [Never-mix pairs](#9-never-mix-pairs).
 - **tool set** (`tool_set`). A named group of MCP tools: workers (today agents), full, legacy (HTTP only), compute (proposed). Server instructions differ per tool set.
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* nothing.
   - *Forms:* cli_flag `--tool-set, --mcp-tool-set`; value_of `tool_set.workers`.
-- **gateway** (`gateway`). A running dot_bridge serve: an HTTP server with a model API at /v1 (Responses, Chat Completions, Anthropic Messages) and an MCP endpoint at /mcp. Its turn route decides who answers and pays. It can also have file roots.
+- **gateway** (`gateway`). The HTTP server started by `dot_bridge serve`. Its model API at `/v1` supports Responses, Chat Completions and Anthropic Messages. Its MCP endpoint is `/mcp`. The turn route determines who answers and pays. The gateway can also have file roots.
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* profile.
   - *Relations:* has MCP endpoint.
-  - *Never mix with:* MCP server (stdio process versus HTTP server); model provider (The model provider is a client setting that points at a gateway); profile gateway (A profile gateway is the gateway one profile keeps on a fixed port).
+  - *Never mix with:* MCP server, model provider, profile gateway. See [Never-mix pairs](#9-never-mix-pairs).
   - *Takes over from retired words:* provider (bare).
   - *Forms:* cli_family `gateway`; error_prefix `gateway`.
   - *Evidence:* R http_server.py:831.
@@ -1235,43 +1234,43 @@ takes over. Forms (the spellings on each surface; `NAMING-RULES.md` says how the
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* gateway; profile home.
   - *Relations:* kind of gateway.
-  - *Never mix with:* gateway (A profile gateway is the gateway one profile keeps on a fixed port); forwarded gateway (A forwarded gateway is fresh; its plan never touches the profile gateway).
+  - *Never mix with:* gateway, forwarded gateway. See [Never-mix pairs](#9-never-mix-pairs).
   - *Takes over from retired words:* managed.
   - *Forms:* cg_profile_key `gateway`; env_var `DOT_BRIDGE_PROFILE_GATEWAY_CHILD`; state_path `D/profile-gateway.json, D/profile-gateway-token.txt`.
   - *Evidence:* CGP:1135.
-- **forwarded gateway** (`forwarded_gateway`). A fresh gateway on the PC that a remote host reaches through a forward relay and a reverse forward. forwarded-gateway plan (today `remote-mcp`) prints the plan; it never touches the profile gateway. The plan also wires the remote host's model provider, and runs on turn route dot_worker with tool set workers by default.
+- **forwarded gateway** (`forwarded_gateway`). A new gateway on the PC that a remote host reaches through a forward relay and reverse forward. Use `forwarded-gateway plan` (currently `remote-mcp`) to print the plan. The profile gateway stays untouched. The plan wires the remote host's model provider. It defaults to turn route dot_worker and tool set workers.
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* gateway; forward relay; reverse forward; remote host.
   - *Relations:* kind of gateway.
-  - *Never mix with:* profile gateway (A forwarded gateway is fresh; its plan never touches the profile gateway).
+  - *Never mix with:* profile gateway. See [Never-mix pairs](#9-never-mix-pairs).
   - *Forms:* cli_family `forwarded-gateway`; py_module `forwarded_gateway`.
   - *Evidence:* R remote_mcp.py:500-522.
-- **container model alias** (`container_model_alias`). A model name <slug>-cloud that a gateway lists in /v1/codex/models: the same model run as a container Dot worker (worker tools container), on Dot credits. serve --expose-cloud-models adds them. It is a second way to choose worker tools container; the older <slug>@cloud suffix also works. Nothing about Codex Cloud.
+- **container model alias** (`container_model_alias`). The gateway lists `<slug>-cloud` in `/v1/codex/models` when started with `serve --expose-cloud-models`. The alias runs the same model as a container Dot worker on Dot credits. It selects worker tools container, as does the older `<slug>@cloud` suffix. It has no connection to Codex Cloud.
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* gateway.
   - *Relations:* uses worker tools; pays with Dot credits.
-  - *Never mix with:* Codex Cloud (A -cloud model is a container Dot worker on Dot credits, not Codex Cloud (RT-05)).
+  - *Never mix with:* Codex Cloud. See [Never-mix pairs](#9-never-mix-pairs).
   - *Forms:* format `<slug>-cloud`.
   - *Evidence:* RT-05. R cli.py:1358-1362; R catalog.py:130, 150-155, 168-173, 178-186, 432-434; R http_server.py:2751-2762; R provider_bridge.py:98 (@cloud).
 - **room model prefix** (`room_model_prefix`). A model name dot:<Dot> (or dot:primary) sent to a gateway: the gateway answers in that Dot's room (turn route room), on Dot credits. It is a second way to choose turn route room; /v1/models lists one per Dot.
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* gateway; room.
   - *Relations:* uses turn route; pays with Dot credits.
-  - *Never mix with:* Dot worker (A dot: model answers in the room; no Dot worker runs).
+  - *Never mix with:* Dot worker. See [Never-mix pairs](#9-never-mix-pairs).
   - *Forms:* format `dot:<Dot>`.
   - *Evidence:* RT-05. R http_server.py:2481, 2751-2762, 4148-4239; R cli.py:1239-1243 (turn-route precedence: cloud alias, x-dot-bridge-plane, forced plane, dot: slug, default).
-- **model provider** (`model_provider`). An entry in a client's settings that sends the client's model calls somewhere: to a gateway's /v1 (the Codex CLI table `[model_providers.dot_bridge]`, Claude Code settings), or to the client's built-in OpenAI model provider. use bridge|openai and cg_profile model-provider switch it.
+- **model provider** (`model_provider`). Client settings that direct model calls to a gateway's `/v1` or the built-in OpenAI model provider. The settings live in the Codex CLI table `[model_providers.dot_bridge]` or Claude Code settings. Switch model providers with `use bridge|openai` or `cg_profile model-provider`.
   - *Owner:* Codex CLI and ChatGPT Desktop, and their settings files.
   - *Needs first:* gateway.
   - *Relations:* configures gateway.
-  - *Never mix with:* gateway (The model provider is a client setting that points at a gateway); MCP entry (Two client entries: model calls versus tools).
+  - *Never mix with:* gateway, MCP entry. See [Never-mix pairs](#9-never-mix-pairs).
   - *Takes over from retired words:* backend (bare), provider (bare).
   - *Forms:* cg_profile_command `model-provider`; value_of `model_provider_choice.bridge`.
-- **profile pool** (`profile_pool`). A consented set of profiles one gateway may use to create Dot workers. Two kinds: member (profiles signed in as distinct members of one workspace; what profile-pool create writes) and workspace (profiles in distinct workspaces; hand-written profile pool files). Both stay.
+- **profile pool** (`profile_pool`). A set of profiles one gateway has consent to use for creating Dot workers. Member profile pools contain distinct members of one workspace. Use `profile-pool create` to write it. Workspace profile pools use hand-written profile pool files for profiles in distinct workspaces. Both kinds remain supported.
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* profile; gateway.
   - *Relations:* contains profile.
-  - *Never mix with:* numbered configuration (Both were called pools); Dot worker set (Both were 'pool').
+  - *Never mix with:* numbered configuration, Dot worker set. See [Never-mix pairs](#9-never-mix-pairs).
   - *Takes over from retired words:* pool (bare).
   - *Forms:* cli_family `profile-pool`; cli_flag `--profile-pool`; json_field `profile_pool`; error_prefix `profile_pool`; state_path `D/profile-pools.json`; value_of `profile_pool_member_key.member`.
   - *Evidence:* R profiles.py:379-387, 460-468, 488-504.
@@ -1286,7 +1285,7 @@ takes over. Forms (the spellings on each surface; `NAMING-RULES.md` says how the
   - *Needs first:* profile gateway.
   - *Relations:* part of profile gateway.
   - *Forms:* cli_flag `--usage-passthrough`; cg_profile_key `gateway.usagePassthrough`.
-- **ChatGPT Desktop auth mode** (`desktop_auth_mode`). How ChatGPT Desktop authenticates to its profile gateway: own_token (default; turns Remote Control off) or signed_in (its own ChatGPT sign-in). cg_profile model-provider PROFILE bridge -OwnToken|-SignedIn chooses it.
+- **ChatGPT Desktop auth mode** (`desktop_auth_mode`). ChatGPT Desktop uses this mode to authenticate to its profile gateway. The default, `own_token`, turns Remote Control off. With `signed_in`, ChatGPT Desktop uses its own ChatGPT sign-in. Select the mode with `cg_profile model-provider PROFILE bridge -OwnToken|-SignedIn`.
   - *Owner:* Codex CLI and ChatGPT Desktop, and their settings files.
   - *Needs first:* profile gateway.
   - *Relations:* part of profile gateway.
@@ -1295,16 +1294,16 @@ takes over. Forms (the spellings on each surface; `NAMING-RULES.md` says how the
 - **file root** (`file_root`). A local folder that an MCP server or gateway lets workers read or write through file callbacks (file_access=read|write, --file-root, --allow-file-write; gateways also --allowed-file-root and --mcp-result-root).
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* one of: MCP server or gateway.
-  - *Never mix with:* workspace (workspace=off|read|write meant file access, not the ChatGPT workspace); container (/workspace in a container is a folder, not a file root).
+  - *Never mix with:* workspace, container. See [Never-mix pairs](#9-never-mix-pairs).
   - *Forms:* cli_flag `--file-root`; mcp_field `file_access`; json_field `file_roots`; env_var `DOT_BRIDGE_FILE_ROOT`; py_module `file_root`; value_of `file_access.read`.
 
 ### SSH routes, relays and the tailnet
 
-- **SSH route** (`ssh_route`). How SSH bytes reach a compute lease's sshd: portal (default), tailnet (guest mode, when a guest node exists), rendezvous (opt-in bulk route, c10a), tunnel (reserved). auto is the selection policy, not an SSH route. READY needs portal verified.
+- **SSH route** (`ssh_route`). SSH reaches the compute lease's sshd through portal by default. Tailnet needs a guest node in guest mode. On c10a, rendezvous supports opt-in bulk transfer, while tunnel is reserved. The `auto` selection policy chooses an SSH route. READY requires a verified portal.
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* compute lease.
   - *Relations:* reached through owner portal.
-  - *Never mix with:* turn route (Both were 'route': who answers a model turn versus how SSH bytes travel); SSH target (How bytes travel versus which sshd they reach); Tailscale SSH access (Tailscale SSH access bypasses admission; it is not an SSH route of the bridge); reverse forward (The reverse forward is the ssh -R leg of a forwarded gateway, not a tunnel route).
+  - *Never mix with:* turn route, SSH target, Tailscale SSH access, reverse forward. See [Never-mix pairs](#9-never-mix-pairs).
   - *Takes over from retired words:* route (bare).
   - *Forms:* cli_flag `--ssh-route`; json_field `ssh_route_requested, ssh_route_chosen, ssh_route_reason, ssh_routes`; error_prefix `ssh_route`; value_of `ssh_route.portal`.
   - *Evidence:* D compute_transport.py:21-23; D compute_admission.py:397, 424, 838-847; A cli.py:519-555.
@@ -1316,12 +1315,12 @@ takes over. Forms (the spellings on each surface; `NAMING-RULES.md` says how the
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* compute configuration; owner portal.
   - *Relations:* runs in container.
-  - *Never mix with:* forward relay (Remote host to PC versus owner portal to container).
+  - *Never mix with:* forward relay. See [Never-mix pairs](#9-never-mix-pairs).
   - *Takes over from retired words:* relay (bare).
 - **rendezvous relay** (`rendezvous_relay`). The operator's Cloudflare Worker that carries container-dialed WebSocket legs for the rendezvous SSH route: dbr-rendezvous (production), dbr-rendezvous-next (staging) and dbr-rendezvous-v0100 (frozen 0.10.0). Opt-in for bulk transfer.
   - *Owner:* The operator's Cloudflare account (rendezvous relay).
   - *Needs first:* nothing.
-  - *Never mix with:* forward relay (Both are relays; qualify every relay).
+  - *Never mix with:* forward relay. See [Never-mix pairs](#9-never-mix-pairs).
   - *Takes over from retired words:* relay (bare).
   - *Forms:* value_of `ssh_route.rendezvous`.
   - *Evidence:* A rendezvous/rdv.py:4-23; A compute_rendezvous.py:67-89; DESIGN.md:291.
@@ -1329,18 +1328,18 @@ takes over. Forms (the spellings on each surface; `NAMING-RULES.md` says how the
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* gateway.
   - *Relations:* part of forwarded gateway.
-  - *Never mix with:* portal relay (Remote host to PC versus owner portal to container); rendezvous relay (Both are relays; qualify every relay).
+  - *Never mix with:* portal relay, rendezvous relay. See [Never-mix pairs](#9-never-mix-pairs).
   - *Takes over from retired words:* relay (bare).
 - **reverse forward** (`reverse_forward`). The ssh -R leg of a forwarded gateway, from the remote host back to the forward relay. It needs an SSH path that allows a loopback reverse forward: Tailscale SSH access, or the guest sshd once admission passes. The lease sshd cannot carry it.
   - *Owner:* dot_bridge processes and their local state, including software the bridge puts in a guest or a configuration.
   - *Needs first:* forward relay.
   - *Relations:* part of forwarded gateway.
-  - *Never mix with:* SSH route (The reverse forward is the ssh -R leg of a forwarded gateway, not a tunnel route).
+  - *Never mix with:* SSH route. See [Never-mix pairs](#9-never-mix-pairs).
 - **exec channel** (`exec_channel`). The service's command channel into a container (ASB `EnvironmentService` exec, read, write). Env access and admission use it; the reserved tunnel SSH route would ride on it.
   - *Owner:* OpenAI's backend: ChatGPT backend-api, ASB API, Codex Cloud.
   - *Needs first:* container.
   - *Relations:* part of container.
-  - *Never mix with:* env access (Env access is the bridge feature; the exec channel is the service transport).
+  - *Never mix with:* env access. See [Never-mix pairs](#9-never-mix-pairs).
 - **ChatGPT Desktop exec relay** (`desktop_exec_relay`). The ChatGPT Desktop exec-server path to a linked PC. Worker tools pc_readonly use it (with --worker-pc-root), and env --pc uses it for status and info only.
   - *Owner:* Codex CLI and ChatGPT Desktop, and their settings files.
   - *Needs first:* linked PC; ChatGPT Desktop.
@@ -1355,11 +1354,11 @@ takes over. Forms (the spellings on each surface; `NAMING-RULES.md` says how the
   - *Relations:* part of tailnet.
   - *Takes over from retired words:* device, node (bare).
   - *Forms:* json_field `tailnet_node`.
-- **guest node** (`guest_node`). The guest's own tagged tailnet node, named by the guest name: ephemeral by default when a tailnet credential is configured, persistent with --persistent-tailnet (the ruled default, not yet the code default). compute down deletes it and verifies it is gone.
+- **guest node** (`guest_node`). The guest's tagged tailnet node takes the guest name. With a tailnet credential, it defaults to ephemeral. Use `--persistent-tailnet` for persistence. The ruling selects persistence as the future default. Run `compute down` to delete the guest node and verify removal.
   - *Owner:* The operator's tailnet on Tailscale.
   - *Needs first:* guest; tailnet.
   - *Relations:* kind of tailnet node.
-  - *Never mix with:* worker node (Two kinds of tailnet node).
+  - *Never mix with:* worker node. See [Never-mix pairs](#9-never-mix-pairs).
   - *Takes over from retired words:* node (bare).
   - *Forms:* cli_flag `--persistent-tailnet`.
   - *Evidence:* D compute_guest_tailnet.py:18-24, 93-98, 143; DESIGN.md:316.
@@ -1367,7 +1366,7 @@ takes over. Forms (the spellings on each surface; `NAMING-RULES.md` says how the
   - *Owner:* The operator's tailnet on Tailscale.
   - *Needs first:* Dot worker; tailnet.
   - *Relations:* kind of tailnet node.
-  - *Never mix with:* guest node (Two kinds of tailnet node).
+  - *Never mix with:* guest node. See [Never-mix pairs](#9-never-mix-pairs).
   - *Takes over from retired words:* node (bare).
 - **DERP relay** (`derp_relay`). A Tailscale DERP relay server, used when two tailnet nodes have no direct path.
   - *Owner:* The operator's tailnet on Tailscale.
@@ -1439,7 +1438,7 @@ Compounds and replacement phrases. Every replacement the checker suggests is a t
 | --- | --- | --- |
 | workspace | member | A workspace contains members; the auth account_id is the workspace id, not a member id. |
 | workspace | profile | A profile is a local identity; several profiles can sign in to one workspace. |
-| member | profile | A profile signs in as a member; two profiles can be two members of one workspace (ajam, polaris). |
+| member | profile | A profile signs in as a member; two profiles can be two members of one workspace. |
 | member | assignment | A batch unit is an assignment, never a member. |
 | member | operator | The operator is the human; a member is a ChatGPT user. |
 | workspace | Dot cloud computer | The Dot cloud computer was called the Dot workspace. |
@@ -1649,30 +1648,122 @@ keeps them; checks never flag them. Local variables that hold them use our words
 One value set per concept, spelled the same on every surface.
 
 <!-- generated:glossary_enums -->
-- **turn_route** (term turn route; default `dot_worker`): `room`: The Dot answers in its room. Spends Dot credits. Serialized per Dot.; `dot_worker`: A Dot worker answers. Spends Dot credits.; `codex_worker`: A Codex worker answers. Spends Codex credits; needs --allow-codex-credits.; `echo`: Test turn route: the gateway echoes the request. Spends no Dot credits and no Codex credits.
-- **fallback_turn_route** (term turn route; default `none`): `none`: No fallback: the request fails with the turn route's own error.; `room`: Answer in the room when the default turn route cannot. Spends Dot credits.; `codex_worker` (refused): Always refused: Codex credits are never a fallback.
-- **turn_route_taken** (term turn route; default ``): `room`: Answered in the room.; `project_session` (proposed): Answered by a project session turn (header value project today, R http_server.py:4224).; `dot_worker`: Answered by a Dot worker.; `dot_worker_shared`: The source thread used in place answered (worker strategy source_in_place). An internal WorkerSession value today; not sent in the header (R worker_plane.py:1064).; `codex_worker`: A Codex worker that worker_spawn turn_route=codex_worker started answered (today `codex_subagent`, R agents.py:3634, 3766).; `codex_worker_prewarm`: A Codex worker that a gateway on turn route codex_worker bound from a Prewarm-origin thread answered (today header value `subagent` and internal value `codex_prewarm`; R provider_bridge.py:90, 94; R worker_plane.py:133, 173).; `local`: Answered by the gateway itself with no model turn (replays, refusals, local outcomes; billing none).; `echo`: Test turn route.
-- **worker_tools** (term worker tools; default `none`): `none`: No container and no shell of its own. Over MCP it can still use the bridge's file tools on a file root (file_access=read|write). In a gateway, its tool calls go back to the client agent.; `container`: Its fork's own cloud container. Bridge limit: one container fork at a time per workspace on this Windows user (per member after fix #5); the profile gate also applies.; `pc_readonly`: A read-only shell on this PC through the ChatGPT Desktop exec relay, outside the exec recorder. serve only today; needs --worker-pc-root.; `dot_cloud_computer` (refused): Header value only (today `dot_workspace`): parsed, then always refused per request (R provider_bridge.py:2147). It stays offered and refused.
-- **worker_strategy** (term worker strategy; default `fork,fork_full`): `prewarm_dot`: Create a new Dot thread directly (Prewarm origin). Opt-in. Billing basis client_service_label.; `fork`: Fork a source thread. Default, first. Takes a fork creation slot.; `fork_full`: Fork a source thread with its full history. Default, second. Takes a fork creation slot.; `source_in_place`: Use the source thread itself, sharing history with the Dot's own worker. Disabled by default. Reported as dot_worker_shared.; `worker_tool_create` (reserved): Reserved: refused until built.
-- **source_seed_policy** (term source seed policy; default `auto`): `auto`: Seed a source thread only when none is usable, by the default order.; `room`: Seed through a room turn. Spends Dot credits.; `prewarm`: Seed through a Prewarm-origin thread. Spends Dot credits.; `off`: Never seed; fail when no source thread is usable (env start always uses off).
-- **ssh_route** (term SSH route; default `auto`): `auto`: Selection policy, not an SSH route: portal first, then tailnet when a guest node exists.; `portal`: Through the owner portal to the portal relay in the container. Default.; `tailnet`: Straight to the guest node over the tailnet. Guest mode only; offered when a guest node is enrolled (compute-dogfood).; `rendezvous`: Through your rendezvous relay. Opt-in bulk route (c10a, plain mode).; `tunnel` (reserved): Through the exec channel. Reserved: refused until built.
-- **ssh_target** (term SSH target; default `guest`): `guest`: The guest sshd (127.0.0.1:2022 in the guest). Default in guest mode.; `container`: The lease sshd in the container itself.
-- **compute_mode** (term compute mode; default `guest`): `guest`: Boot a guest inside the container and SSH into it. Default.; `plain`: No guest: SSH into the container itself (compute up --plain).
-- **guest_network** (term guest network; default `podnet`): `podnet`: podnet's unix-eth network: the guest reaches the network with no proxy settings inside it.; `passt`: passt user-mode networking. The automatic fallback when podnet fails, and a selectable option.
-- **lease_class** (term lease class; default `draft`): `draft`: A threadless onboarding draft on a configuration (CreateOnboardingDraft, start_thread false). At launch: no model turn and no model tokens (measured 2026-12-19, DOGF:70). Container time against any quota: not measured.; `build_draft`: The threaded onboarding draft a bake uses (start_thread true; R env_access.py:1285-1316). At launch: the bake sends no model turn; whether its thread runs one, and container time against any quota: not measured.; `fork`: A no-turn fork of a Dot source thread with a container (ThreadService/Fork plus a configuration). At launch: no model turn (created with no turn by forkprobe 2026-12-19, 4 ran at once, DOGF:93; token counters not read). Container time against any quota: not measured.; `codex_cloud_task` (planned): A Codex Cloud task (DESIGN increment 6). At launch: Codex credits, only behind explicit opt-in (--allow-codex-credits).; `local_wsl` (planned): A local WSL guest on the PC (DESIGN increment 5). At launch: no service capacity and no credits.; `auto` (planned): Selection policy for compute up --lease-class, not a lease class: draft first, local_wsl after an eligible capacity refusal (DESIGN increment 5).
-- **tool_set** (term tool set; default `workers`): `workers`: Only the worker_* tools.; `full`: Every tool: worker_*, env_*, dot_* and the rest.; `legacy`: HTTP only: the older full set without delegation_list.; `compute` (proposed): Only compute and env access tools, for compute-only use. Spends no Dot credits and no Codex credits.
-- **profile_pool_member_key** (term profile pool; default `workspace`): `member`: Profiles signed in as distinct members of one workspace. What profile-pool create --same-workspace writes.; `workspace`: Profiles in distinct workspaces. Hand-written profile pool files. Default when absent.
-- **desktop_auth_mode** (term ChatGPT Desktop auth mode; default `own_token`): `own_token`: The profile gateway uses its own token. Default. Remote Control off (CGR:377).; `signed_in`: ChatGPT Desktop's own ChatGPT sign-in is used.
-- **model_provider_choice** (term model provider; default `status`): `bridge`: Model calls go to this profile's gateway. Spends the credits of the gateway's turn route (Dot credits by default).; `builtin`: The client's own model provider: OpenAI for Codex CLI and ChatGPT Desktop (your plan's Codex quota), Anthropic for Claude Code.; `status`: Show the current choice and change nothing.
-- **client** (term bridge wiring; default `codex`): `codex`: Codex CLI and ChatGPT Desktop (config.toml in the profile home).; `claude-code`: Claude Code.; `claude-desktop`: Claude Desktop (install-mcp only).; `agents`: The shared ~/.agents/skills folder that several clients read (install-skill only).
-- **usage_client** (term quota; default ``): `codex`: Rows from Codex CLI or ChatGPT Desktop.; `claude`: Rows from Claude Code.; `dot_bridge`: Rows from the bridge itself.; `unknown`: Rows with no client family.
-- **file_access** (term file root; default `off`): `off`: No file callbacks.; `read`: Workers may read inside the file root.; `write`: Workers may read and write inside the file root (needs --allow-file-write).
-- **slot_busy_cause** (term slot; default ``): `slot_held` (proposed): A bridge slot is held by another holder.; `lock_contention` (proposed): Another process holds the slot mutex.; `lease_check` (proposed): Existing lease rows must be rechecked first.; `configuration_has_draft` (proposed): Every verified configuration already names an upstream draft.; `stop_unverified` (proposed): A stop was not verified, so the slot stays held (R container_lock.py:200-203).
-- **worker_subagents** (term subagent; default `client`): `client`: Collaboration subagents of a Dot worker run in the client agent.; `worker`: Collaboration subagents run inside the Dot worker.
-- **effort** (term Dot worker; default `xhigh`): `low`; `medium`; `high`; `xhigh`; `max`; `ultra` (refused): Bridge limit: refused for Dot workers.; `persistent` (refused): Bridge limit: refused for Dot workers.
-- **principal_kind** (term principal; default ``): `tok`: A token caller: tok:<digest>:<profile>.; `loopback-anon`: An unauthenticated loopback caller where allowed.; `profile_gateway` (proposed): The profile gateway itself. New values use snake case; tok and loopback-anon keep their existing spelling (RT-25).
-- **address_family** (term gateway; default `auto`): `auto`: Race IPv6 and IPv4.; `4`: IPv4 only.; `6`: IPv6 only.; `system`: The system resolver order.
-- **env_target** (term env access; default `lease`): `lease`: A lease (--lease HANDLE).; `worker`: A container Dot worker (--worker NAME|KEY|PREFIX).; `dot_cloud_computer`: The Dot cloud computer (--dot-cloud-computer).; `pc`: This profile's linked PC: status and info only (--pc).
+- **turn_route** (term turn route; default `dot_worker`):
+  - `room`: The Dot answers in its room. Spends Dot credits. Serialized per Dot.
+  - `dot_worker`: A Dot worker answers. Spends Dot credits.
+  - `codex_worker`: A Codex worker answers. Spends Codex credits; needs --allow-codex-credits.
+  - `echo`: Test turn route: the gateway echoes the request. Spends no Dot credits and no Codex credits.
+- **fallback_turn_route** (term turn route; default `none`):
+  - `none`: No fallback: the request fails with the turn route's own error.
+  - `room`: Answer in the room when the default turn route cannot. Spends Dot credits.
+  - `codex_worker` (refused): Always refused: Codex credits are never a fallback.
+- **turn_route_taken** (term turn route; default ``):
+  - `room`: Answered in the room.
+  - `project_session` (proposed): Answered by a project session turn (header value project today, R http_server.py:4224).
+  - `dot_worker`: Answered by a Dot worker.
+  - `dot_worker_shared`: The source thread used in place answered (worker strategy source_in_place). An internal WorkerSession value today; not sent in the header (R worker_plane.py:1064).
+  - `codex_worker`: A Codex worker that worker_spawn turn_route=codex_worker started answered (today `codex_subagent`, R agents.py:3634, 3766).
+  - `codex_worker_prewarm`: A Codex worker that a gateway on turn route codex_worker bound from a Prewarm-origin thread answered (today header value `subagent` and internal value `codex_prewarm`; R provider_bridge.py:90, 94; R worker_plane.py:133, 173).
+  - `local`: Answered by the gateway itself with no model turn (replays, refusals, local outcomes; billing none).
+  - `echo`: Test turn route.
+- **worker_tools** (term worker tools; default `none`):
+  - `none`: No container and no shell of its own. Over MCP it can still use the bridge's file tools on a file root (file_access=read|write). In a gateway, its tool calls go back to the client agent.
+  - `container`: Its fork's own cloud container. Bridge limit: one container fork at a time per workspace on this Windows user (per member after fix #5); the profile gate also applies.
+  - `pc_readonly`: A read-only shell on this PC through the ChatGPT Desktop exec relay, outside the exec recorder. serve only today; needs --worker-pc-root.
+  - `dot_cloud_computer` (refused): Header value only (today `dot_workspace`): parsed, then always refused per request (R provider_bridge.py:2147). It stays offered and refused.
+- **worker_strategy** (term worker strategy; default `fork,fork_full`):
+  - `prewarm_dot`: Create a new Dot thread directly (Prewarm origin). Opt-in. Billing basis client_service_label.
+  - `fork`: Fork a source thread. Default, first. Takes a fork creation slot.
+  - `fork_full`: Fork a source thread with its full history. Default, second. Takes a fork creation slot.
+  - `source_in_place`: Use the source thread itself, sharing history with the Dot's own worker. Disabled by default. Reported as dot_worker_shared.
+  - `worker_tool_create` (reserved): Reserved: refused until built.
+- **source_seed_policy** (term source seed policy; default `auto`):
+  - `auto`: Seed a source thread only when none is usable, by the default order.
+  - `room`: Seed through a room turn. Spends Dot credits.
+  - `prewarm`: Seed through a Prewarm-origin thread. Spends Dot credits.
+  - `off`: Never seed; fail when no source thread is usable (env start always uses off).
+- **ssh_route** (term SSH route; default `auto`):
+  - `auto`: Selection policy, not an SSH route: portal first, then tailnet when a guest node exists.
+  - `portal`: Through the owner portal to the portal relay in the container. Default.
+  - `tailnet`: Straight to the guest node over the tailnet. Guest mode only; offered when a guest node is enrolled (compute-dogfood).
+  - `rendezvous`: Through your rendezvous relay. Opt-in bulk route (c10a, plain mode).
+  - `tunnel` (reserved): Through the exec channel. Reserved: refused until built.
+- **ssh_target** (term SSH target; default `guest`):
+  - `guest`: The guest sshd (127.0.0.1:2022 in the guest). Default in guest mode.
+  - `container`: The lease sshd in the container itself.
+- **compute_mode** (term compute mode; default `guest`):
+  - `guest`: Boot a guest inside the container and SSH into it. Default.
+  - `plain`: No guest: SSH into the container itself (compute up --plain).
+- **guest_network** (term guest network; default `podnet`):
+  - `podnet`: podnet's unix-eth network: the guest reaches the network with no proxy settings inside it.
+  - `passt`: passt user-mode networking. The automatic fallback when podnet fails, and a selectable option.
+- **lease_class** (term lease class; default `draft`):
+  - `draft`: A threadless onboarding draft on a configuration (CreateOnboardingDraft, start_thread false). At launch: no model turn and no model tokens (measured DOGF:70). Container time against any quota: not measured.
+  - `build_draft`: The threaded onboarding draft a bake uses (start_thread true; R env_access.py:1285-1316). At launch: the bake sends no model turn; whether its thread runs one, and container time against any quota: not measured.
+  - `fork`: A no-turn fork of a Dot source thread with a container (ThreadService/Fork plus a configuration). At launch: no model turn (created with no turn by forkprobe, 4 ran at once, DOGF:93; token counters not read). Container time against any quota: not measured.
+  - `codex_cloud_task` (planned): A Codex Cloud task (DESIGN increment 6). At launch: Codex credits, only behind explicit opt-in (--allow-codex-credits).
+  - `local_wsl` (planned): A local WSL guest on the PC (DESIGN increment 5). At launch: no service capacity and no credits.
+  - `auto` (planned): Selection policy for compute up --lease-class, not a lease class: draft first, local_wsl after an eligible capacity refusal (DESIGN increment 5).
+- **tool_set** (term tool set; default `workers`):
+  - `workers`: Only the worker_* tools.
+  - `full`: Every tool: worker_*, env_*, dot_* and the rest.
+  - `legacy`: HTTP only: the older full set without delegation_list.
+  - `compute` (proposed): Only compute and env access tools, for compute-only use. Spends no Dot credits and no Codex credits.
+- **profile_pool_member_key** (term profile pool; default `workspace`):
+  - `member`: Profiles signed in as distinct members of one workspace. What profile-pool create --same-workspace writes.
+  - `workspace`: Profiles in distinct workspaces. Hand-written profile pool files. Default when absent.
+- **desktop_auth_mode** (term ChatGPT Desktop auth mode; default `own_token`):
+  - `own_token`: The profile gateway uses its own token. Default. Remote Control off (CGR:377).
+  - `signed_in`: ChatGPT Desktop's own ChatGPT sign-in is used.
+- **model_provider_choice** (term model provider; default `status`):
+  - `bridge`: Model calls go to this profile's gateway. Spends the credits of the gateway's turn route (Dot credits by default).
+  - `builtin`: The client's own model provider: OpenAI for Codex CLI and ChatGPT Desktop (your plan's Codex quota), Anthropic for Claude Code.
+  - `status`: Show the current choice and change nothing.
+- **client** (term bridge wiring; default `codex`):
+  - `codex`: Codex CLI and ChatGPT Desktop (config.toml in the profile home).
+  - `claude-code`: Claude Code.
+  - `claude-desktop`: Claude Desktop (install-mcp only).
+  - `agents`: The shared ~/.agents/skills folder that several clients read (install-skill only).
+- **usage_client** (term quota; default ``):
+  - `codex`: Rows from Codex CLI or ChatGPT Desktop.
+  - `claude`: Rows from Claude Code.
+  - `dot_bridge`: Rows from the bridge itself.
+  - `unknown`: Rows with no client family.
+- **file_access** (term file root; default `off`):
+  - `off`: No file callbacks.
+  - `read`: Workers may read inside the file root.
+  - `write`: Workers may read and write inside the file root (needs --allow-file-write).
+- **slot_busy_cause** (term slot; default ``):
+  - `slot_held` (proposed): A bridge slot is held by another holder.
+  - `lock_contention` (proposed): Another process holds the slot mutex.
+  - `lease_check` (proposed): Existing lease rows must be rechecked first.
+  - `configuration_has_draft` (proposed): Every verified configuration already names an upstream draft.
+  - `stop_unverified` (proposed): A stop was not verified, so the slot stays held (R container_lock.py:200-203).
+- **worker_subagents** (term subagent; default `client`):
+  - `client`: Collaboration subagents of a Dot worker run in the client agent.
+  - `worker`: Collaboration subagents run inside the Dot worker.
+- **effort** (term Dot worker; default `xhigh`):
+  - `low`
+  - `medium`
+  - `high`
+  - `xhigh`
+  - `max`
+  - `ultra` (refused): Bridge limit: refused for Dot workers.
+  - `persistent` (refused): Bridge limit: refused for Dot workers.
+- **principal_kind** (term principal; default ``):
+  - `tok`: A token caller: tok:<digest>:<profile>.
+  - `loopback-anon`: An unauthenticated loopback caller where allowed.
+  - `profile_gateway` (proposed): The profile gateway itself. New values use snake case; tok and loopback-anon keep their existing spelling (RT-25).
+- **address_family** (term gateway; default `auto`):
+  - `auto`: Race IPv6 and IPv4.
+  - `4`: IPv4 only.
+  - `6`: IPv6 only.
+  - `system`: The system resolver order.
+- **env_target** (term env access; default `lease`):
+  - `lease`: A lease (--lease HANDLE).
+  - `worker`: A container Dot worker (--worker NAME|KEY|PREFIX).
+  - `dot_cloud_computer`: The Dot cloud computer (--dot-cloud-computer).
+  - `pc`: This profile's linked PC: status and info only (--pc).
 <!-- /generated:glossary_enums -->
 
 ## 13. Decisions for the operator
@@ -1680,21 +1771,21 @@ One value set per concept, spelled the same on every surface.
 <!-- generated:glossary_decisions -->
 | Id | Question | Decision | Decided by | Renames affected |
 | --- | --- | --- | --- | --- |
-| D01 | Rename the eight agent_* MCP tools to worker_* (agent_capabilities to bridge_capabilities) and tool set agents to workers? | Approved. Old names dropped, no aliases. Ships in 0.2.0 (G02). | operator, 2026-12-19 | RN-0201, RN-0202, RN-0203 |
-| D02 | Move the 14 top-level Dot commands, environment and runtime under dot? | Approved. Old names dropped, no aliases. Ships in 0.2.0 (G10). | operator, 2026-12-19 | RN-1001, RN-1002, RN-1003 |
-| D03 | Product name for the desktop app that cg_profile launches. | ChatGPT Desktop. Banned: Codex Desktop, Codex app, Dot Desktop, bare Desktop. So ChatGPT Desktop auth mode, ChatGPT Desktop exec relay, ChatGPT Desktop agent. | operator, 2026-12-19 | RN-0107, RN-0710 |
-| D04 | State migration for renamed state files, stored fields and saved cg_profile keys? | One-time migration on update and on first start, idempotent, with a backup; afterwards the old names are gone. No reader kept for old names. | session default, 2026-12-19 | RN-1501, RN-1502, RN-1503, RN-1504, RN-1505, RN-1506, RN-1507, RN-1508, RN-1509, RN-1510, RN-0411, RN-0504, RN-1203, RN-1606 |
-| D05 | Capacity axis and guest-name payer segment (Q1, Q2)? | Lease class values draft, build_draft, fork, codex_cloud_task (planned), local_wsl (planned); no value says Dot. Guest names <cpus>v<ram>g<disk>d-<kind>-<UTC ms>, payer segment dropped. Each class states who pays at launch. Cleanup paths (down, reap, gc) still find old names; nothing else does. | operator, 2026-12-19 | RN-0803, RN-0908, RN-0913, RN-0915 |
-| D06 | Lease handle env-<32 hex>, guest name, NAME.dbr SSH host alias: confirm the three names and one positional? | Confirmed. Every compute command takes all three through a positional named LEASE. | session default, 2026-12-19 | RN-0916, RN-1906 |
-| D07 | Rename skill dot-bridge-cloud to dot-bridge-compute? | Yes. | session default, 2026-12-19 | RN-1701 |
-| D08 | Alias merges: gateway --mode dots-only into room; cloud_env_offline into container_connecting; compute up --config and --config-name; cg_profile adopt into discover? | Merged: dots-only (R gateway.py:56), compute up --config/--config-name (D cli.py:526), cg_profile adopt (CGP:142). Not merged: cloud_env_offline is not a duplicate and is split per raise site. | session default, 2026-12-19 | RN-0304, RN-0406, RN-0603, RN-1605 |
-| D09 | compute list keeps listing Dot workers, slots, configurations and gateways after leases. One command or two? | One command with an honest first sentence; nothing removed. | session default, 2026-12-19 | RN-0807 |
-| D10 | Refused choices stay offered? | Yes: they stay offered and the help says why they are refused. | session default, 2026-12-19 | RN-0404 |
-| D11 | Compute-only first class (tool set compute, MCP env parity, compute exec, admission split)? | Yes, and R1-R3 of COMPUTE-ONLY.md are required 0.2.0 work. | session default, 2026-12-19 | RN-1902, RN-1903, RN-1905, RN-1908 |
-| D12 | Q3: may error codes split per raise site, even where that adds codes? | Yes. | session default, 2026-12-19 | RN-0301, RN-0303, RN-0304, RN-0305, RN-0306, RN-0307, RN-0308 |
-| D13 | Q4: use builtin instead of use openai? | Yes: builtin replaces openai and covers each client's own provider. | session default, 2026-12-19 | RN-1106, RN-1601 |
-| D14 | Timing of help fixes and renames? | Help-truth fixes for today's commands ship as a 0.1.x patch (G01), true per release line. Every rename ships in 0.2.0 with the compute-only work. | operator, 2026-12-19 | RN-0101, RN-0807 |
-| D15 | Backward compatibility for old names? | No aliases, no legacy readers. Never remove a capability, fallback, route or redundant path; document each. State and saved keys migrate once. | operator, 2026-12-19 |  |
+| D01 | Rename the eight agent_* MCP tools to worker_* (agent_capabilities to bridge_capabilities) and tool set agents to workers? | Approved. Old names dropped, no aliases. Ships in 0.2.0 (G02). | operator | RN-0201, RN-0202, RN-0203 |
+| D02 | Move the 14 top-level Dot commands, environment and runtime under dot? | Approved. Old names dropped, no aliases. Ships in 0.2.0 (G10). | operator | RN-1001, RN-1002, RN-1003 |
+| D03 | Product name for the desktop app that cg_profile launches. | ChatGPT Desktop. Banned: Codex Desktop, Codex app, Dot Desktop, bare Desktop. So ChatGPT Desktop auth mode, ChatGPT Desktop exec relay, ChatGPT Desktop agent. | operator | RN-0107, RN-0710 |
+| D04 | State migration for renamed state files, stored fields and saved cg_profile keys? | One-time migration on update and on first start, idempotent, with a backup; afterwards the old names are gone. No reader kept for old names. | session default | RN-1501, RN-1502, RN-1503, RN-1504, RN-1505, RN-1506, RN-1507, RN-1508, RN-1509, RN-1510, RN-0411, RN-0504, RN-1203, RN-1606 |
+| D05 | Capacity axis and guest-name payer segment (Q1, Q2)? | Lease class values draft, build_draft, fork, codex_cloud_task (planned), local_wsl (planned); no value says Dot. Guest names <cpus>v<ram>g<disk>d-<kind>-<UTC ms>, payer segment dropped. Each class states who pays at launch. Cleanup paths (down, reap, gc) still find old names; nothing else does. | operator | RN-0803, RN-0908, RN-0913, RN-0915 |
+| D06 | Lease handle env-<32 hex>, guest name, NAME.dbr SSH host alias: confirm the three names and one positional? | Confirmed. Every compute command takes all three through a positional named LEASE. | session default | RN-0916, RN-1906 |
+| D07 | Rename skill dot-bridge-cloud to dot-bridge-compute? | Yes. | session default | RN-1701 |
+| D08 | Alias merges: gateway --mode dots-only into room; cloud_env_offline into container_connecting; compute up --config and --config-name; cg_profile adopt into discover? | Merged: dots-only (R gateway.py:56), compute up --config/--config-name (D cli.py:526), cg_profile adopt (CGP:142). Not merged: cloud_env_offline is not a duplicate and is split per raise site. | session default | RN-0304, RN-0406, RN-0603, RN-1605 |
+| D09 | compute list keeps listing Dot workers, slots, configurations and gateways after leases. One command or two? | One command with an honest first sentence; nothing removed. | session default | RN-0807 |
+| D10 | Refused choices stay offered? | Yes: they stay offered and the help says why they are refused. | session default | RN-0404 |
+| D11 | Compute-only first class (tool set compute, MCP env parity, compute exec, admission split)? | Yes, and R1-R3 of COMPUTE-ONLY.md are required 0.2.0 work. | session default | RN-1902, RN-1903, RN-1905, RN-1908 |
+| D12 | Q3: may error codes split per raise site, even where that adds codes? | Yes. | session default | RN-0301, RN-0303, RN-0304, RN-0305, RN-0306, RN-0307, RN-0308 |
+| D13 | Q4: use builtin instead of use openai? | Yes: builtin replaces openai and covers each client's own provider. | session default | RN-1106, RN-1601 |
+| D14 | Timing of help fixes and renames? | Help-truth fixes for today's commands ship as a 0.1.x patch (G01), true per release line. Every rename ships in 0.2.0 with the compute-only work. | operator | RN-0101, RN-0807 |
+| D15 | Backward compatibility for old names? | No aliases, no legacy readers. Never remove a capability, fallback, route or redundant path; document each. State and saved keys migrate once. | operator |  |
 <!-- /generated:glossary_decisions -->
 
 ## 14. What changed from draft v1 (critique disposition)
@@ -1745,7 +1836,7 @@ model turn, no model tokens; container time not measured"; ChatGPT Desktop is th
 
 ## 16. Verification
 
-`python -I checks/validate.py terms.toml --docs .` on 2026-12-19 (full output in `CHECKER-SPEC.md` section 9):
+`python -I checks/validate.py terms.toml --docs .` in round 6 (full output in `CHECKER-SPEC.md` section 9):
 143 terms, 40 phrases, 103 never-mix pairs, 34 retired words, 128 banned entries, 182 renames in 19 groups, 51
 fallbacks, 20 aliases, 31 commands, 24 enums, 48 upstream literals, 15 decisions (all decided), 183 regexes, and 4,385
 registry strings plus 115 proposed help texts (23 with `requires`) checked against every banned and retired pattern:

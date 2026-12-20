@@ -46,7 +46,8 @@ BACKEND = {
     "get_daily_workspace_user_token_usage_breakdown": {"items": [{"tokens": 12}]},
     "get_account_plan_flags": {"plan_type": "pro"},
 }
-CLI = """
+FIXTURE_LEASE = "env-00000000000000000000000000000001"  # PinnedRef: synthetic dry-run lease.
+CLI = f"""
 version
 profiles
 backups list
@@ -102,7 +103,7 @@ quota --breakdown
 exec kill thread-1 --dry-run
 exec watch --all --max-events 1 --timeout 1
 tailnet status
-env gc --forget env-00000000000000000000000000000001 --dry-run
+env gc --forget {FIXTURE_LEASE} --dry-run
 env preflight --target pc
 workers list
 workers gc --dry-run
