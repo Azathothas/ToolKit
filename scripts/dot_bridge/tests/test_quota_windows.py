@@ -28,8 +28,12 @@ def test_windows_and_cached_display(tmp_path, capsys, services):
     code, snap = invoke(tmp_path, capsys, "quota")
     assert code == 0
     summary = snap["codex"]
-    assert summary["window_5h"] == dict(used_percent=0, resets_at="2034-12-31T00:00:00Z", limit_reached=False)
-    assert summary["window_week"] == dict(used_percent=100, resets_at="2035-01-01T00:00:00Z", limit_reached=True)
+    assert summary["window_5h"] == dict(
+        used_percent=0, resets_at="2034-12-31T00:00:00Z", limit_reached=False, source="wham_usage"
+    )
+    assert summary["window_week"] == dict(
+        used_percent=100, resets_at="2035-01-01T00:00:00Z", limit_reached=True, source="wham_usage"
+    )
     assert summary["limit_reached"] and summary["asb_nulls"]
     assert status._codex_summary(tmp_path)["limit_reached"]
     for command in ("quota", "doctor", "status"):
@@ -119,3 +123,51 @@ def test_retry_evidence_survives_expiry(tmp_path, capsys, services, monkeypatch)
             assert row["retry_after_source"] == "bridge backoff"
             if elapsed == 3600:
                 assert row["probe_due"] and row["probe_command"] == "dot_bridge workers probe"
+
+
+@pytest.mark.parametrize("header_age", [0, 3600])
+def test_header_beside_weekly_wham(tmp_path, services, header_age):
+    import time
+    from dot_bridge.analytics import AnalyticsLedger, QuotaInspector
+
+    backend, asb = services
+    backend.get_usage.return_value = {
+        "rate_limit": {"primary_window": {"used_percent": 94, "limit_window_seconds": 604800}}
+    }
+    backend.get_last_codex_rate_limit_headers.return_value = (
+        {"x-codex-primary-used-percent": "27", "x-codex-primary-window-minutes": "300"},
+        time.monotonic() - header_age,
+    )
+    backend.get_rate_limit_reset_credits.return_value = asb.read_account_rate_limits.return_value = {}
+    report = QuotaInspector(backend, asb, AnalyticsLedger(tmp_path)).snapshot()["codex"]
+    cached = status._codex_summary(tmp_path)
+    for short, week in ((report["window_5h"], report["window_week"]), (cached["five_hour"], cached["weekly"])):
+        assert (short["used_percent"], short["source"]) == ((None, None) if header_age else (27, "x_codex_headers"))
+        assert (week["used_percent"], week["source"]) == (94, "wham_usage")
+
+
+@pytest.mark.parametrize("by_id", [True, False])
+def test_asb_admission_matches_original_envelope(tmp_path, services, by_id):
+    from dot_bridge.agents import require_quota
+    from dot_bridge.analytics import AnalyticsLedger, QuotaInspector
+    from dot_bridge.errors import BridgeError
+
+    backend, asb = services
+    backend.get_usage.side_effect = BridgeError("synthetic failure")
+    backend.get_last_codex_rate_limit_headers.return_value = ({}, 0)
+    backend.get_rate_limit_reset_credits.return_value = {}
+    limits = {"primary": {"usedPercent": 100, "windowDurationMins": 300}}
+    asb.read_account_rate_limits.return_value = (
+        {"rateLimitsByLimitId": {"values": {"codex": limits}}} if by_id else {"rateLimits": limits}
+    )
+    inspector = QuotaInspector(backend, asb, AnalyticsLedger(tmp_path))
+    assert inspector.snapshot()["codex"]["window_5h"]["used_percent"] == 100
+    preflight = inspector.preflight()
+    if by_id:
+        assert preflight["allowed"] is preflight["limit_reached"] is preflight["primary_used_percent"] is None
+        require_quota(preflight)
+    else:
+        assert preflight["allowed"] is False and preflight["primary_used_percent"] == 100
+        with pytest.raises(BridgeError) as error:
+            require_quota(preflight)
+        assert error.value.code == "out_of_credits"

@@ -2049,13 +2049,13 @@ def quota_window(data, slot):
 def codex_summary(preflight, asb=None, *, wham=None):
     """Preserve missing counters and distinguish a plan-wide refusal from a full window."""
     limits = wham.get("rate_limit") if isinstance(wham, dict) else None
-    data = preflight
+    data = {**preflight, **(preflight.get("diagnostic_windows") or {})}
     if isinstance(limits, dict):
-        data = {"limit_reached": limits.get("limit_reached")}
+        data["limit_reached"] = limits.get("limit_reached")
         for position in ("primary", "secondary"):
             if parsed := _parse_window_entry(limits.get(position + "_window"), position=position):
                 slot, info = parsed
-                data[slot + "_window"] = info
+                data[slot + "_window"] = dict(info, source="wham_usage")
     reached = data.get("limit_reached")
     result = {
         "limit_reached": reached if isinstance(reached, bool) else None,
@@ -2065,7 +2065,10 @@ def codex_summary(preflight, asb=None, *, wham=None):
         win = quota_window(data, slot)
         pct = _clamp_pct(win.get("used_percent"))
         result[key] = dict(
-            used_percent=pct, resets_at=win.get("reset_at"), limit_reached=None if pct is None else pct >= 100
+            used_percent=pct,
+            resets_at=win.get("reset_at"),
+            limit_reached=None if pct is None else pct >= 100,
+            source=win.get("source") or (data.get("source") if pct is not None or win.get("reset_at") else None),
         )
     return result
 
@@ -2077,6 +2080,8 @@ def codex_text(summary):
         text = "?" if pct is None else f"{pct:g}%"
         if reset := win["resets_at"]:
             text += f" resets {reset}"
+        if source := win.get("source"):
+            text += f" ({source})"
         return text
 
     reached = {True: "yes", False: "no", None: "unknown"}[summary["limit_reached"]]
@@ -2168,6 +2173,7 @@ class QuotaInspector:
         rate_limit_type: str | None = None
         source = "none"
         asb_nulls = False
+        diagnostic_windows = {}
 
         def _ingest_windows(raw_windows: list[tuple[str, dict[str, Any]]]) -> None:
             nonlocal five_hour_window, weekly_window, primary_used_pct, secondary_used_pct
@@ -2202,9 +2208,18 @@ class QuotaInspector:
             rate_limit_type = wham.get("rate_limit_reached_type")
         except BridgeError:
             try:
-                asb_rl = _asb_quota_fields(self.asb.read_account_rate_limits()) or {}
+                raw = self.asb.read_account_rate_limits()
+                # Admission uses the original envelope. The by-ID view is diagnostic only.
+                asb_rl = quota_fields(raw) or {}
+                diagnostic = _asb_quota_fields(raw) or {}
                 source = "asb_rate_limits"
-                asb_nulls = _asb_nulls(asb_rl)
+                asb_nulls = _asb_nulls(diagnostic)
+                if isinstance(diagnostic, dict) and diagnostic != asb_rl:
+                    limits = diagnostic.get("rateLimits", {})
+                    for position in ("primary", "secondary"):
+                        if parsed := _parse_window_entry(limits.get(position), position=position):
+                            slot, info = parsed
+                            diagnostic_windows[slot + "_window"] = dict(info, source=source)
                 rl = asb_rl.get("rateLimits") if isinstance(asb_rl.get("rateLimits"), dict) else asb_rl
                 pw = rl.get("primary") if isinstance(rl.get("primary"), dict) else {}
                 sw = rl.get("secondary") if isinstance(rl.get("secondary"), dict) else {}
@@ -2225,9 +2240,9 @@ class QuotaInspector:
                 if inline_parsed:
                     slots = inline_parsed["slots"]
                     if five_hour_window is None and "five_hour" in slots:
-                        five_hour_window = slots["five_hour"]
+                        five_hour_window = dict(slots["five_hour"], source="x_codex_headers")
                     if weekly_window is None and "weekly" in slots:
-                        weekly_window = slots["weekly"]
+                        weekly_window = dict(slots["weekly"], source="x_codex_headers")
                     if (
                         primary_used_pct is None
                         and five_hour_window
@@ -2253,6 +2268,8 @@ class QuotaInspector:
             "weekly_window": weekly_window,
             "rate_limit_reached_type": rate_limit_type,
         }
+        if diagnostic_windows:
+            snap["diagnostic_windows"] = diagnostic_windows
         if asb_nulls:
             snap["asb_nulls"] = True
         if inline_parsed:

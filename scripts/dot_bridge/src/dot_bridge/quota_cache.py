@@ -18,6 +18,7 @@ CACHE_VERSION = 1
 _KEYS = (
     "source",
     "asb_nulls",
+    "diagnostic_windows",
     "allowed",
     "limit_reached",
     "primary_used_percent",

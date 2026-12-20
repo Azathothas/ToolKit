@@ -140,8 +140,9 @@ def _codex_summary(home):
     result["limit_reached"] = info.get("limit_reached") if isinstance(info.get("limit_reached"), bool) else None
     result["asb_nulls"] = info.get("asb_nulls") is True
     stale = age >= 3600
+    data = {**info, **(info.get("diagnostic_windows") or {})}
     for slot in ("five_hour", "weekly"):
-        window = quota_window(info, slot)
+        window = quota_window(data, slot)
         pct = window.get("used_percent")
         if type(pct) not in (int, float) or not 0 <= pct <= 100:
             pct = None
@@ -152,7 +153,11 @@ def _codex_summary(home):
             reset = when.isoformat()
             if when <= datetime.now(UTC):
                 stale = True
-        result[slot] = {"used_percent": pct, "reset_at": reset or None}
+        result[slot] = {
+            "used_percent": pct,
+            "reset_at": reset or None,
+            "source": window.get("source") or (info.get("source") if pct is not None or reset else None),
+        }
     if stale:
         result["state"] = "stale"
     return result
