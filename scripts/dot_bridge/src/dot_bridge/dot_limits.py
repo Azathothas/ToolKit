@@ -319,16 +319,19 @@ def _record(home, code, key, at, *, success=False, source=None, hint=None, turn=
         # Retain the latest refusal / first success pair across subsequent
         # observations. A later success alone is not a recovery anchor.
         recovery = old.get("recovery")
+        recovery_first = old.get("recovery_first")
         if success:
             if old.get("count") and at > old["at"]:
                 recovery = [old["at"], at]
-            return dict(at=at, success=at, count=0, seen=seen, recovery=recovery)
+                recovery_first = old.get("first")
+            return dict(at=at, success=at, count=0, seen=seen, recovery=recovery, recovery_first=recovery_first)
         count = old.get("count", 0) + 1
         return dict(
             at=at,
             first=old.get("first", at),
             success=old.get("success"),
             recovery=recovery,
+            recovery_first=recovery_first,
             count=count,
             source=source,
             hint=hint,
@@ -416,6 +419,9 @@ def _state(home, key, code, now, *, row=None):
     bounds = row.get("recovery")
     if isinstance(bounds, list) and len(bounds) == 2 and all(type(t) in (int, float) and 0 < t <= now for t in bounds):
         result["last_recovery_bounds"] = [_stamp(t) for t in bounds]
+        first = row.get("recovery_first")
+        if type(first) in (int, float) and 0 < first <= bounds[0]:
+            result["last_recovery_first_hit_at"] = _stamp(first)
     if not count or code != WORKER or now < at:
         return result
     if row.get("probe_finished") or (row.get("probe_dispatch") and row.get("probe_until", 0) <= now):
@@ -774,6 +780,8 @@ def quota(home):
                 "member",
                 "first_hit_at",
                 "last_refusal_at",
+                "last_recovery_bounds",
+                "last_recovery_first_hit_at",
                 "last_success_at",
                 "reset_at",
                 "reset_source",
