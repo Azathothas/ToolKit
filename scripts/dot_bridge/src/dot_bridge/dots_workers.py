@@ -537,7 +537,8 @@ def run_dots(bundle, home, row, prompt, assignments, stop, progress):
             for msg in replies:
                 if msg.get("id"):
                     cursor = msg["id"]
-                if not msg.get("is_from_dot"):
+                # A system row is notice evidence only; it never supplies the report.
+                if not msg.get("is_from_dot") or msg.get("role") == "system":
                     continue
                 text = msg.get("text") or ""
                 workers = parse_report(text, run, names)
