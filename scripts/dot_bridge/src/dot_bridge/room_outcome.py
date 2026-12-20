@@ -4,15 +4,21 @@
 The delegation manager, project sessions, the HTTP routes that use them, the dots coordinator, keyed
 replay and the read-only waits all collect evidence for a post in a `TurnEvidence` and take the
 outcome from `TurnEvidence.outcome()`. No path picks "the first reply" or "the first notice" itself.
+The input shapes and their verdicts are listed in the design checklist (REFUSAL-DESIGN.md).
 
-Membership. The post identity is our post's message ID, never a pagination cursor. Reply text keeps
-the established boundary rule: creation order, ending at the next user message or at a Dot message
-in another thread. Notice evidence also counts every Dot or system row that explicitly replies to
-the post anywhere in the read, and every pushed notice that references the post or nothing at all.
+References. JSON null, an empty or blank string and an empty object are absent. Every present spelling
+of the parent (`reply_to`, `reply_to_message_id`) and of the root (`reply_root_message_id`,
+`root_message_id`, inside `reply_to` too) must agree; a disagreement makes the message unlinked.
+
+Membership. The post identity is our post's message ID, never a pagination cursor. A message is linked
+when it replies to the post, names no parent and has the post as its root, or replies to one of this
+turn's accepted Dot replies with the post or no root as its root. Reply text keeps the established
+boundary rule. Notice evidence also counts every linked Dot or system row anywhere in the read,
+resolved against the final accepted set, and every pushed notice that is linked or names no reference.
 
 Precedence. A verified daily refusal beats any answer for the same post. Contradictory copies of one
-message in a single read never certify success: without a verified refusal they give the typed
-uncertain result. Otherwise the turn's own completion rule stands.
+message never certify success: without a verified refusal they give the typed uncertain result.
+Otherwise the turn's own completion rule stands.
 """
 
 from __future__ import annotations
@@ -20,13 +26,13 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from . import dot_limits
 from .backend import ROOM_MESSAGE_FIELDS, room_message_time
 from .errors import BridgeError
-from .messages import NOTICE_COPIES, is_from_dot, notice_code
+from .messages import NOTICE_COPIES, TIED_COPIES, is_from_dot, is_message_error, notice_code
 
 DAILY = dot_limits.DAILY
 UNCERTAIN = "room_outcome_uncertain"
@@ -34,11 +40,25 @@ UNCERTAIN_MESSAGE = "The room returned contradictory notices for this turn. Read
 # Results whose reply text is never published.
 WITHHELD = frozenset({DAILY, UNCERTAIN})
 ANSWER, REFUSED, UNSURE = "answer", "refused", "uncertain"
+LINKED, UNREFERENCED, FOREIGN = "linked", "unreferenced", "foreign"
 REFERENCE_KEYS = ("reply_to", "reply_to_message_id", "reply_root_message_id", "root_message_id")
 
 
-def _references(message: dict[str, Any]) -> tuple[Any, Any, bool]:
-    """(parent, root, consistent). Never let one spelling silently override a contradictory one."""
+# --- References and linkage ----------------------------------------------------------------------------------
+
+
+def _present(value: Any) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, (dict, list, tuple)):
+        return bool(value)
+    return True
+
+
+def references(message: dict[str, Any]) -> tuple[Any, Any, bool]:
+    """(parent, root, consistent). Absent spellings are skipped; present ones must agree."""
     target = message.get("reply_to")
     parents = [message.get("reply_to_message_id")]
     roots = [message.get("reply_root_message_id"), message.get("root_message_id")]
@@ -47,35 +67,57 @@ def _references(message: dict[str, Any]) -> tuple[Any, Any, bool]:
         roots.extend((target.get("reply_root_message_id"), target.get("root_message_id")))
     else:
         parents.append(target)
-    parent = next((p for p in parents if p), None)
-    root = next((r for r in roots if r), None)
-    consistent = not (any(p and p != parent for p in parents) or any(r and r != root for r in roots))
-    return parent, root, consistent
+    parents = [p for p in parents if _present(p)]
+    roots = [r for r in roots if _present(r)]
+    consistent = all(p == parents[0] for p in parents) and all(r == roots[0] for r in roots)
+    return (parents[0] if parents else None), (roots[0] if roots else None), consistent
+
+
+def _chained(parent: Any, root: Any, post: str, accepted: set[str]) -> bool:
+    # A reply to one of this turn's accepted Dot replies, rooted at the post or naming no root.
+    return isinstance(parent, str) and parent in accepted and (root is None or root == post)
+
+
+def linkage(message: dict[str, Any], post: str, accepted: set[str]) -> str:
+    """LINKED, UNREFERENCED (no parent and no root) or FOREIGN (another target, or contradictory)."""
+    parent, root, consistent = references(message)
+    if not consistent:
+        return FOREIGN
+    if parent is None and root is None:
+        return UNREFERENCED
+    if post and (parent == post or (parent is None and root == post) or _chained(parent, root, post, accepted)):
+        return LINKED
+    return FOREIGN
+
+
+def explicitly_linked(message: dict[str, Any], post: str, accepted: set[str]) -> bool:
+    return linkage(message, post, accepted) == LINKED
 
 
 def matches(message: dict[str, Any], root: str, accepted: set[str], *, scoped: bool, legacy_direct: bool) -> bool:
     """The reply-text rule: explicit linkage, or no references at all when the search is not scoped."""
-    parent, named_root, consistent = _references(message)
+    parent, named_root, consistent = references(message)
     if not consistent:
         return False
     if parent is None:
         return named_root == root or (not scoped and named_root is None)
     if parent == root:
         # Legacy callers may send a direct reply inside an older thread.
-        return named_root in (None, root) or legacy_direct
-    return isinstance(parent, str) and parent in accepted and named_root == root
+        return named_root is None or named_root == root or legacy_direct
+    return _chained(parent, named_root, root, accepted)
 
 
-def explicitly_linked(message: dict[str, Any], post: str, accepted: set[str]) -> bool:
-    """A direct reply to the post, a reply rooted at it, or a reply to one of its accepted Dot replies."""
-    parent, root, consistent = _references(message)
-    if not consistent or not post:
-        return False
-    if parent == post:
-        return True
-    if parent is None:
-        return root == post
-    return isinstance(parent, str) and parent in accepted and root == post
+def answer_row(
+    row: dict[str, Any],
+    author_map: dict[str, str],
+    dot_name: str,
+    from_dot: Callable[[dict[str, Any], dict[str, str], str], bool] = is_from_dot,
+) -> bool:
+    """A row that may supply the Dot's answer. A system row is evidence only, whatever its author fields."""
+    return row.get("role") != "system" and from_dot(row, author_map, dot_name)
+
+
+# --- Typed notices -------------------------------------------------------------------------------------------
 
 
 def _hash(value: str) -> str:
@@ -86,43 +128,115 @@ def _message_key(mid: str) -> str:
     return _hash("m:" + mid)
 
 
+def _ref(value: Any) -> str | None:
+    # A non-string target is foreign: keep it, in a form that never equals a message ID.
+    if value is None or isinstance(value, str):
+        return value
+    return "\0" + json.dumps(value, sort_keys=True, default=str)
+
+
 @dataclass(frozen=True)
 class PushNotice:
     """A typed notice received over the WebSocket. Equal values are one retransmitted event."""
 
     code: str
     message_id: str | None = None
-    references: str = "{}"
+    parent: str | None = None
+    root: str | None = None
+    consistent: bool = True
 
     @property
     def key(self) -> str:
         if self.message_id:
             return _message_key(self.message_id)
-        return _hash("p:" + self.code + ":" + self.references)
+        return _hash("p:" + json.dumps([self.code, self.parent, self.root, self.consistent]))
 
     def linked(self, post: str, accepted: set[str]) -> bool:
-        refs = json.loads(self.references)
-        # A push without references arrived while our turn held the room: it is ours, as in 0.1.16.
-        return not refs or explicitly_linked(refs, post, accepted)
+        if not self.consistent:
+            return False
+        if self.parent is None and self.root is None:
+            # A push naming no target arrived while our turn held the room: it is ours, as in 0.1.16.
+            return True
+        return bool(post) and (
+            self.parent == post
+            or (self.parent is None and self.root == post)
+            or _chained(self.parent, self.root, post, accepted)
+        )
 
 
 def push_notice(code: str, payload: dict[str, Any]) -> PushNotice:
+    """The notice of one pushed message. `payload` is the message object, or an envelope holding it."""
     message = payload.get("message") if isinstance(payload.get("message"), dict) else payload
     mid = message.get("id")
-    refs = {key: message[key] for key in REFERENCE_KEYS if key in message}
-    return PushNotice(
-        code,
-        mid if isinstance(mid, str) and mid.strip() else None,
-        json.dumps(refs, sort_keys=True, default=str),
-    )
+    parent, root, consistent = references(message)
+    return PushNotice(code, mid if isinstance(mid, str) and mid.strip() else None, _ref(parent), _ref(root), consistent)
+
+
+def envelope_notices(*envelopes: Any) -> tuple[PushNotice, ...]:
+    """Typed notices of one decoded WebSocket event, given its envelopes outermost first.
+
+    Each envelope owns its `message` object when it has one, else itself, and the notice keeps that
+    owner's ID and references. The code comes from `messages.notice_code`, the rule REST rows use. An
+    envelope-level `server_notice` beside a nested message counts only for codes other than the daily
+    refusal, as in 0.1.16. Every envelope is read: an inner notice never hides an outer one.
+    """
+    out: list[PushNotice] = []
+    for envelope in envelopes:
+        if not isinstance(envelope, dict):
+            continue
+        message = envelope.get("message") if isinstance(envelope.get("message"), dict) else envelope
+        code = notice_code(message)
+        if code is None and message is not envelope:
+            code = notice_code({"server_notice": envelope.get("server_notice")})
+        if code:
+            notice = push_notice(code, message)
+            if notice not in out:
+                out.append(notice)
+    return tuple(out)
+
+
+def primary_code(codes: Any) -> str | None:
+    codes = [c for c in codes if c]
+    return DAILY if DAILY in codes else next(iter(codes), None)
+
+
+# --- Evidence ------------------------------------------------------------------------------------------------
 
 
 @dataclass
 class _Item:
-    code: str | None = None
-    stamp: float = -1.0
-    daily: bool = False
-    conflict: bool = False
+    """Everything observed for one notice message."""
+
+    # REST reads in order: (edit stamp, the typed codes of the tied copies at that stamp).
+    reads: list[tuple[float, frozenset[str | None]]] = field(default_factory=list)
+    pushed: list[str] = field(default_factory=list)
+    prior: str | None = None
+
+    def copy(self) -> _Item:
+        return _Item(list(self.reads), list(self.pushed), self.prior)
+
+    def verdict(self) -> tuple[str | None, bool, bool]:
+        """(code, daily, conflict).
+
+        A refusal is verified by a push, by the saved receipt, or by a REST read whose tied copies all say
+        daily. Only a strictly newer REST edit carrying another typed code removes a REST-verified refusal;
+        dropped metadata, an equal stamp or a deletion never does. Copies at the newest stamp that disagree
+        are a conflict.
+        """
+        newest: tuple[float, frozenset[str | None]] | None = None
+        for read in self.reads:
+            if newest is None or read[0] >= newest[0]:
+                newest = read
+        daily_at = max((s for s, codes in self.reads if codes == {DAILY}), default=None)
+        removed = daily_at is not None and any(
+            s > daily_at and len(codes) == 1 and next(iter(codes)) not in (None, DAILY) for s, codes in self.reads
+        )
+        if DAILY in self.pushed or self.prior == DAILY or (daily_at is not None and not removed):
+            return DAILY, True, False
+        if newest is not None and len(newest[1]) > 1:
+            return None, False, True
+        current = next(iter(newest[1])) if newest is not None else None
+        return current or next((c for c in self.pushed if c), None) or self.prior, False, False
 
 
 @dataclass(frozen=True)
@@ -132,7 +246,91 @@ class Outcome:
 
     @property
     def primary(self) -> str | None:
-        return DAILY if DAILY in self.notices else next(iter(self.notices), None)
+        return primary_code(self.notices)
+
+
+@dataclass(frozen=True)
+class _Group:
+    """The copies of one message in one read, at its newest edit stamp."""
+
+    rep: dict[str, Any]
+    copies: tuple[dict[str, Any], ...]
+    stamp: float
+    codes: frozenset[str | None]
+    mid: str | None
+
+
+def _groups(rows: list[Any]) -> tuple[list[_Group], set[str]]:
+    """One group per message ID in creation order, parents before children at an equal creation time.
+
+    A deleted copy removes the message from the read. Returns the groups and every ID present.
+    """
+    updated, created = ROOM_MESSAGE_FIELDS["updated_at"], ROOM_MESSAGE_FIELDS["created_at"]
+    by_id: dict[str, list[dict[str, Any]]] = {}
+    order: list[list[dict[str, Any]]] = []
+    present: set[str] = set()
+    for row in rows:
+        if not isinstance(row, dict) or is_message_error(row):
+            continue
+        mid = row.get("id")
+        if isinstance(mid, str) and mid.strip():
+            present.add(mid)
+            if mid in by_id:
+                by_id[mid].append(row)
+                continue
+            by_id[mid] = [row]
+            order.append(by_id[mid])
+        else:
+            order.append([row])
+    groups: list[_Group] = []
+    for copies in order:
+        expanded: list[dict[str, Any]] = []
+        for row in copies:
+            expanded.append(row)
+            expanded.extend(c for c in row.get(TIED_COPIES) or () if isinstance(c, dict))
+        if any(c.get("deleted_at") for c in expanded):
+            continue
+        stamp = max(room_message_time(c.get(updated)) for c in expanded)
+        tied = [c for c in expanded if room_message_time(c.get(updated)) == stamp]
+        codes: set[str | None] = set()
+        for c in tied:
+            marked = c.get(NOTICE_COPIES)
+            codes |= set(marked) if isinstance(marked, list) else {notice_code(c)}
+        mid = tied[0].get("id")
+        known = isinstance(mid, str) and mid in present
+        groups.append(_Group(tied[0], tuple(tied), stamp, frozenset(codes), mid if known else None))
+    groups.sort(key=lambda g: room_message_time(g.rep.get(created)))
+    out: list[_Group] = []
+    i = 0
+    while i < len(groups):
+        j = i + 1
+        when = room_message_time(groups[i].rep.get(created))
+        while j < len(groups) and room_message_time(groups[j].rep.get(created)) == when:
+            j += 1
+        out.extend(_parents_first(groups[i:j]) if j - i > 1 else groups[i:j])
+        i = j
+    return out, present
+
+
+def _parents_first(run: list[_Group]) -> list[_Group]:
+    ids = {g.mid for g in run if g.mid}
+    placed: set[str] = set()
+    out: list[_Group] = []
+    pending = list(run)
+    while pending:
+        for k, group in enumerate(pending):
+            parents = {p for p in (references(c)[0] for c in group.copies) if isinstance(p, str)}
+            if not parents & (ids - placed - {group.mid}):
+                out.append(group)
+                if group.mid:
+                    placed.add(group.mid)
+                pending.pop(k)
+                break
+        else:
+            # A reference cycle: keep the remaining creation order.
+            out.extend(pending)
+            break
+    return out
 
 
 class TurnEvidence:
@@ -142,13 +340,16 @@ class TurnEvidence:
         self.post = post_id
         self.accepted: set[str] = set()
         self._items: dict[str, _Item] = {}
+        self._seen: set[str] = set()
         self._pushes: list[PushNotice] = []
         prior = prior or {}
         self._prior_refused = prior.get("refused") is True
         for key, code in prior.get("notices") or ():
-            item = self._items.setdefault(key, _Item())
-            item.code = code
-            item.daily = item.daily or code == DAILY
+            self._items.setdefault(key, _Item()).prior = code
+
+    def _linked(self, group: _Group, accepted: set[str]) -> bool:
+        # Every tied copy is judged: one linked copy makes the message ours.
+        return any(explicitly_linked(c, self.post, accepted) for c in group.copies)
 
     def select(
         self,
@@ -158,145 +359,118 @@ class TurnEvidence:
         *,
         waiting: bool = False,
         scoped: bool = False,
+        limit: int | None = None,
         from_dot: Callable[[dict[str, Any], dict[str, str], str], bool] = is_from_dot,
     ) -> list[dict[str, Any]]:
-        """Return this read's reply rows in creation order and record its notice evidence."""
-        created = ROOM_MESSAGE_FIELDS["created_at"]
-        ordered = sorted((m for m in rows if isinstance(m, dict)), key=lambda m: room_message_time(m.get(created)))
-        copies = _copies(ordered)
-        present = {m.get("id") for m in ordered if isinstance(m.get("id"), str)}
+        """Return this read's reply rows in creation order and record its notice evidence.
+
+        `limit` is a saved reply range: rows after it are still returned (the caller truncates), but an
+        unreferenced row after it is not evidence. Explicit links count anywhere in the read.
+        """
+        groups, present = _groups(rows)
         # Re-reading a range repeats its own decisions. Replies before the cursor carry over.
         accepted = self.accepted - present
         started = bool(accepted)
-        noted: set[Any] = set()
+        noted: set[int] = set()
         kept: list[dict[str, Any]] = []
         stopped = False
 
-        def note(row: dict[str, Any]) -> None:
-            mid = row.get("id")
-            ident = mid if isinstance(mid, str) else id(row)
-            if ident not in noted:
-                noted.add(ident)
-                self._observe(row, copies.get(mid) if isinstance(mid, str) else None)
+        def note(index: int, group: _Group) -> None:
+            if index not in noted:
+                noted.add(index)
+                self._observe(group)
 
-        for row in ordered:
-            if row.get("deleted_at"):
-                continue
-            dot_row = from_dot(row, author_map, dot_name)
-            system = not dot_row and row.get("role") == "system"
+        def evidence_row(row: dict[str, Any]) -> bool:
+            return row.get("role") == "system" or from_dot(row, author_map, dot_name)
+
+        for index, group in enumerate(groups):
+            row = group.rep
+            dot_row = answer_row(row, author_map, dot_name, from_dot)
+            system = row.get("role") == "system"
             if not stopped:
                 if not dot_row and not system:
                     stopped = True
                 elif not (system and not waiting):
                     legacy = waiting and not scoped and not started
                     if matches(row, self.post, accepted, scoped=scoped, legacy_direct=legacy):
+                        in_range = limit is None or len(kept) < limit
                         kept.append(row)
-                        note(row)
-                        mid = row.get("id")
+                        if in_range or self._linked(group, accepted):
+                            note(index, group)
                         if dot_row:
                             started = True
-                            if isinstance(mid, str) and mid.strip():
-                                accepted.add(mid)
+                            if in_range and group.mid:
+                                accepted.add(group.mid)
                         continue
                     # A scoped search can encounter another thread before its first reply.
                     if dot_row and not (waiting and not started):
                         stopped = True
-            if (dot_row or system) and explicitly_linked(row, self.post, accepted):
-                note(row)
+            if evidence_row(row) and self._linked(group, accepted):
+                note(index, group)
+        # Chained notices resolve against the final accepted set, whatever their order in the read.
+        for index, group in enumerate(groups):
+            if index not in noted and evidence_row(group.rep) and self._linked(group, accepted):
+                note(index, group)
         self.accepted = accepted
         return kept
 
-    def _observe(self, row: dict[str, Any], codes: set[str | None] | None) -> None:
-        codes = codes if codes is not None else {notice_code(row)}
-        mid = row.get("id")
-        if isinstance(mid, str) and mid.strip():
-            key = _message_key(mid)
+    def _observe(self, group: _Group) -> None:
+        if group.mid:
+            key = _message_key(group.mid)
         else:
-            key = _hash("r:" + str(row.get(ROOM_MESSAGE_FIELDS["created_at"])) + ":" + str(notice_code(row)))
-        item = self._items.get(key)
-        if item is None:
-            if codes == {None}:
-                return
-            item = self._items[key] = _Item()
-        if len(codes) > 1:
-            item.conflict = True
+            created = str(group.rep.get(ROOM_MESSAGE_FIELDS["created_at"]))
+            key = _hash("r:" + created + ":" + json.dumps(sorted(group.codes, key=str)))
+        self._seen.add(key)
+        if key not in self._items and group.codes == {None}:
             return
-        code = next(iter(codes))
-        stamp = room_message_time(row.get(ROOM_MESSAGE_FIELDS["updated_at"]))
-        if stamp >= item.stamp:
-            item.code, item.stamp = code, stamp
-        item.daily = item.daily or code == DAILY
+        self._items.setdefault(key, _Item()).reads.append((group.stamp, group.codes))
 
     def add_messages(self, messages: list[dict[str, Any]]) -> None:
-        """Record normalized messages a wait returned for this turn (their typed rule is already applied)."""
+        """Record normalized messages a wait returned. A message already read raw keeps that verdict."""
         for message in messages:
-            code = message.get("server_notice")
-            if isinstance(code, str) and code:
-                self._observe({"id": message.get("id"), "message_metadata": {"server_notice": code}}, None)
+            mid, code = message.get("id"), message.get("server_notice")
+            if not (isinstance(code, str) and code):
+                continue
+            if isinstance(mid, str) and mid.strip() and _message_key(mid) in self._seen:
+                continue
+            group = _Group(message, (message,), -1.0, frozenset({code}), mid if isinstance(mid, str) else None)
+            self._observe(group)
 
     def add_push(self, notice: PushNotice) -> None:
         if notice.code and notice not in self._pushes:
             self._pushes.append(notice)
 
     def _merged(self) -> dict[str, _Item]:
-        merged = {key: _Item(item.code, item.stamp, item.daily, item.conflict) for key, item in self._items.items()}
+        merged = {key: item.copy() for key, item in self._items.items()}
         for push in self._pushes:
-            if not push.linked(self.post, self.accepted):
-                continue
-            if push.message_id is None and any(
-                push.code in (item.code, DAILY if item.daily else None) for item in merged.values()
-            ):
-                # A push without a message identity repeats a notice already known for this post.
-                continue
-            item = merged.setdefault(push.key, _Item())
-            if item.code is None:
-                item.code = push.code
-            item.daily = item.daily or push.code == DAILY
+            # Linkage is judged at verdict time: a push may reply to a reply accepted later.
+            if push.linked(self.post, self.accepted):
+                merged.setdefault(push.key, _Item()).pushed.append(push.code)
         return merged
 
+    def _verdicts(self) -> list[tuple[str, str | None, bool, bool]]:
+        return [(key, *item.verdict()) for key, item in self._merged().items()]
+
     def outcome(self) -> Outcome:
-        merged = self._merged()
-        notices = [DAILY if item.daily else item.code for item in merged.values() if _counted(item)]
-        refused = self._prior_refused or any(item.daily for item in merged.values())
+        verdicts = self._verdicts()
+        notices = [code for _key, code, daily, conflict in verdicts if code and not conflict]
+        refused = self._prior_refused or any(daily for _key, _code, daily, _conflict in verdicts)
         if refused and DAILY not in notices:
             notices.append(DAILY)
         if refused:
             return Outcome(REFUSED, tuple(notices))
-        if any(item.conflict for item in merged.values()):
+        if any(conflict for *_rest, conflict in verdicts):
             return Outcome(UNSURE, tuple(notices))
         return Outcome(ANSWER, tuple(notices))
 
     def receipt(self) -> dict[str, Any]:
         """What a keyed receipt saves so that recovery reaches the same verdict. Hashes, never raw IDs."""
-        merged = self._merged()
-        notices = [[key, DAILY if item.daily else item.code] for key, item in merged.items() if _counted(item)]
+        verdicts = self._verdicts()
+        notices = [[key, code] for key, code, _daily, conflict in verdicts if code and not conflict]
         out: dict[str, Any] = {"notices": notices} if notices else {}
-        if self._prior_refused or any(item.daily for item in merged.values()):
+        if self._prior_refused or any(daily for _key, _code, daily, _conflict in verdicts):
             out["refused"] = True
         return out
-
-
-def _counted(item: _Item) -> bool:
-    return item.daily or (not item.conflict and bool(item.code))
-
-
-def _copies(rows: list[dict[str, Any]]) -> dict[str, set[str | None]]:
-    """Typed notices of the newest copies of each message ID in one read."""
-    updated = ROOM_MESSAGE_FIELDS["updated_at"]
-    newest: dict[str, tuple[float, set[str | None]]] = {}
-    for row in rows:
-        mid = row.get("id")
-        if not isinstance(mid, str) or row.get("deleted_at"):
-            continue
-        stamp = room_message_time(row.get(updated))
-        marked = row.get(NOTICE_COPIES)
-        codes = set(marked) if isinstance(marked, list) else {notice_code(row)}
-        held = newest.get(mid)
-        if held is None or stamp > held[0]:
-            newest[mid] = (stamp, codes)
-        elif stamp == held[0]:
-            held[1].update(codes)
-    return {mid: codes for mid, (_stamp, codes) in newest.items()}
 
 
 def valid_receipt(prior: Any) -> bool:
