@@ -729,7 +729,8 @@ Check `dot_bridge quota --json` for `codex.window_5h` and `codex.window_week`.
 Each window shows usage, reset time and whether it is full. Check `codex.limit_reached` for the plan.
 Doctor and status can show cached values. Null ASB counters are distinct from zero usage.
 In usage, stats and analytics, check `views.rollout_payers` for tokens by model provider and payer.
-A matched ledger entry takes precedence. The model provider default for `dot_bridge` is an estimate when billing evidence is absent.
+A matched ledger entry takes precedence. The model provider default for `dot_bridge` is an estimate
+when billing evidence is absent.
 
 Run `dot_bridge doctor --network` for fresh DNS, TCP and TLS timings.
 Samples follow proxy settings. Authenticated proxies skip the credential-free sample.
@@ -1531,9 +1532,9 @@ dot_bridge usage --all-profiles --by window --window 5h --align quota --payer co
 ```
 
 Use `--by payer` for totals. The estimate uses the serving ledger route first.
-Ambiguous billing stays unknown. Unmatched `dot_bridge` rollouts default to Dot credits, other Codex CLI rollouts to
-Codex credits and direct Claude transcripts to Claude. The `--by pool` report still flags
-unmatched gateway traffic. Use `--source all` to include Claude.
+Ambiguous billing stays unknown. Unmatched `dot_bridge` rollouts default to Dot credits and `openai` rollouts to
+Codex credits. Rollouts with a custom or missing provider have an unknown payer. Direct Claude transcripts count
+as Claude. The `--by pool` report still flags unmatched gateway traffic. Use `--source all` to include Claude.
 
 Quota grouping separates serving profiles and payers. The Codex credit report uses the five-hour
 WHAM reset (cached offline). Dot uses the midpoint between a worker refusal

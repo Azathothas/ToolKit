@@ -41,8 +41,8 @@ from .pricing import context_tier
 from .registry import process as bridge_env
 
 INDEX_SCHEMA_VERSION = 1
-# Both v5 candidates lack part of the combined provider and event-time data.
-CODEX_PARSER_VERSION = 6
+# Reparse v6 entries, which discarded unrecognized providers.
+CODEX_PARSER_VERSION = 7
 CLAUDE_PARSER_VERSION = 5
 CODEX_INDEX_FILENAME = "usage-index.json"
 CLAUDE_INDEX_FILENAME = "usage-index-claude.json"
@@ -138,6 +138,8 @@ class UsageRecord:
             return "Claude", "provider"
         if self.source == "codex" and self.rollout_provider == "dot_bridge":
             return "Dot", "provider default"
+        if self.source == "codex" and self.rollout_provider != "openai":
+            return "Unknown", "unknown provider"
         return credit_pool(self), "provider" if self.source == "codex" else "ledger"
 
     @property
@@ -585,10 +587,11 @@ def parse_rollout(data: bytes) -> dict[str, Any]:
                 m[i] = m[i] + b[i] if m[i] is not None and b[i] is not None else None
     ordered = sorted(merged.items(), key=lambda kv: kv[1][0])
     rows = [[b[0], key[1], key[2], key[3], key[4], b[1], b[2], b[3], b[4], b[5], b[6]] for key, b in ordered]
+    provider = meta.get("model_provider")
     return {
         "session_key": session_key,
         "route": _route_for_session(meta),
-        "provider": meta.get("model_provider") if meta.get("model_provider") in ("dot_bridge", "openai") else None,
+        "provider": provider if provider in ("dot_bridge", "openai") else ("custom" if provider else "unknown"),
         "gateway": str(meta.get("model_provider") or "") == "dot_bridge",
         "turn_keys": sorted(turn_keys),
         "response_keys": [key[5] for key, _ in ordered],

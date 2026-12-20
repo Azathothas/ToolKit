@@ -75,7 +75,7 @@ def test_payers_join_before_filtering(tmp_path, command):
     )
     (projects / "a.jsonl").write_text(json.dumps(message))
     doc = report(tmp_path, "--by", "payer", "--source", "all", command=command)
-    assert {row["key"]: row["total"] for row in doc["rows"]} == {"dot": 330, "codex": 330, "claude": 10}
+    assert {row["key"]: row["total"] for row in doc["rows"]} == {"dot": 330, "codex": 220, "unknown": 110, "claude": 10}
     assert doc["totals"]["total"] == 670
     filtered = report(tmp_path, "--by", "payer", "--payer", "dot", command=command)
     (row,) = filtered["rows"]
@@ -527,3 +527,16 @@ def test_subsecond_event_extrema(tmp_path, flags):
     assert row["total"] == 50
     assert row["first_ts"] == "2026-12-10T10:00:02Z"
     assert row["last_ts"] == "2026-12-10T10:00:02.500000Z"
+
+
+@pytest.mark.parametrize("provider,label", [("custom-api", "custom"), (None, "unknown")])
+def test_unmatched_provider_has_unknown_payer(tmp_path, provider, label):
+    write_rollout(tmp_path, "pair", rollout(meta(provider=provider), rec("a", _u(20), MODEL), rec("b", _u(30), MODEL)))
+    flags = ("--by", "window", "--align", "quota")
+    doc = report(tmp_path, *flags)
+    assert doc["views"]["rollout_payers"] == [
+        dict(provider=label, payer="Unknown", basis="unknown provider", tokens=50)
+    ]
+    assert doc["rows"][0]["payer"] == "unknown"
+    assert report(tmp_path, *flags, "--payer", "codex")["rows"] == []
+    assert report(tmp_path, "--by", "route")["rows"][0]["key"] == "codex"
