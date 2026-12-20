@@ -1246,11 +1246,15 @@ def recovery(manager, worker, reason):
 
 def allocation_recovery(manager, name):
     """The exact configuration action for a refused allocation (create, or the offered guarded update)."""
+    from types import SimpleNamespace
+
     from .cloud_worker_env import cloudenv_command
+    from .compute_guest_bake import requested
 
     base = [launcher_command(), "--codex-home", str(manager.home.resolve()), "cloudenv"]
     try:
-        report, _ = cloudenv_command(manager.asb, manager.home, "verify", config_name=name)
+        with requested(SimpleNamespace(cloudenv_verb="verify", config_name=name)):
+            report, _ = cloudenv_command(manager.asb, manager.home, "verify", config_name=name)
     except Exception as exc:
         outcome = classify_failure(exc)
         action = "create" if outcome != Outcome.TRANSIENT and isinstance(exc, CloudEnvConfigError) else "verify"

@@ -171,6 +171,26 @@ def converge(monkeypatch, cfg):
     return service, published
 
 
+def test_stale_allocation_offers_runnable_inbox_bound_update(tmp_path, monkeypatch):
+    from dot_bridge import cli, compute_guest_bake
+
+    stale = compute_config(install_script="echo older compute recipe")
+    service, published = converge(monkeypatch, stale)
+    manager = SimpleNamespace(home=tmp_path, asb=service, start=Mock(side_effect=cwe.CloudEnvConfigError("stale")))
+    parser = cli._build_parser()
+    refusal, code = admission.launch(manager, parser.parse_args(["compute", "up", "--plain"]))
+    assert code == 1
+    args = parser.parse_args(refusal["next_argv"][1:])
+    assert args.cloudenv_verb == "update" and args.if_release
+    with compute_guest_bake.requested(args):
+        report, _ = cwe.cloudenv_command(service, tmp_path, "verify", config_name=args.config_name)
+        assert args.if_release == report["upgrade_revision"]
+        _, code = cwe.cloudenv_command(
+            service, tmp_path, args.cloudenv_verb, config_name=args.config_name, expected_upgrade=args.if_release
+        )
+    assert code == 0 and "UpdateConfigDraft" in service.names() and published.called
+
+
 def test_compute_update_honours_a_supplied_digest(tmp_path, monkeypatch):
     stale = compute_config(install_script="echo older compute recipe")
     service, published = converge(monkeypatch, stale)
