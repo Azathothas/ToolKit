@@ -394,6 +394,38 @@ def _retire_probe(row, now):
     return row
 
 
+def _recovery_fields(row, now):
+    result = {}
+    bounds = row.get("recovery")
+    if isinstance(bounds, list) and len(bounds) == 2 and all(type(t) in (int, float) and 0 < t <= now for t in bounds):
+        result["last_recovery_bounds"] = [_stamp(t) for t in bounds]
+        first = row.get("recovery_first")
+        if type(first) in (int, float) and 0 < first <= bounds[0]:
+            result["last_recovery_first_hit_at"] = _stamp(first)
+    return result
+
+
+def worker_recovery(home):
+    """Read only the current login's recovery evidence for the worker listing."""
+    if not (key := scope(home)):
+        return {}
+    try:
+        shared = _read(_path(home, WORKER), strict=True).get(key, {})
+        row = _merge_legacy(home, WORKER, key, shared)
+        if not row:
+            return {}
+        if type(row["at"]) not in (int, float) or type(row["count"]) is not int or row["count"] < 0:
+            raise ValueError
+        fields = _recovery_fields(row, time.time())
+        if row.get("recovery") is not None and "last_recovery_bounds" not in fields:
+            raise ValueError
+        if row.get("recovery_first") is not None and "last_recovery_first_hit_at" not in fields:
+            fields["recovery_error"] = "Invalid first refusal in worker recovery evidence."
+        return fields
+    except (AttributeError, KeyError, OSError, TypeError, ValueError, OverflowError):
+        return {"recovery_error": "Could not read worker recovery evidence for this account."}
+
+
 def _state(home, key, code, now, *, row=None):
     if row is None:
         row = _account(home, code, key)
@@ -416,12 +448,7 @@ def _state(home, key, code, now, *, row=None):
         limit_type=code if count else None,
         reset_at=None,
     )
-    bounds = row.get("recovery")
-    if isinstance(bounds, list) and len(bounds) == 2 and all(type(t) in (int, float) and 0 < t <= now for t in bounds):
-        result["last_recovery_bounds"] = [_stamp(t) for t in bounds]
-        first = row.get("recovery_first")
-        if type(first) in (int, float) and 0 < first <= bounds[0]:
-            result["last_recovery_first_hit_at"] = _stamp(first)
+    result.update(_recovery_fields(row, now))
     if not count or code != WORKER or now < at:
         return result
     if row.get("probe_finished") or (row.get("probe_dispatch") and row.get("probe_until", 0) <= now):

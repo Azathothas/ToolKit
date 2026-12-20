@@ -4,6 +4,7 @@ import time
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import pytest
 from conftest import write_auth_json
 
 from dot_bridge import dot_limits as limits
@@ -66,3 +67,33 @@ def test_legacy_recovery_pair_without_first_hit(tmp_path):
     view = limits.snapshot(tmp_path)["planes"]["worker"]
     assert view["last_recovery_bounds"] == list(map(limits._stamp, bounds))
     assert "last_recovery_first_hit_at" not in view
+
+
+@pytest.mark.parametrize("missing", ["at", "count", None])
+def test_workers_list_with_legacy_recovery_row(tmp_path, missing):
+    write_auth_json(tmp_path)
+    now = int(time.time())
+    bounds = [now - 80, now - 40]
+    row = dict(at=now, success=now, count=0, recovery=bounds)
+    if missing:
+        del row[missing]
+    path = limits._path(tmp_path, limits.WORKER)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(dict(version=1, accounts={limits.scope(tmp_path): row})), encoding="utf-8")
+    pool = Mock(home=tmp_path, last_scan={"cached": True}, last_janitor={})
+    pool.discover_sources.return_value = []
+    pool.list_registry.return_value = [{"status": "idle"}]
+    pool.registry.recovered = ["retained"]
+    view = workers_command(pool, "list")
+    assert view["registry"] == pool.list_registry.return_value
+    assert view["registry_recovered"] == ["retained"]
+    assert view["strategies"] == pool.strategy_status.return_value
+    assert view["spares"] == pool.spare_status.return_value
+    assert view["scan"] == {"cached": True} and "counts" in view and "sources" in view
+    assert "last_recovery_first_hit_at" not in view
+    if missing:
+        assert view["recovery_error"]
+        assert "last_recovery_bounds" not in view
+    else:
+        assert view["last_recovery_bounds"] == list(map(limits._stamp, bounds))
+        assert "recovery_error" not in view
