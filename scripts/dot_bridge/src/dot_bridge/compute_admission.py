@@ -1310,13 +1310,16 @@ def launch(manager, args):
                 from .tailnet_worker import TailnetConfig
 
                 path = TailnetConfig.credential_path(getattr(manager, "tailscale_credential_file", None))
-                if enrollment is True:
+                if enrollment is not False:
+                    # Persistent enrollment is the default for a guest, so check the credential before any
+                    # allocation whenever enrollment is required, not only for the explicit flag (CMP-32).
                     try:
                         TailnetConfig.from_env(path).credentials()
                     except BridgeError as exc:
                         raise BridgeError(
-                            "--persistent-tailnet requires a usable credential. Set --tailscale-credential-file "
-                            "or DOT_BRIDGE_TS_CREDENTIAL_FILE.",
+                            "Persistent guest enrollment (the default, --persistent-tailnet) requires a usable "
+                            "credential. Set --tailscale-credential-file or DOT_BRIDGE_TS_CREDENTIAL_FILE, or pass "
+                            "--ephemeral-tailnet to make enrollment optional.",
                             code="invalid_input",
                         ) from exc
                 if path:

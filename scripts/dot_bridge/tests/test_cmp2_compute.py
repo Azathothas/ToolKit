@@ -384,3 +384,20 @@ def test_cmp20_ca_probes_do_not_fall_back_to_the_system_store():
     for program in (compute_guest.LEASE_CA, bake.DETECT_CA):
         assert '"--capath",empty' in program and "TemporaryDirectory" in program
         compile(program, "probe", "exec")
+
+
+def test_cmp32_default_guest_enrollment_checks_the_credential_before_allocation(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from dot_bridge.compute_calls import up
+
+    monkeypatch.delenv("DOT_BRIDGE_TS_CREDENTIAL_FILE", raising=False)
+    monkeypatch.delenv("DOT_BRIDGE_TS_OAUTH_FILE", raising=False)
+    manager = SimpleNamespace(
+        home=tmp_path, backend=None, asb=None, start=Mock(side_effect=BridgeError("Synthetic allocation refused."))
+    )
+    report, code = up(manager)  # no tailnet flag: persistent enrollment is the default
+    assert code and "the default" in report["detail"] and "--ephemeral-tailnet" in report["detail"]
+    manager.start.assert_not_called()
+    up(manager, persistent_tailnet=False)  # optional enrollment may allocate without a credential
+    manager.start.assert_called_once()
