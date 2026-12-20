@@ -350,3 +350,34 @@ def test_sshd_gets_allowlisted_settings_from_launcher(monkeypatch):
     env = module.session_environment()
     assert env.get("HTTPS_PROXY") == "https://fixture.example:443"
     assert "OTHER_PRIVATE_SETTING" not in env
+
+
+def test_pending_bake_recovery_and_guarded_pin_rotation(tmp_path, monkeypatch):
+    from dot_bridge import compute_guest_bake as bake
+    from dot_bridge.env_access import Environments
+    from dot_bridge.install_mcp import launcher_command
+
+    cfg = compute_config()
+    service = ConfigAsb([cfg])
+    name = cwe.COMPUTE_CONFIG_NAME
+    manager = Environments(tmp_path, None, service)
+    monkeypatch.setattr(cwe.ConfigService, "wait_ready", lambda self, ident, **kw: self.read(ident))
+    monkeypatch.setattr(cwe, "_desired_inbox", lambda: "a" * 64)
+    monkeypatch.setattr(cwe, "build_snapshot", Mock(side_effect=bake.BakeFailure("bwrap self-test exit 1")))
+    with pytest.raises(bake.BakeFailure) as failure:
+        cwe.cloudenv_command(service, tmp_path, "update", config_name=name)
+    item = next(row for row in manager.recovery_status() if row["scope"] == "snapshot")
+    assert item["cause"] == "guest_bake_failed" and "bwrap" in item["blocking_cause"]
+    assert launcher_command() in item["command"] and "cloudenv update --config-name" in item["command"]
+    assert item["command"] in str(failure.value) and item["ref"] in str(failure.value)
+    assert manager.gc(recheck=item["ref"])["command"] == item["command"]
+    monkeypatch.setattr(cwe, "_desired_inbox", lambda: "b" * 64)
+    with pytest.raises(cwe.CloudEnvConfigError, match="another guest inbox"):
+        cwe.cloudenv_command(service, tmp_path, "update", config_name=name)
+    report, code = cwe.cloudenv_command(service, tmp_path, "verify", config_name=name)
+    assert code == 1 and report["upgrade_revision"]
+    monkeypatch.setattr(cwe, "build_snapshot", Mock(return_value={}))
+    _, code = cwe.cloudenv_command(
+        service, tmp_path, "update", config_name=name, expected_upgrade=report["upgrade_revision"]
+    )
+    assert code == 0 and not cwe._snapshot_pending(tmp_path, name).exists()

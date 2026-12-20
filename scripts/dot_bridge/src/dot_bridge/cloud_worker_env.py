@@ -2251,7 +2251,7 @@ def _create_compute(asb, service, home, spec, wait, timeout_s, show_ids, *, expe
                 "The compute configuration changed since cloudenv verify offered this update. "
                 "Run dot_bridge cloudenv verify again."
             )
-        journal, _, unfinished = publication_journal(home, spec.name, config_id)
+        journal, intent, unfinished = publication_journal(home, spec.name, config_id)
         if journal != pending:
             # Both writers use cloud-config.lock. Move only an exactly bound legacy receipt,
             # without displacing a scoped predecessor or changing any receipt bytes.
@@ -2277,12 +2277,51 @@ def _create_compute(asb, service, home, spec, wait, timeout_s, show_ids, *, expe
             if not (checks["content_current"] and checks["portal_current"]):
                 cfg = service.update(config_id, spec, expected_upgrade=expected)
                 cfg = service.wait_ready(config_id, timeout_s=timeout_s)
-            cfg, build = _publish(service, config_id, spec, pending, timeout_s)
+            from .compute_guest_bake import BakeFailure
+            from .sessions import _atomic_write_json
+
+            # A new bake program changes the guest digest. Only a fresh guarded
+            # offer can retarget an unsubmitted intent on the identical base.
+            if (
+                expected
+                and intent
+                and "generation" not in intent
+                and _desired_inbox()
+                and intent.get("guest_inbox") != _desired_inbox()
+                and _resume_base(intent, cfg, spec)
+                and _pending_record(pending) == intent
+            ):
+                _atomic_write_json(pending, dict(intent, guest_inbox=_desired_inbox()))
+            try:
+                cfg, build = _publish(service, config_id, spec, pending, timeout_s)
+            except BakeFailure as exc:
+                from .env_access import _recovery_ref
+
+                record = _pending_record(pending)
+                if record.get("config") == config_id and record.get("name") == spec.name and "generation" not in record:
+                    record["bake_failure"] = str(exc)[:960]
+                    _atomic_write_json(pending, record)
+                    ref = _recovery_ref("snapshot", spec.name, record)
+                    recovery = bake_recovery(home, spec.name, record)
+                    exc.details["snapshot_recovery"] = dict(ref=ref, **recovery)
+                    exc.args = (f"{exc} Publication pending ({ref}). Retry {recovery['command']}",)
+                raise
             _snapshot_result(out, build)
             if publication_journal(home, spec.name, config_id)[2]:
                 raise _PublicationJournalPending("Run dot_bridge cloudenv update.")
         out.update(config=config_view(cfg, show_ids=show_ids), verify=verify(cfg, spec))
         return out
+
+
+def bake_recovery(home, name, record):
+    from .owned_compute import _display_command
+
+    argv = [launcher_command(), "--codex-home", str(home.resolve()), "cloudenv", "update", "--config-name", name]
+    return dict(
+        cause="guest_bake_failed" if record.get("bake_failure") else "publication_pending",
+        blocking_cause=record.get("bake_failure") or "Snapshot bake has not published.",
+        command=_display_command(argv)["action"],
+    )
 
 
 def _slot_busy(asb, home, cfg, config_id):
@@ -2336,7 +2375,9 @@ def _publish(service, config_id, spec, pending, timeout_s):
     intent = _pending_record(pending)
     desired = _desired_inbox()
     if intent and desired is not None and intent.get("guest_inbox") != desired:
-        raise CloudEnvConfigError("Pending snapshot targets another guest inbox.")
+        raise CloudEnvConfigError(
+            "Pending snapshot targets another guest inbox. Run dot_bridge cloudenv verify for fresh consent."
+        )
     if resumed := _resume_snapshot(service, pending, config_id, timeout_s):
         return resumed
     if intent and intent.get("guest_inbox") != desired:
@@ -2629,7 +2670,10 @@ def _cloudenv_command(
                 needs_consent = (
                     pending_receipt.get("config") == config_id
                     and not pending_receipt.get("generation")
-                    and not _resume_base(pending_receipt, cfg, spec)
+                    and (
+                        not _resume_base(pending_receipt, cfg, spec)
+                        or (_desired_inbox() and pending_receipt.get("guest_inbox") != _desired_inbox())
+                    )
                 )
                 if (not report["publication_pending"] or needs_consent) and (
                     revision := _upgrade_revision(cfg, spec, rebake=rebake or needs_consent)

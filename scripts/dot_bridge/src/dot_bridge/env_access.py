@@ -2643,6 +2643,9 @@ class Environments:
 
     def recovery_status(self):
         """Only hashed identities leave the recovery journal."""
+        from .install_mcp import launcher_command
+        from .owned_compute import _display_command
+
         out = []
         for scope, key, record in self._recovery_targets():
             ref = _recovery_ref(scope, key, record)
@@ -2660,6 +2663,9 @@ class Environments:
                 age = max(0, int(expires - self.legacy_slot.cooldown_left(record)))
             elif scope == "snapshot" and record.get("generation") and not record.get("operation"):
                 reason = "approval_receipt_pending"
+            command = _display_command(
+                [launcher_command(), "--codex-home", str(self.home.resolve()), "env", "gc", "--recheck", ref, "--json"]
+            )["action"]
             out.append(
                 dict(
                     scope=scope,
@@ -2671,9 +2677,13 @@ class Environments:
                     next_check_s=RECHECK_S,
                     expires_in_s=max(0, expires - age) if age is not None else None,
                     fenced=scope != "cooldown" and age is not None and age >= FENCE_AFTER_S,
-                    command=f'dot_bridge --codex-home "{self.home}" env gc --recheck {ref} --json',
+                    command=command,
                 )
             )
+            if scope == "snapshot" and key and "generation" not in record:
+                from .cloud_worker_env import bake_recovery
+
+                out[-1].update(bake_recovery(self.home, key, record), recheck_command=command)
         return out
 
     def _recheck(self, scope, key, expected, *, force=False):
@@ -2709,6 +2719,10 @@ class Environments:
                         )
                     return dict(released=[ref], pending=[], active=[], status="reconciled")
                 result["reason"] = "proof_pending"
+                if scope == "snapshot" and key and "generation" not in record:
+                    from .cloud_worker_env import bake_recovery
+
+                    result.update(bake_recovery(self.home, key, record))
             except (BridgeError, OSError, Timeout, ValueError) as exc:
                 result["reason"] = getattr(exc, "code", type(exc).__name__)
             break

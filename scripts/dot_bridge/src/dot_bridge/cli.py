@@ -2072,6 +2072,8 @@ def _run_env(args: argparse.Namespace, pctx: ProfileContext, backend: Any, asb: 
 
     if args.env_verb in ("start", "stop", "gc", "preflight"):
         result = env_command(args, pctx.codex_home, backend, asb)
+        if result.get("pending") and result.get("command"):
+            result["recovery"] = result["command"]
         if result.get("pending") and not result.get("recovery"):
             result["recovery"] = result.get("managed_slot", {}).get(
                 "recovery", "Cleanup remains pending. Retry dot_bridge env gc and check pending."

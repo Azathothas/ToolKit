@@ -191,6 +191,10 @@ os.sync()
 """
 
 
+class BakeFailure(BridgeError):
+    code = "environment_unverified"
+
+
 def inject(service, lease, config_id):
     contents = _active.get()
     if contents is None:
@@ -213,7 +217,7 @@ def inject(service, lease, config_id):
             code = status if type(status) is int and -255 <= status <= 255 else "unknown"
             message = f"Guest snapshot input staging failed. {argv[0]} exit {code}. {detail}"
             logging.getLogger(__name__).error("%s", message)
-            raise BridgeError(message, code="environment_unverified")
+            raise BakeFailure(message)
         return result.get("stdout")
 
     exec_checked(["mkdir", "-m", "700", "--", stage])
@@ -256,4 +260,4 @@ def helper_receipt(output):
             "rejected": {key: failure_detail(value) for key, value in rejected.items()},
         }
     except (KeyError, TypeError, ValueError, AttributeError):
-        raise BridgeError("Invalid namespace helper bake receipt.", code="environment_unverified") from None
+        raise BakeFailure("Invalid namespace helper bake receipt.") from None
