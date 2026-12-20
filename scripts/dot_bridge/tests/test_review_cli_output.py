@@ -67,3 +67,14 @@ def test_websocket_open_timeout_is_a_network_fault(monkeypatch):
         network.websocket("ws://example.invalid")
     assert network.failure(caught.value) == dict(fault_code="upstream_unreachable", upstream="network", phase="connect")
     assert network.failure(TimeoutError("local wait")) == {}
+
+
+@pytest.mark.parametrize("library", ["httpx", "httpcore"])
+def test_connection_pool_wait_is_local(library):
+    import httpcore
+    import httpx
+
+    from dot_bridge import network
+
+    client = httpx if library == "httpx" else httpcore
+    assert network.failure(client.PoolTimeout("waiting for an available connection")) == {}

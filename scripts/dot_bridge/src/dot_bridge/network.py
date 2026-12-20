@@ -73,6 +73,9 @@ def failure(exc, phase="request"):
                 "phase": details.get("phase") or phase,
                 **{k: details[k] for k in ("address_family", "connect_ms", "remote_turn_created") if k in details},
             }
+        if isinstance(exc, (httpcore.PoolTimeout, httpx.PoolTimeout)):
+            # Waiting for a free client slot is local, even inside a transport wrapper.
+            return {}
         if isinstance(
             exc,
             (
