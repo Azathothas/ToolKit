@@ -2,6 +2,8 @@
 """Regression tests for persisted refusals and public room outcomes."""
 
 import json
+import threading
+import time
 from unittest.mock import Mock
 
 import pytest
@@ -138,3 +140,28 @@ def test_corrupt_primary_does_not_hide_last_refusal(tmp_path, only):
     else:
         journal.shard.unlink()
     assert delegate._ReplyJournal(folder, ROOM, "token", None).refused
+
+
+def test_public_delegate_cancel_during_open_read(tmp_path):
+    room, sock = FakeRoom(tmp_path), ScriptedWs()
+    sock.ready()
+    sock.live("old", "completed", False)
+    stop = threading.Event()
+    original = room.read_all_after
+
+    def read(*args, **kwargs):
+        result = original(*args, **kwargs)
+        if result:
+            stop.set()
+            time.sleep(0.35)
+        return result
+
+    def respond(post):
+        _dot(room, post["id"], "daily", D)
+        sock.live("mine", "in_progress", True)
+
+    room.read_all_after = read
+    room.on_post = respond
+    result = _manager(room, sock).delegate("ping", mode="room", timeout=4, cancel_event=stop)
+    assert result["status"] == "cancelled"
+    assert not result.get("text")

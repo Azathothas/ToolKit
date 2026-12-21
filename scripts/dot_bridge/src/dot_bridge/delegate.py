@@ -1660,7 +1660,11 @@ class DelegationManager:
                     log.warning("Delegation observer unavailable. Check the original delegation ID.")
 
         if wait:
-            return self.status(delegation_id, wait=True, timeout=timeout, cancel_event=cancel_event)
+            # For a room turn we own, _bridge_cancel signals the worker. Let it finish
+            # saving any verified refusal and return its cancelled record. Independent
+            # status callers and duplicate waiters can still cancel just their observation.
+            observe_cancel = None if mode == "room" else cancel_event
+            return self.status(delegation_id, wait=True, timeout=timeout, cancel_event=observe_cancel)
         with self._lock:
             return rec.to_dict()
 
