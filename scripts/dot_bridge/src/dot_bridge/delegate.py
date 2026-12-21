@@ -433,23 +433,42 @@ def _digest(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+_RECEIPT_ERRORS = (OSError, ValueError, TypeError, KeyError, RecursionError)
+
+
+def _view_rows(data):
+    if type(data["version"]) is not int or data["version"] != 1 or not isinstance(data["rows"], dict):
+        raise ValueError("Invalid room receipt index")
+    return data["rows"]
+
+
+def _backup_rows(path):
+    mirror = json.loads(path.with_suffix(".good.json").read_text(encoding="utf8"))
+    if _digest(mirror["data"]) != mirror["digest"]:
+        raise ValueError("Invalid room receipt checksum")
+    return _view_rows(mirror["data"])
+
+
 def _legacy_rows(path):
-    """Load the compatibility view. Never guess absent keys after truncation."""
+    """Preserve terminal refusals even when a write reached only the checksummed copy."""
     try:
         data = json.loads(path.read_text(encoding="utf8"))
     except (FileNotFoundError, json.JSONDecodeError) as exc:
         try:
-            mirror = json.loads(path.with_suffix(".good.json").read_text(encoding="utf8"))
+            return _backup_rows(path)
         except FileNotFoundError:
             if isinstance(exc, FileNotFoundError):
                 return {}
             raise ValueError from exc
-        data = mirror["data"]
-        if _digest(data) != mirror["digest"]:
-            raise ValueError from exc
-    if data["version"] != 1 or not isinstance(data["rows"], dict):
-        raise ValueError
-    return data["rows"]
+    rows = _view_rows(data)
+    try:
+        backup = _backup_rows(path)
+    except _RECEIPT_ERRORS:
+        return rows
+    for key, row in backup.items():
+        if row != rows.get(key) and _valid_row(row) and row.get("refused"):
+            rows[key] = row
+    return rows
 
 
 # `replies` of a refused receipt without a reply range. 0.1.16 rejects a zero-count receipt whose
@@ -460,13 +479,6 @@ REFUSED_RANGE = _digest({"refused": True})
 def correction_token(token: str) -> str:
     """The transport token of a keyed turn's protocol correction post."""
     return str(uuid.uuid5(uuid.UUID(token), "room-json-correction"))
-
-
-def _view_row(folder: Path, key: str) -> Any:
-    try:
-        return _legacy_rows(folder / "room-replies.json").get(key)
-    except (OSError, ValueError, TypeError, KeyError, RecursionError, AttributeError):
-        return None
 
 
 def _valid_row(row: Any) -> bool:
@@ -515,6 +527,30 @@ def _read_shard(path: Path, key: str) -> dict[str, Any]:
     return shard["row"]
 
 
+def _receipt_row(folder: Path, key: str) -> dict[str, Any] | None:
+    """Resolve one key for both cached and cold replay, before recovering any dispatch intent."""
+    rows = _legacy_rows(folder / "room-replies.json")
+    rolling = rows.get(key)
+    try:
+        shard = _read_shard(folder / "room-replies" / (key + ".json"), key)
+    except FileNotFoundError:
+        if key in rows and not _valid_row(rolling):
+            raise ValueError("Invalid room receipt") from None
+        return rolling
+    except _RECEIPT_ERRORS:
+        if _valid_row(rolling) and rolling.get("refused"):
+            return rolling
+        raise
+    if _valid_row(rolling):
+        if shard["parent"] != rolling["parent"] or (
+            "post" in shard and "post" in rolling and shard["post"] != rolling["post"]
+        ):
+            raise ValueError("Conflicting room receipt lineage")
+        if rolling.get("refused") or shard.get("dispatching") or (not shard["count"] and not shard.get("refused")):
+            return rolling
+    return shard
+
+
 class _ReplyJournal:
     """Private proof of keyed reply ranges. Access only under the profile's room lock."""
 
@@ -522,31 +558,21 @@ class _ReplyJournal:
         self.path = folder / "room-replies.json" if folder else None
         self.key = _digest([room_id, token])
         self.parent = _digest([parent.request_id, parent.message_id, parent.messages]) if parent else None
-        self.rows = {}
         self.shard = folder / "room-replies" / (self.key + ".json") if folder else None
-        if self.path is not None:
-            try:
-                self.rows = _legacy_rows(self.path)
-            except (OSError, ValueError, TypeError, KeyError, RecursionError):
-                raise RoomSendUncertainError("Cannot verify prior room receipts.") from None
-        if self.shard is not None:
-            try:
-                self.rows[self.key] = _read_shard(self.shard, self.key)
-            except FileNotFoundError:
-                pass
-            except (OSError, ValueError, TypeError, KeyError, RecursionError):
-                # An unreadable receipt cannot show that a refusal is absent. The verified rolling view can
-                # still show one: a saved refusal is final, so it decides. Anything else stays uncertain.
-                row = self.rows.get(self.key)
-                if not (_valid_row(row) and row.get("refused") is True):
-                    raise RoomSendUncertainError("Cannot verify this room receipt.") from None
-        self.replaying = self.key in self.rows
+        try:
+            row = _receipt_row(folder, self.key) if folder else None
+        except _RECEIPT_ERRORS:
+            raise RoomSendUncertainError("Cannot verify this room receipt.") from None
+        self.rows = {self.key: row} if row is not None else {}
+        self.replaying = row is not None
+        self.started = False
         if parent and self.replaying != parent.replayed:
             raise RoomSendUncertainError("Unconfirmed room correction lineage.")
 
     def begin(self):
         # Publish intent before dispatch. A missing history page can never
         # reopen this key, even if the process died before saving a post ID.
+        self.started = True
         if self.shard:
             from .sessions import _atomic_write_json
 
@@ -753,7 +779,7 @@ def send_room_message(
 REFUSED, CLEAR, UNKNOWN = "refused", "clear", "unknown"
 
 
-def saved_refusal(backend: Any, room_id: str, idempotency_key: str) -> str:
+def saved_refusal(backend: Any, room_id: str, idempotency_key: str, *, message_id: str | None = None) -> str:
     """REFUSED, CLEAR or UNKNOWN: what the keyed receipts for this room and key record (room_outcome).
 
     A read-only check for callers holding an earlier in-memory result for the same key. It reads the
@@ -766,22 +792,26 @@ def saved_refusal(backend: Any, room_id: str, idempotency_key: str) -> str:
     folder = home / ".dot_bridge"
     token = room_idempotency_token(room_id, idempotency_key)
     verdict = CLEAR
+    last_post = None
     for post_token in (token, correction_token(token)):
-        key = _digest([room_id, post_token])
         try:
-            row = _read_shard(folder / "room-replies" / (key + ".json"), key)
-        except FileNotFoundError:
-            row = _view_row(folder, key)
-        except (OSError, ValueError, TypeError, KeyError, RecursionError):
-            row = _view_row(folder, key)
-            if not (_valid_row(row) and row.get("refused") is True):
+            row = _receipt_row(folder, _digest([room_id, post_token]))
+        except _RECEIPT_ERRORS:
+            verdict = UNKNOWN
+            continue
+        original = post_token == token
+        if row is None:
+            # Only a never-sent correction can legitimately lack a receipt.
+            if original:
                 verdict = UNKNOWN
-                continue
-        if row is not None:
-            if not _valid_row(row) or row.get("dispatching"):
-                verdict = UNKNOWN
-            elif row.get("refused") is True:
-                return REFUSED
+            continue
+        if row.get("refused"):
+            return REFUSED
+        if not row["count"] or (row["parent"] is None) != original:
+            verdict = UNKNOWN
+        last_post = row.get("post")
+    if message_id and last_post != _digest(message_id):
+        return UNKNOWN
     return verdict
 
 
@@ -941,7 +971,8 @@ def run_room_turn(
                 if journal:
                     result.replayed = journal.replaying
             except RoomSendUncertainError:
-                if not journal or not journal.replaying:
+                # A failed lookup of a historical receipt did not start a new turn.
+                if not journal or journal.started:
                     record_unresolved(message_id or post_token)
                 raise
             except Exception as exc:
@@ -1304,7 +1335,10 @@ class DelegationManager:
         completed result whose keyed receipts are readable and record no refusal (room_outcome)."""
         if prior is None or prior.status not in ("queued", "running", "completed"):
             return False
-        return prior.status != "completed" or saved_refusal(self.backend, key[0], key[1]) == CLEAR
+        return (
+            prior.status != "completed"
+            or saved_refusal(self.backend, key[0], key[1], message_id=prior.message_id) == CLEAR
+        )
 
     def _check_room_cycle(self, target_dot: str | None, source_dot: str | None) -> tuple[dict[str, Any], str]:
         target_obj, target_room = self.backend.resolve_dot(target_dot)
