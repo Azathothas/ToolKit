@@ -242,3 +242,21 @@ def test_pc_route_override(monkeypatch):
     monkeypatch.setenv("DOT_BRIDGE_GUEST_PODNET_VIA", "relay")
     with pytest.raises(BridgeError, match="warp or out"):
         compute_guest.route_option()
+
+
+@pytest.mark.parametrize("failure", [PermissionError(13, "Permission denied"), ValueError("pid"), None])
+def test_a_stopped_or_foreign_router_is_a_podnet_failure(monkeypatch, tmp_path, failure):
+    """Found by the PODNET1 drill: a reused PID made /proc/PID/exe unreadable, and the PermissionError skipped
+    the fallback. Any unreadable or missing router now selects the next route."""
+    monkeypatch.setattr(guest_up, "VM", tmp_path)
+    (tmp_path / "run").mkdir()
+    if failure is not None:
+        (tmp_path / "run/passt.pid").write_text("4242")
+
+        class Proc(type(tmp_path)):
+            def exists(self, *a, **kw):
+                raise failure
+
+        monkeypatch.setattr(guest_up, "Path", Proc)
+    with pytest.raises(guest_up.PodnetUnavailable, match="router stopped .podnet via warp"):
+        guest_up.check_guest("warp", {"ca_sha256": "c" * 64}, observed={"name": "g"})

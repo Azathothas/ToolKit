@@ -480,7 +480,12 @@ def check_guest(network, config, observed=None):
     step(f"router ({network})")
     if network in ROUTES:
         router_pid = VM / "run/passt.pid"
-        alive = router_pid.is_file() and (Path("/proc") / str(int(router_pid.read_text())) / "exe").exists()
+        try:
+            alive = router_pid.is_file() and (Path("/proc") / str(int(router_pid.read_text())) / "exe").exists()
+        except (OSError, ValueError):
+            # A reused process ID that this user cannot inspect is not the router this lease started (PODNET1 drill:
+            # the PermissionError escaped the fallback and ended the guest).
+            alive = False
         if not alive:
             raise PodnetUnavailable(f"owned router stopped (podnet via {ROUTES[network]})")
     if observed is None:
