@@ -8,7 +8,7 @@ from unittest.mock import Mock
 
 import pytest
 from provider_harness import CATALOG, Harness
-from test_h18b_room_outcome import _dot
+from test_h18b_room_outcome import INFO, _dot, _drive
 from test_h18c_room_outcome import D, _invoke
 from test_room_transport import FAST, ROOM, FakeRoom, ScriptedWs, _manager
 
@@ -165,3 +165,20 @@ def test_public_delegate_cancel_during_open_read(tmp_path):
     result = _manager(room, sock).delegate("ping", mode="room", timeout=4, cancel_event=stop)
     assert result["status"] == "cancelled"
     assert not result.get("text")
+
+
+@pytest.mark.parametrize("reference", ["parent", "root"])
+def test_distinct_anonymous_notice_references(tmp_path, reference):
+    def build(room, post, answer):
+        reply = _dot(room, post["id"], answer)
+        a, b = [_dot(room, post["id"], "same", INFO, system=True) for _ in range(2)]
+        a["content"]["text"] = b["content"]["text"] = "same"
+        a["id"] = b["id"] = None
+        b["created_at"] = a["created_at"]
+        if reference == "parent":
+            b["reply_to_message_id"] = reply["id"]
+        else:
+            b["root_message_id"] = post["id"]
+
+    status, code, result = _drive(tmp_path, "delegate", build)
+    assert (status, code, result.get("server_notices")) == ("completed", None, [INFO, INFO])

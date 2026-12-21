@@ -522,7 +522,13 @@ class TurnEvidence:
         else:
             created = str(group.rep.get(ROOM_MESSAGE_FIELDS["created_at"]))
             content = group.rep.get("content") or group.rep.get("text")
-            key = _hash("r:" + json.dumps([created, sorted(group.codes, key=str), content], sort_keys=True))
+            # Equal-time notices can name different parents or roots. Normalize the
+            # reference spellings so rereading the same row still counts it once.
+            identity = [created, sorted(group.codes, key=str), content]
+            parent, root, _ = references(group.rep)
+            if parent is not None or root is not None:
+                identity.extend((parent, root))
+            key = _hash("r:" + json.dumps(identity, sort_keys=True))
         self._seen.add(key)
         if key not in self._items and group.codes == {None}:
             return

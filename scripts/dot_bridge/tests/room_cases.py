@@ -683,7 +683,7 @@ class Evidence:
         return self.items[key]
 
     def observe(self, g: Group) -> None:
-        key = _key(g.mid, g.rep.get("created_at"), g.rep.get("content"), sorted(g.codes, key=str))
+        key = _key(g.mid, g.rep.get("created_at"), g.rep.get("content"), sorted(g.codes, key=str), references(g.rep))
         if key not in self.items and g.codes == {None}:
             return
         self._item(key)["reads"].append((g.stamp, g.codes))
