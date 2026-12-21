@@ -15,7 +15,7 @@ from dot_bridge.errors import BridgeError
 
 
 @pytest.mark.parametrize("path", ["delegate", "project", "messages", "responses", "project-http"])
-@pytest.mark.parametrize("fault", ["old-shard", "dispatch-intent", "lost-after-eviction"])
+@pytest.mark.parametrize("fault", ["old-shard", "dispatch-intent", "lost-after-eviction", "bad-view"])
 def test_persisted_refusal_retries(tmp_path, path, fault):
     room = FakeRoom(tmp_path)
     sockets = [ScriptedWs() for _ in range(3)]
@@ -72,6 +72,8 @@ def test_persisted_refusal_retries(tmp_path, path, fault):
     assert json.loads(backup.read_bytes()) == dict(data=rolling, digest=delegate._digest(rolling))
     if fault == "old-shard":
         shard.write_bytes(answer)
+    elif fault == "bad-view":
+        view.write_text("null")
     elif fault == "dispatch-intent":
         shard.write_bytes(intents[0])
     elif fault == "lost-after-eviction":
@@ -106,3 +108,33 @@ def test_one_surviving_refusal_beats_two_old_answers(tmp_path, only):
     replay = delegate._ReplyJournal(folder, ROOM, token, None)
     replay.check("post")
     assert replay.refused
+
+
+def test_bad_view_keeps_correction_refusal(tmp_path):
+    from test_r17_p7 import BROKEN, SINGLE, protocol, run
+
+    room = FakeRoom(tmp_path)
+    replies = iter([BROKEN, SINGLE])
+    room.on_post = lambda post: _dot(room, post["id"], next(replies))
+    first = run(room, protocol())
+    assert first.complete and len(room.posts) == 2
+    _dot(room, first.message_id, "daily", D)
+    assert run(room, protocol()).error_code == D
+    room.messages.pop()
+    (tmp_path / ".dot_bridge" / "room-replies.json").write_text("null")
+    for _ in range(2):
+        assert run(room, protocol()).error_code == D
+    assert len(room.posts) == 2
+
+
+@pytest.mark.parametrize("only", ["shard", "backup"])
+def test_corrupt_primary_does_not_hide_last_refusal(tmp_path, only):
+    folder = tmp_path / ".dot_bridge"
+    journal = delegate._ReplyJournal(folder, ROOM, "token", None)
+    journal.save("post", evidence={"refused": True})
+    journal.path.write_text('{"version":1,"rows":null}')
+    if only == "shard":
+        journal.path.with_suffix(".good.json").write_text("null")
+    else:
+        journal.shard.unlink()
+    assert delegate._ReplyJournal(folder, ROOM, "token", None).refused

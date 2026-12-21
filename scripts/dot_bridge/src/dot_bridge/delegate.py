@@ -527,28 +527,49 @@ def _read_shard(path: Path, key: str) -> dict[str, Any]:
     return shard["row"]
 
 
-def _receipt_row(folder: Path, key: str) -> dict[str, Any] | None:
-    """Resolve one key for both cached and cold replay, before recovering any dispatch intent."""
-    rows = _legacy_rows(folder / "room-replies.json")
+def _receipt_row(folder: Path, key: str) -> tuple[dict[str, Any] | None, bool]:
+    """Return the receipt and whether it may only prove a correction parent, never an answer."""
+    path = folder / "room-replies.json"
+    damaged = False
+    try:
+        rows = _legacy_rows(path)
+    except _RECEIPT_ERRORS:
+        # A decoded but invalid index cannot establish absence or authorize a range.
+        # A terminal refusal in either surviving copy is still decisive.
+        damaged = True
+        try:
+            rows = _backup_rows(path)
+        except _RECEIPT_ERRORS:
+            rows = {}
     rolling = rows.get(key)
     try:
         shard = _read_shard(folder / "room-replies" / (key + ".json"), key)
     except FileNotFoundError:
-        if key in rows and not _valid_row(rolling):
-            raise ValueError("Invalid room receipt") from None
-        return rolling
+        shard = None
     except _RECEIPT_ERRORS:
-        if _valid_row(rolling) and rolling.get("refused"):
-            return rolling
-        raise
+        damaged = True
+        shard = None
+    if damaged:
+        for row in (shard, rolling):
+            if _valid_row(row) and row.get("refused"):
+                return row, False
+        # A matching shard and verified backup can still prove the original range
+        # needed to validate a correction's parent digest. Never publish that range.
+        if shard and shard == rolling and shard["count"] and shard["parent"] is None:
+            return shard, True
+        raise ValueError("Cannot verify prior room receipts")
+    if shard is None:
+        if key in rows and not _valid_row(rolling):
+            raise ValueError("Invalid room receipt")
+        return rolling, False
     if _valid_row(rolling):
         if shard["parent"] != rolling["parent"] or (
             "post" in shard and "post" in rolling and shard["post"] != rolling["post"]
         ):
             raise ValueError("Conflicting room receipt lineage")
         if rolling.get("refused") or shard.get("dispatching") or (not shard["count"] and not shard.get("refused")):
-            return rolling
-    return shard
+            return rolling, False
+    return shard, False
 
 
 class _ReplyJournal:
@@ -560,7 +581,7 @@ class _ReplyJournal:
         self.parent = _digest([parent.request_id, parent.message_id, parent.messages]) if parent else None
         self.shard = folder / "room-replies" / (self.key + ".json") if folder else None
         try:
-            row = _receipt_row(folder, self.key) if folder else None
+            row, self.parent_only = _receipt_row(folder, self.key) if folder else (None, False)
         except _RECEIPT_ERRORS:
             raise RoomSendUncertainError("Cannot verify this room receipt.") from None
         self.rows = {self.key: row} if row is not None else {}
@@ -795,7 +816,7 @@ def saved_refusal(backend: Any, room_id: str, idempotency_key: str, *, message_i
     last_post = None
     for post_token in (token, correction_token(token)):
         try:
-            row = _receipt_row(folder, _digest([room_id, post_token]))
+            row, parent_only = _receipt_row(folder, _digest([room_id, post_token]))
         except _RECEIPT_ERRORS:
             verdict = UNKNOWN
             continue
@@ -807,7 +828,7 @@ def saved_refusal(backend: Any, room_id: str, idempotency_key: str, *, message_i
             continue
         if row.get("refused"):
             return REFUSED
-        if not row["count"] or (row["parent"] is None) != original:
+        if parent_only or not row["count"] or (row["parent"] is None) != original:
             verdict = UNKNOWN
         last_post = row.get("post")
     if message_id and last_post != _digest(message_id):
@@ -869,7 +890,10 @@ def run_room_turn(
     ):
         watcher = RoomLiveWatcher(backend, room_id, ws_client=ws_client).start() if use_live else None
 
+        parent_only = False
+
         def exchange(prompt: str, post_token: str, *, correcting: RoomTurnResult | None = None) -> RoomTurnResult:
+            nonlocal parent_only
             pending = abandoned.get(room_id)
             pre_turns, pre_known, busy = settle_room(
                 watcher,
@@ -904,6 +928,10 @@ def run_room_turn(
                 )
 
             journal = _ReplyJournal(abandoned.folder, room_id, post_token, correcting) if idempotency_key else None
+            if journal and journal.parent_only:
+                if protocol is None or correcting is not None:
+                    raise RoomSendUncertainError("Cannot publish an unverified room reply.")
+                parent_only = True
             message_id = None
             request_id = None
             reconciled = False
@@ -998,13 +1026,15 @@ def run_room_turn(
 
         try:
             first = exchange(text, token)
-            if protocol is None or first.status != "completed" or not first.complete or first.server_notice:
+            if first.status != "completed" or not first.complete:
+                return first
+            calls = correction_candidate(first.text, protocol) if protocol and not first.server_notice else None
+            if calls is None:
+                if parent_only:
+                    raise RoomSendUncertainError("Cannot publish an unverified room reply.")
                 return first
             # A stable transport ID for keyed retries. Keep the protocol nonce unchanged.
             correction_id = correction_token(token)
-            calls = correction_candidate(first.text, protocol)
-            if calls is None:
-                return first
             label = f"[Project: {project_id}]\n" if project_id else ""
             prompt = (
                 label + "Resend the same client calls with valid JSON punctuation only. "
