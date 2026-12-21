@@ -44,6 +44,17 @@ PREVIOUS_SUPERVISORS = (
 GUEST_BUSY_EXIT = 75
 
 
+def route_option():
+    """`--via` for a first boot when DOT_BRIDGE_GUEST_PODNET_VIA selects the podnet route (warp or out)."""
+    from .registry import process as bridge_env
+
+    via = (bridge_env.get("DOT_BRIDGE_GUEST_PODNET_VIA") or "").strip().lower()
+    if not via:
+        return []
+    require(via in {"warp", "out"}, "DOT_BRIDGE_GUEST_PODNET_VIA must be warp or out.")
+    return ["--via", via]
+
+
 def payload():
     return {name: (KIT / name).read_bytes().replace(b"\r\n", b"\n") for name in FILES}
 
@@ -264,7 +275,7 @@ def command(manager, args):
                 requested_net = args.net or member["guest_options"]["net"]
                 fingerprint = prepare(manager, worker, row, requested_net)
                 reserve_allocation(manager, worker, row, requested_net, args.ram_percent or 80, args.size)
-                opts += ["--ca-sha256", fingerprint]
+                opts += ["--ca-sha256", fingerprint, *route_option()]
             for key, flag in (("net", "--net"), ("ram_percent", "--ram-percent"), ("size", "--size")):
                 if (value := getattr(args, key)) is not None:
                     opts += [flag, str(value)]
@@ -378,7 +389,7 @@ def setup(manager, worker, row, platform_key):
     cfg = member["guest_options"]
     cert = prepare(manager, worker, row, cfg["net"])
     reserve_allocation(manager, worker, row, cfg["net"], cfg["ram_percent"], cfg.get("size"))
-    opts = ["--net", cfg["net"], "--ram-percent", str(cfg["ram_percent"]), "--ca-sha256", cert]
+    opts = ["--net", cfg["net"], "--ram-percent", str(cfg["ram_percent"]), "--ca-sha256", cert, *route_option()]
     if cfg.get("size"):
         opts += ["--size", cfg["size"]]
     data = seen(manager, worker, row, "up", *opts)

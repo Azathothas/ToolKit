@@ -24,6 +24,10 @@ VM = LEASE / "vm"
 INBOX = LEASE / "in"
 CONTROL = "guest.sock"
 ACTIONS = ("up", "stop", "restart", "kill", "status", "ident")
+# Supervisor networks that run podnet route, and the route each one selects. "warp" is podnet with
+# `via: warp`; "podnet" is podnet with `via: out` through the host proxy. passt is the last fallback.
+ROUTES = {"warp": "warp", "podnet": "out"}
+DEFAULT_VIA = "out"
 
 
 STEP = {"name": None}
@@ -72,6 +76,10 @@ def describe(exc):
 
 class PodnetUnavailable(RuntimeError):
     """The optional router could not start or provide verified HTTPS egress."""
+
+    def __init__(self, *args, network=None):
+        super().__init__(*args)
+        self.network = network
 
 
 class CapacityLost(ValueError):
@@ -300,7 +308,7 @@ def guest_engine():
 
 def boot(network, config):
     step(f"verify guest inputs ({network})")
-    verify.verify_kit(INBOX, podnet=network == "podnet")
+    verify.verify_kit(INBOX, podnet=network in ROUTES)
     allocation = json.loads((LEASE / "allocation.json").read_bytes())
 
     minimum_disk = int(Path("/releases/image-size").read_text())
@@ -331,8 +339,10 @@ def boot(network, config):
     ]
     if (VM / "root.ext4").exists() and not (VM / "conf").is_file():
         raise RuntimeError("existing guest disk has no configuration")
-    if network == "podnet":
-        podnet.save_settings(VM, os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy", ""))
+    if network in ROUTES:
+        podnet.save_settings(
+            VM, os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy", ""), via=ROUTES[network]
+        )
         kit = LEASE / "router-kit"
         kit.mkdir(mode=0o700, exist_ok=True)
         data = (HERE / "podnet.py").read_bytes()
@@ -354,8 +364,8 @@ def boot(network, config):
         try:
             run_installer(cmd, log)
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
-            if network == "podnet":
-                raise PodnetUnavailable("guest did not start with podnet") from exc
+            if network in ROUTES:
+                raise PodnetUnavailable(f"guest did not start with podnet via {ROUTES[network]}") from exc
             raise
     if network == "passt":
         step("guest identity")
@@ -468,10 +478,11 @@ def start_forward():
 
 def check_guest(network, config, observed=None):
     step(f"router ({network})")
-    if network == "podnet":
+    if network in ROUTES:
         router_pid = VM / "run/passt.pid"
-        if not router_pid.is_file() or not (Path("/proc") / str(int(router_pid.read_text())) / "exe").exists():
-            raise PodnetUnavailable("owned router stopped")
+        alive = router_pid.is_file() and (Path("/proc") / str(int(router_pid.read_text())) / "exe").exists()
+        if not alive:
+            raise PodnetUnavailable(f"owned router stopped (podnet via {ROUTES[network]})")
     if observed is None:
         step("guest identity")
         try:
@@ -480,7 +491,7 @@ def check_guest(network, config, observed=None):
             message = exc.stderr or ""
             if isinstance(message, bytes):
                 message = message.decode(errors="replace")
-            if network == "podnet" and any(
+            if network in ROUTES and any(
                 reason in message.lower()
                 for reason in ("connection refused", "connection timed out", "no route to host")
             ):
@@ -509,7 +520,11 @@ def check_guest(network, config, observed=None):
             raise ValueError("invalid guest login key")
         allowed.append(hashlib.sha256(base64.b64decode(fields[1], validate=True)).hexdigest())
     ssh(
-        shlex.join(["python3", "-I", "-c", program, config["ca_sha256"], network, engine, *allowed]),
+        # The CA stays installed on every route, so a fallback to `out` or passt is ready at once.
+        shlex.join(
+            ["python3", "-I", "-c", program, config["ca_sha256"], "passt" if network == "passt" else "podnet", engine]
+            + allowed
+        ),
         input=cert,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
@@ -518,6 +533,14 @@ def check_guest(network, config, observed=None):
     # Under heavy writeback a sync can take minutes; in a periodic check that is a busy guest, not a failure.
     ssh("sync", timeout=120 if PERIODIC["on"] else 30)
     step(f"guest HTTPS egress ({network})")
+    egress(network)
+    if network in ROUTES:
+        return {**observed, "network": "podnet", "route": ROUTES[network], "engine": engine}
+    return {**observed, "network": network, "engine": engine}
+
+
+def egress(network):
+    """Verified HTTPS from inside the guest."""
     try:
         ssh(
             "curl -fsSL --max-time 20 -o /dev/null https://pypi.org/simple/pip/",
@@ -527,7 +550,6 @@ def check_guest(network, config, observed=None):
         )
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
         egress_failure(network, exc)
-    return {**observed, "network": network, "engine": engine}
 
 
 def egress_failure(network, exc):
@@ -535,8 +557,8 @@ def egress_failure(network, exc):
     restarting a saturated guest on passt would end its work (CMP-40). Other failures keep the podnet fallback."""
     if PERIODIC["on"] and isinstance(exc, subprocess.CalledProcessError) and exc.returncode == 28:
         raise GuestBusy("guest HTTPS egress timed out: " + describe(exc)) from exc
-    if network == "podnet":
-        raise PodnetUnavailable("podnet egress unavailable") from exc
+    if network in ROUTES:
+        raise PodnetUnavailable(f"podnet egress unavailable via {ROUTES[network]}") from exc
     raise exc
 
 
@@ -558,12 +580,12 @@ def supervisor():
                 # A check of a guest that is already up reports a saturated guest as busy (CMP-40); a boot does not.
                 PERIODIC["on"] = action in ("check", "status", "ident")
                 try:
-                    if action in ("passt", "podnet"):
+                    if action in ("passt", *ROUTES):
                         reply = boot(action, settings)
                         active = action
                     elif action == "check":
                         if active:
-                            verify.verify_kit(INBOX, podnet=active == "podnet")
+                            verify.verify_kit(INBOX, podnet=active in ROUTES)
                             check_capacity()
                             if active == "passt":
                                 identity()
@@ -590,6 +612,8 @@ def supervisor():
                     # Diagnostics must not contain argv, URLs or credentials: describe() keeps the
                     # program name, exit status, the stage and a scrubbed stderr tail only.
                     reply = {"error": type(exc).__name__, "detail": describe(exc), "step": STEP["name"] or action}
+                    if isinstance(exc, PodnetUnavailable):
+                        reply["network"] = action if action in ROUTES else active
                     print(
                         f"guest-up: {action} failed at {reply['step']}: {reply['detail']}", file=sys.stderr, flush=True
                     )
@@ -651,7 +675,8 @@ def raise_for(result):
     if result.get("error") == "GuestBusy":
         raise GuestBusy("guest busy" + where + detail)
     if result.get("error") == "PodnetUnavailable":
-        raise PodnetUnavailable("podnet egress or startup failed" + where + detail)
+        network = result.get("network") if result.get("network") in ROUTES else None
+        raise PodnetUnavailable("podnet egress or startup failed" + where + detail, network=network)
     if "error" in result:
         raise RuntimeError("guest operation failed: " + result["error"] + where + detail)
 
@@ -817,6 +842,7 @@ def main(*, receipt=False):
     parser.add_argument("--ram-percent", type=int, choices=(80, 90))
     parser.add_argument("--size")
     parser.add_argument("--ca-sha256")
+    parser.add_argument("--via", choices=podnet.VIAS)
     args = parser.parse_args()
     if not re.fullmatch("env-[0-9a-f]{32}", args.lease):
         parser.error("invalid lease handle")
@@ -854,9 +880,31 @@ def answer(root, args, *, receipt=False):
         raise SystemExit(BUSY_EXIT) from None
 
 
+SETTINGS = ("net", "size", "ram_percent", "ca_sha256", "via")
+
+
+def check_settings(config, args):
+    # Settings saved before the route choice existed used podnet via the host proxy.
+    for key in SETTINGS:
+        saved = config.get(key, "out" if key == "via" else None)
+        if getattr(args, key, None) is not None and getattr(args, key) != saved:
+            raise ValueError("guest settings differ from the existing lease")
+
+
+def chain(config, failed=None):
+    """The networks to try in order: podnet via WARP (when selected), podnet via the host proxy, then passt."""
+    if config["net"] != "podnet":
+        return ["passt"]
+    networks = (["warp"] if config.get("via", "out") == "warp" else []) + ["podnet", "passt"]
+    if failed is not None:
+        networks = networks[networks.index(failed) + 1 :] if failed in networks else ["passt"]
+    return networks
+
+
 def lifecycle(root, args):
     action = args.action
-    fallback = False
+    failed = None
+    failures = []
     try:
         # A listening supervisor with an unresponsive guest still owns the namespace.
         if action != "up":
@@ -866,10 +914,7 @@ def lifecycle(root, args):
         else:
             saved = root / "settings.json"
             if saved.exists():
-                config = json.loads(saved.read_bytes())
-                for key in ("net", "size", "ram_percent", "ca_sha256"):
-                    if getattr(args, key) is not None and getattr(args, key) != config[key]:
-                        raise ValueError("guest settings differ from the existing lease")
+                check_settings(json.loads(saved.read_bytes()), args)
             result = call(root, "check")
             if result.get("state") != "idle":
                 return result
@@ -882,7 +927,8 @@ def lifecycle(root, args):
         if action != "up":
             raise
         call(root, "kill")
-        fallback = str(exc) or True
+        failed = exc.network or "podnet"
+        failures.append({"route": ROUTES[failed], "detail": str(exc)[:400]})
     except (FileNotFoundError, ConnectionRefusedError):
         if action in ("kill", "stop", "status"):
             if action != "status":
@@ -893,14 +939,16 @@ def lifecycle(root, args):
     settings_path = root / "settings.json"
     if settings_path.exists():
         config = json.loads(settings_path.read_bytes())
-        for key in ("net", "size", "ram_percent", "ca_sha256"):
-            if getattr(args, key) is not None and getattr(args, key) != config[key]:
-                raise ValueError("guest settings differ from the existing lease")
+        check_settings(config, args)
     else:
         if not re.fullmatch(r"[0-9a-f]{64}", args.ca_sha256 or ""):
             raise ValueError("expected independently supplied CA SHA-256")
         config = dict(
-            net=args.net or "podnet", size=args.size, ram_percent=args.ram_percent or 80, ca_sha256=args.ca_sha256
+            net=args.net or "podnet",
+            size=args.size,
+            ram_percent=args.ram_percent or 80,
+            ca_sha256=args.ca_sha256,
+            via=getattr(args, "via", None) or DEFAULT_VIA,
         )
         if (root / "vm/root.ext4").exists():
             raise ValueError("existing guest disk lost its settings")
@@ -916,31 +964,35 @@ def lifecycle(root, args):
         podnet.atomic_data(root, plan.name, data)
     if not settings_path.exists():
         podnet.atomic_data(root, settings_path.name, json.dumps(config).encode())
-    networks = ["podnet", "passt"] if config["net"] == "podnet" and not fallback else ["passt"]
-    first_failure = fallback if isinstance(fallback, str) else None
-    for net in networks:
+    for net in chain(config, failed):
         try:
-            verify.verify_kit(root / "in", podnet=net == "podnet")
+            verify.verify_kit(root / "in", podnet=net in ROUTES)
         except (ValueError, FileNotFoundError):
-            if net == "podnet":
+            if net in ROUTES:
+                failures.append({"route": ROUTES[net], "detail": "podnet inputs unverified"})
                 continue
             raise
         reap_namespaces(root)
         spawn(root)
         try:
-            return call(root, net)
+            result = call(root, net)
+            if failures:
+                # Each skipped route and its cause, so the status names why this guest runs on a fallback.
+                result["fallback"] = failures
+            return result
         except PodnetUnavailable as exc:
             call(root, "kill")
             reap_namespaces(root)
-            if net != "podnet":
+            if net not in ROUTES:
                 raise
-            first_failure = str(exc)
+            failures.append({"route": ROUTES[net], "detail": str(exc)[:400]})
         except Exception as exc:
             call(root, "kill")
             reap_namespaces(root)
-            if first_failure:
-                # The passt fallback hides the first cause; report both.
-                raise RuntimeError(f"podnet failed: {first_failure}; passt fallback failed: {exc}"[:700]) from exc
+            if failures:
+                # The fallback hides the earlier causes; report them too.
+                causes = "; ".join(f"podnet via {f['route']} failed: {f['detail']}" for f in failures)
+                raise RuntimeError(f"{causes}; {net} fallback failed: {exc}"[:700]) from exc
             raise
     raise RuntimeError("guest failed on all configured networks")
 

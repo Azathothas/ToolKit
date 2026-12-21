@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=0df8d8ecbefbeeedafaf21327fa6b310f6c486199d5a99831d4a07f843919cd1 -->
+<!-- bridge-sha256: PinnedSha256=0ca99bf1eb17d05d5dcfde7ce11b8bd3b5d6db75c7ded650d98a378b610f5b8a -->
 
 # dot-bridge-operator
 
@@ -2291,6 +2291,7 @@ It removes other bridge variables before setting the managed instance. The child
 | `DOT_BRIDGE_FANOUT_JITTER_MS` | `sessions` | `Fanout delay, 200 ms, constrained to 0..5000` | `False` |
 | `DOT_BRIDGE_FORK_CONCURRENCY` | `worker_plane` | `Cross-process creation limit, 2, valid 1..8` | `False` |
 | `DOT_BRIDGE_FORK_SEED` | `worker_plane` | `Missing source policy, auto then explicit alternatives` | `False` |
+| `DOT_BRIDGE_GUEST_PODNET_VIA` | `compute_guest` | `New UML guest route: out (default) or warp` | `False` |
 | `DOT_BRIDGE_HTTP_TOKEN` | `cli, acceptance` | `Gateway or probe credential input. Remote helper reads its private file instead` | `True` |
 | `DOT_BRIDGE_LEAD_EFFORT` | `supervise` | `Lead override before general effort` | `False` |
 | `DOT_BRIDGE_LOG_FILE` | `rpc_log` | `Rotating log path, - for stderr or inherit for the existing Python logging configuration` | `False` |

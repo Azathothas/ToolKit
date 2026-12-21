@@ -63,11 +63,18 @@ def proxy_settings(proxy):
     return {"https_proxy": proxy}
 
 
-def save_settings(directory, proxy):
-    atomic_data(directory, "podnet-net.env", json.dumps(proxy_settings(proxy)).encode())
+# `warp`: guest TCP, UDP and DNS go end to end through WARP (MASQUE, or podnet's relay failover behind a
+# TLS-intercepting proxy), so guests see public WebPKI certificates. `out`: the host's HTTPS proxy.
+VIAS = ("warp", "out")
 
 
-def route(argv, run):
+def save_settings(directory, proxy, via="out"):
+    if via not in VIAS:
+        raise ValueError("invalid podnet route")
+    atomic_data(directory, "podnet-net.env", json.dumps({**proxy_settings(proxy), "via": via}).encode())
+
+
+def route(argv, run, via="out", state=None):
     parser = argparse.ArgumentParser(allow_abbrev=False)
     for option in ("-f", "--seqpacket", "--no-namespaces", "--fence", "-4", "--no-map-gw", "--no-dhcp", "-q"):
         parser.add_argument(option, action="store_true")
@@ -88,11 +95,13 @@ def route(argv, run):
     mtu = int(args.m)
     if not 576 <= mtu <= 65535:
         raise ValueError("invalid guest MTU")
+    if via not in VIAS or (via == "warp") != (state is not None):
+        raise ValueError("invalid podnet route")
     guest = dict(
         wire=f"unix-eth:{args.s}",
         name="vm",
         net=str(subnet),
-        via="out",
+        via=via,
         mtu=mtu,
         dns="fake",
         egress="open",
@@ -100,7 +109,17 @@ def route(argv, run):
     )
     if mtu > 9000:
         guest["tcp_buffer"] = 1048576
-    return dict(networks={"out": "process"}, control=f"unix:{run}/podnet-route.ctl", guests=[guest])
+    if via == "out":
+        return dict(networks={"out": "process"}, control=f"unix:{run}/podnet-route.ctl", guests=[guest])
+    # Both networks stay declared, so `out` remains available. The per-VM state directory keeps the WARP
+    # device (warp.json) and the middlebox leg record across restarts: no new registration and no repeated
+    # direct probes.
+    return dict(
+        state_dir=str(state),
+        networks={"warp": "warp", "out": "process"},
+        control=f"unix:{run}/podnet-route.ctl",
+        guests=[guest],
+    )
 
 
 _PLAIN = re.compile(r"[A-Za-z0-9_./][A-Za-z0-9_./:=+@-]*")
@@ -154,9 +173,16 @@ def main():
     st = settings.lstat()
     if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) != 0o600:
         raise ValueError("unsafe podnet settings")
-    proxy = proxy_settings(json.loads(settings.read_bytes())["https_proxy"])["https_proxy"]
+    saved = json.loads(settings.read_bytes())
+    proxy = proxy_settings(saved["https_proxy"])["https_proxy"]
+    via = saved.get("via", "out")
+    state = None
+    if via == "warp":
+        state = run / "podnet-state"
+        state.mkdir(mode=0o700, exist_ok=True)
+        private_directory(state)
     cfg = run / "podnet-route.yml"
-    atomic_data(run, cfg.name, block_yaml(route(sys.argv[1:], run)).encode())
+    atomic_data(run, cfg.name, block_yaml(route(sys.argv[1:], run, via, state)).encode())
     binary = vm.parent / "in" / "podnet"
     pins = dict(
         line.split("=", 1)

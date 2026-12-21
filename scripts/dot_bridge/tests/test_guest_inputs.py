@@ -108,6 +108,7 @@ def test_router_failure_restarts_under_passt(tmp_path, monkeypatch, first_boot):
             guest_up.podnet, "atomic_data", lambda parent, name, data: (parent / name).write_bytes(data)
         )
     else:
+        # Settings saved before the route choice existed keep podnet via the host proxy.
         (tmp_path / "settings.json").write_text(
             '{"net":"podnet","size":null,"ram_percent":80,"ca_sha256":"' + fingerprint + '"}'
         )
@@ -125,8 +126,12 @@ def test_router_failure_restarts_under_passt(tmp_path, monkeypatch, first_boot):
     monkeypatch.setattr(guest_up, "call", call)
     monkeypatch.setattr(guest_up, "spawn", lambda root: calls.append("spawn"))
     monkeypatch.setattr(guest_up.verify, "verify_kit", lambda *a, **kw: None)
-    args = SimpleNamespace(action="up", size=None, net=None, ram_percent=None, ca_sha256=fingerprint)
-    assert guest_up.lifecycle(tmp_path, args) == {"network": "passt"}
+    args = SimpleNamespace(action="up", size=None, net=None, ram_percent=None, ca_sha256=fingerprint, via=None)
+    # The passt reply names the skipped route and its cause.
+    assert guest_up.lifecycle(tmp_path, args) == {
+        "network": "passt",
+        "fallback": [{"route": "out", "detail": "egress"}],
+    }
     assert calls == ["check", "spawn", "podnet", "kill", "spawn", "passt"]
     import json
 

@@ -1880,8 +1880,13 @@ pinned podnet executable. Supply the expected certificate fingerprint with `--ca
 on first boot. The container needs Linux cgroup v2, taskset, Python 3.11+, OpenSSH and bubblewrap.
 The namespace gives the installer its own PID table and maps temporary files into the lease.
 
-UML defaults to podnet `unix-eth:` with build `952bd393`. The previous pin `a12dee32` remains listed.
-Startup or egress failure selects passt automatically. Use `--net passt` to select it directly
+UML defaults to podnet `unix-eth:` with build `952bd393` and `via: out`, the host proxy with the guest CA.
+The previous pin `a12dee32` remains listed. Set DOT_BRIDGE_GUEST_PODNET_VIA=warp before a first boot to select
+`via: warp`: guest TCP, UDP and DNS then travel end to end inside WARP, so guest tools and stock tailscaled see
+public certificates. Behind a TLS-intercepting proxy, podnet carries WARP through its relay. A state directory of
+its own keeps the WARP device across guest restarts. When the WARP route fails to start or loses egress, the guest
+moves to `via: out`, then to passt. Startup or egress failure of `via: out` selects passt automatically.
+The guest-up reply lists each skipped route and its cause under `fallback`. Use `--net passt` to select passt directly
 or `--plain` for the container.
 The default persistent enrollment requires a configured OAuth file and a confirmed tagged node before READY.
 Select `--ephemeral-tailnet` for ephemeral enrollment, which can skip enrollment when credentials are absent.
