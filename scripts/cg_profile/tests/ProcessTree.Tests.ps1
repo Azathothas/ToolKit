@@ -92,6 +92,56 @@ Describe 'Windows profile test cleanup' {
         Test-UserDataDir 'app.exe --user-data-dir="C:\a b\c"' 'C:\a b\c' | Should Be $true
     }
 
+    It 'stops the children of a root that ends during the kill' {
+        . (Join-Path $PSScriptRoot '../../common/process-tree.ps1')
+        $psi = [Diagnostics.ProcessStartInfo]::new((Join-Path ([Environment]::SystemDirectory) 'ping.exe'), '-n 30 127.0.0.1')
+        $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+        $root = [Diagnostics.Process]::Start($psi)
+        Start-Sleep -Milliseconds 50
+        $child = [Diagnostics.Process]::Start($psi)
+        try {
+            Add-Type -IgnoreWarnings -TypeDefinition 'public static class ToolKitEndingProcess { public static void Kill(System.Management.Automation.PSObject p) { throw new System.ComponentModel.Win32Exception(5); } }'
+            $root | Add-Member -MemberType CodeMethod -Name Kill -Force -Value ([ToolKitEndingProcess].GetMethod('Kill'))
+            function Get-ChildProcessRows([int]$ParentId) {
+                if ($ParentId -eq $root.Id) { [pscustomobject]@{ ProcessId = $child.Id; CreationDate = $child.StartTime } }
+            }
+            Stop-StartedTree $root
+            $child.WaitForExit(3000) | Should Be $true
+        }
+        finally { foreach ($p in $root, $child) { if (-not $p.HasExited) { $p.psbase.Kill() } } }
+    }
+
+    It 'the last step of each profile suite finds and stops an app a case left behind' {
+        . (Join-Path $PSScriptRoot '../../common/process-tree.ps1')
+        foreach ($tool in 'cg', 'cc', 'ag') {
+            $file = Join-Path $PSScriptRoot "../../${tool}_profile/tests/${tool}_profile.tests.ps1"
+            $ast = [Management.Automation.Language.Parser]::ParseFile($file, [ref]$null, [ref]$null)
+            foreach ($name in 'Get-ProfileProcesses', 'Stop-ProfileApp') {
+                $def = $ast.Find({ $args[0] -is [Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -eq $name }, $true)
+                . ([scriptblock]::Create($def.Extent.Text))
+            }
+            $last = @($ast.EndBlock.Statements | Where-Object { $_.Extent.Text -match '^(if \(\$Live\) \{ Stop-ProfileApp|\$leftover = )' })
+            $last.Count | Should Be 2
+            $exe = @{ cg = 'ChatGPT.exe'; cc = 'Claude.exe'; ag = 'Antigravity.exe' }[$tool]
+            $Live = $true
+            $script:RunRoot = 'C:\run\r1'
+            $apps = [Collections.Generic.List[object]]::new()
+            foreach ($dir in 'C:\run\r1\live-case\t-a', 'C:\run\r12\t-a', 'C:\else\t-a') {
+                $apps.Add([pscustomobject]@{ ProcessId = $apps.Count + 1; ParentProcessId = 0; Name = $exe
+                        CreationDate = [datetime]::Now; CommandLine = "$exe --user-data-dir=$dir" })
+            }
+            function Get-CimInstance { $apps.ToArray() }
+            function Stop-SnapshotProcess {}
+            function Start-Sleep {}
+            . ([scriptblock]::Create($last[1].Extent.Text))
+            $leftover | Should Be 1
+            function Stop-SnapshotProcess($Row) { [void]$apps.Remove($Row) }
+            foreach ($s in $last) { . ([scriptblock]::Create($s.Extent.Text)) }
+            $leftover | Should Be 0
+            @($apps | ForEach-Object { $_.ProcessId }) -join ',' | Should Be '2,3'
+        }
+    }
+
     It 'the profile suites select by the exact folder' {
         foreach ($tool in 'cg', 'cc', 'ag') {
             $file = Join-Path $PSScriptRoot "../../${tool}_profile/tests/${tool}_profile.tests.ps1"

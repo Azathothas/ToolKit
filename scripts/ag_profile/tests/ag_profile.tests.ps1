@@ -170,9 +170,9 @@ function New-CaseContext([string]$Name) {
 function Read-CaseConfig { return ([IO.File]::ReadAllText($script:Ctx.Config) | ConvertFrom-Json -AsHashtable) }
 function Set-CaseConfig($Config) { [IO.File]::WriteAllText($script:Ctx.Config, ($Config | ConvertTo-Json -Depth 10)) }
 
-function Get-ProfileProcesses([string]$UserDataDir) {
+function Get-ProfileProcesses([string]$UserDataDir, [switch]$Below) {
     $all = @(Get-CimInstance Win32_Process -Filter "Name='Antigravity.exe' OR Name='Antigravity Insiders.exe' OR Name='language_server.exe'" -Verbose:$false)
-    $matched = @($all | Where-Object { Test-UserDataDir $_.CommandLine $UserDataDir })
+    $matched = @($all | Where-Object { Test-UserDataDir $_.CommandLine $UserDataDir -Below:$Below })
     $parents = @{}
     foreach ($p in $matched) { $parents[[int]$p.ProcessId] = $p.CreationDate }
     $children = @($all | Where-Object {
@@ -199,10 +199,10 @@ function Wait-Until([scriptblock]$Condition, [int]$Seconds) {
 
 # Ends every process of a test profile (including child language_server.exe) and waits
 # until none is left: a child can outlive its main process by a few seconds.
-function Stop-ProfileApp([string]$UserDataDir) {
+function Stop-ProfileApp([string]$UserDataDir, [switch]$Below) {
     $deadline = [DateTime]::UtcNow.AddSeconds(25)
     do {
-        $left = @(Get-ProfileProcesses $UserDataDir)
+        $left = @(Get-ProfileProcesses $UserDataDir -Below:$Below)
         foreach ($p in $left) { Stop-SnapshotProcess $p }
         if (-not $left.Count) { return }
         Start-Sleep -Milliseconds 500
@@ -2054,8 +2054,9 @@ if ($Mutate) {
     }
 }
 
-if ($Live) { Stop-ProfileApp $script:RunRoot }
-$leftover = if ($Live) { @(Get-ProfileProcesses $script:RunRoot).Count } else { 0 }
+# Every test profile is a folder below the run folder.
+if ($Live) { Stop-ProfileApp $script:RunRoot -Below }
+$leftover = if ($Live) { @(Get-ProfileProcesses $script:RunRoot -Below).Count } else { 0 }
 if ($leftover) {
     $results.Add([pscustomobject]@{ Name = 'no-test-app-is-left-running'; Status = 'failed'; Seconds = 0; Detail = "$leftover process(es) of a test profile still run" })
     Write-Say "  FAIL  $leftover process(es) of a test profile are still running" 'Red'

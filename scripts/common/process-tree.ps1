@@ -21,6 +21,7 @@ function Stop-SnapshotProcess($Row) {
     if ($p) {
         try { $p.Kill() }
         catch [InvalidOperationException] { $null = $_ }
+        catch [ComponentModel.Win32Exception] { $null = $_ }
         finally { $p.Dispose() }
     }
 }
@@ -36,7 +37,10 @@ function Stop-StartedTree([Diagnostics.Process]$Root, [switch]$ChildrenOnly) {
     try { $null = $Root.Handle; $born = $Root.StartTime.ToUniversalTime() }
     catch [InvalidOperationException] { return }   # exited, and nothing pinned its PID
     if (-not $ChildrenOnly -and -not $Root.HasExited) {
-        try { $Root.Kill(); $null = $Root.WaitForExit(1000) } catch [InvalidOperationException] { $null = $_ }
+        # Windows PowerShell raises Win32Exception for a process that is just ending.
+        try { $Root.Kill(); $null = $Root.WaitForExit(1000) }
+        catch [InvalidOperationException] { $null = $_ }
+        catch [ComponentModel.Win32Exception] { $null = $_ }
     }
     foreach ($row in @(Get-ChildProcessRows $Root.Id)) {
         if (-not $row.CreationDate -or $row.CreationDate.ToUniversalTime() -le $born) { continue }
@@ -50,7 +54,8 @@ function Stop-StartedTree([Diagnostics.Process]$Root, [switch]$ChildrenOnly) {
 
 # True when the command line's --user-data-dir is this folder: the parsed argument, as a
 # normalised absolute path. A folder whose name only starts the same is another profile.
-function Test-UserDataDir([string]$CommandLine, [string]$Dir) {
+# -Below: the argument is a folder below this one instead.
+function Test-UserDataDir([string]$CommandLine, [string]$Dir, [switch]$Below) {
     if (-not $CommandLine) { return $false }
     if (-not ('ToolKitCommandLine' -as [type])) {
         Add-Type -IgnoreWarnings -TypeDefinition @'
@@ -80,5 +85,7 @@ public static class ToolKitCommandLine {
     }
     if ($value -notmatch '^(?:[A-Za-z]:[\\/]|\\\\)') { return $false }
     try { $full = [IO.Path]::GetFullPath($value).TrimEnd('\', '/') } catch { return $false }
-    return $full -eq [IO.Path]::GetFullPath($Dir).TrimEnd('\', '/')
+    $want = [IO.Path]::GetFullPath($Dir).TrimEnd('\', '/')
+    if ($Below) { return $full.StartsWith($want + '\', [StringComparison]::OrdinalIgnoreCase) }
+    return $full -eq $want
 }
