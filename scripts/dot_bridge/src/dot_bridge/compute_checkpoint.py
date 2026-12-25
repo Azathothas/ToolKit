@@ -75,6 +75,28 @@ def incomplete_final_copy(manager, worker, row, *, reason="guest_deleted", detai
     return receipt
 
 
+def refused(message, reply):
+    """The machine answered and did not hand out the files. `returncode` tells it from a transfer that failed."""
+    failure = BridgeError(message, code="environment_unverified")
+    failure.returncode = reply.get("exit_code")
+    return failure
+
+
+OUTPUTS_PROBE = 'cd /workspace && for f; do if [ -e "$f" ] || [ -L "$f" ]; then exit 0; fi; done; exit 3'
+
+
+def nothing_to_read(manager, row, exc):
+    """After a failed copy from a replaced machine: the machine itself refused the read and has no such outputs.
+
+    A damaged transfer, a full disk on this PC or a file that cannot be copied says nothing of the kind. 255 is a
+    lost SSH connection."""
+    if getattr(exc, "returncode", None) in (None, 0, 255):
+        return False
+    declared = paths(row["compute"].get("outputs", ["outputs"]))
+    reply = run_in_target(manager, row, ["sh", "-c", OUTPUTS_PROBE, "_", *declared], timeout_ms=20_000)
+    return reply.get("exit_code") not in (None, 0, 255)
+
+
 def verified_final_copy(manager, worker, row):
     compute = row["compute"]
     receipt = compute.get("checkpoint")
@@ -285,12 +307,11 @@ def _copy_outputs(manager, worker, row, salvage):
         if guest or compute.get("routes", {}).get("portal", {}).get("ok"):
             options = {} if guest else {"cwd": "/tmp", "timeout_ms": 45000, "output_bytes_cap": 8192}
             observed = run_in_target(manager, row, HOME_PROBE, **options)
+            if observed.get("exit_code") != 0:
+                raise refused("Guest home directory unverified.", observed)
             home = observed["stdout"].strip()
             pattern = r"/home/[a-z_][a-z0-9_-]*" if guest else r"/[A-Za-z0-9_/-]+"
-            require(
-                observed.get("exit_code") == 0 and re.fullmatch(pattern, home) and ".." not in home,
-                "Guest home directory unverified.",
-            )
+            require(re.fullmatch(pattern, home) and ".." not in home, "Guest home directory unverified.")
         else:
             home = guest_home(manager, row)
         remote = f"{home}/{LEASE_DIR}/{worker}/checkpoint-{token}"
@@ -307,7 +328,8 @@ def _copy_outputs(manager, worker, row, salvage):
             reply = run_in_target(
                 manager, row, ["python3", "-I", "-c", script, token, json.dumps(declared), worker], timeout_ms=180_000
             )
-        require(reply.get("exit_code") == 0, "Guest checkpoint collection failed.")
+        if reply.get("exit_code") != 0:
+            raise refused("Guest checkpoint collection failed.", reply)
         try:
             info = json.loads(reply["stdout"])
             size = info["bytes"]

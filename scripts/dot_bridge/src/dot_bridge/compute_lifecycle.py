@@ -14,8 +14,18 @@ from pathlib import Path
 
 from filelock import Timeout
 
-from .cloud_env import PHASE_STOPPED
-from .compute_draft import check_row, field, grant_ended, local, operation, other_build, proof, require, undispatched
+from .compute_draft import (
+    check_row,
+    field,
+    grant_ended,
+    has_ended,
+    local,
+    operation,
+    other_build,
+    proof,
+    require,
+    undispatched,
+)
 from .compute_errors import NO_ACTIVE_RECORD, Outcome, classify_failure
 from .compute_record import clock_text, describe, holder, step
 from .env_access import _HANDLE, RECHECK_S
@@ -754,7 +764,8 @@ def reap_running(manager, worker, *, dry_run):
             return False
         with authority_check(manager, worker, row):
             _, status = proof(manager, worker, row)
-            if status.get("phase") in PHASE_STOPPED:
+            # A stop can last minutes, and the machine comes back with its files: the rule of the timer applies.
+            if has_ended(manager, worker, row, status.get("phase")):
                 if not dry_run:
                     row["state"] = "cleanup_pending"
                     manager._store(worker, row)
@@ -1073,7 +1084,12 @@ def command(manager, action, worker, *, dry_run=False, skip_copy=False):
         )
         if out["reason"] == "lease_restarted":
             out["next_argv"] = out["next_argv"][:-2] + ["up", "--resume", worker]
-        if action == "down" and not out["cleanup_wait"] and isinstance(row, dict) and copy_failed(manager, worker):
+        if (
+            action in ("down", "reap")
+            and not out["cleanup_wait"]
+            and isinstance(row, dict)
+            and copy_failed(manager, worker)
+        ):
             out["detail"] += " To end the lease without a final copy of its outputs: compute down --skip-copy."
         return out, 1
 
@@ -1105,6 +1121,7 @@ def copy_failed(manager, worker):
     return bool(
         row
         and row.get("state") == "cleanup_pending"
+        and isinstance(row.get("compute"), dict)
         and row["compute"].get("final_copy") is False
         and not row["compute"].get("incomplete_copy")
         and not row.get("discard_ack")
@@ -1148,4 +1165,8 @@ def down(manager, worker, progress, *, skip_copy=False):
         if report.get("reason") != "lease_busy":
             action = "reap"
         report, code = command(manager, action, report["handle"] or worker, **(options if action == "down" else {}))
+    if code:
+        from .compute_maintenance import ensure_for_leases
+
+        ensure_for_leases(manager)  # It completes a retirement that could not end now.
     return report, code

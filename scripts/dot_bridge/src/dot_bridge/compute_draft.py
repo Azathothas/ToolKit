@@ -17,7 +17,7 @@ from .cloud_worker_env import (
     verify,
 )
 from .compute_errors import ABSENT_RPC, ConfirmedRefusal
-from .compute_record import LeaseRow, reconcile, step
+from .compute_record import LeaseRow, clock_text, reconcile, step
 from .errors import AsbRpcError, BridgeError, ObservationConflict
 
 # The record format of this build. Leases of the builds before it use other locks for the same record, so the two
@@ -482,6 +482,19 @@ def retirement_proof(manager, worker, row):
         return proof(manager, worker, row)
 
 
+def final_copy_open(manager, worker, row):
+    """The outputs still have to be copied before this lease may be discarded."""
+    from .compute_checkpoint import verified_final_copy
+
+    member = row["compute"]
+    return bool(
+        member.get("checkpoint_required")
+        and not member.get("incomplete_copy")
+        and not row.get("discard_ack")
+        and not verified_final_copy(manager, worker, row)
+    )
+
+
 def stop(manager, worker, row):
     from .compute_admission import authority_check
     from .env_access import lifecycle
@@ -510,12 +523,24 @@ def stop(manager, worker, row):
     guest = "guest_options" in row["compute"]
     replaced = bool(row["compute"].get("replaced"))
     # Why no final copy can be taken, if so. A machine that has ended has no files to read.
-    lost = "skipped_by_user" if row["compute"].get("skip_final_copy") else None
+    skip = bool(row["compute"].get("skip_final_copy"))
+    lost = "skipped_by_user" if skip else None
     terminal_loss = False
     step("checking the service's record of the lease")
     if guest or row["compute"].get("checkpoint_required"):
         _, observed = retirement_proof(manager, worker, row)
+        ended = has_ended(manager, worker, row, observed.get("phase"))
         terminal_loss = observed.get("phase") in PHASE_STOPPED
+        if terminal_loss and not ended and not skip and final_copy_open(manager, worker, row):
+            row["state"] = "cleanup_pending"
+            row["compute"]["final_copy"] = False
+            manager._store(worker, row)
+            until = clock_text(row["compute"]["stopped_since"] + STOPPED_PATIENCE_S)
+            raise BridgeError(
+                "The platform stopped the machine before its lease ended, and can start it again with its files. "
+                f"The lease timer then copies the outputs and ends the lease. At {until} it ends it without a copy.",
+                code="cloud_env_offline",
+            )
         if terminal_loss:
             lost = "guest_deleted" if guest and observed["phase"] == "deleted" else "environment_" + observed["phase"]
         if terminal_loss and row["compute"].get("guest_node"):
@@ -524,7 +549,7 @@ def stop(manager, worker, row):
             with authority_check(manager, worker, row):
                 retire(manager, worker, row, terminal=True)
     if row["compute"].get("checkpoint_required"):
-        from .compute_checkpoint import copy_outputs, incomplete_final_copy, verified_final_copy
+        from .compute_checkpoint import copy_outputs, incomplete_final_copy, nothing_to_read, verified_final_copy
         from .compute_maintenance import long_work
 
         local(manager, worker, row, retiring=True)
@@ -542,8 +567,7 @@ def stop(manager, worker, row):
                         receipt = copy_outputs(manager, worker, row, **({"salvage": True} if replaced else {}))
                 except FAILURES as exc:
                     reason = abandon_final_copy(manager, worker, row, exc)
-                    if reason is None and replaced and not guest_unreachable(exc):
-                        # The machine that was admitted is gone. Its files cannot be proven or read.
+                    if reason is None and replaced and nothing_to_read(manager, row, exc):
                         reason = "environment_replaced"
                     if reason is None:
                         raise

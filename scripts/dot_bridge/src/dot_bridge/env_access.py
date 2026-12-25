@@ -2699,6 +2699,9 @@ class Environments:
                     self._stop(worker, row)
                     return True
                 if status.get("phase") in PHASE_STOPPED:
+                    from .compute_lifecycle import busy_tick
+
+                    busy_tick(self, worker, row)
                     return False  # The platform may start it again. There is nothing to check until then.
                 if deadline_failure is not None:
                     raise deadline_failure
