@@ -457,7 +457,8 @@ def test_a_key_that_has_run_out_is_not_called_good(renew, case):  # noqa: F811
 @pytest.mark.parametrize(
     ("state", "wanted", "said"),
     [
-        ("good", 0, "was renewed. The access token ended 20"),
+        ("good", 0, "The sign-in of home was renewed. The old access token would have ended 20"),
+        ("has run out", 0, "The sign-in of home was renewed. The old access token ended 20"),
         ("the service is down", 1, "was not renewed. The old access token still ends 20"),
         ("refused by the service", 3, "Sign in again: "),
         ("named as revoked", 3, "was revoked. Sign in again"),
@@ -465,7 +466,7 @@ def test_a_key_that_has_run_out_is_not_called_good(renew, case):  # noqa: F811
     ],
 )
 def test_each_exit_code_of_the_command_with_a_real_program(case, state, wanted, said):  # noqa: F811
-    manager = AuthManager(case.key(DAYS // 2).home)
+    manager = AuthManager(case.key(-600 if state == "has run out" else DAYS // 2).home)
     env = {"DOT_BRIDGE_CODEX_BIN": str(case.bin), "PYTHONPATH": str(SRC)}
     if state in ("refused by the service", "named as revoked"):
         case.tokens.reused = ("rt_0", "another program")
@@ -484,6 +485,16 @@ def test_each_exit_code_of_the_command_with_a_real_program(case, state, wanted, 
     assert (done.returncode, said in done.stdout) == (wanted, True), done.stdout + done.stderr
     assert ("The old access token ends 20" in done.stdout) is (wanted == 3 and state != "no sign-in")
     assert "None" not in done.stdout and "rt_" not in done.stdout + done.stderr
+
+
+def test_the_command_names_the_profile_as_the_user_does(renew, case, monkeypatch):  # noqa: F811
+    config = case.root / "profiles.json"
+    config.write_text(json.dumps({"root": str(case.root), "profiles": {"Work": {}}}))
+    monkeypatch.setenv("CG_PROFILES_CONFIG", str(config))
+    (case.root / "Work").mkdir()
+    case.home = case.home.rename(case.root / "Work" / ".codex")
+    code, said = renew(lambda: new_key(case))
+    assert code == 0 and said.startswith("The sign-in of Work was renewed. The old access token would have ended ")
 
 
 def test_the_command_takes_the_key_of_another_program_and_asks_nothing(renew, case, monkeypatch):  # noqa: F811

@@ -132,7 +132,7 @@ CODEX_CREDITS_HELP = (
 
 RENEW_SIGN_IN_HELP = "Renew this profile's sign-in now, while its access token still works."
 RENEW_SIGN_IN_TEXT = (
-    "Renew this profile's sign-in now and show when the access token ended before and ends after it. Running work goes "
+    "Renew this profile's sign-in now and show the end of the old access token and of the new one. Running work goes "
     "on. If another program renews the sign-in at the same time, this command waits for it and asks nothing. It shows "
     "no token. Exit codes: 0 renewed, here or by another program. 1 not renewed. "
     "3 sign in again."
@@ -2790,10 +2790,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "renew-sign-in":
             from . import renewal
 
-            home = resolve_profile(
-                codex_home=args.codex_home, profile=args.profile, config_path=args.cg_config
-            ).codex_home
-            report, code = renewal.renew_now(home)
+            chosen = resolve_profile(codex_home=args.codex_home, profile=args.profile, config_path=args.cg_config)
+            report, code = renewal.renew_now(chosen.codex_home, chosen.name)
             _emit(report if args.as_json else renewal.words(report), as_json=args.as_json)
             return code
 

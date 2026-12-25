@@ -462,7 +462,7 @@ A refresh token is good for one renewal. A service can end the whole sign-in whe
 - The file `$CODEX_HOME/.dot_bridge/refresh-open.json` names the process of that program. It holds no token. Every other bridge process waits for the program and then reads `auth.json`.
 - The program has 60 seconds to start and 60 seconds to answer. Then the bridge ends it.
 
-Run `dot_bridge renew-sign-in --profile NAME` to renew one profile on purpose, for example before a long unattended run. It shows when the access token ended before and ends after. If another program renews at the same time, it waits and asks nothing. Do not sign in to that profile while it runs.
+Run `dot_bridge renew-sign-in --profile NAME` to renew one profile on purpose, for example before a long unattended run. The answer names the time at which each of the two access tokens ends. If another program renews at the same time, it waits and asks nothing. Do not sign in to that profile while it runs.
 
 | Exit code | Meaning |
 | --- | --- |

@@ -639,7 +639,7 @@ Set --idle-refresh-days only on authorized homes. Use --no-idle-refresh to disab
 
 The bridge renews a sign-in on the last day of its access token, beside the command that uses the profile.
 To renew one profile earlier, run `dot_bridge renew-sign-in --profile demo`. Running work goes on.
-It shows when the access token ended before and ends after. After exit code 3, sign in again.
+It shows the end of the old access token and of the new one. After exit code 3, sign in again.
 
 Use `dot_bridge doctor --wire-test --json` to test installed clients offline.
 Run `dot_bridge serve --force-plane echo --port 0 --token-file FILE` with dedicated local credentials.

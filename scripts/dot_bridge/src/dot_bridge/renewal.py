@@ -182,16 +182,15 @@ def start(
         return None
 
 
-def renew_now(home: Path) -> tuple[dict[str, Any], int]:
+def renew_now(home: Path, name: str) -> tuple[dict[str, Any], int]:
     """The command `renew-sign-in`: one renewal on purpose. The report has times and no key."""
     from .auth import AuthManager, load_auth_file
     from .errors import BridgeError
-    from .slot_holders import profile_name
 
     def end(creds):
         return creds.claims.exp and time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(creds.claims.exp))
 
-    report: dict[str, Any] = {"profile": profile_name(home.resolve()), "status": "failed"}
+    report: dict[str, Any] = {"profile": name, "status": "failed"}
     try:
         before = load_auth_file(home)
         report["ends_before"] = report["ends_after"] = end(before)
@@ -212,7 +211,8 @@ def words(report: dict[str, Any]) -> str:
     counts = (before or "") > time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     if report["status"].startswith("renewed"):
         by = " by another program" if report["status"] != "renewed" else ""
-        return f"The sign-in of {who} was renewed{by}. The access token ended {before}, the new one ends {after}."
+        old = "would have ended" if counts else "ended"
+        return f"The sign-in of {who} was renewed{by}. The old access token {old} {before}, the new one ends {after}."
     if report["status"] == "sign_in_again":
         return report["detail"] + (f"\nThe old access token ends {before}." if counts else "")
     ends = "still ends" if counts else "ended"
