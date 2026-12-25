@@ -345,7 +345,29 @@ def warnings(member, now):
         yield f"The portal failed at the last login ({seen['portal_failed']}). Logins use the platform route."
 
 
+def certify_instead(manager, worker, row, wrong):
+    """No route of an admission passed. The same checks over this one, or None: then the others say what is wrong."""
+    from .compute_admission import certify, issue, observe
+    from .compute_session import ticket
+
+    if program_argv(manager.home) is None:
+        return None
+    local(manager, worker, row)
+    token = issue(row["compute"], "certify")  # A route that was refused has ended the ticket of this pass.
+    manager._store(worker, row)
+    with ticket(token):
+        verdict = observe(lambda: certify(manager, worker, row, ROUTE, wrong, lambda: None))
+    return verdict if verdict["ok"] else None
+
+
+def certified_alone(member):
+    """The last admission found the portal closed, and ran its checks over this route."""
+    routes = member.get("routes", {})
+    return bool(routes.get(ROUTE, {}).get("ok")) and not routes.get("portal", {}).get("ok")
+
+
 def shown_routes(member):
-    """The routes of a lease for status and ls. No admission checks this one: null says that nobody used it yet."""
+    """The routes of a lease for status and ls. Null says that nobody used this one yet."""
     routes = member.get("routes")
-    return {**routes, ROUTE: member.get("platform") or {"ok": None, "reason": "on_demand"}} if routes else {}
+    used = member.get("platform") or (routes or {}).get(ROUTE) or {"ok": None, "reason": "on_demand"}
+    return {**routes, ROUTE: used} if routes else {}

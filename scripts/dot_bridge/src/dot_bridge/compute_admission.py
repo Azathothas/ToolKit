@@ -588,6 +588,8 @@ def derive(manager, worker, row):
     requested = member["route_requested"]
     eligible = (*ENABLED, "tailnet") if (member.get("guest_node") or {}).get("node_sha") else ENABLED
     available = [r for r in ORDER if r in eligible and routes.get(r, {}).get("ok")]
+    if not available and routes.get(compute_platform.ROUTE, {}).get("ok"):
+        available = [compute_platform.ROUTE]
     chosen = next((r for r in available if requested in ("auto", r)), None)
     pre = prefix(manager)
     out.update(
@@ -637,7 +639,7 @@ def derive(manager, worker, row):
             # After a restart logins work as soon as the portal is open: each one proves the machine itself.
             called = out["name"] or out.get("guest_name") or worker
             # Who copies this command keeps the change to another route, unless the lease is bound to one.
-            way = "auto" if requested == "auto" and chosen == "portal" else chosen
+            way = "auto" if requested == "auto" and chosen in ("portal", compute_platform.ROUTE) else chosen
             out.update(
                 ssh_argv=pre + ["ssh", called, "--route", way],
                 attach_argv=pre + ["attach", called, "--route", way],
@@ -1418,6 +1420,9 @@ def certification(manager, worker, row):
                 routes[route] = {"ok": False, "at": time.time(), "reason": "route_not_enabled"}
     available = [route for route in ORDER if routes[route]["ok"]]
     complete = bool(available) if "guest_options" in member else all(route in available for route in ENABLED)
+    if not available and (verdict := compute_platform.certify_instead(manager, worker, row, wrong)):
+        # The portal is closed. Its fault stays in `routes`, and compute up --resume checks it again.
+        available, complete, routes[compute_platform.ROUTE] = [compute_platform.ROUTE], True, verdict
     checks["R2"] = dict(ok=complete, at=time.time(), reason="verified" if complete else "route_unverified")
     if complete:
         step("checking tools, network and clock")
@@ -1719,7 +1724,8 @@ def resume(manager, worker, args, kept, say):
         if member.get("replaced"):
             raise replaced_error(member)
         work = manager.work_holder(worker)
-        if session_admitted(member) and not member.get("restart") and not member.get("guest_repair_pending"):
+        unfinished = member.get("restart") or member.get("guest_repair_pending")
+        if session_admitted(member) and not unfinished and not compute_platform.certified_alone(member):
             started = ensure(manager.home) == "started"
             refusal = login_refusal(manager, worker)
             report, code = compute_lifecycle.command(manager, "status", worker)
@@ -2145,7 +2151,7 @@ def connect(manager, args, *, attempt=0):
                     if not unavailable(exc):
                         raise
                     chosen = compute_platform.after_portal(manager, worker, row)
-            if args.route == "auto" and chosen == "portal":
+            if args.route == "auto" and (chosen == "portal" or derived["route_chosen"] == compute_platform.ROUTE):
                 chosen = "auto"  # The login itself goes on to the platform route if the portal does not answer.
             return attach_or_run(manager, worker, member, grant, chosen, args)
     except FAILURES as exc:

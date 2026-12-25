@@ -604,6 +604,83 @@ def test_the_command_line_and_the_stanza_name_the_way(tmp_path):
     assert " compute proxy %n" in session.ssh_config(tmp_path)
 
 
+# --- an admission without the portal --------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def admitting(lease, monkeypatch):  # noqa: F811
+    """The certification of a machine whose routes pass or fail as `works` says."""
+    seen = SimpleNamespace(m=lease.m, works={"portal": False, "platform": True}, tried=[])
+
+    def certify(manager, worker, row, route, wrong, prepare):
+        seen.tried.append((route, session._TICKET.get()))
+        if not seen.works[route]:
+            raise BridgeError("SSH login failed.", code="environment_unverified")
+
+    monkeypatch.setattr(admission, "certify", certify)
+    monkeypatch.setattr(admission, "owner_check", lambda *a: {"ok": True, "at": time.time(), "reason": "verified"})
+    good = {"ok": True, "at": time.time(), "reason": "verified"}
+    seen.checks = Mock(return_value={f"R{i}": dict(good) for i in range(3, 8)})
+    monkeypatch.setattr(admission, "guest_checks", seen.checks)
+    monkeypatch.setattr(platform, "program_argv", lambda home: ["client"])
+    proven(lease, 5, admission="certifying")
+    return seen
+
+
+def certified(admitting):
+    row = admitting.m.record(HANDLE)
+    with session.ticket(admission.issue(row["compute"], "certify")):
+        admission.certification(admitting.m, HANDLE, row)
+    return admitting.m.record(HANDLE)
+
+
+def test_a_machine_is_admitted_over_the_platform_when_the_portal_is_closed(admitting):
+    row = certified(admitting)
+    member = row["compute"]
+    assert [route for route, _ in admitting.tried] == ["portal", "platform"]
+    assert member["checks"]["R2"]["ok"] and admitting.checks.call_args.args[3] == "platform"
+    # The failed portal had ended the ticket of the pass. This route got its own.
+    assert admission.valid_ticket(member, admitting.tried[1][1])["kind"] == "certify"
+    member.update(admission="admitted", timer={"last_tick": time.time()})
+    out = admission.derive(admitting.m, HANDLE, row)
+    assert out["state"] == "degraded" and out["route_chosen"] == "platform" and not out["routes"]["portal"]["ok"]
+    assert out["ssh_argv"][-2:] == ["--route", "auto"]  # So the portal is used again as soon as it is open.
+
+
+@pytest.mark.parametrize("works", [{"portal": True}, {"portal": False, "platform": False}])
+def test_the_portal_decides_if_it_works_or_nothing_does(admitting, works):
+    admitting.works = works
+    member = certified(admitting)["compute"]
+    assert member["checks"]["R2"]["ok"] is works["portal"] and "platform" not in member["routes"]
+
+
+@pytest.mark.parametrize("alone", [True, False])
+def test_resume_checks_the_portal_again(lease, tunnel, monkeypatch, alone):  # noqa: F811
+    row = proven(lease, 5)
+    if alone:
+        row["compute"]["routes"].update(portal={"ok": False}, platform={"ok": True, "at": 1.0})
+    lease.m._store(HANDLE, row)
+    monkeypatch.setattr("dot_bridge.compute_maintenance.ensure", lambda home: "running")
+    monkeypatch.setattr(admission, "compute_config_name", lambda name: True)
+    report = {"ssh_argv": ["x"], "core_checks": {}, "reason": "ready"}
+    monkeypatch.setattr(lifecycle, "command", lambda *a: (report, 0))
+    seen = admission.resume(lease.m, HANDLE, arguments(), None, lambda text: None)
+    assert seen == (None if alone else (report, 0))
+
+
+@pytest.mark.parametrize("origin", ["https://lease.chatgpt.site", None])
+@pytest.mark.parametrize("portal", ["open again", "closed"])
+def test_a_machine_admitted_that_way_uses_the_portal_when_it_opens(lease, tunnel, portal, origin):  # noqa: F811
+    row = proven(lease, 5)
+    row["compute"]["routes"].update(portal={"ok": False}, platform={"ok": True, "at": 1.0})
+    row["compute"]["ssh"]["origin"] = row["compute"]["proof"]["origin"] = origin
+    lease.m._store(HANDLE, row)
+    if portal == "closed":
+        tunnel.portal.side_effect = refusal(404)
+    assert session.run_proxy(tunnel.m, HANDLE) == 0
+    assert tunnel.pumped == ["socket" if origin and portal == "open again" else OPENED]
+
+
 def test_the_guard_of_the_tests_refuses_a_real_program():
     with pytest.raises(RuntimeError, match="no real tunnel"):
         subprocess.run(["codex", "tcp-tunnel", "--help"], check=False)

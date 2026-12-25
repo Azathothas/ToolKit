@@ -1009,6 +1009,8 @@ def proxy(manager, host, route="auto", *, host_plane=False):
     if route == "auto" and not host_plane and not scoped:
         instead = functools.partial(compute_platform.instead, manager, worker, row, deadline)
     info = row["compute"].get("ssh") or {}
+    if instead and not info.get("origin") and compute_platform.certified_alone(row["compute"]):
+        by_portal = False  # The service listed no portal for this machine.
     if by_portal and not isinstance(info.get("origin"), str):
         raise not_admitted(manager, worker, row["compute"], "Lease portal is not started.")
     if by_portal:
