@@ -6,8 +6,9 @@ policy itself is covered in test_credit_policy.py."""
 
 import json
 import threading
+from contextlib import contextmanager
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -40,6 +41,13 @@ def call(d, action, **args):
         args.setdefault("backend", "codex")
     msg = {"id": 3, "method": "tools/call", "params": {"name": "agent_" + action, "arguments": args}}
     return d.handle_message(msg)["result"]
+
+
+@contextmanager
+def long_waits(d):
+    """Allow agent_wait(all=true) 30 seconds instead of two. At its limit it hands out what is ready by then."""
+    with patch.dict(d._tools["agent_wait"].properties["timeout"], maximum=30), patch.object(d.team, "max_wait", 30):
+        yield
 
 
 @pytest.fixture

@@ -150,7 +150,7 @@ def _poll(a, check, names=None, timeout=10.0):
         if names:
             args["names"] = list(names)
         out = call(a, "wait", **args)["structuredContent"]
-        if check(out):
+        if out.get("error_code") != "busy" and check(out):
             return out
         time.sleep(0.05)
     raise AssertionError(f"condition never held: {out}")
@@ -213,7 +213,8 @@ def test_member_and_batch_phases_never_contradict(tmp_path, bundle):
     slow = call(a, "result", name="slow", verbose=True)["structuredContent"]["latency"]
     for parts in (quick, slow):
         assert parts["e2e_ms"] == sum(v for k, v in parts.items() if k != "e2e_ms"), parts
-    assert quick["sibling_wait_ms"] >= 250 > slow["sibling_wait_ms"]
+    # The slow member can also wait before its start, so only its run and the sum above have a fixed bound.
+    assert quick["sibling_wait_ms"] >= 250
     assert slow["run_ms"] >= 250
     a.close()
 

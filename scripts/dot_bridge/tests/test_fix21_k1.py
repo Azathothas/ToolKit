@@ -5,7 +5,7 @@ import time
 
 import pytest
 from test_fix20_g2b import BODY, PAIR, call
-from test_fix_f import server, tool, wait_ready
+from test_fix_f import adopt, finish_batch, server, tool, wait_ready
 from test_round3_core import dispatcher as dispatcher
 from test_round12_integrity import respond
 
@@ -63,7 +63,9 @@ def interrupted(dispatcher, monkeypatch, *, follow=False, batch=False, queued=Fa
         while time.monotonic() < until:
             row = snapshot(d)
             if batch:
-                if row.get("partial_batch", {}).get("parts") == {"left": "FAST"} and len(before) == 2:
+                # The service has admitted the open turn too. Without its turn ID the recovery cannot prove it.
+                sent = row["submissions"]["1"].get("right", {}).get("turn_id")
+                if row.get("partial_batch", {}).get("parts") == {"left": "FAST"} and len(before) == 2 and sent:
                     break
             elif row["phase"] == "working" and before:
                 break
@@ -489,6 +491,8 @@ def test_split_driver(dispatcher, tmp_path, outcome):
             if request["text"] == "long":
                 asb.feed(request["thread"]).put(done(request["thread"], request["turn"]))
         wait_ready(a, ["slow"])
+        # The last save of this owner must not follow the restored state.
+        finish_batch(a, "team")
     orphan(a, state)
     b = server(tmp_path, bundle, allow_codex=False, result_root=tmp_path)
     try:
@@ -596,7 +600,7 @@ def test_retry_question_after_second_loss(dispatcher, monkeypatch):
     d, b = dispatcher
     original, _, _ = interrupted(dispatcher, monkeypatch, ask=True)
     orphan(d, original)
-    call(d, "adopt", name="team")
+    adopt(d, "team")
     call(d, "spawn", **SPAWN, expect_input=True)
     wait_ready(d, ["team"], all=True)
     retried = snapshot(d)
@@ -606,7 +610,7 @@ def test_retry_question_after_second_loss(dispatcher, monkeypatch):
     req = b.asb.added[-1]
     b.asb.listed_turns[req["thread"]] = [terminal(req["turn"], "Which fruit?")]
     orphan(d, retried)
-    call(d, "adopt", name="team")
+    adopt(d, "team")
     page = call(d, "result", name="team", turn=2)
     assert page["status"] == "needs_input" and page["question"] == "Which fruit?"
 
