@@ -150,17 +150,19 @@ def test_waits_outlast_an_outage_of_forty_seconds():
     assert sum(waits[:6]) > 40 and len({round(recovery_wait(5), 6) for _ in range(5)}) > 1
 
 
-@pytest.mark.parametrize("phase", [None, FINAL])
-def test_items_finish_the_turn_without_list_turns(tmp_path, fast, phase):
-    """Attach stays quiet. The idle state (or the final phase) and ListItems are enough."""
+@pytest.mark.parametrize("state", [None, {}, {"status": "idle"}, {"isIdle": False}, "ended"])
+def test_items_finish_the_turn_without_list_turns(tmp_path, fast, state):
+    """Attach stays quiet. A message with the mark of a final answer is enough, whatever the state says."""
     service = Service()
     service.script = partial
     service.turns_error = unknown()
-    service.items = [message(ANSWER, phase)]
-    if phase:
+    service.items = [message(ANSWER, FINAL)]
+    if state is None:
         service.state_error = unknown()
-    else:
+    elif state == "ended":
         service.ended()
+    else:
+        service.state = state
     driver = started(service, tmp_path)
     assert driver.wait(5) == "completed" and driver.text == ANSWER
     assert len(service.added) == 1 and not service.interrupts
@@ -173,11 +175,165 @@ def test_items_of_a_running_turn_are_not_its_answer(tmp_path, fast):
     service.state = {"isIdle": False}
     service.items = [message("The whole", None)]
     driver = started(service, tmp_path, idle_timeout_s=0.3)
-    assert driver.wait(0.6) == "running" and "ListItems" not in service.reads
+    assert driver.wait(0.6) == "running"
     service.ended()
-    service.items = [message(ANSWER)]
+    service.items = [message(ANSWER, FINAL)]
     assert driver.wait(5) == "completed" and driver.text == ANSWER
     assert len(service.added) == 1 and not service.interrupts
+
+
+def test_unmarked_text_of_an_ended_turn_stays_a_draft(tmp_path, fast):
+    """Idle proves the end of the turn. A turn that failed halfway is idle too."""
+    service = Service()
+    service.script = partial
+    service.turns_error = unknown()
+    service.ended()
+    service.items = [message("The whole plan starts with")]
+    driver = started(service, tmp_path)
+    assert driver.wait(8) == "failed" and driver.signals["outcome"] == "answer_unreadable"
+    assert driver.partial_text == "The whole plan starts with" and not driver.text_complete
+    assert len(service.added) == 1 and not service.interrupts
+
+
+def test_replay_tells_how_an_ended_turn_ended(tmp_path, fast):
+    service = Service()
+    service.script = partial
+    service.turns_error = unknown()
+    service.ended()
+    service.items = [message("The whole plan starts with")]
+    driver = started(service, tmp_path)
+    row = {"id": TURN, "status": "TURN_STATUS_FAILED", "error": {"message": "overloaded"}}
+    service.feed(THREAD).put(notif("turnCompleted", threadId=THREAD, turn=row))
+    assert driver.wait(8) == "failed" and driver.error_code == "asb_rpc_error"
+    assert isinstance(driver.upstream_error, asb_mod.TurnFailedError)
+
+
+@pytest.mark.parametrize("live", [True, False])
+def test_quiet_stream_still_delivers_after_a_failed_items_read(tmp_path, fast, live):
+    service = Service()
+    service.script = lambda t, u, _: [notif("itemAgentMessageDelta", threadId=t, turnId=u, delta="The whole ")]
+    service.turns_error, service.items_error = unknown(), unknown("LIST_ITEMS")
+    service.ended()
+    attach = service.attach
+
+    def replaying(tid, **kw):
+        if service.attach_count:
+            for event in rest(THREAD, TURN):
+                service.feed(tid).put(event)
+        yield from attach(tid, **kw)
+
+    service.attach = replaying
+    driver = started(service, tmp_path, idle_timeout_s=0.1)
+    limit = time.monotonic() + 5
+    while "ListItems" not in service.reads and time.monotonic() < limit:
+        time.sleep(0.01)
+    if live:
+        # The stream that is still open delivers the answer first.
+        for event in rest(THREAD, TURN):
+            service.feed(THREAD).put(event)
+    assert driver.wait(5) == "completed" and driver.text == ANSWER
+    assert service.attach_count == (1 if live else 2)
+    assert len(service.added) == 1 and not service.interrupts
+
+
+@pytest.mark.parametrize("outage", [0, 1])
+@pytest.mark.parametrize("listed", [True, False])
+@pytest.mark.parametrize("missing", [True, False])
+def test_resumed_turn_takes_its_answer_from_the_replay(tmp_path, fast, listed, missing, outage):
+    """After a restart no stream is open. A failed ListItems read must not hide the replay."""
+    from dot_bridge.errors import ThreadNotFoundError
+
+    service = Service()
+    if listed:
+        service.listed_turns[THREAD] = [{"id": TURN, "status": "completed"}]
+    else:
+        service.turns_error = unknown()
+        service.ended()
+    gone = ThreadNotFoundError("gone", method=RPC_METHODS["LIST_ITEMS"], rpc_code=5)
+    service.items_error = gone if missing else unknown("LIST_ITEMS")
+    for event in rest(THREAD, TURN):
+        service.feed(THREAD).put(event)
+    service.attach_error = unknown("ATTACH") if outage else None
+    driver = AsbTurnDriver(service, THREAD, drift_home=tmp_path, turn_timeout_s=20)
+    driver.recover_existing(TURN)
+    if outage:
+        assert driver.wait(outage) == "running" and service.attach_count > 1
+        service.attach_error = None
+    assert driver.wait(8) == "completed" and driver.text == ANSWER
+    assert not service.added and not service.interrupts
+
+
+def test_resumed_turn_without_any_answer_ends_after_its_replay(tmp_path, fast):
+    service = Service()
+    service.listed_turns[THREAD] = [{"id": TURN, "status": "completed"}]
+    service.items_error = AsbRpcError("gone", method=RPC_METHODS["LIST_ITEMS"], rpc_code=5)
+    driver = AsbTurnDriver(service, THREAD, drift_home=tmp_path, turn_timeout_s=20)
+    driver.recover_existing(TURN)
+    assert driver.wait(8) == "failed" and driver.signals["outcome"] == "answer_unreadable"
+    assert service.attach_count == 1 and not service.added
+
+
+def test_running_thread_does_not_explain_a_missing_turn(tmp_path, fast):
+    """The history is readable and lacks the turn, for example because another turn runs."""
+    service = Service()
+    service.script = lambda *_: []
+    service.state = {"isIdle": False}
+    driver = started(service, tmp_path, idle_timeout_s=0.1)
+    assert driver.wait(5) == "failed" and driver.error_code == "turn_stalled"
+
+
+def test_hanging_list_turns_leaves_time_for_the_other_sources(tmp_path, fast):
+    from dot_bridge.upstream import current_deadline
+
+    service = Service()
+    service.items = [message(ANSWER, FINAL)]
+    items = service.list_items
+
+    def hang(tid, **kw):
+        time.sleep(max(0, current_deadline() - time.monotonic()))
+        raise unknown()
+
+    def in_time(tid, **kw):
+        assert time.monotonic() < current_deadline()
+        return items(tid, **kw)
+
+    service.list_turns, service.list_items = hang, in_time
+    with asb_mod.request_deadline(time.monotonic() + 0.6):
+        found = service._try_recover_completed_turn(THREAD, TURN, propagate_error=True)
+    assert found[:2] == ("completed", ANSWER)
+
+
+def test_instant_attach_failure_adds_no_lookup(tmp_path, fast):
+    service = Service()
+    service.script = partial
+    service.turns_error, service.state_error, service.items_error = unknown(), unknown(), unknown("LIST_ITEMS")
+    driver = started(service, tmp_path, interrupt_grace_s=0.1)
+    service.attach_error = unknown("ATTACH")
+    assert driver.wait(2) == "running"
+    # One reading for each attempt. The failure that follows at once is not read again.
+    assert 4 < service.reads.count("ListTurns") <= service.attach_count + 1
+    driver.interrupt("cancelled")
+    driver.wait(8)
+
+
+def test_synchronous_attach_failure_adds_no_lookup(fast):
+    service = Service()
+    service.script = partial
+    service.turns_error, service.state_error, service.items_error = unknown(), unknown(), unknown("LIST_ITEMS")
+    attach = service.attach
+
+    def flaky(tid, **kw):
+        if 0 < service.attach_count < 8:
+            service.attach_count += 1
+            raise unknown("ATTACH")
+        if service.attach_count:
+            for event in rest(THREAD, TURN):
+                service.feed(tid).put(event)
+        yield from attach(tid, **kw)
+
+    service.attach = flaky
+    assert AsbClient.run_turn(service, "work", thread_id=THREAD, timeout=15).text == ANSWER
+    assert service.reads.count("ListTurns") <= service.attach_count == 9
 
 
 def test_idle_after_another_turn_proves_nothing(tmp_path, fast):
@@ -290,7 +446,153 @@ def test_synchronous_turn_recovers_without_list_turns(fast, source):
     assert len(service.added) == 1 and not service.interrupts
 
 
+def limit_reply(method):
+    """The body of an HTTP 500 with gRPC UNKNOWN and a limit code. It does not tell what ran."""
+    body = {"code": 2, "message": "limit", "codexErrorInfo": {"string": "USAGE_LIMIT_EXCEEDED"}}
+    return asb_mod._unwrap_asb_error(RPC_METHODS[method], 500, body)
+
+
+def test_limit_on_attach_never_looks_like_a_refused_submission(fast):
+    """The callers of `run_turn` send the work to the room after a limit. This turn may still run."""
+    service = Service()
+    service.script = lambda t, u, _: [*partial(t, u, _)[:1], limit_reply("ATTACH")]
+    service.turns_error, service.state_error, service.items_error = unknown(), unknown(), unknown("LIST_ITEMS")
+    attach = service.attach
+
+    def replaying(tid, **kw):
+        if service.attach_count:
+            for event in rest(THREAD, TURN):
+                service.feed(tid).put(event)
+        yield from attach(tid, **kw)
+
+    service.attach = replaying
+    result = AsbClient.run_turn(service, "work", thread_id=THREAD, timeout=10)
+    assert result.status == "completed" and result.text == ANSWER and len(service.added) == 1
+    lost = asb_mod._uncertain_limit(limit_reply("ATTACH"))
+    assert type(lost) is AsbRpcError and lost.details["service_code"] == "USAGE_LIMIT_EXCEEDED"
+    refused = asb_mod._unwrap_asb_error(
+        RPC_METHODS["ATTACH"], 429, {"codexErrorInfo": {"string": "USAGE_LIMIT_EXCEEDED"}}
+    )
+    assert asb_mod._uncertain_limit(refused) is refused and type(refused) is UsageLimitExceededError
+
+
+def test_limit_on_attach_does_not_end_a_running_turn(tmp_path, fast):
+    service = Service()
+
+    def script(thread, turn, _):
+        service.listed_turns[thread] = [{"id": turn, "status": "in_progress"}]
+        return [*partial(thread, turn, _)[:1], limit_reply("ATTACH")]
+
+    service.script = script
+    driver = started(service, tmp_path)
+    assert driver.wait(1) == "running"
+    service.items = [message(ANSWER, FINAL)]
+    for event in rest(THREAD, TURN):
+        service.feed(THREAD).put(event)
+    assert driver.wait(5) == "completed", (driver.error_code, driver.error_message)
+    assert driver.text == ANSWER and len(service.added) == 1
+
+
+@pytest.mark.parametrize("source", ["attach", "nothing"])
+def test_synchronous_turn_reads_the_replay_of_a_finished_turn(fast, monkeypatch, source):
+    monkeypatch.setattr(asb_mod, "_REOPEN_S", 0.1)
+    service = Service()
+    service.script = partial
+    service.listed_turns[THREAD] = [{"id": TURN, "status": "completed"}]
+    service.items_error = AsbRpcError("gone", method=RPC_METHODS["LIST_ITEMS"], rpc_code=5)
+    attach = service.attach
+
+    def flaky(tid, **kw):
+        # Attach is down for longer than three failed history reads take.
+        if 0 < service.attach_count < 6:
+            service.attach_count += 1
+            raise unknown("ATTACH")
+        if service.attach_count and source == "attach":
+            for event in rest(THREAD, TURN):
+                service.feed(tid).put(event)
+        yield from attach(tid, **kw)
+
+    service.attach = flaky
+    if source == "attach":
+        assert AsbClient.run_turn(service, "work", thread_id=THREAD, timeout=15).text == ANSWER
+    else:
+        with pytest.raises(asb_mod.AnswerUnreadableError):
+            AsbClient.run_turn(service, "work", thread_id=THREAD, timeout=15)
+    assert service.attach_count > 6 and len(service.added) == 1 and not service.interrupts
+
+
 # --- the gateway: one submission, one answer ---
+
+
+@pytest.mark.parametrize("fallback", ["none", "room"])
+@pytest.mark.parametrize("wire", ["stream", "json", "chat", "keyed"])
+def test_uncertain_submission_with_a_limit_code_runs_once(h, wire, fallback):
+    h.stop()
+    h.config["fallback_plane"] = fallback
+    h.start()
+    submit = h.asb.add_user_message
+
+    def committed(*args, **kw):
+        submit(*args, **kw)
+        raise limit_reply("ADD_USER_MESSAGE")
+
+    h.asb.add_user_message = committed
+    path, body = RESPONSES, {"model": "gpt-6.3-astra", "input": "hi", "stream": wire == "stream"}
+    if wire == "chat":
+        path = "/v1/chat/completions"
+        body = {"model": "gpt-6.3-astra", "messages": [{"role": "user", "content": "hi"}]}
+    reply = h.post(path, body, {"Idempotency-Key": "one"} if wire == "keyed" else None)
+    assert len(h.asb.added) == 1 and not h.bundle.delegates.delegate.called
+    assert reply.status_code == 502 and "ROOM_REPLY" not in reply.text
+
+
+@pytest.mark.parametrize("name", ["ADD_USER_MESSAGE", "FORK", "PREWARM", "RESPOND_SERVER_REQUEST", "INTERRUPT_TURN"])
+def test_limit_code_of_an_uncertain_mutation_stays_a_detail(name):
+    error = limit_reply(name)
+    assert type(error) is AsbRpcError and error.details["service_code"] == "USAGE_LIMIT_EXCEEDED"
+    assert asb_mod.submission_evidence(error) == "unknown"
+
+
+def test_named_worker_follows_a_turn_after_an_uncertain_limit(tmp_path, fast):
+    import threading
+
+    service = Service()
+    submit = service.add_user_message
+
+    def committed(tid, text, **kw):
+        turn = submit(tid, text, **kw)["turn"]["id"]
+        item = {"userMessage": {"clientId": kw["client_user_message_id"]}}
+        service.listed_turns[tid] = [{"id": turn, "status": "in_progress", "items": [item]}]
+        raise limit_reply("ADD_USER_MESSAGE")
+
+    service.add_user_message = committed
+    startup = asb_mod.WorkerStartup(time.monotonic() + 120, threading.Event(), lambda *_: None)
+    startup.checkpoint = lambda *_, **__: None
+    with startup.activate():
+        added, turn, pinned = asb_mod._submit_turn(service, THREAD, "work", client_user_message_id="m")
+    assert (added, turn, pinned) == ({}, TURN, True) and len(service.added) == 1
+
+
+def test_gateway_never_completes_with_unmarked_text(h, fast):
+    service = h.asb
+    service.script = partial
+    list_turns = service.list_turns
+
+    def broken(tid, **kw):
+        if service.added:
+            raise unknown()
+        return list_turns(tid, **kw)
+
+    service.list_turns = broken
+    service.get_thread_execution_state = lambda tid: {
+        "state": {"isIdle": True, "idleAfterTurnId": service.added[0]["turn"]}
+    }
+    service.list_items = lambda *a, **kw: {"data": {"values": [message("The whole I will now delete")]}}
+    reply = h.post(RESPONSES, {"model": "gpt-6.3-astra", "input": "hi", "stream": True})
+    assert reply.status_code == 200, reply.text
+    last = sse_events(reply.text)[-1]
+    assert last["type"] == "response.failed" and last["response"]["error"]["code"] == "stream_lost"
+    assert len(service.added) == 1
 
 
 @pytest.mark.parametrize("case", ["listed", "unknown", "outage"])
@@ -437,7 +739,10 @@ def saved(**fields):
     "state,items,expected",
     [
         ({"isIdle": False}, None, ("admitted", "in_progress")),
-        ({"isIdle": True, "idleAfterTurnId": TURN}, [message(ANSWER)], ("admitted", "completed")),
+        ({"isIdle": True, "idleAfterTurnId": TURN}, [message(ANSWER, FINAL)], ("admitted", "completed")),
+        ({"isIdle": True, "idleAfterTurnId": TURN}, [message(ANSWER)], ("admitted", "ended")),
+        ({"isIdle": False}, [message(ANSWER, FINAL)], ("admitted", "completed")),
+        ({"status": "idle"}, None, ("unanswered", None)),
         ({"isIdle": True, "idleAfterTurnId": TURN}, None, ("admitted", "ended")),
         ({"isIdle": True, "idleAfterTurnId": "turn-0"}, None, ("unanswered", None)),
         (None, None, ("unanswered", None)),
@@ -457,6 +762,8 @@ def test_receipt_lookup_uses_the_other_sources(state, items, expected):
     found = replay.lookup(service, THREAD, saved(turn_id=TURN))
     assert (found.outcome, found.status) == expected
     # Without a turn id no other source can name the turn.
+    assert replay.lookup(service, THREAD, saved(client_message_id="m")).outcome == "unanswered"
+    service.turns_error = limit_reply("LIST_TURNS")
     assert replay.lookup(service, THREAD, saved(client_message_id="m")).outcome == "unanswered"
 
 
@@ -543,6 +850,56 @@ def test_failed_seed_clears_by_itself(tmp_path, monkeypatch):
                 clock.now += exc.retry_after
         assert session.strategy == "fork" and len(attempts) == 4
         assert waits == sorted(waits) and waits[0] < waits[-1] and sum(waits) < 60
+    finally:
+        pool.close()
+
+
+def test_default_seed_mode_holds_back_only_the_room_message(tmp_path, monkeypatch):
+    service = Service()
+    clock = SimpleNamespace(now=time.time())
+    pool = bare_pool(tmp_path, service)
+    pool.fork_seed = "auto"
+    pool.clock = lambda: clock.now
+    seeds, rooms = [], []
+
+    def seed(model, deadline):
+        seeds.append(clock.now)
+        raise worker_plane.StrategyFailed("rejected", code="seed_turn_failed")
+
+    def room(deadline):
+        rooms.append(clock.now)
+        raise BridgeError("room down")
+
+    monkeypatch.setattr(pool, "_prewarm_seed", seed)
+    monkeypatch.setattr(pool, "_room_seed", room)
+    try:
+        start = clock.now
+        while clock.now - start < 400:
+            with pytest.raises(WorkerUnavailable) as error:
+                acquire(pool)
+            clock.now += error.value.retry_after
+        early = [at - start for at in seeds if at - start < 100]
+        assert len(early) >= 4 and early[1] <= 6
+        assert len(rooms) == 2 and rooms[1] - rooms[0] >= worker_plane.SEED_RETRY_S
+    finally:
+        pool.close()
+
+
+@pytest.mark.parametrize("kind", ["auth", "forbidden", "limit"])
+def test_final_seed_error_does_not_look_retryable(tmp_path, monkeypatch, kind):
+    from dot_bridge.errors import AuthError, UpstreamForbidden
+
+    error = {
+        "auth": lambda: AuthError("Sign in again."),
+        "forbidden": lambda: UpstreamForbidden("forbidden"),
+        "limit": lambda: UsageLimitExceededError("The service gave no reset time."),
+    }[kind]()
+    pool = bare_pool(tmp_path, Service())
+    monkeypatch.setattr(pool, "_prewarm_seed", Mock(side_effect=error))
+    try:
+        with pytest.raises(type(error)) as raised:
+            acquire(pool)
+        assert getattr(raised.value, "retry_after", None) is None
     finally:
         pool.close()
 
