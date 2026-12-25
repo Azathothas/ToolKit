@@ -1160,3 +1160,30 @@ def test_replacing_snapshot_with_changed_formatter_still_checks_committed_fields
     assert C.compare_fixtures(tmp_path, {"sample": formatter}, {}, True) == 0
     assert C.compare_fixtures(tmp_path, {"sample": formatter}, {}, committed=previous) == 1
     assert C.compare_fixtures(tmp_path, {}, {}, committed=previous) == 1
+
+
+def test_removing_a_boolean_input_constraint_preserves_the_option():
+    def listing(schema):
+        return {"tools": [{"name": "dot_delegate", "inputSchema": {"properties": {"ephemeral": schema}}}]}
+
+    prior = listing({"type": "boolean", "const": True})
+    assert not C.missing_fixture_fields(prior, listing({"type": "boolean"}), {})
+    assert C.missing_fixture_fields(prior, listing({"type": "string"}), {})
+    assert C.missing_fixture_fields(prior, {"tools": []}, {})
+    assert C.missing_fixture_fields({"data": {"type": "boolean", "const": True}}, {"data": {"type": "boolean"}}, {})
+
+
+@pytest.mark.parametrize(
+    "tool, prop, flag",
+    [
+        ("unrelated", "ephemeral", True),
+        ("dot_delegate", "unrelated", True),
+        ("dot_delegate", "ephemeral", False),
+        ("unrelated", "unrelated", False),
+    ],
+)
+def test_other_removed_boolean_constants_are_reported(tool, prop, flag):
+    def listing(schema):
+        return {"tools": [{"name": tool, "inputSchema": {"properties": {prop: schema}}}]}
+
+    assert C.missing_fixture_fields(listing({"type": "boolean", "const": flag}), listing({"type": "boolean"}), {})

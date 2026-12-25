@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=edef62fca6fc1eeb62d2cc1d680b8375384b976f0424c3fdd40bff9300c0d96b -->
+<!-- bridge-sha256: PinnedSha256=6e29719ddecad8be99aec22d19cc4ab6b576e82c4957ea8341e6b3dde34f7c79 -->
 
 # dot-bridge-operator
 
@@ -11,15 +11,15 @@ Use dot-bridge for agent_spawn. Choose dot-bridge-operator for gateways. Choose 
 
 Before delegation, check tools/list and agent_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. A Dot worker with a container uses its shell.
 
-Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.17#subdirectory=scripts/dot_bridge"`. Preview the upgrade and repairs with `dot_bridge update --dry-run`. Run `dot_bridge update` to upgrade and repair managed profiles. This includes Codex and Claude profiles. Forwarding PATH wrappers identify their launcher with `version --json`.
+Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.18#subdirectory=scripts/dot_bridge"`. Preview the upgrade and repairs with `dot_bridge update --dry-run`. Run `dot_bridge update` to upgrade and repair managed profiles. This includes Codex and Claude profiles. Forwarding PATH wrappers identify their launcher with `version --json`.
 
-Older Windows installs upgrade with the release's `install.ps1 -Ref dot-bridge-v0.1.17`. For a checkout, start at the ToolKit root. Run `uv tool install --python 3.13 ./scripts/dot_bridge`.
+Older Windows installs upgrade with the release's `install.ps1 -Ref dot-bridge-v0.1.18`. For a checkout, start at the ToolKit root. Run `uv tool install --python 3.13 ./scripts/dot_bridge`.
 
 Upgrading from 0.1.15? Run `dot_bridge update` again for profile repairs. Register older custom Claude profiles again with `install-mcp`.
 
 On Windows, stop gateways and close Codex and Claude Code first. Close the programs named by a deferred update. Rerun it. `dot_bridge version --json` reports any mixed launchers during rollback.
 
-Failed forced installs can report `ModuleNotFoundError` or `Connection closed`. Close clients. Reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.17#subdirectory=scripts/dot_bridge"`.
+Failed forced installs can report `ModuleNotFoundError` or `Connection closed`. Close clients. Reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.18#subdirectory=scripts/dot_bridge"`.
 
 Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Run `dot_bridge post-install --dry-run` for each CLI home. Review the plan. Run `dot_bridge post-install`. Restart running gateways and affected clients.
 
@@ -1223,6 +1223,7 @@ dot_bridge delegate review
 | `--queue-timeout N` | `optional` | `Maximum seconds a delegation waits in the delegation queue before it starts.` |
 | `--mode {room,subagent}` | `optional, default room` | `room: the Dot room, Dot credits (default). subagent: Codex credits, needs --allow-codex-credits.` |
 | `--allow-codex-credits` | `optional` | `Allow Codex credits for this command (plane or mode subagent). Without it only Dot credits are used: Dot credits are the default and Codex credits are never a fallback.` |
+| `--ephemeral` | `optional` | `Use an ephemeral subagent thread.` |
 | `--dot DOT` | `optional` | `dot` |
 | `--model MODEL` | `optional` | `model` |
 | `--effort EFFORT` | `optional` | `Reasoning effort override.` |
@@ -2790,6 +2791,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `forbidden_host` | `http_server` | `Check the configured host allowlist and request authority.` |
 | `forbidden_origin` | `http_server` | `Use an authorized native client for the loopback endpoint.` |
 | `gateway_busy` | `gateway` | `The gateway is busy. Retry gateway status before sending work.` |
+| `gateway_port_in_use` | `gateway` | `Run dot_bridge gateway status and stop the other instance.` |
 | `gateway_record_invalid` | `gateway` | `Check ownership and the managed record before repair.` |
 | `gateway_running` | `gateway` | `Check the lease and active requests before changing gateway settings.` |
 | `gateway_settings_changed` | `gateway` | `Compare saved and effective settings before a conditional stop.` |

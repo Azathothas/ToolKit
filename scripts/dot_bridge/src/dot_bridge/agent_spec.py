@@ -322,9 +322,17 @@ ERROR_ALIASES = {
 }
 
 
-def error_text(code: str) -> str:
+# Only a Codex worker can choose a history-backed thread. Dot workers are always ephemeral and refuse
+# ephemeral=false, so only codex workers get this advice.
+HISTORY_ROUTE = "For new Codex worker work, use the history-backed default or ephemeral=false with workspace off."
+
+
+def error_text(code: str, model_provider: str | None = None) -> str:
     code = ERROR_ALIASES.get(code, code)
-    return ERROR_CODES.get(code) or UNLISTED_MESSAGE.format(code=code)
+    text = ERROR_CODES.get(code) or UNLISTED_MESSAGE.format(code=code)
+    if code == "stream_lost" and model_provider == "codex":
+        text = text.replace(DRAFT_RECOVERY, HISTORY_ROUTE + " " + DRAFT_RECOVERY)
+    return text
 
 
 # --- tool descriptions ---

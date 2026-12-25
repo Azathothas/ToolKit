@@ -1302,6 +1302,8 @@ def _limit_report(snapshot, rows, number):
             "retry_after_source",
         )
         planes[plane] = {key: value.get(key) for key in fields}
+        if "last_recovery_first_hit_at" in value:
+            planes[plane]["last_recovery_first_hit_at"] = value["last_recovery_first_hit_at"]
         planes[plane]["refusals"] = sum(
             not row.get("probe")
             and row.get("winner") is not False

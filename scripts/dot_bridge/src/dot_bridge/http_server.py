@@ -94,6 +94,7 @@ from .errors import (
     upstream_status,
 )
 from .gateway import DEFAULT_CONFIRM_WAIT, WORKER_TIMEOUT_LIMITS_S, confirm_wait
+from .listener import checked_bind
 from .mcp_stdio import McpDispatcher, _rpc_error, client_identity, delivers
 from .media import MediaError
 from .model_aliases import (
@@ -1037,7 +1038,28 @@ class _Route(Enum):
         return next((r for r in cls if path == r.value), cls.OTHER)
 
 
-class GatewayServer(ThreadingHTTPServer):
+class BridgeHTTPServer(ThreadingHTTPServer):
+    if sys.platform == "win32":
+        allow_reuse_address = False
+
+    _bind_address = ThreadingHTTPServer.server_bind
+
+    def __init__(self, server_address, RequestHandlerClass, bind_and_activate=True):
+        host = server_address[0]
+        self._dual_stack = False
+        if ":" in host and self.address_family == socket.AF_INET:
+            self.address_family = socket.AF_INET6
+            self._dual_stack = host == "::" and socket.has_dualstack_ipv6()
+        super().__init__(server_address, RequestHandlerClass, bind_and_activate)
+
+    def server_bind(self):
+        if self._dual_stack:
+            self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        with checked_bind(self.socket, self.server_address):
+            self._bind_address()
+
+
+class GatewayServer(BridgeHTTPServer):
     """Closing the server also closes the worker bridge (spares archived, bindings detached)."""
 
     daemon_threads = True

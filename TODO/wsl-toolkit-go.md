@@ -3446,7 +3446,7 @@ on the settings file it writes. A fresh instance, then the guest's own view:
 /etc/wsl.conf   [automount] enabled=true / options="metadata,ro"
 /proc/mounts    C:\134 /mnt/c 9p ro,noatime,aname=drvfs;path=C:\;...
 
-ls /mnt/c/Users                          AjamX / All Users / Default
+ls /mnt/c/Users                          USER / All Users / Default
 touch /mnt/c/wsl-toolkit-write-probe.txt Read-only file system, exit 1
 Test-Path C:\wsl-toolkit-write-probe.txt False
 ```

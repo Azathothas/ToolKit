@@ -14,7 +14,7 @@ from gcprofile.runtimes import _shell_wrapper
 # ---- importers ------------------------------------------------------------------------------
 
 AG = {
-    "default": {"email": "ava@example.com", "aliases": ["avalyn", "ava-pro"]},
+    "default": {"email": "ava@example.com", "aliases": ["ava-main", "ava-pro"]},
     "acct1": {"email": "aziz@example.com", "aliases": ["acct1-pro"], "userDataDir": "~/x", "env": {"SECRET": "no"}},
     "acct2": {"email": "acct2@example.com", "aliases": ["acct2-pro"]},
 }
@@ -25,7 +25,7 @@ def test_import_plan_by_alias_and_reserved_name(isolated):
     actions = importers.plan(config, AG, ["acct1-pro", "ava@example.com"])
     assert actions[0] == {"source": "acct1", "target": "acct1", "action": "add",
                           "email": "aziz@example.com", "aliases": ["acct1-pro"]}
-    assert actions[1]["target"] == "avalyn" and actions[1]["aliases"] == ["ava-pro"]
+    assert actions[1]["target"] == "ava-main" and actions[1]["aliases"] == ["ava-pro"]
 
 
 def test_import_apply_only_identity_fields_and_is_idempotent(isolated):
@@ -33,7 +33,7 @@ def test_import_apply_only_identity_fields_and_is_idempotent(isolated):
     importers.apply(config, importers.plan(config, AG, None), "ag")
     config.save("import")
     data = json.loads(isolated.read_text())
-    assert set(data["profiles"]) == {"avalyn", "acct1", "acct2"}
+    assert set(data["profiles"]) == {"ava-main", "acct1", "acct2"}
     assert "env" not in data["profiles"]["acct1"] and "userDataDir" not in data["profiles"]["acct1"]
     again = importers.plan(Config.load(), AG, None)
     assert all(a["action"] == "unchanged" for a in again)

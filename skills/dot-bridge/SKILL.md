@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close Dot workers or opt-in Codex workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=951e0dcb3c5ad757fbd5d57d205cf2e08f12f506128b9f8a910f1d8592214389 -->
+<!-- bridge-sha256: PinnedSha256=876ff036ca9a193eb703e5bbf3bc0fd1b45aebf00c819c936148ab4e898c6879 -->
 
 # dot-bridge
 
@@ -11,15 +11,15 @@ Use dot-bridge for agent_spawn. Choose dot-bridge-operator for gateways. Choose 
 
 Before delegation, check tools/list and agent_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. A Dot worker with a container uses its shell.
 
-Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.17#subdirectory=scripts/dot_bridge"`. Preview the upgrade and repairs with `dot_bridge update --dry-run`. Run `dot_bridge update` to upgrade and repair managed profiles. This includes Codex and Claude profiles. Forwarding PATH wrappers identify their launcher with `version --json`.
+Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.18#subdirectory=scripts/dot_bridge"`. Preview the upgrade and repairs with `dot_bridge update --dry-run`. Run `dot_bridge update` to upgrade and repair managed profiles. This includes Codex and Claude profiles. Forwarding PATH wrappers identify their launcher with `version --json`.
 
-Older Windows installs upgrade with the release's `install.ps1 -Ref dot-bridge-v0.1.17`. For a checkout, start at the ToolKit root. Run `uv tool install --python 3.13 ./scripts/dot_bridge`.
+Older Windows installs upgrade with the release's `install.ps1 -Ref dot-bridge-v0.1.18`. For a checkout, start at the ToolKit root. Run `uv tool install --python 3.13 ./scripts/dot_bridge`.
 
 Upgrading from 0.1.15? Run `dot_bridge update` again for profile repairs. Register older custom Claude profiles again with `install-mcp`.
 
 On Windows, stop gateways and close Codex and Claude Code first. Close the programs named by a deferred update. Rerun it. `dot_bridge version --json` reports any mixed launchers during rollback.
 
-Failed forced installs can report `ModuleNotFoundError` or `Connection closed`. Close clients. Reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.17#subdirectory=scripts/dot_bridge"`.
+Failed forced installs can report `ModuleNotFoundError` or `Connection closed`. Close clients. Reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.18#subdirectory=scripts/dot_bridge"`.
 
 Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Run `dot_bridge post-install --dry-run` for each CLI home. Review the plan. Run `dot_bridge post-install`. Restart running gateways and affected clients.
 
@@ -162,7 +162,9 @@ A profile with no fork source seeds one once under a profile lock. The default `
 
 `agent_spawn` returns while workers start. Use `agent_list(compact=true)` for a short roster. Collect with `agent_wait`. With `all=true`, a timeout can return answers alongside `pending` turn numbers. Poll until you have collected every accepted turn.
 
-A batch takes 1 to 4 assignments. Each has a worker and can override the default `model`, `effort` and `context_window` for that spawn. With `assignments`, the optional top-level `prompt` gives all workers the same preamble. All workers are ephemeral. Omit `ephemeral` or set it to `true`.
+A batch takes 1 to 4 assignments. Each has a worker and can override the default `model`, `effort` and `context_window` for that spawn. With `assignments`, the optional top-level `prompt` gives all workers the same preamble.
+
+Named workers keep their thread for follow-ups until `agent_close`. A Codex worker with workspace access off uses a history-backed thread by default. Set `ephemeral=true` to request an ephemeral thread. Local file callbacks still use ephemeral threads.
 
 Use top-level `files` for common inputs. Put private inputs in `assignments[].files`.
 Check `assignment_files` on the receipt. For example, share `files=["brief.md"]` and give only `edge` its own `files=["limits.py"]`.
@@ -518,7 +520,11 @@ Claude Code names them `mcp__dot_bridge__agent_list` and so on. The installer le
 Forked workers receive your prompts and any text you send. Treat the Dot room fallback as persistent.
 Do not send credentials or secret files. Local records under `$CODEX_HOME/.dot_bridge/agents` hold previews and results until close. Protect them as you protect the workspace. Close receipts and retired key hashes remain for seven days.
 
-The full tool set adds `dot_delegate` and `dot_project_run`. Both use the Dot room (Dot credits) by default. `dot_delegate(task="Review the parser", mode="subagent", wait=false, ephemeral=true)` runs one-shot work on Codex credits. It needs a server started with `--allow-codex-credits`. Poll `dot_delegate_wait_any`. Use `dot_delegate_list` to recover IDs. `dot_delegate` cannot use forked Dot workers.
+The full tool set adds `dot_delegate` and `dot_project_run`. Both use the Dot room (Dot credits) by default. `dot_delegate(task="Review the parser", mode="subagent", wait=false)` runs one-shot work on Codex credits. It needs a server started with `--allow-codex-credits`.
+
+The subagent uses a history-backed thread by default and archives it when it finishes. Set `ephemeral=true` (CLI `delegate --ephemeral`) for an ephemeral thread. If the final answer requires history and ListItems reports NOT_FOUND, the turn fails with `stream_lost`. Check the original delegation before starting another paid turn.
+
+Poll `dot_delegate_wait_any`. Use `dot_delegate_list` to recover IDs. `dot_delegate` cannot use forked Dot workers.
 
 ## Negotiated MCP tools
 

@@ -7,6 +7,7 @@ import selectors
 import socket
 import threading
 import time
+from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import lru_cache
 
@@ -45,6 +46,18 @@ def progress(phase, **fields):
             row.update(phase=phase, **fields)
 
 
+class _ConnectTimeout(TimeoutError):
+    """A socket or WebSocket connection timed out."""
+
+
+@contextmanager
+def _connection_timeout():
+    try:
+        yield
+    except TimeoutError as exc:
+        raise _ConnectTimeout(str(exc)) from exc
+
+
 def failure(exc, phase="request"):
     """Recover transport evidence through client, strategy and pool wrappers."""
     import httpx
@@ -60,13 +73,28 @@ def failure(exc, phase="request"):
                 "phase": details.get("phase") or phase,
                 **{k: details[k] for k in ("address_family", "connect_ms", "remote_turn_created") if k in details},
             }
-        if isinstance(exc, (socket.gaierror, ConnectionRefusedError, httpx.ConnectError, httpx.ConnectTimeout)):
+        if isinstance(exc, (httpcore.PoolTimeout, httpx.PoolTimeout)):
+            # Waiting for a free client slot is local, even inside a transport wrapper.
+            return {}
+        if isinstance(
+            exc,
+            (
+                socket.gaierror,
+                ConnectionRefusedError,
+                _ConnectTimeout,
+                httpcore.ConnectTimeout,
+                httpx.ConnectError,
+                httpx.ConnectTimeout,
+            ),
+        ):
             phase = "connect"
-        elif isinstance(exc, (httpx.ReadError, httpx.ReadTimeout)):
+        elif isinstance(exc, (httpcore.ReadTimeout, httpx.ReadError, httpx.ReadTimeout)):
             phase = "read"
-        elif isinstance(exc, (httpx.WriteError, httpx.WriteTimeout)):
+        elif isinstance(exc, (httpcore.WriteTimeout, httpx.WriteError, httpx.WriteTimeout)):
             phase = "write"
-        elif not isinstance(exc, (ConnectionError, TimeoutError, httpx.TransportError, httpcore.NetworkError)):
+        elif not isinstance(
+            exc, (ConnectionError, httpx.TransportError, httpcore.NetworkError, httpcore.TimeoutException)
+        ):
             exc = exc.__cause__
             continue
         return dict(fault_code="upstream_unreachable", upstream="network", phase=phase)
@@ -189,7 +217,8 @@ def connect(host, port, timeout, *, family=None, local_address=None):
 
 
 def http_connection_socket(address, timeout, source_address=None):
-    return connect(*address, timeout, local_address=source_address[0] if source_address else None)
+    with _connection_timeout():
+        return connect(*address, timeout, local_address=source_address[0] if source_address else None)
 
 
 class Backend(httpcore.SyncBackend):
@@ -213,6 +242,7 @@ class Backend(httpcore.SyncBackend):
             raise httpcore.ConnectError("TCP connection failed") from exc
 
 
+@_connection_timeout()
 def websocket(url, **kwargs):
     from websockets.sync.client import connect as ws_connect
     from websockets.sync.client import get_proxy
@@ -261,6 +291,11 @@ def websocket(url, **kwargs):
 
 async def async_websocket(connector, url, *, open_timeout, **kwargs):
     """Use the same TCP race for the app-server's direct WebSocket relay."""
+    with _connection_timeout():
+        return await _async_websocket(connector, url, open_timeout=open_timeout, **kwargs)
+
+
+async def _async_websocket(connector, url, *, open_timeout, **kwargs):
     import asyncio
 
     from websockets.uri import parse_uri

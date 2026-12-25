@@ -104,7 +104,7 @@ DEFAULT_MODEL = spec.DEFAULT_MODEL
 # Used when the model's catalog row has no default_reasoning_level (or no catalog can be read).
 FALLBACK_EFFORT = spec.FALLBACK_EFFORT
 EPHEMERAL_REFUSAL = (
-    "ephemeral=false is not supported: every worker is ephemeral (its thread is archived by agent_close). "
+    "ephemeral=false is not supported: Dot workers are ephemeral (its thread is archived by agent_close). "
     "Omit ephemeral or pass true."
 )
 
@@ -157,7 +157,7 @@ def catalog_window(row: dict | None) -> int:
     return spec.CONTEXT_WINDOW_FALLBACK
 
 
-# Conservative Dot request ceiling after the 2026-12-17 ajam probe:
+# Conservative Dot request ceiling after the 2026-12-17 profile probe:
 # 872000 requested, 258400 effective. This is a bridge policy, not a catalog limit.
 DOT_WINDOW_CEILINGS = {"gpt-6.2-sol": 272000}
 

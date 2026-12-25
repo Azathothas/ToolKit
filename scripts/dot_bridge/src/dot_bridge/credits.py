@@ -12,6 +12,8 @@ process with the explicit opt-in `--allow-codex-credits` (gateway key `allowCode
 
 from __future__ import annotations
 
+import re
+
 from .errors import CodexCreditsDisabledError, ValidationError, WorkspaceCreditsExhaustedError
 
 OPT_IN_FLAG = "--allow-codex-credits"
@@ -51,7 +53,10 @@ def workspace_exhausted(value, depth=0):
     if not isinstance(value, str):
         return False
     text = " ".join(value.lower().split())
-    return "workspace is out of credits" in text or text in {
+    refusal = re.match(
+        r"^(?:your |the )?workspace is out of credits(?:$|[.!](?: |$)| \(codex credits shared by members\)\.?$)", text
+    )
+    return bool(refusal) or text in {
         WorkspaceCreditsExhaustedError.code,
         "workspace_out_of_credits",
         "workspace_credits_exhausted",

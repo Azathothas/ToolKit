@@ -698,6 +698,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         help="room: the Dot room, Dot credits (default). subagent: Codex credits, needs --allow-codex-credits.",
     )
     p_del.add_argument("--allow-codex-credits", action="store_true", help=CODEX_CREDITS_HELP)
+    p_del.add_argument("--ephemeral", action="store_true", help="Use an ephemeral subagent thread.")
     p_del.add_argument("--dot")
     p_del.add_argument("--model")
     p_del.add_argument("--effort", help="Reasoning effort override.")
@@ -2712,9 +2713,15 @@ def main(argv: list[str] | None = None) -> int:
                 log_dir=log_dir,
                 policy=policy,
             )
-            sys.stderr.write(f"dot_bridge exec proxy listening on {proxy.listen_url} -> {proxy.upstream_url}\n")
-            sys.stderr.flush()
-            proxy.serve_forever()
+
+            def announce():
+                print(
+                    f"dot_bridge exec proxy listening on {proxy.listen_url} -> {proxy.upstream_url}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+
+            proxy.serve_forever(on_ready=announce)
             return 0
 
         if args.command == "exec":
@@ -3028,7 +3035,7 @@ def main(argv: list[str] | None = None) -> int:
         # Standard CLI commands
         auth = AuthManager(pctx.codex_home, allow_direct_refresh=args.allow_direct_refresh)
         with (
-            _defer_json(args.as_json),
+            _defer_json(args.as_json and args.command != "watch"),
             DotsBackendClient(auth, base_url=args.base_url) as backend,
             AsbClient(auth, asb_url=args.asb_url) as asb,
         ):
@@ -3471,6 +3478,8 @@ def main(argv: list[str] | None = None) -> int:
                     return 0
                 if args.delegation_id:
                     raise ValidationError("Unexpected delegation ID. Quote multi-word tasks.")
+                if args.ephemeral and args.mode != "subagent":
+                    raise ValidationError("--ephemeral requires --mode subagent.")
                 if args.no_wait:
                     from .async_cli import submit
 
@@ -3482,6 +3491,7 @@ def main(argv: list[str] | None = None) -> int:
                     name=args.name,
                     queue_timeout=args.queue_timeout,
                     dot=args.dot,
+                    ephemeral=args.ephemeral,
                     mode=args.mode,
                     wait=True,
                     model=args.model,
@@ -3569,8 +3579,7 @@ def main(argv: list[str] | None = None) -> int:
             payload = {"error": msg, "code": "unexpected_error"}
             if fault := transport.failure(exc):
                 payload.update(ok=False, code=fault["fault_code"], **fault)
-            _emit(payload, as_json=True)
-            sys.stdout.flush()
+            print(json.dumps(payload, ensure_ascii=False), flush=True)
         else:
             sys.stderr.write(f"dot_bridge: unexpected error: {msg}\n")
             sys.stderr.flush()
