@@ -127,13 +127,15 @@ def claim_check(home):
 
 
 def note_check(home, model, outcome):
-    """Keep the outcome of a check that neither proved a refusal nor a return."""
+    """Keep the outcome of a check that neither proved a refusal nor a return. None: it never started."""
 
     def note(row):
         value = (row.get("models") or {}).get(model)
         if not isinstance(value, dict) or not isinstance(value.get("check"), dict):
             return row
-        value = dict(value, check=dict(value["check"], outcome=outcome))
+        value = dict(value, check=dict(value["check"], outcome=outcome)) if outcome else dict(value)
+        if not outcome:
+            del value["check"]
         return dict(row, models={**row["models"], model: value})
 
     if key := dot_limits.scope(home):

@@ -3405,6 +3405,16 @@ class WorkerPool:
         finally:
             acquired()
 
+    def fork_slot_free(self) -> bool:
+        """Whether a fork could start now. Another start can still take the slot first."""
+        for index in range(self.fork_concurrency):
+            try:
+                with FileLock(str(self.root / f"fork-slot-{index}.lock"), timeout=0):
+                    return True
+            except Timeout:
+                pass
+        return False
+
     @contextmanager
     def _take_fork_slot(self, waiting):
         startup = worker_startup.get()
@@ -6238,6 +6248,7 @@ def probe_worker(
 
 # A check with its fork, its turn and the archive of its worker. The turn gets the first number.
 CHECK_TURN_S, CHECK_TIMEOUT_S = 30.0, 60.0
+CHECK_QUEUE_S = 2.0
 
 
 def recheck_model(pool: WorkerPool) -> dict[str, Any] | None:
@@ -6262,11 +6273,19 @@ def _recheck_model(pool: WorkerPool) -> dict[str, Any] | None:
     limit = dot_limits.health(home)
     if dot_limits.blocked(limit) or limit.get("probe_due"):
         return {"model": due, "outcome": "postponed", "reason": dot_limits.WORKER}
+    if not pool.fork_slot_free():
+        return {"model": due, "outcome": "postponed", "reason": "fork_queue"}  # The work of the user goes first.
     model = model_health.claim_check(home)
     if model is None:
         return None  # Another process has it.
-    with request_deadline(time.monotonic() + CHECK_TIMEOUT_S):
+    end = time.monotonic() + CHECK_TIMEOUT_S
+    # Another start can take the slot in this moment. The limits of a start also hold in the queue for a slot.
+    startup = WorkerStartup(end, threading.Event(), lambda stage, attempt: None, queue_timeout_s=CHECK_QUEUE_S)
+    with startup.activate(), request_deadline(end):
         report = probe_worker(pool, model=model, effort="low", context_window=None, timeout=CHECK_TURN_S)
+    if report.error_code == "queue_timeout":
+        model_health.note_check(home, model, None)
+        return {"model": model, "outcome": "postponed", "reason": "fork_queue"}
     ran = report.confirmed.get("model")
     result = {"model": model, "outcome": "unknown"}
     if report.error_code == "model_unavailable":

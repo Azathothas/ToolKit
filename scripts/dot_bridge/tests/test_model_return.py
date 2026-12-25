@@ -2,10 +2,12 @@
 """A model that the service refuses for Dot workers: what the reports say, and how its return is noticed (issue 189)."""
 
 import json
+import time
 from unittest.mock import Mock
 
 import pytest
 from conftest import write_auth_json
+from filelock import FileLock
 from provider_harness import CATALOG, Harness
 from test_fix20_g2b import call
 from test_fix_f import finish_batch, server, tool
@@ -158,6 +160,29 @@ def test_no_check_while_the_account_is_at_its_limit(team, monkeypatch):
     monkeypatch.setattr(dot_limits, "health", lambda home: {"state": "refused"})
     assert refresh(d)["model_check"] == {"model": REFUSED, "outcome": "postponed", "reason": "dot_worker_limit"}
     assert asked(asb) == 1
+
+
+@pytest.mark.parametrize("seen", [True, False], ids=["busy", "taken_in_between"])
+def test_a_check_never_waits_behind_the_work_of_the_user(team, monkeypatch, seen):
+    d, asb, home, clock = team
+    refuse(d, asb)
+    clock.return_value += 2 * HOUR
+    pool = d.team._pool
+    slots = [FileLock(str(pool.root / f"fork-slot-{index}.lock")) for index in range(pool.fork_concurrency)]
+    if not seen:  # Another start takes the last slot right after the look.
+        monkeypatch.setattr(type(pool), "fork_slot_free", lambda self: True)
+        monkeypatch.setattr(worker_plane, "CHECK_QUEUE_S", 0.5)
+    for slot in slots:
+        slot.acquire(timeout=0)
+    try:
+        start = time.monotonic()
+        check = refresh(d)["model_check"]
+        assert time.monotonic() - start < 5 and asked(asb) == 1
+    finally:
+        for slot in slots:
+            slot.release()
+    assert check == {"model": REFUSED, "outcome": "postponed", "reason": "fork_queue"}
+    assert refresh(d)["model_check"]["outcome"] == "refused"  # It stayed due.
 
 
 def test_one_process_checks_and_a_failed_check_never_fails_the_view(team, monkeypatch):
