@@ -26,7 +26,7 @@ from test_limit_wait import until
 from test_provider_bridge import fixture
 from test_worker_plane import done, notif, tool_req
 
-from dot_bridge import affinity, dot_limits, http_server, profiles, provider_bridge, replay, worker_plane
+from dot_bridge import affinity, dot_limits, http_server, pool, profiles, provider_bridge, replay, worker_plane
 from dot_bridge.asb import ADMISSION_STARTED, RPC_METHODS
 from dot_bridge.errors import AsbRpcError, AuthError, BridgeError, ThreadNotFoundError
 from dot_bridge.worker_plane import DotWorkerLimitError
@@ -822,6 +822,35 @@ def test_clock_that_was_set_back_does_not_block(h, monkeypatch, damage):
     assert max(Counter(client.ran).values()) == 1 and not intents(h)
 
 
+@pytest.mark.parametrize("cause", ["receipt", "member"])
+def test_client_is_still_there_when_the_long_wait_ends(h, monkeypatch, cause):
+    """Nobody can be asked for 15 minutes. The real client repeats about 30 times and keeps Retry-After."""
+    monkeypatch.setattr(replay, "MAX_OUTAGE_S", 900.0)
+    client = lost(h, Client(h).say())
+    if cause == "receipt":
+        for path in (h.members[0].profile.codex_home / ".dot_bridge" / "replay").glob("*.json"):
+            path.write_text("damaged")
+    else:
+        h.stop()
+        h.pool_config = replace(h.pool_config, members=tuple(h.members[1:]), revision="other")
+        h.start()
+    passed = 0
+    clock = Mock(wraps=time)
+    clock.time.side_effect = lambda: time.time() + passed
+    monkeypatch.setattr(pool, "time", clock)
+    monkeypatch.setattr(replay, "time", clock)
+    for _ in range(30):
+        if response := client.post():
+            break
+        status, _, delay = client.failures[-1]
+        assert status == 503 and 1 <= int(delay) <= 45
+        passed += int(delay)
+    assert response, f"the client gave up after {passed} s"
+    assert 895 <= passed <= 910
+    assert client.take(response) and client.work() == "finished after 1"
+    assert max(Counter(client.ran).values()) == 1 and len(h.asb.added) == 2
+
+
 def test_receipt_that_an_older_version_closed(h):
     """The version before did not record whether the thread has the last tool results."""
     client = Client(h).say()
@@ -983,8 +1012,8 @@ def goes_on(h, client):
     while client.post() is None:
         # The account has one container slot. It is free when the old container has stopped.
         assert time.monotonic() < end and client.failures[-1][1] == "cloud_env_busy", client.failures[-1]
-        for pool in h.pools:
-            pool.janitor_pass()
+        for workers in h.pools:
+            workers.janitor_pass()
     assert len(h.asb.added) == 2 and h.where() == ["a", "a"]
 
 

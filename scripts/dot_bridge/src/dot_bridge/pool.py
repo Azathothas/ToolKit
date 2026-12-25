@@ -6,6 +6,7 @@ from __future__ import annotations
 import copy
 import functools
 import json
+import math
 import secrets
 import threading
 import time
@@ -34,6 +35,8 @@ from .provider_bridge import (
 PROBE_INTERVAL = 420
 # A conversation waits this long for the limit test of its own member. Then it goes to a free one.
 TEST_WAIT_S = 30
+# The longest Retry-After while nobody can say how a turn stands.
+MAX_RETRY_S = 45
 FAILOVER_HEADER = "x-dot-bridge-profile-failover"
 AUTH_FAILURES = {"auth_error", "reauth_required"}
 
@@ -884,15 +887,23 @@ class DotPool:
         )
         # Another process owns the receipt while it works on the request. Its lock ends with it.
         owned = getattr(cause, "code", None) == "conversation_conflict"
-        if not route.open_since or route.open_since > time.time():
-            # The second case: somebody set the clock back. The wait then begins again.
-            conv.save(replace(route, open_since=time.time()))
-        elif not counted and not owned and time.time() - route.open_since >= replay.MAX_OUTAGE_S:
+        now = time.time()
+        # A start in the future means that somebody set the clock back. The wait then begins again.
+        since = route.open_since if 0 < route.open_since <= now else now
+        rest = replay.MAX_OUTAGE_S - (now - since)
+        if since != route.open_since:
+            conv.save(replace(route, open_since=since))
+        elif not counted and not owned and rest <= 0:
             closed = _Restart(None, "dropped")
             if environment != "none":
                 closed = _Restart(_environment_effects(open_turn=True), "refused")
             self._reopen(conv, route, closed, anew, environment, advancing=advancing)
-        raise exc if counted or exc.code == "pool_uncertain" else _uncertain(exc) from None
+        if not counted and exc.code != "pool_uncertain":
+            exc = _uncertain(exc)
+        if not counted and not owned:
+            # The client repeats about 30 times. With the true time it is still there when the wait ends.
+            exc.retry_after = math.ceil(max(1, min(MAX_RETRY_S, rest)))
+        raise exc from None
 
     def _reopen(self, conv, route, closed: _Restart, anew, environment, *, advancing=False):
         """Forget a turn that cannot run any more, and dispatch the request again if it may run: always raises."""
