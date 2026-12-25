@@ -255,7 +255,7 @@ def test_fleet_launch_send_once_and_stop_orphan(tmp_path, monkeypatch):
 
     monkeypatch.setattr(subprocess, "Popen", offline_supervisor)
     (tmp_path / "models_cache.json").write_text(
-        '{"models":[{"slug":"gpt-6.3-astra","supported_reasoning_levels":["xhigh"]}]}'
+        '{"models":[{"slug":"gpt-6.2-astra","supported_reasoning_levels":["xhigh"]}]}'
     )
     monkeypatch.setattr(fleet, "find_codex_binary", lambda **_: sys.executable)
     # The supervisor invokes python exec [resume] ... in the original cwd.

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: 0BSD
 import json
 
-from provider_harness import CATALOG
+from provider_harness import WORKER_CATALOG as CATALOG
 from test_fix20_g2b import call
 from test_fix_f import finish_batch, tool
 from test_mcp_remote import call as remote_call

@@ -22,6 +22,7 @@ from test_worker_plane import FakeAsb, done, notif
 from dot_bridge import dot_limits, dots_workers, model_health
 from dot_bridge.agent_spec import DEFAULT_MODEL
 from dot_bridge.analytics import AnalyticsLedger
+from dot_bridge.errors import AsbRpcError
 
 SECOND = "gpt-6.4-astra"
 ROWS = [dict(CATALOG[0], slug=slug) for slug in (DEFAULT_MODEL, SECOND, "gpt-6.2-sol")]
@@ -226,3 +227,23 @@ def test_a_follow_up_runs_on_the_model_of_its_receipt(team):
     assert receipt["requested_model"] == ran["requested_model"] == DEFAULT_MODEL
     again = call(d, "send", name="job", message="again", request_key="two")
     assert again["replayed"] and again["turn"] == 2
+
+
+def test_a_failed_second_fork_leaves_nothing_behind(team, monkeypatch):
+    d, asb, home = team
+    Service(asb, "old_turn_in_reply", delay=0)
+    fork = asb.fork_thread
+
+    def once(*args, **kwargs):
+        if asb.added:
+            raise AsbRpcError("refused", status_code=400, rpc_code="3", method="Fork")
+        return fork(*args, **kwargs)
+
+    monkeypatch.setattr(asb, "fork_thread", once)
+    call(d, "spawn", name="job", prompt="work")
+    finish_batch(d, "job")
+    result = tool(d, "result", name="job", turn=1, verbose=True)["structuredContent"]
+    assert result["status"] == "failed" and result["submission"] == "rejected" and result["attempts"] == 2, result
+    assert result["remote_turn_created"] is False and models(asb) == [DEFAULT_MODEL]
+    closed = call(d, "close", name="job", discard_unread=True)
+    assert closed["name_free"] and asb.archived == [asb.added[0]["thread"]], closed
