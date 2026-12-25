@@ -833,6 +833,39 @@ def test_refusal_of_an_open_call_keeps_its_own_error(h, error, status):
     assert [text for _, _, text in h.asb.responses] == ["parallel 1"] and threads(h.asb) == {old}
 
 
+def test_repeated_reasoning_does_not_prove_that_the_turn_goes_on(h, monkeypatch):
+    """The first Attach ends. The next one repeats the reasoning of a dead turn."""
+    headers = IDENTITY["header"]
+    body, old = pause(h, headers)
+    h.asb.listed_turns[old] = [dict(id="turn-1", status="TURN_STATUS_IN_PROGRESS")]
+    on_thread(h.asb, "respond_server_request", old, not_found)
+    monkeypatch.setattr(replay, "MAX_OUTAGE_S", 1.5)
+    reasoning = notif("itemReasoningSummaryTextDelta", threadId=old, turnId="turn-1", delta="thinking")
+    attach, seen = h.asb.attach, []
+
+    def repeat(t, **kwargs):
+        if t == old:
+            seen.append(t)
+            if len(seen) > 1:
+                yield reasoning
+        yield from attach(t, **kwargs)
+
+    h.asb.attach = repeat
+    timers = [
+        threading.Timer(provider_bridge.ATTACH_WAIT_S + 0.7, lambda: h.asb.feed(old).put(None)),
+        threading.Timer(provider_bridge.ATTACH_WAIT_S + 6, lambda: h.asb.feed(old).put(done(old, "turn-1"))),
+    ]
+    for timer in timers:
+        timer.start()
+    try:
+        status, events = post_within(h, body, headers)
+    finally:
+        for timer in timers:
+            timer.cancel()
+    assert status == 200 and len(seen) > 1
+    assert events[-1]["type"] == "response.failed" and "turn-1" in h.asb.interrupts
+
+
 @pytest.mark.parametrize("shown", ["before", "after"])
 def test_only_new_output_proves_that_the_turn_goes_on(h, monkeypatch, shown):
     """An Attach first repeats what the turn already showed. A turn that shows more may be silent for long."""

@@ -2034,7 +2034,9 @@ class Exchange:
                     or ev.kind == "environmentActivity"
                 ):
                     self._output_seen = True
-                    self.unproven = self.unproven and self.replaying
+                    # A later Attach repeats the reasoning too, so it proves nothing.
+                    if ev.type != "reasoning_delta":
+                        self.unproven = self.unproven and self.replaying
                 if ev.type == "text_delta":
                     key = str(ev.data.get("item_id") or "")
                     self._texts.setdefault(key, []).append(ev.text)
