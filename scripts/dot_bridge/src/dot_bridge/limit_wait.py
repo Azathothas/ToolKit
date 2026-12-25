@@ -147,7 +147,8 @@ class LimitWaits:
 
     def _step(self, homes: dict[Path, Any]) -> bool:
         """Test one due account, then let the first request go that an account can take."""
-        states = {home: dot_limits.member_evidence(home) for home in homes}
+        # A pool member without a login has no evidence. It serves nobody, so it ends no wait.
+        states = {home: state for home in homes if (state := dot_limits.member_evidence(home))}
         for home, state in states.items():
             if state.get("probe_due") and self._tested.get(home) != state["retry_after"]:
                 self._tested[home] = state["retry_after"]

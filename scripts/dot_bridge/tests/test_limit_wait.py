@@ -680,6 +680,25 @@ def test_signed_out_pool_member_does_not_end_the_wait_of_the_others(h, clock, mo
     assert [s for s in served if s[1] == "turn"][-1] == ("b", "turn", False) and {s[0] for s in served} == {"b"}
 
 
+def test_a_member_without_a_login_never_ends_a_wait(tmp_path, clock):
+    """It has no evidence of a limit. That does not make it an account that serves."""
+    from types import SimpleNamespace
+
+    from dot_bridge import limit_wait
+
+    write_auth_json(tmp_path / "b")
+    dot_limits.remember_worker(tmp_path / "b", typed("limit"), turn="t")
+    contexts = [SimpleNamespace(codex_home=tmp_path / name) for name in ("a", "b")]
+    held = limit_wait.LimitWaits(4500, lambda ctx: dot_limits.remember_success(ctx.codex_home, None))
+    wait = limit_wait.Wait(contexts, 4500)
+    assert held.accepts(wait)
+    wait.order = 0
+    held._waiting.append(wait)
+    assert not held._step(wait.homes) and not wait.go.is_set() and held._next == "2026-12-25T12:10:00+00:00"
+    clock.return_value = START + 601
+    assert held._step(wait.homes) and wait.go.is_set()
+
+
 @pytest.mark.parametrize("names", ["ab", "a"], ids=["all", "one"])
 def test_pool_member_that_is_limited_during_the_choice(h, clock, monkeypatch, tmp_path, names):
     from dot_bridge.pool import DotPool, PoolError
