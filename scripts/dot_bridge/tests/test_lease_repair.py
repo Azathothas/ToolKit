@@ -368,6 +368,8 @@ def machine(lease, monkeypatch):  # noqa: F811
     def certify(manager, worker, sampled, route, wrong, prepare):
         state.passes += 1
         prepare()
+        if "R2" in state.failing:
+            raise BridgeError("SSH login failed.", code="upstream_unavailable")
 
     def guest_checks(*args, **options):
         return {f"R{n}": {"ok": f"R{n}" not in state.failing, "reason": "stand-in"} for n in range(3, 8)}
@@ -449,12 +451,12 @@ def test_the_gateway_leaves_a_repair_to_the_timer(machine):
 
 
 def test_a_restarted_machine_that_fails_a_check_is_admitted_again_later(machine):
-    machine.failing = ("R4",)
+    machine.failing = ("R2",)
     machine.restart("boot-2")
     assert not machine.visit() and not machine.visit()
     assert machine.passes == 1  # not again at once
     out, code = lifecycle.command(machine.m, "status", HANDLE)
-    assert code == 1 and out["reason"] == "lease_restarted" and out["ssh_argv"], out
+    assert code == 1 and out["reason"] == "no_verified_route" and out["ssh_argv"] is None, out
     row = machine.m.record(HANDLE)
     for record, key in ((row["compute"]["restart"], "at"), (row["compute"], "checks_completed_at")):
         record[key] -= 1000
@@ -464,7 +466,7 @@ def test_a_restarted_machine_that_fails_a_check_is_admitted_again_later(machine)
 
 
 def test_a_lasting_failure_is_certified_less_and_less_often(machine, monkeypatch):
-    machine.failing = ("R7",)
+    machine.failing = ("R2",)
     machine.restart("boot-2")
     start, clock, ticks = time.time(), [0], itertools.count()
     monkeypatch.setattr(time, "time", lambda: start + clock[0] + next(ticks) / 1e6)
@@ -485,9 +487,10 @@ def test_a_lasting_failure_is_certified_less_and_less_often(machine, monkeypatch
 
 
 def test_the_status_of_a_restarted_lease_names_a_missing_timer(machine, monkeypatch):
-    machine.failing = ("R4",)
+    machine.outages = admission.R1_TRIES
     machine.restart("boot-2")
-    machine.visit()
+    with pytest.raises(httpx.ConnectError):
+        machine.visit()
     out, _ = lifecycle.command(machine.m, "status", HANDLE)
     assert out["reason"] == "lease_restarted" and "The lease timer repeats the admission" in out["detail"], out
     monkeypatch.setattr(maintenance, "alive", lambda home: False)
@@ -497,7 +500,7 @@ def test_the_status_of_a_restarted_lease_names_a_missing_timer(machine, monkeypa
 
 
 def test_a_second_restart_during_the_admission_is_not_lost(machine):
-    machine.failing = ("R4",)
+    machine.failing = ("R2",)
     machine.restart("boot-2")
     machine.visit()
     machine.failing = ()

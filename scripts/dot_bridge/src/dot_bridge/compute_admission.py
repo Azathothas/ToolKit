@@ -105,9 +105,10 @@ def observe(fn, *, on_failure=None):
         }
 
 
-def advisory(observe_check):
-    """An observer for what is inside a guest. A program there that is missing, changed or broken is noted and says
-    nothing about the lease. Anything else, for example a refusal of the lease itself, is recorded as usual."""
+def advisory(observe_check, reason="guest_program"):
+    """An observer for what belongs to the user of a machine. A program there that is missing, changed or broken is
+    noted and says nothing about the lease. Anything else, for example a refusal of the lease itself, is recorded as
+    usual."""
 
     def run(fn):
         noted = {}
@@ -118,7 +119,7 @@ def advisory(observe_check):
             except BridgeError as exc:
                 if type(exc) is not BridgeError or exc.code != "environment_unverified":
                     raise
-                noted.update(ok=False, at=time.time(), reason="guest_program", detail=stderr_detail(str(exc))[:200])
+                noted.update(ok=False, at=time.time(), reason=reason, detail=stderr_detail(str(exc))[:200])
 
         verdict = observe_check(guarded)
         return noted or verdict
@@ -262,12 +263,16 @@ print(json.dumps(out))
 R4_TOOLS = ("git", "jq", "curl", "python3", "rg", "tmux", "rsync", "nc")
 R5_TOOLS = ("node", "codex", "claude", "uv", "gh")
 GUEST_BASE_TOOLS = ("git", "jq", "curl", "python3", "tmux", "rsync", "nc")
-CORE_CHECKS = tuple(f"R{i}" for i in range(1, 9))
-# A guest belongs to its user. It is admitted for what it is (R1: the allocation, its host key and machine identity)
-# and because its SSH server answers with our keys (R2), under a live timer (R8). What is inside it is reported, and
-# never refuses it: the user may remove, upgrade or break any program there.
-GUEST_CORE_CHECKS = ("R1", "R2", "R8")
+# A machine belongs to its user. It is admitted for what it is (R1: the allocation, its host key and machine identity)
+# and because its SSH server answers with our keys (R2), under a live timer (R8). What is on it is reported, and never
+# refuses it: the user may remove, upgrade or break any program there.
+CORE_CHECKS = ("R1", "R2", "R8")
+# Nobody has used a new plain machine yet, so a broken network, clock or root access there is a fault of the machine.
+# Later the same checks depend on the user's curl and Docker, and a restart of the platform ends Docker.
+NEW_MACHINE_CHECKS = ("R6", "R7")
+# The checks that only inform, with the names that a user reads. The stock image of a guest has no R5 tools.
 GUEST_ADVICE = {"R3": "attach", "R4": "tools", "R6": "network", "R7": "sudo", "guest_tls": "tls"}
+PLAIN_ADVICE = {"R3": "attach", "R4": "tools", "R5": "tools", "R6": "network", "R7": "rootbox"}
 GUEST_TOOL_INSTALL = {
     "node": "sudo apt-get install nodejs",
     "rg": "sudo apt-get install ripgrep",
@@ -280,25 +285,29 @@ BASE_TLS_CLIENTS = ("curl", "python", "requests", "pip", "docker")
 
 
 def core_names(member):
-    return GUEST_CORE_CHECKS if "guest_options" in member else CORE_CHECKS
+    used = member.get("admission") == "admitted" or member.get("admitted_at")
+    return CORE_CHECKS if "guest_options" in member or used else CORE_CHECKS + NEW_MACHINE_CHECKS
+
+
+def advice_names(member):
+    names, core = GUEST_ADVICE if "guest_options" in member else PLAIN_ADVICE, core_names(member)
+    return {key: name for key, name in names.items() if key not in core}
 
 
 def check_groups(member, checks):
-    guest = "guest_options" in member
-    required = GUEST_CORE_CHECKS + ("guest_tailnet",) if guest else CORE_CHECKS
+    required = core_names(member) + (("guest_tailnet",) if "guest_options" in member else ())
     core = {key: checks[key] for key in required if key in checks}
     tools = {**checks.get("R4", {}).get("tools", {}), **checks.get("R5", {}).get("tools", {})}
-    if guest:
-        tools.update(checks.get("tool_tls", {}))
-        tools.update({name: checks[key] for key, name in GUEST_ADVICE.items() if key in checks and key != "R4"})
+    tools.update(checks.get("tool_tls", {}))
+    tools.update({name: checks[key] for key, name in advice_names(member).items() if key in checks and name != "tools"})
     return core, tools
 
 
-def guest_advice(checks):
-    """One plain line for each part of a guest that does not work as delivered."""
+def advice(member, checks):
+    """One plain line for each part of a machine that does not work as delivered."""
     return [
         f"{name}: {checks[key].get('detail') or checks[key].get('reason')}"
-        for key, name in GUEST_ADVICE.items()
+        for key, name in advice_names(member).items()
         if key in checks and not checks[key].get("ok") and checks[key].get("reason") != "no_verified_route"
     ]
 
@@ -311,15 +320,15 @@ def guest_checks(manager, worker, row, route, *, observe_check=observe):
 
     window = "=main:dbr-r3"
     guest = "guest_options" in row["compute"]
-    if guest:
-        observe_check = advisory(observe_check)
+    noted = advisory(observe_check, "guest_program" if guest else "machine_program")
+    if "R6" in advice_names(row["compute"]):
+        observe_check = noted
 
     def pane_shows_nonce():
         return nonce in command(["tmux", "capture-pane", "-p", "-t", window])
 
     def tmux():
-        if guest:
-            require(command(["sh", "-c", "command -v tmux || true"]), ATTACH_NEEDS_TMUX)
+        require(command(["sh", "-c", "command -v tmux || true"]), attach_needs_tmux(guest))
         command(["sh", "-lc", "tmux has-session -t =main 2>/dev/null || tmux new-session -d -s main"])
         # Workload evidence: a pane in session main prints the nonce; it must survive two attach/detach cycles.
         command(["tmux", "kill-window", "-t", window], check=False)
@@ -377,11 +386,8 @@ def guest_checks(manager, worker, row, route, *, observe_check=observe):
     def require_tools(names):
         require(tools.get("manifest") is True, "Snapshot manifest unverified in the SSH session.")
         bad = [name for name in names if not results[name]["ok"]]
-        if guest:
-            require(
-                not bad, "Missing or not usable in the guest: " + ", ".join(bad) + ". The lease works without them."
-            )
-        require(not bad, "Tools missing, replaced or unusable: " + ",".join(bad))
+        place = "in the guest" if guest else "on the machine"
+        require(not bad, f"Missing or not usable {place}: {', '.join(bad)}. The lease works without them.")
 
     def network():
         try:
@@ -397,13 +403,13 @@ def guest_checks(manager, worker, row, route, *, observe_check=observe):
             reply = command(["sh", "-c", NETWORK_PROGRAM]).split()
             require(reply[:1] == ["200"] and reply[1:2] == ["200"], "Proxy traversal unverified.")
 
-    checks = {"R3": observe_check(tmux)}
-    inventoried = observe_check(inventory)
+    checks = {"R3": noted(tmux)}
+    inventoried = noted(inventory)
     results = {name: tool_result(name) for name in R4_TOOLS + R5_TOOLS}
     base = GUEST_BASE_TOOLS if guest else R4_TOOLS
     for key, names, required, observer in (
-        ("R4", R4_TOOLS, base, observe_check),
-        ("R5", R5_TOOLS, R5_TOOLS, observe if guest else observe_check),
+        ("R4", R4_TOOLS, base, noted),
+        ("R5", R5_TOOLS, R5_TOOLS, observe if guest else noted),
     ):
 
         def check_required(names=required):
@@ -419,8 +425,12 @@ def guest_checks(manager, worker, row, route, *, observe_check=observe):
     return checks
 
 
-ATTACH_NEEDS_TMUX = "Attach needs tmux in the guest: sudo apt-get install tmux. compute ssh works without it."
-# `compute attach` on a guest: its session can be gone after a restart, and tmux after an apt remove.
+def attach_needs_tmux(guest):
+    where = "in the guest: sudo apt-get install tmux" if guest else "on the machine"
+    return f"Attach needs tmux {where}. compute ssh works without it."
+
+
+# `compute attach`: the session can be gone after a restart, and tmux because the user removed it.
 ATTACH_PROGRAM = """command -v tmux >/dev/null || { echo "$1" >&2; exit 127; }
 tmux has-session -t =main 2>/dev/null || tmux new-session -d -s main
 exec tmux attach-session -t =main"""
@@ -581,8 +591,9 @@ def derive(manager, worker, row):
         attach_argv=None,
         admission=member.get("admission"),
     )
+    out["advice"] = advice(member, checks)
     if "guest_options" in member:
-        out.update(guest_end=member.get("guest_end"), advice=guest_advice(checks))
+        out["guest_end"] = member.get("guest_end")
     if member.get("replaced"):
         out.update(state="replaced", reason="environment_replaced", next_argv=pre + ["down", worker])
         return out
@@ -2027,9 +2038,7 @@ def attach_or_run(manager, worker, member, grant, route, args):
     guest = "guest_options" in member
     command = args.remote_command
     if attach:
-        command = ["tmux", "attach-session", "-t", "=main"]
-        if guest:
-            command = ["sh", "-c", ATTACH_PROGRAM, "_", ATTACH_NEEDS_TMUX]
+        command = ["sh", "-c", ATTACH_PROGRAM, "_", attach_needs_tmux(guest)]
     # R2 hook (compute_calls): a caller without a terminal passes a runner in args.capture. It gets this session's
     # OpenSSH argv and environment, runs the one process with bounded memory and no inherited stdin, and the
     # finished process is left in args.completed. The CLI never sets args.capture. Both run inside the authority
