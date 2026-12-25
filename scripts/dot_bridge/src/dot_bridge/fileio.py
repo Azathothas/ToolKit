@@ -3,10 +3,9 @@
 
 `atomic_replace` is the only rename: on Windows a reader, an indexer or Defender that
 holds the target without FILE_SHARE_DELETE makes `os.replace` fail with a sharing
-violation (WinError 5, 32 or 33) for a moment, so it retries those, bounded. A virus scan
-of a new file took longer than 3 seconds in practice. Any other error, and every error on
-POSIX, is raised at once. Code that also runs without this package has its own short loop:
-upgrade_install.rename, user_scheduler.atomic and documentation.reconcile.
+violation (WinError 5, 32 or 33) for a moment, so it retries those, bounded. Any other
+error, and every error on POSIX, is raised at once. Code that also runs without this package
+has its own short loop: upgrade_install.rename, user_scheduler.atomic and documentation.reconcile.
 
 `restrict_to_owner` is what chmod 0600 means on Windows, where chmod only toggles the
 read-only bit: a protected DACL that grants the current user alone full control, so
@@ -21,7 +20,8 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-REPLACE_ATTEMPTS = 20
+# About 3 s. State files are written under locks such as team.lock, where other sessions wait at most 5 s.
+REPLACE_ATTEMPTS = 11
 REPLACE_BACKOFF_SECONDS = 0.05
 # ERROR_ACCESS_DENIED (a pending delete or an open handle), ERROR_SHARING_VIOLATION,
 # ERROR_LOCK_VIOLATION: all transient while another process holds the file.
@@ -51,7 +51,7 @@ def atomic_replace(
     attempts: int = REPLACE_ATTEMPTS,
     before_replace: Callable[[], None] | None = None,
 ) -> None:
-    """os.replace that rides out a Windows sharing violation, at most `attempts` tries (~10 s)."""
+    """os.replace that rides out a Windows sharing violation, at most `attempts` tries (~3 s)."""
 
     def replace():
         if before_replace is not None:
@@ -67,6 +67,7 @@ def atomic_write_bytes(
     *,
     private: bool = False,
     mode: int | None = None,
+    attempts: int = REPLACE_ATTEMPTS,
     before_replace: Callable[[], None] | None = None,
 ) -> bool | None:
     """Write via a temp file in the same folder, then `atomic_replace`.
@@ -88,10 +89,7 @@ def atomic_write_bytes(
             os.chmod(tmp_path, mode)
         if private:
             restricted = restrict_to_owner(tmp_path)
-        if before_replace is None:
-            atomic_replace(tmp_path, path)
-        else:
-            atomic_replace(tmp_path, path, before_replace=before_replace)
+        atomic_replace(tmp_path, path, attempts=attempts, before_replace=before_replace)
     finally:
         if tmp_path.exists():
             try:

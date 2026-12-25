@@ -19,11 +19,11 @@ from .agent_spec import DEFAULT_MODEL, SKILL_PATH, skill_stamp
 from .analytics import _ensure_private_dir
 from .documentation import LEGACY, LEGACY_HINT, bundle, reconcile
 from .errors import ValidationError
+from .fileio import atomic_write_bytes
 from .gateway import _port_free, _reusable_token
 from .install_mcp import (
     DEFAULT_STARTUP_TIMEOUT_SEC,
     DEFAULT_TOOL_TIMEOUT_SEC,
-    _atomic_write_text,
     build_model_provider_entry,
     launcher_command,
 )
@@ -87,6 +87,12 @@ def _ssh_arguments(config: str | None, port: int | None, options) -> list[str]:
     return out
 
 
+def _atomic_write_text(path: Path, text: str) -> None:
+    # A virus scan of a new token or key can take longer than the 3 seconds that state files wait. Only this
+    # target's own lock is held here, so a wait of about 10 seconds delays no other session.
+    atomic_write_bytes(path, text.encode("utf-8"), mode=0o600, attempts=20)
+
+
 def _prepare(path: Path) -> bool:
     _ensure_private_dir(path.parent)
     with FileLock(str(path) + ".lock", timeout=10):
@@ -96,7 +102,7 @@ def _prepare(path: Path) -> bool:
             if not _reusable_token(path):
                 raise ValidationError("Existing remote token is invalid. Choose a different port.")
             return False
-        _atomic_write_text(path, secrets.token_hex(32), mode=0o600)
+        _atomic_write_text(path, secrets.token_hex(32))
         return True
 
 
@@ -266,10 +272,10 @@ def _prepare_tls(directory: Path):
                         "server.pem",
                     )
                     for name in names:
-                        _atomic_write_text(directory / name, (Path(tmp) / name).read_text(), mode=0o600)
+                        _atomic_write_text(directory / name, (Path(tmp) / name).read_text())
         except (OSError, subprocess.SubprocessError) as exc:
             raise ValidationError("TLS setup needs local OpenSSL with -addext support.") from exc
-        _atomic_write_text(directory / "relay.py", inspect.getsource(_relay) + "\n_relay()\n", mode=0o600)
+        _atomic_write_text(directory / "relay.py", inspect.getsource(_relay) + "\n_relay()\n")
 
 
 def _install_remote(

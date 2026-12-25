@@ -7,7 +7,16 @@ import time
 
 import pytest
 
-from dot_bridge import cloud_worker_env, documentation, fileio, fleet, upgrade_install, user_scheduler
+from dot_bridge import (
+    agents,
+    cloud_worker_env,
+    documentation,
+    fileio,
+    fleet,
+    remote_mcp,
+    upgrade_install,
+    user_scheduler,
+)
 
 pytestmark = pytest.mark.skipif(os.name != "nt", reason="Windows sharing semantics")
 
@@ -72,16 +81,38 @@ def test_installer_pointer(tmp_path):
     assert path.read_text() == "new"
 
 
-def test_new_file_can_be_scanned_longer_than_three_seconds(tmp_path, monkeypatch):
-    waited = []
-    monkeypatch.setattr(fileio.time, "sleep", waited.append)
+@pytest.fixture
+def held(monkeypatch):
+    """Refuse every rename for the given number of simulated seconds."""
+    waited, limit = [], []
     replace = os.replace
 
     def busy(source, target):
-        if sum(waited) < 5:
+        if sum(waited) < limit[0]:
             raise PermissionError(13, "held", str(source), 32)
         replace(source, target)
 
-    monkeypatch.setattr(fileio.os, "replace", busy)
-    fileio.atomic_write_text(tmp_path / "token", "secret")
-    assert (tmp_path / "token").read_text() == "secret"
+    def hold(seconds):
+        limit.append(seconds)
+        monkeypatch.setattr(fileio.time, "sleep", waited.append)
+        monkeypatch.setattr(fileio.os, "replace", busy)
+        return waited
+
+    return hold
+
+
+def test_remote_token_can_be_scanned_longer_than_three_seconds(tmp_path, held):
+    held(5)
+    assert remote_mcp._prepare(tmp_path / "bridge/remote.token")
+    assert len((tmp_path / "bridge/remote.token").read_text()) == 64
+
+
+def test_held_worker_file_frees_the_shared_lock_before_other_sessions_give_up(tmp_path, held):
+    team = agents.AgentTeam(tmp_path, lambda: None, result_root=tmp_path)
+    try:
+        waited = held(3600)
+        with pytest.raises(PermissionError), team.lock:
+            fileio.atomic_write_text(team._path("job"), "{}")
+        assert 0 < sum(waited) < team.lock.timeout - 1
+    finally:
+        team.close()

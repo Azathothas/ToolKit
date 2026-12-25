@@ -141,7 +141,7 @@ def test_atomic_write_sets_the_mode_before_the_file_appears(tmp_path, monkeypatc
     chmods: list[tuple[str, int]] = []
     monkeypatch.setattr(fileio.os, "name", "posix")
     monkeypatch.setattr(fileio.os, "chmod", lambda p, m: chmods.append((str(p), m)))
-    monkeypatch.setattr(fileio, "atomic_replace", lambda a, b: chmods.append(("replace", 0)))
+    monkeypatch.setattr(fileio, "atomic_replace", lambda a, b, **_: chmods.append(("replace", 0)))
     fileio.atomic_write_bytes(tmp_path / "shim", b"#!/bin/sh\n", mode=0o755)
     assert chmods[0][1] == 0o755 and ".shim." in chmods[0][0] and chmods[1][0] == "replace"
 
