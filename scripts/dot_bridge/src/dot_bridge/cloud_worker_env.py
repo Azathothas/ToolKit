@@ -137,6 +137,40 @@ def require_compute_config(name):
     return name
 
 
+POOL_FILE = "cloud-pool.json"
+
+
+def own_pool(home, account):
+    """The numbered configurations that this profile made or selected. The others of an account can belong to the
+    machines of other people, so nothing takes one of them unless its name is given."""
+    try:
+        made = json.loads((home / ".dot_bridge" / POOL_FILE).read_text(encoding="utf8"))[account]
+        made = {ident for ident in made if isinstance(ident, str)}
+    except (OSError, ValueError, KeyError, TypeError):
+        made = set()
+    try:
+        return made | {read_selection(home)}
+    except (BridgeError, OSError, ValueError):
+        return made
+
+
+def remember_pool(home, account, ident):
+    """The caller holds the draft mutex of the account."""
+    path = home / ".dot_bridge" / POOL_FILE
+    try:
+        record = json.loads(path.read_text(encoding="utf8"))
+    except (OSError, ValueError):
+        record = {}
+    record = record if isinstance(record, dict) else {}
+    made = record.get(account) if isinstance(record.get(account), list) else []
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_text(path, json.dumps({**record, account: sorted({*made, ident})}))
+
+
+def owns_config(cfg, own):
+    return own is None or cfg.get("name") == CONFIG_NAME or bool({cfg.get("id"), cfg.get("name")} & own)
+
+
 def worker_config_name(name):
     return name == CONFIG_NAME or (
         isinstance(name, str) and re.fullmatch(r"(?:dot-bridge )?vm-pool [1-9][0-9]*", name) is not None
@@ -810,26 +844,41 @@ class ConfigService:
                 return out
         raise CloudEnvConfigError("Cloud configuration listing was incomplete. Retry the lookup.")
 
-    def draft_candidates(self, home=None, configs=None):
-        """Only current, private bridge configurations qualify for standalone drafts."""
+    def draft_candidates(self, home=None, configs=None, own=None, wanted=None):
+        """Only current, private bridge configurations qualify for standalone drafts: `wanted` alone if it is given,
+        else those that `own` says are of this profile."""
         spec = build_spec()
-        candidates = []
+        candidates, others = [], []
         occupied = False
         for cfg in self.list() if configs is None else configs:
             name = cfg.get("name")
             ident = cfg.get("id")
             if not worker_config_name(name) or (home and name == CONFIG_NAME and _snapshot_pending(home).exists()):
                 continue
+            if wanted and name != wanted:
+                continue
             if isinstance(ident, str) and _CONFIG_ID.fullmatch(ident) and all(_worker_checks(cfg, spec).values()):
-                if _field(cfg, "draft") is not None:
+                taken = _field(cfg, "draft") is not None
+                if not wanted and not owns_config(cfg, own):
+                    others += [] if taken else [repr(name)]
+                elif taken:
                     occupied = True
-                    continue
-                candidates.append((name != CONFIG_NAME, name, ident))
-        if not candidates and occupied:
-            raise CloudEnvBusyError("All verified configurations have drafts.", retry_after=120)
-        if not candidates:
-            raise CloudEnvConfigError("No verified owned worker configuration. Check cloudenv verify or update.")
-        return [ident for _, _, ident in sorted(candidates)]
+                else:
+                    candidates.append((name != CONFIG_NAME, name, ident))
+        if candidates:
+            return [ident for _, _, ident in sorted(candidates)]
+        left = ""
+        if others:
+            left = f" Free, but not made by this profile: {', '.join(sorted(others))}."
+            left += " Only env start --draft --config-name takes one of them."
+        if occupied:
+            what = (
+                f"The configuration {wanted!r} has a draft." if wanted else "All verified configurations have drafts."
+            )
+            raise CloudEnvBusyError(what + left, retry_after=120)
+        if wanted:
+            raise CloudEnvConfigError(f"No verified worker configuration of yours is named {wanted!r}.")
+        raise CloudEnvConfigError("No verified owned worker configuration. Check cloudenv verify or update." + left)
 
     def find_named(self, name: str = CONFIG_NAME) -> list[dict[str, Any]]:
         """Configs with this exact name that this account owns."""
@@ -1094,7 +1143,7 @@ def _worker_checks(cfg, spec):
 _BRIDGE_NAME = re.compile(r"dot-bridge [a-z-]+(?: [a-z-]+)*(?: [1-9][0-9]{0,3})?")
 
 
-def draft_refusal(configs, home, retry, busy_until):
+def draft_refusal(configs, home, retry, busy_until, own=None):
     """Why no draft can start: what to wait for or stop first, then the free bridge configurations not used here.
 
     busy_until(config_id) names what holds a configuration, or None. This never selects a configuration.
@@ -1135,9 +1184,11 @@ def draft_refusal(configs, home, retry, busy_until):
             reason = "not ready"
         elif not all(checks.values()):
             reason = "changed access, network or secret settings"
+        elif not owns_config(cfg, own):
+            reason = "not made by this profile, so only env start --draft --config-name takes it"
         else:
             reason = None
-        numbered |= current and name != CONFIG_NAME and worker_config_name(name)
+        numbered |= current and name != CONFIG_NAME and worker_config_name(name) and owns_config(cfg, own)
         held = busy_until(cfg["id"]) or ("until its open draft ends" if _field(cfg, "draft") is not None else None)
         if reason is None:
             busy.append(f"{name!r} ({held or 'refused or released a moment ago'})")
@@ -2745,6 +2796,8 @@ def _cloudenv_command(
                     number += 1
                 name = f"{POOL_PREFIX} {number}"
                 created.append(service.create(replace(spec, name=name)))
+                if isinstance(ident := created[-1].get("id"), str):
+                    remember_pool(home, root.name, ident)
                 names.add(name)
         if wait:
             for cfg in created:

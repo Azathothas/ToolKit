@@ -11,9 +11,21 @@ from test_w3_c import Compute, FakeBackend
 from dot_bridge import cloud_worker_env as cloud
 from dot_bridge import env_access as env
 from dot_bridge.container_lock import ContainerLock, compute_root
-from dot_bridge.errors import CloudEnvBusyError
+from dot_bridge.errors import CloudEnvBusyError, ValidationError
 
 POOL_ADD = "dot_bridge cloudenv pool add 1"
+
+
+@pytest.fixture(autouse=True)
+def made_here(request, monkeypatch):
+    """This profile made every configuration of these tests. Those about the others of an account use the record."""
+    if "record" not in request.fixturenames:
+        monkeypatch.setattr(cloud, "own_pool", lambda home, account: None)
+
+
+@pytest.fixture
+def record():
+    """The real record of what this profile made."""
 
 
 class Listed(Compute):
@@ -277,7 +289,7 @@ def test_compute_up_needs_no_listing_of_all_configurations(tmp_path, monkeypatch
     class Claimed(Exception):
         pass
 
-    def claim(self, pool, worker, row, root, candidates, configs=()):
+    def claim(self, pool, worker, row, root, candidates, configs=(), own=None):
         raise Claimed(candidates, configs)
 
     monkeypatch.setattr(cloud.ConfigService, "list", lambda *a, **k: pytest.fail("listed"))
@@ -287,3 +299,78 @@ def test_compute_up_needs_no_listing_of_all_configurations(tmp_path, monkeypatch
     with pytest.raises(Claimed) as claimed:
         manager._launch(None, "env-" + "a" * 32, row, compute_root(tmp_path, manager.asb), None)
     assert claimed.value.args == (["asenvcfg_compute1"], [])
+
+
+# --- numbered configurations of other people on the same account --------------------------------------------------
+
+THEIRS = "dot-bridge vm-pool 2"
+
+
+@pytest.mark.usefixtures("record")
+def test_a_draft_never_takes_a_configuration_that_this_profile_did_not_make(tmp_path):
+    """Two of these belong to machines of other people. The base took one as soon as the own one was busy."""
+    theirs = config(THEIRS, "theirs"), config("vm-pool 3", "theirs3")
+    manager = env.Environments(tmp_path, FakeBackend(), Listed(config(cloud.CONFIG_NAME, "main"), *theirs))
+    manager.start(draft=True)
+    text = refused(manager)
+    assert f"'{THEIRS}' (not made by this profile, so only env start --draft --config-name takes it)" in text
+    assert POOL_ADD in text  # Nothing of our own is numbered yet.
+    manager.asb.configs[0]["draft"] = {"id": "somebody"}
+    with pytest.raises(CloudEnvBusyError, match=f"Free, but not made by this profile: '{THEIRS}', 'vm-pool 3'."):
+        manager.start(draft=True)
+    assert manager.asb.drafts == 1
+
+
+@pytest.mark.usefixtures("record")
+def test_only_foreign_configurations_are_no_configuration(tmp_path):
+    manager = env.Environments(tmp_path, FakeBackend(), Listed(config(THEIRS, "theirs")))
+    with pytest.raises(cloud.CloudEnvConfigError, match="--config-name"):
+        manager.start(draft=True)
+    assert manager.asb.drafts == 0
+
+
+@pytest.mark.usefixtures("record")
+def test_a_named_configuration_is_taken_and_no_other_one(tmp_path):
+    manager = env.Environments(
+        tmp_path, FakeBackend(), Listed(config(cloud.CONFIG_NAME, "main"), config(THEIRS, "theirs"))
+    )
+    worker = manager.start(draft=True, config_name=THEIRS)["worker"]
+    assert manager.records()[worker]["environment_config_id"] == "asenvcfg_theirs"
+    assert f"Busy: '{THEIRS}'" in refused(manager, config_name=THEIRS)
+    with pytest.raises(cloud.CloudEnvConfigError, match="is named 'vm-pool 9'"):
+        manager.start(draft=True, config_name="vm-pool 9")
+    for name, draft in ((THEIRS, False), ("dot-bridge compute", True), ("private project", True)):
+        with pytest.raises(ValidationError, match="--config-name takes"):
+            manager.start(draft=draft, config_name=name)
+
+
+@pytest.mark.usefixtures("record")
+@pytest.mark.parametrize("how", ["pool add", "select the name", "select the id"])
+def test_what_this_profile_made_or_selected_is_its_own(tmp_path, how):
+    asb = Listed(config(cloud.CONFIG_NAME, "main"), config(THEIRS, "two"))
+    manager = env.Environments(tmp_path, FakeBackend(), asb)
+    if how == "pool add":
+        cloud.cloudenv_command(asb, tmp_path, "pool", value=1)
+        mine = asb.configs[-1]["id"]
+        assert asb.configs[-1]["name"] == "dot-bridge vm-pool 3"
+    else:
+        mine = "asenvcfg_two"
+        cloud.write_selection(tmp_path, THEIRS if how == "select the name" else mine)
+    workers = [manager.start(draft=True)["worker"] for _ in range(2)]
+    assert [manager.records()[worker]["environment_config_id"] for worker in workers] == ["asenvcfg_main", mine]
+    refused(manager)
+
+
+@pytest.mark.usefixtures("record")
+@pytest.mark.parametrize("text", ["", "[]", "{", '{"x": 1}'])
+def test_a_damaged_record_owns_nothing_and_is_written_again(tmp_path, text):
+    asb = Listed(config(cloud.CONFIG_NAME, "main"))
+    account = compute_root(tmp_path, asb).name
+    path = tmp_path / ".dot_bridge" / cloud.POOL_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    assert cloud.own_pool(tmp_path, account) == {None}
+    cloud.remember_pool(tmp_path, account, "asenvcfg_new")
+    cloud.remember_pool(tmp_path, account, "asenvcfg_new")
+    assert cloud.own_pool(tmp_path, account) == {None, "asenvcfg_new"}
+    assert cloud.own_pool(tmp_path, "another account") == {None}

@@ -1773,7 +1773,7 @@ class Environments:
                 return False
         return True
 
-    def _claim(self, pool, worker, row, root, candidates, configs=()):
+    def _claim(self, pool, worker, row, root, candidates, configs=(), own=None):
         from .cloud_worker_env import draft_refusal
 
         # Inventory may need a network request. The atomic compute claim below
@@ -1855,7 +1855,7 @@ class Environments:
                 return self._busy_until(config, rows, root, row.get("owner"))
 
             if configs:
-                text = draft_refusal(configs, self.home, retry, until)
+                text = draft_refusal(configs, self.home, retry, until, own)
             else:
                 # A fork or a snapshot build has one slot. A session is not told whose lease holds it.
                 local = row.get("owner") is None and "setup_owner" not in row
@@ -1895,9 +1895,9 @@ class Environments:
             return "its reservation record is unreadable, run dot_bridge doctor"
         return f"cooling down for {math.ceil(left)} s" if left else None
 
-    def _launch(self, pool, worker, row, root, cancel):
+    def _launch(self, pool, worker, row, root, cancel, config_name=None):
         from .asb import rejected_before_commit
-        from .cloud_worker_env import ConfigService
+        from .cloud_worker_env import ConfigService, own_pool
 
         draft = row["mode"] == "draft"
         rejected = set()
@@ -1905,14 +1905,19 @@ class Environments:
             free_ended(self, row["compute"]["publication"]["config"])
         while True:
             with draft_mutex(root) if draft else nullcontext():
-                configs, candidates = [], [None]
+                configs, candidates, own = [], [None], None
                 if "compute" in row:
                     candidates = [row["compute"]["publication"]["config"]]
                 elif draft:
                     service = ConfigService(self.asb)
                     configs = service.list()
-                    candidates = [c for c in service.draft_candidates(self.home, configs) if c not in rejected]
-                slot = self._claim(pool, worker, row, root, candidates, configs)
+                    if config_name is None:
+                        own = own_pool(self.home, root.name)
+                    else:
+                        configs = [cfg for cfg in configs if cfg.get("name") == config_name]
+                    found = service.draft_candidates(self.home, configs, own, config_name)
+                    candidates = [c for c in found if c not in rejected]
+                slot = self._claim(pool, worker, row, root, candidates, configs, own)
             try:
                 if cancel and cancel.is_set():
                     raise BridgeError("Environment startup cancelled.", code="cancelled")
@@ -2023,9 +2028,17 @@ class Environments:
         transferable=False,
         compute_config=None,
         compute_request=None,
+        config_name=None,
     ):
         from .worker_plane import WorkerPool
 
+        if config_name is not None:
+            from .cloud_worker_env import CONFIG_NAME, POOL_PREFIX, worker_config_name
+
+            if not draft or not worker_config_name(config_name):
+                raise ValidationError(
+                    f"--config-name takes {CONFIG_NAME!r} or '{POOL_PREFIX} N', together with --draft."
+                )
         if compute_config is not None:
             from .cloud_worker_env import require_compute_config
 
@@ -2095,7 +2108,7 @@ class Environments:
             with self._operation(worker):
                 failure = None
                 try:
-                    slot, verified = self._launch(pool, worker, row, root, cancel)
+                    slot, verified = self._launch(pool, worker, row, root, cancel, config_name)
                     try:
                         from .compute_admission import authority_check
 
@@ -3697,6 +3710,12 @@ def add_env_commands(envsub, sub_globals):
         "configuration (draft slot). Stop it with env stop.",
     )
     start.add_argument(
+        "--config-name",
+        metavar="NAME",
+        help="With --draft, take exactly this worker configuration. Without it a start takes 'dot-bridge cloud "
+        "worker' or a numbered configuration that this profile made or selected, never another one of the account.",
+    )
+    start.add_argument(
         "--allow-adoption",
         action="store_true",
         help="Let a local stdio session take ownership with env_start(adopt_worker=HANDLE).",
@@ -3730,7 +3749,12 @@ def add_env_commands(envsub, sub_globals):
 def env_command(args, home, backend, asb):
     env = Environments(home, backend, asb)
     if args.env_verb == "start":
-        return env.start(draft=args.draft, proxy=args.proxy, transferable=getattr(args, "allow_adoption", False))
+        return env.start(
+            draft=args.draft,
+            proxy=args.proxy,
+            transferable=getattr(args, "allow_adoption", False),
+            config_name=getattr(args, "config_name", None),
+        )
     if args.env_verb == "preflight":
         return executor_preflight(home, backend, asb, target=args.target, worker=args.worker)
     if args.env_verb == "stop":

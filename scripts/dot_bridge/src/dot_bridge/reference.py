@@ -2345,6 +2345,8 @@ Ordinary text never triggers a control action. Workspace execution requires a dy
 
 Use single-link rooted inputs. Verify legacy ownership before adoption. Check registry_incomplete on list and wait:
 it means some worker records could not be read, registry_note counts them, and the files are kept for recovery.
+`env start --draft` takes 'dot-bridge cloud worker', or a numbered one that this profile made or selected. The others
+of the account can belong to machines of other people. Only `env start --draft --config-name NAME` takes one of them.
 The bridge silently skips records without an owner principal and records owned by another principal.
 For check_delivery, inspect the original submission before retrying. Fleet keeps unresolved briefs and reports
 teardown_error when cleanup fails.
