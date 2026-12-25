@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=871d761736ace65063459598c4712573927fdce3a5642d9538ac400cbbcf61ec -->
+<!-- bridge-sha256: PinnedSha256=775d4a8b6d76368414816dea349ddbb92840e53373e8b43e6f174d38f7e3950c -->
 
 # dot-bridge-operator
 
@@ -435,7 +435,7 @@ dot_bridge fleet run docs --brief brief.md
 | `--brief FILE` | `required` | `UTF-8 instructions.` |
 | `--account ACCOUNT` | `optional` | `Profile whose profile gateway the fleet session uses: a cg_profile name or an absolute profile home. Keep it for the life of the fleet session.` |
 | `--effort EFFORT` | `optional, default xhigh` | `Reasoning effort, if the model offers it.` |
-| `--model MODEL` | `optional, default gpt-6.3-astra` | `Select the worker model.` |
+| `--model MODEL` | `optional, default gpt-6.2-astra` | `Select the worker model.` |
 | `--out OUT` | `optional` | `Checkpoint and report directory. Defaults to the working directory.` |
 | `--skip-git-repo-check` | `optional` | `Explicitly allow a non-repository working directory.` |
 | `--sandbox {read-only,workspace-write}` | `optional` | `Override the profile sandbox for the working directory. --out only selects report paths.` |
