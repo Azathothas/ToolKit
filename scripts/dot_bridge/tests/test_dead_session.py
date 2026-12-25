@@ -84,3 +84,30 @@ def test_a_client_that_vanished_frees_its_port_within_a_minute(tmp_path):
             if process is not None:
                 process.kill()
                 process.wait()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux") or not Path("/usr/sbin/sshd").is_file(), reason="Needs sshd.")
+@pytest.mark.parametrize("machine", ["plain", "guest"])
+def test_60_logins_at_the_same_moment_all_get_an_answer(tmp_path, machine):
+    """OpenSSH's default drops some of them as soon as 10 have not finished."""
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(tmp_path / "host")], check=True)
+    port, config = free_port(), tmp_path / "sshd_config"
+    lines = [line for line in settings(machine) if not line.startswith("PerSourcePenalty")]
+    own = [f"Port {port}", "ListenAddress 127.0.0.1", f"HostKey {tmp_path}/host", "PidFile none"]
+    config.write_text("\n".join([*lines, *own]) + "\n")
+    with (tmp_path / "log").open("wb") as log:
+        server = subprocess.Popen(["/usr/sbin/sshd", "-D", "-e", "-f", str(config)], stderr=log)
+    waiting = []
+    try:
+        assert until(lambda: listens(port), 10)
+        for _ in range(60):
+            waiting.append(socket.create_connection(("127.0.0.1", port), 10))
+        answers = [sock.recv(8) for sock in waiting]
+        assert answers == [b"SSH-2.0-"] * 60, f"{60 - answers.count(b'SSH-2.0-')} of 60 were dropped"
+    finally:
+        for sock in waiting:
+            sock.close()
+        server.terminate()
+        server.wait(10)
+    shown = subprocess.run(["/usr/sbin/sshd", "-T", "-f", str(config)], capture_output=True, text=True).stdout
+    assert "maxsessions 100" in shown.splitlines()  # As many commands at once over one connection.

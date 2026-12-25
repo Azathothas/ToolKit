@@ -16,16 +16,16 @@ entries. An open item with entry references must name at least one unfinished en
 ## Counts
 
 ```text
-total 353  open 23  blocked 0  done 330
+total 354  open 23  blocked 0  done 331
 ```
 
 | priority | open | blocked | done | total |
 | --- | --- | --- | --- | --- |
 | P0 | 0 | 0 | 12 | 12 |
-| P1 | 5 | 0 | 126 | 131 |
+| P1 | 5 | 0 | 127 | 132 |
 | P2 | 11 | 0 | 153 | 164 |
 | P3 | 7 | 0 | 39 | 46 |
-| **all** | **23** | **0** | **330** | **353** |
+| **all** | **23** | **0** | **331** | **354** |
 
 ---
 
@@ -179,6 +179,7 @@ total 353  open 23  blocked 0  done 330
 | TOOL-105 | P1 | M | done | Paused conversations accept each verified tool result once, and worker reset clocks are read in UTC | [`tooling.md`](tooling.md) |
 | TOOL-106 | P1 | M | done | Stamp 0.1.18: truthful help in released names, credit and usage diagnostics, duplicate-bind refusal, first recovery hits and history-backed worker threads (issue #152) | [`tooling.md`](tooling.md) |
 | TOOL-107 | P1 | L | done | Stamp 0.1.18 again with the stability repairs for the gateway, workers, installer and process stops | [`tooling.md`](tooling.md) |
+| TOOL-108 | P1 | L | done | Repair what the live check of 0.1.18 found: the default model (issue #189), sign-in renewals that were cut off (issue #188) and calls that shared a connection | [`tooling.md`](tooling.md) |
 | WSL-01 | P0 | S | done | `New -Command` must propagate the inner exit code | [`wsl-ephemeral.md`](wsl-ephemeral.md) |
 | WSL-02 | P1 | M | done | Carry the image's OCI configuration into the distro | [`wsl-ephemeral.md`](wsl-ephemeral.md) |
 | WSL-03 | P1 | S | done | Pass `--platform` to pull and create | [`wsl-ephemeral.md`](wsl-ephemeral.md) |

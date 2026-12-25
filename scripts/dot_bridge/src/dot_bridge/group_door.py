@@ -243,7 +243,7 @@ def key(name):
 
 def ssh_config(text):
     """At the start of the user's own file, so that no `Host *` there takes the user or the pinned host key from a
-    machine of the group. A name that leads somewhere in the user's file stays the user's. Without a text: out with it."""
+    machine of the group. A name that leads somewhere in the user's file stays the user's. None: out with it."""
     folder = Path.home() / ".ssh"
     folder.mkdir(mode=0o700, exist_ok=True)
     config, own = folder / "config", folder / "dot-bridge-group.conf"

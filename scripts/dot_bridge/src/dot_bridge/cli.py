@@ -693,15 +693,24 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
                 "-N", dest="no_command", action="store_true", help="Run no command, only forward ports."
             )
         session.add_argument(
-            "--route", choices=(*routes, "rendezvous"), default="auto", help="Select a verified SSH route."
+            "--route",
+            choices=(*routes, "platform", "rendezvous"),
+            default="auto",
+            help="Select an SSH route. auto takes the portal, and the platform's own tunnel if the portal is slow or "
+            "fails, then the tailnet.",
         )
     proxy = compute_actions.add_parser(
         "proxy",
         parents=[sub_globals],
-        help="OpenSSH ProxyCommand for the lease owner portal or the optional rendezvous route.",
+        help="OpenSSH ProxyCommand for a lease: the owner portal, the platform's own tunnel or the rendezvous route.",
     )
     proxy.add_argument("--host", action="store_true", help="Select the certified container listener.")
-    proxy.add_argument("--route", choices=("portal", "rendezvous"), default="portal")
+    proxy.add_argument(
+        "--route",
+        choices=("auto", "portal", "platform", "rendezvous"),
+        default="auto",
+        help="auto takes the portal, and the platform's own tunnel if the portal is slow or fails.",
+    )
     proxy.add_argument("--share", metavar="WHO", help="Carry the login of a receiver of compute share.")
     proxy.add_argument("handle", help=f"{lease_help} HANDLE.dbr and NAME.dbr work too.")
     known = compute_actions.add_parser(
@@ -716,7 +725,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         help="Print an ssh_config stanza so ssh, scp and rsync reach a lease as NAME.dbr or HANDLE.dbr. Once is "
         "enough: later leases need no new stanza.",
     )
-    ssh_config_parser.add_argument("--route", choices=(*routes, "rendezvous"), default="auto")
+    ssh_config_parser.add_argument("--route", choices=(*routes, "platform", "rendezvous"), default="auto")
     ssh_config_parser.add_argument("--output", type=Path, help="Write an owner-only OpenSSH config file.")
     inventory_parser = compute_actions.add_parser(
         "ls",
@@ -854,6 +863,14 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         help="Only for a container that lost its internet with its tailnet node: start it again without that node. "
         "This ends every program in it.",
     )
+    connections_parser = compute_actions.add_parser(
+        "connections",
+        parents=[sub_globals],
+        help="Switch the SSH connections to all leases of this profile off or on, for example for a new sign-in.",
+        description="off ends the open ones and keeps new ones away until you say on. A client that keeps its "
+        "connection then comes back by itself. Other profiles go on, and the lease timer too.",
+    )
+    connections_parser.add_argument("connections_action", choices=("off", "on", "status"))
     autostart_parser = compute_actions.add_parser(
         "autostart",
         parents=[sub_globals],
@@ -3478,6 +3495,11 @@ def main(argv: list[str] | None = None) -> int:
         ):
             return _run_tailnet(args, pctx, None)
 
+        if args.command == "compute" and args.compute_action == "connections":
+            from .compute_switch import command as switch_connections
+
+            _emit(switch_connections(pctx.codex_home, args.connections_action), as_json=args.as_json)
+            return 0
         if args.command == "compute" and args.compute_action == "autostart":
             from .compute_autostart import command as autostart_command
 

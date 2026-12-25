@@ -207,6 +207,7 @@ OWNERS = {
             "compute": "compute ls --offline",
             "compute up": "compute up dev --ttl 2h --json",
             "compute autostart": "compute autostart status --json",
+            "compute connections": "compute connections status --json",
             "compute guest-up": "compute guest-up HANDLE ident",
             "compute ssh": "compute ssh HANDLE -- id -un",
             "compute attach": "compute attach HANDLE",

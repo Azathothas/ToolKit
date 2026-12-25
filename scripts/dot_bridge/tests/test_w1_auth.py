@@ -126,7 +126,8 @@ def test_h04_cutoff_limits_rpc_and_desktop_poll(tmp_path, monkeypatch, elapsed):
     monkeypatch.setattr(auth, "run_app_server_rpc", rpc)
     with request_deadline(11), pytest.raises(BridgeError) as err:
         mgr._refresh_strategies(previous, "unauthorized_recovery")
-    assert waits == [1.0] and clock[0] <= max(11.0, 10.0 + elapsed)
+    # The cut-off starts no further step. A program that was started keeps its own time, or its new key is lost.
+    assert waits == [15.0] and clock[0] <= max(11.0, 10.0 + elapsed)
     assert err.value.status_code == 504
 
 

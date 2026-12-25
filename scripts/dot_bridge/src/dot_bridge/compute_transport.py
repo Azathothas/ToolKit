@@ -2,7 +2,8 @@
 
 For the default transport, OpenSSH starts `dot_bridge compute proxy HANDLE` as its
 ProxyCommand; that process opens one portal WebSocket and copies bytes between it and its own stdio. The
-tailnet route connects directly to a certified enrolled guest. The exec-tunnel route remains reserved.
+tailnet route connects directly to a certified enrolled guest. The exec-tunnel route remains reserved. The platform
+route (compute_platform) needs no certification in advance and comes after these.
 """
 
 import os

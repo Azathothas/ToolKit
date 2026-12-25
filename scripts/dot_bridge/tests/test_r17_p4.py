@@ -79,9 +79,12 @@ def account(tmp_path, monkeypatch):
 
     from test_cloud_worker_env import ready_config
 
+    from dot_bridge import cloud_worker_env
     from dot_bridge.cloud_worker_env import POOL_PREFIX
 
     monkeypatch.setattr(Path, "home", lambda: tmp_path / "user")
+    # This profile made its numbered configurations (test_draft_slot_refusal has the others of an account).
+    monkeypatch.setattr(cloud_worker_env, "own_pool", lambda home, account: None)
     monkeypatch.setenv("DOT_BRIDGE_CLOUD_ENV_CONFIG", "base")
     upstream = Compute()
     upstream.auth = SimpleNamespace(read=lambda **kw: SimpleNamespace(account_id="account-example"))

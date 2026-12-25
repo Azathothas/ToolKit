@@ -93,6 +93,7 @@ RULES = {
     "restart": _present,
     "stopped_since": _present,
     "host_route": lambda mine, theirs, before: mine,
+    "platform": _latest("at"),
     "deadline_warnings": lambda mine, theirs, before: {
         **(theirs if isinstance(theirs, dict) else {}),
         **(mine if isinstance(mine, dict) else {}),

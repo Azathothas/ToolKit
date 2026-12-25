@@ -14,7 +14,7 @@ from pathlib import Path
 
 from filelock import Timeout
 
-from . import compute_autostart, compute_machine
+from . import compute_autostart, compute_machine, compute_switch
 from .compute_draft import (
     check_row,
     create_unconfirmed,
@@ -859,6 +859,8 @@ def reap_running(manager, worker, *, dry_run):
 
 
 def projection(home, worker, row):
+    from .compute_platform import shown_routes
+    from .compute_platform import warnings as route_warnings
     from .compute_session import alias_of
     from .slot_holders import holder as slot_holder
     from .slot_holders import lease_holds_slot
@@ -909,7 +911,10 @@ def projection(home, worker, row):
         from .direct_tailnet import report as road_report
 
         out["direct_tailnet"] = road_report(row)
-    if found := compute_machine.warnings(out["machine"], out["name"] or worker):
+    out["routes"] = shown_routes(member)
+    if compute_switch.is_off(home):
+        out["warning"] = " ".join(filter(None, (out.get("warning"), compute_switch.TEXT)))
+    if found := [*compute_machine.warnings(out["machine"], out["name"] or worker), *route_warnings(member, now)]:
         out["warning"] = " ".join(filter(None, (out.get("warning"), *found)))
     if work := holder(home / ".dot_bridge" / "env" / (worker + ".lock")):
         out["work"] = {**work, "since": utc(work["since"])}

@@ -443,6 +443,7 @@ FILES = {
         "H/dot_bridge_refresh.lock", "Setup and client", "auth", "Refresh coordination"
     ),
     "D/refresh-last.json": FileFamily("D/refresh-last.json", "Setup and client", "auth", "Refresh report"),
+    "D/refresh-open.json": FileFamily("D/refresh-open.json", "Setup and client", "auth", "Last started renewal"),
     "D/circuit-*.json": FileFamily("D/circuit-*.json", "Setup and client", "upstream", "Open circuit expiry"),
     "D/computer.json": FileFamily(
         "D/computer.json",
@@ -965,6 +966,9 @@ FILES = {
     "D/cloud_worker_env.json": FileFamily(
         "D/cloud_worker_env.json", "Workers and cloud", "cloud_worker_env", "Saved selection"
     ),
+    "D/cloud-pool.json": FileFamily(
+        "D/cloud-pool.json", "Workers and cloud", "cloud_worker_env", "Numbered configurations that this profile made"
+    ),
     "D/cloud-readiness.json": FileFamily(
         "D/cloud-readiness.json", "Workers and cloud", "capability_cache", "Last known configuration readiness"
     ),
@@ -990,8 +994,8 @@ FILES = {
     "D/env/env-{handle}.work": FileFamily(
         "D/env/env-{handle}.work", "Workers and cloud", "compute_record", "What the holder of a lease mutex does now"
     ),
-    "D/env/env-{handle}.{state|rendezvous}.lock": FileFamily(
-        "D/env/env-{handle}.{state|rendezvous}.lock",
+    "D/env/env-{handle}.{state|rendezvous|tunnel0-7}.lock": FileFamily(
+        "D/env/env-{handle}.{state|rendezvous|tunnel0-7}.lock",
         "Workers and cloud",
         "env_access",
         "Short lease mutexes for logins",
@@ -1017,6 +1021,12 @@ FILES = {
         "Workers and cloud",
         "compute_configurations",
         "One added configuration at a time",
+    ),
+    "D/tunnel/auth.json": FileFamily(
+        "D/tunnel/auth.json", "Workers and cloud", "compute_platform", "Access key for tunnels of the platform route"
+    ),
+    "D/compute-ssh/connections-off": FileFamily(
+        "D/compute-ssh/connections-off", "Workers and cloud", "compute_switch", "Present while connections are off"
     ),
     "D/compute-ssh/names.conf": FileFamily(
         "D/compute-ssh/names.conf", "Workers and cloud", "compute_session", "Lease names for compute ssh-config"

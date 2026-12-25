@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=fbbb08a1c5c241a303949956cb4ccadadb750051d1e4f48b10db3c08230e17fc -->
+<!-- bridge-sha256: PinnedSha256=9ac44ddc83cc4b2562d365cd51059ab7124c35a3e3bfbeed7324e91d4b3cfe8a -->
 
 # dot-bridge-cloud
 
@@ -597,7 +597,7 @@ dot_bridge compute ssh HANDLE -- id -un
 | `-R SPEC` | `optional, repeatable` | `Forward a port of the lease to this PC, as in ssh: PORT:HOST:HOSTPORT.` |
 | `-D SPEC` | `optional, repeatable` | `Open a local SOCKS port through the lease, as in ssh.` |
 | `-N` | `optional` | `Run no command, only forward ports.` |
-| `--route {auto,portal,tailnet,rendezvous}` | `optional, default auto` | `Select a verified SSH route.` |
+| `--route {auto,portal,tailnet,platform,rendezvous}` | `optional, default auto` | `Select an SSH route. auto takes the portal, and the platform's own tunnel if the portal is slow or fails, then the tailnet.` |
 
 ### compute attach
 
@@ -610,11 +610,11 @@ dot_bridge compute attach HANDLE
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `HANDLE` | `required` | `The name or the handle of a compute lease.` |
-| `--route {auto,portal,tailnet,rendezvous}` | `optional, default auto` | `Select a verified SSH route.` |
+| `--route {auto,portal,tailnet,platform,rendezvous}` | `optional, default auto` | `Select an SSH route. auto takes the portal, and the platform's own tunnel if the portal is slow or fails, then the tailnet.` |
 
 ### compute proxy
 
-`OpenSSH ProxyCommand for the lease owner portal or the optional rendezvous route.`
+`OpenSSH ProxyCommand for a lease: the owner portal, the platform's own tunnel or the rendezvous route.`
 
 ```sh
 dot_bridge compute proxy HANDLE.dbr
@@ -623,7 +623,7 @@ dot_bridge compute proxy HANDLE.dbr
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--host` | `optional` | `Select the certified container listener.` |
-| `--route {portal,rendezvous}` | `optional, default portal` | `route` |
+| `--route {auto,portal,platform,rendezvous}` | `optional, default auto` | `auto takes the portal, and the platform's own tunnel if the portal is slow or fails.` |
 | `--share WHO` | `optional` | `Carry the login of a receiver of compute share.` |
 | `HANDLE` | `required` | `The name or the handle of a compute lease. HANDLE.dbr and NAME.dbr work too.` |
 
@@ -649,7 +649,7 @@ dot_bridge compute ssh-config
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--route {auto,portal,tailnet,rendezvous}` | `optional, default auto` | `route` |
+| `--route {auto,portal,tailnet,platform,rendezvous}` | `optional, default auto` | `route` |
 | `--output OUTPUT` | `optional` | `Write an owner-only OpenSSH config file.` |
 
 ### compute ls
@@ -822,6 +822,18 @@ dot_bridge compute repair HANDLE --json
 | `--apply` | `optional` | `Restore the programs. Default: only show them.` |
 | `--restart` | `optional` | `Only for a container that lost its internet with its tailnet node: start it again without that node. This ends every program in it.` |
 
+### compute connections
+
+`Switch the SSH connections to all leases of this profile off or on, for example for a new sign-in.`
+
+```sh
+dot_bridge compute connections status --json
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `{off,on,status}` | `required` | `connections action` |
+
 ### compute autostart
 
 `Show, turn off or turn on the start of the lease timer after a sign-in or a crash.`
@@ -869,6 +881,7 @@ dot_bridge env start
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--draft` | `optional` | `Start a draft instead of a no-turn fork: a container with no thread on your worker configuration (or a numbered worker configuration). Bridge limit: one draft per configuration (draft slot). Stop it with env stop.` |
+| `--config-name NAME` | `optional` | `With --draft, take exactly this worker configuration. Without it a start takes 'dot-bridge cloud worker' or a numbered configuration that this profile made or selected, never another one of the account.` |
 | `--allow-adoption` | `optional` | `Let a local stdio session take ownership with env_start(adopt_worker=HANDLE).` |
 | `--proxy` | `optional` | `Install guest shell proxy and trusted CA settings.` |
 
