@@ -340,8 +340,9 @@ def test_a_calm_renewal_asks_one_program_and_never_the_service_itself(case, monk
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Only Windows has jobs.")
-def test_the_end_of_a_job_does_not_lose_the_new_key(case):  # noqa: F811
+def test_the_end_of_a_job_does_not_lose_the_new_key(case, monkeypatch):  # noqa: F811
     """The job forbids programs to leave it and ends all of them when it closes, as an app does that closes."""
+    monkeypatch.setenv("LOCALAPPDATA", case.env["LOCALAPPDATA"])
     if renewal._start_by_windows([sys.executable, "-c", "pass"]) is None:
         pytest.skip("This computer does not let a service of Windows start a process.")
     case.key(-10).tokens.delay = 5.0
