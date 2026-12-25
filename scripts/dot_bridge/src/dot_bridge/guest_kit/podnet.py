@@ -7,8 +7,10 @@ import ipaddress
 import json
 import os
 import re
+import socket
 import stat
 import tempfile
+import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -93,6 +95,19 @@ USER_RULES = b"""# Your own rules of this guest's network, one in each line. The
 """
 # Whether the guest was asked to join a tailnet. Only then does its router open a WARP session.
 ASKED = "tailnet-asked"
+# The direct road into the tailnet: the service's own node beside this container, an HTTP proxy that takes TCP only. The
+# file has the end of the tailnet's names, or `-`. The router blocks 100.64.0.0/10 and lifts that only for all private
+# nets together, so the other rules block those again. Loopback and link-local stay blocked in any case.
+ROAD, NODE = "tailnet-road", ("proxy", 8088)
+ROAD_RULES = """cidr:100.64.0.0/10=road
+cidr:0.0.0.0/8=reject
+cidr:10.0.0.0/8=reject
+cidr:168.63.129.16/32=reject
+cidr:172.16.0.0/12=reject
+cidr:192.0.0.0/24=reject
+cidr:192.168.0.0/16=reject
+cidr:224.0.0.0/3=reject
+"""
 
 
 def is_layered(digest):
@@ -116,7 +131,25 @@ def ask_tailnet(folder, answer):
     return before != (answer == "yes")
 
 
-def route(argv, run, via="out", state=None, *, tailscale=False, previous=False, layered=False):
+def road(folder, address=NODE, tries=5):
+    """(the node as a network of the router, its rules), or (None, ""). Without a node nothing listens there."""
+    try:
+        suffix = (folder / ROAD).read_text()
+    except FileNotFoundError:
+        return None, ""
+    for attempt in range(tries):
+        time.sleep(attempt and 1)
+        try:
+            host, port = socket.getaddrinfo(*address, socket.AF_INET, socket.SOCK_STREAM)[0][4]
+            socket.create_connection((host, port), timeout=2).close()
+        except OSError:
+            continue
+        names = f"domain:.{suffix}=road\n" if re.fullmatch(r"[a-z0-9.-]+\.ts\.net", suffix) else ""
+        return f"http://{host}:{port}", names + ROAD_RULES
+    return None, ""
+
+
+def route(argv, run, via="out", state=None, *, tailscale=False, previous=False, layered=False, node=None):
     """The route file. `previous` leaves out what the build before the current pin does not know; `layered` uses what
     only the builds after TRIAL_BUILDS know. The state folder of this guest is kept on its disk."""
     parser = argparse.ArgumentParser(allow_abbrev=False)
@@ -157,17 +190,20 @@ def route(argv, run, via="out", state=None, *, tailscale=False, previous=False, 
     if mtu > 9000:
         guest["tcp_buffer"] = 1048576
     networks, extra = {"out": "process"}, {}
+    if node or tailscale and not layered:
+        guest["rules"] = f"{run}/route.rules"
     if tailscale:
         networks["warp"] = "warp"
         if layered:
             guest["tailscale"] = "warp"
             extra["optional"] = {"warp": "out"}  # The router is ready at once. WARP joins later, and may fail.
-        else:
-            guest["rules"] = f"{run}/route.rules"
     elif via == "warp":
         # Four sessions: several flows together get faster, one flow stays on one session. `out` stays declared, so
         # it remains available.
         networks = {"warp": "warp" if previous else "warp:lanes=4", **networks}
+    if node:
+        networks["road"] = node
+        guest["default_blocks"] = "false"  # ROAD_RULES block again what this opens.
     if layered:
         guest["user_rules"] = str(run.parent / "user.rules")
     # The state folder keeps the WARP device (warp.json) and the middlebox leg record across restarts: no new
@@ -229,16 +265,18 @@ def prepare(run, argv, via, *, previous=False, waits=True, layered=False):
     A router with a WARP session that does not come up ends, and the guest would have no network. TRIAL marks a start
     with the way for Tailscale; the installer removes it once the router is ready. A marker that is still there means
     that such a start failed, so this one leaves that way out and the next one tries it again. A `layered` build needs
-    none of this: its WARP session is optional."""
+    none of this: its WARP session is optional. The direct road is left out in the same way, in every build."""
     waits = waits and not previous
     trial = run / TRIAL
-    tailscale = via == "out" and waits and (layered or not trial.exists()) and tailnet_asked(run.parent)
-    if layered:
-        trial.unlink(missing_ok=True)
-        if not (run.parent / "user.rules").exists():
-            atomic_data(run.parent, "user.rules", USER_RULES)
-    elif tailscale:
-        atomic_data(run, "route.rules", TAILSCALE_RULES.encode())
+    failed = trial.exists()
+    tailscale = via == "out" and waits and (layered or not failed) and tailnet_asked(run.parent)
+    node, rules = road(run.parent) if waits and not failed else (None, "")
+    if layered and not (run.parent / "user.rules").exists():
+        atomic_data(run.parent, "user.rules", USER_RULES)
+    if tailscale and not layered:
+        rules += TAILSCALE_RULES
+    if rules:
+        atomic_data(run, "route.rules", rules.encode())
         atomic_data(run, TRIAL, b"")
     else:
         trial.unlink(missing_ok=True)
@@ -246,7 +284,7 @@ def prepare(run, argv, via, *, previous=False, waits=True, layered=False):
     state.mkdir(mode=0o700, exist_ok=True)
     private_directory(state)
     cfg = run / "podnet-route.yml"
-    spec = route(argv, run, via, state, tailscale=tailscale, previous=previous, layered=layered)
+    spec = route(argv, run, via, state, tailscale=tailscale, previous=previous, layered=layered, node=node)
     atomic_data(run, cfg.name, block_yaml(spec).encode())
     if not waits:
         return ["route", "--config", str(cfg)]

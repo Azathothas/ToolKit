@@ -472,7 +472,10 @@ def setup(manager, worker, row, platform_key):
     from .compute_guest_tailnet import asked
 
     wish = "yes" if asked(manager, member) else "no"
-    data = seen(manager, worker, row, "up", *opts, DOT_BRIDGE_GUEST_TAILNET=wish)
+    from .direct_tailnet import names
+
+    road = {"DOT_BRIDGE_GUEST_ROAD": suffix} if (suffix := names(manager, row)) else {}
+    data = seen(manager, worker, row, "up", *opts, DOT_BRIDGE_GUEST_TAILNET=wish, **road)
     require(data["host_fingerprint"] != platform_key, "Guest host key matches the container.")
     check = seen(manager, worker, row)
     require(

@@ -82,6 +82,7 @@ def result(home, worker=None, *, state="observed", reason="lease_observed"):
         "machine": None,
         "restarted": None,
         "timer": None,
+        "direct_tailnet": None,
         "autostart": None,
         "checkpoint": None,
         "worker": None,
@@ -662,6 +663,12 @@ def maintain(manager, worker, row, *, now=None):
         ):
             step("checking the machine")
             plain = "guest_options" not in member
+            if not plain and (member.get("direct_tailnet") or {}).get("vpn"):
+                from .direct_tailnet import heal
+
+                if not time_for_repair():
+                    return False  # The timer has the time for it.
+                heal(manager, worker, row)  # Before the guest starts. A plain machine has it in its admission.
             if plain and member.get("restart") and not awaiting_commit(manager, member, now):
                 if not time_for_repair():
                     return False  # The timer has the time for it.
@@ -732,6 +739,10 @@ def maintain(manager, worker, row, *, now=None):
         return False
     if member.get("admission") == "admitted":
         compute_machine.observe(manager, worker, row)
+        if member.get("direct_tailnet"):
+            from .direct_tailnet import observe as observe_road
+
+            observe_road(manager, worker, row)
     if due <= now and (previous < deadline - checkpoint_margin(row) or previous + 300 <= now):
         try:
             step("copying the declared outputs")
@@ -881,6 +892,11 @@ def projection(home, worker, row):
         out["age_seconds"] = max(0, int(now - row["create_at"]))
     out.update(machine=compute_machine.report(member, now), restarted=compute_machine.restarts(member))
     out["autostart"] = compute_autostart.state(home)
+    out["direct_tailnet"] = {"state": "off"}
+    if member.get("direct_tailnet"):
+        from .direct_tailnet import report as road_report
+
+        out["direct_tailnet"] = road_report(row)
     if found := compute_machine.warnings(out["machine"]):
         out["warning"] = " ".join(filter(None, (out.get("warning"), *found)))
     if work := holder(home / ".dot_bridge" / "env" / (worker + ".lock")):

@@ -187,6 +187,9 @@ ENVIRONMENT = {
     "DOT_BRIDGE_GUEST_TAILNET": Environment(
         "guest_up", "Set by the bridge at each guest start: yes or no, asked to join a tailnet", False
     ),
+    "DOT_BRIDGE_GUEST_ROAD": Environment(
+        "guest_up", "Set by the bridge at a guest start with a direct road: the end of the tailnet's names, or -", False
+    ),
     "DOT_BRIDGE_GUEST_PODNET_VIA": Environment("compute_guest", "New UML guest route: out (default) or warp", False),
     "DOT_BRIDGE_PC_ROOT": Environment("cli", "Read-only PC root", False),
     "DOT_BRIDGE_PODMAN": Environment("workspace, mcp_stdio, supervise_protocol", "Enable sandbox tests with 1", False),
@@ -1047,6 +1050,9 @@ FILES = {
     ),
     "D/tailnet/locks/{hash}.lock": FileFamily(
         "D/tailnet/locks/{hash}.lock", "Tailnet", "tailnet_worker", "Membership lock"
+    ),
+    "D/tailnet/left/{handle}.json": FileFamily(
+        "D/tailnet/left/{handle}.json", "Tailnet", "direct_tailnet", "A node that tailnet reap still has to delete"
     ),
     "D/tailnet/known_hosts_{node-sha}": FileFamily(
         "D/tailnet/known_hosts_{node-sha}",

@@ -1309,6 +1309,10 @@ def admit(manager, worker, row):
         record_failure(manager, worker, row, exc)
         raise
     AdmissionEvidence.partial(member, grant).apply(manager, worker, row, renew_grant=True)
+    if member.get("direct_tailnet"):
+        from .direct_tailnet import heal
+
+        heal(manager, worker, row)
     uml = "guest_options" in member
     if not uml:
         with authority_check(manager, worker, row):
@@ -1486,6 +1490,10 @@ def certification(manager, worker, row):
                     )
     else:
         checks.update({f"R{i}": dict(ok=False, at=time.time(), reason="no_verified_route") for i in range(3, 8)})
+    if member.get("direct_tailnet"):
+        from .direct_tailnet import observe as observe_road
+
+        observe_road(manager, worker, row, first=True)
     local(manager, worker, row)
     member["core_checks"], member["tool_checks"] = check_groups(member, checks)
     member.update(routes=routes, checks=checks, checks_completed_at=time.time())
@@ -1792,6 +1800,8 @@ def launch(manager, args):
         kept = None
         if (keep := getattr(args, "keep", None)) is not None:
             kept = compute_lifecycle.keep_request(None if keep is True else keep)
+        from .direct_tailnet import asked
+
         alias = new_name(manager, args)
         enrollment = getattr(args, "persistent_tailnet", None)
         if getattr(args, "plain", True):
@@ -1848,6 +1858,8 @@ def launch(manager, args):
                 request["alias"] = alias
             if kept is not None:
                 request["keep"] = kept
+            if asked(manager.home, getattr(args, "direct_tailnet", False)):
+                request["direct_tailnet"] = True
             say("allocating the machine")
             from .compute_configurations import allocate
 

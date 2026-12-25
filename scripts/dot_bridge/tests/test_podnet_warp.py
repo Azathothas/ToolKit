@@ -331,3 +331,55 @@ def test_a_stopped_or_foreign_router_is_a_podnet_failure(monkeypatch, tmp_path, 
         monkeypatch.setattr(guest_up, "Path", Proc)
     with pytest.raises(guest_up.PodnetUnavailable, match="router stopped .podnet via warp"):
         guest_up.check_guest("warp", {"ca_sha256": "c" * 64}, observed={"name": "g"})
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX files")
+@pytest.mark.parametrize("layered", [False, True])
+@pytest.mark.parametrize("asked", [b"yes", b"no"])
+def test_a_guest_reaches_the_tailnet_over_the_direct_road(tmp_path, monkeypatch, layered, asked):
+    """The service's node beside the container is one more network, for our addresses and names only. The real router
+    of both builds took these files on 2026-12-25."""
+    import socket
+
+    vm, run = tmp_path / "vm", tmp_path / "vm/run"
+    run.mkdir(parents=True, mode=0o700)
+    vm.chmod(0o700)
+    (vm / podnet.ASKED).write_bytes(asked)
+    argv = [str(run / "net.sock") if a == str(RUN / "net.sock") else a for a in ARGV]
+    door = socket.create_server(("127.0.0.1", 0))
+    look, node = podnet.road, f"http://127.0.0.1:{door.getsockname()[1]}"
+    monkeypatch.setattr(podnet, "road", lambda folder: look(folder, door.getsockname(), tries=1))
+
+    def config():
+        podnet.prepare(run, argv, "out", layered=layered)
+        return (run / "podnet-route.yml").read_text()
+
+    without = config()
+    assert "road" not in without and "default_blocks" not in without  # Nobody asked for it.
+    (run / podnet.TRIAL).unlink(missing_ok=True)
+    podnet.atomic_data(vm, podnet.ROAD, b"tail1234.ts.net")
+    text, rules = config(), (run / "route.rules").read_text().splitlines()
+    assert f"  road: {node}\n" in text and "    default_blocks: false\n" in text
+    assert rules[:2] == ["domain:.tail1234.ts.net=road", "cidr:100.64.0.0/10=road"]
+    # What the router blocks by default for a guest stays blocked. Only 100.64.0.0/10 is open.
+    assert {f"cidr:{net}=reject" for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")} <= set(rules)
+    assert ("cidr:0.0.0.0/0=warp" in rules) is (asked == b"yes" and not layered)
+    # A start that failed with it leaves it out once.
+    assert (run / podnet.TRIAL).exists() and "road" not in config() and "road" in config()
+    (run / podnet.TRIAL).unlink()
+    podnet.atomic_data(vm, podnet.ROAD, b"-")
+    config()
+    assert "domain:" not in (run / "route.rules").read_text().split("cidr:100.64")[0]
+    (run / podnet.TRIAL).unlink()
+    door.close()  # The node is gone, for example because the VPN was taken away.
+    assert config() == without
+
+
+def test_the_kit_notes_the_road_for_the_next_start_of_the_router(tmp_path, monkeypatch):
+    (tmp_path / "vm").mkdir()
+    noted = []
+    monkeypatch.setattr(guest_up.podnet, "atomic_data", lambda folder, name, data: noted.append((name, data)))
+    monkeypatch.setenv("DOT_BRIDGE_GUEST_ROAD", "tail1234.ts.net")
+    monkeypatch.delenv("DOT_BRIDGE_GUEST_TAILNET", raising=False)
+    assert guest_up.tailnet_changed(tmp_path, "stop") is False and not noted
+    assert guest_up.tailnet_changed(tmp_path, "up") is False and noted == [(podnet.ROAD, b"tail1234.ts.net")]

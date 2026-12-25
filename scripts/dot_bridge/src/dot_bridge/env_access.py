@@ -2039,6 +2039,8 @@ class Environments:
                     row["compute"]["keep"] = compute_request["keep"]
                 if "guest_options" in compute_request:
                     row["compute"]["guest_options"] = compute_request["guest_options"]
+                if compute_request.get("direct_tailnet"):
+                    row["compute"]["direct_tailnet"] = {}
                 row["compute"].update(
                     ttl_seconds=compute_request["ttl_seconds"],
                     outputs=compute_request["outputs"],
@@ -2067,10 +2069,16 @@ class Environments:
                     slot, verified = self._launch(pool, worker, row, root, cancel)
                     try:
                         from .compute_admission import authority_check
+                        from .direct_tailnet import arrived, order
 
                         patient = {"patient": True} if "compute" in row else {}
+                        # While the new container still starts, which then costs about 20 s instead of a minute.
+                        road = "direct_tailnet" in row.get("compute", {}) and order(self, worker, row)
                         with authority_check(self, worker, row) if "compute" in row else nullcontext():
                             status = self._wait(row["environment_id"], starting=True, cancel=cancel, **patient)
+                            if road:
+                                arrived(self, worker, row)
+                                status = self._wait(row["environment_id"], starting=True, cancel=cancel, **patient)
                     except CloudEnvBusyError as exc:
                         exc.retry_after = slot.note_refused(exc.retry_after)
                         raise

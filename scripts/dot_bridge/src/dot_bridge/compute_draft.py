@@ -719,6 +719,9 @@ def stop(manager, worker, row):
                 code="environment_unverified",
                 details={"cleanup_wait": True},
             )
+    from .direct_tailnet import retire as retire_road
+
+    retire_road(manager, worker, row)
     if "admission" in row["compute"]:
         from .compute_keys import erase
 
