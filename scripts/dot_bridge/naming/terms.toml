@@ -423,6 +423,9 @@ surfaces = ["@user_text"]
 description = "No limit or scope is stated per account in new text."
 pattern = '(?i)\b(per|on the|this|one .{0,20} per) account\b'
 message = "Say member, workspace, profile, configuration, MCP session, Windows user or gateway."
+# This file is part of the setup of the cloud configurations. A corrected word makes a new setup that no release before
+# it can use (tests/test_setup_recipe.py). Correct the sentence together with the next change that SETUP_CHANGE names.
+except_lines = [{ file = "scripts/dot_bridge/cloud_worker/AGENTS.md", text = "- Profiles share one managed fork per account." }]
 
 [[rule]]
 id = "credits_statement"

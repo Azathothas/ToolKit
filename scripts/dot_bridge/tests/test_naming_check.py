@@ -345,6 +345,16 @@ def test_no_account_scope(tree):
     assert [f for f in hits(res, "no_account_scope") if f.outcome == "error" and "per account" in f.match]
 
 
+def test_only_the_named_line_of_the_named_file_is_excepted(tree):
+    (row,) = next(r for r in REG["rule"] if r["id"] == "no_account_scope")["except_lines"]
+    real = (Path(__file__).resolve().parents[1] / "cloud_worker/AGENTS.md").read_text(encoding="utf-8")
+    assert f"\n{row['text']} " in real
+    write(tree, row["file"], f"# Worker\n\n{row['text']} Files stay per account.\n")
+    readme_with(tree, row["text"] + "\n")
+    found = [(f.file, f.context) for f in hits(scan_tree(tree), "no_account_scope")]
+    assert len(found) == 2 and any("Files stay" in text for file, text in found if file == row["file"])
+
+
 def test_no_empty_help(tree):
     res = scan_tree(tree)
     assert hits(res, "no_empty_help", surface="cli_help", match="--quiet")

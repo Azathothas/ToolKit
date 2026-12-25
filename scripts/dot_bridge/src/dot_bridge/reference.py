@@ -229,7 +229,8 @@ Repeat with the displayed `--confirm CODE` to remove that list. A change to a ca
 Use `post-install --no-agents-md` or `setup-profile --no-agents-md` to remove the managed block and remember the choice.
 Resolve conflicts separately if you edited the block. The skills remain installed.
 
-After sign-in, `post-install` can offer a recognized cloud update. Review custom changes manually.
+After sign-in, `post-install` can offer a cloud update. The setup of an older release works without it.
+Review custom changes manually.
 For a guarded update use `dot_bridge cloudenv update --if-release REVISION`.
 Use the `upgrade_revision` from `cloudenv verify --json`. Verify again if the configuration changes.
 
@@ -861,7 +862,8 @@ def manual_prose(text):
             "content, run `dot_bridge cloudenv update` once and retry. The update takes the profile lock and"
             " publishes a snapshot using the single container slot.",
             "An unavailable explicit selection blocks admission. The implicit default can fall back to the "
-            "base image. Check `source` and `fallback`. For stale content, run `dot_bridge cloudenv update`."
+            "base image. Check `source` and `fallback`. The setup of any earlier release is usable. For a setup of an "
+            "unknown version, run `dot_bridge cloudenv update`."
             " The snapshot build uses the configuration's draft slot. Verify the snapshot before retrying.",
         ),
         (

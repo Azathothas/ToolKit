@@ -481,6 +481,9 @@ class Scanner:
         na = self.rules.get("no_account_scope")
         if na and u.surface in R.expand(self.reg, na.get("surfaces", [])):
             for m in re.finditer(na["pattern"], masked):
+                start, end = R.sentence_span(u.text, m.start())
+                if {"file": u.file, "text": u.text[start:end].strip()} in na.get("except_lines", []):
+                    continue
                 self.emit(
                     "no_account_scope",
                     "rule no_account_scope",
