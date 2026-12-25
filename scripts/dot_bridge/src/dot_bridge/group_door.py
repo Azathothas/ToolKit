@@ -332,7 +332,7 @@ def dial(name):
     session and has read nothing, so it can be repeated."""
     pair, until = stored("pairs").get(name), time.monotonic() + TRY_S
     if pair is None:
-        print(f"{name} is not in the group of this machine any more.", file=sys.stderr)
+        print(f"{name} is not in the group of this lease any more.", file=sys.stderr)
         return UNREACHED
     child = None
 

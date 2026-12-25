@@ -163,7 +163,7 @@ TEXT_FIELDS = ("detail", "warning", "error")
 # Verdict groups: each check reduced to its boolean `ok` (core_checks gate READY; tool_checks gate single commands).
 VERDICT_FIELDS = ("routes", "checks", "core_checks", "tool_checks")
 
-LOCAL = {"type": "string", "description": "Relative to --allowed-file-root. Use /."}
+LOCAL = {"type": "string", "description": "Below --allowed-file-root. Use /."}
 LEASE = {"type": "string", "description": "Handle or name."}
 VERBOSE = {"type": "boolean", "description": "Full report."}
 TIMEOUT = {"type": "integer", "minimum": 1000, "maximum": compute_calls.MAX_TIMEOUT_MS}
@@ -721,14 +721,14 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
     return [
         tool_spec(
             "compute_up",
-            "Create a lease: a draft on a compute configuration with a guest (plain=true for none), then verify SSH "
+            "Create a lease: a draft on a compute configuration with a guest, then verify SSH "
             "routes and admission. No model turn. compute_down removes it. resume re-verifies one.",
             {
                 "config": {"type": "string", "description": "Configuration name."},
                 "name": {"type": "string", "description": "dev gives dev.dbr."},
-                "plain": {"type": "boolean"},
+                "plain": {"type": "boolean", "description": "No guest."},
                 "net": {"type": "string", "enum": ["passt", "podnet"]},
-                "size": {"type": "string", "description": "For example 4v24g53d."},
+                "size": {"type": "string", "description": "Like 4v24g53d."},
                 "ram_percent": {"type": "integer", "enum": [80, 90]},
                 "tailnet": {"type": "string", "enum": ["persistent", "ephemeral"]},
                 "ttl": {"type": "string", "default": "2h"},
@@ -807,7 +807,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
             "Extend to ttl from now, keep renewed, or grow the guest disk.",
             {
                 "lease": LEASE,
-                "ttl": {"type": "string"},
+                "ttl": {"type": "string", "description": "Like 90m."},
                 "keep": {"type": "string", "description": "48h, ISO time, on or off."},
                 "disk": {"type": "string", "description": "New size in GB."},
                 "verbose": VERBOSE,

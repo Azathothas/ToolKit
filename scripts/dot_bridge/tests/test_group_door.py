@@ -110,8 +110,8 @@ def team(monkeypatch):
     monkeypatch.setattr(env, "Environments", lambda *a: manager)
 
     def machine(label):
-        worker = "env-" + (label.encode().hex() * 32)[:32]
-        (top / label / ".local/state/dot-bridge-cloud-worker/leases" / worker).mkdir(parents=True, mode=0o700)
+        handle = "env-" + (label.encode().hex() * 32)[:32]
+        (top / label / ".local/state/dot-bridge-cloud-handle/leases" / handle).mkdir(parents=True, mode=0o700)
         (top / label).chmod(0o700)
         (top / label / ".ssh").mkdir(mode=0o700)
         (top / label / ".ssh/config").write_bytes(OWN_CONFIG)
@@ -122,11 +122,11 @@ def team(monkeypatch):
         )
         pin["sha256"] = hashlib.sha256(podnet.read_bytes()).hexdigest()
         podnet.chmod(0o700)
-        with compute_keys.directory(manager.home, worker, create=True):
+        with compute_keys.directory(manager.home, handle, create=True):
             pass
         member = {"alias": label, "grant": time.time() + 3600, "schema": "x"}
-        rows[worker] = {"state": "running", "environment_id": label, "compute": member}
-        return worker
+        rows[handle] = {"state": "running", "environment_id": label, "compute": member}
+        return handle
 
     def join(label, name="team"):
         worker = machine(label)

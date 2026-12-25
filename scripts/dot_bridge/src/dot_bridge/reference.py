@@ -2324,8 +2324,8 @@ Then the guest alone keeps the end, and whoever has a guest can change that.
 `scp file box2:/workspace/` and `rsync` work at once, and the same the other way. For a lease that runs, use
 `compute group box2 --join team` or `compute group box2 --leave`. `compute group` lists the groups. With
 `group = "team"` under `[dot_bridge.compute]` in config.toml each new lease of the profile joins that group, also one
-that an agent starts, and `--group none` leaves one out. A group has the same name for all profiles on this PC, so
-leases of two accounts can be in one.
+that an agent starts, and `--group none` leaves one out. The name counts for all profiles on this PC, so leases of two
+profiles can be in one group.
 
 The connection goes over a public relay with the program podnet, which each lease downloads by its pinned SHA-256.
 Inside it is SSH, with keys that each lease made for itself and never gives away, and with pinned host keys. So the

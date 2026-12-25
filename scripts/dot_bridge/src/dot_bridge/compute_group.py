@@ -415,7 +415,7 @@ def free_label(home, name, label, worker=None):
     one = members(home, name)[0].get(label)
     if one and one["worker"] != worker:
         raise BridgeError(
-            f"The group {name} has another machine with the name {label}. Give this one another name.",
+            f"The group {name} has another lease with the name {label}. Give this one another name.",
             code="lease_group_name_taken",
         )
 
@@ -517,7 +517,7 @@ def only_own(manager, name, handles):
         one["place"] != manager.home or one["worker"] not in handles for one in members(manager.home, name)[0].values()
     ):
         raise BridgeError(
-            f"The group {name} has machines that this session does not manage. Choose another name, or let the user "
+            f"The group {name} has leases that this session does not manage. Choose another name, or let the user "
             f"run dot_bridge compute group NAME --join {name}.",
             code="lease_group_foreign",
         )
