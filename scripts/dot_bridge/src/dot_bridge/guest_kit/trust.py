@@ -3,11 +3,13 @@
 import hashlib
 import os
 import re
+import shutil
 import ssl
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 BUNDLE = "/etc/ssl/certs/ca-certificates.crt"
@@ -15,6 +17,20 @@ VARIABLES = dict.fromkeys(
     ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "NODE_EXTRA_CA_CERTS", "PIP_CERT"), BUNDLE
 )
 VARIABLES["UV_NATIVE_TLS"] = "1"
+# A verified HTTPS fetch with the guest's own Python, so that no check needs a program that the user may remove.
+# Exit 28 is a timeout, as with curl.
+HTTPS_PROBE = """
+import os, ssl, sys, urllib.request
+bundle = "/etc/ssl/certs/ca-certificates.crt"
+context = ssl.create_default_context(cafile=bundle if os.path.exists(bundle) else None)
+try:
+    with urllib.request.urlopen(sys.argv[1], timeout=20, context=context) as reply:
+        sys.exit(0 if reply.status == 200 else 22)
+except OSError as exc:
+    cause = getattr(exc, "reason", exc)
+    print(type(cause).__name__ + ": " + str(cause)[:200], file=sys.stderr)
+    sys.exit(28 if isinstance(cause, TimeoutError) else 1)
+"""
 CERT = re.compile(rb"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", re.S)
 
 
@@ -35,6 +51,46 @@ def anchor(bundle, fingerprint):
                 raise ValueError("expected a CA certificate")
             return pem
     raise ValueError("expected proxy CA missing from the bundle")
+
+
+def digests(path):
+    """SHA-256 of each certificate in a PEM file; empty when there is no such file."""
+    try:
+        data = path.read_bytes()
+    except FileNotFoundError:
+        return set()
+    return {
+        hashlib.sha256(ssl.PEM_cert_to_DER_cert(m.group().decode("ascii"))).hexdigest() for m in CERT.finditer(data)
+    }
+
+
+def boot_seconds(name):
+    return time.clock_gettime(getattr(time, name))
+
+
+def refresh_tailscaled(anchor_file):
+    """tailscaled reads the trusted certificates only at its own start, and it starts before the proxy's certificate
+    is there. Restart one that is older than the certificate (#153)."""
+    shown = subprocess.run(
+        ["systemctl", "show", "tailscaled", "--property=ActiveState", "--property=ActiveEnterTimestampMonotonic"],
+        capture_output=True,
+        text=True,
+    ).stdout
+    unit = dict(line.split("=", 1) for line in shown.splitlines() if "=" in line)
+    if unit.get("ActiveState") != "active":
+        return False
+    started = time.time() - boot_seconds("CLOCK_MONOTONIC") + int(unit["ActiveEnterTimestampMonotonic"]) / 1e6
+    if started > anchor_file.stat().st_mtime:
+        return False
+    subprocess.run(["systemctl", "restart", "tailscaled"], check=False, timeout=60)
+    return True
+
+
+def restart_docker():
+    """The user may have removed Docker, or stopped it."""
+    subprocess.run(["systemctl", "daemon-reload"], check=True)
+    if shutil.which("dockerd"):
+        subprocess.run(["systemctl", "try-restart", "docker"], check=True, timeout=60)
 
 
 def environment(before, settings):
@@ -96,12 +152,16 @@ def main():
         raise ValueError("guest trust setup requires the UML guest")
     if net not in {"podnet", "passt"}:
         raise ValueError("invalid guest network")
+    target = Path("/usr/local/share/ca-certificates/compute-proxy.crt")
+    # Until its first setup is complete, only the bridge has touched this machine. Later it belongs to its user, who
+    # may add login keys and change the SSH server: the pinned session that carries this program is the proof then.
+    first = not target.exists()
     if authorized:
         # Check effective login keys through the pinned session. Never return their contents.
         import base64
 
         allowed = set(authorized)
-        for home in (Path("/root"), Path("/home/agent")):
+        for home in (Path("/root"), Path("/home/agent")) if first else ():
             seen = set()
             for line in (home / ".ssh/authorized_keys").read_text().splitlines():
                 if not line.strip() or line.lstrip().startswith("#"):
@@ -113,20 +173,24 @@ def main():
             if not seen or not seen <= allowed or (home.name == "agent" and authorized[0] not in seen):
                 raise ValueError("guest login keys changed")
     ssh_cfg = Path("/etc/ssh/sshd_config.d/00-compute-guest.conf")
-    install(
+    changed = install(
         ssh_cfg,
         b"AuthenticationMethods publickey\nPubkeyAuthentication yes\nPasswordAuthentication no\n"
         b"KbdInteractiveAuthentication no\nGatewayPorts no\n",
     )
-    subprocess.run(["/usr/sbin/sshd", "-t"], check=True)
-    subprocess.run(["systemctl", "reload", "ssh"], check=True)
-    pem = anchor(sys.stdin.buffer.read(), fingerprint)
-    target = Path("/usr/local/share/ca-certificates/compute-proxy.crt")
-    install(target, pem)
-    subprocess.run(["update-ca-certificates"], check=True)
-    # Check presence and validity in the actual trust store, including after an interrupted install.
-    anchor(Path(BUNDLE).read_bytes(), fingerprint)
-    subprocess.run(["openssl", "verify", "-CAfile", BUNDLE, str(target)], check=True)
+    if changed or first:
+        subprocess.run(["/usr/sbin/sshd", "-t"], check=first)
+        subprocess.run(["systemctl", "reload", "ssh"], check=first)
+    bundle = Path(BUNDLE)
+    if digests(target) != {fingerprint} or fingerprint not in digests(bundle):
+        pem = anchor(sys.stdin.buffer.read(), fingerprint)
+        install(target, pem)
+        subprocess.run(["update-ca-certificates"], check=True)
+        # Check presence and validity in the actual trust store, including after an interrupted install.
+        anchor(bundle.read_bytes(), fingerprint)
+        subprocess.run(["openssl", "verify", "-CAfile", BUNDLE, str(target)], check=True)
+    pem = target.read_bytes()
+    refresh_tailscaled(target)
     registry = Path("/etc/docker/certs.d/registry-1.docker.io/compute-proxy.crt")
     install(registry, pem)
     cfg = Path("/etc/environment")
@@ -150,8 +214,7 @@ def main():
             check=True,
         )
         if changed or f"HTTPS_PROXY={proxy}" not in loaded.stdout.split():
-            subprocess.run(["systemctl", "daemon-reload"], check=True)
-            subprocess.run(["systemctl", "restart", "docker"], check=True, timeout=60)
+            restart_docker()
         settings.update(
             dict.fromkeys(("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"), "http://127.0.0.1:3128")
         )
@@ -161,8 +224,7 @@ def main():
         apt_path.unlink(missing_ok=True)
         if docker_path.exists():
             docker_path.unlink()
-            subprocess.run(["systemctl", "daemon-reload"], check=True)
-            subprocess.run(["systemctl", "restart", "docker"], check=True, timeout=60)
+            restart_docker()
     install(cfg, environment(before, settings).encode())
     os.sync()
 

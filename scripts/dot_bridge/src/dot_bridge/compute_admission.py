@@ -13,6 +13,7 @@ import json
 import re
 import secrets
 import subprocess
+import sys
 import tempfile
 import time
 from contextlib import contextmanager, nullcontext
@@ -80,6 +81,27 @@ def observe(fn, *, on_failure=None):
             # Bridge messages are fixed text; other exceptions report only their type.
             "detail": stderr_detail(str(exc))[:200] if isinstance(exc, BridgeError) else type(exc).__name__,
         }
+
+
+def advisory(observe_check):
+    """An observer for what is inside a guest. A program there that is missing, changed or broken is noted and says
+    nothing about the lease. Anything else, for example a refusal of the lease itself, is recorded as usual."""
+
+    def run(fn):
+        noted = {}
+
+        def guarded():
+            try:
+                fn()
+            except BridgeError as exc:
+                if type(exc) is not BridgeError or exc.code != "environment_unverified":
+                    raise
+                noted.update(ok=False, at=time.time(), reason="guest_program", detail=stderr_detail(str(exc))[:200])
+
+        verdict = observe_check(guarded)
+        return noted or verdict
+
+    return run
 
 
 def prefix(manager):
@@ -216,7 +238,12 @@ print(json.dumps(out))
 R4_TOOLS = ("git", "jq", "curl", "python3", "rg", "tmux", "rsync", "nc")
 R5_TOOLS = ("node", "codex", "claude", "uv", "gh")
 GUEST_BASE_TOOLS = ("git", "jq", "curl", "python3", "tmux", "rsync", "nc")
-GUEST_CORE_CHECKS = ("R1", "R2", "R3", "R4", "R6", "R7", "R8")
+CORE_CHECKS = tuple(f"R{i}" for i in range(1, 9))
+# A guest belongs to its user. It is admitted for what it is (R1: the allocation, its host key and machine identity)
+# and because its SSH server answers with our keys (R2), under a live timer (R8). What is inside it is reported, and
+# never refuses it: the user may remove, upgrade or break any program there.
+GUEST_CORE_CHECKS = ("R1", "R2", "R8")
+GUEST_ADVICE = {"R3": "attach", "R4": "tools", "R6": "network", "R7": "sudo", "guest_tls": "tls"}
 GUEST_TOOL_INSTALL = {
     "node": "sudo apt-get install nodejs",
     "rg": "sudo apt-get install ripgrep",
@@ -228,14 +255,28 @@ GUEST_TOOL_INSTALL = {
 BASE_TLS_CLIENTS = ("curl", "python", "requests", "pip", "docker")
 
 
+def core_names(member):
+    return GUEST_CORE_CHECKS if "guest_options" in member else CORE_CHECKS
+
+
 def check_groups(member, checks):
     guest = "guest_options" in member
-    required = GUEST_CORE_CHECKS + ("guest_tls", "guest_tailnet") if guest else tuple(f"R{i}" for i in range(1, 9))
+    required = GUEST_CORE_CHECKS + ("guest_tailnet",) if guest else CORE_CHECKS
     core = {key: checks[key] for key in required if key in checks}
     tools = {**checks.get("R4", {}).get("tools", {}), **checks.get("R5", {}).get("tools", {})}
     if guest:
         tools.update(checks.get("tool_tls", {}))
+        tools.update({name: checks[key] for key, name in GUEST_ADVICE.items() if key in checks and key != "R4"})
     return core, tools
+
+
+def guest_advice(checks):
+    """One plain line for each part of a guest that does not work as delivered."""
+    return [
+        f"{name}: {checks[key].get('detail') or checks[key].get('reason')}"
+        for key, name in GUEST_ADVICE.items()
+        if key in checks and not checks[key].get("ok") and checks[key].get("reason") != "no_verified_route"
+    ]
 
 
 def guest_checks(manager, worker, row, route, *, observe_check=observe):
@@ -245,11 +286,16 @@ def guest_checks(manager, worker, row, route, *, observe_check=observe):
         return remote(manager, worker, row, route, argv, **kwargs)
 
     window = "=main:dbr-r3"
+    guest = "guest_options" in row["compute"]
+    if guest:
+        observe_check = advisory(observe_check)
 
     def pane_shows_nonce():
         return nonce in command(["tmux", "capture-pane", "-p", "-t", window])
 
     def tmux():
+        if guest:
+            require(command(["sh", "-c", "command -v tmux || true"]), ATTACH_NEEDS_TMUX)
         command(["sh", "-lc", "tmux has-session -t =main 2>/dev/null || tmux new-session -d -s main"])
         # Workload evidence: a pane in session main prints the nonce; it must survive two attach/detach cycles.
         command(["tmux", "kill-window", "-t", window], check=False)
@@ -301,27 +347,37 @@ def guest_checks(manager, worker, row, route, *, observe_check=observe):
         if not inventoried["ok"] or tools.get("manifest") is not True:
             return {"ok": False, "reason": "inventory_unverified"}
         item = tools.get("tools", {}).get(name, {})
+        if guest:
+            return {**item, "ok": item.get("ran") is True}
         fields = ("attested", "ran", "version") if name in R5_TOOLS else ("attested", "ran")
         return {**item, "ok": all(item.get(field) is True for field in fields)}
 
     def require_tools(names):
         require(tools.get("manifest") is True, "Snapshot manifest unverified in the SSH session.")
         bad = [name for name in names if not results[name]["ok"]]
+        if guest:
+            require(
+                not bad, "Missing or not usable in the guest: " + ", ".join(bad) + ". The lease works without them."
+            )
         require(not bad, "Tools missing, replaced or unusable: " + ",".join(bad))
 
     def network():
-        clock_check(lambda: clock_sample(manager, worker, row, route))
-        # Traversal of the platform proxy, measured: the CONNECT reply through the session's proxy setting.
-        if row.get("compute", {}).get("guest_net") == "podnet":
-            command(["curl", "-fsSL", "--max-time", "20", "-o", "/dev/null", "https://example.com/"])
+        try:
+            clock_check(lambda: clock_sample(manager, worker, row, route))
+        except ValueError:
+            require(False, "The clock of the session could not be read.")
+        if guest:
+            from .guest_kit.trust import HTTPS_PROBE
+
+            command(["/usr/bin/python3", "-I", "-c", HTTPS_PROBE, "https://example.com/"])
         else:
+            # Traversal of the platform proxy, measured: the CONNECT reply through the session's proxy setting.
             reply = command(["sh", "-c", NETWORK_PROGRAM]).split()
             require(reply[:1] == ["200"] and reply[1:2] == ["200"], "Proxy traversal unverified.")
 
     checks = {"R3": observe_check(tmux)}
     inventoried = observe_check(inventory)
     results = {name: tool_result(name) for name in R4_TOOLS + R5_TOOLS}
-    guest = "guest_options" in row["compute"]
     base = GUEST_BASE_TOOLS if guest else R4_TOOLS
     for key, names, required, observer in (
         ("R4", R4_TOOLS, base, observe_check),
@@ -334,13 +390,18 @@ def guest_checks(manager, worker, row, route, *, observe_check=observe):
         verdict = observer(check_required) if inventoried["ok"] else inventoried
         checks[key] = {**verdict, "tools": {name: results[name] for name in names}}
     checks["R6"] = observe_check(network)
-    privilege = "sudo -n" if "guest_options" in row.get("compute", {}) else "rootbox"
+    privilege = "sudo -n" if guest else "rootbox"
     checks["R7"] = observe_check(
         lambda: command(["sh", "-lc", f'test "$(id -un)" = agent && test "$({privilege} id -u)" = 0'])
     )
     return checks
 
 
+ATTACH_NEEDS_TMUX = "Attach needs tmux in the guest: sudo apt-get install tmux. compute ssh works without it."
+# `compute attach` on a guest: its session can be gone after a restart, and tmux after an apt remove.
+ATTACH_PROGRAM = """command -v tmux >/dev/null || { echo "$1" >&2; exit 127; }
+tmux has-session -t =main 2>/dev/null || tmux new-session -d -s main
+exec tmux attach-session -t =main"""
 NETWORK_PROGRAM = (
     'getent hosts example.com >/dev/null && test -n "$HTTPS_PROXY" && '
     'curl --silent --show-error --max-time 20 -o /dev/null --proxy "$HTTPS_PROXY" '
@@ -417,6 +478,7 @@ def timer_check(member, row, now=None):
 
 
 def guest_checks_pass(member, checks):
+    """The enrollment that the guest was asked for: confirmed, or optional and skipped."""
     if "guest_options" not in member:
         return True
     enrollment = checks.get("guest_tailnet", {})
@@ -426,22 +488,22 @@ def guest_checks_pass(member, checks):
     )
     enrolled = enrollment.get("ok") is True and bool((member.get("guest_node") or {}).get("node_sha"))
     skipped = optional and enrollment.get("reason") == "skipped_unconfigured"
-    return checks.get("guest_tls", {}).get("ok") is True and (enrolled or skipped)
+    return enrolled or skipped
+
+
+def tailnet_down(member, checks):
+    """The enrolled node of a guest does not answer now. Its tailnet route is out; the portal is proven on its own."""
+    return bool(
+        (member.get("guest_node") or {}).get("node_sha")
+        and checks.get("guest_tailnet", {}).get("error_class") == Outcome.TRANSIENT.value
+    )
 
 
 def session_admitted(member):
     if member.get("admission") != "admitted":
         return False
     checks = member.get("checks", {})
-    if guest_checks_pass(member, checks):
-        return True
-    # A previously confirmed guest remains usable over its certified portal
-    # while the tailnet is unreachable. A fresh admission still needs both checks.
-    return bool(
-        (member.get("guest_node") or {}).get("node_sha")
-        and checks.get("guest_tls", {}).get("ok") is True
-        and checks.get("guest_tailnet", {}).get("error_class") == Outcome.TRANSIENT.value
-    )
+    return guest_checks_pass(member, checks) or tailnet_down(member, checks)
 
 
 def derive(manager, worker, row):
@@ -468,6 +530,8 @@ def derive(manager, worker, row):
         attach_argv=None,
         admission=member.get("admission"),
     )
+    if "guest_options" in member:
+        out.update(guest_end=member.get("guest_end"), advice=guest_advice(checks))
     if member.get("replaced"):
         out.update(state="replaced", reason="environment_replaced", next_argv=pre + ["down", worker])
         return out
@@ -483,8 +547,7 @@ def derive(manager, worker, row):
     elif chosen:
         ok = (
             guest_checks_pass(member, checks)
-            and all(checks.get(key, {}).get("ok") for key in GUEST_CORE_CHECKS)
-            and ("guest_options" in member or checks.get("R5", {}).get("ok"))
+            and all(checks.get(key, {}).get("ok") for key in core_names(member))
             and all(r in available for r in ENABLED)
         )
         out.update(
@@ -1050,8 +1113,9 @@ def admit(manager, worker, row):
                 [
                     "sh",
                     "-c",
-                    'sudo install -d -o agent -g agent /workspace/outputs && mkdir -p "$HOME/$1" && '
-                    "(tmux has-session -t =main 2>/dev/null || tmux new-session -d -s main) && sync",
+                    "{ test -w /workspace/outputs || sudo install -d -o agent -g agent /workspace/outputs; } && "
+                    'mkdir -p "$HOME/$1" && { ! command -v tmux >/dev/null || tmux has-session -t =main 2>/dev/null || '
+                    "tmux new-session -d -s main || true; } && sync",
                     "_",
                     f"{compute_session.LEASE_DIR}/{worker}",
                 ],
@@ -1127,12 +1191,10 @@ def certification(manager, worker, row):
                     for line in output.splitlines()
                     if line.startswith("compute-tls-ok ")
                 )
-                require(
-                    [name for name in verified_clients if name not in ("node", "uv")] == list(BASE_TLS_CLIENTS),
-                    "Incomplete guest TLS drill.",
-                )
+                bad = [name for name in ("certificate", *BASE_TLS_CLIENTS) if name not in verified_clients]
+                require(not bad, "HTTPS is not proven in the guest for: " + ", ".join(bad) + ".")
 
-            checks["guest_tls"] = {**observed_check(tls), "clients": verified_clients}
+            checks["guest_tls"] = {**advisory(observed_check)(tls), "clients": verified_clients}
             checks["tool_tls"] = {
                 name + "_tls": {
                     "ok": name in verified_clients,
@@ -1210,10 +1272,11 @@ def commit(manager, worker, before):
     )
     checks = {k: v for k, v in member.get("checks", {}).items() if k != "R8"}
     r8 = timer_check(member, row)
-    passed = all(checks.get(key, {}).get("ok") for key in GUEST_CORE_CHECKS if key != "R8") and r8["ok"]
-    if "guest_options" not in member:
-        passed = passed and checks.get("R5", {}).get("ok")
+    passed = all(checks.get(key, {}).get("ok") for key in core_names(member) if key != "R8") and r8["ok"]
     guest_passed = guest_checks_pass(member, checks)
+    if member.get("admission") != "admitted":
+        # After a restart, a node that is not back yet must not lock the way through the portal (#160).
+        guest_passed = guest_passed or tailnet_down(member, checks)
     passed = passed and guest_passed
     if passed:
         # The live proof fences the stored row, so nothing is changed in memory before it returns.
@@ -1225,10 +1288,10 @@ def commit(manager, worker, before):
         member.setdefault("admitted_at", time.time())
     elif not guest_passed:
         # The route probes ran in place of the guest checks if no route survived.
-        if not checks.get("R2", {}).get("ok") and "guest_tls" not in checks:
+        if not checks.get("R2", {}).get("ok") and "guest_tailnet" not in checks:
             observations = [r for r in member.get("routes", {}).values() if r.get("reason") != "route_not_enabled"]
         else:
-            observations = [checks.get("guest_tls", {}), checks.get("guest_tailnet", {})]
+            observations = [checks.get("guest_tailnet", {})]
         failed = [r for r in observations if not r.get("ok") and r.get("reason") != "skipped_unconfigured"]
         if not failed or any(r.get("error_class") != Outcome.TRANSIENT.value for r in failed):
             # Older receipts and inconsistent enrollment bindings have no classified observation.
@@ -1552,17 +1615,6 @@ def connect(manager, args, *, attempt=0):
             derived = derive(manager, worker, snapshot)
             out = derived
             require(out["ssh_argv"], "Insufficient lifetime or no verified SSH route.")
-            command = getattr(args, "remote_command", None)
-            if "guest_options" in member and command and command[0] in GUEST_TOOL_INSTALL:
-                name = command[0]
-                tools = out["tool_checks"]
-                require(
-                    tools.get(name, {}).get("ok") is True,
-                    f"Install {name} in the guest image with {GUEST_TOOL_INSTALL[name]}. "
-                    "Publish its SHA-256 and version in guest-tools.json and admit the updated image.",
-                )
-                if name in ("node", "uv"):
-                    require(tools.get(name + "_tls", {}).get("ok"), f"Repair {name} TLS trust and resume admission.")
             token = None if args.as_json else issue(member, "session")
             if token:
                 manager._store(worker, row)
@@ -1641,14 +1693,15 @@ def connect(manager, args, *, attempt=0):
 
 
 def ready_line(out):
-    """The one human line for a READY lease: handle, class, route, the SSH command and the expiry."""
+    """The human line for a READY lease: handle, class, route, the SSH command and the expiry; then what to know."""
     from .owned_compute import _display_command
 
     command = _display_command(out["ssh_argv"])["action"]
     kind = out.get("class") or "dot_draft"
     fallback = out.get("engine_fallback")
     engine = f" | kernel fallback {fallback['preferred']} to {fallback['selected']}" if fallback else ""
-    return f"READY {out['handle']} {kind} {out['route_chosen']} | {command} | expires {out['expires_at']}{engine}"
+    line = f"READY {out['handle']} {kind} {out['route_chosen']} | {command} | expires {out['expires_at']}{engine}"
+    return "\n".join([line, *(f"note: {text}" for text in out.get("advice") or ())])
 
 
 def attach_or_run(manager, worker, member, grant, route, args):
@@ -1671,7 +1724,12 @@ def attach_or_run(manager, worker, member, grant, route, args):
         "Lease is nearing expiry.",
     )
     attach = args.compute_action == "attach"
-    command = ["tmux", "attach-session", "-t", "=main"] if attach else args.remote_command
+    guest = "guest_options" in member
+    command = args.remote_command
+    if attach:
+        command = ["tmux", "attach-session", "-t", "=main"]
+        if guest:
+            command = ["sh", "-c", ATTACH_PROGRAM, "_", ATTACH_NEEDS_TMUX]
     # R2 hook (compute_calls): a caller without a terminal passes a runner in args.capture. It gets this session's
     # OpenSSH argv and environment, runs the one process with bounded memory and no inherited stdin, and the
     # finished process is left in args.completed. The CLI never sets args.capture. Both run inside the authority
@@ -1684,4 +1742,7 @@ def attach_or_run(manager, worker, member, grant, route, args):
             args.completed = proc
         else:
             proc = compute_session.ssh(manager, worker, current, route, command, tty=attach or not command)
+            if guest and proc.returncode == 127 and command and command[0] in GUEST_TOOL_INSTALL:
+                name = command[0]
+                print(f"{name} is not in the guest. Install it there: {GUEST_TOOL_INSTALL[name]}", file=sys.stderr)
     return None, proc.returncode

@@ -266,13 +266,15 @@ def identity():
     if key is None:
         key = disk_host_key()
         ssh_client.pin(LEASE, key)
-    reply = ssh("cat /etc/machine-id && hostname", capture_output=True, text=True, timeout=60).stdout.split()
-    if len(reply) != 2 or not re.fullmatch("[0-9a-f]{32}", reply[0]):
+    machine = ssh("cat /etc/machine-id", capture_output=True, text=True, timeout=60).stdout.strip()
+    if not re.fullmatch("[0-9a-f]{32}", machine):
         raise ValueError("invalid guest machine identity")
-    machine, name = reply
-    if name != json.loads((LEASE / "allocation.json").read_bytes())["name"]:
-        raise ValueError("guest hostname changed")
-    return {"host_key": key.decode(), "machine_id": machine, "name": name}
+    # The host key and the machine id are the identity. The hostname is the user's: `name` is the allocated one.
+    return {
+        "host_key": key.decode(),
+        "machine_id": machine,
+        "name": json.loads((LEASE / "allocation.json").read_bytes())["name"],
+    }
 
 
 def measured_cpus(allocation):
@@ -554,17 +556,21 @@ def check_guest(network, config, observed=None):
         if len(fields) < 2 or fields[0] != "ssh-ed25519":
             raise ValueError("invalid guest login key")
         allowed.append(hashlib.sha256(base64.b64decode(fields[1], validate=True)).hexdigest())
-    ssh(
+    argv = ["/usr/bin/python3", "-I", "-c", program, config["ca_sha256"], "passt" if network == "passt" else "podnet"]
+    try:
         # The CA stays installed on every route, so a fallback to `out` or passt is ready at once.
-        shlex.join(
-            ["python3", "-I", "-c", program, config["ca_sha256"], "passt" if network == "passt" else "podnet", engine]
-            + allowed
-        ),
-        input=cert,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
-        timeout=120,
-    )
+        ssh(
+            shlex.join([*argv, engine, *allowed]),
+            input=cert,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            timeout=120,
+        )
+    except subprocess.CalledProcessError as exc:
+        if exc.returncode != 127:
+            raise
+        # The user removed it. The guest and its SSH server still work, and its certificates stay as they are.
+        print("guest-up: /usr/bin/python3 is missing in the guest: its settings were not checked", file=sys.stderr)
     # Under heavy writeback a sync can take minutes; in a periodic check that is a busy guest, not a failure.
     ssh("sync", timeout=120 if PERIODIC["on"] else 30)
     step(f"guest HTTPS egress ({network})")
@@ -574,11 +580,22 @@ def check_guest(network, config, observed=None):
     return {**observed, "network": network, "engine": engine}
 
 
+# The guest's packages are its user's: take the program that is there.
+FETCH = (
+    'if [ -x /usr/bin/python3 ]; then exec /usr/bin/python3 -I -c "$1" "$2"; fi; '
+    'exec curl -fsSL --max-time 20 -o /dev/null "$2"'
+)
+
+
 def egress(network):
     """Verified HTTPS from inside the guest."""
+    import shlex
+
+    import trust
+
     try:
         ssh(
-            "curl -fsSL --max-time 20 -o /dev/null https://pypi.org/simple/pip/",
+            shlex.join(["sh", "-c", FETCH, "_", trust.HTTPS_PROBE, "https://pypi.org/simple/pip/"]),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
             timeout=30,

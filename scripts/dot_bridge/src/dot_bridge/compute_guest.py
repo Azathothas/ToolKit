@@ -541,10 +541,10 @@ else:
 
 
 def tool_inventory(manager, worker, row, route, names):
-    """Compare the actual UML binaries to the operator's publication, independent of guest state."""
-    from .compute_admission import GUEST_BASE_TOOLS, remote
+    """Which tools the guest has, and which of them are still those of its image. The guest's programs are its
+    user's: this only tells what works, it never refuses a guest."""
+    from .compute_admission import remote
 
-    manifest_sha = row["compute"]["publication"]["manifest"]
     read = """
 import hashlib,json,sys
 from pathlib import Path
@@ -559,7 +559,6 @@ if "uml/guest-tools.json" in manifest["files"]:
 else:
     print(json.dumps({n:dict(sha256=manifest["files"][n][1],version=manifest["versions"][n]) for n in sys.argv[2:]}))
 """
-    expected = json.loads(execute(manager, row, ["python3", "-IB", "-c", read, manifest_sha, *names], 30))
     probe = """
 import hashlib,json,shutil,subprocess,sys
 flags={"tmux":"-V","nc":"-h"}
@@ -578,17 +577,23 @@ for name in sys.argv[1:]:
         tools[name]={"ran":False}
 print(json.dumps(tools))
 """
-    require(set(GUEST_BASE_TOOLS) <= expected.keys() <= set(names), "Invalid published UML tool set.")
-    actual = json.loads(
-        remote(manager, worker, row, route, ["python3", "-IB", "-c", probe, *names], timeout=30 * len(names) + 30)
-    )
+    argv = ["/usr/bin/python3", "-IB", "-c", probe, *names]
+    try:
+        actual = json.loads(remote(manager, worker, row, route, argv, timeout=30 * len(names) + 30))
+    except ValueError:
+        require(False, "The guest's tool list could not be read.")
+    try:
+        manifest_sha = row["compute"]["publication"]["manifest"]
+        image = json.loads(execute(manager, row, ["python3", "-IB", "-c", read, manifest_sha, *names], 30))
+    except (BridgeError, OSError, ValueError, LookupError):
+        image = {}
     return {
         "manifest": True,
         "tools": {
             n: dict(
-                attested=n in expected and expected[n]["sha256"] == actual.get(n, {}).get("sha256"),
+                attested=n in image and image[n]["sha256"] == actual.get(n, {}).get("sha256"),
                 ran=actual.get(n, {}).get("ran") is True,
-                version=n in expected and expected[n]["version"] == actual.get(n, {}).get("version"),
+                version=n in image and image[n]["version"] == actual.get(n, {}).get("version"),
             )
             for n in names
         },

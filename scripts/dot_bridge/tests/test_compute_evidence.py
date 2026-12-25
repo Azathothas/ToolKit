@@ -351,7 +351,7 @@ def run_actor(path, manager, monkeypatch, during_read, *, raw=False):
                 monkeypatch.setattr(admission, "certify", certify)
                 tls = "\n".join(
                     "compute-tls-ok " + client
-                    for client in ("curl", "python", "requests", "node", "pip", "uv", "docker")
+                    for client in ("certificate", "curl", "python", "requests", "node", "pip", "uv", "docker")
                 )
                 monkeypatch.setattr(admission, "remote", guest_read if path == "guest-tls" else lambda *a, **kw: tls)
                 monkeypatch.setattr(
