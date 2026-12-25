@@ -2038,8 +2038,14 @@ def _publish(service, config_id, spec, pending, timeout_s):
 
     def checked():
         cfg = service.read(config_id)
-        if cfg.get("id") != config_id or cfg.get("name") != spec.name or not _exact(cfg, spec):
+        report = verify(cfg, spec)
+        if cfg.get("id") != config_id or cfg.get("name") != spec.name or not report["ok"]:
             raise CloudEnvConfigError("Snapshot identity or content changed. Check cloudenv verify.")
+        if not report["checks"]["content_current"]:
+            raise CloudEnvConfigError(
+                "This configuration has the setup of another release. Run dot_bridge cloudenv update.",
+                details={"next_call": "dot_bridge cloudenv update"},
+            )
         return cfg
 
     if resumed := _resume_snapshot(service, pending, config_id, timeout_s):

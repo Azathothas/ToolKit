@@ -30,11 +30,14 @@ PACKAGE = Path(__file__).resolve().parents[1]
 TAG = "dot-bridge-v"
 HELP = """
 The setup of the cloud configurations is not the one of the last release.
-It consists of cloud_worker/install.sh, start-skill.md and each file in PAYLOAD_FILES, AGENTS.md included.
-One changed word makes a new setup. The releases before this one then refuse each configuration that gets it.
+It consists of cloud_worker/install.sh, start-skill.md, each file in PAYLOAD_FILES (AGENTS.md is one of them)
+and ID_HELPER in tailnet_worker.py. One changed word makes a new setup. The releases before this one then refuse
+each configuration that gets it.
 1. Better: take the change back. Put a fact for people in cloud_worker/README.md or the manual, not in the setup.
-2. If containers need the change: set SETUP_CHANGE in cloud_worker_env.py to ("{version}", "the reason").
-3. In both cases RELEASE_FINGERPRINTS needs this line: "dot-bridge-v{version}": "{present}",
+   A new version still needs its line in RELEASE_FINGERPRINTS, with the setup of the last release:
+   "dot-bridge-v{version}": "{last}",
+2. Only if containers need the change: set SETUP_CHANGE in cloud_worker_env.py to ("{version}", "the reason") and use
+   "dot-bridge-v{version}": "{present}",
 Never change or remove the line of a release that has a tag. If {version} has one, raise __version__ first."""
 
 
@@ -44,10 +47,10 @@ def number(tag):
 
 def fault(table, version, present, change):
     """What is wrong with the setup of this version, or None."""
-    text = HELP.format(version=version, present=present)
+    last = max((tag for tag in table if number(tag) < number(TAG + version)), key=number)
+    text = HELP.format(version=version, present=present, last=table[last])
     if table.get(TAG + version) != present:
         return f"RELEASE_FINGERPRINTS has {table.get(TAG + version)} for {version}, the files give {present}." + text
-    last = max((tag for tag in table if number(tag) < number(TAG + version)), key=number)
     if table[last] != present and not (change and change[0] == version and change[1].strip()):
         return f"{last} has the setup {table[last]}, the files give {present}. SETUP_CHANGE does not name it." + text
     return None
@@ -77,7 +80,10 @@ def test_the_setup_changes_only_on_purpose():
 def test_the_rule(table, present, change, wrong):
     problem = fault({TAG + version: value for version, value in table.items()}, "0.1.2", present, change)
     assert bool(problem) == wrong
-    assert not wrong or ('("0.1.2", "the reason")' in problem and f'"dot-bridge-v0.1.2": "{present}",' in problem)
+    if wrong:
+        kept, changed = problem.split("\n1. ")[1].split("\n2. ")
+        assert f'"dot-bridge-v0.1.2": "{table["0.1.1"]}",' in kept
+        assert '("0.1.2", "the reason")' in changed and f'"dot-bridge-v0.1.2": "{present}",' in changed
 
 
 def tags():
@@ -199,6 +205,13 @@ def test_verify_offers_an_update_and_never_asks_for_it(tmp_path, releases, relea
     assert report["checks"]["content_known"] and not report["checks"]["content_current"]
     assert "status" not in report and "next_call" not in report and "action" not in report
     assert report.get("upgrade_available", False) == offered == ("Optional" in report.get("upgrade_note", ""))
+
+
+def test_a_build_of_another_setup_names_the_update(tmp_path, releases):
+    asb = Listed(config(cloud.CONFIG_NAME, "main", **releases["later"]))
+    with pytest.raises(cloud.CloudEnvConfigError, match="setup of another release. Run dot_bridge cloudenv update"):
+        cloud.cloudenv_command(asb, tmp_path, "build")
+    assert not asb.drafts
 
 
 def test_an_approval_that_another_release_began_is_finished(snapshot, releases, monkeypatch):  # noqa: F811
