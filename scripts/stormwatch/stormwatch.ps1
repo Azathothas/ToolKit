@@ -772,6 +772,22 @@ function Stop-RecordedTree($Snap, [int]$ProcessId, $Created, $Gone) {
     finally { if ($p) { $p.Dispose() } }
 }
 
+# Why a process that was to be stopped was left alone.
+function Get-SkipReason([int]$ProcessId, $Created) {
+    $p = $null
+    try {
+        $p = [Diagnostics.Process]::GetProcessById($ProcessId)
+        if ($p.HasExited) { return 'already_gone' }
+        if (-not $Created) { return 'not_verified' }
+        $delta = ($p.StartTime.ToUniversalTime() - ([datetime]$Created).ToUniversalTime()).Ticks
+        if ([math]::Abs($delta) -ge 10) { return 'pid_reused' }
+        return 'not_stopped'
+    }
+    catch [ArgumentException] { return 'already_gone' }
+    catch { return 'not_verified' }
+    finally { if ($p) { $p.Dispose() } }
+}
+
 function Test-LateChild($Child, $Gone) {
     $life = $Gone[[int]$Child.ParentProcessId]
     if (-not $life -or -not $Child.CreationDate -or $Gone.ContainsKey([int]$Child.ProcessId)) { return $false }
@@ -784,6 +800,7 @@ function Invoke-Mitigate([string]$Path) {
     $before = Invoke-Verify $Path
     $killed = New-Object System.Collections.Generic.List[object]
     $left = New-Object System.Collections.Generic.List[object]
+    $skipped = New-Object System.Collections.Generic.List[object]
     $done = @{}
     $gone = @{}
     $snap = Get-Snap
@@ -793,7 +810,9 @@ function Invoke-Mitigate([string]$Path) {
             $done[[int]$t.pid] = $true
             $go = Test-KillAllowed $t.verdict $script:KillOwned $script:KillOrphaned
             if (-not $go) { if ($t.verdict -in 'OWNED', 'ORPHANED') { $left.Add($t) }; continue }
-            if (Stop-RecordedTree $snap $t.pid $t.created $gone) { $killed.Add($t) }
+            # In $gone already: it went with the tree of an earlier target.
+            if ((Stop-RecordedTree $snap $t.pid $t.created $gone) -or $gone.ContainsKey([int]$t.pid)) { $killed.Add($t) }
+            else { $skipped.Add([pscustomobject]@{ pid = [int]$t.pid; name = $t.name; reason = (Get-SkipReason $t.pid $t.created) }) }
         }
         if ($fd.kind -eq 'trace' -and $fd.verdict -eq 'STILL PRESENT') {
             $src = @($doc.findings)[$fd.index - 1]
@@ -808,13 +827,12 @@ function Invoke-Mitigate([string]$Path) {
         if (-not $strays.Count) { break }
         foreach ($p in $strays) {
             if (-not (Stop-RecordedTree $snapNow $p.ProcessId $p.CreationDate $gone)) { continue }
-            $killed.Add([pscustomobject]@{ pid = [int]$p.ProcessId; name = $p.Name; verdict = "child of a killed process (round $round)"; commandLine = $p.CommandLine })
+            $killed.Add([pscustomobject]@{ pid = [int]$p.ProcessId; created = $p.CreationDate; name = $p.Name; verdict = "child of a killed process (round $round)"; commandLine = $p.CommandLine })
         }
     }
     Start-Sleep -Seconds 1
-    $after = Get-Snap
-    $alive = @($killed.ToArray() | Where-Object { $_.pid -and $after.ContainsKey([int]$_.pid) })
-    [pscustomobject]@{ report = $Path; killed = $killed.ToArray(); stillAlive = $alive; leftOwned = $left.ToArray() }
+    $alive = @($killed.ToArray() | Where-Object { $_.pid -and (Get-SkipReason $_.pid $_.created) -notin 'already_gone', 'pid_reused' })
+    [pscustomobject]@{ report = $Path; killed = $killed.ToArray(); stillAlive = $alive; leftOwned = $left.ToArray(); skipped = $skipped.ToArray() }
 }
 
 #endregion
@@ -840,9 +858,14 @@ function Invoke-OrphanCheck {
         if ($script:Cfg.AutoKillOrphans) {
             $gone = @{}
             foreach ($k in $g.Kill) { $null = Stop-RecordedTree $snap $k $snap[$k].CreationDate $gone }
-            Write-StormLog "auto-killed $($g.Procs.Count) leaked copies: $(Get-ShortText $g.CommandLine 200)"
-            if (-not (Test-Cooldown $sig)) { Send-Alert "Killed $($g.Procs.Count) leaked loops" (Get-ShortText $g.CommandLine 180) $null '' }
-            continue
+            $ended = @($g.Procs | Where-Object { $gone.ContainsKey([int]$_.ProcessId) }).Count
+            $why = @($g.Procs | Where-Object { -not $gone.ContainsKey([int]$_.ProcessId) } |
+                    ForEach-Object { [pscustomobject]@{ Id = $_.ProcessId; Reason = Get-SkipReason $_.ProcessId $_.CreationDate } })
+            $note = if ($why.Count) { ", skipped $($why.Count) ($(($why | ForEach-Object { "$($_.Id) $($_.Reason)" }) -join ', '))" } else { '' }
+            Write-StormLog "auto-killed $ended leaked copies${note}: $(Get-ShortText $g.CommandLine 200)"
+            if ($ended -and -not (Test-Cooldown $sig)) { Send-Alert "Killed $ended leaked loops" (Get-ShortText $g.CommandLine 180) $null '' }
+            # A copy that still runs is reported like any leak below.
+            if ($ended -or -not @($why | Where-Object { $_.Reason -in 'not_stopped', 'not_verified' }).Count) { continue }
         }
         if (Test-Cooldown $sig) { continue }
         $r = New-Report "leaked copies of a loop: $(Get-ShortText $g.CommandLine 100)" (Get-DefenderPct)
@@ -910,13 +933,23 @@ function Invoke-Resident {
 
 #region install and status
 
-# Every running watchdog but this process. Stopping the task does not always end the
-# PowerShell under it, and a survivor keeps the single-instance lock, so a new copy
-# would exit at once.
+# The running watchdog of this installation, but not this process. Stopping the task does
+# not always end the PowerShell under it, and a survivor keeps the single-instance lock, so
+# a new copy would exit at once. Only a process whose -File argument is the installed script
+# is ours; any other one that runs a stormwatch.ps1 is named and left alone.
 function Stop-Watchdogs {
-    Get-CimInstance Win32_Process -Filter "Name='powershell.exe' OR Name='pwsh.exe'" -ErrorAction SilentlyContinue |
-        Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -match 'stormwatch\.ps1' -and $_.CommandLine -notmatch 'stormwatch\.ps1"?\s+(install|uninstall|status|verify|mitigate|diagnose|help|test-toast)' } |
-        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    $own = [IO.Path]::GetFullPath((Join-Path $script:InstallDir 'stormwatch.ps1'))
+    $rows = @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe' OR Name='pwsh.exe'" -ErrorAction SilentlyContinue)
+    foreach ($row in $rows) {
+        if ($row.ProcessId -eq $PID -or [string]$row.CommandLine -notmatch '(?i)\s-f(?:ile)?\s+(?:"([^"]*\bstormwatch\.ps1)"|(\S*\bstormwatch\.ps1))\s+run(?:\s|$)') { continue }
+        $file = if ($Matches[1]) { $Matches[1] } else { $Matches[2] }
+        # A relative path belongs to a folder this process cannot know.
+        $full = if ($file -match '^(?:[A-Za-z]:[\\/]|\\\\)') { [IO.Path]::GetFullPath($file) } else { $file }
+        if ($full -ne $own) { Write-Output "skipped pid $($row.ProcessId): it runs $file, not this installation"; continue }
+        if (-not (Stop-RecordedTree @{} $row.ProcessId $row.CreationDate @{})) {
+            Write-Output "skipped pid $($row.ProcessId): $(Get-SkipReason $row.ProcessId $row.CreationDate)"
+        }
+    }
 }
 
 function Install-StormWatch {
@@ -1044,9 +1077,11 @@ function Invoke-Main {
                 else {
                     Write-Output "killed $(@($m.killed).Count): $(($m.killed | ForEach-Object { "$($_.pid) $($_.name)" }) -join ', ')"
                     if (@($m.stillAlive).Count) { Write-Output "STILL ALIVE: $(($m.stillAlive | ForEach-Object { $_.pid }) -join ', ')" }
+                    if (@($m.skipped).Count) { Write-Output "skipped: $(($m.skipped | ForEach-Object { "$($_.pid) $($_.name) $($_.reason)" }) -join ', ')" }
                     if (@($m.leftOwned).Count) { Write-Output "left alone (ORPHANED or OWNED; check them first): $(($m.leftOwned | ForEach-Object { "$($_.pid) $($_.verdict) $(Get-ShortText $_.commandLine 80)" }) -join '; ')" }
                 }
-                if (@($m.stillAlive).Count -or @($m.leftOwned).Count) { $script:ExitCode = 1 }
+                $open = @($m.skipped | Where-Object { $_.reason -in 'not_stopped', 'not_verified' })
+                if (@($m.stillAlive).Count -or @($m.leftOwned).Count -or $open.Count) { $script:ExitCode = 1 }
             }
         }
         'test-toast' { Show-Toast 'StormWatch test' 'Notifications work. Click to open the reports folder.' $script:Reports }
