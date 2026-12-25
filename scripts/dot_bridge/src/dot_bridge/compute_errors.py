@@ -76,6 +76,7 @@ PASSING = frozenset(
         "inventory_ambiguous",
         "lease_starting",
         "platform_key_unreadable",
+        "platform_unreachable",
         "portal_unavailable",
         "renewal_due",
         "sign_in_unreadable",

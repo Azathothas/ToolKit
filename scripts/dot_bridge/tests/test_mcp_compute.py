@@ -208,7 +208,7 @@ def test_mcp_only_client_runs_the_compute_flow(lease, monkeypatch):  # noqa: F81
         # The CLI's next step is an interactive `compute ssh`; the MCP form names the input it still needs.
         assert up["next"] == {
             "tool": "compute_exec",
-            "arguments": {"lease": HANDLE, "route": "portal"},
+            "arguments": {"lease": HANDLE, "route": "auto"},
             "missing": ["argv"],
         }
         assert all(isinstance(v, bool) for v in up["checks"].values())

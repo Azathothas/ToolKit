@@ -39,12 +39,15 @@ def recognize(argv):
     parser.add_argument("command", nargs="?")
     parser.add_argument("action", nargs="?")
     parser.add_argument("handle", nargs="?")
+    parser.add_argument("--route", choices=("auto", "portal", "platform"))
     add_profile_arguments(parser)
     try:
         args, extra = parser.parse_known_args(argv)
     except argparse.ArgumentError:
         return None
     if extra or args.command != "compute" or args.action not in VERBS or not args.handle:
+        return None
+    if args.route and args.action != "proxy":
         return None
     return args
 
@@ -81,4 +84,4 @@ def quick(argv):
     if args.action == "known-host":
         return run_known_host(manager, args.handle)
     ensure_for_leases(manager)
-    return run_proxy(manager, args.handle)
+    return run_proxy(manager, args.handle, args.route or "auto")

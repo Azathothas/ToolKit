@@ -434,7 +434,7 @@ def run_actor(path, manager, monkeypatch, during_read, *, raw=False):
             else:
                 transport = "portal"
                 if path == "ssh-config":
-                    assert "compute proxy %n" in session.ssh_config(manager.home, "portal")
+                    assert "compute proxy --route portal %n" in session.ssh_config(manager.home, "portal")
                 else:
                     transport = "rendezvous"
                     authorize = admission.authorize
