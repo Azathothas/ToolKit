@@ -467,7 +467,7 @@ def cli_text(spec, owner=None):
             out.append(
                 "Use `dot_bridge workers probe` to test a fork. Review "
                 "idle entries with `dot_bridge workers gc --dry-run`. Apply with `dot_bridge workers gc`.\n\n"
-                "These times count after the owner process ended. A later bridge process does the work. "
+                "These times count after the owner process ended. A later bridge process does the work.\n\n"
                 "Direct forks expire after an idle hour. "
                 "Direct forks of unclosed agent workers expire after 24 idle hours. "
                 "Managed forks expire after 30 minutes. "
@@ -1240,8 +1240,11 @@ use the credits of your Dot, not your Codex credits.
    dot_bridge models --workers
    ```
 
-5. Restart Codex and ask it: *Start a Dot worker named hello and let it explain in three sentences what it can do.*
-   The answer takes 10 to 30 seconds and uses Dot credits.
+5. Restart Codex and ask it for a first worker, for example with this text.
+
+   > Start a Dot worker named hello and let it say what it can do.
+
+The answer takes 10 to 30 seconds and uses Dot credits.
 
 For Claude Code, run `dot_bridge install-mcp --target claude-code` after step 3 and restart it.
 
@@ -1295,8 +1298,8 @@ def toolsets_text(known):
         f"Rooted stdio adds `dot_supervise` ({known['tools.full_rooted']} in all). The HTTP `legacy` set serves "
         f"{known['tools.legacy']}. The `compute` set serves only the {known['tools.compute']} `env_*` and `compute_*` "
         "tools, for compute with no Dot worker, with its own server instructions. Run "
-        "`dot_bridge doctor --probe-mcp --json` for a live count and handshake. It needs the "
-        "MCP entry of `dot_bridge install-mcp`."
+        "`dot_bridge doctor --probe-mcp --json` for a live count and handshake, after "
+        "`dot_bridge install-mcp` made the entry."
     )
 
 

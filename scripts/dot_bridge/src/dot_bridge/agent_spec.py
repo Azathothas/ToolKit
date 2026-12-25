@@ -537,7 +537,7 @@ QUESTION_RULE = (
     + "\n"
     + client_platform()
 )
-_RESULT_OPTIONS = "Read the answer of a turn, batch or member again, or save its files. A long one has pages. "
+_RESULT_OPTIONS = "Read the answer of a turn, batch or member again. Save its files. Long answers have pages. "
 RESULT_DESCRIPTION = _RESULT_OPTIONS + "Check eof"
 REMOTE_RESULT_DESCRIPTION = _RESULT_OPTIONS + "Check eof. file_output_disabled? extract_files returns the content"
 ADOPT_DESCRIPTION = "Take over a worker whose session ended"

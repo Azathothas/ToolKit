@@ -18,7 +18,7 @@ from test_round12_integrity import respond
 from test_w3_a import pdf_text
 from test_w3_c import managed as managed
 
-from dot_bridge import agent_spec, agents
+from dot_bridge import agents
 from dot_bridge.errors import ModelUnavailableError
 
 
