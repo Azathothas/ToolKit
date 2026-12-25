@@ -3276,6 +3276,15 @@ class AgentTeam:
             # Preserve custody on storage failure. An explicit close can recheck the binding.
             return
 
+    def _ledger_ids(self, row):
+        """The remote thread and turn of a single-member turn. The ledger stores short hashes only."""
+        try:
+            saved = json.loads(self._path(row["name"]).read_text(encoding="utf-8"))
+            (entry,) = saved["submissions"][str(row["turn"])].values()
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return {}
+        return {k: entry[k] for k in ("thread_id", "turn_id") if entry.get(k)}
+
     def _account_slot(self, pool):
         """The slot shared by every profile of this account, or None for a pool without one."""
         from .container_lock import ContainerLock, compute_root
@@ -5000,6 +5009,7 @@ class AgentTeam:
                     member_usage=_member_usage(row, members, settings, status)
                     if len(members) > 1 and not coordinator
                     else None,
+                    **self._ledger_ids(row),
                     submission_id=submission,
                     profile=bundle.profile_name,
                     plane="room" if coordinator else "dot_worker" if dots else "subagent",

@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: 0BSD
 """Results, waits and refusals of workers must be true and name the next step."""
 
+import json
+import re
 import threading
 import time
 from datetime import UTC, datetime
@@ -18,8 +20,8 @@ from test_round12_integrity import respond
 from test_w3_c import managed as managed
 from test_worker_plane import done, notif
 
-from dot_bridge import agents, dot_limits
-from dot_bridge.analytics import AnalyticsLedger
+from dot_bridge import __version__, agents, dot_limits
+from dot_bridge.analytics import AnalyticsLedger, hash_id
 from dot_bridge.container_lock import ContainerLock, compute_root
 from dot_bridge.errors import BridgeError
 from dot_bridge.worker_plane import DotWorkerLimitError, WorkerPool
@@ -416,3 +418,26 @@ def test_export_writes_files_without_a_second_copy(clients, managed, tmp_path):
     assert (tmp_path / "out" / "first").read_bytes() == b"first"
     both = tool(d, "result", **args, dest="again", inline_artifacts=True)
     assert [c["type"] for c in both["content"]] == ["text", "resource"]
+
+
+# --- log rows ---
+
+
+def test_ledger_rows_name_the_version_the_refusal_and_the_thread(dispatcher):
+    d, bundle = dispatcher
+    d, _ = run(dispatcher, "answer")
+    finish_batch(d, "job")
+    tool(d, "result", name="job", turn=7)
+    tool(d, "result", name="job", offset=99)
+    ledger = d.team.root.parent / "analytics.jsonl"
+    rows = [json.loads(line) for line in ledger.read_text(encoding="utf-8").splitlines()]
+    assert {row["bridge_version"] for row in rows} == {__version__}
+    refusals = [row for row in rows if row["status"] == "refused"]
+    assert [row["refusal_reason"] for row in refusals] == ["agents._read_result", "agents._validate_page"]
+    assert {row["error_code"] for row in refusals} == {"validation_error"}
+    (done,) = [row for row in bundle.ledger.record_turn.call_args_list if row.kwargs["status"] == "completed"]
+    ids = {k: done.kwargs[k] for k in ("thread_id", "turn_id")}
+    assert ids["turn_id"] == bundle.asb.added[-1]["turn"]
+    row = AnalyticsLedger(d.team.root.parent.parent).record_turn(profile="p", plane="agent", status="completed", **ids)
+    for key, value in ids.items():
+        assert re.fullmatch("[0-9a-f]{16}", row[key]) and row[key] == hash_id(value) == hash_id(row[key])

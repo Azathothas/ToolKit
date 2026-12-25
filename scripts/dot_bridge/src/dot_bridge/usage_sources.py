@@ -22,7 +22,6 @@ SPDX-License-Identifier: 0BSD
 from __future__ import annotations
 
 import datetime as dt
-import hashlib
 import json
 import os
 import shutil
@@ -34,7 +33,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .analytics import STATE_DIR_NAME, AnalyticsLedger, response_digest
+from .analytics import STATE_DIR_NAME, AnalyticsLedger, hash_id, response_digest
 from .credits import CODEX_CREDIT_NAMES, workspace_exhausted
 from .fileio import atomic_write_text
 from .pricing import context_tier
@@ -46,7 +45,6 @@ CODEX_PARSER_VERSION = 8
 CLAUDE_PARSER_VERSION = 5
 CODEX_INDEX_FILENAME = "usage-index.json"
 CLAUDE_INDEX_FILENAME = "usage-index-claude.json"
-HASH_NAMESPACE = b"dot_bridge.usage.v1\x00"
 UNKNOWN_MODEL = "unknown"
 DECOMPRESS_TIMEOUT_SECONDS = 120
 _ROLLOUT_TYPES = (b'"token_usage_record"', b'"token_count"', b'"turn_context"', b'"session_meta"', b'"error"')
@@ -90,13 +88,6 @@ def ledger_credit(route, event):
 def credit_pool(rec):
     """Keep unmatched gateway estimates out of the evidence-only pool view."""
     return rec.ledger_payer or ledger_credit(rec.route, {})
-
-
-def hash_id(value: Any) -> str:
-    """Stable one-way key for an identifier; empty for a missing one."""
-    if value is None or value == "":
-        return ""
-    return hashlib.sha256(HASH_NAMESPACE + str(value).encode("utf-8", "replace")).hexdigest()[:16]
 
 
 @dataclass(slots=True)
