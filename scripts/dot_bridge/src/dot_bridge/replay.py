@@ -12,7 +12,7 @@ import threading
 import time
 import uuid
 from collections import deque
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 
@@ -40,6 +40,8 @@ SILENCE_S = 45
 POLL_S = 1
 HEARTBEAT_S = 10
 CIRCUIT_WAIT_S = 20
+OWNER_WAIT_S = 5
+GUARD_WAIT_S = 5
 current_receipt = ContextVar("provider_receipt", default=None)
 
 
@@ -930,6 +932,65 @@ class Receipt:
                 handler._write_sse(data, event=kind)
 
 
+_guard_queues = {}
+
+
+@contextmanager
+def _guarded(guard, timeout):
+    """Threads queue for the guard. Only processes poll for its file, else many threads starve each other."""
+    queue = _guard_queues.setdefault(guard.lock_file, threading.Lock())
+    if not queue.acquire(timeout=timeout):
+        raise Timeout(guard.lock_file)
+    try:
+        with guard.acquire(timeout=timeout, poll_interval=0.01):
+            yield
+    finally:
+        queue.release()
+
+
+@contextmanager
+def owned(root, key, wait=0, *, suffix=".lock"):
+    """Own one key until the block ends. Its lock file exists only while somebody owns the key.
+
+    A guard, shared by all keys with the same first digits, covers each opening of a lock file and each removal
+    by its owner, so nobody can lock a file that is already removed. It is free while the block runs: other
+    keys never wait for the work of this one. Raises Timeout, whose `lock_file` is the busy file."""
+    path = root / (key + ".owner" + suffix)
+    lock = FileLock(str(path), mode=0o600)
+    guard = FileLock(str(root / (key[:3] + suffix)), mode=0o600)
+    end = None
+    while not lock.is_locked:
+        try:
+            with _guarded(guard, min(wait, GUARD_WAIT_S)):
+                lock.acquire(timeout=0)
+        except Timeout as exc:
+            now = time.monotonic()
+            end = now + wait if end is None else end
+            if exc.lock_file == guard.lock_file or now >= end:
+                raise
+            time.sleep(min(0.05, end - now))
+    try:
+        yield
+    finally:
+        lock.release()
+        # Windows deletes the file on release unless a new owner has it open. POSIX keeps it. If this
+        # fails, only the file stays, and the next owner of the key or remove_abandoned deletes it.
+        with suppress(OSError):
+            if path.exists():
+                with _guarded(guard, GUARD_WAIT_S), lock.acquire(timeout=0):
+                    path.unlink()
+
+
+def remove_abandoned(root, *, suffix=".lock", age=0):
+    """A killed owner frees its lock but leaves the file. Owning the key removes it."""
+    end = ".owner" + suffix
+    for path in root.glob("*" + end):
+        with suppress(OSError):
+            if path.stat().st_mtime <= time.time() - age:
+                with owned(root, path.name.removesuffix(end), suffix=suffix):
+                    pass
+
+
 @contextmanager
 def claim(home, key, *, expire=True):
     if not key:
@@ -939,24 +1000,28 @@ def claim(home, key, *, expire=True):
 
     root = home / ".dot_bridge" / "replay"
     _ensure_private_dir(root)
-    # Fixed lock stripes bound the number of persistent lock files.
-    lock = FileLock(str(root / (key[:3] + ".lock")))
-    try:
-        lock.acquire(timeout=5)
-    except Timeout as exc:
-        # Live HTTP readers join before reaching this lock. A different process or a
-        # non-stream writer owns the stripe. Never spend the client retry budget here.
-        raise BridgeError(
-            "Another writer owns the receipt. Check the original result before resubmitting.",
-            code="conversation_conflict",
-        ) from exc
-    try:
-        path = root / (key + ".json")
+    path = root / (key + ".json")
+    with ExitStack() as held:
+        try:
+            held.enter_context(owned(root, key, OWNER_WAIT_S))
+        except Timeout as exc:
+            if exc.lock_file.endswith(".owner.lock"):
+                # Live HTTP readers join before reaching this lock. A different process or a
+                # non-stream writer owns the receipt. Never spend the client retry budget here.
+                raise BridgeError(
+                    "Another writer owns the receipt. Check the original result before resubmitting.",
+                    code="conversation_conflict",
+                ) from None
+            busy = BridgeError(
+                "The receipt store is busy. This attempt sent nothing. Retry the same request.", code="server_busy"
+            )
+            busy.before_dispatch, busy.reason, busy.retry_after = True, "receipt_lock", 1
+            raise busy from None
         if expire and int(key[:2], 16) < 4:
             for old in root.glob("*.json"):
                 try:
                     if old.stat().st_mtime < time.time() - TTL:
-                        with FileLock(str(root / (old.stem[:3] + ".lock")), timeout=0):
+                        with owned(root, old.stem):
                             prior = Receipt(old)
                             if (
                                 prior.data.get("state") in ("complete", "frontier")
@@ -967,6 +1032,8 @@ def claim(home, key, *, expire=True):
                                 prior.retire()
                 except (BridgeError, OSError, Timeout):
                     pass
+            # Never touch the locks of running work: each one costs a guard.
+            remove_abandoned(root, age=TTL)
         receipt = Receipt(path)
         if expire and (receipt.retire() or receipt.data.get("state") == "retired"):
             raise BridgeError(
@@ -980,8 +1047,6 @@ def claim(home, key, *, expire=True):
         ):
             receipt.rejected()
         yield receipt
-    finally:
-        lock.release()
 
 
 _streams = {}
@@ -1211,7 +1276,7 @@ def status(home, asb):
             terminal and (saved.get("turn_id") or time.time() - created >= TTL)
         ):
             try:
-                with FileLock(str(path.parent / (path.stem[:3] + ".lock")), timeout=0):
+                with owned(path.parent, path.stem):
                     current = Receipt(path)
                     if current.reference() != receipt.reference():
                         continue
