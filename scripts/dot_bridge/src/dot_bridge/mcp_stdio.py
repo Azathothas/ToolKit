@@ -45,6 +45,7 @@ from .auth import AuthManager
 from .backend import DEFAULT_MAX_DOWNLOAD_BYTES, DotsBackendClient, dot_display_label
 from .catalog import cached_models
 from .delegate import DEFAULT_DELEGATE_TIMEOUT, DelegationManager
+from .dots_workers import retry_seconds
 from .errors import (
     UPSTREAM_GENERIC_CODES,
     BridgeError,
@@ -1141,8 +1142,9 @@ class McpDispatcher:
                 and arguments.get("target") != "dot-workspace"
                 and exc.code == "cloud_env_offline"
             ):
+                delay = retry_seconds(exc, 5)
                 exc = BridgeError(agent_spec.error_text(exc.code), code="cloud_env_connecting")
-                exc.retry_after = 5
+                exc.retry_after = delay
             cleanup = exc.details.get("cleanup") if name.startswith("env_") else None
             if name.startswith(("dot_", "env_")):
                 exc = classify_upstream(exc, arguments)
@@ -2457,7 +2459,7 @@ def _env_tool_specs(dispatcher: Any, ro: dict[str, Any], destructive: dict[str, 
                 return exc.details
             if args.get("target") == "dot-workspace" or exc.code not in ("cloud_env_offline", "environment_not_ready"):
                 raise
-            return {**status, "status": "connecting", "phase": "starting", "retry_after_s": 5}
+            return {**status, "status": "connecting", "phase": "starting", "retry_after_s": retry_seconds(exc, 5)}
 
     def dot_workspace(handler):
         """Probe the Dot only for explicit offline or ambiguous service failures."""
@@ -2481,7 +2483,7 @@ def _env_tool_specs(dispatcher: Any, ro: dict[str, Any], destructive: dict[str, 
                 status = str(state.get("status") or "").strip().lower() if isinstance(state, dict) else ""
                 if status == "connecting":
                     busy = BridgeError(agent_spec.error_text("cloud_env_connecting"), code="cloud_env_connecting")
-                    busy.retry_after = 5
+                    busy.retry_after = retry_seconds(exc, 5)
                     raise busy from exc
                 if status in DOT_WORKSPACE_OFFLINE:
                     raise WorkspaceOfflineError(

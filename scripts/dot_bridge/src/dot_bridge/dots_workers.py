@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import secrets
 import threading
 import time
@@ -623,6 +624,24 @@ class WorkersCancelled(CancelledError):
         self.partial = partial
         self.settings = settings
         self.parts = parts
+
+
+def retry_seconds(exc, default=None):
+    """The delay the producer of a refusal named, in whole seconds. `default` only when it named none."""
+    value = getattr(exc, "retry_after", None)
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value > 0:
+        return math.ceil(value)
+    return default
+
+
+def _refusal(exc):
+    """What a failed step keeps of its cause, beside its own error code."""
+    delay = retry_seconds(exc)
+    cause = (getattr(exc, "details", None) or {}).get("cause") or getattr(exc, "code", None)
+    return {
+        **({"cause": cause} if isinstance(cause, str) else {}),
+        **({"retry_after_s": delay} if delay else {}),
+    }
 
 
 def _elapsed_ms(start):
@@ -1297,6 +1316,7 @@ def run_dot_workers(
 
     def upload(name: str, cancel: threading.Event, deadline: float) -> None:
         mark = marks[name]
+        failed: dict = {}
         mark["upload"] = time.monotonic()
         try:
             result = sessions[name].upload_files(
@@ -1316,9 +1336,10 @@ def run_dot_workers(
                 return
         except CloudEnvBusyError as exc:
             startups[name].cause = exc
-            uploads[name] = {"delivery": "managed_upload", "error_code": "cloud_env_busy"}
+            uploads[name] = {"delivery": "managed_upload", **_refusal(exc), "error_code": "cloud_env_busy"}
             return
         except Exception as exc:
+            failed.update(_refusal(exc))
             if env.allow_writes and (getattr(exc, "details", None) or {}).get("write_access_lost") is True:
                 uploads[name] = {
                     "delivery": "managed_upload",
@@ -1330,7 +1351,11 @@ def run_dot_workers(
             elapsed = _elapsed_ms(mark["upload"])
             startups[name].timings["upload_ms"] = mark["upload_ms"] = elapsed
             startups[name].timings.setdefault("staging_ms", elapsed)
-        uploads[name] = {"delivery": "managed_upload", "error_code": "input_upload_failed"}
+        uploads[name] = {"delivery": "managed_upload", **failed, "error_code": "input_upload_failed"}
+
+    def upload_refusal(name):
+        kept = {k: v for k, v in uploads.get(name, {}).items() if k in ("error_code", "cause", "retry_after_s")}
+        return {"error_code": "input_upload_failed", **kept}
 
     def drive(name: str, cancel_upload: threading.Event, uploaders: list[threading.Thread]) -> None:
         session = sessions[name]
@@ -1351,7 +1376,7 @@ def run_dot_workers(
             # The container exists after the first turn: the files land before the turn starts.
             upload(name, stop, spawn_deadline)
             if uploads[name].get("error_code"):
-                outcomes[name] = {"status": "failed", "error_code": uploads[name]["error_code"], "text": ""}
+                outcomes[name] = {"status": "failed", "text": "", **upload_refusal(name)}
                 return
         if known.get(name):
             previous, _ = next(_helper_history(row, name), ({}, {}))
@@ -1578,8 +1603,7 @@ def run_dot_workers(
             info["partial"] = bool(outcome["text"])
         if info.get("error_code") == "model_unavailable" and startups[name].cause:
             info["model_error"] = str(startups[name].cause)
-        if info.get("error_code") == "cloud_env_connecting":
-            info["retry_after_s"] = 5
+        info.update({k: outcome[k] for k in ("cause", "retry_after_s") if outcome.get(k)})
         if name in uploads:
             info["inputs"] = uploads[name]
         elif env_mode != "managed" and name in fresh and (own := member_files(files, name)):
@@ -1633,11 +1657,7 @@ def run_dot_workers(
                 if outcomes.get(name, {}).get("error_code") != "model_unavailable" and (
                     not uploads.get(name) or uploads[name].get("error_code")
                 ):
-                    outcomes[name] = {
-                        "status": "failed",
-                        "error_code": uploads.get(name, {}).get("error_code") or "input_upload_failed",
-                        "text": "",
-                    }
+                    outcomes[name] = {"status": "failed", "text": "", **upload_refusal(name)}
             if name in outcomes:
                 if startups[name].stop.is_set() and outcomes[name]["status"] != "completed":
                     # Interrupts can race admission or upload. Publish the caller's
@@ -1645,7 +1665,9 @@ def run_dot_workers(
                     outcomes[name].update(status="cancelled", error_code="cancelled", text_complete=False)
                 marks[name]["end"] = time.monotonic()
                 if outcomes[name].get("error_code") == "cloud_env_offline":
-                    outcomes[name]["error_code"] = "cloud_env_connecting"
+                    outcomes[name].update(
+                        error_code="cloud_env_connecting", retry_after_s=retry_seconds(startups[name].cause, 5)
+                    )
                 outcomes[name]["completed_at"] = _utc_now_iso()
                 session = sessions[name]
                 # A follow-up can change the session before the other helpers finish.
@@ -1801,6 +1823,7 @@ def run_dot_workers(
             if diagnostics[helpers[0]]["submission"] != "rejected":
                 failure = BridgeError("Managed admission uncertain or already accepted.", code="cloud_env_busy")
                 failure.retry_after = delay
+                failure.settings = settings
                 raise failure
             refused = CloudEnvBusyError(
                 "The platform refused to start the cloud container (session limit): a container closed "
@@ -1816,6 +1839,7 @@ def run_dot_workers(
             cause.partial = first["text"] or ""
             raise cause
         failure = BridgeError("Every Dot worker turn failed.", code=first["error_code"] or "worker_failed")
+        failure.retry_after = first.get("retry_after_s") or getattr(cause, "retry_after", None)
         failure.settings = settings
         raise failure
     parts = {name: outcomes[name]["text"] or "" for name in helpers}

@@ -1147,7 +1147,9 @@ class WorkerSession:
             return {"status": "disconnected", "phase": "failed", "error": exc.code, "retry_after_s": exc.retry_after}
         except BridgeError as exc:
             if exc.code == "cloud_env_offline":
-                return {"status": "connecting", "phase": "starting", "retry_after_s": 5}
+                from .dots_workers import retry_seconds
+
+                return {"status": "connecting", "phase": "starting", "retry_after_s": retry_seconds(exc, 5)}
             return {"status": "unreadable", "phase": None, "error": exc.code}
 
     def upload_files(

@@ -20,7 +20,7 @@ from test_worker_plane import fakes as fakes
 from test_zero_setup import managed as managed
 
 from dot_bridge import agents, asb, delegate, dot_limits, sessions
-from dot_bridge.errors import AsbRpcError, BridgeError
+from dot_bridge.errors import AsbRpcError, BridgeError, CloudEnvBusyError
 from dot_bridge.worker_plane import DotWorkerLimitError
 
 clients = bridge_qa.clients
@@ -528,3 +528,81 @@ def test_cleanup_never_ends_an_unread_answer(managed_client, managed, quick, clo
     page = tool(d, "result", name="ci")["structuredContent"]
     assert page["status"] == "completed" and page["text"]
     assert managed.asb.archived == ["fork-1"]
+
+
+# --- the producer's delay and cause arrive unchanged ---
+
+
+def offline(delay=17):
+    return asb._unwrap_asb_error("fixture", 400, {"message": "environment_offline"}, retry_after=delay)
+
+
+@pytest.mark.parametrize("where", ["resolve", "info"])
+@pytest.mark.parametrize("delay, shown", [(17, 17), (None, 5)])
+def test_env_status_keeps_producer_delay(workers, monkeypatch, where, delay, shown):
+    from dot_bridge import mcp_stdio
+    from dot_bridge.profiles import resolve_profile
+
+    access = Mock()
+    access.status.return_value = {"status": "connected", "phase": "running"}
+    access.info.side_effect = offline(delay)
+    broken = {"side_effect": offline(delay)} if where == "resolve" else {"return_value": access}
+    monkeypatch.setattr(mcp_stdio, "_env_access", Mock(**broken))
+    d = mcp_stdio.McpDispatcher(
+        resolve_profile(codex_home=workers[0].team.root.parent.parent), tool_set="full", client_factory=Mock()
+    )
+    try:
+        request = {"name": "env_status", "arguments": {"worker": "someworker"}}
+        result = d.handle_message({"id": 1, "method": "tools/call", "params": request})["result"]
+        status = result["structuredContent"]
+        assert (status["status"], status["retry_after_s"]) == ("connecting", shown)
+    finally:
+        d.close()
+
+
+def test_env_command_refusal_keeps_producer_delay(workers, monkeypatch):
+    from dot_bridge import mcp_stdio
+    from dot_bridge.profiles import resolve_profile
+
+    access = Mock()
+    monkeypatch.setattr(mcp_stdio, "_env_access", Mock(side_effect=offline()))
+    d = mcp_stdio.McpDispatcher(
+        resolve_profile(codex_home=workers[0].team.root.parent.parent), tool_set="full", client_factory=Mock()
+    )
+    try:
+        request = {"name": "env_exec", "arguments": {"worker": "someworker", "argv": ["true"]}}
+        reply = d.handle_message({"id": 1, "method": "tools/call", "params": request})
+        error = reply["result"]["structuredContent"]
+        assert error["code"] == "cloud_env_connecting", (error, access)
+        assert error["retry_after_s"] == 17 and "5 seconds" not in error["error"]
+    finally:
+        d.close()
+
+
+def test_container_worker_keeps_producer_delay(managed_client, managed):
+    d = managed_client
+    managed.asb.add_user_message = Mock(side_effect=offline())
+    tool(d, "spawn", name="ci", environment="managed", prompt="x")
+    page = wait_ready(d, ["ci"])[0]
+    for found in (page, tool(d, "result", name="ci")["structuredContent"]):
+        assert found["error_code"] == "cloud_env_connecting"
+        assert (found["retry_after_s"], found["retry_after_ms"]) == (17, 17000)
+    assert managed.asb.add_user_message.call_count == 1
+
+
+def test_first_upload_refusal_keeps_cause_and_never_advises_a_repeat(managed_client, managed, monkeypatch):
+    from dot_bridge.worker_plane import WorkerSession
+
+    d = managed_client
+    refused = CloudEnvBusyError("blocked", retry_after=7)
+    refused.details["cause"] = "lock_contention"
+    monkeypatch.setattr(WorkerSession, "upload_files", Mock(side_effect=refused))
+    tool(d, "spawn", name="ci", environment="managed", prompt="x", files=[{"path": "one", "content": "one"}])
+    page = wait_ready(d, ["ci"], verbose=True)[0]
+    assert (page["error_code"], page["submission"], page["retry_after_s"]) == ("cloud_env_busy", "admitted", 7)
+    assert page["retry_safe"] is False and page["retryable"] is False
+    assert "Do not submit the work again" in page["error"] and "before retrying" not in page["error"]
+    turn = d.team._load(d.team._path("ci"))["turns"][0]
+    own = turn["settings"]["confirmed"]["ci"]
+    assert (own["cause"], own["retry_after_s"]) == ("lock_contention", 7)
+    assert len(managed.asb.added) == 1

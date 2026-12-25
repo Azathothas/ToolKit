@@ -56,6 +56,7 @@ from .dots_workers import (
     release_dot_workers,
     requested_settings,
     result_diagnostics,
+    retry_seconds,
     run_dot_workers,
     run_dots,
     turn_diagnostics,
@@ -89,6 +90,11 @@ WINDOW = {
 ACTIVE = {"queued", "running", "stopping"}
 _log = logging.getLogger(__name__)
 CONTAINER_STOP_WAIT_S = 10.0
+SENT_REFUSED = (
+    "The fork or draft slot or its container was unavailable (session limit or connection) after this turn was "
+    "submitted. Do not submit the work again. Follow next_call to see what it did. "
+    "View capacity with agent_capabilities(slot_only=true)."
+)
 # Pending cleanup is retried in the background after these waits, then at the last interval.
 CLEANUP_RETRY_S = (20, 45, 120, 300, 600)
 # After this time a record stops waiting for proof and reports what is known.
@@ -4739,8 +4745,13 @@ class AgentTeam:
                 if error_code == "dots_incomplete":
                     parts = getattr(exc, "parts", None)
                 if error_code in ("cloud_env_offline", "cloud_env_connecting"):
-                    error_code, retry_after = "cloud_env_connecting", 5
+                    error_code, retry_after = "cloud_env_connecting", retry_seconds(exc, 5)
                 error = error_message(exc, error_code, row.get("backend", "codex"))
+                sent = any(
+                    receipt.get("submission") in ("admitted", "unknown") for receipt in row["_diagnostics"].values()
+                )
+                if error_code == "cloud_env_connecting":
+                    error = SENT_REFUSED if sent else error.replace("retry_after_s seconds", f"{retry_after} seconds")
                 if error_code == "cloud_env_busy":
                     value = getattr(exc, "retry_after", None)
                     retry_after = math.ceil(value) if isinstance(value, (int, float)) and value > 0 else 120
@@ -4750,6 +4761,8 @@ class AgentTeam:
                     error = spec_mod.error_text(error_code).replace("retry_after_s seconds", f"{retry_after} seconds")
                     if managed:
                         error += " " + spec_mod.DRAFT_HINT
+                    if sent:
+                        error = SENT_REFUSED
             members = row.get("turn_helpers") or row.get("helpers") or [name]
             if (
                 status == "failed"
