@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=0ca99bf1eb17d05d5dcfde7ce11b8bd3b5d6db75c7ded650d98a378b610f5b8a -->
+<!-- bridge-sha256: PinnedSha256=a92325c6fbe43b50634d25c445af4140e3e334ae2e67b9c4c6273fdf140aa94f -->
 
 # dot-bridge-operator
 
@@ -2461,6 +2461,8 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/env/audit.lock` | `Workers and cloud` | `env_access` | `Audit lock` |
 | `D/env/env-{handle}.lock` | `Workers and cloud` | `env_access` | `Standalone startup and cleanup mutex` |
 | `D/env/env-{handle}.owner` | `Workers and cloud` | `env_access` | `Local stdio lease ownership lock` |
+| `D/env/env-{handle}.work` | `Workers and cloud` | `compute_record` | `What the holder of a lease mutex does now` |
+| `D/env/env-{handle}.{state\|rendezvous}.lock` | `Workers and cloud` | `env_access` | `Short lease mutexes for logins` |
 | `D/env/leases.json` | `Workers and cloud` | `env_access` | `Private handles, lifecycle and cleanup confirmations` |
 | `D/env/leases.json.lock` | `Workers and cloud` | `env_access` | `Lease lock before container lock` |
 | `D/exec-events-{UTC day}.jsonl or --log-dir` | `Sessions and reporting` | `exec_recorder` | `Daily events. Unpinned fallback directories only` |

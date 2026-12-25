@@ -19,8 +19,8 @@
   "allocated_at": "2024-01-02T11:46:40Z",
   "requested_expires_at": "2024-01-02T12:46:40Z",
   "service_expires_at": "2024-01-02T12:53:20Z",
-  "expires_at": "2024-01-02T12:46:40Z",
-  "remaining_seconds": 2800,
+  "expires_at": "2024-01-02T12:53:20Z",
+  "remaining_seconds": 3200,
   "short_grant": false,
   "timer": null,
   "checkpoint": null,
@@ -49,5 +49,6 @@
   "execution_target": "uml",
   "guest_name": "fixture",
   "guest_network": "passt",
-  "guest_engine": "inproc"
+  "guest_engine": "inproc",
+  "lifetime": "expires in 53 min"
 }

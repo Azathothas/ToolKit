@@ -131,7 +131,7 @@
       "problem": null,
       "backup_path": null,
       "actual": null,
-      "expected": "0df8d8ecbefbeeedafaf21327fa6b310f6c486199d5a99831d4a07f843919cd1"
+      "expected": "a92325c6fbe43b50634d25c445af4140e3e334ae2e67b9c4c6273fdf140aa94f"
     },
     "skills/dot-bridge-cloud/SKILL.md": {
       "status": "missing",
@@ -141,7 +141,7 @@
       "problem": null,
       "backup_path": null,
       "actual": null,
-      "expected": "069bb9d0d0c728c3b3177d07c9baab7cf53336ce7d19db1559612aae1895215b"
+      "expected": "72bf3297985ab440c0aa1f65a7bd71bd8d9fcceef751e1b467f2236495ad28f0"
     },
     "skills/dot-bridge-remote/SKILL.md": {
       "status": "missing",
@@ -192,7 +192,7 @@
           "problem": null,
           "backup_path": null,
           "actual": null,
-          "expected": "0df8d8ecbefbeeedafaf21327fa6b310f6c486199d5a99831d4a07f843919cd1"
+          "expected": "a92325c6fbe43b50634d25c445af4140e3e334ae2e67b9c4c6273fdf140aa94f"
         },
         "skills/dot-bridge-cloud/SKILL.md": {
           "status": "missing",
@@ -202,7 +202,7 @@
           "problem": null,
           "backup_path": null,
           "actual": null,
-          "expected": "069bb9d0d0c728c3b3177d07c9baab7cf53336ce7d19db1559612aae1895215b"
+          "expected": "72bf3297985ab440c0aa1f65a7bd71bd8d9fcceef751e1b467f2236495ad28f0"
         },
         "skills/dot-bridge-remote/SKILL.md": {
           "status": "missing",
@@ -276,7 +276,7 @@
         "problem": null,
         "backup_path": null,
         "actual": null,
-        "expected": "0df8d8ecbefbeeedafaf21327fa6b310f6c486199d5a99831d4a07f843919cd1"
+        "expected": "a92325c6fbe43b50634d25c445af4140e3e334ae2e67b9c4c6273fdf140aa94f"
       },
       "skills/dot-bridge-cloud/SKILL.md": {
         "status": "missing",
@@ -286,7 +286,7 @@
         "problem": null,
         "backup_path": null,
         "actual": null,
-        "expected": "069bb9d0d0c728c3b3177d07c9baab7cf53336ce7d19db1559612aae1895215b"
+        "expected": "72bf3297985ab440c0aa1f65a7bd71bd8d9fcceef751e1b467f2236495ad28f0"
       },
       "skills/dot-bridge-remote/SKILL.md": {
         "status": "missing",

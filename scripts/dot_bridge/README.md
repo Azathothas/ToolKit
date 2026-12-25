@@ -2580,7 +2580,8 @@ dot_bridge compute up --ttl 2h --json
 | `--ephemeral-tailnet` | `at most one in group 1` | `Select ephemeral tagged UML enrollment.` |
 | `--tailscale-credential-file FILE` | `optional` | `Local Tailscale credential file (overrides DOT_BRIDGE_TS_CREDENTIAL_FILE).` |
 | `--plain` | `optional` | `Use the existing container SSH mode.` |
-| `--ttl TTL` | `optional, default 2h` | `Maximum lifetime from allocation, for example 90m.` |
+| `--ttl TTL` | `optional, default 2h` | `Lifetime to ask the service for, from allocation, for example 90m. The timer renews the service grant up to then. The lease ends with the last grant, which can be later.` |
+| `--keep [DURATION]` | `optional` | `Renew the lease for this long, for example 48h. Without a value: until compute keep --off.` |
 | `--output OUTPUT` | `optional, repeatable` | `Workspace-relative checkpoint output. Repeat for multiple paths.` |
 | `--route {auto,portal,tailnet}` | `optional, default auto` | `Preferred SSH route.` |
 | `--resume HANDLE` | `optional` | `Verify an existing compute allocation again.` |
@@ -2613,6 +2614,10 @@ dot_bridge compute ssh HANDLE -- id -un
 | --- | --- | --- |
 | `--host` | `optional` | `Connect to the certified container control plane.` |
 | `HANDLE` | `required` | `The compute lease handle.` |
+| `-L SPEC` | `optional, repeatable` | `Forward a local port to the lease, as in ssh: PORT:HOST:HOSTPORT.` |
+| `-R SPEC` | `optional, repeatable` | `Forward a port of the lease to this PC, as in ssh: PORT:HOST:HOSTPORT.` |
+| `-D SPEC` | `optional, repeatable` | `Open a local SOCKS port through the lease, as in ssh.` |
+| `-N` | `optional` | `Run no command, only forward ports.` |
 | `--route {auto,portal,tailnet,rendezvous}` | `optional, default auto` | `Select a verified SSH route.` |
 
 ### compute attach
@@ -2758,6 +2763,22 @@ dot_bridge compute down HANDLE --json
 | --- | --- | --- |
 | `HANDLE` | `required` | `Exact handle from this profile's compute inventory.` |
 | `--tailscale-credential-file FILE` | `optional` | `Local Tailscale credential file (overrides DOT_BRIDGE_TS_CREDENTIAL_FILE).` |
+| `--skip-copy` | `optional` | `End the lease without a final copy of its outputs. Files that no checkpoint holds are lost.` |
+
+### compute keep
+
+`Renew a lease until a time you name, or until you turn it off.`
+
+```sh
+dot_bridge compute keep HANDLE --for 48h --json
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `HANDLE` | `required` | `The compute lease handle or alias.` |
+| `--for DURATION` | `at most one in group 1` | `Keep it from now, for example 48h.` |
+| `--until TIME` | `at most one in group 1` | `Keep it until 2026-12-31T18:00 (local) or ...T18:00Z.` |
+| `--off` | `at most one in group 1` | `Stop renewing. The lease ends with its service grant.` |
 
 ### models
 
@@ -4447,16 +4468,16 @@ Available with `http/compute, http/compute +credits, http/compute +credits +file
 
 ### compute_extend
 
-`Extend a lease to ttl from now and verify the service deadline.`
+`Extend a lease to ttl from now, or keep it renewed.`
 
 `compute_extend({"lease": "HANDLE", "ttl": "90m"})`
 
-Required inputs are `lease, ttl`.
+Required inputs are `lease`.
 
 Available with `http/compute, http/compute +credits, http/compute +credits +files, http/compute +credits +root, http/compute +credits +root +files, http/compute +files, http/compute +root, http/compute +root +files, http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/compute, stdio/compute +credits, stdio/compute +credits +podman, stdio/compute +credits +root, stdio/compute +credits +root +podman, stdio/compute +podman, stdio/compute +root, stdio/compute +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Extend a lease to ttl from now and verify the service deadline.","inputSchema":{"additionalProperties":false,"properties":{"lease":{"description":"Handle, name or NAME.dbr.","type":"string"},"ttl":{"description":"For example 90m.","type":"string"},"verbose":{"description":"Full report.","type":"boolean"}},"required":["lease","ttl"],"type":"object"},"name":"compute_extend"}
+{"annotations":{"destructiveHint":false,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Extend a lease to ttl from now, or keep it renewed.","inputSchema":{"additionalProperties":false,"properties":{"keep":{"description":"48h, ISO time, on or off.","type":"string"},"lease":{"description":"Handle, name or NAME.dbr.","type":"string"},"ttl":{"description":"For example 90m.","type":"string"},"verbose":{"description":"Full report.","type":"boolean"}},"required":["lease"],"type":"object"},"name":"compute_extend"}
 ```
 
 ### compute_list
@@ -4540,7 +4561,7 @@ Required inputs are `none`.
 Available with `http/compute, http/compute +credits, http/compute +credits +files, http/compute +credits +root, http/compute +credits +root +files, http/compute +files, http/compute +root, http/compute +root +files, http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/compute, stdio/compute +credits, stdio/compute +credits +podman, stdio/compute +credits +root, stdio/compute +credits +root +podman, stdio/compute +podman, stdio/compute +root, stdio/compute +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Create a compute lease: a draft on a compute configuration with a guest (plain=true for none), then verify SSH routes and admission. No model turn. compute_down removes it. resume re-verifies a lease.","inputSchema":{"additionalProperties":false,"properties":{"config":{"description":"Owned compute configuration name.","type":"string"},"name":{"description":"Alias: dev gives dev.dbr.","type":"string"},"net":{"enum":["passt","podnet"],"type":"string"},"outputs":{"description":"Checkpoint paths.","items":{"type":"string"},"type":"array"},"plain":{"description":"No guest.","type":"boolean"},"ram_percent":{"enum":[80,90],"type":"integer"},"resume":{"description":"Handle, name or NAME.dbr.","type":"string"},"route":{"default":"auto","enum":["auto","portal","tailnet"],"type":"string"},"size":{"description":"For example 4v24g53d.","type":"string"},"tailnet":{"enum":["persistent","ephemeral"],"type":"string"},"ttl":{"default":"2h","type":"string"},"verbose":{"description":"Full report.","type":"boolean"}},"type":"object"},"name":"compute_up"}
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Create a compute lease: a draft on a compute configuration with a guest (plain=true for none), then verify SSH routes and admission. No model turn. compute_down removes it. resume re-verifies a lease.","inputSchema":{"additionalProperties":false,"properties":{"config":{"description":"Owned compute configuration name.","type":"string"},"keep":{"description":"Auto-renew: 48h or on.","type":"string"},"name":{"description":"Alias: dev gives dev.dbr.","type":"string"},"net":{"enum":["passt","podnet"],"type":"string"},"outputs":{"description":"Checkpoint paths.","items":{"type":"string"},"type":"array"},"plain":{"description":"No guest.","type":"boolean"},"ram_percent":{"enum":[80,90],"type":"integer"},"resume":{"description":"Handle, name or NAME.dbr.","type":"string"},"route":{"default":"auto","enum":["auto","portal","tailnet"],"type":"string"},"size":{"description":"For example 4v24g53d.","type":"string"},"tailnet":{"enum":["persistent","ephemeral"],"type":"string"},"ttl":{"default":"2h","type":"string"},"verbose":{"description":"Full report.","type":"boolean"}},"type":"object"},"name":"compute_up"}
 ```
 
 ### dot_activity
@@ -5706,17 +5727,23 @@ Open a shell or run a command with `dot_bridge compute ssh HANDLE -- id -un`, or
 with `dot_bridge compute attach HANDLE`. Each call proves the lease live first. A recent proof is used only
 when the service cannot be reached. Each call then starts a fresh OpenSSH process whose ProxyCommand is
 `dot_bridge compute proxy HANDLE.dbr`. It opens one owner-portal WebSocket with the per-lease token, and
-the relay accepts at most four connections at once. A changed guest boot id or lease host key marks the
-lease `replaced`: it is held, never reconnected, and `next_argv` offers `compute down`.
+the relay accepts at most four connections at once. A new boot with the same lease host key and workspace is
+a restart: the timer admits the lease again and status shows `restarted`. Another host key or workspace marks the
+lease `replaced`. It is never reconnected, and `next_argv` offers `compute down`, which copies the outputs if they
+can still be read, says what was lost and frees the configuration.
 `dot_bridge compute ssh-config` prints a `Host *.dbr` stanza for ssh_config. Its KnownHostsCommand,
 `dot_bridge compute known-host HANDLE.dbr`, prints the pinned key, so stock ssh, scp and rsync reach a
 lease as HANDLE.dbr without a known_hosts file. They get the same decision as `compute ssh`: nothing before
 the first full admission or after the proof is dropped. Each connection's ProxyCommand makes a live proof,
 and its KnownHostsCommand accepts that proof for 60 s. While the service cannot be reached, a proof up to
 300 s old is used, but only if it matches this lease, portal, host key and boot.
-While the lease timer holds the lease lock, `compute proxy` and `compute known-host` wait and then print
-`lease_busy` on stderr. Bridge limit (fixed): 150 s, within the proxy's setup budget. Nothing reaches the SSH
-stream before that decision.
+Logins, status, extend and keep never wait for a repair, a checkpoint or a timer visit of the lease. A command that
+must wait, such as `compute down`, names the holder and since when. `compute up --resume` joins a running repair and
+shows its steps. On an admitted lease it returns at once. A failed `compute proxy`, `known-host` or `ssh` prints one
+line on stderr with a reason code. The proxy repeats the portal handshake through a short failure. Bridge limit
+(fixed): 60 s, within its setup budget. Nothing reaches the SSH stream before that decision.
+Forward ports with `dot_bridge compute ssh HANDLE -L 8080:127.0.0.1:80`, also `-R`, `-D` and `-N`. With the
+generated stanza, stock ssh takes the same options.
 A guest busy with heavy disk or CPU work can answer its checks late. Status then reports `degraded` with the
 transient reason `cloud_env_busy`. The lease keeps its admission and last proof, and the timer checks again after
 30 s. Once the guest answers, the lease is ready again without a resume. Checks use the host key pinned from the
@@ -5821,13 +5848,19 @@ List profile-owned resources with `dot_bridge compute ls --offline`. For a compu
 its receipt and service deadline with `dot_bridge compute status HANDLE --json`.
 Use `compute extend HANDLE --ttl 90m` to request 90 minutes from now. The original allocation time stays fixed.
 The bridge verifies the current grant, resumes once if needed, and reports the observed expiry and any shortfall.
-Status and list show the effective deadline. SSH and attach warn on stderr at 30 minutes for a guest and 10 minutes
-for a plain container, matching the existing guest warning and plain renewal windows to leave time for a checkpoint.
+To renew a lease without further commands, use `compute up --keep 48h` or `compute keep HANDLE --for 48h`,
+`--until TIME` or `--off`. The lease timer renews the service grant 90 minutes before its end, without a terminal.
+The service grant alone ends a lease; the requested `--ttl` never does. Status and list show `kept until` or
+`expires in`, and warn 30 minutes before the end. SSH and attach print the same warning on stderr.
+The one timer process of a profile visits every lease in parallel. Status reports `lease_timer_down` when it is not
+running. Then `compute up`, `keep`, `extend`, `checkpoint`, `ssh`, `attach` and `proxy` start it again.
 Copy regular files under /workspace/outputs with `dot_bridge compute checkpoint HANDLE --json`.
 The guest checks available space in the checkpoint directory before writing a second copy of the ZIP as numbered parts.
 The result gives the verified ZIP path and SHA-256. Publish finished guest files before copying.
 After a successful checkpoint, a running profile recovery service checks the deadline and schedules
-another copy within five minutes. Check the last tick in compute status. A failed final copy retains the lease.
+another copy within five minutes. Check the last tick in compute status. A failed final copy retains the lease;
+`compute down HANDLE --skip-copy` ends it without one. An expired lease, or one that the service reports stopped for
+15 minutes, frees its configuration without a command.
 Use `dot_bridge compute down HANDLE --json` to checkpoint and retire a running draft.
 Progress goes to stderr. After an acknowledged discard, the command polls the original lease
 for up to six minutes for deletion and by-ID absence. A pending result includes the cause and recovery command.
@@ -6478,6 +6511,8 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/env/audit.lock` | `Workers and cloud` | `env_access` | `Audit lock` |
 | `D/env/env-{handle}.lock` | `Workers and cloud` | `env_access` | `Standalone startup and cleanup mutex` |
 | `D/env/env-{handle}.owner` | `Workers and cloud` | `env_access` | `Local stdio lease ownership lock` |
+| `D/env/env-{handle}.work` | `Workers and cloud` | `compute_record` | `What the holder of a lease mutex does now` |
+| `D/env/env-{handle}.{state\|rendezvous}.lock` | `Workers and cloud` | `env_access` | `Short lease mutexes for logins` |
 | `D/env/leases.json` | `Workers and cloud` | `env_access` | `Private handles, lifecycle and cleanup confirmations` |
 | `D/env/leases.json.lock` | `Workers and cloud` | `env_access` | `Lease lock before container lock` |
 | `D/exec-events-{UTC day}.jsonl or --log-dir` | `Sessions and reporting` | `exec_recorder` | `Daily events. Unpinned fallback directories only` |

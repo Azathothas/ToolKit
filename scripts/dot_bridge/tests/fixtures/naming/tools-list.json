@@ -2051,6 +2051,10 @@
             "type": "string",
             "default": "2h"
           },
+          "keep": {
+            "type": "string",
+            "description": "Auto-renew: 48h or on."
+          },
           "outputs": {
             "type": "array",
             "items": {
@@ -2286,7 +2290,7 @@
     },
     {
       "name": "compute_extend",
-      "description": "Extend a lease to ttl from now and verify the service deadline.",
+      "description": "Extend a lease to ttl from now, or keep it renewed.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2298,14 +2302,17 @@
             "type": "string",
             "description": "For example 90m."
           },
+          "keep": {
+            "type": "string",
+            "description": "48h, ISO time, on or off."
+          },
           "verbose": {
             "type": "boolean",
             "description": "Full report."
           }
         },
         "required": [
-          "lease",
-          "ttl"
+          "lease"
         ],
         "additionalProperties": false
       },

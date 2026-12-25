@@ -6,7 +6,7 @@
     "content": [
       {
         "type": "text",
-        "text": "{\"schema\": \"compute/1\", \"state\": \"observed\", \"reason\": \"lease_observed\", \"results\": [{\"schema\": \"compute/1\", \"state\": \"pending\", \"reason\": \"would_recheck\", \"handle\": \"env-00000000000000000000000000000003\", \"class\": \"dot_draft\", \"backend\": \"cloud\", \"allocated_at\": \"2024-01-02T11:46:40Z\", \"requested_expires_at\": \"2024-01-02T12:46:40Z\", \"service_expires_at\": \"2024-01-02T12:53:20Z\", \"expires_at\": \"2024-01-02T12:46:40Z\", \"remaining_seconds\": 2800, \"short_grant\": false, \"observed_at\": \"2024-01-02T12:00:00Z\", \"execution_target\": \"uml\", \"guest_name\": \"fixture\", \"guest_network\": \"passt\", \"guest_engine\": \"inproc\", \"next\": {\"tool\": \"compute_reap\", \"arguments\": {\"lease\": \"env-00000000000000000000000000000003\"}}, \"error\": \"compute refused: would_recheck.\", \"code\": \"would_recheck\", \"error_code\": \"would_recheck\"}], \"next\": {\"tool\": \"compute_list\", \"arguments\": {}}, \"exit_code\": 0}"
+        "text": "{\"schema\": \"compute/1\", \"state\": \"observed\", \"reason\": \"lease_observed\", \"results\": [{\"schema\": \"compute/1\", \"state\": \"pending\", \"reason\": \"would_recheck\", \"handle\": \"env-00000000000000000000000000000003\", \"class\": \"dot_draft\", \"backend\": \"cloud\", \"allocated_at\": \"2024-01-02T11:46:40Z\", \"requested_expires_at\": \"2024-01-02T12:46:40Z\", \"service_expires_at\": \"2024-01-02T12:53:20Z\", \"expires_at\": \"2024-01-02T12:53:20Z\", \"remaining_seconds\": 3200, \"short_grant\": false, \"observed_at\": \"2024-01-02T12:00:00Z\", \"execution_target\": \"uml\", \"guest_name\": \"fixture\", \"guest_network\": \"passt\", \"guest_engine\": \"inproc\", \"lifetime\": \"expires in 53 min\", \"next\": {\"tool\": \"compute_reap\", \"arguments\": {\"lease\": \"env-00000000000000000000000000000003\"}}, \"error\": \"compute refused: would_recheck.\", \"code\": \"would_recheck\", \"error_code\": \"would_recheck\"}], \"next\": {\"tool\": \"compute_list\", \"arguments\": {}}, \"exit_code\": 0}"
       }
     ],
     "structuredContent": {
@@ -24,14 +24,15 @@
           "allocated_at": "2024-01-02T11:46:40Z",
           "requested_expires_at": "2024-01-02T12:46:40Z",
           "service_expires_at": "2024-01-02T12:53:20Z",
-          "expires_at": "2024-01-02T12:46:40Z",
-          "remaining_seconds": 2800,
+          "expires_at": "2024-01-02T12:53:20Z",
+          "remaining_seconds": 3200,
           "short_grant": false,
           "observed_at": "2024-01-02T12:00:00Z",
           "execution_target": "uml",
           "guest_name": "fixture",
           "guest_network": "passt",
           "guest_engine": "inproc",
+          "lifetime": "expires in 53 min",
           "next": {
             "tool": "compute_reap",
             "arguments": {
@@ -70,7 +71,7 @@
       "content": [
         {
           "type": "text",
-          "text": "{\"schema\": \"compute/1\", \"state\": \"pending\", \"reason\": \"would_recheck\", \"handle\": \"env-00000000000000000000000000000003\", \"class\": \"dot_draft\", \"backend\": \"cloud\", \"allocated_at\": \"2024-01-02T11:46:40Z\", \"requested_expires_at\": \"2024-01-02T12:46:40Z\", \"service_expires_at\": \"2024-01-02T12:53:20Z\", \"expires_at\": \"2024-01-02T12:46:40Z\", \"remaining_seconds\": 2800, \"short_grant\": false, \"observed_at\": \"2024-01-02T12:00:00Z\", \"execution_target\": \"uml\", \"guest_name\": \"fixture\", \"guest_network\": \"passt\", \"guest_engine\": \"inproc\", \"next\": {\"tool\": \"compute_reap\", \"arguments\": {\"lease\": \"env-00000000000000000000000000000003\"}}, \"exit_code\": 0, \"error\": \"compute refused: would_recheck.\", \"code\": \"would_recheck\", \"error_code\": \"would_recheck\"}"
+          "text": "{\"schema\": \"compute/1\", \"state\": \"pending\", \"reason\": \"would_recheck\", \"handle\": \"env-00000000000000000000000000000003\", \"class\": \"dot_draft\", \"backend\": \"cloud\", \"allocated_at\": \"2024-01-02T11:46:40Z\", \"requested_expires_at\": \"2024-01-02T12:46:40Z\", \"service_expires_at\": \"2024-01-02T12:53:20Z\", \"expires_at\": \"2024-01-02T12:53:20Z\", \"remaining_seconds\": 3200, \"short_grant\": false, \"observed_at\": \"2024-01-02T12:00:00Z\", \"execution_target\": \"uml\", \"guest_name\": \"fixture\", \"guest_network\": \"passt\", \"guest_engine\": \"inproc\", \"lifetime\": \"expires in 53 min\", \"next\": {\"tool\": \"compute_reap\", \"arguments\": {\"lease\": \"env-00000000000000000000000000000003\"}}, \"exit_code\": 0, \"error\": \"compute refused: would_recheck.\", \"code\": \"would_recheck\", \"error_code\": \"would_recheck\"}"
         }
       ],
       "structuredContent": {
@@ -83,14 +84,15 @@
         "allocated_at": "2024-01-02T11:46:40Z",
         "requested_expires_at": "2024-01-02T12:46:40Z",
         "service_expires_at": "2024-01-02T12:53:20Z",
-        "expires_at": "2024-01-02T12:46:40Z",
-        "remaining_seconds": 2800,
+        "expires_at": "2024-01-02T12:53:20Z",
+        "remaining_seconds": 3200,
         "short_grant": false,
         "observed_at": "2024-01-02T12:00:00Z",
         "execution_target": "uml",
         "guest_name": "fixture",
         "guest_network": "passt",
         "guest_engine": "inproc",
+        "lifetime": "expires in 53 min",
         "next": {
           "tool": "compute_reap",
           "arguments": {

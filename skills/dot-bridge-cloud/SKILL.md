@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Manage cloud workers and snapshots. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check slot lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=069bb9d0d0c728c3b3177d07c9baab7cf53336ce7d19db1559612aae1895215b -->
+<!-- bridge-sha256: PinnedSha256=72bf3297985ab440c0aa1f65a7bd71bd8d9fcceef751e1b467f2236495ad28f0 -->
 
 # dot-bridge-cloud
 
@@ -461,7 +461,8 @@ dot_bridge compute up --ttl 2h --json
 | `--ephemeral-tailnet` | `at most one in group 1` | `Select ephemeral tagged UML enrollment.` |
 | `--tailscale-credential-file FILE` | `optional` | `Local Tailscale credential file (overrides DOT_BRIDGE_TS_CREDENTIAL_FILE).` |
 | `--plain` | `optional` | `Use the existing container SSH mode.` |
-| `--ttl TTL` | `optional, default 2h` | `Maximum lifetime from allocation, for example 90m.` |
+| `--ttl TTL` | `optional, default 2h` | `Lifetime to ask the service for, from allocation, for example 90m. The timer renews the service grant up to then. The lease ends with the last grant, which can be later.` |
+| `--keep [DURATION]` | `optional` | `Renew the lease for this long, for example 48h. Without a value: until compute keep --off.` |
 | `--output OUTPUT` | `optional, repeatable` | `Workspace-relative checkpoint output. Repeat for multiple paths.` |
 | `--route {auto,portal,tailnet}` | `optional, default auto` | `Preferred SSH route.` |
 | `--resume HANDLE` | `optional` | `Verify an existing compute allocation again.` |
@@ -494,6 +495,10 @@ dot_bridge compute ssh HANDLE -- id -un
 | --- | --- | --- |
 | `--host` | `optional` | `Connect to the certified container control plane.` |
 | `HANDLE` | `required` | `The compute lease handle.` |
+| `-L SPEC` | `optional, repeatable` | `Forward a local port to the lease, as in ssh: PORT:HOST:HOSTPORT.` |
+| `-R SPEC` | `optional, repeatable` | `Forward a port of the lease to this PC, as in ssh: PORT:HOST:HOSTPORT.` |
+| `-D SPEC` | `optional, repeatable` | `Open a local SOCKS port through the lease, as in ssh.` |
+| `-N` | `optional` | `Run no command, only forward ports.` |
 | `--route {auto,portal,tailnet,rendezvous}` | `optional, default auto` | `Select a verified SSH route.` |
 
 ### compute attach
@@ -639,6 +644,22 @@ dot_bridge compute down HANDLE --json
 | --- | --- | --- |
 | `HANDLE` | `required` | `Exact handle from this profile's compute inventory.` |
 | `--tailscale-credential-file FILE` | `optional` | `Local Tailscale credential file (overrides DOT_BRIDGE_TS_CREDENTIAL_FILE).` |
+| `--skip-copy` | `optional` | `End the lease without a final copy of its outputs. Files that no checkpoint holds are lost.` |
+
+### compute keep
+
+`Renew a lease until a time you name, or until you turn it off.`
+
+```sh
+dot_bridge compute keep HANDLE --for 48h --json
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `HANDLE` | `required` | `The compute lease handle or alias.` |
+| `--for DURATION` | `at most one in group 1` | `Keep it from now, for example 48h.` |
+| `--until TIME` | `at most one in group 1` | `Keep it until 2026-12-31T18:00 (local) or ...T18:00Z.` |
+| `--off` | `at most one in group 1` | `Stop renewing. The lease ends with its service grant.` |
 
 ### env
 
@@ -1145,13 +1166,13 @@ Check availability for `argv, lease, output_bytes_cap, route, timeout_ms`.
 
 ### compute_extend
 
-`Extend a lease to ttl from now and verify the service deadline.`
+`Extend a lease to ttl from now, or keep it renewed.`
 
 `compute_extend({"lease": "HANDLE", "ttl": "90m"})`
 
-Required inputs are `lease, ttl`.
+Required inputs are `lease`.
 
-Check availability for `lease, ttl, verbose`.
+Check availability for `keep, lease, ttl, verbose`.
 
 ### compute_list
 
@@ -1211,7 +1232,7 @@ Check availability for `lease, verbose`.
 
 Required inputs are `none`.
 
-Check availability for `config, name, net, outputs, plain, ram_percent, resume, route, size, tailnet, ttl, verbose`.
+Check availability for `config, keep, name, net, outputs, plain, ram_percent, resume, route, size, tailnet, ttl, verbose`.
 
 ### env_exec
 
