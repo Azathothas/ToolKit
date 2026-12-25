@@ -363,7 +363,7 @@ def older_release(monkeypatch, cfg):
     monkeypatch.setattr(cloud, "RELEASE_FINGERPRINTS", table)
 
 
-@pytest.mark.parametrize("yes,reply,build", [(False, "n", False), (False, "yes", True), (True, "", True)])
+@pytest.mark.parametrize("yes,reply,build", [(False, "n", False), (False, "yes", True), (True, "", False)])
 def test_offer_update(binaries, tmp_path, monkeypatch, capsys, yes, reply, build):
     older_release(monkeypatch, ready_config(start_skill="old"))
     calls = []
@@ -841,8 +841,9 @@ def test_setup_preserves_cleanup(tmp_path, monkeypatch, as_json, capsys):
         ]
     )
     monkeypatch.setattr(post.subprocess, "run", run)
+    monkeypatch.setattr(post, "_decision", lambda question, as_json: True)
     plan = {}
-    assert post._offer_cloud_update(plan, tmp_path, yes=True, as_json=as_json) == 0
+    assert post._offer_cloud_update(plan, tmp_path, yes=False, as_json=as_json) == 0
     out = capsys.readouterr().out
     assert plan["cloud_update"]["status"] == "published_cleanup_pending"
     assert plan["cloud_update"]["next_call"] == "dot_bridge env gc"
@@ -882,7 +883,12 @@ def test_guarded_update_reports_actual_publication(snapshot, monkeypatch):
 
     monkeypatch.setattr(post.subprocess, "run", run)
     plan = {}
+    # The update closes the way back to the releases before. --yes for the installation does not include it.
     assert post._offer_cloud_update(plan, snapshot.home, yes=True, as_json=True) == 0
+    assert plan["cloud_update"]["status"] == "offered" and "cannot use it" in plan["cloud_update"]["detail"]
+    assert "UpdateConfigDraft" not in snapshot.asb.names()
+    monkeypatch.setattr(post, "_decision", lambda question, as_json: True)
+    assert post._offer_cloud_update(plan, snapshot.home, yes=False, as_json=True) == 0
     assert plan["cloud_update"]["status"] == "published_cleanup_pending"
     assert plan["cloud_update"]["next_call"] == "dot_bridge env gc"
     assert snapshot.asb.names().count("UpdateConfigDraft") == 1

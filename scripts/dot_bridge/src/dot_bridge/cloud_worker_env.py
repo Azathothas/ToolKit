@@ -2275,7 +2275,8 @@ def _resume_snapshot(service, pending, config_id, timeout_s, *, observe=False):
 
 UPGRADE_NOTE = (
     "This configuration works. Its setup is from an older release. "
-    "Optional: run dot_bridge cloudenv update (usually 80 to 140 seconds)."
+    "Optional: run dot_bridge cloudenv update (usually 80 to 140 seconds). "
+    f"Releases before {SETUP_CHANGE[0]} cannot use it after that."
 )
 
 

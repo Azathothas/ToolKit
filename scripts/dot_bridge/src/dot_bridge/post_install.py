@@ -416,6 +416,8 @@ def post_install(
 
 def _offer_cloud_update(plan: dict, home: Path, *, yes: bool, as_json: bool) -> int:
     """Offer an update of a working configuration with the setup of an older release. Name other changes."""
+    from .cloud_worker_env import SETUP_CHANGE
+
     command = [sys.executable, "-I", "-m", "dot_bridge", "--codex-home", str(home), "cloudenv"]
     try:
         check = subprocess.run([*command, "verify", "--json"], capture_output=True, timeout=90)
@@ -446,12 +448,14 @@ def _offer_cloud_update(plan: dict, home: Path, *, yes: bool, as_json: bool) -> 
         return 0
     detail = (
         "The cloud worker configuration works. Its setup is from an older release. "
-        f"Optional: run `{hint}` (usually 80 to 140 seconds)."
+        f"Optional: run `{hint}` (usually 80 to 140 seconds). "
+        f"Releases before {SETUP_CHANGE[0]} cannot use it after that, on any computer of the account."
     )
     offer = plan["cloud_update"] = {"status": "offered", "command": hint, "detail": detail}
     if not as_json:
         print(detail)
-    if not yes and not _decision("Update it now?", as_json):
+    # The update closes the way back for every bridge of the account, so --yes alone never starts it.
+    if yes or not _decision("Update it now?", as_json):
         return 0
     try:
         result = subprocess.run(
