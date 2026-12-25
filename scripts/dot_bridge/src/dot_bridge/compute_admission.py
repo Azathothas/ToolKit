@@ -1662,10 +1662,7 @@ def new_name(manager, args):
     given = [value for value in (getattr(args, "lease_name", None), getattr(args, "name", None)) if value is not None]
     if not given:
         return None
-    names = {compute_session.lease_name(value) for value in given}
-    if len(names) > 1:
-        raise BridgeError(f"Two names given: {' and '.join(sorted(names))}. Give one.", code="invalid_input")
-    name = names.pop()
+    name = compute_session.lease_name(*given)
     if args.resume is None and (refusal := taken_name(manager.home, name, manager.records(errors={}))):
         raise refusal
     return name

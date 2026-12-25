@@ -594,16 +594,15 @@ def alias_of(member):
     return member.get("alias") or (member.get("guest_options") or {}).get("alias")
 
 
-def lease_name(value):
-    """The name for a new lease, as the user typed it: dev or dev.dbr."""
-    name = value.removesuffix(SUFFIX) if isinstance(value, str) else value
-    if not valid_alias(name):
-        raise BridgeError(
-            f"Invalid name {value!r}. Use 1 to 63 lowercase letters, digits and hyphens, with a letter first, "
-            "for example dev.",
-            code="invalid_input",
-        )
-    return name
+def lease_name(*given):
+    """The name for a new lease, as the user typed it once or twice: dev or dev.dbr."""
+    names = {value.removesuffix(SUFFIX) if isinstance(value, str) else value for value in given}
+    wrong = next((name for name in names if not valid_alias(name)), None)
+    if wrong is not None or len(names) != 1:
+        what = f"Invalid name {wrong!r}." if wrong is not None else f"Two names given: {' and '.join(sorted(names))}."
+        rule = "Use 1 to 63 lowercase letters, digits and hyphens, with a letter first, for example dev."
+        raise BridgeError(f"{what} {rule}", code="invalid_input")
+    return names.pop()
 
 
 def guest_aliases(rows):
