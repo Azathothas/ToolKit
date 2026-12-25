@@ -11,7 +11,16 @@ from test_compute_share import host_key
 from test_compute_top import facts
 from test_lease_locks import live  # noqa: F401
 
-from dot_bridge import cli, compute_admission, compute_group, compute_keys, compute_share, compute_top, mcp_compute
+from dot_bridge import (
+    cli,
+    compute_admission,
+    compute_calls,
+    compute_group,
+    compute_keys,
+    compute_share,
+    compute_top,
+    mcp_compute,
+)
 from dot_bridge import compute_lifecycle as lifecycle
 from dot_bridge import compute_session as session
 from dot_bridge.errors import BridgeError
@@ -308,6 +317,21 @@ def test_the_default_of_the_profile_and_none(owner):
     assert compute_group.asked(home, None) is None and compute_group.asked(home, "team") == "team"
     (home / "config.toml").write_text('[dot_bridge.compute]\ngroup = "team"\n')
     assert compute_group.asked(home, None) == "team" and compute_group.asked(home, "none") is None
+
+
+def test_a_new_lease_asks_for_its_group_and_a_taken_name_costs_no_machine(owner, tmp_path):
+    from test_lease_names import recorder
+
+    manager = recorder(owner.m.home)
+    compute_calls.up(manager, plain=True, name="new", group="team")
+    compute_calls.up(manager, plain=True, name="new")
+    (owner.m.home / "config.toml").write_text('[dot_bridge.compute]\ngroup = "blue"\n')
+    compute_calls.up(manager, plain=True, name="new")
+    compute_calls.up(manager, plain=True, name="new", group="none")
+    assert [asked.get("group") for asked in manager.requests] == ["team", None, "blue", None]
+    owner.member("new")
+    out, code = compute_calls.up(manager, plain=True, name="new", group="team")
+    assert code == 1 and out["reason"] == "lease_group_name_taken" and len(manager.requests) == 4
 
 
 def test_up_takes_a_lease_into_the_group_and_a_failure_costs_no_lease(owner):
