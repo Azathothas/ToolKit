@@ -2120,7 +2120,18 @@ attribute. Both networks publish the guest SSH service on 127.0.0.1:2022. The la
 settings under the lease with mode 0600. `--ram-percent 80` is the default and `--ram-percent 90` selects the larger
 allocation. CPU count follows affinity and quota. Disk is 90% of free workspace bytes, rounded down to whole decimal
 GB. `--size 4v24g53d` requests four vCPUs, 24 GiB RAM and 53 GB disk. The saved allocation and UTC millisecond name
-survive restarts. Run tls_drill.sh inside the guest to check curl, Python, requests, Node, pip, uv and a Docker
+survive restarts.
+
+`dot_bridge compute grow HANDLE 80` makes the disk of a guest larger while it runs, to 80 GB in all. No program ends and
+no file changes. A disk never gets smaller. The new size has to fit into the container, whose size the platform sets,
+with 2 GB to spare. The default disk already takes most of that room, so this helps a guest that was started with a
+smaller `--size`. A size without room is refused with the largest one that fits.
+
+It works for guests of the present image and kernel. An older guest is refused and nothing changes: start a second
+lease with a larger `--size`, copy the files and end the first one. If only the kernel is an older one, `--at-restart`
+makes the disk longer now, and the guest takes it at its next start. The MCP tool `compute_extend` takes `disk`.
+
+Run tls_drill.sh inside the guest to check curl, Python, requests, Node, pip, uv and a Docker
 registry pull.
 
 MEASURED 2026-12-18, IPv6 curl, ping, QUIC and git-over-SSH to ports 22 and 443 failed on

@@ -768,6 +768,20 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
             )
         if verb == "reap":
             action.add_argument("--dry-run", action="store_true", help="Inspect the pending lease without changes.")
+    grow_parser = compute_actions.add_parser(
+        "grow",
+        parents=[sub_globals],
+        help="Give the guest of a lease a larger disk while it runs.",
+        description="It ends no program and changes no file. A disk cannot get smaller. The container keeps 2 GB for "
+        "itself, and a size that it has no room for is refused with the largest one that fits.",
+    )
+    grow_parser.add_argument("handle", help=lease_help)
+    grow_parser.add_argument("size", metavar="SIZE", help="The new size of the whole disk in GB, for example 80.")
+    grow_parser.add_argument(
+        "--at-restart",
+        action="store_true",
+        help="For a guest on an older kernel: make the disk longer now. The guest takes it at its next start.",
+    )
     repair_parser = compute_actions.add_parser(
         "repair",
         parents=[sub_globals],
@@ -3416,7 +3430,7 @@ def main(argv: list[str] | None = None) -> int:
                 manager = Environments(pctx.codex_home, backend, asb)
                 if path := getattr(args, "tailscale_credential_file", None):
                     manager.tailscale_credential_file = str(Path(path).expanduser().resolve())
-                if args.compute_action in ("extend", "ssh", "attach", "proxy", "checkpoint"):
+                if args.compute_action in ("extend", "ssh", "attach", "proxy", "checkpoint", "grow"):
                     from .compute_maintenance import ensure_for_leases
 
                     ensure_for_leases(manager)
@@ -3457,6 +3471,10 @@ def main(argv: list[str] | None = None) -> int:
                         from .compute_autostart import settle_quietly
 
                         settle_quietly(manager.home)
+                elif args.compute_action == "grow":
+                    from .compute_grow import grow, tell
+
+                    report, code = grow(manager, args.handle, args.size, at_restart=args.at_restart, say=tell)
                 elif args.compute_action == "repair":
                     from .compute_host import repair
 

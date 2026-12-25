@@ -303,6 +303,14 @@ def keep(manager, lease, until):
     return compute_lifecycle.keep(manager, lease, until=until)
 
 
+def grow(manager, lease, size):
+    """`compute grow LEASE SIZE`: a larger disk for a guest while it runs."""
+    from .compute_grow import grow as grow_disk
+
+    ensure_for_leases(manager)
+    return grow_disk(manager, lease, size)
+
+
 def checkpoint(manager, lease):
     """`compute checkpoint LEASE`: copy the declared outputs to the profile, verified by sha256."""
     return compute_lifecycle.command(manager, "checkpoint", lease)
