@@ -3285,8 +3285,8 @@ class AgentTeam:
             return {}
         return {k: entry[k] for k in ("thread_id", "turn_id") if entry.get(k)}
 
-    def _account_slot(self, pool):
-        """The slot shared by every profile of this account, or None for a pool without one."""
+    def _shared_slot(self, pool):
+        """The slot that every profile of this login shares, or None for a pool without one."""
         from .container_lock import ContainerLock, compute_root
 
         try:
@@ -3321,7 +3321,7 @@ class AgentTeam:
 
         An unread answer never holds the slot. A release that could not be confirmed is retried until it is."""
         path = self._path(name)
-        account = self._account_slot(pool)
+        shared = self._shared_slot(pool)
         delay = RELEASE_RETRY_S
         retry_at = 0.0
         while not self._shutdown.wait(0.5):
@@ -3349,7 +3349,7 @@ class AgentTeam:
                 else:
                     queue = self._managed_queue()
                     waiting = queue[0]["id"] if queue and queue[0]["id"] != job_id else None
-                    if not waiting and account and account.wanted():
+                    if not waiting and shared and shared.wanted():
                         waiting = "another profile"
                     if not waiting:
                         if current.pop("release_warning", None):
@@ -3483,8 +3483,8 @@ class AgentTeam:
                 else:
                     busy = pool.managed_slot_busy()
                 if busy:
-                    if account := self._account_slot(pool):
-                        account.want()
+                    if shared := self._shared_slot(pool):
+                        shared.want()
                     raise CloudEnvBusyError("Managed slot busy.", retry_after=busy["retry_after_s"])
             with self.lock.acquire(timeout=0.1, poll_interval=0.01):
                 if stop.is_set():
@@ -8234,23 +8234,20 @@ class AgentTeam:
                 f"Wait timeout must be between 0 and {self.max_wait} seconds. Call agent_wait again to keep waiting."
             )
 
-    def _observe(self, action, args, ctx):
-        try:
-            return self._observe_rows(action, args, ctx)
-        except Timeout:
-            # Records are replaced atomically, so they can be read without the lock. Only a delivery needs it.
-            for _ in range(3):
-                try:
-                    out = self._observe_rows(action, args, ctx, peek=True)
-                    break
-                except RuntimeError:
-                    # Another thread of this server changed its own bookkeeping during the read.
-                    continue
-            else:
-                out = dict(agents=[], next_wait_hint_seconds=2)
-                if action == "wait":
-                    out.update(pending=[], ready=[], unknown=[], closed=[])
-            return dict(out, registry_busy=True, registry_note=REGISTRY_BUSY_NOTE)
+    def _peek(self, action, args, ctx):
+        """Records are replaced atomically, so they can be read without the lock. Only a delivery needs it."""
+        for _ in range(3):
+            try:
+                out = self._observe(action, args, ctx, peek=True)
+                break
+            except RuntimeError:
+                # Another thread of this server changed its own bookkeeping during the read.
+                continue
+        else:
+            out = dict(agents=[], next_wait_hint_seconds=2)
+            if action == "wait":
+                out.update(pending=[], ready=[], unknown=[], closed=[])
+        return dict(out, registry_busy=True, registry_note=REGISTRY_BUSY_NOTE)
 
     def _registry_stamp(self):
         """A cheap sign of any registry change, so an idle wait leaves the lock to the writers."""
@@ -8260,7 +8257,7 @@ class AgentTeam:
         except OSError:
             return None
 
-    def _observe_rows(self, action, args, ctx, *, peek=False):
+    def _observe(self, action, args, ctx, *, peek=False):
         asked = args.get("timeout_s", args.get("timeout", self.max_wait))
         self.check_wait_timeout(asked)
         started = getattr(ctx, "received_at", None)
@@ -8291,7 +8288,7 @@ class AgentTeam:
                     guard = self.lock.acquire(timeout=0)
                 except Timeout:
                     if time.monotonic() >= lock_until:
-                        raise
+                        return self._peek(action, args, ctx)
                     ctx.cancel_event.wait(0.01)
                     continue
             with guard:

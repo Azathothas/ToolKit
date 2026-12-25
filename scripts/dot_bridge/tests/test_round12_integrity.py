@@ -210,7 +210,9 @@ def test_timeout_saves_only_real_output(dispatcher, tmp_path, text):
         assert sliced["partial"] and sliced["next_offset"] == 4
         assert (tmp_path / "excerpt").read_bytes() == text[3:4].encode()
     else:
-        assert result["isError"] and not (tmp_path / "partial").exists()
+        # The request was valid. The reply is the state of the ended turn.
+        page = result["structuredContent"]
+        assert page["status"] == "failed" and page["written"] == [] and not (tmp_path / "partial").exists()
 
 
 @pytest.mark.parametrize(
