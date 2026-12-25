@@ -657,13 +657,7 @@ FILES = {
         "D/room-replies/{digest}.json",
         "Sessions and reporting",
         "delegate",
-        "Per-key dispatch intent and reply receipt",
-    ),
-    "D/room-replies.good.json": FileFamily(
-        "D/room-replies.good.json", "Sessions and reporting", "delegate", "Checksummed room receipt index"
-    ),
-    "D/room-replies.lock": FileFamily(
-        "D/room-replies.lock", "Sessions and reporting", "delegate", "Serializes room receipt index writes"
+        "Per-key dispatch intent, post and reply digests, refusal",
     ),
     "D/room-abandoned.lock": FileFamily(
         "D/room-abandoned.lock", "Sessions and reporting", "delegate", "Serializes abandoned turn updates"
@@ -673,9 +667,6 @@ FILES = {
     ),
     "D/analytics.pending-*.jsonl": FileFamily(
         "D/analytics.pending-*.jsonl", "Sessions and reporting", "analytics", "Pending analytics records"
-    ),
-    "D/room-replies.json": FileFamily(
-        "D/room-replies.json", "Sessions and reporting", "delegate", "Private keyed post and ordered reply digests"
     ),
     "D/room-turn.lock": FileFamily("D/room-turn.lock", "Sessions and reporting", "delegate", "Room turn lock"),
     "D/room-abandoned.json": FileFamily(
@@ -1365,9 +1356,6 @@ FAILURES = {
     "room_failed": Failure("other", "http_server", "Inspect the redacted cause and operation status before retrying."),
     "room_forbidden": Failure("other", "backend", "Check the selected account and room sharing permissions."),
     "room_not_found": Failure("other", "backend", "Check the Dot identity and room access for this profile."),
-    "room_outcome_uncertain": Failure(
-        "other", "room_outcome", "Read recent room messages before retrying. The turn was not certified."
-    ),
     "room_send_uncertain": Failure("other", "backend", "Read recent room messages before sending again."),
     "room_temporarily_unavailable": Failure(
         "other", "backend", "Inspect the redacted cause and operation status before retrying."

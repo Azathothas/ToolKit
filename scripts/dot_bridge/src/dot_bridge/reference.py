@@ -1808,8 +1808,8 @@ message under the same deadline.
 
 It preserves intent and nonce with a separate correction ID and no repeat attachments. Keyed requests bind the
 principal, account, target, project, validated uploads and payload. Batch position distinguishes identical calls.
-The private room-replies.json keeps up to 1024 post and ordered reply digests. If proof is missing or mismatched,
-check the room before using a new key after room_send_uncertain. Downloads require identity encoding.
+The private room-replies folder keeps one receipt per key with post and ordered reply digests. If proof is missing or
+mismatched, check the room before using a new key after room_send_uncertain. Downloads require identity encoding.
 
 ## Offline wire checks and credential care
 
