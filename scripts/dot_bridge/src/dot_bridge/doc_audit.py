@@ -15,7 +15,7 @@ CONTRACT = HERE / "doc_contract.json"
 # Only the declarations and the offline checker itself are outside production.
 DECLARATIONS = {"recipes", "reference", "docs", "doc_audit", "doc_spec", "doc_examples", "registry"}
 # Runs on another machine and hands its environment on to the client. It reads no setting of the bridge.
-REMOTE_PROGRAMS = {"machine_agent"}
+REMOTE_PROGRAMS = {"machine_agent", "share_door"}
 STATE = re.compile(r"\.(?:jsonl?|toml|sqlite|bak|lock|owner|log|pending|guard|txt|db|md)(?:\Z|[.*])", re.I)
 ERROR_KEYS = {"code", "err_code", "error_code", "failure_code", "reason_code"}
 SHELL = re.compile(r"\$\{?([A-Z][A-Z0-9_]*)\b")

@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=72a466764ffa3ed0c00bd647c9bc04b425fff1a0e7a7f84cd3010dbcce522662 -->
+<!-- bridge-sha256: PinnedSha256=542428b0a44b63d24d612446abf9c37ab6b1187c1ada5ba4598e9a230add9763 -->
 
 # dot-bridge-cloud
 
@@ -595,7 +595,7 @@ dot_bridge compute ssh HANDLE -- id -un
 | `-R SPEC` | `optional, repeatable` | `Forward a port of the lease to this PC, as in ssh: PORT:HOST:HOSTPORT.` |
 | `-D SPEC` | `optional, repeatable` | `Open a local SOCKS port through the lease, as in ssh.` |
 | `-N` | `optional` | `Run no command, only forward ports.` |
-| `--route {auto,portal,tailnet,platform,rendezvous}` | `optional, default auto` | `Select an SSH route. auto takes the platform's own tunnel or the portal, then the tailnet.` |
+| `--route {auto,portal,tailnet,rendezvous}` | `optional, default auto` | `Select a verified SSH route.` |
 
 ### compute attach
 
@@ -608,11 +608,11 @@ dot_bridge compute attach HANDLE
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `HANDLE` | `required` | `The name or the handle of a compute lease.` |
-| `--route {auto,portal,tailnet,platform,rendezvous}` | `optional, default auto` | `Select an SSH route. auto takes the platform's own tunnel or the portal, then the tailnet.` |
+| `--route {auto,portal,tailnet,rendezvous}` | `optional, default auto` | `Select a verified SSH route.` |
 
 ### compute proxy
 
-`OpenSSH ProxyCommand for a lease: the owner portal, the platform's own tunnel or the rendezvous route.`
+`OpenSSH ProxyCommand for the lease owner portal or the optional rendezvous route.`
 
 ```sh
 dot_bridge compute proxy HANDLE.dbr
@@ -621,7 +621,8 @@ dot_bridge compute proxy HANDLE.dbr
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--host` | `optional` | `Select the certified container listener.` |
-| `--route {auto,quick,portal,platform,rendezvous}` | `optional, default auto` | `auto, for a connection that lasts: the portal, then the platform's own tunnel. quick, for one login or command: the platform's own tunnel, then the portal.` |
+| `--route {portal,rendezvous}` | `optional, default portal` | `route` |
+| `--share WHO` | `optional` | `Carry the login of a receiver of compute share.` |
 | `HANDLE` | `required` | `The name or the handle of a compute lease. HANDLE.dbr and NAME.dbr work too.` |
 
 ### compute known-host
@@ -646,7 +647,7 @@ dot_bridge compute ssh-config
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--route {auto,portal,tailnet,platform,rendezvous}` | `optional, default auto` | `route` |
+| `--route {auto,portal,tailnet,rendezvous}` | `optional, default auto` | `route` |
 | `--output OUTPUT` | `optional` | `Write an owner-only OpenSSH config file.` |
 
 ### compute ls
@@ -676,6 +677,19 @@ dot_bridge compute list --offline
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--offline` | `optional` | `Only inspect local records.` |
+
+### compute top
+
+`Show load, memory, disk, processes and network of every lease of every profile on this PC, with the reasons to act before one fails.`
+
+```sh
+dot_bridge compute top --json
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `--watch [SECONDS]` | `optional` | `Show it again and again until Ctrl-C (default: every 10 seconds). With --json one line for each.` |
+| `--this-profile` | `optional` | `Only the leases of the selected profile.` |
 
 ### compute extend
 
@@ -745,6 +759,39 @@ dot_bridge compute down HANDLE --json
 | `--yes` | `optional` | `Stop it without looking for unsaved work and without a question.` |
 | `--skip-copy` | `optional` | `End the lease without a final copy of its outputs. Files that no checkpoint holds are lost.` |
 
+### compute share
+
+`Hand leases to another agent, tool or person for ordinary SSH, and take them back.`
+
+```sh
+dot_bridge compute share HANDLE --to bob --for 8h --json
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `[NAME ...]` | `optional` | `Names or handles of leases.` |
+| `--to WHO` | `optional` | `The receiver, for example bob. One key and folder for each.` |
+| `--for DURATION` | `optional` | `How long, from now (default: 24h). Bridge limit (fixed): 30 days.` |
+| `--as NAME` | `optional` | `The name that the receiver uses.` |
+| `--key FILE` | `optional` | `The receiver's own Ed25519 public key. Then no private key is made or handed over.` |
+| `--out DIR` | `optional` | `The folder for the receiver (default: dot-bridge-shares/WHO in your home).` |
+| `--tailnet` | `optional` | `For a receiver on another PC of your tailnet. Needs a guest that has joined the tailnet.` |
+| `--off` | `optional` | `Take it back now, with all connections and programs of the receiver.` |
+
+### compute grow
+
+`Give the guest of a lease a larger disk while it runs.`
+
+```sh
+dot_bridge compute grow HANDLE 80 --json
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `HANDLE` | `required` | `The name or the handle of a compute lease.` |
+| `SIZE` | `required` | `The new size of the whole disk in GB, for example 80.` |
+| `--at-restart` | `optional` | `For a guest on an older kernel: make the disk longer now. The guest takes it at its next start.` |
+
 ### compute repair
 
 `Compare the bridge's own programs on a lease with their bake and restore them. Works while SSH refuses.`
@@ -757,18 +804,6 @@ dot_bridge compute repair HANDLE --json
 | --- | --- | --- |
 | `HANDLE` | `required` | `The name or the handle of a compute lease.` |
 | `--apply` | `optional` | `Restore the programs. Default: only show them.` |
-
-### compute connections
-
-`Switch the SSH connections to all leases of this profile off or on, for example for a new sign-in.`
-
-```sh
-dot_bridge compute connections status --json
-```
-
-| Usage | Requirement and default | Purpose |
-| --- | --- | --- |
-| `{off,on,status}` | `required` | `connections action` |
 
 ### compute autostart
 
@@ -817,7 +852,6 @@ dot_bridge env start
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--draft` | `optional` | `Start a draft instead of a no-turn fork: a container with no thread on your worker configuration (or a numbered worker configuration). Bridge limit: one draft per configuration (draft slot). Stop it with env stop.` |
-| `--config-name NAME` | `optional` | `With --draft, take exactly this worker configuration. Without it a start takes 'dot-bridge cloud worker' or a numbered configuration that this profile made or selected, never another one of the account.` |
 | `--allow-adoption` | `optional` | `Let a local stdio session take ownership with env_start(adopt_worker=HANDLE).` |
 | `--proxy` | `optional` | `Install guest shell proxy and trusted CA settings.` |
 
@@ -1306,13 +1340,13 @@ Check availability for `argv, lease, output_bytes_cap, route, timeout_ms`.
 
 ### compute_extend
 
-`Extend to ttl from now, or keep renewed.`
+`Extend to ttl from now, keep renewed, or grow the guest disk.`
 
 `compute_extend({"lease": "HANDLE", "ttl": "90m"})`
 
 Required inputs are `lease`.
 
-Check availability for `keep, lease, ttl, verbose`.
+Check availability for `disk, keep, lease, ttl, verbose`.
 
 ### compute_list
 

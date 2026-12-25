@@ -39,6 +39,11 @@ def redact_addresses(text):
     return _IPV4.sub(_redact_address, _IPV6.sub(_redact_address, text))
 
 
+def printable(text):
+    """Text of a machine for a terminal, which takes some bytes for orders. Letters of every language stay."""
+    return "".join(c if c.isprintable() else "?" for c in str(text))
+
+
 def stderr_detail(raw, *, bake=False, limit=400):
     """Return one diagnostic line without PEM, SSH identities or embedded command payloads."""
     if bake:
@@ -58,7 +63,7 @@ def stderr_detail(raw, *, bake=False, limit=400):
     if re.match(r"(?:subprocess\.)?CalledProcessError:", line) or "Command '[" in line:
         match = re.search(r"returned non-zero exit status (\d+)", line)
         return f"Child process exited with status {match[1]}." if match else "Child process failed."
-    return " ".join(line.split())[:limit]
+    return printable(" ".join(line.split())[:limit])
 
 
 # Public reason shared by every compute verb for a missing local lease.

@@ -88,6 +88,10 @@ def environment(home):
     return {**env, "CODEX_HOME": str(home.resolve())}
 
 
+def tunnel_folder(home):
+    return home.resolve() / ".dot_bridge" / "tunnel"
+
+
 def tunnel_home(auth, home, renew=True):
     """A home for the tunnels of this profile: its access key, without the key that renews it.
 
@@ -110,7 +114,7 @@ def tunnel_home(auth, home, renew=True):
     renewed = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(key.last_refresh_at or key.claims.iat or 0))
     login = {"auth_mode": "chatgptAuthTokens", "OPENAI_API_KEY": None, "tokens": tokens, "last_refresh": renewed}
     data = json.dumps(login).encode()
-    path = home.resolve() / ".dot_bridge" / "tunnel" / "auth.json"
+    path = tunnel_folder(home) / "auth.json"
     if not holds(path, data):
         try:
             atomic_write_bytes(path, data, require_private=True)
@@ -131,13 +135,15 @@ def program_argv(home):
     """The first client program of this PC that is new enough, or None."""
     try:
         found = codex_candidates(reject_batch_shims=True)
-    except AuthError:
-        return None  # The program that the user selected is not there.
+        tunnel_folder(home).mkdir(parents=True, exist_ok=True)
+    except (AuthError, OSError):
+        return None  # The program that the user selected is not there, or its folder cannot be made.
+    env = environment(tunnel_folder(home))  # No program that this route starts ever sees the complete login.
     for candidate in found:
         with suppress(OSError, subprocess.SubprocessError):
             if windows_image_problem(candidate.path):
                 continue
-            shown = run_subprocess_tree_safe([candidate.path, "--version"], env=environment(home), timeout=OPEN_S)
+            shown = run_subprocess_tree_safe([candidate.path, "--version"], env=env, timeout=OPEN_S)
             version = re.match(r"codex(?:-cli)?\s+(\d+)\.(\d+)\.(\d+)", shown.stdout or "")
             if version and tuple(map(int, version.groups())) >= OLDEST:
                 return [candidate.path]

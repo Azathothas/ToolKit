@@ -16,6 +16,16 @@ VERSION = "codex-cli 0.180.0-alpha.5.1"
 
 def main():
     words = sys.argv[1:]
+    # The real program renews a complete login by itself, and many at once end it for the whole account.
+    login = os.path.join(os.environ["CODEX_HOME"], "auth.json")
+    if os.path.exists(login):
+        with open(login, encoding="utf8") as stream:
+            if json.load(stream)["tokens"]["refresh_token"]:
+                print("Error: this start has the key that renews the login", file=sys.stderr)
+                return 9
+    elif words[:1] == ["tcp-tunnel"]:
+        print("Error: ChatGPT OAuth login required for SSH", file=sys.stderr)
+        return 1
     if words == ["--version"]:
         print(VERSION)
         return 0

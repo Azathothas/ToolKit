@@ -1,0 +1,460 @@
+"""`compute top`: what the timers saw of every machine, and the reasons to act before one fails."""
+
+import json
+import os
+import sys
+import time
+from unittest.mock import Mock
+
+import pytest
+from test_compute_draft import HANDLE, lease  # noqa: F401
+from test_lease_locks import live  # noqa: F401
+from test_lease_repair import machine  # noqa: F401
+from test_machine_report import GB, GIB, SEEN, listing, watched
+
+from dot_bridge import cli, compute_errors, compute_guest, compute_machine, compute_top, slot_holders
+from dot_bridge import compute_draft as draft
+from dot_bridge import compute_lifecycle as lifecycle
+from dot_bridge import compute_session as session
+from dot_bridge.errors import BridgeError
+
+FULL = {
+    **SEEN,
+    "load": [6.2, 5.0],
+    "memory_used_bytes": 8 * GIB,
+    "memory_largest": None,
+    "busy_us": 10**9,
+    "net_in_bytes": 10**9,
+    "net_out_bytes": 10**8,
+    "boot": "boot-1",
+    "grows": False,
+}
+# Scripts read these. Add keys, never rename or remove one.
+KEYS = [
+    "profile",
+    "name",
+    "handle",
+    "state",
+    "size",
+    "observed_at",
+    "observed_seconds_ago",
+    "old",
+    "cpus",
+    "cpu_percent",
+    "load_1m",
+    "load_5m",
+    "memory_bytes",
+    "memory_used_percent",
+    "disk_bytes",
+    "disk_free_bytes",
+    "disk_used_percent",
+    "disk_full_in_seconds",
+    "disk_can_grow_to_bytes",
+    "processes",
+    "process_limit",
+    "process_percent",
+    "net_in_bytes_per_second",
+    "net_out_bytes_per_second",
+    "answer_seconds",
+    "age_seconds",
+    "expires_at",
+    "remaining_seconds",
+    "kept_until",
+    "shares",
+    "warnings",
+]
+
+
+@pytest.fixture(autouse=True)
+def one_profile(monkeypatch):
+    monkeypatch.setattr(slot_holders, "_profiles", lambda: {})
+
+
+def facts(m, **change):
+    """What the timer stored about the machine."""
+    row = m.record(HANDLE)
+    seen = dict(
+        SEEN,
+        process_limit=32_000,
+        at=time.time(),
+        load=[1.0, 1.0],
+        memory_used_bytes=8 * GIB,
+        answer_s=0.6,
+        boot="b",
+        grows=False,
+    )
+    seen.pop("portal")
+    row["compute"].update(alias="dev", machine={**seen, **change})
+    row["compute"]["timer"] = {"last_tick": time.time(), "next_due": time.time() + 30}
+    m._store(HANDLE, row)
+    return row
+
+
+def earlier(m, seconds, **change):
+    """The last look was so long ago, and saw this."""
+    row = m.record(HANDLE)
+    row["compute"]["machine"].update(at=time.time() - seconds, **change)
+    m._store(HANDLE, row)
+
+
+def top(m, *argv):
+    return cli.main(["--codex-home", str(m.home), "compute", "top", *argv])
+
+
+def reasons(m):
+    (row,) = compute_top.look(m.home)["machines"]
+    return {found["reason"]: found["text"] for found in row["warnings"]}
+
+
+def test_two_looks_of_the_timer_give_the_use_between_them(machine, monkeypatch, capsys):  # noqa: F811
+    watched(machine.m, monkeypatch, **FULL)
+    machine.visit()
+    (row,) = compute_top.look(machine.m.home)["machines"]
+    assert (row["load_1m"], row["memory_used_percent"], row["cpu_percent"]) == (6.2, 25, None)
+    earlier(machine.m, 300)
+    later = {**FULL, "busy_us": 10**9 + 300 * 8 * 10**6 // 2, "net_in_bytes": 10**9 + 300 * 2_000_000}
+    watched(machine.m, monkeypatch, **later)
+    machine.visit()
+    (row,) = compute_top.look(machine.m.home)["machines"]
+    assert row["cpu_percent"] in (49, 50) and row["net_out_bytes_per_second"] == 0
+    assert 1_900_000 < row["net_in_bytes_per_second"] <= 2_000_000
+    capsys.readouterr()
+    assert top(machine.m) == 0
+    shown = capsys.readouterr().out.splitlines()
+    assert shown[0].split()[:6] == ["NAME", "STATE", "CPU", "LOAD", "MEMORY", "DISK"]
+    assert "6.2/8" in shown[1] and "25% of 32G" in shown[1] and "50% of 100G" in shown[1] and "2.0MB / 0B" in shown[1]
+
+
+def test_counters_of_another_boot_say_nothing(machine, monkeypatch):  # noqa: F811
+    watched(machine.m, monkeypatch, **FULL)
+    machine.visit()
+    earlier(machine.m, 300)
+    watched(machine.m, monkeypatch, **{**FULL, "boot": "boot-2", "busy_us": 2 * 10**9, "net_in_bytes": 2 * 10**9})
+    machine.visit()
+    (row,) = compute_top.look(machine.m.home)["machines"]
+    assert row["cpu_percent"] is None and row["net_in_bytes_per_second"] is None and row["load_5m"] == 5.0
+
+
+def test_top_asks_no_machine_no_service_and_no_sign_in(live, monkeypatch, capsys):  # noqa: F811
+    facts(live.m)
+    refuse = Mock(side_effect=AssertionError("top asked somebody"))
+    monkeypatch.setattr("dot_bridge.cloud_env.EnvService._unary", refuse)
+    monkeypatch.setattr("dot_bridge.auth.AuthManager.read", refuse)
+    assert top(live.m, "--json") == 0
+    answer = json.loads(capsys.readouterr().out)
+    (row,) = answer["machines"]
+    assert answer["schema"] == "compute-top/1" and answer["errors"] == {} and list(row) == KEYS
+    assert (row["name"], row["state"], row["size"], row["old"]) == ("dev", "running", "8v32g100d", False)
+    assert row["warnings"] == [] and row["expires_at"].endswith("Z")
+
+
+def test_thirty_machines_on_three_profiles_and_one_that_cannot_be_read(live, tmp_path, monkeypatch, capsys):  # noqa: F811
+    facts(live.m)
+    rows = json.loads(live.m.path.read_text())
+    places = {live.m.home: "first"}
+    for name in ("second", "third", "broken"):
+        home = tmp_path / name
+        (home / ".dot_bridge/env").mkdir(parents=True)
+        places[home] = name
+        many = {}
+        for n in range(15):
+            handle = f"env-{n:032x}"
+            row = json.loads(json.dumps(rows[HANDLE]))
+            row["compute"].update(generation=handle, alias=f"{name}-{n}")
+            many[handle] = row
+        text = json.dumps(many) if name != "broken" else "{"
+        (home / ".dot_bridge/env/leases.json").write_text(text)
+    monkeypatch.setattr(slot_holders, "_profiles", lambda: dict(places))
+    monkeypatch.setattr("dot_bridge.env_access.REGISTRY_READ_WAIT_S", 0)
+    started = time.monotonic()
+    assert top(live.m, "--json") == 1
+    assert time.monotonic() - started < 5
+    answer = json.loads(capsys.readouterr().out)
+    count = {name: sum(m["profile"] == name for m in answer["machines"]) for name in places.values()}
+    assert count == {"first": 1, "second": 15, "third": 15, "broken": 0}
+    assert list(answer["errors"]) == ["broken: leases"]
+    assert top(live.m, "--json", "--this-profile") == 0
+    assert len(json.loads(capsys.readouterr().out)["machines"]) == 1
+
+
+def test_old_values_are_told_as_the_past(live, capsys):  # noqa: F811
+    facts(live.m, at=time.time() - 7200, disk_used_bytes=95 * GB, disk_free_bytes=5 * GB, load=[99.0, 99.0])
+    found = reasons(live.m)
+    assert found["disk_high"].startswith("The disk was 95 percent full 2h00m ago") and "busy" not in found
+    assert compute_top.look(live.m.home)["machines"][0]["old"] is True
+    top(live.m)
+    shown = capsys.readouterr().out
+    assert "95%? of 100G" in shown and "2h00m ago" in shown and "? is a value of more than 15m ago" in shown
+
+
+@pytest.mark.parametrize(
+    "change,reason,words",
+    [
+        (dict(disk_used_bytes=85 * GB, disk_free_bytes=15 * GB), "disk_high", "85 percent full"),
+        (
+            # 10 GB in ten minutes, and 35 are left.
+            dict(disk_used_bytes=65 * GB, disk_free_bytes=35 * GB, before=(600, 55 * GB)),
+            "disk_filling",
+            "65 percent full, and full in about 35m if it goes on like this",
+        ),
+        (dict(disk_used_bytes=65 * GB, disk_free_bytes=35 * GB, before=(600, 60 * GB)), None, None),
+        (
+            dict(memory_used_bytes=28 * GIB, memory_largest=["rustc", 9 * 10**9]),
+            "memory_high",
+            "88 percent in use. The largest program is rustc with 9.0 GB",
+        ),
+        (dict(memory_used_bytes=26 * GIB), None, None),
+        (dict(processes=27_859), "processes_high", "27859 of about 32000"),
+        (dict(load=[40.0, 32.0]), "busy", "load 32 on 8 processors"),
+        (dict(load=[9.0, 9.0], answer_s=14.0), "busy", "answered after 14 s"),
+        (dict(load=[0.1, 0.1], answer_s=14.0), None, None),  # A slow network, not a busy machine.
+        (dict(host_free_bytes=1_200_000_000), "host_disk_high", "has 1.2 GB left"),
+        (dict(missed={"since": 1, "count": 2}), "no_answer", "did not answer the last 2 looks"),
+        (dict(missed={"since": 1, "count": 1}), None, None),
+    ],
+)
+def test_the_reasons_come_before_the_machine_fails(live, change, reason, words):  # noqa: F811
+    change = dict(change)
+    if "before" in change:
+        seconds, used = change.pop("before")
+        change["earlier"] = {"at": time.time() - seconds, "disk_used_bytes": used}
+    facts(live.m, **change)
+    found = reasons(live.m)
+    assert list(found) == ([reason] if reason else [])
+    if reason:
+        assert words in found[reason]
+        assert words in listing(live.m)[1]["compute"]["warning"]  # ls and status say the same
+
+
+def test_the_lease_itself_can_be_the_reason(live):  # noqa: F811
+    row = facts(live.m)
+    row["compute"].update(grant=time.time() + 600)
+    row["compute"]["timer"] = {"last_tick": time.time() - 4000}
+    live.m._store(HANDLE, row)
+    found = reasons(live.m)
+    assert (
+        "Save declared outputs now" in found["ends_soon"] and "has not looked at it for 1h06m" in found["timer_silent"]
+    )
+    row = live.m.record(HANDLE)
+    failed = {"at": time.time(), "reason": "service_unreachable", "detail": "No answer from the service."}
+    row["compute"].update(grant=time.time() + 90_000)
+    row["compute"]["timer"] = {"last_tick": time.time() - 60, "failed": failed}
+    live.m._store(HANDLE, row)
+    assert "No answer from the service" in reasons(live.m)["timer_hindered"]
+
+
+def test_a_lease_of_another_build_says_who_looks_after_it(live):  # noqa: F811
+    row = facts(live.m)
+    row["compute"]["schema"] = 1
+    rows = json.loads(live.m.path.read_text())
+    live.m.path.write_text(json.dumps({**rows, HANDLE: row}))
+    assert list(reasons(live.m)) == ["other_build"]
+
+
+def test_a_machine_near_its_limit_is_looked_at_every_minute(machine, monkeypatch):  # noqa: F811
+    for used, seconds, looks in ((50, 70, 0), (50, 250, 1), (90, 50, 0), (90, 70, 1)):
+        watched(machine.m, monkeypatch, **{**FULL, "disk_used_bytes": used * GB, "disk_free_bytes": (100 - used) * GB})
+        row = machine.m.record(HANDLE)
+        row["compute"].pop("machine", None)
+        machine.m._store(HANDLE, row)
+        machine.visit()
+        earlier(machine.m, seconds)
+        calls = watched(machine.m, monkeypatch, **FULL)
+        machine.visit()
+        assert len(calls) == looks, (used, seconds)
+
+
+def test_a_machine_that_stops_answering_keeps_its_values_and_says_so(machine, monkeypatch):  # noqa: F811
+    watched(machine.m, monkeypatch, **FULL)
+    machine.visit()
+    earlier(machine.m, 300)
+    broken = Mock(side_effect=BridgeError("busy", code="cloud_env_busy"))
+    monkeypatch.setattr(machine.m.service, "execute", broken)
+    for _ in range(3):
+        assert not machine.visit()
+    assert "last 3 looks" in reasons(machine.m)["no_answer"] and broken.call_count == 3
+    watched(machine.m, monkeypatch, **FULL)
+    machine.visit()
+    assert "no_answer" not in reasons(machine.m)
+
+
+def test_two_writers_keep_the_newer_look(live):  # noqa: F811
+    facts(live.m, at=1000.0)
+    timer = live.m.record(HANDLE)
+    facts(live.m, at=3000.0)  # `compute grow` looked again while a visit was under way
+    timer["compute"]["machine"] = {**timer["compute"]["machine"], "at": 2000.0}
+    draft.check_row(live.m, HANDLE, timer)
+    assert timer["compute"]["machine"]["at"] == 3000.0
+
+
+def test_watch_shows_it_again_until_ctrl_c(live, monkeypatch, capsys):  # noqa: F811
+    facts(live.m)
+    waits = []
+
+    def sleep(seconds):
+        waits.append(seconds)
+        if len(waits) == 3:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(compute_top.time, "sleep", sleep)
+    assert top(live.m, "--watch", "5", "--json") == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert waits == [5, 5, 5] and [json.loads(line)["machines"][0]["name"] for line in lines] == ["dev"] * 3
+    waits.clear()
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True, raising=False)
+    assert top(live.m, "--watch") == 0
+    shown = capsys.readouterr().out
+    assert waits == [10, 10, 10] and shown.count("\x1b[H\x1b[2J") == 3 and shown.count("Ctrl-C ends it") == 3
+    assert top(live.m, "--watch", "0") != 0
+
+
+def test_a_busy_machine_is_not_called_unverified(lease, monkeypatch):  # noqa: F811
+    """The service ends a command at its time limit without an exit status. That is no evidence about the lease."""
+    monkeypatch.setattr(lease.m.service, "execute", lambda *a, **k: {"exit_code": None, "stdout": "", "stderr": ""})
+    with pytest.raises(BridgeError) as failed:
+        session.shell(lease.m, lease.m.record(HANDLE), ["true"])
+    assert failed.value.code == "cloud_env_busy" and session.failure(failed.value)[2] == session.RETRY
+
+
+def test_the_room_below_a_guest_comes_with_the_same_call(live, monkeypatch):  # noqa: F811
+    row = facts(live.m)
+    row["compute"].update(guest_options={}, uml_identity={"host_key": row["compute"]["ssh"]["host_key"]})
+    row["compute"].pop("machine")
+    live.m._store(HANDLE, row)
+    room = {"host_free_bytes": 30 * GB, "image_bytes": 53 * GB, "image_used_bytes": 20 * GB}
+    calls = []
+
+    def execute(env, argv, **options):
+        calls.append(argv)
+        return {"exit_code": 0, "stdout": f"{json.dumps(room)}\n{argv[6]}\n{json.dumps({**FULL, 'grows': True})}"}
+
+    monkeypatch.setattr(live.m.service, "execute", execute)
+    compute_machine.observe(live.m, HANDLE, row)
+    assert len(calls) == 1 and "st_blocks" in calls[0][3]
+    # 20 GB are written and 30 are free. 2 of them stay free.
+    assert lifecycle.projection(live.m.home, HANDLE, row)["machine"]["disk_can_grow_to_bytes"] == 53 * GB
+    room["host_free_bytes"] = 60 * GB
+    earlier(live.m, 400)
+    row = live.m.record(HANDLE)
+    compute_machine.observe(live.m, HANDLE, row)
+    assert lifecycle.projection(live.m.home, HANDLE, row)["machine"]["disk_can_grow_to_bytes"] == 78 * GB
+
+
+@pytest.mark.skipif(not hasattr(os, "statvfs"), reason="Needs the blocks of a file, as Linux tells them")
+def test_the_program_reads_the_room_before_the_login(tmp_path, monkeypatch, capsys):
+    """The real program, up to the start of ssh."""
+    root = tmp_path / HANDLE
+    (root / "vm").mkdir(parents=True)
+    (root / "vm/key").write_text("x")
+    (root / "vm/root.ext4").write_bytes(b"\0" * 8192)
+    (root / "known_hosts").write_text("[127.0.0.1]:2022 KEY\n", newline="\n")
+    started = []
+    monkeypatch.setattr(os, "execv", lambda path, argv: started.append(argv))
+    monkeypatch.setattr(sys, "argv", ["-c", HANDLE, "KEY", "MARK", "true"])
+    program = compute_guest.DIRECT.replace("os.execv(", compute_guest.ROOM + "os.execv(", 1)
+    exec(program.replace('"/workspace"', repr(str(tmp_path))), {"__name__": "x"})
+    room = compute_guest.room_of(capsys.readouterr().out + "MARK\nother", "MARK")
+    assert room["image_bytes"] == 8192 and room["host_free_bytes"] > 0 and started
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux /proc")
+def test_the_look_on_linux_has_every_value():
+    import subprocess
+
+    argv = [sys.executable, "-IB", "-c", compute_machine.OBSERVE]
+    seen = [json.loads(subprocess.check_output(argv, text=True)) for _ in range(2)]
+    for name in (*compute_machine.NUMBERS, *compute_machine.COUNTS):
+        assert isinstance(seen[0][name], int) and seen[0][name] >= 0, name
+    assert 0 < seen[0]["memory_used_bytes"] <= seen[0]["memory_bytes"] and len(seen[0]["load"]) == 2
+    assert seen[1]["busy_us"] >= seen[0]["busy_us"] and seen[0]["boot"] == seen[1]["boot"] and seen[0]["grows"] is False
+
+
+@pytest.mark.parametrize(
+    "lie",
+    [
+        {"cpus": 0},
+        {"cpus": -1},
+        {"memory_bytes": 10**400},
+        {"disk_used_bytes": 10**400},
+        {"disk_free_bytes": -5},
+        {"load": [float("nan"), 1.0]},
+        {"load": [float("inf"), 1.0]},
+        {"load": [1.0]},
+        {"memory_largest": ["x", 10**400]},
+    ],
+)
+def test_senseless_values_of_a_machine_are_no_values(machine, monkeypatch, lie):  # noqa: F811
+    """A machine can be in other hands. What it says must not break the reports of its owner, nor its end."""
+    watched(machine.m, monkeypatch, **FULL)
+    machine.visit()
+    earlier(machine.m, 300)
+    watched(machine.m, monkeypatch, **{**FULL, **lie})
+    machine.visit()
+    machine.m.record(HANDLE)
+    lifecycle.projection(machine.m.home, HANDLE, machine.m.record(HANDLE))
+    answer = compute_top.look(machine.m.home)
+    (row,) = answer["machines"]
+    assert not answer["errors"] and row["cpus"] == FULL["cpus"] and row["memory_bytes"] == FULL["memory_bytes"]
+    assert machine.m.record(HANDLE)["compute"]["machine"]["missed"]["count"] == 1
+
+
+@pytest.mark.parametrize("damage", [{"admission": None}, {"alias": 7}, {"shares": {"bob": 7}}, {"machine": {"at": 1}}])
+def test_one_damaged_lease_costs_no_other(live, damage):  # noqa: F811
+    row = facts(live.m)
+    path = live.m.home / ".dot_bridge/env/leases.json"
+    rows = json.loads(path.read_text())
+    other = HANDLE[:-1] + "b"
+    rows[other] = json.loads(json.dumps(row))
+    rows[other]["compute"].update(damage)
+    path.write_text(json.dumps(rows))
+    answer = compute_top.look(live.m.home)
+    assert [one["handle"] for one in answer["machines"]] == [HANDLE] and other in "".join(answer["errors"])
+
+
+@pytest.mark.parametrize("gone", ["expired", "replaced", "ending"])
+def test_a_lease_that_ended_gives_no_advice_about_its_disk(live, gone):  # noqa: F811
+    row = facts(live.m, disk_used_bytes=90 * GB, disk_free_bytes=10 * GB)
+    assert "disk_high" in reasons(live.m)
+    if gone == "expired":
+        row["compute"]["grant"] = time.time() - 3600
+    elif gone == "replaced":
+        row["compute"]["replaced"] = {"at": time.time()}
+    else:
+        row["state"] = "cleanup_pending"
+    live.m._store(HANDLE, row)
+    assert "disk_high" not in reasons(live.m)
+
+
+def test_the_growth_of_the_disk_is_never_that_of_a_moment():
+    """Something else keeps the look at every minute. Files that come and go within a minute are no reason to act."""
+    last, told, windows = {}, 0, []
+    for minute in range(360):
+        used = (60 + 3 * (minute % 7 == 0)) * GB
+        seen = dict(FULL, disk_used_bytes=used, disk_free_bytes=100 * GB - used, at=10**9 + 60 * minute, answer_s=1)
+        compute_machine.compare(seen, last)
+        report = compute_machine.report({"machine": seen}, seen["at"])
+        told += "disk_filling" in [found["reason"] for found in compute_machine.findings(report)]
+        windows.append(seen["at"] - seen["earlier"]["at"] if "earlier" in seen else 0)
+        last = seen
+    assert not told and min(windows[4:]) >= 240 and max(windows) <= compute_machine.TREND_S
+
+
+def test_no_word_of_a_machine_reaches_the_terminal_as_a_command(machine, monkeypatch, capsys):  # noqa: F811
+    """A terminal takes some bytes for orders, for example to fill the clipboard, and a new line makes a false row."""
+    wild = "7.4\x1b]52;c;ZXZpbA==\x07\x1b[2J\nfake  running\u202e"
+    watched(machine.m, monkeypatch, **{**FULL, "kernel": wild, "memory_largest": [wild, 5]})
+    machine.visit()
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True, raising=False)
+    for argv in (["ls", "--offline"], ["top"]):
+        cli.main(["--codex-home", str(machine.m.home), "compute", *argv])
+        said = capsys.readouterr().out
+        assert not set("\x1b\x07\u202e") & set(said) and "\nfake" not in said, argv
+    assert compute_errors.stderr_detail(b"bad \x1b[2J\x07 thing \xc3\xa9") == "bad ?[2J? thing \u00e9"
+
+
+@pytest.mark.parametrize("lie", [{"boot": "\ud800"}, {"kernel": "\ud800"}, {"memory_largest": ["\ud800", 5]}])
+def test_half_a_letter_does_not_end_the_visits_of_the_timer(machine, monkeypatch, lie):  # noqa: F811
+    """No file can hold it, so the record could not be stored, and no visit came as far as the copy of the outputs."""
+    watched(machine.m, monkeypatch, **{**FULL, **lie})
+    machine.visit()
+    assert machine.m.record(HANDLE)["compute"]["machine"]["cpus"] == FULL["cpus"]

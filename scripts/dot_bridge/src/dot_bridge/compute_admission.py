@@ -280,7 +280,14 @@ CORE_CHECKS = ("R1", "R2", "R8")
 # Later the same checks depend on the user's curl and Docker, and a restart of the platform ends Docker.
 NEW_MACHINE_CHECKS = ("R6", "R7")
 # The checks that only inform, with the names that a user reads. The stock image of a guest has no R5 tools.
-GUEST_ADVICE = {"R3": "attach", "R4": "tools", "R6": "network", "R7": "sudo", "guest_tls": "tls"}
+GUEST_ADVICE = {
+    "R3": "attach",
+    "R4": "tools",
+    "R6": "network",
+    "R7": "sudo",
+    "guest_tls": "tls",
+    "guest_wall": "container",
+}
 PLAIN_ADVICE = {"R3": "attach", "R4": "tools", "R5": "tools", "R6": "network", "R7": "rootbox"}
 GUEST_TOOL_INSTALL = {
     "node": "sudo apt-get install nodejs",
@@ -607,6 +614,11 @@ def derive(manager, worker, row):
     out["advice"] = advice(member, checks)
     if "guest_options" in member:
         out["guest_end"] = member.get("guest_end")
+        plan = member.get("guest_allocation") or {}
+        out["allocation"] = {key: plan[key] for key in ("cpus", "mem_mib", "disk_bytes") if key in plan} or None
+        if "disk_bytes" in plan:  # The plan is that of the first start, and compute grow can have made it longer.
+            now = (member.get("machine") or {}).get("image_bytes") or 0
+            out["allocation"]["disk_bytes"] = max(plan["disk_bytes"], now)
     if member.get("replaced"):
         out.update(state="replaced", reason="environment_replaced", next_argv=pre + ["down", worker])
         return out
@@ -1043,6 +1055,8 @@ PARALLEL = (
     "host_route",
     "platform",
     "admission_revision",
+    "shares",
+    "shares_revision",
 )
 
 
@@ -1432,7 +1446,7 @@ def certification(manager, worker, row):
         step("checking tools, network and clock")
         checks.update(guest_checks(manager, worker, row, available[0], observe_check=observed_check))
         if "guest_options" in member:
-            from .compute_guest import KIT
+            from .compute_guest import KIT, wall
             from .compute_guest_tailnet import enroll, settle
 
             verified_clients = []
@@ -1464,6 +1478,10 @@ def certification(manager, worker, row):
                 }
                 for name in ("node", "uv")
             }
+            # It says nothing about the lease, so its failures are not recorded there.
+            checks["guest_wall"] = advisory(observe)(
+                lambda: wall(manager, row, lambda argv: remote(manager, worker, row, available[0], argv, timeout=60))
+            )
             checks["guest_tailnet"] = observed_check(lambda: enroll(manager, worker, row, available[0]))
             with suppress(*FAILURES):
                 settle(manager, worker, row)
@@ -2104,7 +2122,9 @@ def connect(manager, args, *, attempt=0):
         require(session_admitted(member), "Lease admission incomplete.")
         # A program gets a refusal before anything runs, with its reason in the report. In a terminal the login itself
         # finds out: its ProxyCommand proves the lease again when the portal does not take it, and says why.
-        program = getattr(args, "as_json", False) or getattr(args, "capture", None) is not None
+        # `standing`: the caller of a capture has just proven the lease (compute_share.carry).
+        captured = getattr(args, "capture", None) is not None and not getattr(args, "standing", False)
+        program = getattr(args, "as_json", False) or captured
         standing = not program and standing_proof(member, worker)
         grant = member["grant"] if standing else prove(manager, worker, row)
         with state(manager, worker):
@@ -2209,7 +2229,15 @@ def ready_line(out):
     fallback = out.get("engine_fallback")
     engine = f" | kernel fallback {fallback['preferred']} to {fallback['selected']}" if fallback else ""
     line = f"READY {out['handle']} {kind} {out['route_chosen']} | {command} | expires {out['expires_at']}{engine}"
-    return "\n".join([line, *(f"note: {text}" for text in out.get("advice") or ())])
+    notes = list(out.get("advice") or ())
+    if (plan := out.get("allocation")) and not fallback and "disk_bytes" in plan:
+        disk, most = plan["disk_bytes"], (out.get("machine") or {}).get("disk_can_grow_to_bytes") or 0
+        note = f"The guest has a disk of {disk // 10**9} GB."
+        if most >= disk + 5 * 10**9:
+            name = out.get("name") or out["handle"]
+            note += f" dot_bridge compute grow {name} SIZE makes it larger while it runs, up to {most // 10**9} GB."
+        notes.append(note)
+    return "\n".join([line, *(f"note: {text}" for text in notes)])
 
 
 def attach_or_run(manager, worker, member, grant, route, args):

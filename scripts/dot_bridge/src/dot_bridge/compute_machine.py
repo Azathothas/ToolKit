@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: 0BSD
-"""What the lease timer last saw of a machine: size, disk, processes and kernel. Status and ls only read it."""
+"""What the lease timer last saw of a machine: size, load, memory, disk, processes, network and kernel.
+
+Status, ls and top only read it. The reasons to act (`findings`) come from here too, so all three say the same."""
 
 import json
 import re
@@ -7,80 +9,175 @@ import sys
 import time
 
 from .compute_draft import grant_ended, reply_lost
+from .compute_errors import printable
 from .compute_host import PROCESS_LIMIT, PROCESS_WARN_PERCENT
 
 OBSERVE_S = 240
-RELAY_RETRY_S = 60
+CLOSE_S = 60  # The pace for a machine that has a finding, so that the next minutes before a limit are seen.
 STALE_S = 900  # An older observation is told as what it is: the past.
+TREND_S = 1200  # The growth of the disk is that of the last 4 to 24 minutes, also at the pace of one minute.
+FULL_SOON_S = 2700
 OBSERVE_TIMEOUT_MS = 20_000
-DISK_WARN_PERCENT = 90
+DISK_WARN_PERCENT = 85
+MEMORY_WARN_PERCENT = 85
+BUSY_ANSWER_S = 8  # One look takes about a second. A machine that needs longer lets logins wait too.
+BUSY_LOAD = 4  # Programs that wait for each processor, over five minutes.
+HOST_ROOM_BYTES = 2 * 10**9
+MISSED_LOOKS = 2
 # One program for a plain machine and for a guest. The process limit of a guest is that of its own kernel. `portal`
-# says whether anything accepts connections on the port of the owner portal.
+# says whether anything accepts connections on the port of the owner portal. `busy_us` and the bytes of the network
+# count up, so two looks give the use between them. Memory that only caches files is free. `grows`: the kernel and the
+# image take a longer disk while they run (compute_grow).
 OBSERVE = """
 import json,os,re,socket
 from pathlib import Path
-def words(path):
-    try: return Path(path).read_text().split()
-    except OSError: return []
+def text(path):
+    try: return Path(path).read_text()
+    except OSError: return ""
+def words(path): return text(path).split()
+def table(path):
+    rows=(line.replace(":"," ").split() for line in text(path).splitlines())
+    return {r[0]:int(r[1]) for r in rows if len(r)>1 and r[1].isdigit()}
+group="/sys/fs/cgroup/"
 cpus=len(os.sched_getaffinity(0))
-quota=words("/sys/fs/cgroup/cpu.max")
+quota=words(group+"cpu.max")
 if len(quota)==2 and quota[0]!="max": cpus=min(cpus,max(1,int(quota[0])//int(quota[1])))
-memory=int(re.search(r"^MemTotal:\\s+(\\d+) kB$",Path("/proc/meminfo").read_text(),re.M)[1])*1024
+info=table("/proc/meminfo")
+memory=total=info["MemTotal"]*1024
+used=total-info.get("MemAvailable",info.get("MemFree",0))*1024
 for name in ("memory.max","memory.high"):
-    limit=words("/sys/fs/cgroup/"+name)
+    limit=words(group+name)
     if limit and limit[0]!="max": memory=min(memory,int(limit[0]))
+if memory<total and (now:=words(group+"memory.current")):
+    files=table(group+"memory.stat")
+    used=max(0,int(now[0])-sum(files.get(k,0) for k in ("active_file","inactive_file","slab_reclaimable")))
+largest=None
+if used>memory*0.8:
+    for name in os.listdir("/proc"):
+        pages=words("/proc/"+name+"/statm") if name.isdigit() else ()
+        if len(pages)>2 and (largest is None or int(pages[1])>largest[1]):
+            largest=[text("/proc/"+name+"/comm").strip(),int(pages[1])]
+    if largest: largest[1]*=os.sysconf("SC_PAGE_SIZE")
+busy=table(group+"cpu.stat").get("usage_usec") if quota else None
+if busy is None:
+    ticks=[int(v) for v in text("/proc/stat").split("\\n")[0].split()[1:9]]
+    busy=(sum(ticks)-sum(ticks[3:5]))*1000000//os.sysconf("SC_CLK_TCK")
+net=[0,0]
+for line in text("/proc/net/dev").splitlines()[2:]:
+    name,_,counts=line.partition(":")
+    if re.match("lo$|docker|veth|br-|virbr|cni|podman|tailscale|tun|wg",name.strip()): continue
+    counts=counts.split(); net[0]+=int(counts[0]); net[1]+=int(counts[8])
 disk=os.statvfs("/workspace" if os.path.isdir("/workspace") else "/")
-used=(disk.f_blocks-disk.f_bfree)*disk.f_frsize
+taken=(disk.f_blocks-disk.f_bfree)*disk.f_frsize
 limits=[int(v[0]) for v in (words("/proc/sys/kernel/pid_max"),words("/proc/sys/kernel/threads-max")) if v]
 try:
     socket.create_connection(("127.0.0.1",8080),2).close(); portal=True
 except OSError: portal=False
-print(json.dumps(dict(cpus=cpus,memory_bytes=memory,disk_bytes=disk.f_blocks*disk.f_frsize,disk_used_bytes=used,
+grows=os.access("/usr/lib/podos/vm-seed",os.X_OK) and any(Path("/sys/class/block").glob("ubd*/rescan"))
+print(json.dumps(dict(cpus=cpus,memory_bytes=memory,disk_bytes=disk.f_blocks*disk.f_frsize,disk_used_bytes=taken,
     disk_free_bytes=disk.f_bavail*disk.f_frsize,processes=sum(n.isdigit() for n in os.listdir("/proc")),
-    process_limit=min(limits,default=0),kernel=os.uname().release,portal=portal)))
+    process_limit=min(limits,default=0),kernel=os.uname().release,portal=portal,load=os.getloadavg()[:2],
+    memory_used_bytes=used,memory_largest=largest,busy_us=busy,net_in_bytes=net[0],net_out_bytes=net[1],
+    boot=(words("/proc/sys/kernel/random/boot_id") or [""])[0],grows=grows)))
 """
+MOST = 2**60  # No machine has more bytes or processes. A larger number would break every report that shows it.
 NUMBERS = ("cpus", "memory_bytes", "disk_bytes", "disk_used_bytes", "disk_free_bytes", "processes", "process_limit")
+# What a look can also have. A report leaves out what it does not know.
+COUNTS = ("memory_used_bytes", "busy_us", "net_in_bytes", "net_out_bytes")
+ROOM = ("host_free_bytes", "image_bytes", "image_used_bytes")
+
+
+def number(value, least=0):
+    """A number that a machine told. It can be in other hands (compute_share), so a senseless answer is none."""
+    if not least <= (found := int(value)) <= MOST:
+        raise ValueError("senseless number")
+    return found
 
 
 def look(manager, row):
     """One command on the machine, over the channel that every visit of the timer uses. No login."""
     argv = ["/usr/bin/python3", "-IB", "-c", OBSERVE]
     guest = "guest_options" in row["compute"]
+    started = time.monotonic()
     if guest:
         from .compute_guest import direct
 
-        reply = direct(manager, row, argv, timeout_ms=OBSERVE_TIMEOUT_MS)
+        reply = direct(manager, row, argv, room=True, timeout_ms=OBSERVE_TIMEOUT_MS)
     else:
         reply = manager.service.execute(row["environment_id"], argv, cwd="/tmp", timeout_ms=OBSERVE_TIMEOUT_MS)
     if reply.get("exit_code") != 0:
         return None
     seen = json.loads(reply["stdout"])
-    facts = {name: int(seen[name]) for name in NUMBERS}
-    if not guest or facts["process_limit"] <= 0:
+    facts = {name: number(seen[name], name == "cpus") for name in NUMBERS}
+    if not guest or not facts["process_limit"]:
         facts["process_limit"] = PROCESS_LIMIT
-    return {**facts, "kernel": str(seen["kernel"])[:80], "portal": seen["portal"] is True, "at": time.time()}
+    facts.update({name: number(seen[name]) for name in COUNTS if seen.get(name) is not None})
+    room = reply.get("room") or {}
+    facts.update({name: number(room[name]) for name in ROOM if name in room})
+    if seen.get("load"):
+        one, five = seen["load"]
+        facts["load"] = [number(100 * value) / 100 for value in (one, five)]
+    if seen.get("memory_largest"):
+        name, size = seen["memory_largest"]
+        facts["memory_largest"] = [printable(str(name)[:40]), number(size)]
+    return {
+        **facts,
+        "kernel": printable(str(seen["kernel"])[:80]),
+        "boot": printable(str(seen.get("boot") or "")[:36]),
+        "grows": seen.get("grows") is True,
+        "portal": seen["portal"] is True,
+        "at": time.time(),
+        "answer_s": round(time.monotonic() - started, 1),
+    }
+
+
+def compare(facts, last):
+    """Add what only two looks can tell: the use of the processors and of the network, and an older look for the
+    growth of the disk. Counters of another boot, or that went back, say nothing."""
+    passed = facts["at"] - last.get("at", 0)
+    if not last.get("boot") or last["boot"] != facts["boot"] or not 20 <= passed <= 3600:
+        return
+    for name, key, whole in (
+        ("cpu_percent", "busy_us", 10_000 * facts["cpus"]),
+        ("net_in_bytes_per_second", "net_in_bytes", 1),
+        ("net_out_bytes_per_second", "net_out_bytes", 1),
+    ):
+        if key in facts and key in last and (more := facts[key] - last[key]) >= 0:
+            facts[name] = round(more / passed / whole)
+    if "cpu_percent" in facts:
+        facts["cpu_percent"] = min(100, facts["cpu_percent"])
+    before, newer = last.get("earlier") or {}, last.get("newer") or {}
+    seen = {"at": last["at"], "disk_used_bytes": last["disk_used_bytes"]}
+    if not 0 <= facts["at"] - before.get("at", 0) <= TREND_S:
+        before, newer = newer or seen, {}
+    elif not newer and facts["at"] - before["at"] >= TREND_S / 2:
+        newer = seen  # It takes the place of the older one, so that the time between them never gets short.
+    facts.update(earlier=before, **({"newer": newer} if newer else {}))
 
 
 def observe(manager, worker, row):
     """Part of a timer visit whose lease was proven. A machine that does not answer this keeps its last observation."""
-    from .compute_admission import FAILURES
     from .compute_draft import local
     from .compute_maintenance import time_for_repair
 
     member = row["compute"]
     last = member.get("machine") or {}
-    pause = RELAY_RETRY_S if last.get("relay_failed") else OBSERVE_S
+    pause = CLOSE_S if last and findings(report(member, time.time())) else OBSERVE_S
     if member.get("guest_stopped") or 0 <= time.time() - last.get("at", 0) < pause or not time_for_repair():
         return
-    try:
-        facts = look(manager, row)
-    except FAILURES:
-        return
+    facts = answer(manager, row)
     if facts is None:
+        if last:
+            missed = last.get("missed") or {"since": time.time(), "count": 0}
+            local(manager, worker, row)
+            member["machine"] = {**last, "missed": {**missed, "count": missed["count"] + 1}}
+            manager._store(worker, row)
         return
+    compare(facts, last)
     if not facts.pop("portal") and "guest_options" not in member and (member.get("ssh") or {}).get("origin"):
         # The relay behind the owner portal ended by itself. A guest has a supervisor for it. A relay that does not
         # start costs the logins, never the copies of the outputs or the renewal: it is noted and tried again.
+        from .compute_admission import FAILURES
         from .compute_record import step
         from .compute_repeat import cause_text
         from .compute_session import start_portal
@@ -95,6 +192,16 @@ def observe(manager, worker, row):
     manager._store(worker, row)
 
 
+def answer(manager, row):
+    """`look`, or None for a machine that did not answer it."""
+    from .compute_admission import FAILURES
+
+    try:
+        return look(manager, row)
+    except FAILURES:
+        return None
+
+
 def percent(part, whole, up=0):
     return (100 * part + up * (whole - 1)) // whole if whole > 0 else None
 
@@ -107,6 +214,23 @@ def report(member, now):
     from .compute_lifecycle import utc
 
     taken, free = facts["disk_used_bytes"], facts["disk_free_bytes"]
+    used = facts.get("memory_used_bytes")
+    missed = facts.get("missed") or {}
+    known = {
+        "load": facts.get("load"),
+        "cpu_percent": facts.get("cpu_percent"),
+        "memory_used_percent": None if used is None else percent(used, facts["memory_bytes"], up=1),
+        "memory_largest": facts.get("memory_largest"),
+        "disk_free_bytes": free,
+        "disk_full_in_seconds": full_in(facts),
+        "disk_can_grow_to_bytes": growth_limit(facts) if facts.get("grows") else None,
+        "host_free_bytes": facts.get("host_free_bytes"),
+        "net_in_bytes_per_second": facts.get("net_in_bytes_per_second"),
+        "net_out_bytes_per_second": facts.get("net_out_bytes_per_second"),
+        "answer_seconds": facts.get("answer_s"),
+        "missed_looks": missed.get("count"),
+        "relay_failed": facts.get("relay_failed"),
+    }
     return {
         "size": f"{facts['cpus']}v{round(facts['memory_bytes'] / 2**30)}g{round(facts['disk_bytes'] / 10**9)}d",
         "cpus": facts["cpus"],
@@ -119,34 +243,110 @@ def report(member, now):
         "kernel": facts["kernel"],
         "observed_at": utc(facts["at"]),
         "observed_seconds_ago": max(0, int(now - facts["at"])),
-        **({"relay_failed": facts["relay_failed"]} if facts.get("relay_failed") else {}),
+        **{name: value for name, value in known.items() if value is not None},
     }
+
+
+def full_in(facts):
+    """Seconds until the disk is full if it goes on as in the last minutes, or None for one that does not grow."""
+    before = facts.get("earlier") or {}
+    more, passed = facts["disk_used_bytes"] - before.get("disk_used_bytes", 0), facts["at"] - before.get("at", 0)
+    if not before or more <= 0 or passed < OBSERVE_S * 0.8:
+        return None
+    left = int(facts["disk_free_bytes"] * passed / more)
+    return left if left <= 86_400 else None
+
+
+def growth_limit(facts):
+    """The largest disk that the container below the guest has room for. Its file has holes, so what the guest has not
+    written yet still has to fit there."""
+    if any(facts.get(name) is None for name in ROOM):
+        return None
+    return max(facts["image_bytes"], facts["image_used_bytes"] + facts["host_free_bytes"] - HOST_ROOM_BYTES)
+
+
+def more_disk(seen, name):
+    """What to do about a disk that fills up. A guest can get a longer one while it runs."""
+    limit = seen.get("disk_can_grow_to_bytes")
+    if limit is None:
+        return "Delete files or save them elsewhere."
+    size = seen["disk_bytes"] // 10**9
+    wanted = min(limit // 10**9, max(size * 3 // 2, size + 20))
+    if wanted < size + 5:
+        return "The container has no room for a larger one. Delete files or save them elsewhere."
+    return f"dot_bridge compute grow {name} {wanted} makes it larger while the machine runs. Or delete files."
 
 
 PROCESSES_HIGH = re.compile(r"\d+ of about \d+ processes exist\. .*? replace the machine\.")
 
 
-def warnings(seen):
-    """What the user has to act on, from `report`."""
+def findings(seen, name="NAME"):
+    """What the user has to act on, from `report`: a reason for programs and a text for people."""
     if not seen:
         return []
     found = []
-    old = seen["observed_seconds_ago"] > STALE_S
+    age = seen["observed_seconds_ago"]
+    old = age > STALE_S
+    is_, ago = ("was", f" {span(age)} ago") if old else ("is", "")
+
+    def tell(reason, text):
+        found.append({"reason": reason, "text": text})
+
     if seen.get("relay_failed"):
-        found.append(
+        tell(
+            "relay_down",
             f"The relay of the portal does not start, so logins fail: {seen['relay_failed']}. The lease timer tries it "
-            "again. compute up --resume checks the lease now."
+            "again. compute up --resume checks the lease now.",
         )
-    if (seen["disk_used_percent"] or 0) > DISK_WARN_PERCENT:
-        when = f"was {seen['disk_used_percent']} percent full {span(seen['observed_seconds_ago'])} ago"
-        disk = when if old else f"is {seen['disk_used_percent']} percent full"
-        found.append(f"The disk {disk}. Delete files or save them elsewhere.")
+    if seen.get("missed_looks", 0) >= MISSED_LOOKS:
+        tell(
+            "no_answer",
+            f"It did not answer the last {seen['missed_looks']} looks of the lease timer, so these values are "
+            f"{span(age)} old. A machine at its limits does that. Save its outputs with compute checkpoint.",
+        )
+    disk, left = seen["disk_used_percent"] or 0, seen.get("disk_full_in_seconds")
+    if disk >= DISK_WARN_PERCENT:
+        tell("disk_high", f"The disk {is_} {disk} percent full{ago}. {more_disk(seen, name)}")
+    elif left is not None and left <= FULL_SOON_S and not old:
+        tell(
+            "disk_filling",
+            f"The disk is {disk} percent full, and full in about {span(left)} if it goes on like this. "
+            + more_disk(seen, name),
+        )
+    if seen.get("host_free_bytes", HOST_ROOM_BYTES) < HOST_ROOM_BYTES:
+        tell(
+            "host_disk_high",
+            f"The container below the guest {'had' if old else 'has'} {amount(seen['host_free_bytes'])} left{ago}. "
+            "When it is full, everything in the guest that writes stands still. Delete files in the guest: that gives "
+            "the room back.",
+        )
+    memory = seen.get("memory_used_percent") or 0
+    if memory >= MEMORY_WARN_PERCENT:
+        program = seen.get("memory_largest")
+        most = f" The largest program {is_} {program[0]} with {amount(program[1])}." if program else ""
+        tell(
+            "memory_high",
+            f"The memory {is_} {memory} percent in use{ago}.{most} Without free memory the kernel ends programs.",
+        )
     if (seen["process_percent"] or 0) >= PROCESS_WARN_PERCENT:
-        found.append(
+        tell(
+            "processes_high",
             f"{seen['processes']} of about {seen['process_limit']} processes exist. At the limit the machine starts no "
-            "command. End programs, or save the outputs with compute checkpoint and replace the machine."
+            "command. End programs, or save the outputs with compute checkpoint and replace the machine.",
+        )
+    load = (seen.get("load") or [0, 0])[-1]
+    slow = seen.get("answer_seconds", 0) >= BUSY_ANSWER_S and load >= seen["cpus"]  # Else the network is slow.
+    if not old and (slow or load >= BUSY_LOAD * seen["cpus"]):
+        tell(
+            "busy",
+            f"It is busy: load {load:g} on {seen['cpus']} processors, and it answered after "
+            f"{seen.get('answer_seconds', 0):g} s. Logins take longer meanwhile. The lease itself is right.",
         )
     return found
+
+
+def warnings(seen, name="NAME"):
+    return [finding["text"] for finding in findings(seen, name)]
 
 
 def restarts(member):
@@ -199,6 +399,16 @@ def condition(row):
 COLUMNS = ("NAME", "STATE", "SIZE", "DISK", "PROCS", "SEEN", "AGE", "ENDS", "KERNEL", "PROFILE")
 
 
+def amount(count):
+    """12.3 GB, 940 MB: decimal, as df -H and the size of a machine count."""
+    unit = "B"
+    for larger in ("kB", "MB", "GB"):
+        if count < 1000:
+            break
+        count, unit = count / 1000, larger
+    return f"{count:.1f} {unit}" if count < (100 if unit == "GB" else 10) and unit != "B" else f"{round(count)} {unit}"
+
+
 def span(seconds):
     minutes = max(0, int(seconds)) // 60
     if minutes < 60:
@@ -242,6 +452,12 @@ def silent_timer(lease):
     return f"The lease timer has not looked at it {since}. Any compute up, keep or extend command starts the timer."
 
 
+def shared(lease):
+    from .compute_share import line
+
+    return [line(view) for view in lease.get("shares") or ()]
+
+
 def table(report):
     """The leases as a table with one line for each thing to know, and how much else the listing has."""
     leases = [r for r in report["resources"] if r["kind"] == "lease" and r.get("compute")]
@@ -254,7 +470,7 @@ def table(report):
             lease = row["compute"]
             name = lease.get("name") or row["name"]
             restarted = (lease.get("restarted") or {}).get("detail")
-            for text in (restarted, lease.get("warning"), silent_timer(lease), row.get("reason")):
+            for text in (*shared(lease), restarted, lease.get("warning"), silent_timer(lease), row.get("reason")):
                 if text:
                     lines.append(f"{name}: {text}")
     else:

@@ -649,7 +649,7 @@ def test_the_program_is_found_by_its_version(tmp_path, monkeypatch, said, good):
     versions = {"old": "codex-cli 0.150.0", "this": said}
 
     def run(argv, env, timeout):
-        assert argv[1:] == ["--version"] and env["CODEX_HOME"] == str(tmp_path.resolve())
+        assert argv[1:] == ["--version"] and env["CODEX_HOME"] == str(tmp_path.resolve() / ".dot_bridge" / "tunnel")
         return SimpleNamespace(returncode=0, stdout=versions[argv[0]])
 
     monkeypatch.setattr(platform, "codex_candidates", lambda **k: [CodexCandidate(name, "path") for name in versions])

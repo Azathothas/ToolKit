@@ -2483,7 +2483,7 @@ dot_bridge compute ssh HANDLE -- id -un
 | `-R SPEC` | `optional, repeatable` | `Forward a port of the lease to this PC, as in ssh: PORT:HOST:HOSTPORT.` |
 | `-D SPEC` | `optional, repeatable` | `Open a local SOCKS port through the lease, as in ssh.` |
 | `-N` | `optional` | `Run no command, only forward ports.` |
-| `--route {auto,portal,tailnet,platform,rendezvous}` | `optional, default auto` | `Select an SSH route. auto takes the platform's own tunnel or the portal, then the tailnet.` |
+| `--route {auto,portal,tailnet,rendezvous}` | `optional, default auto` | `Select a verified SSH route.` |
 
 ### compute attach
 
@@ -2496,11 +2496,11 @@ dot_bridge compute attach HANDLE
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `HANDLE` | `required` | `The name or the handle of a compute lease.` |
-| `--route {auto,portal,tailnet,platform,rendezvous}` | `optional, default auto` | `Select an SSH route. auto takes the platform's own tunnel or the portal, then the tailnet.` |
+| `--route {auto,portal,tailnet,rendezvous}` | `optional, default auto` | `Select a verified SSH route.` |
 
 ### compute proxy
 
-`OpenSSH ProxyCommand for a lease: the owner portal, the platform's own tunnel or the rendezvous route.`
+`OpenSSH ProxyCommand for the lease owner portal or the optional rendezvous route.`
 
 ```sh
 dot_bridge compute proxy HANDLE.dbr
@@ -2509,7 +2509,8 @@ dot_bridge compute proxy HANDLE.dbr
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--host` | `optional` | `Select the certified container listener.` |
-| `--route {auto,quick,portal,platform,rendezvous}` | `optional, default auto` | `auto, for a connection that lasts: the portal, then the platform's own tunnel. quick, for one login or command: the platform's own tunnel, then the portal.` |
+| `--route {portal,rendezvous}` | `optional, default portal` | `route` |
+| `--share WHO` | `optional` | `Carry the login of a receiver of compute share.` |
 | `HANDLE` | `required` | `The name or the handle of a compute lease. HANDLE.dbr and NAME.dbr work too.` |
 
 ### compute known-host
@@ -2534,7 +2535,7 @@ dot_bridge compute ssh-config
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--route {auto,portal,tailnet,platform,rendezvous}` | `optional, default auto` | `route` |
+| `--route {auto,portal,tailnet,rendezvous}` | `optional, default auto` | `route` |
 | `--output OUTPUT` | `optional` | `Write an owner-only OpenSSH config file.` |
 
 ### compute ls
@@ -2564,6 +2565,19 @@ dot_bridge compute list --offline
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--offline` | `optional` | `Only inspect local records.` |
+
+### compute top
+
+`Show load, memory, disk, processes and network of every lease of every profile on this PC, with the reasons to act before one fails.`
+
+```sh
+dot_bridge compute top --json
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `--watch [SECONDS]` | `optional` | `Show it again and again until Ctrl-C (default: every 10 seconds). With --json one line for each.` |
+| `--this-profile` | `optional` | `Only the leases of the selected profile.` |
 
 ### compute extend
 
@@ -2633,6 +2647,39 @@ dot_bridge compute down HANDLE --json
 | `--yes` | `optional` | `Stop it without looking for unsaved work and without a question.` |
 | `--skip-copy` | `optional` | `End the lease without a final copy of its outputs. Files that no checkpoint holds are lost.` |
 
+### compute share
+
+`Hand leases to another agent, tool or person for ordinary SSH, and take them back.`
+
+```sh
+dot_bridge compute share HANDLE --to bob --for 8h --json
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `[NAME ...]` | `optional` | `Names or handles of leases.` |
+| `--to WHO` | `optional` | `The receiver, for example bob. One key and folder for each.` |
+| `--for DURATION` | `optional` | `How long, from now (default: 24h). Bridge limit (fixed): 30 days.` |
+| `--as NAME` | `optional` | `The name that the receiver uses.` |
+| `--key FILE` | `optional` | `The receiver's own Ed25519 public key. Then no private key is made or handed over.` |
+| `--out DIR` | `optional` | `The folder for the receiver (default: dot-bridge-shares/WHO in your home).` |
+| `--tailnet` | `optional` | `For a receiver on another PC of your tailnet. Needs a guest that has joined the tailnet.` |
+| `--off` | `optional` | `Take it back now, with all connections and programs of the receiver.` |
+
+### compute grow
+
+`Give the guest of a lease a larger disk while it runs.`
+
+```sh
+dot_bridge compute grow HANDLE 80 --json
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `HANDLE` | `required` | `The name or the handle of a compute lease.` |
+| `SIZE` | `required` | `The new size of the whole disk in GB, for example 80.` |
+| `--at-restart` | `optional` | `For a guest on an older kernel: make the disk longer now. The guest takes it at its next start.` |
+
 ### compute repair
 
 `Compare the bridge's own programs on a lease with their bake and restore them. Works while SSH refuses.`
@@ -2645,18 +2692,6 @@ dot_bridge compute repair HANDLE --json
 | --- | --- | --- |
 | `HANDLE` | `required` | `The name or the handle of a compute lease.` |
 | `--apply` | `optional` | `Restore the programs. Default: only show them.` |
-
-### compute connections
-
-`Switch the SSH connections to all leases of this profile off or on, for example for a new sign-in.`
-
-```sh
-dot_bridge compute connections status --json
-```
-
-| Usage | Requirement and default | Purpose |
-| --- | --- | --- |
-| `{off,on,status}` | `required` | `connections action` |
 
 ### compute autostart
 
@@ -2960,7 +2995,6 @@ dot_bridge env start
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--draft` | `optional` | `Start a draft instead of a no-turn fork: a container with no thread on your worker configuration (or a numbered worker configuration). Bridge limit: one draft per configuration (draft slot). Stop it with env stop.` |
-| `--config-name NAME` | `optional` | `With --draft, take exactly this worker configuration. Without it a start takes 'dot-bridge cloud worker' or a numbered configuration that this profile made or selected, never another one of the account.` |
 | `--allow-adoption` | `optional` | `Let a local stdio session take ownership with env_start(adopt_worker=HANDLE).` |
 | `--proxy` | `optional` | `Install guest shell proxy and trusted CA settings.` |
 
@@ -4360,7 +4394,7 @@ Required inputs are `lease`.
 Available with `http/compute, http/compute +credits, http/compute +credits +files, http/compute +credits +root, http/compute +credits +root +files, http/compute +files, http/compute +root, http/compute +root +files, http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/compute, stdio/compute +credits, stdio/compute +credits +podman, stdio/compute +credits +root, stdio/compute +credits +root +podman, stdio/compute +podman, stdio/compute +root, stdio/compute +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Copy the outputs to the profile as a verified ZIP.","inputSchema":{"additionalProperties":false,"properties":{"lease":{"description":"Handle, name or NAME.dbr.","type":"string"},"verbose":{"description":"Full report.","type":"boolean"}},"required":["lease"],"type":"object"},"name":"compute_checkpoint"}
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Copy the outputs to the profile as a verified ZIP.","inputSchema":{"additionalProperties":false,"properties":{"lease":{"description":"Handle or name.","type":"string"},"verbose":{"description":"Full report.","type":"boolean"}},"required":["lease"],"type":"object"},"name":"compute_checkpoint"}
 ```
 
 ### compute_down
@@ -4374,7 +4408,7 @@ Required inputs are `lease`.
 Available with `http/compute, http/compute +credits, http/compute +credits +files, http/compute +credits +root, http/compute +credits +root +files, http/compute +files, http/compute +root, http/compute +root +files, http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/compute, stdio/compute +credits, stdio/compute +credits +podman, stdio/compute +credits +root, stdio/compute +credits +root +podman, stdio/compute +podman, stdio/compute +root, stdio/compute +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Copy the outputs and end the lease. Unsaved work needs yes.","inputSchema":{"additionalProperties":false,"properties":{"lease":{"description":"Handle, name or NAME.dbr.","type":"string"},"verbose":{"description":"Full report.","type":"boolean"},"yes":{"description":"Stop anyway.","type":"boolean"}},"required":["lease"],"type":"object"},"name":"compute_down"}
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Copy the outputs and end the lease. Unsaved work needs yes.","inputSchema":{"additionalProperties":false,"properties":{"lease":{"description":"Handle or name.","type":"string"},"verbose":{"description":"Full report.","type":"boolean"},"yes":{"description":"Stop anyway.","type":"boolean"}},"required":["lease"],"type":"object"},"name":"compute_down"}
 ```
 
 ### compute_exec
@@ -4388,12 +4422,12 @@ Required inputs are `lease, argv`.
 Available with `http/compute, http/compute +credits, http/compute +credits +files, http/compute +credits +root, http/compute +credits +root +files, http/compute +files, http/compute +root, http/compute +root +files, http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/compute, stdio/compute +credits, stdio/compute +credits +podman, stdio/compute +credits +root, stdio/compute +credits +root +podman, stdio/compute +podman, stdio/compute +root, stdio/compute +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Run argv in a lease over SSH. Returns exit_code, stdout and stderr (capped).","inputSchema":{"additionalProperties":false,"properties":{"argv":{"items":{"type":"string"},"minItems":1,"type":"array"},"lease":{"description":"Handle, name or NAME.dbr.","type":"string"},"output_bytes_cap":{"maximum":8388608,"minimum":1,"type":"integer"},"route":{"default":"auto","enum":["auto","portal","tailnet","rendezvous"],"type":"string"},"timeout_ms":{"maximum":600000,"minimum":1000,"type":"integer"}},"required":["lease","argv"],"type":"object"},"name":"compute_exec"}
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Run argv in a lease over SSH. Returns exit_code, stdout and stderr (capped).","inputSchema":{"additionalProperties":false,"properties":{"argv":{"items":{"type":"string"},"minItems":1,"type":"array"},"lease":{"description":"Handle or name.","type":"string"},"output_bytes_cap":{"maximum":8388608,"minimum":1,"type":"integer"},"route":{"default":"auto","enum":["auto","portal","tailnet","rendezvous"],"type":"string"},"timeout_ms":{"maximum":600000,"minimum":1000,"type":"integer"}},"required":["lease","argv"],"type":"object"},"name":"compute_exec"}
 ```
 
 ### compute_extend
 
-`Extend to ttl from now, or keep renewed.`
+`Extend to ttl from now, keep renewed, or grow the guest disk.`
 
 `compute_extend({"lease": "HANDLE", "ttl": "90m"})`
 
@@ -4402,7 +4436,7 @@ Required inputs are `lease`.
 Available with `http/compute, http/compute +credits, http/compute +credits +files, http/compute +credits +root, http/compute +credits +root +files, http/compute +files, http/compute +root, http/compute +root +files, http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/compute, stdio/compute +credits, stdio/compute +credits +podman, stdio/compute +credits +root, stdio/compute +credits +root +podman, stdio/compute +podman, stdio/compute +root, stdio/compute +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Extend to ttl from now, or keep renewed.","inputSchema":{"additionalProperties":false,"properties":{"keep":{"description":"48h, ISO time, on or off.","type":"string"},"lease":{"description":"Handle, name or NAME.dbr.","type":"string"},"ttl":{"description":"For example 90m.","type":"string"},"verbose":{"description":"Full report.","type":"boolean"}},"required":["lease"],"type":"object"},"name":"compute_extend"}
+{"annotations":{"destructiveHint":false,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Extend to ttl from now, keep renewed, or grow the guest disk.","inputSchema":{"additionalProperties":false,"properties":{"disk":{"description":"New size in GB.","type":"string"},"keep":{"description":"48h, ISO time, on or off.","type":"string"},"lease":{"description":"Handle or name.","type":"string"},"ttl":{"description":"For example 90m.","type":"string"},"verbose":{"description":"Full report.","type":"boolean"}},"required":["lease"],"type":"object"},"name":"compute_extend"}
 ```
 
 ### compute_list
@@ -4430,7 +4464,7 @@ Required inputs are `lease, remote, local`.
 Available with `http/compute, http/compute +credits, http/compute +credits +files, http/compute +credits +root, http/compute +credits +root +files, http/compute +files, http/compute +root, http/compute +root +files, http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/compute, stdio/compute +credits, stdio/compute +credits +podman, stdio/compute +credits +root, stdio/compute +credits +root +podman, stdio/compute +podman, stdio/compute +root, stdio/compute +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Download from the lease and verify SHA-256.","inputSchema":{"additionalProperties":false,"properties":{"force":{"type":"boolean"},"lease":{"description":"Handle, name or NAME.dbr.","type":"string"},"local":{"description":"Relative to --allowed-file-root. Use /.","type":"string"},"remote":{"type":"string"},"route":{"default":"auto","enum":["auto","portal","tailnet","rendezvous"],"type":"string"},"timeout_ms":{"maximum":600000,"minimum":1000,"type":"integer"}},"required":["lease","remote","local"],"type":"object"},"name":"compute_pull"}
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Download from the lease and verify SHA-256.","inputSchema":{"additionalProperties":false,"properties":{"force":{"type":"boolean"},"lease":{"description":"Handle or name.","type":"string"},"local":{"description":"Relative to --allowed-file-root. Use /.","type":"string"},"remote":{"type":"string"},"route":{"default":"auto","enum":["auto","portal","tailnet","rendezvous"],"type":"string"},"timeout_ms":{"maximum":600000,"minimum":1000,"type":"integer"}},"required":["lease","remote","local"],"type":"object"},"name":"compute_pull"}
 ```
 
 ### compute_push
@@ -4444,7 +4478,7 @@ Required inputs are `lease, local, remote`.
 Available with `http/compute, http/compute +credits, http/compute +credits +files, http/compute +credits +root, http/compute +credits +root +files, http/compute +files, http/compute +root, http/compute +root +files, http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/compute, stdio/compute +credits, stdio/compute +credits +podman, stdio/compute +credits +root, stdio/compute +credits +root +podman, stdio/compute +podman, stdio/compute +root, stdio/compute +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Upload to the lease and verify SHA-256.","inputSchema":{"additionalProperties":false,"properties":{"lease":{"description":"Handle, name or NAME.dbr.","type":"string"},"local":{"description":"Relative to --allowed-file-root. Use /.","type":"string"},"remote":{"type":"string"},"route":{"default":"auto","enum":["auto","portal","tailnet","rendezvous"],"type":"string"},"timeout_ms":{"maximum":600000,"minimum":1000,"type":"integer"}},"required":["lease","local","remote"],"type":"object"},"name":"compute_push"}
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Upload to the lease and verify SHA-256.","inputSchema":{"additionalProperties":false,"properties":{"lease":{"description":"Handle or name.","type":"string"},"local":{"description":"Relative to --allowed-file-root. Use /.","type":"string"},"remote":{"type":"string"},"route":{"default":"auto","enum":["auto","portal","tailnet","rendezvous"],"type":"string"},"timeout_ms":{"maximum":600000,"minimum":1000,"type":"integer"}},"required":["lease","local","remote"],"type":"object"},"name":"compute_push"}
 ```
 
 ### compute_reap
@@ -4458,7 +4492,7 @@ Required inputs are `none`.
 Available with `http/compute, http/compute +credits, http/compute +credits +files, http/compute +credits +root, http/compute +credits +root +files, http/compute +files, http/compute +root, http/compute +root +files, http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/compute, stdio/compute +credits, stdio/compute +credits +podman, stdio/compute +credits +root, stdio/compute +credits +root +podman, stdio/compute +podman, stdio/compute +root, stdio/compute +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Finish pending cleanup of one lease (stdio, no lease: of all).","inputSchema":{"additionalProperties":false,"properties":{"dry_run":{"type":"boolean"},"lease":{"description":"Handle, name or NAME.dbr.","type":"string"},"verbose":{"description":"Full report.","type":"boolean"}},"type":"object"},"name":"compute_reap"}
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Finish pending cleanup of one lease (stdio, no lease: of all).","inputSchema":{"additionalProperties":false,"properties":{"dry_run":{"type":"boolean"},"lease":{"description":"Handle or name.","type":"string"},"verbose":{"description":"Full report.","type":"boolean"}},"type":"object"},"name":"compute_reap"}
 ```
 
 ### compute_status
@@ -4472,7 +4506,7 @@ Required inputs are `lease`.
 Available with `http/compute, http/compute +credits, http/compute +credits +files, http/compute +credits +root, http/compute +credits +root +files, http/compute +files, http/compute +root, http/compute +root +files, http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/compute, stdio/compute +credits, stdio/compute +credits +podman, stdio/compute +credits +root, stdio/compute +credits +root +podman, stdio/compute +podman, stdio/compute +root, stdio/compute +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
 
 ```json
-{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"Live proof, routes, checks, deadline and next step of a lease.","inputSchema":{"additionalProperties":false,"properties":{"lease":{"description":"Handle, name or NAME.dbr.","type":"string"},"verbose":{"description":"Full report.","type":"boolean"}},"required":["lease"],"type":"object"},"name":"compute_status"}
+{"annotations":{"destructiveHint":false,"idempotentHint":true,"openWorldHint":true,"readOnlyHint":true},"description":"Live proof, routes, checks, deadline and next step of a lease.","inputSchema":{"additionalProperties":false,"properties":{"lease":{"description":"Handle or name.","type":"string"},"verbose":{"description":"Full report.","type":"boolean"}},"required":["lease"],"type":"object"},"name":"compute_status"}
 ```
 
 ### compute_up
@@ -4486,7 +4520,7 @@ Required inputs are `none`.
 Available with `http/compute, http/compute +credits, http/compute +credits +files, http/compute +credits +root, http/compute +credits +root +files, http/compute +files, http/compute +root, http/compute +root +files, http/full, http/full +credits, http/full +credits +files, http/full +credits +root, http/full +credits +root +files, http/full +files, http/full +root, http/full +root +files, stdio/compute, stdio/compute +credits, stdio/compute +credits +podman, stdio/compute +credits +root, stdio/compute +credits +root +podman, stdio/compute +podman, stdio/compute +root, stdio/compute +root +podman, stdio/full, stdio/full +credits, stdio/full +credits +podman, stdio/full +credits +root, stdio/full +credits +root +podman, stdio/full +podman, stdio/full +root, stdio/full +root +podman`.
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Create a lease: a draft on a compute configuration with a guest (plain=true for none), then verify SSH routes and admission. No model turn. compute_down removes it. resume re-verifies one.","inputSchema":{"additionalProperties":false,"properties":{"config":{"description":"Configuration name.","type":"string"},"keep":{"description":"Auto-renew: 48h or on.","type":"string"},"name":{"description":"dev gives dev.dbr.","type":"string"},"net":{"enum":["passt","podnet"],"type":"string"},"outputs":{"description":"Checkpoint paths.","items":{"type":"string"},"type":"array"},"plain":{"description":"No guest.","type":"boolean"},"ram_percent":{"enum":[80,90],"type":"integer"},"resume":{"description":"Handle, name or NAME.dbr.","type":"string"},"route":{"default":"auto","enum":["auto","portal","tailnet"],"type":"string"},"size":{"description":"For example 4v24g53d.","type":"string"},"tailnet":{"enum":["persistent","ephemeral"],"type":"string"},"ttl":{"default":"2h","type":"string"},"verbose":{"description":"Full report.","type":"boolean"}},"type":"object"},"name":"compute_up"}
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Create a lease: a draft on a compute configuration with a guest (plain=true for none), then verify SSH routes and admission. No model turn. compute_down removes it. resume re-verifies one.","inputSchema":{"additionalProperties":false,"properties":{"config":{"description":"Configuration name.","type":"string"},"keep":{"description":"Auto-renew: 48h or on.","type":"string"},"name":{"description":"dev gives dev.dbr.","type":"string"},"net":{"enum":["passt","podnet"],"type":"string"},"outputs":{"description":"Checkpoint paths.","items":{"type":"string"},"type":"array"},"plain":{"description":"No guest.","type":"boolean"},"ram_percent":{"enum":[80,90],"type":"integer"},"resume":{"description":"Handle or name.","type":"string"},"route":{"default":"auto","enum":["auto","portal","tailnet"],"type":"string"},"size":{"description":"For example 4v24g53d.","type":"string"},"tailnet":{"enum":["persistent","ephemeral"],"type":"string"},"ttl":{"default":"2h","type":"string"},"verbose":{"description":"Full report.","type":"boolean"}},"type":"object"},"name":"compute_up"}
 ```
 
 ### dot_activity
@@ -5755,9 +5789,8 @@ proof.
 The pinned host key is checked on every connection. The portal's session is kept beside the
 keys of the lease for at most an hour, readable by you alone.
 
-Each call starts a fresh OpenSSH process, whose ProxyCommand is `dot_bridge compute proxy HANDLE.dbr`. It opens the
-platform route or one owner-portal WebSocket with the per-lease token. The relay behind the portal accepts at most four
-connections at once. A new boot
+Each call starts a fresh OpenSSH process, whose ProxyCommand is `dot_bridge compute proxy HANDLE.dbr`. It opens one
+owner-portal WebSocket with the per-lease token, and the relay accepts at most four connections at once. A new boot
 with the same lease host key and workspace is a restart: the timer admits the lease again and status shows
 `restarted`. Another host key or workspace marks the lease `replaced`. It is never reconnected, and `next_argv` offers
 `compute down`, which copies the outputs, or says that the new container has none, and frees the configuration.
@@ -5801,44 +5834,18 @@ A silent portal is a lost connection. Bridge limits (fixed): 60 s, and 15 minute
 container that stands still, if the relay does not say by itself that it lives.
 
 Forward ports with `dot_bridge compute ssh HANDLE -L 8080:127.0.0.1:80`, also `-R`, `-D` and `-N`. With the generated
-stanza, stock ssh does the same on every route: `ssh -N -L 8080:127.0.0.1:80 dev.dbr` opens one port of the lease on
-this PC, `ssh -N -D 1080 dev.dbr` opens a SOCKS port that reaches every port of the lease, and
-`ssh -W 127.0.0.1:80 dev.dbr` connects stdin and stdout with one port.
-
-A guest busy with heavy disk or CPU work can answer its checks late. Status
+stanza, stock ssh takes the same options. A guest busy with heavy disk or CPU work can answer its checks late. Status
 then reports `degraded` with the transient reason `cloud_env_busy`. The lease keeps its admission and last proof, and
 the timer checks again after 30 s.
 
 Once the guest answers, the lease is ready again without a resume. Checks use the host key pinned from the guest disk
 at first boot instead of reading the disk image again. For write-heavy work such as test worktrees, prefer the guest's
 tmpfs (`/dev/shm`), which a guest restart clears. A scoped retry uses `dot_bridge compute up --resume HANDLE --json`.
-Routes: `platform`, the portal, `tailnet` for an enrolled guest, and rendezvous by name.
+The portal is the default.
 
 An enrolled guest also offers `--route tailnet` after its node, key, login and transfers pass verification. Automatic
 fallback probes before sending a user command. Use `compute ssh HANDLE --host` for an interactive session on the
 separately pinned container daemon.
-
-The route `platform` is the tunnel of the official client program, `codex tcp-tunnel`. It needs Codex 0.177.0 or later
-on this PC, and neither the portal nor the relay. The platform's SSH server on port 22 of the container only passes
-the connection on to the SSH server of the lease, where the pinned host key and the client key are checked as on every
-route.
-
-`compute ssh` and the stanza of `compute ssh-config` try this route first, because it opens sooner. If it fails, the
-portal follows at once. If it is not open after 3 seconds, the portal starts as well, and the first open one is used.
-A connection that lasts, with `compute proxy NAME`, and a copy over MCP take the portal first, and this route if the
-portal refuses or stays away for about 8 seconds. One line on stderr then names the reason.
-
-After a failure this route is left out for 1 minute, and for twice as long after each further one. Bridge limit
-(fixed): 10 minutes. `--route platform` selects it at any time, and `--route portal` only the portal. Status and ls
-show its last use under `routes`, or null, and warn if a login used it because the portal failed.
-
-Its tunnels never renew the login of the profile. They get the access key alone, in `.dot_bridge/tunnel` of the
-profile, and only the bridge renews. If no other route passes an admission, the checks run over this one. Status then
-says `portal_closed`, logins return to the portal as soon as it opens, and `compute up --resume` checks it again.
-
-`dot_bridge compute connections off` ends all SSH connections of one profile and keeps new ones away until `compute
-connections on`, for example while you sign in again. Other profiles go on, and so does the lease timer. A client that
-keeps its connection gets exit code 75 meanwhile and comes back by itself.
 
 NAME is optional, for a guest and for a plain container: 1 to 63 lowercase letters, digits and hyphens with a letter
 first. Every compute command takes it in place of the handle, and stock ssh takes `dev.dbr`. A name that another lease
@@ -5875,7 +5882,7 @@ admission gets 210 seconds, with 60 seconds for startup and the handshake. After
 transfer explicitly to avoid replaying a remote command.
 
 Retirement revokes the Worker lease and erases its local credentials. The exec-tunnel route remains reserved.
-Tailnet requires a verified enrolled guest. No session runs on the platform's own SSH server.
+Tailnet requires a verified enrolled guest. The platform's own sshd is never used.
 
 A waited create, update or verify of `dot-bridge compute` or `dot-bridge compute N` uses the packaged installer and
 release manifest by default. The bake fetches digest-pinned filesystem tools and the default podnet router. If both
@@ -5960,7 +5967,18 @@ the lease with mode 0600. `--ram-percent 80` is the default and `--ram-percent 9
 
 CPU count follows affinity and quota. Disk is 90% of free workspace bytes, rounded down to whole decimal GB.
 `--size 4v24g53d` requests four vCPUs, 24 GiB RAM and 53 GB disk. The saved allocation and UTC millisecond name
-survive restarts. Run tls_drill.sh inside the guest to check curl, Python, requests, Node, pip, uv and a Docker
+survive restarts.
+
+`dot_bridge compute grow HANDLE 80` makes the disk of a guest larger while it runs, to 80 GB in all. No program ends and
+no file changes. A disk never gets smaller. The new size has to fit into the container, whose size the platform sets,
+with 2 GB to spare. The default disk already takes most of that room, so this helps a guest that was started with a
+smaller `--size`. A size without room is refused with the largest one that fits.
+
+It works for guests of the present image and kernel. An older guest is refused and nothing changes: start a second
+lease with a larger `--size`, copy the files and end the first one. If only the kernel is an older one, `--at-restart`
+makes the disk longer now, and the guest takes it at its next start. The MCP tool `compute_extend` takes `disk`.
+
+Run tls_drill.sh inside the guest to check curl, Python, requests, Node, pip, uv and a Docker
 registry pull.
 
 Measured on the tested route: IPv6 curl, ping, QUIC and git-over-SSH to ports 22 and 443 failed. DNS over UDP returned
@@ -6005,8 +6023,58 @@ Use `dot_bridge compute reap HANDLE --dry-run` to inspect pending cleanup, then
 
 In a terminal `dot_bridge compute ls` prints a table of the leases: size, disk, processes, age, end, kernel and
 profile. A program gets the JSON report. Size, disk, processes and kernel are what the lease timer last saw, and the
-column SEEN tells how long ago, so ls opens no connection. Status and ls warn above 90 percent of the disk and from 60
-percent of the process limit.
+column SEEN tells how long ago, so ls opens no connection.
+
+`dot_bridge compute top` shows every lease of every profile on this PC: processors, load, memory, disk, processes and
+network, and below the table the reasons to act before one fails. It reads what the lease timers stored and needs no
+sign-in. `--this-profile` leaves out the other profiles, `--watch` shows it again every 10 seconds, and `--json` has
+the same keys for each lease, with `null` for an unknown value.
+
+The timer looks every 4 minutes, and every minute if there is a warning. A value older than 15 minutes has a `?`, and
+its warning says "was". CPU and network are the mean between the last two looks.
+
+Each entry of `warnings` has a `reason` for programs and a `text`. Status and ls show the texts of the first group too:
+- `disk_high` and `memory_high` from 85 percent, `processes_high` from 60 percent of the limit
+- `disk_filling`, full within 45 minutes if the disk goes on to fill as in the last minutes
+- `host_disk_high`, less than 2 GB left in the container below a guest
+- `busy`, `no_answer` and `relay_down`
+- only in top: `ends_soon`, `timer_silent`, `timer_hindered` and `other_build`
+
+`dot_bridge compute share dev --to bob --for 8h` hands a lease to another agent, tool or person for ordinary SSH. It
+writes the folder `dot-bridge-shares/bob` in your home (`--out DIR` for another one) with an ssh_config, a
+key of bob's own, the pinned host key and a README. Give bob the folder. Bob needs only ssh:
+`ssh -F DIR/ssh_config dev`, also with scp, sftp, rsync and `-L`. Nothing in it names your profile's sign-in, the key
+of the lease or another lease.
+
+One folder is for one receiver. Leases of several profiles and builds can go into it, each under a name of its own
+(`--as NAME`). The same command again moves the end. After you replaced a lease under the same name, it points that name
+at the new one, and bob changes nothing. With `--key FILE.pub` bob gives you a public key, and no private key is made.
+
+`compute share` lists who has what: the end, the sessions that run now and the last login. Status, ls and top show it
+too. `compute share dev --off` takes it back: every connection of bob through this PC ends within 2 seconds, and all
+programs that bob started on the lease end. If it does not answer, the lease timer repeats that part.
+`--off --to bob` takes back everything that bob has. Without `--for` a share lasts 24 hours. Bridge limit (fixed): 30
+days.
+
+Bob cannot move that end, extend or end the lease, log in to another lease or use your sign-in. But know what you hand
+over:
+- On a plain lease bob has everything on it, as you have. In a guest bob has the whole guest, with sudo, and the
+  network keeps the guest away from the container around it.
+- Everybody who has the same lease can read the files of the others there.
+- A guest that has joined your tailnet is a node of it, and bob has that node. So the tag of the guest must have no
+  access in your tailnet policy.
+- Bob can change what he has, so something of bob's can stay on it: files, containers, services, a key of bob's own. No
+  way through this PC is left after the end. If you do not trust bob, end the lease afterwards and start a new one.
+- While this PC is off, no way through it is open, and a session ends at its time. A program that bob left in the
+  background goes on until the lease timer looks at the lease again.
+- A share that you make again uses the key in the folder. If somebody else may have that key, delete the folder first.
+- On this PC bob's ssh runs `dot_bridge compute proxy --share bob dev` with your profile. Every program that
+  runs as you can read your files, also without a share. Somebody whom you do not trust needs another PC.
+- The connections of bob count with yours for the limit of the relay.
+
+For a receiver on another PC of your tailnet add `--tailnet`. It needs a guest that has joined the tailnet, and the
+rules of the tailnet must let the receiver through to the port in the ssh_config. This way works while your PC is off.
+Then the guest alone keeps the end, and whoever has a guest can change that.
 
 The lease timer also comes back by itself. The first `compute up` on the command line says so on stderr and registers a
 check in the user's scheduler: a scheduled task on Windows, a systemd user timer on Linux, a launch agent on macOS. It
@@ -6043,6 +6111,17 @@ marked or used within 10 minutes is ended.
 That look sees /workspace, the visible part of the home directory, `.ssh`, `.bash_history` and `.local/state`. It does
 not see other hidden folders or /tmp. Every start marks its container with a lease folder, but older versions of the
 bridge do not mark an `env start --draft`. Update the bridge on all your computers, or keep work in /workspace.
+
+In each container the platform runs an SSH server of its own on port 22 of every address, and it asks for no key. So
+every program that reaches the network of the container gets a shell in it. On a plain lease this includes each program
+of a nested container, for example of Docker or rootbox: run no image there that you do not trust.
+
+A guest is kept away from it. Both of its networks close all private, shared, link-local and loopback addresses, and
+podnet gets a rule for any other address of the container. The admission asks the guest whether that holds. If not,
+`advice` has a line `container`. Containers inside the guest use the network of the guest, so the same holds for them.
+
+This closes the network. It is no wall against somebody who attacks the guest kernel: that kernel is a program of the
+container's user, and whoever takes it over has the container.
 
 The home directory of a direct host (`--plain`) belongs to its user. Toolchains, packages and dotfiles never affect
 admission: a missing tool gives a line under `advice`, and only a new host also needs network, clock and rootbox.
@@ -6112,8 +6191,6 @@ Plan for persistent configurations. Stop their machines before removal.
 Contention never adds configurations automatically.
 
 Numbered worker configurations are named 'dot-bridge vm-pool N'. Each adds a draft slot.
-`env start --draft` takes 'dot-bridge cloud worker', or a numbered one that this profile made or selected. The others
-of the account can belong to machines of other people. Only `env start --draft --config-name NAME` takes one of them.
 Provisioning reports tool availability for pip, pytest,
 cmake, node and uv as booleans.
 
@@ -6690,12 +6767,10 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/claude-settings-{digest}.json` | `Setup and client` | `claude` | `Original Claude settings and managed fields` |
 | `D/cloud-config.lock` | `Workers and cloud` | `cloud_worker_env` | `Publication lock` |
 | `D/cloud-cooldown.json` | `Workers and cloud` | `container_lock` | `Wait estimate` |
-| `D/cloud-pool.json` | `Workers and cloud` | `cloud_worker_env` | `Numbered configurations that this profile made` |
 | `D/cloud-readiness.json` | `Workers and cloud` | `capability_cache` | `Last known configuration readiness` |
 | `D/cloud-snapshot.pending` | `Workers and cloud` | `cloud_worker_env` | `Build marker` |
 | `D/cloud-snapshot.{sha16}.pending` | `Workers and cloud` | `cloud_worker_env` | `Build marker of compute's own configuration (one per name; recovered by the timer and env gc)` |
 | `D/cloud_worker_env.json` | `Workers and cloud` | `cloud_worker_env` | `Saved selection` |
-| `D/compute-ssh/connections-off` | `Workers and cloud` | `compute_switch` | `Present while connections are off` |
 | `D/compute-ssh/names.conf` | `Workers and cloud` | `compute_session` | `Lease names for compute ssh-config` |
 | `D/computer.json` | `Local Work` | `headless` | `Private installation, owner digest, executor and active service settings` |
 | `D/computer.lock` | `Local Work` | `headless` | `Protect the registration record` |
@@ -6715,7 +6790,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/env/env-{handle}.lock` | `Workers and cloud` | `env_access` | `Standalone startup and cleanup mutex` |
 | `D/env/env-{handle}.owner` | `Workers and cloud` | `env_access` | `Local stdio lease ownership lock` |
 | `D/env/env-{handle}.work` | `Workers and cloud` | `compute_record` | `What the holder of a lease mutex does now` |
-| `D/env/env-{handle}.{state\|rendezvous\|tunnel0-7}.lock` | `Workers and cloud` | `env_access` | `Short lease mutexes for logins` |
+| `D/env/env-{handle}.{state\|rendezvous}.lock` | `Workers and cloud` | `env_access` | `Short lease mutexes for logins` |
 | `D/env/leases.json` | `Workers and cloud` | `env_access` | `Private handles, lifecycle and cleanup confirmations` |
 | `D/env/leases.json.lock` | `Workers and cloud` | `env_access` | `Lease lock before container lock` |
 | `D/exec-events-{UTC day}.jsonl or --log-dir` | `Sessions and reporting` | `exec_recorder` | `Daily events. Unpinned fallback directories only` |
@@ -6774,7 +6849,6 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/stop-{instance}` | `Managed gateway, remote plan and logs` | `gateway` | `Stop signal` |
 | `D/tailnet/known_hosts_{node-sha}` | `Tailnet` | `tailnet_worker` | `Host key pin. Node status lives in the worker registry` |
 | `D/tailnet/locks/{hash}.lock` | `Tailnet` | `tailnet_worker` | `Membership lock` |
-| `D/tunnel/auth.json` | `Workers and cloud` | `compute_platform` | `Access key for tunnels of the platform route` |
 | `D/upstream-last.json` | `Setup and client` | `upstream` | `Failure summary` |
 | `D/usage-index-claude.json` | `Sessions and reporting` | `usage_sources usage_report` | `Claude index` |
 | `D/usage-index.json` | `Sessions and reporting` | `usage_sources usage_report` | `Codex rollout index` |
@@ -6898,6 +6972,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `{exec log dir}/exec-control.json` | `Sessions and reporting` | `exec_proxy` | `WebSocket control discovery, private` |
 | `{install}/AppxManifest.xml and app/resources/*.ico` | `Profile` | `PS` | `MSIX discovery and icon input` |
 | `{local-parent}/.{dest}.{unique}.dot_bridge-partial` | `Workers and cloud` | `env_access` | `Pull scratch` |
+| `{remote-home}/.local/state/dot-bridge-shares/` | `Workers and cloud` | `share_door` | `On a shared lease: keys, ends and connections of its receivers` |
 | `{remote-parent}/.dot_bridge-partial.*` | `Workers and cloud` | `env_access` | `Push/write staging` |
 | `{settings}.dot-bridge.lock` | `Setup and client` | `claude` | `Serialize writes to one Claude settings file` |
 | `{target-parent}/.workspace-* or .dot-bridge-*` | `Workers and cloud` | `workspace result_files` | `Workspace or result staging` |
@@ -6919,6 +6994,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `~/.dot_bridge/registries/publication.lock` | `Workers` | `worker_plane` | `Serializes fork publication and archive claims across profile homes` |
 | `~/.local/share/dot-bridge/tools/codex` | `Install` | `runtime_env` | `Private Unix CLI` |
 | `~/.local/state/dot_bridge/autostart/` | `Profile` | `user_scheduler` | `Scheduled health check and registration receipt` |
+| `~/dot-bridge-shares/{receiver}/` | `Workers and cloud` | `share_folder` | `ssh_config, known_hosts, key and README.md for a receiver of compute share` |
 
 ## Failure reference
 

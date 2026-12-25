@@ -69,6 +69,7 @@ NEXT_TOOLS = {
     "ssh": "compute_exec",
     "attach": "compute_exec",
     "extend": "compute_extend",
+    "grow": "compute_extend",
     "down": "compute_down",
     "checkpoint": "compute_checkpoint",
     "reap": "compute_reap",
@@ -113,12 +114,14 @@ HTTP_FIELDS = (
     "guest_end",
     "advice",
     "unsaved",
+    "disk",
 )
 HTTP_NESTED = {
     "timer": ("last_tick", "next_due", "live"),
     "checkpoint": ("sha256", "bytes", "files", "copied_at"),
     "retirement": ("phase", "lease_absent"),
     "guest_end": ("at", "lived_s", "cause", "console", "evidence"),
+    "disk": ("before_bytes", "bytes", "most_bytes", "file_system_before_bytes", "file_system_bytes"),
     "machine": (
         "size",
         "cpus",
@@ -131,6 +134,12 @@ HTTP_NESTED = {
         "kernel",
         "observed_at",
         "observed_seconds_ago",
+        "load",
+        "cpu_percent",
+        "memory_used_percent",
+        "disk_free_bytes",
+        "disk_full_in_seconds",
+        "missed_looks",
     ),
     "restarted": ("at", "count", "detail"),
 }
@@ -152,7 +161,7 @@ TEXT_FIELDS = ("detail", "warning", "error")
 VERDICT_FIELDS = ("routes", "checks", "core_checks", "tool_checks")
 
 LOCAL = {"type": "string", "description": "Relative to --allowed-file-root. Use /."}
-LEASE = {"type": "string", "description": "Handle, name or NAME.dbr."}
+LEASE = {"type": "string", "description": "Handle or name."}
 VERBOSE = {"type": "boolean", "description": "Full report."}
 TIMEOUT = {"type": "integer", "minimum": 1000, "maximum": compute_calls.MAX_TIMEOUT_MS}
 
@@ -330,7 +339,9 @@ def next_call(argv):
                 else:
                     # `compute ssh` opens a shell and `attach` joins tmux main: an MCP caller names the command.
                     step["missing"] = ["argv"]
-            if tool == "compute_extend":
+            if verb == "grow":
+                step["arguments"]["disk"] = rest[-1]
+            elif tool == "compute_extend":
                 step["missing"] = ["ttl"]
             if tool == "compute_reap" and "--dry-run" in rest:
                 step["arguments"]["dry_run"] = True
@@ -662,9 +673,11 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
 
     def h_extend(args, ctx):
         m, lease = target(args, ctx)
-        if bool(args.get("ttl")) == bool(args.get("keep")):
-            raise ValidationError("compute_extend needs ttl or keep, not both.")
-        if args.get("keep"):
+        if sum(bool(args.get(name)) for name in ("ttl", "keep", "disk")) != 1:
+            raise ValidationError("compute_extend needs one of ttl, keep and disk.")
+        if args.get("disk"):
+            report, code = compute_calls.grow(m, lease, args["disk"])
+        elif args.get("keep"):
             report, code = compute_calls.keep(m, lease, args["keep"])
         else:
             report, code = compute_calls.extend(m, lease, args["ttl"])
@@ -782,11 +795,12 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
         ),
         tool_spec(
             "compute_extend",
-            "Extend to ttl from now, or keep renewed.",
+            "Extend to ttl from now, keep renewed, or grow the guest disk.",
             {
                 "lease": LEASE,
                 "ttl": {"type": "string", "description": "For example 90m."},
                 "keep": {"type": "string", "description": "48h, ISO time, on or off."},
+                "disk": {"type": "string", "description": "New size in GB."},
                 "verbose": VERBOSE,
             },
             ("lease",),

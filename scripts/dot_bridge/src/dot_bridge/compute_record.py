@@ -88,6 +88,7 @@ RULES = {
     "keep": _latest("set_at"),
     "renewal": _latest("attempt_at"),
     "timer": _latest("last_tick", "noted_at"),
+    "machine": _latest("at"),
     "replaced": _present,
     "restart": _present,
     "stopped_since": _present,
