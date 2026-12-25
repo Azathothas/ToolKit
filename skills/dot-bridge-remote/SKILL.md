@@ -2,7 +2,7 @@
 name: dot-bridge-remote
 description: "Install, update or distribute the bridge. Connect Codex or Claude Code, wire a provider or remote HTTP MCP tunnel and verify client copies."
 ---
-<!-- bridge-sha256: PinnedSha256=d3df0fb40ecbbb9fbd8cd75ff9e86121de2de1dc504a0fd1870692696b772956 -->
+<!-- bridge-sha256: PinnedSha256=9d5d038a3bcb0b64280bdbbe5467ea238ffe51e4b258e85d5b0bd5a39f10fdab -->
 
 # dot-bridge-remote
 
@@ -438,7 +438,7 @@ dot_bridge serve --token-file FILE
 | `--transcript-window-share N` | `optional, default 0.5` | `Share of the worker's token window a rebuilt conversation transcript may fill (0.05..0.9, default 0.5).` |
 | `--worker-environment {none,managed,pc_readonly}` | `optional, default none` | `none: client tools only. managed: Dot worker tools in its own container, client tools off. Bridge limit: one container fork per workspace for the bridge host's OS user. The profile gate also applies. pc_readonly: read-only access through the ChatGPT Desktop exec relay outside the exec recorder. Set the root with --worker-pc-root or DOT_BRIDGE_PC_ROOT. The Dot cloud computer cannot host workers.` |
 | `--worker-pc-root WORKER_PC_ROOT` | `optional` | `pc_readonly only (required there): the one project folder a remote worker may read on this PC. Never the home folder, a drive root, or a folder holding CODEX_HOME or ~/.ssh (default: DOT_BRIDGE_PC_ROOT).` |
-| `--allow-environment-header` | `optional` | `Honour x-dot-bridge-environment per request (none or managed, or the --worker-environment default).` |
+| `--allow-environment-header` | `optional` | `Honour x-dot-bridge-environment: managed per request. The value none needs no permission.` |
 | `--environment-allow-writes` | `optional` | `Managed containers: make /workspace writable on every turn (default read-only).` |
 | `--environment-network` | `optional` | `Set network access for the turn sandbox. The proxy can work with this flag off. For isolation use MCP agent_spawn with environment=managed and network=false.` |
 | `--no-max-models` | `optional` | `Hide -max picker entries.` |

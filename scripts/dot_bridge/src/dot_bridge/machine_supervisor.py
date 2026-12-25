@@ -1,0 +1,693 @@
+# SPDX-License-Identifier: 0BSD
+"""One process on the PC for every registered machine: the reverse tunnels and the guarded way to the gateway.
+
+A machine reaches this PC only through its own SSH reverse forward, which ends at a TLS listener of its own here. The
+listener knows the digest of that machine's token, lets model requests through and nothing else, and puts the
+gateway's own token on them. So a machine never holds a credential of the gateway, and removing it ends its access at
+once. Every machine counts as hostile to the others and to this PC: nothing is shared between two connections, and
+everything that a machine sends passes the strict parsers here and in machine_link.
+
+Every connection of a tunnel asks for a new port. A dead SSH session can keep its old port for many minutes, and this
+PC does not control the SSH server. Both ends exchange a short beat, so each of them notices a silent break by itself.
+
+Keep the imports small: this process stays in memory for the whole session of the user.
+"""
+
+import asyncio
+import collections
+import contextlib
+import functools
+import hashlib
+import hmac
+import json
+import logging
+import logging.handlers
+import os
+import random
+import re
+import secrets
+import ssl
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+from filelock import FileLock, Timeout
+
+from .fileio import atomic_write_text
+from .machine_link import (
+    BOOT,
+    CONNECT_S,
+    LINE_LIMIT,
+    NO_WINDOW,
+    config_conflicts,
+    message,
+    ours,
+    outcome_path,
+    parse_line,
+    program_id,
+    read_json,
+    ssh_argv,
+    words,
+)
+
+# More often than any SSH server asks for a sign of life, so an idle tunnel is never cut.
+BEAT_S = 5
+SILENCE_S = 30
+MAX_DELAY_S = 60
+STEADY_S = 60
+START_GAP_S = 0.25
+GATEWAY_WAIT_S = 60
+HEAD_LIMIT = 64 << 10
+# All machines share the 32 slots and the 600 requests a minute of one gateway with the user's own client. These limits
+# keep one machine from using them up. More requests of a machine wait here.
+MAX_STREAMS = 64
+MAX_REQUESTS = 10
+MAX_PER_MINUTE = 200
+MINUTE_S = 60
+# What one standing connection may send in ten seconds before it counts as a flood.
+FLOOD_BYTES = 64 << 20
+FLOOD_LINES = 20000
+MAX_BODY = 256 << 20
+MAX_NOTES = 64
+# The whole language of a machine: two requests and the question whether the way is open. Nothing else is forwarded.
+START = re.compile(
+    rb"(?:(GET) (/healthz)|(GET) (/v1/codex/models)(?:\?client_version=([A-Za-z0-9._+-]{1,64}))?"
+    rb"|(POST) (/v1/responses)) HTTP/1\.1"
+)
+FIELD = re.compile(rb"([A-Za-z0-9!#$%&'*+.^_`|~-]+):[ \t]*([\t\x20-\x7e\x80-\xff]*)")
+PASSED = {
+    "accept",
+    "content-encoding",
+    "content-type",
+    "idempotency-key",
+    "originator",
+    "session-id",
+    "session_id",
+    "thread-id",
+    "turn-id",
+    "user-agent",
+    "version",
+    "x-client-request-id",
+    "x-dot-bridge-force-once",
+    "x-dot-bridge-preferred-model",
+    "x-request-id",
+}
+PASSED_FAMILY = "x-codex-"
+TURN_HEADER = "x-dot-bridge-machine-turn"
+
+log = logging.getLogger("dot_bridge.machines")
+
+
+def quiet():
+    """No window for a child. With a (hidden) console of our own, the child shares it: a new one costs 7 MB each."""
+    if os.name == "nt":
+        import ctypes
+
+        return {} if ctypes.windll.kernel32.GetConsoleCP() else NO_WINDOW
+    return {}
+
+
+class HttpError(Exception):
+    def __init__(self, status, code, text):
+        super().__init__(text)
+        self.status, self.code = status, code
+
+
+async def read_head(reader):
+    """(start line, [(name, value)]) of one HTTP message.
+
+    The gateway reads headers more loosely than this: it also ends a line at a bare LF. So a line with any control
+    character is refused, and so is every form that the pattern does not know.
+    """
+    try:
+        raw = await reader.readuntil(b"\r\n\r\n")
+    except asyncio.LimitOverrunError:
+        raise HttpError(431, "request_header_too_large", "The request headers are too large.") from None
+    start, *lines = raw[:-4].split(b"\r\n")
+    headers = []
+    for line in lines:
+        if not (field := FIELD.fullmatch(line)):
+            raise HttpError(400, "invalid_request", "Invalid header.")
+        headers.append((field[1].decode().lower(), field[2].decode("latin-1").strip()))
+    return start, headers
+
+
+async def read_request(reader):
+    """A request of a machine, or a refusal. The caller builds a new request from these fields only."""
+    start, pairs = await read_head(reader)
+    headers = dict(pairs)
+    if len(headers) != len(pairs):
+        raise HttpError(400, "invalid_request", "Two headers have the same name.")
+    token = re.fullmatch("Bearer ([0-9a-f]{64})", headers.get("authorization", ""))
+    if not token:
+        raise HttpError(401, "machine_token_refused", "This token belongs to no registered machine.")
+    known = START.fullmatch(start)
+    if not known:
+        raise HttpError(403, "machine_route_refused", "A machine token allows model requests only.")
+    method, path, version = (known[1] or known[3] or known[6]), (known[2] or known[4] or known[7]), known[5]
+    size = headers.get("content-length", "0" if method == b"GET" else "")
+    if "transfer-encoding" in headers or not re.fullmatch("[0-9]{1,12}", size) or (method == b"GET" and int(size)):
+        raise HttpError(411, "length_required", "Send a valid Content-Length.")
+    if int(size) > MAX_BODY:
+        raise HttpError(413, "payload_too_large", "The request body is too large.")
+    turn = headers.get(TURN_HEADER, "")
+    return dict(
+        token=token[1],
+        method=method.decode(),
+        path=path.decode(),
+        target=path.decode() + (f"?client_version={version.decode()}" if version else ""),
+        size=int(size),
+        turn=turn if re.fullmatch("[0-9a-f]{32}", turn) else None,
+        headers={k: v for k, v in headers.items() if k in PASSED or k.startswith(PASSED_FAMILY)},
+    )
+
+
+class Gateway:
+    """The managed gateway of this profile. A stopped one starts on the first request, as for a local client."""
+
+    def __init__(self, home):
+        self.home, self.root = home, home / ".dot_bridge"
+        self.lock = asyncio.Lock()
+        self.proven = None
+
+    def record(self):
+        row = read_json(self.root / "managed.json")
+        settings = row.get("settings") if isinstance(row.get("settings"), dict) else {}
+        if row and (row.get("mode") not in ("worker", "room") or settings.get("allow_codex_credits")):
+            raise HttpError(403, "machine_payer_refused", "Machine workers use Dot credits, and this gateway does not.")
+        return row if isinstance(row.get("port"), int) else None
+
+    def token(self):
+        try:
+            text = (self.root / "managed-token.txt").read_text(encoding="utf8").strip()
+        except OSError:
+            return None
+        return text if re.fullmatch("[0-9a-f]{64}", text) else None
+
+    async def prove(self, row, token):
+        """The listener on that port must know the token before it gets the token."""
+        for attempt in range(8):
+            nonce = secrets.token_hex(32)
+            reader, writer = await asyncio.open_connection("127.0.0.1", row["port"])
+            try:
+                writer.write(
+                    f"GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Bridge-Challenge: {nonce}\r\n"
+                    "Connection: close\r\n\r\n".encode()
+                )
+                reply = await asyncio.wait_for(reader.read(1 << 20), 5)
+                while more := await asyncio.wait_for(reader.read(1 << 20), 5):
+                    reply += more
+            finally:
+                writer.close()
+            head, _, body = reply.partition(b"\r\n\r\n")
+            if head.split(b" ")[1:2] not in ([b"503"], [b"429"]):
+                break
+            await asyncio.sleep(0.2 * (attempt + 1))
+        try:
+            health = json.loads(body)
+            key = hashlib.sha256(token.encode()).digest()
+            proof = hmac.digest(key, f"health:{row['instance']}:{nonce}".encode(), "sha256").hex()
+            return health.get("instance") == row["instance"] and hmac.compare_digest(health.get("proof", ""), proof)
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return False
+
+    async def connect(self):
+        end = time.monotonic() + GATEWAY_WAIT_S
+        while True:
+            row, token = self.record(), self.token()
+            if row and token:
+                try:
+                    mark = (row.get("instance"), row["port"], token)
+                    async with self.lock:
+                        if not self.proven or self.proven[0] != mark or time.monotonic() - self.proven[1] > 60:
+                            if not await self.prove(row, token):
+                                raise OSError("identity")
+                            self.proven = (mark, time.monotonic())
+                    return (*await asyncio.open_connection("127.0.0.1", row["port"], limit=HEAD_LIMIT), row, token)
+                except (OSError, TimeoutError, asyncio.IncompleteReadError):
+                    self.proven = None
+            if time.monotonic() > end:
+                raise HttpError(503, "gateway_unavailable", "The gateway on the PC does not run.")
+            await self.start(row)
+            await asyncio.sleep(1)
+
+    async def start(self, seen):
+        async with self.lock:
+            if self.record() != seen:
+                return  # Another request has already started it.
+            argv = [sys.executable, "-P", "-m", "dot_bridge", "--codex-home", str(self.home), "gateway", "token"]
+            pipes = dict.fromkeys(("stdin", "stdout", "stderr"), subprocess.DEVNULL)
+            child = await asyncio.create_subprocess_exec(*argv, **pipes, **quiet())
+            try:
+                code = await asyncio.wait_for(child.wait(), GATEWAY_WAIT_S)
+                log.info("gateway_start exit=%s", code)
+            except TimeoutError:
+                child.kill()
+                log.warning("gateway_start reason=timeout")
+
+
+class Link:
+    """The standing connection of one machine with its own open calls. An answer counts only where it was asked."""
+
+    def __init__(self, child):
+        self.child, self.waiting, self.count = child, {}, 0
+
+    def ask(self, request):
+        self.count += 1
+        key, future = str(self.count), asyncio.get_running_loop().create_future()
+        self.waiting[key] = future
+        self.child.stdin.write(json.dumps(dict(request, id=key)).encode() + b"\n")
+        return key, future
+
+    def answer(self, data):
+        key = data.get("id")
+        future = self.waiting.pop(key, None) if isinstance(key, str) else None
+        if future and not future.done():
+            future.set_result({name: data[name] for name in ("result", "error") if name in data})
+
+    def end(self):
+        for future in self.waiting.values():
+            if not future.done():
+                future.set_result(dict(lost=True))
+
+
+class Supervisor:
+    def __init__(self, home, instance, version):
+        self.home, self.instance, self.version = home, instance, version
+        self.root = home / ".dot_bridge" / "machines"
+        self.gateway = Gateway(home)
+        self.machines, self.stamp = {}, None
+        self.tasks, self.wakes, self.streams, self.used = {}, {}, {}, {}
+        self.servers, self.ports, self.notes = {}, {}, {}
+        self.slots, self.recent = {}, {}
+        self.states = {}
+        self.saved = None
+        self.tls = None
+        # The control channel is for this user on this PC. No tunnel leads to its port.
+        self.secret, self.control, self.program = secrets.token_hex(32), None, program_id()
+        self.links = {}
+        self.next_start = 0.0
+
+    # --- registry and state files
+
+    def reload(self):
+        path = self.root / "machines.json"
+        try:
+            info = path.stat()
+        except FileNotFoundError:
+            self.machines, self.stamp = {}, None
+            return
+        except OSError:
+            return
+        if self.stamp != (stamp := (info.st_mtime_ns, info.st_size)):
+            try:
+                rows = ours(json.loads(path.read_text(encoding="utf8"))["machines"], self.home)
+            except (OSError, ValueError, KeyError, AttributeError):
+                return  # Keep the last good list. The next look reads it again.
+            self.machines, self.stamp = rows, stamp
+
+    def set_state(self, name, state, **fields):
+        old = self.states.get(name, {})
+        since = old.get("since") if old.get("state") == state else time.time()
+        if up_at := time.time() if state == "up" else old.get("up_at"):
+            fields["up_at"] = up_at
+        self.states[name] = dict(state=state, since=since, attempts=old.get("attempts", 0), **fields)
+        if old.get("state") != state:
+            log.info("tunnel machine=%s state=%s reason=%s", name, state, fields.get("reason", "none"))
+
+    async def save(self):
+        body = dict(instance=self.instance, pid=os.getpid(), version=self.version, tunnels=self.states)
+        body.update(control=self.control, secret=self.secret, program=self.program)
+        text = json.dumps(body)
+        if text != self.saved:
+            try:
+                await asyncio.to_thread(atomic_write_text, self.root / "supervisor.json", text, private=True)
+                self.saved = text
+            except OSError as exc:
+                log.warning("state reason=write_failed detail=%s", type(exc).__name__)
+
+    # --- tunnels
+
+    async def tunnel(self, name):
+        delay = 1
+        while True:
+            now = time.monotonic()
+            self.next_start = max(now, self.next_start) + START_GAP_S
+            await asyncio.sleep(self.next_start - START_GAP_S - now)
+            begun, reason = None, "failed"
+            try:
+                self.set_state(name, "connecting", reason=self.states.get(name, {}).get("reason"))
+                self.states[name]["attempts"] += 1
+                if await asyncio.to_thread(config_conflicts, self.machines[name]):
+                    reason = "ssh_config_conflict"
+                else:
+                    begun, reason = await self.connection(name)
+            except OSError as exc:
+                reason = type(exc).__name__
+            if begun and time.monotonic() - begun > STEADY_S:
+                delay = 1
+            wait = delay * random.uniform(0.8, 1.2)
+            self.set_state(name, "waiting", reason=reason, retry_at=time.time() + wait)
+            wake = self.wakes.setdefault(name, asyncio.Event())
+            try:
+                await asyncio.wait_for(wake.wait(), wait)
+                delay = 1
+            except TimeoutError:
+                delay = min(MAX_DELAY_S, delay * 2)
+            wake.clear()
+
+    async def connection(self, name):
+        """One SSH process. Returns (time when it was up or None, reason of its end)."""
+        row = self.machines[name]
+        port = random.randrange(20000, 60000)
+        forward = ("-R", f"127.0.0.1:{port}:127.0.0.1:{self.ports[name]}")
+        options = ("-o", "ExitOnForwardFailure=yes", "-o", "ClearAllForwardings=no", *forward)
+        pipes = dict.fromkeys(("stdin", "stdout", "stderr"), subprocess.PIPE)
+        argv = ssh_argv(row, BOOT, *options)
+        child = await asyncio.create_subprocess_exec(*argv, limit=LINE_LIMIT, **pipes, **quiet())
+        begun, last, detail = None, time.monotonic(), b""
+        link = Link(child)
+
+        async def listen():
+            nonlocal begun, last
+            refused = None
+            since, taken, lines = time.monotonic(), 0, 0
+            while line := await child.stdout.readline():
+                if time.monotonic() - since > 10:
+                    since, taken, lines = time.monotonic(), 0, 0
+                taken, lines = taken + len(line), lines + 1
+                if taken > FLOOD_BYTES or lines > FLOOD_LINES:
+                    return "flood"
+                if (data := parse_line(line)) is None:
+                    continue
+                last = time.monotonic()
+                if "id" in data:
+                    link.answer(data)
+                elif "ready" in data and not begun:
+                    begun = last
+                    self.links[name] = link
+                    self.set_state(name, "up", port=port)
+                    self.states[name]["attempts"] = 0
+                elif isinstance(data.get("error"), dict):
+                    refused = words(data["error"].get("code"), 40)
+            return refused
+
+        async def complain():
+            nonlocal detail
+            while data := await child.stderr.read(4096):
+                detail = (detail + data)[-2000:]
+
+        listener, errors = asyncio.create_task(listen()), asyncio.create_task(complain())
+        try:
+            request = dict(op="tunnel", dir=row["dir"], port=port, silence=SILENCE_S, generation=secrets.token_hex(8))
+            child.stdin.write(message(request))
+            while True:
+                done, _ = await asyncio.wait({listener}, timeout=BEAT_S)
+                if done and listener.result() == "flood":
+                    return begun, "flood"
+                if done:
+                    code = await asyncio.wait_for(child.wait(), 10)
+                    return begun, listener.result() or f"ssh exit {code}"
+                if time.monotonic() - last > (SILENCE_S if begun else CONNECT_S):
+                    return begun, "silent" if begun else "connect timeout"
+                if begun:
+                    child.stdin.write(b"\n")
+        except (OSError, TimeoutError, ValueError) as exc:
+            return begun, type(exc).__name__
+        finally:
+            if self.links.get(name) is link:
+                del self.links[name]
+            link.end()
+            for task in (listener, errors):
+                task.cancel()
+            if child.returncode is None:
+                child.kill()
+            await child.wait()
+            if detail:
+                log.info("ssh machine=%s said=%r", name, detail.decode("utf8", "replace").strip()[-300:])
+
+    # --- the control channel
+
+    async def serve_control(self, reader, writer):
+        """One request and one answer. `lost` means that the caller should ask over an SSH connection of its own."""
+        link = key = None
+        try:
+            asked = json.loads(await asyncio.wait_for(reader.readline(), 30))
+            if not hmac.compare_digest(str(asked.get("secret")), self.secret):
+                return
+            answer = dict(lost=True)
+            if link := self.links.get(asked["machine"]):
+                key, future = link.ask(asked["request"])
+                answer = await asyncio.wait_for(future, asked["timeout"])
+            writer.write(json.dumps(answer).encode() + b"\n")
+            await writer.drain()
+        except (OSError, TimeoutError, ValueError, KeyError, RecursionError, asyncio.LimitOverrunError) as exc:
+            log.info("control reason=%s", type(exc).__name__)
+        finally:
+            if link:
+                link.waiting.pop(key, None)
+            writer.close()
+
+    # --- the guarded way to the gateway
+
+    def authorize(self, name, token):
+        """A token opens the way of its own machine only."""
+        self.reload()
+        seen = hashlib.sha256(token.encode()).hexdigest()
+        if not hmac.compare_digest(seen, self.machines.get(name, {}).get("token_sha256") or "-"):
+            raise HttpError(401, "machine_token_refused", "This token belongs to no registered machine.")
+
+    async def serve(self, name, reader, writer):
+        streams = self.streams.setdefault(name, set())
+        if len(streams) >= MAX_STREAMS:
+            log.info("request machine=%s reason=too_many_connections", name)
+            writer.close()
+            return
+        streams.add(writer)
+        asked, answered = None, False
+        try:
+            asked = await asyncio.wait_for(read_request(reader), 60)
+            self.authorize(name, asked["token"])
+            if asked["path"] == "/healthz":
+                answered = True
+                await self.reply(writer, 200, dict(status="ok"))
+                return
+            async with self.slots.setdefault(name, asyncio.Semaphore(MAX_REQUESTS)):
+                await self.pace(name)
+                self.authorize(name, asked["token"])  # The machine can be removed while its request waits.
+                way = await self.gateway.connect()
+                answered = True
+                await self.relay(name, asked, way, reader, writer)
+        except HttpError as exc:
+            log.info("request machine=%s status=%s reason=%s", name, exc.status, exc.code)
+            if not answered:
+                with contextlib.suppress(OSError):
+                    error = dict(message=str(exc), type=exc.code, code=exc.code)
+                    await self.reply(writer, exc.status, dict(error=error))
+        except (OSError, TimeoutError, asyncio.IncompleteReadError, asyncio.LimitOverrunError) as exc:
+            if asked:
+                log.info("request machine=%s reason=%s", name, type(exc).__name__)
+        finally:
+            streams.discard(writer)
+            writer.close()
+
+    async def pace(self, name):
+        """Spread the requests of one machine over the minute instead of refusing them."""
+        recent = self.recent.setdefault(name, collections.deque(maxlen=MAX_PER_MINUTE))
+        while len(recent) == MAX_PER_MINUTE and (left := recent[0] + MINUTE_S - time.monotonic()) > 0:
+            await asyncio.sleep(left)
+        recent.append(time.monotonic())
+
+    async def relay(self, name, asked, way, reader, writer):
+        """One request to the gateway, built anew from the checked fields."""
+        far, out, row, token = way
+        try:
+            kept = [f"{key}: {value}" for key, value in asked["headers"].items()]
+            kept += [f"host: 127.0.0.1:{row['port']}", f"authorization: Bearer {token}", "connection: close"]
+            # Whatever the gateway gives its workers by default: a machine gets model turns, never the container of the
+            # account or a folder of this PC.
+            kept.append("x-dot-bridge-environment: none")
+            if asked["method"] == "POST":
+                kept.append(f"content-length: {asked['size']}")
+            head = f"{asked['method']} {asked['target']} HTTP/1.1\r\n" + "\r\n".join(kept) + "\r\n\r\n"
+            out.write(head.encode("latin-1"))
+            body = asyncio.create_task(self.upload(reader, out, asked["size"]))
+            try:
+                await self.download(far, writer, name, asked["turn"])
+            finally:
+                body.cancel()
+                await asyncio.gather(body, return_exceptions=True)
+        finally:
+            out.close()
+
+    @staticmethod
+    async def reply(writer, status, body):
+        data = json.dumps(body).encode()
+        extra = "Retry-After: 5\r\n" if status == 503 else ""
+        writer.write(
+            f"HTTP/1.1 {status} -\r\nContent-Type: application/json\r\nContent-Length: {len(data)}\r\n{extra}"
+            "Connection: close\r\n\r\n".encode()
+            + data
+        )
+        await writer.drain()
+
+    @staticmethod
+    async def upload(reader, out, size):
+        while size:
+            data = await reader.read(min(size, 1 << 16))
+            if not data:
+                out.close()  # The machine went away inside its request. Never complete it for the gateway.
+                return
+            size -= len(data)
+            out.write(data)
+            await out.drain()
+
+    async def download(self, far, writer, name, turn):
+        """Copy the answer. One request per connection keeps the two sides in step."""
+        start, pairs = await read_head(far)
+        headers = dict(pairs)
+        status = int(start.split(b" ")[1])
+        lines = [f"{key}: {value}" for key, value in pairs if key not in ("connection", "keep-alive")]
+        writer.write(start + b"\r\n" + "\r\n".join([*lines, "connection: close"]).encode("latin-1") + b"\r\n\r\n")
+        code, line = None, b""
+        stream = "event-stream" in headers.get("content-type", "")
+        while data := await far.read(1 << 16):
+            writer.write(data)
+            await writer.drain()
+            if status >= 400:
+                line = (line + data)[: 1 << 18]
+            if status >= 400 or not stream:
+                continue
+            # Only the typed end of a turn counts here, never the words of the model.
+            *full, line = (line + data).split(b"\n")
+            line = line if len(line) < 1 << 18 else b""
+            for item in full:
+                if item.startswith(b"data:") and b"error" in item:
+                    code = self.failure(item[5:]) or code
+        if status >= 400:
+            code = self.failure(line, whole=True) or f"http_{status}"
+        self.note(name, turn, status, code, headers.get("retry-after"))
+
+    @staticmethod
+    def failure(raw, whole=False):
+        try:
+            data = json.loads(raw)
+            if not whole and data.get("type") not in ("response.failed", "error"):
+                return None
+            error = data.get("error") or (data.get("response") or {}).get("error") or {}
+            code = error.get("code") or error.get("type")
+            return code if isinstance(code, str) and re.fullmatch("[a-z0-9_]{1,64}", code) else "unknown"
+        except (ValueError, AttributeError):
+            return None
+
+    def note(self, name, turn, status, code, retry_after):
+        """The last typed refusal of a turn. A later success clears it. A machine cannot fill the disk with them."""
+        if not turn:
+            return
+        path = outcome_path(self.root, name, turn)
+        notes = self.notes.setdefault(name, collections.OrderedDict())
+        try:
+            if code is None:
+                notes.pop(path, None)
+                path.unlink(missing_ok=True)
+                return
+            notes[path] = True
+            notes.move_to_end(path)
+            if len(notes) > MAX_NOTES:
+                notes.popitem(last=False)[0].unlink(missing_ok=True)
+            row = dict(at=time.time(), status=status, code=code, retry_after=retry_after)
+            atomic_write_text(path, json.dumps(row), private=True)
+        except OSError as exc:
+            log.warning("outcome reason=%s", type(exc).__name__)
+
+    def sweep(self):
+        """Notes of an earlier supervisor that nobody read."""
+        for path in (self.root / "outcomes").glob("*.json"):
+            with contextlib.suppress(OSError):
+                if time.time() - path.stat().st_mtime > 7 * 86400:
+                    path.unlink()
+
+    # --- life
+
+    def address(self, name):
+        row = self.machines.get(name, {})
+        return {key: row.get(key) for key in ("host", "ssh", "ssh_config", "dir")} if row else None
+
+    async def begin(self, name):
+        """A listener of its own for each machine, so its connections cannot be mistaken for another's."""
+        self.used[name] = self.address(name)
+        serve = functools.partial(self.serve, name)
+        server = await asyncio.start_server(
+            serve, "127.0.0.1", 0, ssl=self.tls, ssl_handshake_timeout=30, limit=HEAD_LIMIT
+        )
+        self.servers[name], self.ports[name] = server, server.sockets[0].getsockname()[1]
+        self.tasks[name] = asyncio.create_task(self.tunnel(name))
+
+    async def end(self, name):
+        self.servers.pop(name).close()
+        self.ports.pop(name)
+        task = self.tasks.pop(name)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        self.states.pop(name, None)
+        self.wakes.pop(name, None)
+        for writer in self.streams.pop(name, set()).copy():
+            writer.close()
+
+    async def run(self):
+        self.tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        self.tls.load_cert_chain(self.root / "tls" / "server.pem", self.root / "tls" / "server.key")
+        self.sweep()
+        control = await asyncio.start_server(self.serve_control, "127.0.0.1", 0, limit=LINE_LIMIT)
+        self.control = control.sockets[0].getsockname()[1]
+        stop = self.root / f"supervisor.stop-{self.instance}"
+        log.info("supervisor state=start version=%s", self.version)
+        try:
+            while not stop.exists():
+                self.reload()
+                for name, task in list(self.tasks.items()):
+                    if task.done():
+                        log.error("tunnel machine=%s reason=%r", name, task.exception())
+                    if task.done() or self.used[name] != self.address(name):
+                        await self.end(name)
+                if not self.machines:
+                    break
+                for name in self.machines:
+                    if name not in self.tasks:
+                        await self.begin(name)
+                for wake in self.root.glob("wake-*"):
+                    wake.unlink(missing_ok=True)
+                    self.wakes.setdefault(wake.name[5:], asyncio.Event()).set()
+                await self.save()
+                await asyncio.sleep(1)
+        finally:
+            for name in list(self.tasks):
+                await self.end(name)
+            control.close()
+            stop.unlink(missing_ok=True)
+            log.info("supervisor state=end")
+
+
+def main(argv):
+    home, instance, version = Path(argv[0]), argv[1], argv[2]
+    root = home / ".dot_bridge" / "machines"
+    handler = logging.handlers.RotatingFileHandler(root / "supervisor.log", maxBytes=1 << 19, backupCount=1)
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    log.addHandler(handler)
+    log.setLevel(logging.INFO)
+    log.propagate = False
+    try:
+        # The caller tests this lock for a moment to see whether a supervisor runs.
+        with FileLock(str(root / "supervisor.lock"), timeout=2):
+            asyncio.run(Supervisor(home, instance, version).run())
+    except Timeout:
+        return 0
+    except Exception:
+        log.exception("supervisor state=crash")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

@@ -808,6 +808,48 @@ FILES = {
     "D/agents/export-{hash}.lock": FileFamily(
         "D/agents/export-{hash}.lock", "Workers and cloud", "agents", "Export serialization"
     ),
+    "D/machines/{machines.json,*.lock,wake-*}": FileFamily(
+        "D/machines/{machines.json,*.lock,wake-*}",
+        "Machines",
+        "machines",
+        "Registered Linux machines with the digest of each token, locks and wake requests",
+    ),
+    "D/machines/lease-ssh-config": FileFamily(
+        "D/machines/lease-ssh-config",
+        "Machines",
+        "machines",
+        "Owner-only SSH config of machines that are compute leases",
+    ),
+    "D/machines/tls/": FileFamily(
+        "D/machines/tls/",
+        "Machines",
+        "remote_mcp",
+        "Private issuer and server key of the tunnel end",
+    ),
+    "D/machines/supervisor{.json,.log,-start.log,.stop-*}": FileFamily(
+        "D/machines/supervisor{.json,.log,-start.log,.stop-*}",
+        "Machines",
+        "machine_supervisor",
+        "State with the secret of the local control channel, log and stop request",
+    ),
+    "D/machines/outcomes/{name-hash}-{turn}.json": FileFamily(
+        "D/machines/outcomes/{name-hash}-{turn}.json",
+        "Machines",
+        "machine_supervisor",
+        "Last typed refusal of a machine worker's turn",
+    ),
+    "D/machines/workers/{name-hash}.json, {turn}.md": FileFamily(
+        "D/machines/workers/{name-hash}.json, {turn}.md",
+        "Machines",
+        "machine_workers",
+        "Records and collected answers of machine workers",
+    ),
+    "~/.dot_bridge/machine/{pc}-{name}/ on the machine": FileFamily(
+        "~/.dot_bridge/machine/{pc}-{name}/ on the machine",
+        "Machines",
+        "machine_agent",
+        "Client folder, tunnel port, installed client and all files of the workers",
+    ),
     "D/fleet/{name}/state.json": FileFamily(
         "D/fleet/{name}/state.json", "Fleet", "fleet", "Private session, activity and watchdog state"
     ),

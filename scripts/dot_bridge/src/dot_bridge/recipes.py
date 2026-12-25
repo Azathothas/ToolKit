@@ -129,6 +129,11 @@ OWNERS = {
             "fleet list": "fleet list",
             "fleet watch": "fleet watch docs",
             "fleet stop": "fleet stop docs",
+            "machine": "machine list",
+            "machine add": "machine add build1 --ssh-config FILE",
+            "machine list": "machine list --json",
+            "machine check": "machine check build1",
+            "machine remove": "machine remove build1",
             "doctor": "doctor",
             "contract": "contract",
             "acceptance": "acceptance",
@@ -521,6 +526,38 @@ Save a backup before editing. Use `cg_profile restore` to list recovery points.
 }
 
 
+GUIDES["dot-bridge-operator"] += """
+## Workers on a Linux machine
+
+A machine is an SSH host or a compute lease with sshd, Python 3.10 and the coding client.
+Run `dot_bridge machine add build1` for a host of your own SSH config.
+Add `--ssh-config FILE` for another config file, or `--lease LEASE` for a lease of this profile.
+
+`dot_bridge machine check build1` says what is missing and what to do.
+With `--install-client` it installs the client and its companion from the official release, checked by digest.
+
+Then ask for
+`agent_spawn(name="review", prompt="Print the hostname", environment="machine", machine="build1", workdir="/work/x")`.
+Such a worker spends Dot credits and does not use the managed slot.
+It has all rights of the machine's user. Say in the prompt what it must not touch, and give each worker its own folder.
+
+The worker goes on when SSH, the tunnel or this PC goes away. Its model requests wait for the PC for up to 24 hours.
+A turn has no time limit unless you set `timeout_s`.
+After a restart of the machine it reports `interrupted`. Its files stay and `agent_send` continues it.
+`agent_close` stops a running job and keeps its files.
+
+One supervisor process keeps the tunnels of all machines. Run `dot_bridge gateway autostart enable` once,
+so that the tunnels come back after sign-in. The gateway runs 16 model turns at once unless you raise `--worker-max`.
+The PC also lets 10 model requests of one machine run at once and 200 start in a minute. More of them wait.
+
+Use `dot_bridge machine remove build1` to revoke the machine's token.
+A copy of this profile cannot use the machines of the first one. Register them anew there with `machine add`.
+
+Machines are for the owner of this profile. Other people reach them only through a shared HTTP server with
+`--enable-destructive-tools`. Their workers run as the same Linux user and can read each other's files.
+Nothing counts the use of each person. Revoking a person's key does not stop a job that already runs.
+So give that access only to people who may have a shell on your machines.
+"""
 GUIDES["dot-bridge-operator"] += """
 ## Fleet sessions
 

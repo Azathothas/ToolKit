@@ -52,7 +52,7 @@ QUEUE_TIMEOUT_DEFAULT_S = 300
 # A managed tool loop runs much longer than a text answer (QA round 3: slow turns died at 240 s).
 MANAGED_TIMEOUT_DEFAULT_S = 900
 SPAWN_TIMEOUT_MAX_S = 1800
-TIMEOUT_DESCRIPTION = "Post-admission model seconds"
+TIMEOUT_DESCRIPTION = "Model seconds from admission"
 TURN_CLOCK = (
     "The timeout starts at admission or after staging, whichever comes later. "
     "It sets an approximate limit on model time. Cancellation and cleanup can take longer."
@@ -144,6 +144,13 @@ TOOL_OUTPUT_NOTE = (
     "MEASURED (2026-12-16, managed cat): 1 MiB arrived intact, one byte more silently lost the middle"
 )
 
+# --- registered Linux machines ---
+
+MACHINE_RULE = (
+    "A machine worker does not use the managed slot. Register a Linux machine with dot_bridge machine add NAME, "
+    "then call agent_spawn(environment='machine', machine='NAME', workdir='/work/x', name='review', prompt='...')."
+)
+
 # --- error codes: one message each, shown in results and in the skill ---
 
 DRAFT_HINT = "Check agent_capabilities(slot_only=true) before retrying."
@@ -223,6 +230,17 @@ ERROR_CODES: dict[str, str] = {
     "environment_unsupported": "That environment is not available to workers. Use environment=managed or none.",
     "network_isolation_unsupported": "The offline config could not be verified. The worker did not start.",
     "input_upload_failed": "The input files could not be written into the container. Close and spawn again.",
+    # workers on registered Linux machines
+    "machine_unknown": "This PC registered no machine with that name. Run dot_bridge machine list or machine add.",
+    "machine_unreachable": "The machine does not answer over SSH. Its running work goes on. "
+    "Call agent_wait again or run dot_bridge machine check NAME.",
+    "machine_client_missing": "The coding client or its companion codex-code-mode-host is missing on the machine. "
+    "Run dot_bridge machine check NAME --install-client.",
+    "machine_not_ready": "Something on the PC or the machine prevents the start. Nothing ran. "
+    "Run dot_bridge machine check NAME.",
+    "machine_tunnel_down": "The machine cannot reach the gateway on the PC. Nothing ran. The tunnel reconnects by "
+    "itself. Run dot_bridge machine check NAME if it stays down.",
+    "machine_busy": "Workers still run on the machine. Close them before you remove it.",
     # worker lifecycle
     "worker_unavailable": "No Dot worker could be forked. Tell the user; do not switch backend silently.",
     "worker_lost": "The worker cannot continue its history. Follow next_call. Check agent_list before repeating work.",
@@ -313,7 +331,7 @@ OWN_MESSAGE_CODES = frozenset(
         "cloud_env_config_error",
     }
 )
-OWN_MESSAGE_PREFIXES = ("dots_", "worker_", "tailnet_")
+OWN_MESSAGE_PREFIXES = ("dots_", "worker_", "tailnet_", "machine_")
 # Alias spellings some layers use for the same condition.
 ERROR_ALIASES = {
     "cloud_env_offline": "cloud_env_connecting",
@@ -352,7 +370,7 @@ def spawn_description() -> str:
 
     return (
         f"Start {'+'.join(SOLO_INPUTS)}/{BATCH_INPUT}: <first assignment>-batch. "
-        "Dot credits; opt-in Codex workers. "
+        "Dot credits. "
         f"{MAX_ASSIGNMENTS}/spawn, {MAX_RUNNING_WORKERS} running/session, "
         f"{fork_concurrency()} forking/profile. Lost reply? Reuse request_key"
     )
@@ -943,6 +961,9 @@ def _limits_block() -> str:
             "Workspace reservations in `managed-container.json` span profiles. Allow about "
             f"{MANAGED_FIRST_TURN_S} s for startup. Capacity refusals can delay a slot for "
             f"{MANAGED_COOL_DOWN_S} s. Managed assignments queue in order. |",
+            "| Machine worker | "
+            + MACHINE_RULE.replace("agent_spawn(", "`agent_spawn(").replace("').", "')`.").replace("'", '"')
+            + " |",
             f"| Host timeout | Codex defaults to `tool_timeout_sec = {DEFAULT_TOOL_TIMEOUT_SEC}`. "
             "Other hosts set their own limits. Poll asynchronous work with `agent_wait`. "
             "Keep synchronous calls like `env_exec` inside the host timeout or raise it first. |",

@@ -566,6 +566,26 @@ def test_header_selects_managed_only_when_enabled_and_never_dot_workspace(tmp_pa
         h.stop()
 
 
+@pytest.mark.parametrize("default", ["none", "managed", "pc_readonly"])
+def test_none_needs_no_permission_and_takes_the_default_away(tmp_path, default):
+    """Registered machines send it with every request, whatever the gateway gives its workers by default."""
+    (project := tmp_path / "project").mkdir()
+    cfg = dict(worker_pc_root=str(project)) if default == "pc_readonly" else {}
+    h = harness(tmp_path, worker_environment=default, expose_cloud_models=True, **cfg)
+    try:
+        none = {"x-dot-bridge-environment": "none"}
+        r = h.post("/v1/responses", {"model": "gpt-6.3-astra", "input": "hi"}, none)
+        assert r.status_code == 200 and r.headers["x-dot-bridge-environment"] == "none"
+        assert not h.asb.forks[-1].get("environments")
+        r = h.post("/v1/responses", {"model": "gpt-6.3-astra@cloud", "input": "hi"}, none)
+        assert r.status_code == 400 and len(h.asb.forks) == 1
+        if default != "managed":
+            r = h.post("/v1/responses", {"model": "gpt-6.3-astra", "input": "hi"}, {next(iter(none)): "managed"})
+            assert r.status_code == 400 and "--allow-environment-header" in r.text
+    finally:
+        h.stop()
+
+
 def test_cloud_alias_is_advertised_and_runs_managed(tmp_path):
     h = harness(tmp_path, expose_cloud_models=True)
     try:

@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import __version__, agent_spec
+from . import __version__, agent_spec, machine_workers
 from . import env_access as _env_limits
 from .agents import INLINE_FILE, NAME, AgentTeam, batch_name, wait_delivery
 from .agents import specs as agent_specs
@@ -402,7 +402,7 @@ def advertisements(specs, *, http: bool, workspace: bool, remote_files: bool, su
                     **properties["workspace"],
                     "enum": ["off", "read"],
                     "description": (
-                        "Codex workers (--allowed-file-root)"
+                        "--allowed-file-root"
                         if spec.name == "agent_spawn"
                         else "Read project under --allowed-file-root with an ephemeral Codex subagent, "
                         "no fallback or cross-profile access."
@@ -438,6 +438,9 @@ def advertisements(specs, *, http: bool, workspace: bool, remote_files: bool, su
             # Omit repeated type and nonempty-string hints
             # from discovery only. Dispatch still validates the full schemas.
             def compact(field):
+                if field == NAME:
+                    # In the regular expressions of JSON Schema, \w is exactly A-Za-z0-9_.
+                    return {**field, "pattern": field["pattern"].replace("A-Za-z0-9._-", r"\w.-")}
                 if field == {"type": "string", "minLength": 1}:
                     return {"type": "string"}
                 if field.get("type") == "string" and field.get("enum"):
@@ -1283,7 +1286,9 @@ class McpDispatcher:
 
     def _build_tools(self) -> dict[str, ToolSpec]:
         def agent_call(action, args, ctx):
-            result = self._agent_team(ctx, inspect_only=action == "capabilities").call(action, args, ctx)
+            team = self._agent_team(ctx, inspect_only=action == "capabilities")
+            commands = ctx.http_client is None or self.enable_destructive_tools
+            result = machine_workers.call(team, action, args, ctx, commands=commands)
             if action == "capabilities":
                 from .mcp_compute import scope_capability_holders
 

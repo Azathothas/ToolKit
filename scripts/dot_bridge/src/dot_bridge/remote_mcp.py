@@ -7,6 +7,7 @@ import os
 import re
 import secrets
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -187,8 +188,26 @@ def _relay():
     asyncio.run(run())
 
 
+def _openssl():
+    """Git for Windows brings openssl, but only its own shell has it in PATH."""
+    places = [shutil.which("openssl")]
+    if os.name == "nt" and (git := shutil.which("git")):
+        root = Path(git).resolve().parent.parent
+        places += [root / "usr/bin/openssl.exe", root / "mingw64/bin/openssl.exe"]
+    return str(next((place for place in places if place and Path(place).is_file()), "openssl"))
+
+
 def _prepare_tls(directory: Path):
-    """One private issuer per target. Transfer only the public trust anchor."""
+    """The relay of one target. Transfer only the public trust anchor."""
+    prepare_tls(directory)
+    _atomic_write_text(directory / "relay.py", inspect.getsource(_relay) + "\n_relay()\n")
+
+
+def prepare_tls(directory: Path, *, days: int = 1):
+    """One private issuer per folder. Its key is not kept, so renewal makes a new trust anchor.
+
+    Files that end within `days` are replaced."""
+    openssl = _openssl()
     _ensure_private_dir(directory)
     with FileLock(directory / "prepare.lock", timeout=10):
         names = ("server.key", "server.pem", "ca.pem")
@@ -198,7 +217,7 @@ def _prepare_tls(directory: Path):
             if (
                 not all((directory / name).is_file() for name in names)
                 or subprocess.run(
-                    ["openssl", "x509", "-checkend", "86400", "-noout", "-in", str(directory / "server.pem")],
+                    [openssl, "x509", "-checkend", str(days * 86400), "-noout", "-in", str(directory / "server.pem")],
                     capture_output=True,
                     timeout=10,
                 ).returncode
@@ -207,7 +226,7 @@ def _prepare_tls(directory: Path):
                 or b"Authority Key Identifier"
                 not in subprocess.run(
                     [
-                        "openssl",
+                        openssl,
                         "x509",
                         "-noout",
                         "-ext",
@@ -222,7 +241,7 @@ def _prepare_tls(directory: Path):
                 with tempfile.TemporaryDirectory(dir=directory) as tmp:
 
                     def generate(*args):
-                        subprocess.run(["openssl", *args], cwd=tmp, check=True, capture_output=True, timeout=30)
+                        subprocess.run([openssl, *args], cwd=tmp, check=True, capture_output=True, timeout=30)
 
                     (Path(tmp) / "req.cnf").write_text("[req]\ndistinguished_name=dn\n[dn]\n")
                     key = [
@@ -280,7 +299,6 @@ def _prepare_tls(directory: Path):
                         _atomic_write_text(directory / name, (Path(tmp) / name).read_text())
         except (OSError, subprocess.SubprocessError) as exc:
             raise ValidationError("TLS setup needs local OpenSSL with -addext support.") from exc
-        _atomic_write_text(directory / "relay.py", inspect.getsource(_relay) + "\n_relay()\n")
 
 
 def _install_remote(

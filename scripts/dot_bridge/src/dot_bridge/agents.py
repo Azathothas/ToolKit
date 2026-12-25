@@ -356,9 +356,11 @@ def specs(spec, handler, *, allow_codex_credits=False, max_wait=spec_mod.DEFAULT
                 "timeout_s": TIMEOUT_S,
                 "environment": {
                     "type": "string",
-                    "enum": ["none", "managed"],
+                    "enum": ["none", "managed", "machine"],
                     "default": "none",
                 },
+                "machine": TEXT,
+                "workdir": TEXT,
                 "allow_writes": BOOL,
                 "network": BOOL,
                 "tailnet": BOOL,
@@ -377,7 +379,7 @@ def specs(spec, handler, *, allow_codex_credits=False, max_wait=spec_mod.DEFAULT
                 "steer": BOOL,
                 "files": FILES,
                 "outputs": {k: v for k, v in OUTPUTS.items() if k != "description"},
-                "timeout_s": TIMEOUT_S,
+                "timeout_s": dict(TIMEOUT_S, description="From admission"),
             },
             ("name", "message"),
         ),
@@ -9573,7 +9575,8 @@ class AgentTeam:
         if pool is None:
             pool = self._worker_pool(bundle)
         if args.get("slot_only"):
-            return {"managed_slot": {"scope": "account_fork", **self._managed_slot(pool)}}
+            slot = {"scope": "account_fork", **self._managed_slot(pool)}
+            return {"managed_slot": slot, "machine_workers": spec_mod.MACHINE_RULE}
         snapshot = capability_snapshot(bundle, pool, self.root.parent.parent, refresh=refresh)
         quota = snapshot["quota"]
         codex = {
@@ -9792,6 +9795,7 @@ class AgentTeam:
                 "drafts": "one per owned configuration",
                 **self._managed_slot(pool),
             },
+            "machine_workers": spec_mod.MACHINE_RULE,
             "gpu": {"selection": "unsupported", "measured_base": "none", "current": "unknown"},
             "cloud_configs": snapshot["cloud_configs"],
             "cloud_config_last_known": snapshot.get("cloud_config_last_known", {}),

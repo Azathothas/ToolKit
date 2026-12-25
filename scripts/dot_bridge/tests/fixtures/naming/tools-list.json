@@ -2431,13 +2431,13 @@
     },
     {
       "name": "agent_spawn",
-      "description": "Start name+prompt/assignments: <first assignment>-batch. Dot credits; opt-in Codex workers. 4/spawn, 8 running/session, 2 forking/profile. Lost reply? Reuse request_key",
+      "description": "Start name+prompt/assignments: <first assignment>-batch. Dot credits. 4/spawn, 8 running/session, 2 forking/profile. Lost reply? Reuse request_key",
       "inputSchema": {
         "type": "object",
         "properties": {
           "name": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+            "pattern": "^[A-Za-z0-9][\\w.-]{0,63}$"
           },
           "expected_generation_id": {
             "type": "string"
@@ -2610,14 +2610,21 @@
             "type": "number",
             "minimum": 1,
             "maximum": 1800,
-            "description": "Post-admission model seconds"
+            "description": "Model seconds from admission"
           },
           "environment": {
             "enum": [
               "none",
-              "managed"
+              "managed",
+              "machine"
             ],
             "default": "none"
+          },
+          "machine": {
+            "type": "string"
+          },
+          "workdir": {
+            "type": "string"
           },
           "allow_writes": {
             "type": "boolean"
@@ -2646,7 +2653,7 @@
         "properties": {
           "name": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+            "pattern": "^[A-Za-z0-9][\\w.-]{0,63}$"
           },
           "expected_generation_id": {
             "type": "string"
@@ -2732,7 +2739,7 @@
             "type": "number",
             "minimum": 1,
             "maximum": 1800,
-            "description": "Post-admission model seconds"
+            "description": "From admission"
           }
         },
         "required": [
@@ -2795,7 +2802,7 @@
             "type": "array",
             "items": {
               "type": "string",
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+              "pattern": "^[A-Za-z0-9][\\w.-]{0,63}$"
             },
             "minItems": 1,
             "maxItems": 32
@@ -2844,7 +2851,7 @@
         "properties": {
           "name": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+            "pattern": "^[A-Za-z0-9][\\w.-]{0,63}$"
           },
           "expected_generation_id": {
             "type": "string"
@@ -2956,7 +2963,7 @@
         "properties": {
           "name": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+            "pattern": "^[A-Za-z0-9][\\w.-]{0,63}$"
           },
           "expected_generation_id": {
             "type": "string"
@@ -2982,7 +2989,7 @@
         "properties": {
           "name": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+            "pattern": "^[A-Za-z0-9][\\w.-]{0,63}$"
           },
           "expected_generation_id": {
             "type": "string"

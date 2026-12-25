@@ -1,0 +1,248 @@
+# SPDX-License-Identifier: 0BSD
+"""agent_* with environment=machine: the real machine program and supervisor over an SSH stand-in."""
+
+import json
+import re
+import sys
+from pathlib import Path
+
+import pytest
+
+if sys.platform != "linux":
+    pytest.skip("The machine side is a Linux program.", allow_module_level=True)
+
+from machine_harness import farm as farm
+from machine_harness import stand_ins, until
+
+from dot_bridge import dot_limits, machine_workers
+from dot_bridge.errors import BridgeError
+
+
+def test_start_wait_result_and_second_turn(farm):
+    host = farm.add("m1")
+    row = farm.spawn(prompt=farm.count("w") + "MODEL hello", workdir=str(farm.folder / "project"))
+    assert row["submission"] == "confirmed" and row["billing"] == "dot" and row["machine"] == "m1"
+    page = farm.one()
+    assert page["status"] == "completed" and page["turn"] == 1
+    assert "message 1 in " + str(farm.folder / "project") in page["text"] and "model says hello" in page["text"]
+    assert not farm.good("wait", names=["w"], timeout=0)["ready"]  # delivered once
+    assert farm.good("result", name="w", turn=1)["text"] == page["text"]
+    assert farm.good("send", name="w", message="again")["turn"] == 2
+    second = farm.one()
+    assert second["turn"] == 2 and "message 2 in" in second["text"]
+    saved = farm.good("result", name="w", save_to="out/answer.md")
+    assert (farm.folder / "out/answer.md").read_text() == second["text"] and saved["save_scope"] == "full_answer"
+    assert farm.runs("w") == 1
+
+    # The request used the client's own settings and the machine never held the gateway's token.
+    path, headers, _ = next(item for item in farm.gateway.seen if item[0] == "/v1/responses")
+    assert headers["x-dot-bridge-preferred-model"] == row["model"]
+    assert "x-dot-bridge-machine-turn" not in headers
+    held = [p.read_bytes() for p in host.rglob("*") if p.is_file() and p.stat().st_size < 1 << 20]
+    assert not any(farm.gateway.token.encode() in data for data in held)
+    secret = next(host.rglob("client-home/token"))
+    assert secret.stat().st_mode & 0o777 == 0o600 and secret.parent.stat().st_mode & 0o777 == 0o700
+    closed = farm.good("close", name="w")
+    assert closed["status"] == "closed" and closed["name_free"] and Path(closed["workdir"]).is_dir()
+    assert farm.good("close", name="w")["already_closed"]
+    assert farm.spawn()["generation_id"] != row["generation_id"]
+
+
+def test_several_workers_on_one_and_on_two_machines(farm):
+    farm.add("m1", "m2")
+    for name, machine in (("a", "m1"), ("b", "m1"), ("c", "m2")):
+        farm.spawn(name, machine, farm.count(name) + f"SLEEP 3\nMODEL {name}")
+    states = {row["name"]: row["status"] for row in farm.good("list")["agents"]}
+    assert states == dict(a="running", b="running", c="running")
+    assert sorted(machine_workers.running_on(farm.home, "m1")) == ["a", "b"]
+    pages = farm.finish("a", "b", "c", all=True)
+    assert all(f"model says {name}" in page["text"] for name, page in pages.items())
+    assert [farm.runs(name) for name in "abc"] == [1, 1, 1]
+
+
+def test_request_key(farm):
+    farm.add("m1")
+    first = farm.spawn(request_key="k")
+    again = farm.spawn(request_key="k")
+    assert again["replayed"] and again["generation_id"] == first["generation_id"]
+    wrong = farm.tool("spawn", environment="machine", machine="m1", name="w", prompt="other", request_key="k")
+    assert wrong["code"] == "request_key_conflict"
+    assert farm.tool("spawn", environment="machine", machine="m1", name="w", prompt="x")["code"] == "name_in_use"
+    farm.one()
+    farm.good("send", name="w", message=farm.count("w"), request_key="s")
+    assert farm.good("send", name="w", message=farm.count("w"), request_key="s")["replayed"]
+    farm.one()
+    assert farm.runs("w") == 1
+    farm.good("close", name="w")
+    retired = farm.tool("spawn", environment="machine", machine="m1", name="w", prompt="hello", request_key="k")
+    assert retired["code"] == "request_key_retired"
+
+
+def test_close_while_running_leaves_no_process(farm):
+    farm.add("m1")
+    farm.spawn(prompt="DETACH\nSLEEP 60")
+    farm.phase("w", "working")
+    until(lambda: stand_ins(farm, "sleep 300"))
+    receipt = farm.good("close", name="w")
+    assert receipt["stopped"] and "processes_left" not in receipt
+    assert not stand_ins(farm, "")
+    assert Path(receipt["workdir"]).is_dir()
+
+
+def test_follow_ups_queue_and_interrupt(farm):
+    farm.add("m1")
+    farm.spawn(prompt="SLEEP 6")
+    assert farm.good("send", name="w", message=farm.count("w"))["queued_turns"] == [2]
+    pages = []
+    until(lambda: pages.extend(farm.good("wait", names=["w"], timeout=1)["ready"]) or len(pages) == 2)
+    assert [p["turn"] for p in pages] == [1, 2] and "message 2" in pages[1]["text"]
+    farm.good("send", name="w", message="SLEEP 60")
+    farm.phase("w", "working")
+    farm.good("send", name="w", message="now this", interrupt=True)
+    pages = []
+    until(lambda: pages.extend(farm.good("wait", names=["w"], timeout=1)["ready"]) or len(pages) == 2)
+    assert [(p["turn"], p["status"]) for p in pages] == [(3, "cancelled"), (4, "completed")]
+    assert farm.tool("send", name="w", message="x", steer=True)["code"] == "validation_error"
+
+
+@pytest.mark.parametrize("mode", ["limit", "stream limit"])
+def test_usage_limit_is_typed(farm, mode):
+    farm.add("m1")
+    farm.gateway.mode = mode
+    farm.spawn(prompt="MODEL x\nFAIL the client only knows some words")
+    page = farm.one()
+    assert (page["status"], page["error_code"]) == ("failed", "dot_worker_limit")
+    assert "Dot limit" in page["error"]
+    farm.gateway.mode = "ok"
+    farm.good("send", name="w", message="MODEL y\nFAIL words like usage limit reached")
+    assert farm.one()["error_code"] == "worker_failed"
+
+
+def test_recorded_limit_refuses_the_start(farm, monkeypatch):
+    farm.add("m1")
+
+    def refuse(home, **_):
+        raise BridgeError("limit", code="dot_worker_limit")
+
+    monkeypatch.setattr(dot_limits, "admit", refuse)
+    args = dict(environment="machine", machine="m1", name="w", prompt="hello")
+    assert farm.tool("spawn", **args)["code"] == "dot_worker_limit"
+    assert not farm.good("list")["agents"]
+    assert farm.good("spawn", **args, force=True)["submission"] == "confirmed"
+
+
+def test_codex_credits_never_pay(farm):
+    farm.add("m1")
+    args = dict(environment="machine", machine="m1", name="w", prompt="hello")
+    assert farm.tool("spawn", **args, backend="codex")["code"] == "validation_error"
+    settings = farm.home / ".dot_bridge" / "gateway-settings.json"
+    settings.write_text(json.dumps(dict(mode="worker", port=farm.gateway.port, allow_codex_credits=True)))
+    assert farm.tool("spawn", **args)["code"] == "validation_error"
+
+
+def test_timeout(farm):
+    farm.add("m1")
+    farm.spawn(prompt="DETACH\nSLEEP 60", timeout_s=1)
+    page = farm.one()
+    assert (page["status"], page["error_code"]) == ("failed", "turn_timeout")
+    assert not stand_ins(farm, "")
+
+
+def test_both_kinds_of_workers_together(farm):
+    farm.add("m1")
+    farm.good("spawn", name="cloud", prompt="hi")
+    farm.spawn("local", prompt="SLEEP 1")
+    assert {row["name"] for row in farm.good("list")["agents"]} == {"cloud", "local"}
+    assert farm.tool("spawn", name="local", prompt="x")["code"] == "name_in_use"
+    taken = farm.tool("spawn", environment="machine", machine="m1", name="cloud", prompt="x")
+    assert taken["code"] == "name_in_use"
+    pages = {}
+    until(lambda: pages.update({p["name"]: p for p in farm.good("wait", timeout=1)["ready"]}) or len(pages) == 2)
+    assert "cloud hi" in pages["cloud"]["text"] and pages["local"]["environment"] == "machine"
+    farm.good("close", name="cloud")
+    farm.good("close", name="local")
+
+
+def test_unread_answer_and_foreign_options(farm):
+    farm.add("m1")
+    farm.spawn()
+    until(lambda: farm.good("list", name="w")["agents"][0]["status"] == "completed")
+    held = farm.good("close", name="w")
+    assert held["status"] == "unread_results" and not held["name_free"]
+    receipt = farm.good("wait", names=["w"], include_text=False)["ready"][0]
+    assert receipt["status"] == "completed" and "text" not in receipt
+    for tool, args in (
+        ("result", dict(extract_files=True)),
+        ("send", dict(message="x", files=["a"])),
+        ("result", dict(expected_generation_id="0" * 32)),
+    ):
+        assert farm.tool(tool, name="w", **args)["code"] in ("validation_error", "generation_mismatch")
+    for extra in (dict(network=False), dict(files=["a"]), dict(tailnet=True), dict(context_window=60000)):
+        spawn = dict(environment="machine", machine="m1", name="x", prompt="hello")
+        assert farm.tool("spawn", **spawn, **extra)["code"] == "validation_error"
+    assert farm.tool("spawn", name="x", prompt="hello", machine="m1")["code"] == "validation_error"
+    assert farm.good("close", name="w", discard_unread=True)["status"] == "closed"
+
+
+def test_activity_and_capabilities(farm):
+    farm.add("m1")
+    farm.spawn(prompt="one\nSLEEP 2\ntwo")
+    seen = []
+    until(lambda: seen.extend(farm.good("wait", names=["w"], activity=True, timeout=1)["activity"]) or len(seen) > 1)
+    assert any("done one" in event["message"] for event in seen)
+    slot = farm.tool("capabilities", slot_only=True)
+    assert "does not use the managed slot" in json.dumps(slot)
+    assert slot["machines"]["names"] == ["m1"]
+
+
+def test_no_secret_in_a_command_line(farm):
+    host = farm.add("m1")
+    farm.spawn(prompt="SLEEP 2")
+    farm.phase("w", "working")
+    secret = next(host.rglob("client-home/token")).read_bytes()
+    lines, ours = b"", b""
+    for entry in Path("/proc").glob("[0-9]*/cmdline"):
+        try:
+            lines += (line := entry.read_bytes())
+            # Programs of other people on this computer can have a digest in their command line.
+            if str(farm.folder).encode() in line + (entry.parent / "environ").read_bytes():
+                ours += line
+        except OSError:
+            continue
+    log = (farm.home / ".dot_bridge/machines/machines.json").read_bytes()
+    assert b"exec" in ours and secret not in lines and secret not in log
+    assert not re.search(rb"[0-9a-f]{64}", ours)
+
+
+def test_wait_returns_when_any_worker_ends(farm):
+    """Several machines, one wait, no SSH process for it: the standing connections carry the calls."""
+    hosts = [farm.add(name) for name in ("m1", "m2", "m3")]
+    for number, name in enumerate(("m1", "m2", "m3")):
+        farm.up(name)
+        farm.spawn(f"w{number}", name, "SLEEP 60" if number != 1 else "SLEEP 5")
+    before = [(host / "calls").read_text().count("call") for host in hosts]
+    pages = []
+    until(lambda: pages.extend(farm.good("wait", names=["w0", "w1", "w2"], timeout=2)["ready"]) or pages)
+    assert [page["name"] for page in pages] == ["w1"]
+    row = machine_workers._read(
+        next(
+            p
+            for p in (farm.home / ".dot_bridge/machines/workers").glob("*.json")
+            if json.loads(p.read_text())["name"] == "w1"
+        )
+    )
+    turn = row["turns"][0]
+    assert turn["collected_at"] - turn["ended_at"] < 3
+    assert [(host / "calls").read_text().count("call") for host in hosts] == before
+
+
+def test_status_shows_tokens_and_the_last_line(farm):
+    farm.add("m1")
+    farm.spawn(prompt="first\nSLEEP 6")
+    until(lambda: "done first" in farm.good("list", name="w")["agents"][0].get("last_line", ""))
+    farm.one()
+    farm.good("send", name="w", message="two")
+    farm.one()
+    shown = farm.good("list", name="w")["agents"][0]
+    assert shown["usage_total"] == dict(input_tokens=20, cached_input_tokens=8, output_tokens=4)
+    assert shown["last_line"].startswith("DONE")

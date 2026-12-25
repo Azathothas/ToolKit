@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close Dot workers or opt-in Codex workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=f7a471ccc96f0518527ca5781c6797584af50be5baf87ff8a296f5fb3d637095 -->
+<!-- bridge-sha256: PinnedSha256=1f5151a2ecd75566195b09997cdfc98c9b706c47e92fd279f70e9d937fb66310 -->
 
 # dot-bridge
 
@@ -394,6 +394,7 @@ Add `tailnet=true` for an operator-managed join after turn 1. The operator needs
 | Managed files | 8 MiB each, 32 MiB total. Managed workers skip the direct text limit. |
 | Overhead | An estimate. Check `overhead_input_tokens.observed` for the range and sample count. First turns include the prompt. One fresh fork used 33821 input tokens on its first turn. `overhead_input_tokens.measured` reports `first turn on a Dot fork with inherited context, one account, gpt-6.3-astra, low, 2026-12-14`. That includes about 375 for the bridge. Managed workers used 35000 to 60000 input tokens. Check `usage` and `context` with `agent_result(verbose=true, name='review')`. |
 | Managed container | Bridge limit: one container fork per workspace for the bridge host's OS user and one draft per owned configuration. Workspace reservations in `managed-container.json` span profiles. Allow about 50 to 201 s for startup. Capacity refusals can delay a slot for 5 to 600 s. Managed assignments queue in order. |
+| Machine worker | A machine worker does not use the managed slot. Register a Linux machine with dot_bridge machine add NAME, then call `agent_spawn(environment="machine", machine="NAME", workdir="/work/x", name="review", prompt="...")`. |
 | Host timeout | Codex defaults to `tool_timeout_sec = 300`. Other hosts set their own limits. Poll asynchronous work with `agent_wait`. Keep synchronous calls like `env_exec` inside the host timeout or raise it first. |
 <!-- agent_spec:end limits -->
 
@@ -462,6 +463,12 @@ Check `status` on short receipts. Detailed failures give `error_code`. Refusals 
 | `environment_unsupported` | That environment is not available to workers. Use environment=managed or none. |
 | `network_isolation_unsupported` | The offline config could not be verified. The worker did not start. |
 | `input_upload_failed` | Check the upload phase and next_call. Retry a rejected follow-up only when the receipt permits it. Never resend an admitted turn. |
+| `machine_unknown` | This PC registered no machine with that name. Run dot_bridge machine list or machine add. |
+| `machine_unreachable` | The machine does not answer over SSH. Its running work goes on. Call agent_wait again or run dot_bridge machine check NAME. |
+| `machine_client_missing` | The coding client or its companion codex-code-mode-host is missing on the machine. Run dot_bridge machine check NAME --install-client. |
+| `machine_not_ready` | Something on the PC or the machine prevents the start. Nothing ran. Run dot_bridge machine check NAME. |
+| `machine_tunnel_down` | The machine cannot reach the gateway on the PC. Nothing ran. The tunnel reconnects by itself. Run dot_bridge machine check NAME if it stays down. |
+| `machine_busy` | Workers still run on the machine. Close them before you remove it. |
 | `worker_unavailable` | No Dot worker could be forked. Tell the user; do not switch backend silently. |
 | `worker_lost` | The worker cannot continue its history. Follow next_call. Check agent_list before repeating work. |
 | `worker_released` | The worker was released while the turn started. Spawn again. |
@@ -510,7 +517,7 @@ Check `status` on short receipts. Detailed failures give `error_code`. Refusals 
 ## Version
 
 <!-- agent_spec:begin stamp -->
-Tool spec `dbd6499a6508`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
+Tool spec `f044bad37013`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
 <!-- agent_spec:end stamp -->
 
 By default, `agent_wait` includes answer pages, which can consume thousands of characters of context. Pass `include_text=false` for a short preview and read the answer with `agent_result`. If a receipt lists `files_incomplete`, use `allow_partial=true` with `extract_files` to recover files that open and close cleanly at the top level. Content inside a malformed or incomplete block is skipped. Execute `repair_call` to request the rest.
@@ -790,7 +797,7 @@ Check availability for `expected_generation_id, files, force, interrupt, message
 
 ### agent_spawn
 
-`Start name+prompt/assignments: <first assignment>-batch. Dot credits; opt-in Codex workers. 4/spawn, 8 running/session, 2 forking/profile. Lost reply? Reuse request_key`
+`Start name+prompt/assignments: <first assignment>-batch. Dot credits. 4/spawn, 8 running/session, 2 forking/profile. Lost reply? Reuse request_key`
 
 Use paths or inline objects for `files`. Worker network access is proxied unless disabled.
 
@@ -824,7 +831,7 @@ Convert UTF-16 and UTF-32 text to UTF-8 first. Then encode it for `data_base64`.
 
 Supply `name` and `prompt` for one worker or `assignments` for a batch. Each assignment needs its own name and prompt. A batch can include a shared prompt. Omitted batch names use the first assignment name. Keep its first 58 characters and append `-batch`.
 
-Check availability for `allow_writes, assignments, backend, context_window, effort, environment, ephemeral, expect_input, expected_generation_id, files, force, model, name, network, outputs, prompt, queue_timeout_s, request_key, require_fresh, root_index, service_tier, tailnet, timeout_s, workspace, workspace_root`.
+Check availability for `allow_writes, assignments, backend, context_window, effort, environment, ephemeral, expect_input, expected_generation_id, files, force, machine, model, name, network, outputs, prompt, queue_timeout_s, request_key, require_fresh, root_index, service_tier, tailnet, timeout_s, workdir, workspace, workspace_root`.
 
 ### agent_wait
 

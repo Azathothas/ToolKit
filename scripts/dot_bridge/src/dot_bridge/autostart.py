@@ -8,6 +8,7 @@ from . import user_scheduler as scheduler
 from .distribution import installed_command
 from .errors import ValidationError
 from .gateway import _saved_settings, _wired, manage
+from .machines import keep_supervisor
 from .updater import gateway_info
 
 
@@ -24,6 +25,7 @@ def registration(home, action, *, dry_run=False):
         if action == "check":
             if dry_run or saved != spec:
                 return {"refused": True, "reason": "Registration does not match this installation."}
+            keep_supervisor(home)
             port = _saved_settings(home).get("port")
             if not port or not _wired(home, port):
                 return {"refused": True, "reason": "Profile no longer uses its pinned gateway."}

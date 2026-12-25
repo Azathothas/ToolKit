@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=c8dc043e6b9e8273e55e46a3018cf141e5d9b188bcfb9fc8b4f755e8b2bcfd80 -->
+<!-- bridge-sha256: PinnedSha256=3d013509566c1f9333d3928fb96dddf418ece63759be2d67b53aba8a04337e63 -->
 
 # dot-bridge-operator
 
@@ -66,6 +66,37 @@ Start with offline usage and logs. The recorder uses an explicit log directory b
 
 Check recording permissions and inspect activity before any kill. Preview with `--dry-run`.
 Use live acceptance only with permission to spend credits. Compare route, fallback and confirmed settings.
+
+## Workers on a Linux machine
+
+A machine is an SSH host or a compute lease with sshd, Python 3.10 and the coding client.
+Run `dot_bridge machine add build1` for a host of your own SSH config.
+Add `--ssh-config FILE` for another config file, or `--lease LEASE` for a lease of this profile.
+
+`dot_bridge machine check build1` says what is missing and what to do.
+With `--install-client` it installs the client and its companion from the official release, checked by digest.
+
+Then ask for
+`agent_spawn(name="review", prompt="Print the hostname", environment="machine", machine="build1", workdir="/work/x")`.
+Such a worker spends Dot credits and does not use the managed slot.
+It has all rights of the machine's user. Say in the prompt what it must not touch, and give each worker its own folder.
+
+The worker goes on when SSH, the tunnel or this PC goes away. Its model requests wait for the PC for up to 24 hours.
+A turn has no time limit unless you set `timeout_s`.
+After a restart of the machine it reports `interrupted`. Its files stay and `agent_send` continues it.
+`agent_close` stops a running job and keeps its files.
+
+One supervisor process keeps the tunnels of all machines. Run `dot_bridge gateway autostart enable` once,
+so that the tunnels come back after sign-in. The gateway runs 16 model turns at once unless you raise `--worker-max`.
+The PC also lets 10 model requests of one machine run at once and 200 start in a minute. More of them wait.
+
+Use `dot_bridge machine remove build1` to revoke the machine's token.
+A copy of this profile cannot use the machines of the first one. Register them anew there with `machine add`.
+
+Machines are for the owner of this profile. Other people reach them only through a shared HTTP server with
+`--enable-destructive-tools`. Their workers run as the same Linux user and can read each other's files.
+Nothing counts the use of each person. Revoking a person's key does not stop a job that already runs.
+So give that access only to people who may have a shell on your machines.
 
 ## Fleet sessions
 
@@ -494,6 +525,65 @@ dot_bridge fleet stop docs
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `NAME` | `required` | `name` |
+
+### machine
+
+`Register Linux machines on which workers run natively.`
+
+```sh
+dot_bridge machine list
+```
+
+### machine add
+
+`Register a Linux machine for agent_spawn environment=machine.`
+
+```sh
+dot_bridge machine add build1 --ssh-config FILE
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `NAME` | `required` | `Name for agent_spawn. Also the SSH host unless --host names one.` |
+| `--host HOST` | `optional` | `SSH host alias or [user@]hostname.` |
+| `--ssh-config FILE` | `optional` | `OpenSSH config file that defines the host.` |
+| `--lease LEASE` | `optional` | `Use a compute lease of this profile, by handle or guest name.` |
+| `--dir FOLDER` | `optional` | `Folder on the machine for worker files. Must survive a restart.` |
+| `--client PROGRAM` | `optional` | `Coding client on the machine, if it is not in PATH.` |
+
+### machine list
+
+`Show machines, tunnels and running workers. Contacts no machine.`
+
+```sh
+dot_bridge machine list --json
+```
+
+### machine check
+
+`Say what is missing on a machine and what to do.`
+
+```sh
+dot_bridge machine check build1
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `NAME` | `required` | `name` |
+| `--install-client` | `optional` | `Install client 0.177.4 from its official release into the machine's worker folder, checked by digest.` |
+
+### machine remove
+
+`Revoke the machine's token and forget it. Files stay.`
+
+```sh
+dot_bridge machine remove build1
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `NAME` | `required` | `name` |
+| `--force` | `optional` | `Remove it even while workers run there.` |
 
 ### version
 
@@ -2569,6 +2659,12 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/locks/{key}.lock` | `Sessions and reporting` | `sessions` | `Project serialization` |
 | `D/logs/bridge.log` | `Diagnostics` | `rpc_log` | `Rotating diagnostic log` |
 | `D/logs/bridge.log.lock` | `Diagnostics` | `rpc_log` | `Log rotation lock` |
+| `D/machines/lease-ssh-config` | `Machines` | `machines` | `Owner-only SSH config of machines that are compute leases` |
+| `D/machines/outcomes/{name-hash}-{turn}.json` | `Machines` | `machine_supervisor` | `Last typed refusal of a machine worker's turn` |
+| `D/machines/supervisor{.json,.log,-start.log,.stop-*}` | `Machines` | `machine_supervisor` | `State with the secret of the local control channel, log and stop request` |
+| `D/machines/tls/` | `Machines` | `remote_mcp` | `Private issuer and server key of the tunnel end` |
+| `D/machines/workers/{name-hash}.json, {turn}.md` | `Machines` | `machine_workers` | `Records and collected answers of machine workers` |
+| `D/machines/{machines.json,*.lock,wake-*}` | `Machines` | `machines` | `Registered Linux machines with the digest of each token, locks and wake requests` |
 | `D/managed-container.json[.mutex]` | `Workers and cloud` | `container_lock` | `Slot and mutex` |
 | `D/managed-token.txt` | `Managed gateway, remote plan and logs` | `gateway` | `Private provider credential` |
 | `D/managed.json` | `Managed gateway, remote plan and logs` | `gateway` | `Active record` |
@@ -2740,6 +2836,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `~/.dot_bridge/compute/{account}/fork-{hash}.lock` | `Workers and cloud` | `worker_plane` | `Per-source lock shared by the bridge host's OS user across profiles for this workspace` |
 | `~/.dot_bridge/compute/{account}/{slot}/cloud-cooldown.json` | `Workers and cloud` | `container_lock` | `Per-account fork and per-configuration draft slots, mutexes and cooldowns` |
 | `~/.dot_bridge/compute/{account}/{slot}/managed-container.json[.mutex]` | `Workers and cloud` | `container_lock` | `Per-account fork and per-configuration draft slots and mutexes` |
+| `~/.dot_bridge/machine/{pc}-{name}/ on the machine` | `Machines` | `machine_agent` | `Client folder, tunnel port, installed client and all files of the workers` |
 | `~/.dot_bridge/registries/*.root` | `Workers` | `worker_plane` | `Locates local worker registries for physical thread ownership checks` |
 | `~/.dot_bridge/registries/publication.lock` | `Workers` | `worker_plane` | `Serializes fork publication and archive claims across profile homes` |
 | `~/.local/share/dot-bridge/tools/codex` | `Install` | `runtime_env` | `Private Unix CLI` |
@@ -2860,6 +2957,12 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `length_required` | `http_server` | `Send a Content-Length for the complete JSON request.` |
 | `local_io` | `env_access` | `Inspect the redacted cause and operation status before retrying.` |
 | `lookup_failed` | `capability_cache` | `Inspect the redacted cause and operation status before retrying.` |
+| `machine_busy` | `agent_spec` | `Workers still run on the machine. Close them before you remove it.` |
+| `machine_client_missing` | `agent_spec` | `The coding client or its companion codex-code-mode-host is missing on the machine. Run dot_bridge machine check NAME --install-client.` |
+| `machine_not_ready` | `agent_spec` | `Something on the PC or the machine prevents the start. Nothing ran. Run dot_bridge machine check NAME.` |
+| `machine_tunnel_down` | `agent_spec` | `The machine cannot reach the gateway on the PC. Nothing ran. The tunnel reconnects by itself. Run dot_bridge machine check NAME if it stays down.` |
+| `machine_unknown` | `agent_spec` | `This PC registered no machine with that name. Run dot_bridge machine list or machine add.` |
+| `machine_unreachable` | `agent_spec` | `The machine does not answer over SSH. Its running work goes on. Call agent_wait again or run dot_bridge machine check NAME.` |
 | `media_busy` | `media` | `Wait for a free decoder and retry.` |
 | `media_timeout` | `media` | `Check encoding and format or convert the attachment locally.` |
 | `media_too_large` | `agent_spec` | `The media exceeds a limit. Reduce file size, pixels or duration.` |
