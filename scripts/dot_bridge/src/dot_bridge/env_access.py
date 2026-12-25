@@ -2120,6 +2120,8 @@ class Environments:
                     row["compute"]["keep"] = compute_request["keep"]
                 if "guest_options" in compute_request:
                     row["compute"]["guest_options"] = compute_request["guest_options"]
+                if "group" in compute_request:
+                    row["compute"]["group"] = compute_request["group"]
                 if compute_request.get("direct_tailnet"):
                     row["compute"]["direct_tailnet"] = {}
                 row["compute"].update(

@@ -1468,6 +1468,7 @@ FEATURES = [
     ("Managed cloud and tailnet", "Leave or reap orphan nodes, including preview", "tailnet_worker"),
     ("Managed cloud and tailnet", "Relay, tag, pin and stock DERP overrides", "tailnet_worker"),
     ("Managed cloud and tailnet", "Direct way from a leased container into the tailnet", "direct_tailnet tailnet_dial"),
+    ("Managed cloud and tailnet", "Leases that reach each other by name", "compute_group group_door"),
     ("Provider and gateway", "Loopback managed service, saved configuration and rotation", "gateway"),
     ("Provider and gateway", "Owner-only status and conditional stop", "gateway"),
     ("Provider and gateway", "Custom HTTP listen host, principal mapping and Host allowlist", "cli"),
@@ -2353,6 +2354,47 @@ over:
 For a receiver on another PC of your tailnet add `--tailnet`. It needs a guest that has joined the tailnet, and the
 rules of the tailnet must let the receiver through to the port in the ssh_config. This way works while your PC is off.
 Then the guest alone keeps the end, and whoever has a guest can change that.
+
+`dot_bridge compute up box2 --group team` lets the leases of a group reach each other by name. On box1 `ssh box2`,
+`scp file box2:/workspace/` and `rsync` work at once, and the same the other way. For a lease that runs, use
+`compute group box2 --join team` or `compute group box2 --leave`. `compute group` lists the groups. With
+`group = "team"` under `[dot_bridge.compute]` in config.toml each new lease of the profile joins that group, also one
+that an agent starts, and `--group none` leaves one out. The name counts for all profiles on this PC, so leases of two
+profiles can be in one group.
+
+The connection goes over a public relay with the program podnet, which each lease downloads by its pinned SHA-256.
+Inside it is SSH, with keys that each lease made for itself and never gives away, and with pinned host keys. So the
+relay sees no content, and this PC is in no connection. A lease outside of the group has no key and no name. The group
+never uses your tailnet.
+
+What works while this PC is off or asleep, and what waits for it:
+- Every connection between the leases goes on, and new ones work too.
+- News waits: a lease that joined, ended or was replaced. With the PC on, the others know it within about a minute.
+- After a restart of the lease, a guest opens its door again by itself. A plain lease needs the lease timer for that.
+- The relay lets others reach a lease for 72 hours. The lease timer renews that in the last hour, which ends the
+  connections to the lease that run then. If this PC is away for longer, `ssh box2` stops, and works again some minutes
+  after the PC is back.
+- Each lease still ends with its last service grant, and only this PC renews that (`compute keep`).
+
+A lease keeps its name and its keys over a restart. A new lease with the name of an ended one takes its place. A lease
+that ends or leaves is taken out of the lists of the others, and its sessions there end. While this PC is off, nobody is
+taken out.
+
+If `~/.ssh/config` of a lease has a name already, with a `HostName` or a proxy of its own, the name stays there what it
+was.
+
+**Whoever controls one lease of a group controls all of them.** The key opens a shell on each, with sudo in a guest, and
+with it everything that is there. It opens no port forwarding, no way to this PC, no sign-in and no lease outside of the
+group. So use one group for work that you trust alike. No lease is in a group unless you ask, and a lease in a group
+cannot be shared with `compute share`: the receiver could use its key.
+
+After a share has ended, a lease can join, but what the receiver left there can use the group too. If somebody else
+controlled a lease, `--leave` is not enough, because the keys of the others were open to that person. End all leases of
+the group then.
+
+A lease takes 16 connections at a time this way. `ControlMaster` of OpenSSH puts several sessions into one connection.
+If the relay does not answer, ssh says so after 12 to 20 seconds and names the slower way through this PC:
+`scp -3 box1.dbr:FILE box2.dbr:FILE`, with the names of `compute ssh-config`. That needs no group and no relay.
 
 The lease timer also comes back by itself. The first `compute up` on the command line says so on stderr and registers a
 check in the user's scheduler: a scheduled task on Windows, a systemd user timer on Linux, a launch agent on macOS. It

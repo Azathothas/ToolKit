@@ -29,6 +29,7 @@
   "age_seconds": null,
   "machine": null,
   "shares": null,
+  "group": null,
   "restarted": null,
   "timer": null,
   "direct_tailnet": null,

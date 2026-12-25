@@ -1890,7 +1890,7 @@
           },
           "local": {
             "type": "string",
-            "description": "Relative to --allowed-file-root. Use /."
+            "description": "Below --allowed-file-root. Use /."
           },
           "remote": {
             "type": "string"
@@ -1932,7 +1932,7 @@
           },
           "local": {
             "type": "string",
-            "description": "Relative to --allowed-file-root. Use /."
+            "description": "Below --allowed-file-root. Use /."
           },
           "force": {
             "type": "boolean"
@@ -2006,7 +2006,7 @@
     },
     {
       "name": "compute_up",
-      "description": "Create a lease: a draft on a compute configuration with a guest (plain=true for none), then verify SSH routes and admission. No model turn. compute_down removes it. resume re-verifies one.",
+      "description": "Create a lease: a draft on a compute configuration with a guest, then verify SSH routes and admission. No model turn. compute_down removes it. resume re-verifies one.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2031,7 +2031,7 @@
           },
           "size": {
             "type": "string",
-            "description": "For example 4v24g53d."
+            "description": "Like 4v24g53d."
           },
           "ram_percent": {
             "type": "integer",
@@ -2070,6 +2070,10 @@
               "tailnet"
             ],
             "default": "auto"
+          },
+          "group": {
+            "type": "string",
+            "description": "ssh NAME among its leases."
           },
           "resume": {
             "type": "string",
@@ -2142,7 +2146,7 @@
     },
     {
       "name": "compute_exec",
-      "description": "Run argv in a lease over SSH. Returns exit_code, stdout and stderr (capped).",
+      "description": "Run argv in a lease over SSH. Returns exit_code, stdout, stderr (capped).",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2203,7 +2207,7 @@
           },
           "local": {
             "type": "string",
-            "description": "Relative to --allowed-file-root. Use /."
+            "description": "Below --allowed-file-root. Use /."
           },
           "remote": {
             "type": "string"
@@ -2253,7 +2257,7 @@
           },
           "local": {
             "type": "string",
-            "description": "Relative to --allowed-file-root. Use /."
+            "description": "Below --allowed-file-root. Use /."
           },
           "force": {
             "type": "boolean"
@@ -2300,7 +2304,7 @@
           },
           "ttl": {
             "type": "string",
-            "description": "For example 90m."
+            "description": "Like 90m."
           },
           "keep": {
             "type": "string",

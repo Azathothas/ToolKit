@@ -147,7 +147,16 @@ def _erase_directory(home, worker, suffix, base):
         revoke_all(parent)
         # A process that was killed while it stored one of these left its copy.
         copies = [name for name in listed(parent) if STAGED.fullmatch(name)]
-        for name in ("client", "client.pub", "known_hosts", "portal-token", "portal-session", *RECORDS, *copies):
+        for name in (
+            "client",
+            "client.pub",
+            "known_hosts",
+            "portal-token",
+            "portal-session",
+            "group-pair",
+            *RECORDS,
+            *copies,
+        ):
             parent.verify()
             try:
                 info = parent.inspect(name)

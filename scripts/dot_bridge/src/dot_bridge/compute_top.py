@@ -89,6 +89,7 @@ def machine(home, profile, handle, row, now):
         "remaining_seconds": lease["remaining_seconds"],
         "kept_until": lease["kept_until"],
         "shares": lease["shares"] or [],
+        "group": lease["group"],
         "warnings": found,
     }
 

@@ -1058,6 +1058,7 @@ PARALLEL = (
     "direct_tailnet",
     "shares",
     "shares_revision",
+    "group",
 )
 
 
@@ -1843,9 +1844,16 @@ def launch(manager, args):
         kept = None
         if (keep := getattr(args, "keep", None)) is not None:
             kept = compute_lifecycle.keep_request(None if keep is True else keep)
+        from .compute_group import arrive, free_label
+        from .compute_group import asked as asked_group
         from .direct_tailnet import asked
 
         alias = new_name(manager, args)
+        group = getattr(args, "group", None)
+        if worker is None or group:
+            group = asked_group(manager.home, group)
+        if group and alias and worker is None:
+            free_label(manager.home, group, alias)
         enrollment = getattr(args, "persistent_tailnet", None)
         if getattr(args, "plain", True):
             flags = [
@@ -1901,6 +1909,8 @@ def launch(manager, args):
                 request["alias"] = alias
             if kept is not None:
                 request["keep"] = kept
+            if group is not None:
+                request["group"] = {"name": group, "since": time.time(), "by": getattr(args, "group_by", None)}
             network = request.get("guest_options", {}).get("net")
             if asked(manager.home, getattr(args, "direct_tailnet", False), network):
                 request["direct_tailnet"] = True
@@ -1926,6 +1936,8 @@ def launch(manager, args):
         if args.resume is not None:
             joined = resume(manager, worker, args, kept, say)
             if joined is not None:
+                if group and not joined[1]:
+                    arrive(manager, worker, group, say, joined[0])
                 return joined
         with (
             compute_lifecycle.warn_during_command(manager, worker),
@@ -1964,6 +1976,8 @@ def launch(manager, args):
                 return fenced(manager, worker), 1
         publish_names(manager)
         out = derive(manager, worker, row)
+        if checked and (group := group or (row["compute"].get("group") or {}).get("name")):
+            arrive(manager, worker, group, say, out)
         return out, int(out["state"] != "ready")
     except FAILURES as exc:
         cleanup = getattr(exc, "details", {}).get("cleanup", {})

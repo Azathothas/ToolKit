@@ -1046,6 +1046,24 @@ FILES = {
         "share_door",
         "On a shared lease: keys, ends and connections of its receivers",
     ),
+    "{remote-home}/.local/state/dot-bridge-group/": FileFamily(
+        "{remote-home}/.local/state/dot-bridge-group/",
+        "Workers and cloud",
+        "group_door",
+        "On a lease in a group: its keys, the list of the others, podnet and its pair at the relay",
+    ),
+    "{remote-home}/.ssh/dot-bridge-group.conf": FileFamily(
+        "{remote-home}/.ssh/dot-bridge-group.conf",
+        "Workers and cloud",
+        "group_door",
+        "On a lease in a group: the names of the others for ssh, scp and rsync",
+    ),
+    "D/compute-ssh/{handle}.dbr/group-pair": FileFamily(
+        "D/compute-ssh/{handle}.dbr/group-pair",
+        "Workers and cloud",
+        "compute_group",
+        "What the relay asks of those who connect to this lease of a group",
+    ),
     "{remote-parent}/.dot_bridge-partial.*": FileFamily(
         "{remote-parent}/.dot_bridge-partial.*", "Workers and cloud", "env_access", "Push/write staging"
     ),

@@ -92,7 +92,17 @@ def line(view):
     return f"Shared with {view['to']} until {view['until']}: {now}{used}."
 
 
-def change(manager, worker, edit):
+def apart(member):
+    """A receiver is the same user on the machine and could read the key that opens the others of its group."""
+    if group := member.get("group"):
+        raise ConfirmedRefusal(
+            f"It is in the group {group['name']}, and a receiver could log in to the other leases there. Take it out "
+            "first: dot_bridge compute group NAME --leave.",
+            code="lease_share_in_group",
+        )
+
+
+def change(manager, worker, edit, check=None):
     """One change of the stored list under the state lock, with a new revision. Returns the stored record."""
     with state(manager, worker):
         row = manager.record(worker)
@@ -100,6 +110,8 @@ def change(manager, worker, edit):
             raise BridgeError("No active compute lease.", code=NO_ACTIVE_RECORD)
         local(manager, worker, row)
         member = row["compute"]
+        if check:
+            check(member)
         member["shares"] = json.loads(json.dumps(shares(member)))
         changed, revision = edit(member["shares"]), member.get("shares_revision", 0)
         if changed is not False:
@@ -111,21 +123,24 @@ def change(manager, worker, edit):
 # --- the machine --------------------------------------------------------------------------------------------
 
 
-def on_machine(manager, row, argv, timeout=90):
-    """Run a program as the user of the machine, inside the guest for a guest."""
+def on_machine(manager, row, argv, timeout=90, *, given="", what="its shares"):
+    """Run a program as the user of the machine, inside the guest for a guest. `given` is Python that gives it a stdin
+    (compute_group)."""
     options = {"output_bytes_cap": 65_536, "timeout_ms": timeout * 1000}
     if "guest_options" in row["compute"]:
         from .compute_guest import direct
 
-        reply = direct(manager, row, argv, **options)
+        reply = direct(manager, row, argv, given=given, **options)
     else:
+        if given:
+            argv = [*argv[:-1], given + argv[-1]]
         reply = manager.service.execute(row["environment_id"], argv, cwd="/tmp", **options)
     if reply.get("exit_code") is None:
         raise BridgeError("The lease is busy and did not answer in time.", code="cloud_env_busy")
     if reply["exit_code"] != 0:
         why = stderr_detail(reply.get("stderr"))
         raise BridgeError(
-            "The lease could not bring its shares in line. " + (why or "It needs python3 and an OpenSSH server."),
+            f"The lease could not bring {what} in line. " + (why or "It needs python3 and an OpenSSH server."),
             code="environment_unverified",
             details={"reason": "check_unfinished"},
         )
@@ -285,6 +300,7 @@ def share(manager, lease, to, *, duration=None, key=None, folder=None, name=None
             raise BridgeError("No active compute lease.", code=NO_ACTIVE_RECORD)
         check_row(manager, worker, row)
         member = row["compute"]
+        apart(member)
         guest = "guest_options" in member
         if tailnet and not (guest and (member.get("guest_node") or {}).get("node_sha")):
             raise ConfirmedRefusal(
@@ -322,7 +338,7 @@ def share(manager, lease, to, *, duration=None, key=None, folder=None, name=None
             }
 
         new = not (before and is_open(before))
-        change(manager, worker, store)
+        change(manager, worker, store, apart)
         stored = True
         row = sync(manager, worker)
         entry = row["compute"]["shares"][to]

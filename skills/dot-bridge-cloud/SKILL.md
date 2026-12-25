@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=f9aed148a82e10dbc73ffede91c3813dfba318c93475242da70fcb096f685d50 -->
+<!-- bridge-sha256: PinnedSha256=9ac44ddc83cc4b2562d365cd51059ab7124c35a3e3bfbeed7324e91d4b3cfe8a -->
 
 # dot-bridge-cloud
 
@@ -44,8 +44,7 @@ Ask for `agent_spawn(name="review", prompt="Print the hostname", environment="ma
 Use Dot credits. Check the route. Wait for the first turn.
 
 The first container Dot worker creates the private configuration `dot-bridge cloud worker` at the service.
-It stays there until you delete it with `dot_bridge cloudenv delete NAME`.
-The receipt says so in `creates_configuration`.
+It stays there. Only the web page of the service can delete it. The receipt says so in `creates_configuration`.
 
 inputs_ready covers file staging only. It can be true before startup when you send no files. Before execution, check agent_list. Wait for exec_ready=true and inputs_ready=true.
 
@@ -80,15 +79,6 @@ Check Docker storage with `dot_bridge env info --worker HANDLE --docker`.
 
 For direct commands, try `dot_bridge env start --draft`. A draft slot may be free.
 Use `dot_bridge cloudenv pool add 1` only if you want another configuration. It stays until you delete it.
-
-`dot_bridge cloudenv pool update --dry-run` shows which numbered configurations have an older setup.
-Without `--dry-run` it updates them one after the other, 80 to 140 seconds each.
-Press Ctrl+C to stop. Run it again to go on.
-Without a name it takes the configurations that this profile made or selected. `--all` takes every one that you own.
-Releases before this one cannot use an updated configuration.
-
-`dot_bridge cloudenv delete NAME` deletes a configuration for good and asks first.
-One with a draft, a lease or a selection stays. Then the command deletes none.
 
 A worker can keep its container for follow-ups.
 A batch assignment can release its container once the bridge verifies its outputs.
@@ -558,7 +548,7 @@ dot_bridge compute up dev --ttl 2h --json
 | `[NAME]` | `optional` | `A name for the lease, for example dev. Every compute command takes it, and ssh takes dev.dbr.` |
 | `--config, --config-name CONFIG_NAME` | `optional` | `Exact owned configuration name. Default: the first one of this profile without a lease.` |
 | `--name NAME` | `optional` | `The same as NAME.` |
-| `--add-configuration` | `optional` | `If no configuration is free, create one more and prepare its image. Bridge limit (fixed): 30 minutes. A configuration stays until you delete it with dot_bridge cloudenv delete.` |
+| `--add-configuration` | `optional` | `If no configuration is free, create one more and prepare its image. Bridge limit (fixed): 30 minutes. This program cannot delete a configuration: it stays until you delete it in the settings of the service.` |
 | `--net {passt,podnet}` | `optional` | `UML guest network (default: podnet, with automatic passt fallback).` |
 | `--size SIZE` | `optional` | `Explicit UML allocation such as 4v24g53d.` |
 | `--ram-percent {80,90}` | `optional` | `UML guest RAM share (default: 80).` |
@@ -571,6 +561,7 @@ dot_bridge compute up dev --ttl 2h --json
 | `--keep [DURATION]` | `optional` | `Renew the lease for this long, for example 48h. Without a value: until compute keep --off.` |
 | `--output OUTPUT` | `optional, repeatable` | `Workspace-relative checkpoint output. Repeat for multiple paths.` |
 | `--route {auto,portal,tailnet}` | `optional, default auto` | `Preferred SSH route.` |
+| `--group TEAM` | `optional` | `Let the leases of this group reach each other by name with ssh, scp and rsync, also while this PC is off. Default: dot_bridge.compute.group of the profile. none: no group.` |
 | `--resume HANDLE` | `optional` | `Verify an existing compute allocation again.` |
 | `--no-autostart` | `optional` | `Never let the scheduler of this PC start the lease timer after a sign-in or a crash. Holds for this profile until compute autostart enable.` |
 
@@ -788,6 +779,20 @@ dot_bridge compute share HANDLE --to bob --for 8h --json
 | `--out DIR` | `optional` | `The folder for the receiver (default: dot-bridge-shares/WHO in your home).` |
 | `--tailnet` | `optional` | `For a receiver on another PC of your tailnet. Needs a guest that has joined the tailnet.` |
 | `--off` | `optional` | `Take it back now, with all connections and programs of the receiver.` |
+
+### compute group
+
+`Let leases reach each other by name with ssh, scp and rsync, also while this PC is off.`
+
+```sh
+dot_bridge compute group HANDLE --join team --json
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `[NAME ...]` | `optional` | `Names or handles of leases.` |
+| `--join TEAM` | `at most one in group 1` | `Take the leases into this group. The first one makes it.` |
+| `--leave` | `at most one in group 1` | `Take the leases out of their group.` |
 
 ### compute grow
 
@@ -1189,7 +1194,7 @@ dot_bridge tailnet scp --worker NAME -- input.txt :/workspace/input.txt
 
 ### cloudenv
 
-`Manage worker configurations, including offline and numbered configurations. Inspect local sources in scripts/dot_bridge/cloud_worker/.`
+`Manage worker configurations, including offline and numbered configurations. Inspect local sources in scripts/dot_bridge/cloud_worker/. This CLI never deletes configurations.`
 
 ```sh
 dot_bridge cloudenv --help
@@ -1205,7 +1210,7 @@ dot_bridge cloudenv list --json
 
 ### cloudenv pool
 
-`Add numbered worker configurations or update their setup. Use cloudenv select default to clear a selection and cloudenv delete to remove a configuration.`
+`Create N numbered worker configurations, each with its own draft slot. This CLI never deletes configurations. Use cloudenv select default to clear a selection and env stop to release a lease.`
 
 ```sh
 dot_bridge cloudenv pool --help
@@ -1213,7 +1218,7 @@ dot_bridge cloudenv pool --help
 
 ### cloudenv pool add
 
-`Create N numbered worker configurations, each with its own draft slot. They stay until you delete them with cloudenv delete. Use env stop to release a lease.`
+`Create N numbered worker configurations, each with its own draft slot. This CLI never deletes configurations. Use cloudenv select default to clear a selection and env stop to release a lease.`
 
 ```sh
 dot_bridge cloudenv pool add 1
@@ -1222,36 +1227,6 @@ dot_bridge cloudenv pool add 1
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `N` | `required` | `Number of configurations to add.` |
-
-### cloudenv pool update
-
-`Give numbered worker configurations the setup of this version, one after the other. Each one takes 80 to 140 seconds. A configuration with a draft or with a setup of an unknown version is left alone. Run it again after a break. Earlier releases cannot use an updated configuration.`
-
-```sh
-dot_bridge cloudenv pool update --dry-run
-```
-
-| Usage | Requirement and default | Purpose |
-| --- | --- | --- |
-| `--timeout TIMEOUT` | `optional, default 1800.0` | `Maximum seconds for configuration and publication.` |
-| `[NAME ...]` | `optional` | `Only these. Without a name, those that this profile made or selected.` |
-| `--all` | `optional` | `Every numbered configuration that you own, also those of other profiles and computers.` |
-| `--dry-run` | `optional` | `Show what the update would do. Change nothing.` |
-
-### cloudenv delete
-
-`Delete worker configurations that you own for good. One that has a draft, a lease or a selection stays, and then none is deleted.`
-
-```sh
-dot_bridge cloudenv delete 'dot-bridge vm-pool 2' --dry-run
-```
-
-| Usage | Requirement and default | Purpose |
-| --- | --- | --- |
-| `NAME ...` | `required` | `The full name, such as 'dot-bridge vm-pool 2'.` |
-| `--default-configuration` | `optional` | `Allow the name of the default worker configuration.` |
-| `--dry-run` | `optional` | `Show what would be deleted. Delete nothing.` |
-| `--yes` | `optional` | `Delete without a question.` |
 
 ### cloudenv show
 
@@ -1385,7 +1360,7 @@ Check availability for `lease, verbose, yes`.
 
 ### compute_exec
 
-`Run argv in a lease over SSH. Returns exit_code, stdout and stderr (capped).`
+`Run argv in a lease over SSH. Returns exit_code, stdout, stderr (capped).`
 
 `compute_exec({"argv": ["uname", "-a"], "lease": "HANDLE"})`
 
@@ -1455,13 +1430,13 @@ Check availability for `lease, verbose`.
 
 ### compute_up
 
-`Create a lease: a draft on a compute configuration with a guest (plain=true for none), then verify SSH routes and admission. No model turn. compute_down removes it. resume re-verifies one.`
+`Create a lease: a draft on a compute configuration with a guest, then verify SSH routes and admission. No model turn. compute_down removes it. resume re-verifies one.`
 
 `compute_up({"ttl": "2h"})`
 
 Required inputs are `none`.
 
-Check availability for `config, keep, name, net, outputs, plain, ram_percent, resume, route, size, tailnet, ttl, verbose`.
+Check availability for `config, group, keep, name, net, outputs, plain, ram_percent, resume, route, size, tailnet, ttl, verbose`.
 
 ### env_exec
 
