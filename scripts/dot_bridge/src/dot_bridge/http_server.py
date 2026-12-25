@@ -41,15 +41,13 @@ import time
 import urllib.parse
 import zlib
 from collections.abc import Callable
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-
-from filelock import Timeout
 
 from . import (
     __version__,
@@ -415,24 +413,6 @@ def _status_for(exc: BaseException) -> int:
     if exc_status == 504 or "timed out" in str(exc).lower():
         return 504
     return 502
-
-
-@contextmanager
-def _claim(home, key):
-    """Claim a receipt. Requests share a fixed set of lock files, so the owner can be unrelated work."""
-    with ExitStack() as stack:
-        try:
-            receipt = stack.enter_context(replay.claim(home, key))
-        except BridgeError as exc:
-            if not isinstance(exc.__cause__, Timeout):
-                raise
-            busy = BridgeError(
-                "Another request holds the receipt lock. The gateway sent nothing. Retry the same request.",
-                code="server_busy",
-            )
-            busy.reason, busy.retry_after = "receipt_lock", 2
-            raise busy from exc
-        yield receipt
 
 
 def _require_completed(status: Any, error: Any = None) -> None:
@@ -3189,7 +3169,7 @@ def create_http_server(
                     if not owner:
                         self._log_join(log, started)
                         return
-                    with _claim(pctx.codex_home, key) as receipt:
+                    with replay.claim(pctx.codex_home, key) as receipt:
                         # The claim may have waited for another request to publish.
                         if receipt and _account_id(bundle) != req.account_scope:
                             raise ProfileIsolationError("Account changed during retry.")
