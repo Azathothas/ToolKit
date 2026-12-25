@@ -102,7 +102,8 @@ def run_workspace_turn(client, prompt, *, dynamic_tools, tool_handler, **kwargs)
             thread_id=thread_id,
             **{
                 **kwargs,
-                "ephemeral": True,
+                # Item history verifies the final answer. The caller must ask for a thread without it.
+                "ephemeral": kwargs.get("ephemeral", False),
                 "dynamic_tools": specs,
                 "tool_handler": invoke,
                 "archive_after": False,

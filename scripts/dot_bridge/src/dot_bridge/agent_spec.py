@@ -324,7 +324,7 @@ ERROR_ALIASES = {
 
 # Only a Codex worker can choose a history-backed thread. Dot workers are always ephemeral and refuse
 # ephemeral=false, so only codex workers get this advice.
-HISTORY_ROUTE = "For new Codex worker work, use the history-backed default or ephemeral=false with workspace off."
+HISTORY_ROUTE = "For new Codex worker work, use the history-backed default or ephemeral=false."
 
 
 def error_text(code: str, model_provider: str | None = None) -> str:

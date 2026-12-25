@@ -252,7 +252,7 @@ def specs(spec, handler, *, allow_codex_credits=False, max_wait=spec_mod.DEFAULT
     ephemeral = {"type": "boolean", "default": True}
     member_ephemeral = ephemeral
     if allow_codex_credits:
-        ephemeral = {**BOOL, "description": "Default true unless Codex worker, callbacks off"}
+        ephemeral = {**BOOL, "description": "Default true unless Codex worker"}
         member_ephemeral = BOOL
     window = WINDOW
     if not allow_codex_credits:
@@ -3886,7 +3886,7 @@ class AgentTeam:
                 timeout = spec_mod.SPAWN_TIMEOUT_DEFAULT_S
             payload["assignments"] = [dict(a) for a in args.get("assignments", [])]
             old_default = current is not None and "ephemeral_helpers" not in current
-            default = payload["backend"] != "codex" or payload["workspace"] != "off" or old_default
+            default = payload["backend"] != "codex" or old_default
             for settings in [payload, *payload["assignments"]]:
                 settings.setdefault("ephemeral", payload.get("ephemeral", default))
                 if "effort" in settings:
@@ -9824,11 +9824,8 @@ class AgentTeam:
                 if self.default_effort and "effort" not in args:
                     args = {**args, "effort": self.default_effort}
                     effort_source = "server default"
-                if args.get("ephemeral") is False or any(a.get("ephemeral") is False for a in tasks):
-                    if backend == "dots":
-                        raise ValidationError(EPHEMERAL_REFUSAL)
-                    if root is not None:
-                        raise ValidationError("Local file callbacks require ephemeral=true.")
+                if backend == "dots" and any(a.get("ephemeral") is False for a in (args, *tasks)):
+                    raise ValidationError(EPHEMERAL_REFUSAL)
                 if backend == "dots":
                     home = self.root.parent.parent
 
@@ -10219,7 +10216,7 @@ class AgentTeam:
                     row["ephemeral_helpers"] = [
                         item["name"]
                         for item in args.get("assignments") or [args]
-                        if row["workspace"] != "off" or item.get("ephemeral", args.get("ephemeral", False))
+                        if item.get("ephemeral", args.get("ephemeral", False))
                     ]
                 if substitution:
                     row["substitutions"] = {"1": substitution}

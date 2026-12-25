@@ -99,6 +99,8 @@ PUBLIC_ERROR_TEXT: dict[str, str] = {
     "room_busy": "The Dot room is busy with another turn. Retry after it finishes.",
     "room_send_uncertain": "The room message could not be confirmed. Retry with the same idempotency key.",
     "invalid_tool_call": "Invalid client tool request.",
+    "stream_lost": "The delegated turn ran, but its final answer could not be verified. Do not submit it again before "
+    "you check its effects. Omit ephemeral for new work.",
     "internal_error": "The delegation failed unexpectedly. Retry, and check the bridge log if it repeats.",
 }
 _SAFE_MESSAGE_ERRORS = ("validation_error", "delegation_error", "unknown_id")
