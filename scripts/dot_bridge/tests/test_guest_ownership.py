@@ -156,12 +156,13 @@ def test_the_hostname_and_the_login_keys_are_the_users(tmp_path, monkeypatch):
     assert guest_up.identity() == {"host_key": key, "machine_id": "b" * 32, "name": "allocated"}
 
 
-def test_a_guest_without_python_is_not_refused(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("curl", [True, False])
+def test_a_guest_without_python_is_not_refused(tmp_path, monkeypatch, capsys, curl):
     commands = []
 
     def ssh(command, **kwargs):
         commands.append(command)
-        if command.startswith("/usr/bin/python3 -I"):
+        if command.startswith("/usr/bin/python3 -I") or (not curl and "exec curl" in command):
             raise subprocess.CalledProcessError(127, "ssh", stderr=b"not found")
 
     monkeypatch.setitem(sys.modules, "trust", trust)
@@ -176,8 +177,22 @@ def test_a_guest_without_python_is_not_refused(tmp_path, monkeypatch, capsys):
         (tmp_path / name).write_text(line)
     monkeypatch.setattr(guest_up, "ssh", lambda c, **kw: NS(stdout="x") if c.startswith("ss ") else ssh(c, **kw))
     assert guest_up.check_guest("passt", {"ca_sha256": "c" * 64}, observed={"name": "g"})["network"] == "passt"
-    assert "python3 is missing" in capsys.readouterr().err
+    said = capsys.readouterr().err
+    assert "python3 is missing" in said and ("HTTPS was not checked" in said) is not curl
     assert "exec curl" in commands[-1] and commands[-1].endswith("https://pypi.org/simple/pip/")
+
+
+@pytest.mark.parametrize("code,ends", [(127, False), (1, True)])
+def test_only_a_failed_probe_takes_a_guest_off_its_router(monkeypatch, code, ends):
+    """`up`, which the lease timer uses, kills the guest on PodnetUnavailable and starts it on passt."""
+    monkeypatch.setitem(sys.modules, "trust", trust)
+    monkeypatch.setitem(guest_up.PERIODIC, "on", True)
+    monkeypatch.setattr(guest_up, "ssh", Mock(side_effect=subprocess.CalledProcessError(code, "ssh", stderr=b"")))
+    if ends:
+        with pytest.raises(guest_up.PodnetUnavailable):
+            guest_up.egress("podnet")
+    else:
+        guest_up.egress("podnet")
 
 
 @pytest.mark.parametrize("status,code", [(200, 0), (503, 1), (None, 1)])

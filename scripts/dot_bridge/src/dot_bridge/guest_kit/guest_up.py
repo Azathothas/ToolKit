@@ -601,6 +601,10 @@ def egress(network):
             timeout=30,
         )
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+        if isinstance(exc, subprocess.CalledProcessError) and exc.returncode == 127:
+            # The user removed both programs. That says nothing about the router, and no other network can do better.
+            print("guest-up: python3 and curl are missing in the guest: its HTTPS was not checked", file=sys.stderr)
+            return
         egress_failure(network, exc)
 
 
