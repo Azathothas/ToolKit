@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close Dot workers or opt-in Codex workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=6a7e6def3f175a37bb21c0ace9b6ee8e2e4684ac04d331adaa6376ec4ff7dc43 -->
+<!-- bridge-sha256: PinnedSha256=64f509c69c2c7353873913d5874f8fb0f32503d6f352202a2b7999657fafba7c -->
 
 # dot-bridge
 
@@ -638,9 +638,9 @@ For managed work, `exec_ready` marks the run phase. Release clears readiness. Ch
 
 Filter `agent_list` by `name` and `generation_id`. A mismatched generation returns no rows. Use `current=true` for compact rows from this session and orphans outside cleanup. Set `mine=true` to restrict results to this session.
 
-Managed rows give a pinned list call for age and activity. Compact text preserves the recovery decision. Use `detail_call` for a pinned inspection. Check `queue_reason`, `queue_position` and `queued_s` for the cause, place and elapsed seconds. `queue_holder` names the worker in the container slot, its age and state, and the call that frees it.
+Managed rows give a pinned list call for age and activity. Compact text preserves the recovery decision. Use `detail_call` for a pinned inspection. Check `queue_reason`, `queue_position` and `queued_s` for the cause, place and elapsed seconds. `queue_holder` names the worker in the container slot, its age and state, and the step that frees it.
 
-A finished worker keeps its container for follow-ups until other work needs the slot. An unread answer does not hold the slot. Uncaptured files hold it for ten minutes.
+A finished worker keeps its container for follow-ups until other work needs the slot. An unread answer does not hold the slot. Uncaptured files or a turn with an unknown end hold it for ten minutes.
 
 Check `assignment_status` for each worker's phase and `queue_estimate_s`. Check `limits.fork_concurrency` and `limits.fork_scope` in `agent_capabilities`. Processes share two fork slots per profile by default. Set `DOT_BRIDGE_FORK_CONCURRENCY` from 1 through 8.
 

@@ -2557,7 +2557,7 @@
   "sources": {
     "claim agents.__init__": "5Av/7GtpaXuN9y6orCq+IopNTxY32clYfyWTGFecyt8=",
     "claim agents._call": "nlNdAfoWw1N8NRpKfTXM//9oFAYtebWqN6zDLFU/CEE=",
-    "claim agents._dispatch": "bDmUdqfpVJ/uBWKYY6QFXMcRD4KuVLXg7kEfo7M7YKE=",
+    "claim agents._dispatch": "8fZ/SK2MCaubYOXyB7m9BEEXQzusT/Rq5iHI8btG4qg=",
     "claim gateway.run_gateway_command": "8ZW33t2p/zEtwj1yLKF0E9cSzZEmYGroQECZq/J34Hw=",
     "claim http_server._delete_session": "K8+PhutGpnQ73aTL2sjUDpWd3u7w2NPOHF6bMDnYeZ4=",
     "claim http_server._do_get_inner": "LaNMaVXx5tZTG9SbpzamRyEwAm2ucjEo4vhaBzlQ2po=",
@@ -2612,7 +2612,7 @@
     "scripts/dot_bridge/src/dot_bridge/agent_spec.py names": "FRC5pU8VWfIMkB/uYP1AbFLDeBgVjg8V1AJYXa4fkw0=",
     "scripts/dot_bridge/src/dot_bridge/agent_spec.py state": "sBtTl3EGcEurdOQfRFwKZsVcjIgyBXbdL1pjylveid8=",
     "scripts/dot_bridge/src/dot_bridge/agents.py environment": "1fpFZ78UeJfKEOJTMHL75WJCSxmqY93MExmXklJRMPo=",
-    "scripts/dot_bridge/src/dot_bridge/agents.py errors": "4CvgTqRTdclTnkhyE6juf6tsgKZlR2Unub3vhcUp3/w=",
+    "scripts/dot_bridge/src/dot_bridge/agents.py errors": "V/CKNlsKpsxkXNDjVeCng18ZbInKPOux7Bz5s2r1dU0=",
     "scripts/dot_bridge/src/dot_bridge/agents.py names": "utiZCW2Leebq9TlhxX0BZlaprjoeCW0RuLmqDSOX8/U=",
     "scripts/dot_bridge/src/dot_bridge/agents.py state": "aYrUwFxpjshhBYioHn9C9ziMOmKBnbkxaN0b+MKQBzY=",
     "scripts/dot_bridge/src/dot_bridge/analytics.py environment": "XOTEpyRjYl5B6mw8Zp7qy5ffb7rGxdTC5ZcoPxyHyH0=",
