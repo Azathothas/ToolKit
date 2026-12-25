@@ -122,12 +122,17 @@ def probe(port, key):
 
 # The container's PID 1 never reaps, and at about 32,000 processes the host cannot start another one. This parent
 # of sshd adopts what sessions and detached jobs leave behind and reaps it. It ends after its last descendant.
+# Its own process name and the ignored SIGTERM keep a user's `pkill python3` away from it. `compute status` reads
+# the name, which is set only while it reaps. A handler, not SIG_IGN: sshd would inherit that.
 REAPER = """
-import os,subprocess,sys
+import os,signal,subprocess,sys
+signal.signal(signal.SIGTERM,lambda *_:None)
 try:
     import ctypes
-    if ctypes.CDLL(None,use_errno=True).prctl(36,1,0,0,0):
+    libc=ctypes.CDLL(None,use_errno=True)
+    if libc.prctl(36,1,0,0,0):
         raise OSError(ctypes.get_errno(),"PR_SET_CHILD_SUBREAPER")
+    libc.prctl(15,b"dbr-reaper",0,0,0)
 except (ImportError,OSError,AttributeError) as exc:
     print("Ended sessions are not reaped:",exc,file=sys.stderr,flush=True)
 daemon=subprocess.Popen(sys.argv[1:],stdin=subprocess.DEVNULL)

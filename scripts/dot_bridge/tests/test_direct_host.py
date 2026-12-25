@@ -365,6 +365,17 @@ def test_status_counts_processes_and_warns_from_sixty_percent(count, warned):
     )
 
 
+@pytest.mark.parametrize("reaped", [True, False, None])
+def test_status_says_when_nothing_reaps_ended_sessions(reaped):
+    from dot_bridge import compute_host
+
+    reply = {"exit_code": 0, "stdout": json.dumps({"count": 9, "zombies": 0, "reaped": reaped})}
+    manager = SimpleNamespace(service=SimpleNamespace(execute=lambda *a, **k: reply))
+    out = {}
+    compute_host.observe_processes(manager, {"environment_id": "env", "compute": {}}, out)
+    assert (out["processes"].get("reaped") is False) == ("detail" in out["processes"]) == (reaped is False)
+
+
 def test_a_failed_process_count_keeps_the_status():
     from dot_bridge import compute_host
 

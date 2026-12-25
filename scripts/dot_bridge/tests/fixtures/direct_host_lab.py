@@ -113,6 +113,9 @@ def check(folder, sessions):
     for option in ("BatchMode=yes", "IdentityAgent=none", f"UserKnownHostsFile={home / 'known'}"):
         ssh += ["-o", option]
     result = {"before": processes()}
+    reaper = parent_of(HANDLE)
+    result["reaper_name"] = Path(f"/proc/{reaper}/comm").read_text().strip()
+    os.kill(reaper, signal.SIGTERM)  # what `pkill -f python3` does
 
     # A session leaves a detached job, whose parent ends first, as agents do all day.
     command = "id -un; setsid -f sh -c 'sleep 0.2; true' >/dev/null 2>&1 </dev/null"
@@ -129,7 +132,7 @@ def check(folder, sessions):
     for thread in threads:
         thread.join()
     time.sleep(1.5)
-    result.update(sessions=int(sessions), failures=failures[:3], after=processes())
+    result.update(sessions=int(sessions), failures=failures[:3], after=processes(), reaped=reaped(folder))
 
     server = HTTPServer(("127.0.0.1", 0), Page)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -155,7 +158,24 @@ def check(folder, sessions):
     time.sleep(2.5)
     stat = Path(f"/proc/{parent}/stat")
     result["reaper"]["after_job"] = stat.exists() and stat.read_text().rsplit(")", 1)[1].split()[0] != "Z"
+    # A second daemon whose reaper is gone.
+    other = "env-" + "f" * 32
+    subprocess.run([*start[:-2], other, public], check=True, stdout=subprocess.DEVNULL)
+    os.kill(parent_of(other), signal.SIGKILL)
+    time.sleep(0.5)
+    result["reaped_after_kill"] = reaped(folder)
     print(json.dumps(result))
+
+
+def parent_of(handle):
+    lease = Path.home() / ".local/state/dot-bridge-cloud-worker/leases" / handle
+    pid = json.loads((lease / "listener.json").read_text())["pid"]
+    return int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[1])
+
+
+def reaped(folder):
+    program = [sys.executable, "-IB", str(Path(folder) / "processes.py")]
+    return json.loads(subprocess.check_output(program)).get("reaped")
 
 
 def attempt(worker, count, failures):

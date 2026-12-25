@@ -19,6 +19,7 @@ PROCESS_LIMIT = 32_000
 PROCESS_WARN_PERCENT = 60
 PROCESSES = """
 import json,os
+from pathlib import Path
 count=zombies=0
 for name in os.listdir("/proc"):
     if not name.isdigit(): continue
@@ -27,7 +28,15 @@ for name in os.listdir("/proc"):
     except (OSError,IndexError): continue
     count+=1
     zombies+=state=="Z"
-print(json.dumps({"count":count,"zombies":zombies}))
+reaped=None
+def stat(pid): return Path("/proc",str(pid),"stat").read_text()
+for file in (Path.home()/".local/state/dot-bridge-cloud-worker/leases").glob("*/listener.json"):
+    try:
+        record=json.loads(file.read_text())
+        fields=stat(record["pid"]).rsplit(")",1)[1].split()
+        if fields[19]==record["birth"]: reaped=reaped is not False and "(dbr-reaper)" in stat(fields[1])
+    except (OSError,ValueError,KeyError,IndexError): continue
+print(json.dumps({"count":count,"zombies":zombies,"reaped":reaped}))
 """
 RELAY_SOURCES = ("main.go", "session.go", "ws_dial.go", "go.mod", "build-relay.sh", "dbrelay.sha256", "pins.tsv")
 # Attested program: (its name in the installer, the mode it is installed with).
@@ -53,6 +62,11 @@ def observe_processes(manager, row, out):
         return
     percent = 100 * count // PROCESS_LIMIT
     out["processes"] = {"count": count, "zombies": zombies, "limit": PROCESS_LIMIT, "percent": percent}
+    if seen.get("reaped") is False:
+        out["processes"].update(
+            reaped=False,
+            detail="Nothing on this host reaps ended sessions, so the count only grows. A new host does.",
+        )
     if percent >= PROCESS_WARN_PERCENT:
         warning = (
             f"{count} of about {PROCESS_LIMIT} processes are in use ({zombies} ended, not reaped). At the limit the "

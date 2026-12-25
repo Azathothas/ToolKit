@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from dot_bridge.cloud_worker_env import SOURCE_DIR
+from dot_bridge.compute_host import PROCESSES
 
 LAB = Path(__file__).parent / "fixtures/direct_host_lab.py"
 SESSIONS = int(os.environ.get("DOT_BRIDGE_TEST_SESSIONS", "200"))
@@ -26,6 +27,7 @@ def seen(tmp_path_factory):
     folder = tmp_path_factory.mktemp("lab")
     for name in ("lease-sshd.py", "lease-sshd.conf"):
         shutil.copy(SOURCE_DIR / name, folder)
+    (folder / "processes.py").write_text(PROCESSES)
     # The system Python, as on a lease.
     argv = ["/usr/bin/python3", "-IB", str(LAB), str(folder), str(SESSIONS)]
     done = subprocess.run(argv, capture_output=True, text=True, timeout=60 + SESSIONS)
@@ -37,6 +39,12 @@ def seen(tmp_path_factory):
 def test_sessions_and_detached_jobs_leave_no_zombies(seen):
     assert not seen["failures"]
     assert seen["after"]["zombies"] <= 5 and seen["after"]["count"] <= seen["before"]["count"] + 5, seen
+
+
+def test_a_users_pkill_does_not_end_the_reaping_and_status_sees_when_it_ends(seen):
+    # The lab sent SIGTERM to the reaper before the sessions above.
+    assert seen["reaper_name"] == "dbr-reaper"
+    assert (seen["reaped"], seen["reaped_after_kill"]) == (True, False)
 
 
 def test_the_reaper_outlives_the_daemon_only_for_running_jobs(seen):
