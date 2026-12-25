@@ -9,6 +9,7 @@ import sys
 import time
 
 from .compute_draft import grant_ended, reply_lost
+from .compute_errors import printable
 from .compute_host import PROCESS_LIMIT, PROCESS_WARN_PERCENT
 
 OBSERVE_S = 240
@@ -118,11 +119,10 @@ def look(manager, row):
         facts["load"] = [number(100 * value) / 100 for value in (one, five)]
     if seen.get("memory_largest"):
         name, size = seen["memory_largest"]
-        # A program can give itself any name, and this one is shown in a terminal.
-        facts["memory_largest"] = [re.sub(r"[^ -~]", "?", str(name)[:40]), number(size)]
+        facts["memory_largest"] = [printable(str(name)[:40]), number(size)]
     return {
         **facts,
-        "kernel": str(seen["kernel"])[:80],
+        "kernel": printable(str(seen["kernel"])[:80]),
         "boot": str(seen.get("boot") or "")[:36],
         "grows": seen.get("grows") is True,
         "portal": seen["portal"] is True,

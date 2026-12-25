@@ -303,3 +303,24 @@ def test_a_job_that_was_started_with_sudo_ends_too(tmp_path):
         for one in (job, other):
             one.kill()
             one.wait()
+
+
+@pytest.mark.parametrize("name", ["x", "1-2", "a-b-c", "1-2-3-4"])
+def test_senseless_files_of_one_receiver_hold_back_no_end(machine, name):
+    """bob can write into the folder of the doors. That keeps neither his end nor the one of another receiver."""
+    machine.apply({A: machine.door("bob"), B: machine.door("eve")})
+    job = machine.ssh(A, "bob", "setsid sleep 303 >/dev/null 2>&1 & echo $!")
+    (machine.top / A / "run" / f"{name}.log").touch()
+    (machine.top / A / "listener").write_text(name)
+    out = machine.apply({B: machine.door("eve")})
+    assert list(out["shares"]) == [B] and not (machine.top / A).exists(), out
+    assert until(lambda: not running(int(job.stdout)))
+
+
+@pytest.mark.parametrize("written", ["9" * 4300, "9" * 5000, str(2**60), "x", "", "-7"])
+def test_a_senseless_revision_is_none(machine, written):
+    machine.apply({A: machine.door("bob")})
+    (machine.top / "revision").write_text(written)
+    out = machine.apply({})
+    assert "older" not in out and not (machine.top / A).exists()
+    assert machine.apply({A: machine.door("bob")}, rev=1) == {"older": 2}  # The order of the lists still counts.

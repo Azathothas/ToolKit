@@ -12,7 +12,7 @@ from test_lease_locks import live  # noqa: F401
 from test_lease_repair import machine  # noqa: F401
 from test_machine_report import GB, GIB, SEEN, listing, watched
 
-from dot_bridge import cli, compute_guest, compute_machine, compute_top, slot_holders
+from dot_bridge import cli, compute_errors, compute_guest, compute_machine, compute_top, slot_holders
 from dot_bridge import compute_draft as draft
 from dot_bridge import compute_lifecycle as lifecycle
 from dot_bridge import compute_session as session
@@ -437,3 +437,16 @@ def test_the_growth_of_the_disk_is_never_that_of_a_moment():
         windows.append(seen["at"] - seen["earlier"]["at"] if "earlier" in seen else 0)
         last = seen
     assert not told and min(windows[4:]) >= 240 and max(windows) <= compute_machine.TREND_S
+
+
+def test_no_word_of_a_machine_reaches_the_terminal_as_a_command(machine, monkeypatch, capsys):  # noqa: F811
+    """A terminal takes some bytes for orders, for example to fill the clipboard, and a new line makes a false row."""
+    wild = "7.4\x1b]52;c;ZXZpbA==\x07\x1b[2J\nfake  running\u202e"
+    watched(machine.m, monkeypatch, **{**FULL, "kernel": wild, "memory_largest": [wild, 5]})
+    machine.visit()
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True, raising=False)
+    for argv in (["ls", "--offline"], ["top"]):
+        cli.main(["--codex-home", str(machine.m.home), "compute", *argv])
+        said = capsys.readouterr().out
+        assert not set("\x1b\x07\u202e") & set(said) and "\nfake" not in said, argv
+    assert compute_errors.stderr_detail(b"bad \x1b[2J\x07 thing \xc3\xa9") == "bad ?[2J? thing \u00e9"

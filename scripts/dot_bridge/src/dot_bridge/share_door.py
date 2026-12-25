@@ -86,9 +86,9 @@ def birth(pid):
 
 
 def alive(note):
-    """`note` is SECONDS-PID-BIRTH, the name of the log of a connection."""
-    _, pid, born = note.split("-")
-    return birth(pid) == born
+    """`note` is SECONDS-PID-BIRTH, the name of the log of a connection. A receiver can write there too."""
+    parts = note.split("-")
+    return len(parts) == 3 and parts[1].isdecimal() and birth(parts[1]) == parts[2]
 
 
 def descendants(pids):
@@ -227,6 +227,12 @@ def listen(ident, fd):
 # --- the owner's list ---------------------------------------------------------------------------------------
 
 
+def revision(path):
+    """The number of the last list. One that no owner reached is none: it would keep out every list to come."""
+    text = read(path).strip()
+    return int(text) if text.isdecimal() and len(text) < 16 else 0
+
+
 def tailnet(port, *target):
     program = Path.home() / ".dtn/bin/tailscale"
     argv = [str(program), "serve", *(["--bg"] if target else []), f"--tcp={port}", *(target or ["off"])]
@@ -315,7 +321,7 @@ def apply(spec):
     top.chmod(0o700)
     with (top / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        if (known := int(read(top / "revision") or 0)) > spec["revision"]:
+        if (known := revision(top / "revision")) > spec["revision"]:
             return {"older": known}  # A newer list of the owner was here first.
         write(top / "revision", str(spec["revision"]))
         write(top / "door.py", source())
@@ -324,13 +330,13 @@ def apply(spec):
             if folder.is_dir() and folder.name not in spec["shares"]:
                 try:
                     out["ended"] += close(folder)
-                except OSError as exc:  # One that cannot be removed holds back no other.
+                except Exception as exc:  # noqa: BLE001 - one that cannot be removed holds back no other
                     out["failed"][folder.name] = f"{type(exc).__name__}: {exc}"[:200]
         for ident, share in spec["shares"].items():
             try:
                 open_share(top / ident, share)
                 out["shares"][ident] = state(top / ident)
-            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            except Exception as exc:  # noqa: BLE001
                 out["failed"][ident] = f"{type(exc).__name__}: {exc}"[:200]
         return out
 

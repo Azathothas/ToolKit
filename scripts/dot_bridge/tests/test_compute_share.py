@@ -570,3 +570,20 @@ def test_the_words_for_the_owner_and_the_receiver_name_what_is_no_wall(owner, mo
     readme = (owner.folder / "README.md").read_text()
     assert "The owner can read everything" in readme and "nothing keeps\n  you apart" in readme
     assert "`ssh -L` opens a port on your computer" in readme
+
+
+@pytest.mark.parametrize("written", [10**4300 - 2, 2**80, 2**60, 41])
+def test_no_number_in_a_file_of_the_door_keeps_the_owner_from_taking_it_back(owner, written):
+    """The machine tells the revision that it has, and a receiver can write any number there."""
+    owner.run("dev", "--to", "bob")
+    owner.machine.revision = written
+    compute_share.tend(owner.m, HANDLE, owner.m.record(HANDLE))
+    assert owner.m.record(HANDLE)["compute"]["shares_revision"] <= 2**60 + 1
+    row = owner.m.record(HANDLE)
+    row["compute"]["shares"]["bob"]["seen"]["at"] = 0  # The next look of the timer meets the number.
+    owner.m._store(HANDLE, row)
+    compute_share.tend(owner.m, HANDLE, owner.m.record(HANDLE))
+    owner.run("dev", "--off")
+    with pytest.raises(BridgeError, match="not shared with bob"):
+        compute_share.permission(owner.m, HANDLE, "bob")
+    assert owner.entry()["ended"]

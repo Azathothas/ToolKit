@@ -26,7 +26,7 @@ from . import share_folder
 from .compute_draft import check_row, local, require, service_time, state
 from .compute_errors import NO_ACTIVE_RECORD, ConfirmedRefusal, stderr_detail
 from .compute_lifecycle import _refused, projection, result, utc
-from .compute_machine import OBSERVE_S, span
+from .compute_machine import OBSERVE_S, number, span
 from .errors import BridgeError
 
 DEFAULT_FOR = "24h"
@@ -157,8 +157,10 @@ def sync(manager, worker):
         argv = ["/usr/bin/python3", "-IB", "-c", PROGRAM.read_text(encoding="utf8"), "apply"]
         answer = json.loads(on_machine(manager, row, [*argv, json.dumps({"revision": revision, "shares": wanted})]))
         if answer.get("older"):
-            # Somebody changed the list meanwhile, or this PC has an old copy of its record. Its next list is newer.
-            change(manager, worker, lambda found, seen=answer["older"]: seen)
+            # Somebody changed the list meanwhile, or this PC has an old copy of its record. Its next list is newer. A
+            # number without an end would keep every later change out of the record, also the one that ends a share.
+            older = number(answer["older"])
+            change(manager, worker, lambda found, seen=older: seen)
             continue
 
         said, failed = {}, dict(answer["failed"])

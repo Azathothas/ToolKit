@@ -14,7 +14,7 @@ from . import compute_machine
 from .compute_draft import check_row, local, proof, require, state
 from .compute_errors import NO_ACTIVE_RECORD, ConfirmedRefusal, stderr_detail
 from .compute_lifecycle import _refused, projection, result
-from .compute_machine import HOST_ROOM_BYTES, amount
+from .compute_machine import HOST_ROOM_BYTES, amount, number
 from .errors import BridgeError
 
 GB = 10**9
@@ -113,7 +113,7 @@ def can_take(manager, row, name, size, at_restart):
         )
     require(code == 0, "The guest did not tell the size of its disk. " + stderr_detail(reply.get("stderr")))
     blocks, unit = reply["stdout"].split()
-    return int(blocks) * int(unit)
+    return number(int(blocks) * int(unit))
 
 
 def extend(manager, row, worker, want):
@@ -203,7 +203,7 @@ def grow(manager, lease, size, *, at_restart=False, say=lambda text: None):
         # ext4 keeps a part of the new room for itself.
         enough = max(had + (disk["bytes"] - disk["before"]) * 4 // 5, disk["bytes"] * 4 // 5)
         reply = ask_guest(manager, row, TAKE, str(enough), str(TAKE_S), timeout=TAKE_S + 480)
-        now = int(reply["stdout"].split()[-1]) if reply.get("exit_code") == 0 else had
+        now = number(reply["stdout"].split()[-1]) if reply.get("exit_code") == 0 else had
         look_again(manager, worker)
         out = {**projection(manager.home, worker, manager.record(worker)), "disk": out["disk"]}
         out["disk"].update(file_system_before_bytes=had, file_system_bytes=now)
