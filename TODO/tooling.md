@@ -8326,3 +8326,53 @@ Bridge coverage 100%: 124 commands, 270 options, 25 profile verbs, 54 tools, 70 
 - MEASURED on 2026-12-25 against the service, 8 workers at once, two alternating runs each: the last answer after 78.3 s, before 78.4 s. The longest short call took 1.8 s, before 7.9 s. 32 of 32 turns of 8 parallel conversations were right.
 - MEASURED on 2026-12-25 with the full suite on six Linux machines: 7,649 tests, 7,489 passed, 112 skipped. The other 48 need PowerShell and passed on Windows. After that run only documents changed.
 - MEASURED on 2026-12-25 on Windows: the files that need PowerShell, the files of this entry and the pool files passed.
+
+## TOOL-109. Accept the cloud configurations of every release
+
+**Source** Issue #192, found 15 minutes after 0.1.18 was published.
+**Category** tooling, **Priority** P1, **Effort** S, **Status** done
+
+---
+
+## Problem
+
+0.1.18 refused every cloud configuration that an earlier release had made. `env start --draft` did not start, cloud workers asked for `cloudenv update`, and no command could repair the configurations "dot-bridge vm-pool N".
+
+## Premise
+
+MEASURED on 2026-12-25 with the released 0.1.18 on four accounts: 1 of 56 pool configurations was usable. The setup of a container contains `cloud_worker/AGENTS.md`. One sentence in it changed for a naming rule, so the fingerprint of the setup was new for the first time since 0.1.6. The live checks before the release had used a configuration that 0.1.18 itself had made.
+
+## Approach
+
+Restore the setup of 0.1.6 to 0.1.17 byte for byte. Accept the setup of each release for drafts and cloud workers, with all other checks unchanged. Name an unknown setup in the refusal. Add a test that fails when the setup changes without an entry in the table or a declared reason.
+
+## Consumers
+
+Everybody who starts cloud containers with `env start --draft` or a cloud worker. See [Bridge installation](../docs/consumers.md).
+
+## Prove
+
+Run from `scripts/dot_bridge` in the project environment, in a disposable test home.
+
+```powershell
+.venv/Scripts/python.exe -m dot_bridge.docs --check
+.venv/Scripts/python.exe -I -B tools/naming_check.py fixtures --tree released
+.venv/Scripts/python.exe -m pytest -o addopts= -q -p no:cacheprovider tests/test_setup_recipe.py tests/test_draft_slot_refusal.py tests/test_fix26_l1.py
+```
+
+Require exit zero from every command.
+
+## Closing
+
+**Closed 2026-12-25 21:10 UTC.** Repaired and checked live on configurations of earlier releases.
+
+```text
+Bridge coverage 100%: 124 commands, 270 options, 25 profile verbs, 54 tools, 70 variants, 25 routes, 179 inputs, 253 files, 226 codes, 990 examples
+124 released fixtures verified
+144 passed, 1 skipped
+```
+
+- MEASURED live: 7 real drafts on configurations of 0.1.6 to 0.1.17, of 0.1.18 and new ones all started, and a new one also started with 0.1.17. By the check of the bridge, 53 of 53 older pool configurations of four accounts are usable again.
+- MEASURED with the full suite on six Linux machines: 7,694 tests, 7,533 passed, 113 skipped. The other 48 need PowerShell and passed on Windows.
+- MEASURED on Windows: the files that need PowerShell and the files of this entry passed.
+- MEASURED on Windows with the release gate: 2,018 tests passed and one failed. That test reads a worker record without the lock while the bridge replaces the file. Its whole file passed in the next run.
