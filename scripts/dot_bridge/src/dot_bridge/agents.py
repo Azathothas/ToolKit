@@ -95,6 +95,7 @@ RELEASE_GRACE_S = 5
 RELEASE_CAPTURE_S = 600
 # A running turn without any stream event for this long is looked up at the service once.
 SILENCE_CHECK_S = 300
+SILENCE_ENDED = "The turn ended at the service. Call agent_wait to collect it. Do not send the task again."
 # Backoff for a release that the service has not confirmed.
 RELEASE_RETRY_S = 15.0
 RELEASE_RETRY_MAX_S = 300.0
@@ -2655,6 +2656,8 @@ class AgentTeam:
             try:
                 found = self.clients().asb._try_recover_completed_turn(thread, remote, propagate_error=True)
                 result = dict(status=found[0] if found else "unknown")
+                if found and found[0] != "running":
+                    result["suggested_action"] = SILENCE_ENDED
             except Exception as exc:
                 result = dict(status="unknown", error_code=getattr(exc, "code", type(exc).__name__))
             stream.checks[member] = last, dict(result, checked_at=_utc_now_iso())
@@ -9657,7 +9660,21 @@ class AgentTeam:
             args = dict(args)
             args.pop("force")
         with dot_limits.request(force=force):
-            result = self._call(action, args, ctx)
+            try:
+                result = self._call(action, args, ctx)
+            except Timeout as exc:
+                if action not in ("result", "capabilities") or exc.lock_file != self.lock.lock_file:
+                    raise
+                raise BridgeError(
+                    "Other sessions hold the worker registry. Repeat this call.",
+                    code="busy",
+                    details=dict(
+                        retryable=True,
+                        retry_safe=True,
+                        retry_after_s=2,
+                        next_call=dict(tool="agent_" + action, arguments=dict(args)),
+                    ),
+                ) from exc
         if callable(result):
             # Native steering does network I/O. Never hold team.lock across it.
             result = result()
