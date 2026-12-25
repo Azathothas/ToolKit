@@ -264,12 +264,19 @@ def test_a_machine_that_wrote_a_number_from_the_future_gets_the_next_list(team):
         assert (team.folder("a") / "revision").read_text() != number
 
 
-@pytest.mark.parametrize("own", ["Host *\n  User me\n", 'host = other "b"\n  HostName 192.0.2.7\n'])
+@pytest.mark.parametrize(
+    "own", ["Host *\n  User me\n", 'host = other "b"\n  HostName 192.0.2.7\n', "Host b #*\n ControlMaster no\nHost c\n"]
+)
 def test_the_settings_of_the_user_and_the_names_of_the_group_do_not_mix(team, own):
+    """An own `Host b` that leads nowhere, for example with ControlMaster alone, adds to the machine of the group."""
     worker = team.join("a")
     team.join("b")
-    (team.top / "a/.ssh/config").write_text(own)
+    (team.top / "dotfiles").write_text(own)
+    (team.top / "dotfiles").chmod(0o640)
+    (team.top / "a/.ssh/config").unlink()
+    (team.top / "a/.ssh/config").symlink_to(team.top / "dotfiles")
     compute_group.sync(team.manager, worker)
+    assert (team.top / "a/.ssh/config").is_symlink() and (team.top / "dotfiles").stat().st_mode & 0o777 == 0o640
     assert (team.top / "a/.ssh/config").read_text() == "Include dot-bridge-group.conf\n" + own
     text = (team.top / "a/.ssh/dot-bridge-group.conf").read_text()
     assert ("Host b\n" in text) == ("*" in own) and "Host a\n" in text
@@ -324,8 +331,12 @@ def test_no_secret_in_arguments_or_open_files_and_an_older_list_is_refused(team)
     assert not list((team.top / "a/.local/state/dot-bridge-cloud-worker").rglob("group-*"))
     team.rows[worker]["compute"]["group"]["revision"] = 0
     (team.folder("a") / "revision").write_text(str(int(time.time()) + 500))
-    with pytest.raises(Exception, match="newer list"):
-        compute_group.sync(team.manager, worker)
+    compute_group.sync(team.manager, worker)  # Somebody on the machine wrote that. It holds no list back.
+    assert team.rows[worker]["compute"]["group"]["revision"] == int((team.folder("a") / "revision").read_text())
+    (team.folder("a") / "revision").write_text(str(team.rows[worker]["compute"]["group"]["revision"] + 900_000))
+    program = team.folder("a") / "group_door.py"
+    compute_group.sync(team.manager, worker)
+    assert program.exists() and "b" in json.loads((team.folder("a") / "pairs").read_text())
 
 
 def test_a_guest_starts_its_door_by_itself(team, tmp_path):

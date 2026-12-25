@@ -39,7 +39,7 @@ SYSTEMD = Path("/run/systemd/system")
 CONFIG_LINE = b"Include dot-bridge-group.conf\n"
 LEAD_S = 3600  # A pair with less time than this is replaced at a look.
 READY_S = 20
-CONNECTIONS = 32
+CONNECTIONS = 64  # The node of podnet beta.29 takes 16, so that one counts.
 UNREACHED = 69  # EX_UNAVAILABLE, also of podnet: no session was opened, and nothing of ssh was read.
 TRY_S = 12  # So long can the other machine be away for a moment, for example because its door starts again.
 CLOSE_S = 10  # So long can podnet take to end its session after ssh has ended.
@@ -243,7 +243,7 @@ def key(name):
 
 def ssh_config(text):
     """At the start of the user's own file, so that no `Host *` there takes the user or the pinned host key from a
-    machine of the group. A name that the user's file has already stays the user's. Without a text: take it out."""
+    machine of the group. A name that leads somewhere in the user's file stays the user's. Without a text: out with it."""
     folder = Path.home() / ".ssh"
     folder.mkdir(mode=0o700, exist_ok=True)
     config, own = folder / "config", folder / "dot-bridge-group.conf"
@@ -252,13 +252,20 @@ def ssh_config(text):
     if text is None:
         door.clear(own)
     else:
-        lines = re.findall(r"^\s*Host[\s=]+(.*)", users.decode(errors="replace"), re.M | re.I)
+        blocks = re.split(r"^\s*(?=(?:Host|Match)[\s=])", users.decode(errors="replace"), flags=re.M | re.I)
+        ways = [one for one in blocks if re.search(r"^\s*(HostName|ProxyCommand|ProxyJump)[\s=]", one, re.M | re.I)]
+        lines = [found[1] for one in ways if (found := re.match(r"Host[\s=]+(.*)", one, re.I))]
         taken = {name.strip('"') for line in lines for name in line.split()}
         parts = re.split(r"^(?=# machine )", text, flags=re.M)
         door.write(own, "".join(part for part in parts if taken.isdisjoint(part.split()[2:3])))
     new = users if text is None else CONFIG_LINE + users
-    if new != old:
-        config.write_bytes(new)
+    if new != old:  # In one step, also through a link: a full disk must not cost the user this file.
+        place = config.resolve()
+        stage = place.with_name(".dot-bridge-config")
+        stage.write_bytes(new)
+        if config.exists():
+            shutil.copymode(place, stage)
+        os.replace(stage, place)
 
 
 def apply(spec):
@@ -346,7 +353,8 @@ def dial(name):
     def stop(number, _):
         """ssh has ended, and podnet sees that on its stdin. A session that is cut before podnet has ended it keeps its
         place at the other machine for 10 minutes, and after 40 of them nobody comes in there."""
-        os.close(2)  # Who reads the output of ssh waits for its end.
+        with contextlib.suppress(OSError):  # A second signal finds it closed.
+            os.close(2)  # Who reads the output of ssh waits for its end.
         if child is not None:
             if number != signal.SIGTERM:
                 with contextlib.suppress(subprocess.TimeoutExpired):

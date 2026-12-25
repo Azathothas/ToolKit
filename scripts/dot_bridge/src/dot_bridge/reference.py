@@ -2343,14 +2343,15 @@ What works while this PC is off or asleep, and what waits for it:
 
 A lease keeps its name and its keys over a restart. A new lease with the name of an ended one takes its place. A lease
 that ends or leaves is taken out of the lists of the others, and its sessions there end. While this PC is off, nobody is
-taken out. A name that `~/.ssh/config` of a lease has already stays there what it was.
+taken out. If `~/.ssh/config` of a lease has a name already, with a `HostName` or a proxy of its own, the name stays
+there what it was.
 
 **Whoever controls one lease of a group controls all of them.** The key opens a shell on each, with sudo in a guest, and
 with it everything that is there. It opens no port forwarding, no way to this PC, no sign-in and no lease outside of the
 group. So use one group for work that you trust alike. No lease is in a group unless you ask, and a lease in a group
 cannot be shared with `compute share`: the receiver could use its key. After a share has ended, a lease can join, but
-what the receiver left there can use the group too. If somebody else controlled a lease, `--leave` is not enough, because
-the keys of the others were open to that person. End all leases of the group then.
+what the receiver left there can use the group too. If somebody else controlled a lease, `--leave` is not enough,
+because the keys of the others were open to that person. End all leases of the group then.
 
 A lease takes 16 connections at a time this way. `ControlMaster` of OpenSSH puts several sessions into one connection.
 If the relay does not answer, ssh says so after 12 to 20 seconds and names the slower way through this PC:

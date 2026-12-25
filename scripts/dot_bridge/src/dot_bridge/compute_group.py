@@ -32,6 +32,7 @@ NAME = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?")
 NONE = "none"
 LOOK_S, RETRY_S = 240, 60
 UNREAD_S = 600  # So long do the machines of a profile whose records cannot be read stay in the list.
+AHEAD = 10**6  # As in share_door, which runs on Linux only.
 SEND_S = 240  # The first time a machine downloads podnet.
 PAIR = "group-pair"  # In the private key folder of the lease.
 FAILURES = (Exception,)
@@ -258,7 +259,7 @@ def heard(manager, worker, said, name, number=None, **told):
     return row
 
 
-def sync(manager, worker):
+def sync(manager, worker, again=False):
     """Bring one machine in line with the list. A list that was read later has a higher number."""
     crew = {}
 
@@ -275,11 +276,14 @@ def sync(manager, worker):
     note, label = row["compute"]["group"], label_of(worker, row)
     spec, crew = list_for(manager.home, label, note, crew)
     said = send(manager, worker, row, spec)
-    if "older" in json.loads(said):  # Fine if another command or timer brought a later list in the meantime.
+    if known := json.loads(said).get("older"):
         row = manager.record(worker)
-        later = (row["compute"].get("group") or {}).get("revision", 0) > spec["revision"]
-        require(later, "The lease has a newer list already.")
-        return row
+        if (row["compute"].get("group") or {}).get("revision", 0) > spec["revision"]:
+            return row  # Another command or timer brought a later list in the meantime.
+        # A member can write a number there that holds back each list without it. Go past it, once.
+        require(not again and 0 < int(known) - spec["revision"] <= AHEAD, "The lease has a newer list already.")
+        edit(manager, worker, lambda member: member["group"].update(revision=int(known)))
+        return sync(manager, worker, again=True)
     others = sorted(set(crew) - {label})
     return heard(manager, worker, said, note["name"], spec["revision"], told=digest(crew), others=others)
 
