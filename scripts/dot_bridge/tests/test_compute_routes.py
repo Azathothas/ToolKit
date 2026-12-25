@@ -422,7 +422,7 @@ def guest_remote(replies, nonce):
     return remote
 
 
-def test_tool_verdicts_follow_the_attested_manifest(monkeypatch):
+def test_tool_verdicts_ask_only_whether_a_tool_runs(monkeypatch):
     tools = {n: {"attested": True, "ran": True, "version": True} for n in admission.R4_TOOLS + admission.R5_TOOLS}
     tools["rsync"]["attested"] = False  # resolves to a different binary than the snapshot recorded
     tools["codex"]["version"] = False  # runs, but not the release manifest's version
@@ -435,9 +435,13 @@ def test_tool_verdicts_follow_the_attested_manifest(monkeypatch):
     monkeypatch.setattr(compute_guest, "tool_inventory", lambda *a: {"manifest": True, "tools": tools})
     row = {"compute": {"publication": {"manifest": "1" * 64}, "ssh": {"port": 20480}}}
     checks = admission.guest_checks(None, HANDLE, row, "portal")
-    # The tools of a direct host belong to its user: replaced ones pass while they run.
+    # The tools of a direct host and of a guest belong to the user: replaced ones pass while they run.
     assert all(checks[key]["ok"] for key in ("R3", "R4", "R5", "R6", "R7"))
-    checks = admission.guest_checks(None, HANDLE, {"compute": {**row["compute"], "guest_options": {}}}, "portal")
+    guest = {"compute": {**row["compute"], "guest_options": {}}}
+    checks = admission.guest_checks(None, HANDLE, guest, "portal")
+    assert checks["R4"]["ok"] and checks["R5"]["ok"]
+    tools["rsync"]["ran"] = tools["codex"]["ran"] = False
+    checks = admission.guest_checks(None, HANDLE, guest, "portal")
     assert not checks["R4"]["ok"] and "rsync" in checks["R4"]["detail"]
     assert not checks["R5"]["ok"] and "codex" in checks["R5"]["detail"]
 

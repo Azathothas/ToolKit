@@ -256,7 +256,7 @@ def tool_checks(monkeypatch, compute, tools):
     )
 
 
-def test_a_tool_the_user_upgraded_still_passes_on_a_direct_host(monkeypatch):
+def test_a_tool_the_user_upgraded_still_passes(monkeypatch):
     names = admission.R4_TOOLS + admission.R5_TOOLS
     tools = {n: {"attested": True, "ran": True, "version": True} for n in names}
     tools["rg"] = tools["codex"] = {"attested": False, "ran": True, "version": False}
@@ -266,7 +266,7 @@ def test_a_tool_the_user_upgraded_still_passes_on_a_direct_host(monkeypatch):
     tools["git"] = {"attested": False, "ran": False, "version": False}
     assert not tool_checks(monkeypatch, {}, tools)["R4"]["ok"]
     tools["git"] = {"attested": False, "ran": True, "version": True}
-    assert not tool_checks(monkeypatch, {"guest_options": {}}, tools)["R4"]["ok"]  # a guest image is as published
+    assert tool_checks(monkeypatch, {"guest_options": {}}, tools)["R4"]["ok"]  # a guest is its user's too
 
 
 def test_one_unusable_tool_does_not_hide_the_others(host, monkeypatch, capsys):
