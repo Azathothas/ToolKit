@@ -1928,7 +1928,7 @@ To renew a lease without further commands, use `compute up --keep 48h` or `compu
 `--until TIME` or `--off`. The lease timer renews the service grant 90 minutes before its end, without a terminal.
 The service grant alone ends a lease; the requested `--ttl` never does. Status and list show `kept until` or
 `expires in`, and warn 30 minutes before the end. SSH and attach print the same warning on stderr.
-One timer process per profile visits every lease in parallel. Status reports `lease_timer_down` when it is not
+The one timer process of a profile visits every lease in parallel. Status reports `lease_timer_down` when it is not
 running. Then `compute up`, `keep`, `extend`, `checkpoint`, `ssh`, `attach` and `proxy` start it again.
 Copy regular files under /workspace/outputs with `dot_bridge compute checkpoint HANDLE --json`.
 The guest checks available space in the checkpoint directory before writing a second copy of the ZIP as numbered parts.

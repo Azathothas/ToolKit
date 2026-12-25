@@ -278,6 +278,7 @@ def test_leases_of_another_build_are_refused_and_kept(live, monkeypatch):
     for action in ("status", "down", "reap", "checkpoint"):
         out, code = lifecycle.command(m, action, HANDLE)
         assert code == 1 and out["state"] == "refused" and out["reason"] == "lease_from_other_build", out
+        assert out["error_class"] == "definitive_refusal"
         assert "Another build of dot_bridge created this lease" in out["detail"]
     assert lifecycle.compute_extend(m, HANDLE, "1h")[0]["reason"] == "lease_from_other_build"
     assert lifecycle.keep(m, HANDLE)[0]["reason"] == "lease_from_other_build"

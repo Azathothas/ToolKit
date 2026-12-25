@@ -526,6 +526,7 @@ def seeded_compute(stack):
     its source (the auth file is never read)."""
     import hashlib
 
+    from dot_bridge.compute_draft import SCHEMA
     from dot_bridge.env_access import Environments
 
     account = hashlib.sha256(b"account").hexdigest()
@@ -547,7 +548,7 @@ def seeded_compute(stack):
         environment_id="environment-1",
         draft_id="draft-1",
         compute={
-            "schema": 1,
+            "schema": SCHEMA,
             "class": "dot_draft",
             "generation": PENDING,
             "reservation": {"session": PENDING, "worker": PENDING},

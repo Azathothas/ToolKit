@@ -166,7 +166,7 @@ def check_row(manager, worker, row):
     receipt = row.get("compute")
     require(isinstance(receipt, dict), "Invalid compute lease.")
     if other_build(row):
-        raise BridgeError(
+        raise ConfirmedRefusal(
             "Another build of dot_bridge created this lease, so this build leaves it alone. "
             "Check, extend or retire it with the build that created it.",
             code=OTHER_BUILD,
