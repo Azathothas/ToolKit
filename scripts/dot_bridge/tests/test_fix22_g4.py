@@ -853,6 +853,31 @@ def test_orphan_grace_clock(monkeypatch):
     assert flight.abandoned(True)
 
 
+def test_new_reader_waits_for_a_producer_that_gave_up(tmp_path, monkeypatch):
+    """The producer still stops its turn. A reader that joins now would only get its broken end."""
+    import threading
+
+    from dot_bridge import replay
+
+    monkeypatch.setattr(replay, "READER_GRACE_S", 0)
+    first, second, owners = Mock(), Mock(_disconnected=lambda: False), []
+
+    def retry():
+        with replay.live_stream(tmp_path, "key", second) as owner:
+            owners.append(owner)
+
+    with replay.live_stream(tmp_path, "key", first) as owner:
+        first._live.start({})
+        assert owner and first._live.abandoned(True)
+        thread = threading.Thread(target=retry)
+        thread.start()
+        limit = time.monotonic() + 10
+        while not first._live.readers and thread.is_alive() and time.monotonic() < limit:
+            time.sleep(0.001)
+    thread.join(10)
+    assert owners == [True] and not second._start_sse.called
+
+
 def test_last_reader_interrupt_releases_claim(h, monkeypatch):
     from dot_bridge import replay
 

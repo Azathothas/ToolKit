@@ -1114,18 +1114,23 @@ class LiveStream:
         self.readers = 0
         self.gone_at = None
         self.owner_gone = False
+        self.given_up = False
         self.terminal = False
 
     def abandoned(self, disconnected):
         with self.changed:
             self.owner_gone |= disconnected
+            if self.given_up:
+                return True
             if self.readers or not self.owner_gone:
                 self.gone_at = None
                 return False
             now = time.monotonic()
             if self.gone_at is None:
                 self.gone_at = now
-            return now - self.gone_at >= READER_GRACE_S
+            # Final: the producer now stops the turn, so nobody may join it any more.
+            self.given_up = now - self.gone_at >= READER_GRACE_S
+            return self.given_up
 
     def start(self, headers):
         with self.changed:
@@ -1152,7 +1157,9 @@ class LiveStream:
             while not handler._disconnected():
                 with self.changed:
                     stalled = time.monotonic() - last_progress >= JOIN_IDLE_S
-                    if self.headers is None and not self.closed:
+                    # A producer that gave up has nothing for a new reader, who takes over when it has left.
+                    nothing = self.headers is None or (self.given_up and not started)
+                    if nothing and not self.closed:
                         if stalled:
                             error = BridgeError(
                                 "Waiting for stream producer headers. Retry the same request.",
@@ -1162,7 +1169,7 @@ class LiveStream:
                             raise error
                         self.changed.wait(POLL_S)
                         continue
-                    if self.headers is None:
+                    if nothing:
                         return False
                     if not started:
                         frame = None

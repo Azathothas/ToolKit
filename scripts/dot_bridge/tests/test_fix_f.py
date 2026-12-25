@@ -19,6 +19,7 @@ from unittest.mock import Mock
 
 import httpx
 import pytest
+from test_agent_tools import long_waits
 from test_cloud_env import EnvAsb, computers_backend
 from test_qa_blind_fixes import answer_script, make_bundle, write_catalog
 from test_worker_plane import FakeAsb
@@ -118,10 +119,32 @@ def resolve_next_call(page, row):
     return value
 
 
+def poll(d, done=lambda page: True, *, timeout=0, **args):
+    """Repeat agent_wait until `done` accepts the page. A busy registry leaves the inbox unread."""
+    end = time.monotonic() + 30
+    while True:
+        page = tool(d, "wait", timeout=timeout, **args)["structuredContent"]
+        if page.get("error_code") != "busy" and done(page):
+            return page
+        assert time.monotonic() < end, page
+
+
+def adopt(d, name):
+    """agent_adopt answers after 1.5 s at the latest. Let the recovery behind it finish."""
+    page = tool(d, "adopt", name=name)["structuredContent"]
+    if page.get("status") == "recovering":
+        if thread := d.team._rescues.get(d.team._path(name)):
+            thread.join(30)
+        page = tool(d, "adopt", name=name)["structuredContent"]
+    return page
+
+
 def wait_ready(d, names, n=1, **kw):
     got = []
+    limit = 30 if kw.get("all") else 1
     for _ in range(40):
-        page = tool(d, "wait", names=names, timeout=1, **kw)["structuredContent"]
+        with long_waits(d):
+            page = tool(d, "wait", names=names, timeout=limit, **kw)["structuredContent"]
         # A timed registry poll can report contention without consuming the inbox.
         if page.get("error_code") == "busy":
             continue

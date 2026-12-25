@@ -132,6 +132,8 @@ UNCERTAIN_S = replay.MAX_UNCERTAIN_S
 MAX_REBUILDS = 3
 # A new Attach shows the open tool calls of a turn within this time.
 ATTACH_WAIT_S = 2.0
+# Everything that the new reader queued before this signal is older than its Attach.
+REPLAY_END = "replay_end"
 # Idle seconds before the bridge archives a binding's worker. Stateless bindings are cheap to lose.
 BINDING_TTL_S = {"header": 86400.0, "cache_key": 86400.0, "previous_response": 3600.0, "prefix": 1800.0}
 DEFAULT_BINDING_TTL_S = 1800.0
@@ -1606,6 +1608,8 @@ class Exchange:
 
     # The service lists the turn as running, but nothing shows yet that it goes on with the results.
     unproven = False
+    # The new reader still shows what the turn did before the results. That proves nothing.
+    replaying = False
     # Sends the results of calls that a new reader shows late. Returns False when none is open.
     resend: Callable[[], bool] | None = None
 
@@ -1930,6 +1934,8 @@ class Exchange:
                 return
 
     def _signal(self, ev: TurnEvent) -> None:
+        if ev.kind == REPLAY_END:
+            self.replaying = False
         if ev.kind == "usage":
             add_usage(self.response_usage, ev.data)
             self.model_calls += 1
@@ -2028,6 +2034,7 @@ class Exchange:
                     or ev.kind == "environmentActivity"
                 ):
                     self._output_seen = True
+                    self.unproven = self.unproven and self.replaying
                 if ev.type == "text_delta":
                     key = str(ev.data.get("item_id") or "")
                     self._texts.setdefault(key, []).append(ev.text)
@@ -3361,18 +3368,21 @@ class WorkerBridge:
                     try:
                         self._answer_open(binding, live, paused, waiting, delta, update)
                     except BridgeError as exc:
+                        if not req.receipt and isinstance(exc, (AuthError, UsageLimitExceededError)):
+                            raise
                         raise self._delivery_unknown(st, binding) from exc
                     taken = False
                 else:
                     # The turn already continues with these results. The new reader shows the rest of it.
                     binding.answered.extend(paused["calls"].values())
                     binding.calls, binding.paused, binding.leading_text = {}, {}, None
+                    live._driver._emit(TurnEvent(type="signal", kind=REPLAY_END))
 
-                    def resend():
-                        late = self._open_calls(paused, live)
-                        if late:
-                            self._answer_open(binding, live, paused, late, delta, update)
-                        return bool(late)
+                def resend():
+                    late = self._open_calls(paused, live)
+                    if late:
+                        self._answer_open(binding, live, paused, late, delta, update)
+                    return bool(late)
 
             if binding.answer_prefix_start is None:
                 binding.answer_prefix_start = len(binding.prefix)
@@ -3389,7 +3399,7 @@ class WorkerBridge:
                 hashes=hashes,
                 requested_effort=requested_effort,
             )
-            exchange.unproven = bool(taken)
+            exchange.unproven = exchange.replaying = bool(taken)
             exchange.resend = resend
             if update:
                 # Tool text is not a developer-field admission, even if a later edit reverts the change.

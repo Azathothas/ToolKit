@@ -6,7 +6,7 @@ import threading
 from types import SimpleNamespace
 
 import pytest
-from test_fix_f import server, tool, wait_ready
+from test_fix_f import adopt, server, tool, wait_ready
 
 from dot_bridge.errors import BridgeError
 
@@ -570,7 +570,7 @@ def test_a06_image_only_list_items(tmp_path, dots):
         Image.new("RGB", (8, 8), "purple").save(stream, "PNG")
         dots.asb.listed_turns["t"] = [dict(id="u", status="completed", items=[])]
         dots.asb.list_items = lambda *args, **kw: {"items": [generation(SimpleNamespace(data=stream.getvalue()))]}
-        assert tool(d, "adopt", name="lost")["structuredContent"]["status"] == "completed"
+        assert adopt(d, "lost")["status"] == "completed"
         result = tool(d, "result", name="lost")
         assert result["structuredContent"]["text"] == ""
         assert result["structuredContent"]["artifacts"][0]["bytes"] == len(stream.getvalue())

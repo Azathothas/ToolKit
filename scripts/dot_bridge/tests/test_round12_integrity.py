@@ -6,7 +6,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
-from test_fix_f import tool, wait_ready
+from test_fix_f import poll, tool, wait_ready
 from test_mcp_remote import call
 from test_mcp_remote import remote as remote
 from test_round3_core import dispatcher as dispatcher
@@ -144,7 +144,7 @@ def test_early_delivery_shared_cursor(dispatcher, selector):
 
     def stall(thread, turn, text):
         if text == "slow":
-            gate.wait(8)
+            gate.wait(60)
         return original(thread, turn, text)
 
     bundle.asb.script = stall
@@ -152,38 +152,32 @@ def test_early_delivery_shared_cursor(dispatcher, selector):
     tool(d, "spawn", name="batch", assignments=pair, request_key="original")
     try:
         selected = {"names": [selector]} if selector else {}
-        reply = tool(d, "wait", timeout=2, include_text=False, verbose=True, **selected)["structuredContent"]
+        reply = poll(d, lambda page: page["ready"], timeout=2, include_text=False, verbose=True, **selected)
         assert [part["name"] for part in reply["ready"]] == ["fast"]
         early = reply["ready"][0]
         assert early["text_omitted"]
         assert tool(d, "result", name="fast")["structuredContent"]["completion_id"] == early["completion_id"]
         for target in ("fast", "batch", "slow"):
-            poll = tool(d, "wait", names=[target], timeout=0)["structuredContent"]
-            assert not poll["ready"]
+            page = poll(d, names=[target])
+            assert not page["ready"]
             if target == "slow":
-                assert poll["pending"][0]["helpers"] == ["slow"]
-                assert set(poll["agents"][0]["assignment_status"]) == {"slow"}
+                assert page["pending"][0]["helpers"] == ["slow"]
+                assert set(page["agents"][0]["assignment_status"]) == {"slow"}
         queued = dict(name="slow", message="more", request_key="queued")
         assert tool(d, "send", **queued)["structuredContent"]["status"] == "queued"
         assert tool(d, "send", **queued)["structuredContent"]["replayed"]
         assert tool(d, "send", **dict(queued, name="fast"))["structuredContent"]["code"] == "request_key_conflict"
     finally:
         gate.set()
-    # A busy registry leaves the inbox untouched while both turns finish.
-    for _ in range(3):
-        delivery = tool(d, "wait", names=["batch"], timeout=2, all=True)["structuredContent"]
-        if delivery.get("code") != "busy":
-            break
-    assert "ready" in delivery, delivery
-    later = delivery["ready"]
+    later = wait_ready(d, ["batch"], all=True)
     assert [(row["name"], row["turn"]) for row in later] == [("slow", 1), ("slow", 2)]
     assert later[1]["batch"] == "batch" and later[1]["completion_id"].endswith(":slow")
     assert early["turn_id"] == later[0]["turn_id"]
     assert early["completion_id"] != later[0]["completion_id"]
-    assert not tool(d, "wait", timeout=0)["structuredContent"]["ready"]
+    assert not poll(d)["ready"]
     roster = tool(d, "list")["structuredContent"]["agents"][0]
     assert roster["unread"] and roster["first_read"] == dict(name="fast", turn=1, offset=0)
-    assert not tool(d, "wait", names=["slow"], timeout=0)["structuredContent"]["ready"]
+    assert not poll(d, names=["slow"])["ready"]
     tool(d, "result", **roster["first_read"], ack=True)
     assert not tool(d, "list")["structuredContent"]["agents"][0]["unread"]
 
@@ -240,7 +234,7 @@ def test_batch_manifest_names_each_source_and_drains_members(dispatcher, tmp_pat
     batch = wait_ready(d, ["pair"], all=True)[0]
     changed = dict(spawn, assignments=[tasks[0], dict(tasks[1], prompt="different")])
     assert tool(d, "spawn", **changed)["structuredContent"]["code"] == "request_key_conflict"
-    assert not tool(d, "wait", names=["a", "b"], timeout=0)["structuredContent"]["ready"]
+    assert not poll(d, names=["a", "b"])["ready"]
     for part in batch["assignments"]:
         member = tool(d, "result", name=part["name"])["structuredContent"]
         assert member["completion_id"] == part["completion_id"]
