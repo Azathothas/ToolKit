@@ -468,7 +468,7 @@ Run `dot_bridge renew-sign-in --profile NAME` to renew one profile on purpose, f
 | --- | --- |
 | 0 | Renewed, by this command or by another program |
 | 1 | Not renewed. The message has the reason and says when the old token ends or ended. |
-| 3 | Sign in again. The message has the command. A profile without a sign-in gets this code too. |
+| 3 | Sign in again. The message has the command and says when the old token ends if it still works. A profile without a sign-in gets this code too. |
 
 Sign in to each `CODEX_HOME` separately. Never copy or link one `auth.json` into two homes. Each home renews by itself, so the second one sends a used refresh token.
 

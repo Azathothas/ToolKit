@@ -209,12 +209,13 @@ def renew_now(home: Path) -> tuple[dict[str, Any], int]:
 
 def words(report: dict[str, Any]) -> str:
     who, before, after = report["profile"], report.get("ends_before"), report.get("ends_after")
+    counts = (before or "") > time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     if report["status"].startswith("renewed"):
         by = " by another program" if report["status"] != "renewed" else ""
         return f"The sign-in of {who} was renewed{by}. The access token ended {before}, the new one ends {after}."
     if report["status"] == "sign_in_again":
-        return report["detail"]
-    ends = "still ends" if (before or "") > time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()) else "ended"
+        return report["detail"] + (f"\nThe old access token ends {before}." if counts else "")
+    ends = "still ends" if counts else "ended"
     return f"The sign-in of {who} was not renewed. The old access token {ends} {before}. {report['detail']}"
 
 

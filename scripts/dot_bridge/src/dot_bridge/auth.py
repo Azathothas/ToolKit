@@ -1404,8 +1404,10 @@ class AuthManager:
         from .model_cli import login_command
 
         if {a["outcome"] for a in attempts if a["strategy"] == "app_server"} == {"not_signed_in"}:
+            # It says the same when the service refuses the refresh key for good.
             return AuthError(
-                "codex app-server reports no signed-in account for this home. Run `codex login`.",
+                "codex app-server reports no signed-in account for this home. Sign in again: "
+                f"{login_command(self.codex_home)}",
                 code="reauth_required",
                 details={"attempts": attempts},
             )

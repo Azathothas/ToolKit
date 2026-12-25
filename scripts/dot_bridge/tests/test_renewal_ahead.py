@@ -458,9 +458,9 @@ def test_a_key_that_has_run_out_is_not_called_good(renew, case):  # noqa: F811
     ("state", "wanted", "said"),
     [
         ("good", 0, "was renewed. The access token ended 20"),
-        ("refused by the service", 1, "was not renewed. The old access token still ends 20"),
+        ("the service is down", 1, "was not renewed. The old access token still ends 20"),
+        ("refused by the service", 3, "Sign in again: "),
         ("named as revoked", 3, "was revoked. Sign in again"),
-        ("no account", 3, "no signed-in account"),
         ("no sign-in", 3, "No ChatGPT login"),
     ],
 )
@@ -471,8 +471,7 @@ def test_each_exit_code_of_the_command_with_a_real_program(case, state, wanted, 
         case.tokens.reused = ("rt_0", "another program")
     if state == "named as revoked":
         manager.refused("token_revoked", load_auth_file(case.home).access_token)
-    if state == "no account":
-        env["TEST_NO_ACCOUNT"] = "1"
+    case.tokens.down = state == "the service is down"
     if state == "no sign-in":
         (case.home / "auth.json").unlink()
     done = subprocess.run(
@@ -483,6 +482,7 @@ def test_each_exit_code_of_the_command_with_a_real_program(case, state, wanted, 
         timeout=90,
     )
     assert (done.returncode, said in done.stdout) == (wanted, True), done.stdout + done.stderr
+    assert ("The old access token ends 20" in done.stdout) is (wanted == 3 and state != "no sign-in")
     assert "None" not in done.stdout and "rt_" not in done.stdout + done.stderr
 
 

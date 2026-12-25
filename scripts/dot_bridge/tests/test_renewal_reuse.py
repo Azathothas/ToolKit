@@ -42,8 +42,8 @@ def renew(before=0.0):
     body = json.dumps({"key": doc["tokens"]["refresh_token"], "who": sys.argv[1]}).encode()
     try:
         new = json.loads(urllib.request.urlopen(urllib.request.Request(url, body), timeout=45).read())
-    except urllib.error.HTTPError:
-        return
+    except urllib.error.HTTPError as exc:
+        return "refused" if exc.code == 401 else "down"
     with FileLock(str(home / "auth.lock")):
         doc["tokens"].update(new)
         doc["last_refresh"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -61,10 +61,10 @@ else:
         if message.get("id") == 1:
             print(json.dumps({"id": 1, "result": {}}), flush=True)
         if message.get("id") == 2:
-            if not os.environ.get("TEST_NO_ACCOUNT"):
-                renew()
-            bad = os.environ.get("TEST_BAD_ANSWER")
-            account = None if os.environ.get("TEST_NO_ACCOUNT") else {"type": "x"}
+            said = renew()
+            # Measured with the official program: no account after a refusal, an error if the service is down.
+            bad = os.environ.get("TEST_BAD_ANSWER") or said == "down"
+            account = None if said == "refused" else {"type": "x"}
             print(json.dumps({"id": 2, "error": {"code": 1}} if bad else
                              {"id": 2, "result": {"account": account}}), flush=True)
 """
@@ -126,6 +126,7 @@ class Tokens(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", 0), Answer)
         self.url = f"http://127.0.0.1:{self.server_port}"
         self.lock, self.n, self.used, self.reused, self.delay = threading.Lock(), 0, set(), None, 0.0
+        self.down = False
 
 
 class Answer(BaseHTTPRequestHandler):
@@ -134,6 +135,8 @@ class Answer(BaseHTTPRequestHandler):
         server = self.server
         if "key" not in body:
             return self.say(200, {"models": [], "data": []})
+        if server.down:
+            return self.say(503, {})
         with server.lock:
             if server.reused or body["key"] in server.used:
                 server.reused = server.reused or (body["key"], body["who"])
