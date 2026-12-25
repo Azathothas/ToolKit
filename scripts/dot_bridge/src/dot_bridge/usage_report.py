@@ -1510,7 +1510,8 @@ def collect(
             key = cross.get(index, inferred.get(index, key))
             if key in rollouts and key not in conflicts:
                 match = rollouts[key][0]
-                joined.add(rec.event.get("conv"))
+                if _in_window(rec.ts, since, until):
+                    joined.add(rec.event.get("conv"))
                 # Price the ledger counters as a unit, retaining rollout attribution.
                 original = records[match]
                 if index in inferred and _in_window(rec.ts, since, until):
@@ -2165,9 +2166,7 @@ def run_usage(
                 window = summary[slot]
                 quota["windows"].append(
                     dict(
-                        name=name,
-                        used_percent=window["used_percent"],
-                        reset_at=window["resets_at"],
+                        name=name, used_percent=window["used_percent"], reset_at=window["resets_at"],
                         source=window["source"],
                     )
                 )

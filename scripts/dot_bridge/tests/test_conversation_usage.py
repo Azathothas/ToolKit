@@ -2,12 +2,14 @@
 """Usage of remote gateway clients, one row for each conversation (issue 184)."""
 
 import json
+from unittest.mock import Mock
 
 import pytest
 from provider_harness import Harness
 from test_usage_report import _run, ctx, meta, rec, rollout, write_rollout
 from test_worker_plane import done, notif
 
+from dot_bridge import analytics, hedge
 from dot_bridge.analytics import AnalyticsLedger, response_digest
 from dot_bridge.profiles import resolve_profile
 from dot_bridge.worker_plane import short_hash
@@ -111,3 +113,25 @@ def test_a_joined_local_session_stands_for_its_conversation(tmp_path, tokens):
     assert f"bridge:conversation:{local}" not in keys
     assert keys[f"bridge:conversation:{short_hash('remote')}"] == 100
     assert data["totals"]["total"] == sum(keys.values()) == 200 + tokens
+
+
+def test_a_session_outside_the_window_does_not_stand_for_its_conversation(tmp_path):
+    usage = {"input_tokens": 100, "cached_input_tokens": 0, "output_tokens": 0, "total_tokens": 100}
+    lines = meta(provider="dot_bridge"), ctx("gpt-6.2-sol", "t1"), rec("resp-local", usage, "gpt-6.2-sol")
+    write_rollout(tmp_path, "local", rollout(*lines))
+    local = short_hash("sess-1")
+    record(tmp_path, "resp-local", conv=local)
+    record(tmp_path, "resp-late", total=40, conv=local, ts="2026-12-20T10:00:00Z")
+    data = sessions(tmp_path, "--since", "2026-12-15")
+    assert {g["key"]: g["total"] for g in data["rows"]} == {f"bridge:conversation:{local}": 40}
+
+
+def test_each_request_starts_without_a_conversation(tmp_path):
+    with analytics.client_context("one"):
+        analytics.set_conversation(short_hash("one"))
+        # A race keeps the conversation for rows that another thread writes later.
+        race = hedge.prepare(Mock(), ledger=None, profile="p", started=0, deadline=0)
+        assert race.origin["conv"] == short_hash("one")
+        with analytics.client_context("two"):
+            assert analytics.current_conversation() is None
+    assert analytics.current_conversation() is None
