@@ -11,7 +11,15 @@ import pytest
 from dot_bridge.guest_kit import release_cache, verify
 
 HERE = Path(verify.__file__).parents[3]
-NEXT = {"podnet": "a1" * 32, "linux": "b2" * 32, "passt": "c3" * 32, "disk": "d4" * 32, "podportal": "e5" * 32}
+NEXT = {
+    "podnet": "a1" * 32,
+    "linux": "b2" * 32,
+    "passt": "c3" * 32,
+    "disk": "d4" * 32,
+    "podportal": "e5" * 32,
+    "smp": "a7" * 32,
+    "one": "b8" * 32,
+}
 
 
 @pytest.fixture
@@ -34,6 +42,8 @@ def tree(tmp_path, monkeypatch):
     files = {
         tool.ROUTER: "podnet",
         tool.RELAY: "podportal",
+        "uml-smp-linux": "smp",
+        "uml-linux": "one",
         **dict(zip(tool.DISK.values(), ("linux", "passt", "disk"), strict=False)),
     }
 
@@ -87,6 +97,12 @@ def test_a_new_disk_and_a_new_relay(tree):
         assert now["PIN_" + name] == NEXT[key] and now[f"PIN_{name}_PREVIOUS"] == before["PIN_" + name]
         assert verify.accepted(now, name) == {NEXT[key]} | verify.accepted(before, name)
     assert f"file=root.ext4.zst {NEXT['disk']} ubuntu-vm-amd64.ext4.zst PinnedSha256" in tree.KIT_PIN.read_text()
+    tree.engines("NEXT")
+    for path in (tree.KIT_PIN, tree.ALT_PIN):
+        rows = [line.split() for line in path.read_text().splitlines() if line.startswith("alt=")]
+        found = {name.partition("=")[2]: (digest, url) for name, file, digest, url, _ in rows if file == "linux"}
+        assert found["smp"] == (NEXT["smp"], f"{tree.GITHUB}/podos/releases/download/NEXT/uml-smp-linux")
+        assert found["one"][0] == NEXT["one"] and len(rows) == 5
     tree.podportal("NEXT")
     row = next(line for line in tree.TOOLS.read_text().splitlines() if line.startswith("podportal\t")).split("\t")
     assert row[3] == "PINNED_SHA256=" + NEXT["podportal"] and row[4:] == ["bin", "-", "always"]

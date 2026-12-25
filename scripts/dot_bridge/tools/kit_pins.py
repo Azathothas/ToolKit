@@ -1,6 +1,7 @@
 """Move one pin of the guest kit or of the cloud installer to a published release. One command for each program:
 
     python tools/kit_pins.py podos vm-20261225-8e8451e
+    python tools/kit_pins.py engines podos-20261225-8e8451e
     python tools/kit_pins.py podnet v0.4.0-beta.30
     python tools/kit_pins.py podportal v0.98.0
     python tools/kit_pins.py settle
@@ -20,7 +21,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 KIT = ROOT / "src/dot_bridge/guest_kit"
 PINS, KIT_PIN, ALT_PIN, TOOLS = KIT / "pins.env", KIT / "vm/kit.pin", KIT / "vm/alt.pin", ROOT / "cloud_worker/pins.tsv"
-GITHUB, MARK = "https://github.com/PodUtils", " PinnedSha256"
+GITHUB, MARK, DIGEST = "https://github.com/PodUtils", " PinnedSha256", "=([0-9a-f]{64})"
 DISK = {
     "linux": "uml-inproc-linux",
     "passt": "passt-linux-amd64",
@@ -28,6 +29,7 @@ DISK = {
     "linux.modules.builtin": "uml-inproc-modules.builtin",
     "linux.modules.builtin.modinfo": "uml-inproc-modules.builtin.modinfo",
 }
+ENGINES = {"smp": "uml-smp-linux", "one": "uml-linux"}  # For a host that refuses the usual kernel.
 ROUTER, RELAY = "podnet-x86_64-unknown-linux-musl", "podportal-x86_64-unknown-linux-musl"
 
 
@@ -61,7 +63,7 @@ def put(text, pattern, line):
 
 
 def pin(text, name):
-    found = re.search(rf"(?m)^PIN_{name}=([0-9a-f]{{64}})", text)
+    found = re.search(f"(?m)^PIN_{name}{DIGEST}", text)
     return found and found[1]
 
 
@@ -92,7 +94,7 @@ def settle():
     for name, file in (("SETUP_SH", KIT / "vm/setup.bash"), ("KIT_PIN", KIT_PIN)):
         digest, before = hashlib.sha256(file.read_bytes().replace(b"\r\n", b"\n")).hexdigest(), pin(last, name)
         text = put(text, f"PIN_{name}=", f"PIN_{name}={digest}{MARK}")
-        known = re.findall(rf"(?m)^PIN_{name}_PACKAGED_V(\d+)=([0-9a-f]{{64}})", text)
+        known = re.findall(rf"(?m)^PIN_{name}_PACKAGED_V(\d+){DIGEST}", text)
         if digest != before and before not in [value for _, value in known]:
             line = f"PIN_{name}_PACKAGED_V{max(int(number) for number, _ in known) + 1}={before}{MARK}"
             text = text.replace(f"PIN_{name}={digest}{MARK}\n", f"PIN_{name}={digest}{MARK}\n{line}\n")
@@ -107,6 +109,17 @@ def podos(tag):
     write(KIT_PIN, text)
     move("LINUX", of(found, DISK["linux"]))
     move("PASST", of(found, DISK["passt"]))
+
+
+def engines(tag):
+    """The kernels for a host that refuses the usual one. QEMU and its kernel are moved by hand."""
+    found = sums("podos", tag)
+    for path in (ALT_PIN, KIT_PIN):
+        text = path.read_text(encoding="utf-8")
+        for name, asset in ENGINES.items():
+            source = f"{GITHUB}/podos/releases/download/{tag}/{asset}"
+            text = put(text, f"alt={name} linux ", f"alt={name} linux {of(found, asset)} {source}{MARK}")
+        write(path, text)
 
 
 def podnet(tag):
@@ -139,7 +152,7 @@ def podportal(tag):
 
 
 if __name__ == "__main__":
-    verbs = {"podos": podos, "podnet": podnet, "podportal": podportal, "settle": None}
+    verbs = {"podos": podos, "engines": engines, "podnet": podnet, "podportal": podportal, "settle": None}
     if len(sys.argv) < 2 or sys.argv[1] not in verbs or len(sys.argv) != 2 + (sys.argv[1] != "settle"):
         raise SystemExit(__doc__)
     if sys.argv[1] != "settle":
