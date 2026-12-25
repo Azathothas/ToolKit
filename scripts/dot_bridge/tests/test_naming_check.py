@@ -1264,11 +1264,13 @@ def test_validate_reads_the_inventory_of_the_named_tree(capsys):
 def test_rel020_capabilities_include_every_earlier_line():
     """0.2.0 keeps every command, option, choice, MCP tool, property, error code, env var and state path of the
     released line and of both compute lines (the additive rule)."""
+    # State files, no capability: one receipt for each key replaced the rolling index of 0.1.17.
+    retired = {"D/room-replies.good.json", "D/room-replies.json", "D/room-replies.lock"}
     merged = json.loads((C.NAMING / "inventory-rel020.json").read_text(encoding="utf-8"))["items"]
     for name in ("released", "dogfood", "c10a"):
         earlier = json.loads((C.NAMING / f"inventory-{name}.json").read_text(encoding="utf-8"))["items"]
         for kind, items in earlier.items():
-            assert not set(items) - set(merged.get(kind, [])), (name, kind)
+            assert not set(items) - set(merged.get(kind, [])) - retired, (name, kind)
 
 
 def test_fixture_records_a_nonzero_exit_code(tmp_path):
