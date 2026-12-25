@@ -64,6 +64,11 @@ if ($Bind) {
         $positional = @()
         for ($i = 1; $i -lt $items.Count; $i++) {
             $item = $items[$i]
+            if ($item.Extent.Text -eq '--') {
+                # The words of another program.
+                $positional += @($items | Select-Object -Skip ($i + 1) | ForEach-Object { $_.Extent.Text })
+                break
+            }
             if ($item -is [CommandParameterAst]) {
                 $key = $item.ParameterName
                 if ($key -eq 'Profile') { $key = 'InstallProfile' }
@@ -83,7 +88,7 @@ if ($Bind) {
             if ($syntax -notmatch ("-" + $word + "\b")) { throw "Unused option in $line" }
         }
         if ($verb -eq 'backend' -and $bound.Rest -and $bound.Rest[0] -cnotin 'status','dots','codex') { throw "Unknown backend in $line" }
-        if ($verb -notin 'backend','alias','unalias','rename' -and $bound.Rest) { throw "Extra arguments in $line" }
+        if ($verb -notin 'backend','alias','unalias','rename','run','check' -and $bound.Rest) { throw "Extra arguments in $line" }
         if ($syntax -match '^(PROFILE|ALIAS|OLD)' -and -not $bound.Target -and -not $bound.All -and $data.CommandMap[$bound.Command]) { throw "Missing operand in $line" }
     }
     return

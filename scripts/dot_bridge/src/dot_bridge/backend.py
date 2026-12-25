@@ -31,10 +31,9 @@ from typing import TYPE_CHECKING, Any
 import httpx
 
 from . import faults, upstream, wire
-from .auth import AccountPin, AuthManager
+from .auth import AccountPin, AuthManager, error_code, recover_unauthorized
 from .credits import workspace_exhausted
 from .errors import (
-    AuthError,
     BackendError,
     BridgeError,
     UpstreamClientError,
@@ -710,14 +709,11 @@ class DotsBackendClient:
                 raise room_error_from_response(403, _json_or_none(resp))
             check_status(self.auth, resp)
             # Single 401 refresh does not consume transient retry budget.
-            if resp.status_code == 401 and not refreshed_after_401:
-                refreshed_after_401 = True
-                with request_deadline(budget.deadline):
-                    self.auth.refresh(previous_access_token=used_token)
-                continue
-
             if resp.status_code == 401:
-                raise AuthError("ChatGPT login expired or rejected (HTTP 401). Run `codex login`.")
+                with request_deadline(budget.deadline):
+                    recover_unauthorized(self.auth, error_code(resp.content), used_token, refreshed=refreshed_after_401)
+                refreshed_after_401 = True
+                continue
 
             if starting_thread and (
                 300 <= resp.status_code < 400 or resp.status_code == 408 or resp.status_code >= 500
@@ -1447,10 +1443,11 @@ class DotsBackendClient:
                     ) as resp:
                         upstream.require_identity(resp)
                         check_status(self.auth, resp)
-                        if resp.status_code == 401 and not refreshed:
-                            refreshed = True
+                        if resp.status_code == 401:
+                            code = error_code(upstream.diagnostic_bytes(resp))
                             with request_deadline(budget.deadline):
-                                self.auth.refresh(previous_access_token=used_token)
+                                recover_unauthorized(self.auth, code, used_token, refreshed=refreshed)
+                            refreshed = True
                             continue
                         if resp.status_code in (408, 429, 500, 502, 503, 504) and attempt < max_retries:
                             retry_after = _parse_retry_after(resp.headers.get("Retry-After"))

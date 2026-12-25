@@ -2,7 +2,7 @@
 name: cg-profile
 description: "Create and isolate Windows ChatGPT profiles, select a backend, set up MCP, install launchers, recover settings and verify shortcuts."
 ---
-<!-- bridge-sha256: PinnedSha256=cabc5241473f55e1315aa7814280b65bdf656257cebcc304820b266d1097f71e -->
+<!-- bridge-sha256: PinnedSha256=5198bb24f0ffbad7c340655da853f55d45e516a85d8013f66837fb4ad446c1d5 -->
 
 # cg-profile
 
@@ -49,6 +49,9 @@ Create an isolated profile with `cg_profile add demo`. Preview `cg_profile launc
 The preview masks argument and environment values. Launch, sign in and run `cg_profile setup demo`.
 Verify paths and running instances. Shared homes share account state.
 
+Without the desktop app, sign in with `cg_profile login demo`.
+Start programs with `cg_profile run demo -- codex --version`.
+Run `cg_profile check` on a schedule. After exit code 3, run the command in the message.
 
 Check `cg_profile backend demo status` before a switch. Dot mode uses the managed gateway.
 The codex selection uses Codex credits. A switch can restart the desktop app.
@@ -96,6 +99,14 @@ Save a profiles file backup. `backup`.
 cg_profile backup -WhatIf
 ```
 
+### Profile check
+
+Ask the service whether each sign-in is valid. Exit codes: 3 sign in, 4 limit, 5 no network. `check [PROFILE...] [-Json]`.
+
+```powershell
+cg_profile check demo -Json
+```
+
 ### Profile discover
 
 Find existing profile folders (adopt is the same command). `discover [-Register]`. Aliases include `adopt`.
@@ -106,7 +117,7 @@ cg_profile discover
 
 ### Profile doctor
 
-`doctor`. Aliases include `check`.
+`doctor`.
 
 ```powershell
 cg_profile doctor
@@ -118,6 +129,14 @@ Validate edits before saving. `edit`.
 
 ```powershell
 cg_profile edit -WhatIf
+```
+
+### Profile env
+
+Print the line that selects the profile home in PowerShell. `env PROFILE [-Json]`.
+
+```powershell
+cg_profile env demo -Json
 ```
 
 ### Profile help
@@ -138,7 +157,7 @@ cg_profile install -Profile demo -DryRun
 
 ### Profile launch
 
-`launch PROFILE [-Restart [-Force]] [-DryRun] [-NoVerify] [-NoSetup] [-AppArgs ARGS] [-AllowElevated] [-FromShortcut]`. Aliases include `open, run, start`.
+`launch PROFILE [-Restart [-Force]] [-DryRun] [-NoVerify] [-NoSetup] [-AppArgs ARGS] [-AllowElevated] [-FromShortcut]`. Aliases include `open, start`.
 
 ```powershell
 cg_profile launch demo -DryRun
@@ -150,6 +169,14 @@ Show profiles and running instances. `list [-Json]`. Aliases include `ls`.
 
 ```powershell
 cg_profile list -Json
+```
+
+### Profile login
+
+Sign in without the app, in a separate browser window. The old sign-in stays until the new one is complete. `login PROFILE [-DeviceAuth \| -Browser EXE] [-CodexExe EXE] [-Force]`.
+
+```powershell
+cg_profile login demo -WhatIf
 ```
 
 ### Profile path
@@ -182,6 +209,14 @@ List profiles file backups, or restore one. `restore [N \| FILE] (list if omitte
 
 ```powershell
 cg_profile restore
+```
+
+### Profile run
+
+Run a program with the profile's home and variables. Returns its exit code. Without a command it starts the app. `run PROFILE -- COMMAND [ARGS]`.
+
+```powershell
+cg_profile run demo -- codex --version
 ```
 
 ### Profile seed
@@ -288,6 +323,8 @@ cg_profile version
 | `-InstallProfile` | `[Alias('Profile')][string[]]$InstallProfile` |
 | `-FunctionName` | `[string]$FunctionName = 'cgp'` |
 | `-AppExe` | `[string]$AppExe` |
+| `-CodexExe` | `[string]$CodexExe` |
+| `-Browser` | `[string]$Browser` |
 | `-ConfigPath` | `[string]$ConfigPath` |
 | `-Restart` | `[switch]$Restart` |
 | `-Force` | `[switch]$Force` |
@@ -304,6 +341,7 @@ cg_profile version
 | `-SignedIn` | `[switch]$SignedIn` |
 | `-OwnToken` | `[switch]$OwnToken` |
 | `-NoRestart` | `[switch]$NoRestart` |
+| `-DeviceAuth` | `[switch]$DeviceAuth` |
 | `-FromShortcut` | `[switch]$FromShortcut` |
 
 Common parameters include `-Verbose, -Debug, -ErrorAction, -WarningAction, -InformationAction, -ProgressAction, -ErrorVariable, -WarningVariable, -InformationVariable, -OutVariable, -OutBuffer, -PipelineVariable, -WhatIf, -Confirm`.
@@ -335,4 +373,4 @@ Common parameters include `-Verbose, -Debug, -ErrorAction, -WarningAction, -Info
 | `workerSpares` | `--worker-spares` |
 | `workerSubagents` | `--worker-subagents` |
 
-All forwarded bridge options include `--allow-codex-credits, --codex-home, --default-context-window, --default-effort, --default-model, --dest, --docs-only, --dry-run, --expected-owner, --expose-cloud-models, --fallback, --if-unused, --json, --max-body-mib, --mode, --no-max-models, --no-usage-passthrough, --owner-only, --port, --rate-limit-per-minute, --setup-plan, --signed-in, --tool-set, --usage-passthrough, --worker-environment, --worker-max, --worker-spares, --worker-strategy, --worker-subagents`.
+All forwarded bridge options include `--allow-codex-credits, --codex-home, --default-context-window, --default-effort, --default-model, --dest, --docs-only, --dry-run, --expected-owner, --expose-cloud-models, --fallback, --if-unused, --json, --max-body-mib, --mode, --network, --no-max-models, --no-usage-passthrough, --owner-only, --port, --rate-limit-per-minute, --setup-plan, --signed-in, --tool-set, --usage-passthrough, --worker-environment, --worker-max, --worker-spares, --worker-strategy, --worker-subagents`.

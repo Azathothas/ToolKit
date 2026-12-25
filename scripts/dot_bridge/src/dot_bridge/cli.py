@@ -16,7 +16,7 @@ import math
 import re
 import sys
 import tomllib
-from contextlib import ExitStack, contextmanager, redirect_stdout
+from contextlib import ExitStack, contextmanager, nullcontext, redirect_stdout
 from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -2445,6 +2445,9 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
     checks["gateway_log_file"] = str(gateway_log_path(pctx.codex_home))
     checks["mcp_log_file"] = str(log_path(pctx.codex_home))
     _requested_checks(args, checks, issues)
+    # Last, because a live check asks the service again.
+    if (line := _sign_in_line(pctx.codex_home)) and not any(line in issue for issue in issues):
+        issues.insert(0, line)
     checks["ok"] = len(issues) == 0
     checks["issues"] = issues
     checks["advisories"] = advisories
@@ -2615,6 +2618,23 @@ def _parse_listen_host_port(spec: str) -> tuple[str, int]:
     if not port_s.isdigit():
         raise ValidationError(f"Invalid port in --listen {spec!r}.")
     return host.strip("[]") or "127.0.0.1", int(port_s)
+
+
+def _sign_in_line(home: Path) -> str | None:
+    from .diagnostic_state import revoked_sign_in
+    from .errors import SignInRevoked
+
+    mark = revoked_sign_in(home)
+    return str(SignInRevoked(home, mark["code"])) if mark else None
+
+
+@contextmanager
+def _sign_in_note(home: Path):
+    """A report that goes on without the service says once, on stderr, that the sign-in was revoked."""
+    yield
+    if line := _sign_in_line(home):
+        sys.stderr.write(f"dot_bridge: {line}\n")
+        sys.stderr.flush()
 
 
 @client_context("dot_bridge")
@@ -3488,6 +3508,7 @@ def main(argv: list[str] | None = None) -> int:
             "known-host",
         )
         with (
+            nullcontext() if streams else _sign_in_note(pctx.codex_home),
             _defer_json(args.as_json and not streams),
             DotsBackendClient(auth, base_url=args.base_url) as backend,
             AsbClient(auth, asb_url=args.asb_url) as asb,

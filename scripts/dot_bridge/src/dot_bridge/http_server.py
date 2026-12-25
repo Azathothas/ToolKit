@@ -90,6 +90,9 @@ from .cloud_env import WORKER_ENVIRONMENT_MODES
 from .credits import billing_of, refuse_codex_fallback, require_codex_credits
 from .dot_limits import snapshot as dot_snapshot
 from .errors import (
+    GATEWAY_SIGN_IN,
+    GATEWAY_SIGN_IN_FAILED,
+    GATEWAY_SIGN_IN_TEXT,
     GRPC_NAMES,
     AsbRpcError,
     AuthError,
@@ -273,6 +276,7 @@ _ENVIRONMENT_FAILURE_STATUS = {
     "thread_not_found": 404,
     "turn_finished": 409,
     "conversation_conflict": 409,
+    "reauth_required": 401,
     "forbidden": 403,
     "account_restricted": 403,
     "room_forbidden": 403,
@@ -349,6 +353,8 @@ def _worker_failure(ex, code, message, headers, *, pooled=False):
         return message, {}
     if code == "model_unavailable":
         return message, {"retryable": False}
+    if code in GATEWAY_SIGN_IN_TEXT:
+        return GATEWAY_SIGN_IN_TEXT[code], {"retryable": False}
     cause = getattr(getattr(ex, "handle", None), "upstream_error", None)
     rpc = _rpc_fields(cause)
     suffix = " " + _rpc_summary(rpc) if rpc else ""
@@ -360,6 +366,16 @@ def _worker_failure(ex, code, message, headers, *, pooled=False):
     if rpc:
         return _rpc_message(rpc), {}
     return redact_text(message or "The worker turn failed."), {}
+
+
+def _for_client(exc: BridgeError) -> BridgeError:
+    """The classified error, in words for a client that is perhaps not the person who runs this gateway."""
+    exc = classify_upstream(exc)
+    if not isinstance(exc, AuthError) or exc.code in ("refresh_busy", "refresh_timeout"):
+        return exc
+    shown = AuthError(GATEWAY_SIGN_IN if exc.code == "reauth_required" else GATEWAY_SIGN_IN_FAILED, code=exc.code)
+    shown.reason = exc.reason
+    return shown
 
 
 def _failure_status(code: str) -> int:
@@ -1550,14 +1566,14 @@ def create_http_server(
 
         def _send_bridge_error(self, exc: BridgeError, headers: dict[str, str] | None = None) -> None:
             self._rpc = _rpc_fields(exc)
-            self._send_classified_error(classify_upstream(exc), headers)
+            self._send_classified_error(_for_client(exc), headers)
 
         def _generation_error(self, exc, log, started, headers=None, *, on_refusal=None, **fields):
             self._rpc = _rpc_fields(exc)
             log.update(self._rpc, reason=refusal_reason(exc))
             if action := exc.details.get("operator_action"):
                 log["operator_action"] = action
-            exc = classify_upstream(exc)
+            exc = _for_client(exc)
             if on_refusal is not None:
                 on_refusal(exc)
             self._hold_limit(exc)
@@ -2604,7 +2620,9 @@ def create_http_server(
                         kind = {401: "authentication_error", 403: "permission_error", 429: "rate_limit_error"}
                         self._send_error(
                             status,
-                            "All model discovery sources failed.",
+                            GATEWAY_SIGN_IN
+                            if cause["code"] == "reauth_required"
+                            else "All model discovery sources failed.",
                             err_type=kind.get(status, "api_error"),
                             err_code=cause["code"],
                             retryable=status in (429, 502, 503, 504),
@@ -2670,7 +2688,7 @@ def create_http_server(
                     }
                 )
             except BridgeError as exc:
-                exc = classify_upstream(exc)
+                exc = _for_client(exc)
                 state.emit_access_log(
                     {
                         "req_id": self._request_id(),
@@ -4155,7 +4173,7 @@ def create_http_server(
                     if early.code == "turn_timeout":
                         early = BridgeError(worker_timeout_message(config.worker_turn_timeout_s), code=early.code)
                     self._rpc = _rpc_fields(early)
-                    failure = classify_upstream(early)
+                    failure = _for_client(early)
                     status = self._wire_status(_status_for(failure), failure)
                     if candidate := unrun_alternative(early):
                         return candidate
@@ -4179,7 +4197,7 @@ def create_http_server(
             except BridgeError as exc:
                 self._rpc = _rpc_fields(exc)
                 log["reason"] = refusal_reason(exc)
-                failure = classify_upstream(exc)
+                failure = _for_client(exc)
                 status = self._wire_status(_status_for(failure), failure)
                 client_gone = failure.code != "model_unavailable"
                 if candidate := unrun_alternative(exc):
@@ -4425,6 +4443,8 @@ def create_http_server(
                             event["error"]["message"] = worker_timeout_message(config.worker_turn_timeout_s)
                         elif enc.error_code == "model_unavailable":
                             event["error"].update(type="invalid_request_error", code=enc.error_code, retryable=False)
+                        elif enc.error_code in GATEWAY_SIGN_IN_TEXT:
+                            event["error"]["message"] = GATEWAY_SIGN_IN_TEXT[enc.error_code]
                         elif rpc := _rpc_fields(getattr(ex.handle, "upstream_error", None)):
                             event["error"]["message"] = _rpc_message(rpc)
                     if event["type"] == "error" and enc.error_code in (dot_limits.WORKER, dot_limits.DAILY):
@@ -4841,7 +4861,7 @@ def create_http_server(
                     ka_thread.join()
                 self._rpc = _rpc_fields(exc)
                 log.update(self._rpc)
-                exc = classify_upstream(exc)
+                exc = _for_client(exc)
                 error_code = exc.code
                 if writer is None:
                     status = self._wire_status(_status_for(exc), exc)

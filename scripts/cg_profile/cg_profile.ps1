@@ -77,6 +77,8 @@ param(
     [Alias('Profile')][string[]]$InstallProfile,
     [string]$FunctionName = 'cgp',
     [string]$AppExe,
+    [string]$CodexExe,
+    [string]$Browser,
     [string]$ConfigPath,
 
     [switch]$Restart,
@@ -94,6 +96,7 @@ param(
     [switch]$SignedIn,
     [switch]$OwnToken,
     [switch]$NoRestart,
+    [switch]$DeviceAuth,
     [switch]$FromShortcut
 )
 
@@ -117,6 +120,13 @@ $script:DataDir = $null
 $script:ScriptPath = $PSCommandPath
 $script:BridgeCommand = $env:CG_PROFILE_BRIDGE
 if ($script:BridgeCommand) { Remove-Item Env:CG_PROFILE_BRIDGE -WhatIf:$false }
+# The command of 'run', word for word. pwsh -File refuses '--', so the entry points pass it this way.
+$script:CommandWords = @()
+$script:HasCommand = [bool]$env:CG_PROFILE_RUN -or $PSBoundParameters.ContainsKey('Rest')
+if ($env:CG_PROFILE_RUN) {
+    $script:CommandWords = @([Text.Json.JsonSerializer]::Deserialize($env:CG_PROFILE_RUN, [string[]]))
+    Remove-Item Env:CG_PROFILE_RUN -WhatIf:$false
+}
 $script:Tgt = $Target
 $script:RestArgs = @()
 $script:EnvSettings = [ordered]@{}
@@ -130,10 +140,12 @@ $script:CommandMap = @{
     'alias' = 'alias'; 'unalias' = 'unalias'
     'rename' = 'rename'; 'mv' = 'rename'
     'remove' = 'remove'; 'rm' = 'remove'; 'delete' = 'remove'
-    'launch' = 'launch'; 'run' = 'launch'; 'open' = 'launch'; 'start' = 'launch'
+    'launch' = 'launch'; 'open' = 'launch'; 'start' = 'launch'
+    'run' = 'run'; 'env' = 'env'
+    'login' = 'login'; 'check' = 'check'
     'stop' = 'stop'
     'status' = 'status'; 'ps' = 'status'
-    'doctor' = 'doctor'; 'check' = 'doctor'
+    'doctor' = 'doctor'
     'validate' = 'validate'
     'edit' = 'edit'
     'backup' = 'backup'; 'restore' = 'restore'
@@ -157,6 +169,10 @@ $script:CommandSpec = [ordered]@{
     'rename' = @('OLD NEW', 'Rename the profile and update shortcuts', 'rename demo trial -WhatIf')
     'remove' = @('PROFILE [-PurgeData [-Force]]', 'Unregister a profile', 'remove trial -WhatIf')
     'launch' = @('PROFILE [-Restart [-Force]] [-DryRun] [-NoVerify] [-NoSetup] [-AppArgs ARGS] [-AllowElevated] [-FromShortcut]', 'Start the profile''s instance: run setup if due, start the configured gateway when the profile selects dots, then the app', 'launch demo -DryRun')
+    'run' = @('PROFILE -- COMMAND [ARGS]', 'Run a program with the profile''s home and variables. Returns its exit code. Without a command it starts the app', 'run demo -- codex --version')
+    'env' = @('PROFILE [-Json]', 'Print the line that selects the profile home in PowerShell', 'env demo -Json')
+    'login' = @('PROFILE [-DeviceAuth | -Browser EXE] [-CodexExe EXE] [-Force]', 'Sign in without the app, in a separate browser window. The old sign-in stays until the new one is complete', 'login demo -WhatIf')
+    'check' = @('[PROFILE...] [-Json]', 'Ask the service whether each sign-in is valid. Exit codes: 3 sign in, 4 limit, 5 no network', 'check demo -Json')
     'stop' = @('PROFILE [-Force]', 'Close a running instance and stop its profile gateway (other clients using that gateway lose it)', 'stop demo -WhatIf')
     'status' = @('[-Json]', 'List running instances with their profile gateway and model provider', 'status -Json')
     'doctor' = @('', 'Check isolation, bridge wiring, skills and the instruction block, profile gateway health, model provider, sign-in and plan expiry', 'doctor')
@@ -181,6 +197,15 @@ $script:GatewayFlags = [ordered]@{
         workerEnvironment = '--worker-environment'
     }
 $script:ReservedNames = @($script:CommandMap.Keys) + @('all', 'none')
+# Became commands after profiles could have these names. Such a profile goes on working. No new one gets them.
+$script:LaterCommands = @('env', 'login')
+# Exit codes of 'check', the most urgent first.
+$script:CheckExit = [ordered]@{ sign_in_again = 3; never_signed_in = 3; unknown = 1; no_network = 5; limit_reached = 4; ok = 0 }
+$script:SignInSeconds = 900
+$script:SignInBrowserDir = '.login-browser'
+$script:SignInHomePrefix = '.login-home-'
+$script:RefusedMark = 'refused-sign-in'
+$script:SeatNote = 'Two users report that one member of a workspace lost the sign-in while another member was signed in on the same PC. The cause is not known. Nobody has shown that a separate browser window prevents it. Run check after each sign-in.'
 
 # \z, not $: in .NET, $ also matches before a final line feed, so "name`n" passed.
 # A name does not end in a dot, which Windows drops from a folder name.
@@ -240,7 +265,7 @@ $script:SessionEnvVars = @(
 # that hold credentials, account identity, locks, databases or session history.
 $script:SeedDefault = @('AGENTS.md', 'skills', 'rules', 'prompts')
 $script:SeedBlocked = @(
-    '.dot_bridge', 'agents', 'supervise', '.npmrc', '.netrc', '_netrc', '.ssh', '.pypirc',
+    '.dot_bridge', '.login-browser', 'agents', 'supervise', '.npmrc', '.netrc', '_netrc', '.ssh', '.pypirc',
     'auth.json', 'auth.lock', 'auth.json.lock', 'cap_sid', 'installation_id', '.env',
     '.sandbox', '.sandbox-bin', '.sandbox-secrets', '.sandbox_migration', '.tmp', 'tmp',
     '.codex-global-state.json', '.codex-global-state.json.bak', '.codex-global-state.sqlite',
@@ -512,6 +537,15 @@ function Invoke-IoRetry([scriptblock]$Action) {
     }
 }
 
+# One step puts a finished file in the place of another one. The rights of the old file stay.
+function Move-FileOver([string]$Source, [string]$Dest) {
+    Invoke-IoRetry {
+        # [NullString]: PowerShell would otherwise pass $null as "" and Replace rejects an empty backup path.
+        if ([IO.File]::Exists($Dest)) { [IO.File]::Replace($Source, $Dest, [NullString]::Value, $true) }
+        else { [IO.File]::Move($Source, $Dest) }
+    }
+}
+
 function Write-FileAtomic([string]$Path, [string]$Text) {
     $dir = [IO.Path]::GetDirectoryName($Path)
     [void][IO.Directory]::CreateDirectory($dir)
@@ -520,11 +554,7 @@ function Write-FileAtomic([string]$Path, [string]$Text) {
         $bytes = [Text.UTF8Encoding]::new($false).GetBytes($Text)
         $fs = [IO.FileStream]::new($tmp, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None, 4096, [IO.FileOptions]::WriteThrough)
         try { $fs.Write($bytes, 0, $bytes.Length); $fs.Flush($true) } finally { $fs.Dispose() }
-        # [NullString]: PowerShell would otherwise pass $null as "" and Replace rejects an empty backup path.
-        Invoke-IoRetry {
-            if ([IO.File]::Exists($Path)) { [IO.File]::Replace($tmp, $Path, [NullString]::Value, $true) }
-            else { [IO.File]::Move($tmp, $Path) }
-        }
+        Move-FileOver $tmp $Path
     }
     finally {
         # The rollback half of this write: the temporary it created above, nothing else.
@@ -1085,7 +1115,8 @@ function Test-Config($Cfg) {
         $where = "profiles.$name"
         $isDefault = $name -ieq 'default'
         $problem = Get-NameProblem $name
-        if ($problem) { & $E "${where}: $problem" $name; continue }
+        if ($name -in $script:LaterCommands) { & $W "${where}: '$name' is a command name. Start the profile with 'launch $name', or rename it" $name }
+        elseif ($problem) { & $E "${where}: $problem" $name; continue }
         if ($p -isnot [Collections.IDictionary]) { & $E "${where}: must be an object" $name; continue }
         foreach ($m in @(Test-KeyCase $p $script:ProfileKeys "$where.")) { & $E $m $name }
 
@@ -1111,6 +1142,7 @@ function Test-Config($Cfg) {
             else {
                 foreach ($a in $al) {
                     $problem = Get-NameProblem $a 'alias'
+                    if ($a -in $script:LaterCommands) { & $W "${where}.aliases: '$a' is a command name. Use 'launch $a', or another alias" $name; $problem = $null }
                     if ($problem) { & $E "${where}.aliases: $problem" $name }
                     else { & $claim $a 'alias' }
                 }
@@ -1984,23 +2016,29 @@ function Get-BaseEnvironment([string]$Mode) {
     return $envd
 }
 
-function New-LaunchSpec($Cfg, $View, $App) {
-    $envd = Get-BaseEnvironment $Cfg['envMode']
+# Takes the variables of another Codex or OpenAI setup out of $Envd and puts the profile's own in.
+function Set-ProfileVariables($Cfg, $View, $Envd) {
     # The built-in patterns always apply: a config can add to them, not empty them.
     # A variable the app should get goes in env, which is applied after the scrub.
     $patterns = $script:DefaultScrub + @($Cfg['scrubEnv']) + $script:ManagedEnv
     $scrubbed = [Collections.Generic.List[string]]::new()
-    foreach ($k in @($envd.Keys)) {
-        if (Test-WildcardAny $k $patterns) { [void]$envd.Remove($k); $scrubbed.Add($k) }
+    foreach ($k in @($Envd.Keys)) {
+        if (Test-WildcardAny $k $patterns) { [void]$Envd.Remove($k); $scrubbed.Add($k) }
     }
     $applied = [Collections.Generic.List[string]]::new()
     foreach ($src in @($Cfg['env'], $View.Env)) {
         if ($src -isnot [Collections.IDictionary]) { continue }
         foreach ($k in @($src.Keys)) {
-            if ($null -eq $src[$k]) { [void]$envd.Remove([string]$k) } else { $envd[[string]$k] = [string]$src[$k] }
+            if ($null -eq $src[$k]) { [void]$Envd.Remove([string]$k) } else { $Envd[[string]$k] = [string]$src[$k] }
             $applied.Add([string]$k)
         }
     }
+    return [pscustomobject]@{ Scrubbed = $scrubbed.ToArray(); Applied = $applied.ToArray() }
+}
+
+function New-LaunchSpec($Cfg, $View, $App) {
+    $envd = Get-BaseEnvironment $Cfg['envMode']
+    $variables = Set-ProfileVariables $Cfg $View $envd
     if (-not $View.IsDefault) {
         # Both CODEX_ELECTRON_USER_DATA_PATH and --user-data-dir are required:
         # early-bootstrap overwrites app.setPath("userData") from the env var and
@@ -2032,7 +2070,7 @@ function New-LaunchSpec($Cfg, $View, $App) {
     $appTargetExe = Get-ObjectProperty $App 'TargetExe'
     # Only experimental Desktop API routing needs a gateway-specific environment.
     $gateway = Get-ObjectProperty $View 'Gateway'
-    $hasCustomEnv = ($gateway -and $gateway['usagePassthrough'] -eq $true) -or $applied.Count -gt 0 -or $scrubbed.Count -gt 0 -or $Cfg['envMode'] -eq 'inherit' -or ($AllowElevated -and (Test-IsElevated))
+    $hasCustomEnv = ($gateway -and $gateway['usagePassthrough'] -eq $true) -or $variables.Applied.Count -gt 0 -or $variables.Scrubbed.Count -gt 0 -or $Cfg['envMode'] -eq 'inherit' -or ($AllowElevated -and (Test-IsElevated))
     $launchExe = $App.Exe
     $launchAumid = $null
     $launchArgv0 = $null
@@ -2052,8 +2090,8 @@ function New-LaunchSpec($Cfg, $View, $App) {
         Aumid            = $launchAumid
         Args             = $argv.ToArray()
         Env              = $envd
-        Scrubbed         = $scrubbed.ToArray()
-        Applied          = $applied.ToArray()
+        Scrubbed         = $variables.Scrubbed
+        Applied          = $variables.Applied
         WorkingDirectory = [IO.Path]::GetFullPath($HOME)
     }
 }
@@ -2470,14 +2508,18 @@ function Get-DotBridgeLauncher {
     return $launcher
 }
 
+function Invoke-DotBridge([string[]]$Arguments) {
+    $launcher = Get-DotBridgeLauncher
+    $result = & $launcher @Arguments
+    return [pscustomobject]@{ Code = $LASTEXITCODE; Text = (@($result) -join "`n").Trim() }
+}
+
 # Runs dot_bridge with --json arguments and returns its parsed answer. A refusal throws
 # "$What failed." with dot_bridge's own words and $Advice.
 function Invoke-DotBridgeJson([string[]]$Arguments, [string]$What, [string]$Advice) {
-    $launcher = Get-DotBridgeLauncher
-    $result = & $launcher @Arguments
-    $code = $LASTEXITCODE
-    $text = (@($result) -join "`n").Trim()
-    if ($code -ne 0) {
+    $answer = Invoke-DotBridge $Arguments
+    $text = $answer.Text
+    if ($answer.Code -ne 0) {
         # dot_bridge --json answers a refusal with {"error", "code"}; pass its words on.
         $why = try { $text | ConvertFrom-Json -ErrorAction Stop } catch { $null }
         $detail = if ($why -and (Get-ObjectProperty $why 'error')) { " $($why.error) ($($why.code))" } else { '' }
@@ -2972,6 +3014,7 @@ function Invoke-Add {
         Write-Line "Launch it   : $($script:ToolName) $handle      (desktop and start-menu icon: $($script:ToolName) shortcut $name)"
         Write-Line 'Signing in  : browser OAuth returns over http://localhost:1455/auth/callback directly to this'
         Write-Line '              profile; sign in one profile at a time so port 1455 does not collide.'
+        Write-Line "Without app : $($script:ToolName) login $name, then $($script:ToolName) run $name -- COMMAND"
     }
 }
 
@@ -3310,6 +3353,341 @@ function Invoke-Stop($Cfg) {
 
 #endregion
 
+#region ---------------------------------------------------------------- commands: sign-in and programs without the app
+
+# An address as a hint for its owner, not as an address: d***@example.org.
+function Format-MaskedEmail([string]$Address) {
+    if ($Address -notmatch '^(.)[^@]*(@.+)$') { return 'an account without an address' }
+    return "$($Matches[1])***$($Matches[2])"
+}
+
+# The profile whose sign-in a command reads or replaces.
+function Get-SignInView($Cfg, [string]$Id) {
+    $name = Resolve-ProfileName $Cfg $Id
+    Assert-ConfigUsable $Cfg $name
+    $view = Get-ProfileView $Cfg $name
+    if (-not $view.IsDefault -and $view.SharesCodexHome) { throw "'$name' shares the sign-in of the default profile. Use default." }
+    if ($view.UnmanagedDefault) { throw 'The other profiles file must include the default profile to manage the default profile home.' }
+    return $view
+}
+
+# What a program of this profile gets: the caller's variables without those of another Codex
+# or OpenAI setup, then the profile's own, then its Codex home.
+function Get-CommandEnvironment($Cfg, $View) {
+    $envd = Get-BaseEnvironment 'inherit'
+    [void](Set-ProfileVariables $Cfg $View $envd)
+    $envd['CODEX_HOME'] = $View.EffectiveCodexDir
+    return $envd
+}
+
+function Invoke-Run($Cfg) {
+    $view = Get-ProfileView $Cfg (Resolve-ProfileName $Cfg $script:Tgt)
+    Assert-ConfigUsable $Cfg $view.Name
+    $words = @($script:CommandWords)
+    if ($DryRun -or $WhatIfPreference) { Write-Note "Would run $($words[0]) with the variables of '$($view.Name)'."; return }
+    $wanted = Get-CommandEnvironment $Cfg $view
+    # In a PowerShell session these are the variables of the caller, so all of them come back at the end.
+    $before = Get-BaseEnvironment 'inherit'
+    # Exit codes belong to the program. PowerShell can be set to turn them into errors of its own.
+    $PSNativeCommandUseErrorActionPreference = $false
+    try {
+        foreach ($k in @($before.Keys)) { if (-not $wanted.ContainsKey($k)) { [Environment]::SetEnvironmentVariable($k, $null) } }
+        foreach ($k in @($wanted.Keys)) { [Environment]::SetEnvironmentVariable($k, $wanted[$k]) }
+        $program = Get-Command $words[0] -CommandType Application, ExternalScript -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $program) { Stop-CannotRun "No program '$($words[0])' on PATH." }
+        $programArgs = @($words | Select-Object -Skip 1)
+        $global:LASTEXITCODE = 0
+        & $program.Source @programArgs
+        $script:ExitCode = $global:LASTEXITCODE
+    }
+    finally {
+        foreach ($k in @($wanted.Keys)) { if (-not $before.ContainsKey($k)) { [Environment]::SetEnvironmentVariable($k, $null) } }
+        foreach ($k in @($before.Keys)) { [Environment]::SetEnvironmentVariable($k, $before[$k]) }
+    }
+}
+
+function Invoke-Env($Cfg) {
+    Assert-NoExtraArgs
+    $view = Get-ProfileView $Cfg (Resolve-ProfileName $Cfg $script:Tgt)
+    if ($Json) { [ordered]@{ CODEX_HOME = $view.EffectiveCodexDir } | ConvertTo-Json }
+    else { "`$env:CODEX_HOME = $(ConvertTo-SingleQuoted $view.EffectiveCodexDir)" }
+    $own = @(@($Cfg['env'].Keys) + @($view.Env.Keys) | Where-Object { $_ } | Sort-Object -Unique)
+    # On stderr: stdout is for a shell to run.
+    if ($own.Count) { [Console]::Error.WriteLine("Not printed, because a value can be a secret: $($own -join ', '). 'run' sets them.") }
+}
+
+function Find-CodexProgram {
+    if ($CodexExe) {
+        $path = Get-FullPath $CodexExe '-CodexExe'
+        if (-not [IO.File]::Exists($path)) { throw "-CodexExe names no file: $path" }
+        return $path
+    }
+    $onPath = Get-Command codex -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($onPath) { return $onPath.Source }
+    $own = "$env:LOCALAPPDATA/DotBridge/tools/codex.exe"
+    if ([IO.File]::Exists($own)) { return $own }
+    throw 'Codex CLI is missing. Run npm install -g @openai/codex, or name it with -CodexExe.'
+}
+
+# A browser that takes its data folder as an argument. Only then is its sign-in separate from the others.
+function Find-SignInBrowser {
+    if ($Browser) {
+        $path = Get-FullPath $Browser '-Browser'
+        if (-not [IO.File]::Exists($path)) { throw "-Browser names no file: $path" }
+        return $path
+    }
+    foreach ($exe in 'msedge.exe', 'chrome.exe', 'brave.exe') {
+        foreach ($hive in 'HKCU:', 'HKLM:') {
+            $key = Get-Item -LiteralPath "$hive\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\$exe" -ErrorAction SilentlyContinue
+            $path = if ($key) { ([string]$key.GetValue('')).Trim('"') } else { $null }
+            if ($path -and [IO.File]::Exists($path)) { return $path }
+        }
+    }
+    throw 'Found no Edge, Chrome or Brave. Name one with -Browser, or use --device-auth.'
+}
+
+# Signs in through codex app-server, whose protocol gives the address to the caller and opens no browser itself.
+# $SignInHome is a temporary Codex home. Nothing here touches the sign-in that the profile has.
+function Invoke-CodexSignIn($Cfg, $View, [string]$Codex, [string]$SignInHome, [string]$BrowserExe) {
+    $psi = [Diagnostics.ProcessStartInfo]::new($Codex)
+    foreach ($a in '-c', 'cli_auth_credentials_store=file', 'app-server') { $psi.ArgumentList.Add($a) }
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardInput = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardInputEncoding = [Text.UTF8Encoding]::new($false)
+    $psi.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
+    $psi.WorkingDirectory = $SignInHome
+    $psi.Environment.Clear()
+    $envd = Get-CommandEnvironment $Cfg $View
+    foreach ($k in $envd.Keys) { $psi.Environment[$k] = $envd[$k] }
+    $psi.Environment['CODEX_HOME'] = $SignInHome
+    $kind = if ($BrowserExe) { 'chatgpt' } else { 'chatgptDeviceCode' }
+    $p = [Diagnostics.Process]::Start($psi)
+    try {
+        [void]$p.StandardError.ReadToEndAsync()
+        $send = {
+            param($Message)
+            $Message['jsonrpc'] = '2.0'
+            $p.StandardInput.WriteLine(($Message | ConvertTo-Json -Compress -Depth 5))
+            $p.StandardInput.Flush()
+        }
+        & $send @{ id = 1; method = 'initialize'; params = @{ clientInfo = @{ name = $script:ToolName; version = $script:ToolVersion } } }
+        # A minute for the program to start and to give the address. Then the person has the time.
+        $deadline = [DateTime]::UtcNow.AddSeconds(60)
+        $loginId = $null
+        while ($true) {
+            $line = $p.StandardOutput.ReadLineAsync()
+            # In slices, so that Ctrl+C ends the wait.
+            while (-not $line.Wait(500)) {
+                if ([DateTime]::UtcNow -lt $deadline) { continue }
+                if (-not $loginId) { throw 'Codex CLI did not answer within a minute. Update it and try again.' }
+                throw "Nobody finished the sign-in within $([int]($script:SignInSeconds / 60)) minutes."
+            }
+            if ($null -eq $line.Result) { throw 'Codex CLI ended before the sign-in was complete. Update it and try again.' }
+            $reply = try { $line.Result | ConvertFrom-Json -AsHashtable } catch { $null }
+            if ($reply -isnot [Collections.IDictionary]) { continue }
+            if ($reply['error'] -and $reply['id']) { throw "Codex CLI refused to start the sign-in: $($reply['error']['message'])" }
+            if ($reply['id'] -eq 1) {
+                & $send @{ method = 'initialized' }
+                & $send @{ id = 2; method = 'account/login/start'; params = @{ type = $kind } }
+            }
+            elseif ($reply['id'] -eq 2) {
+                $loginId = $reply['result']['loginId']
+                $deadline = [DateTime]::UtcNow.AddSeconds($script:SignInSeconds)
+                $address = [string]$(if ($BrowserExe) { $reply['result']['authUrl'] } else { $reply['result']['verificationUrl'] })
+                if ($address -notmatch '\Ahttps://') { throw 'Codex CLI gave no address for the sign-in. Update it and try again.' }
+                if ($BrowserExe) { Start-SignInBrowser $View $BrowserExe $address }
+                else { Write-Line "Open $address in a browser that is signed in as this member, or as nobody, and enter the code $($reply['result']['userCode'])" }
+                Write-Note 'Waiting for the sign-in. Until it is complete, the programs of this profile keep the old one.'
+            }
+            elseif ($reply['method'] -ceq 'account/login/completed' -and $loginId -and $reply['params']['loginId'] -ceq $loginId) {
+                if ($reply['params']['success'] -ne $true) { throw "The sign-in failed: $($reply['params']['error'] ?? 'no reason given')." }
+                return
+            }
+        }
+    }
+    finally {
+        # The end of its input ends the program and the address that it listens on.
+        try { $p.StandardInput.Close() } catch [IO.IOException] { Write-Trace 'The sign-in program had already ended.' }
+        if (-not $p.WaitForExit(5000)) { $p.Kill($true); [void]$p.WaitForExit(5000) }
+        $p.Dispose()
+    }
+}
+
+function Start-SignInBrowser($View, [string]$BrowserExe, [string]$Address) {
+    # In the Codex home, so that a move or a purge of the profile takes it along.
+    $data = [IO.Path]::Combine($View.EffectiveCodexDir, $script:SignInBrowserDir)
+    if ([IO.File]::Exists([IO.Path]::Combine($data, $script:RefusedMark))) {
+        # The last sign-in was refused, so somebody else is signed in there. The mark goes last, with the folder.
+        try {
+            foreach ($entry in [IO.DirectoryInfo]::new($data).EnumerateFileSystemInfos()) { if ($entry.Name -cne $script:RefusedMark) { Remove-Contained $entry.FullName $data } }
+            Remove-Contained $data $View.EffectiveCodexDir
+        }
+        catch { throw "The browser window of the refused sign-in is still open. Close it and run login again. ($($_.Exception.Message))" }
+    }
+    [void][IO.Directory]::CreateDirectory($data)
+    $psi = [Diagnostics.ProcessStartInfo]::new($BrowserExe)
+    $psi.ArgumentList.Add("--user-data-dir=$data")
+    foreach ($switch in 'no-first-run', 'no-default-browser-check', 'new-window') { $psi.ArgumentList.Add("--$switch") }
+    $psi.ArgumentList.Add($Address)
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    [Diagnostics.Process]::Start($psi).Dispose()
+    Write-Line "Sign in as the member for '$($View.Name)' in the browser window that opens. Only this profile uses its data folder."
+}
+
+# One user in one workspace. Without a user id the address decides.
+function Test-SameMember($A, $B) {
+    if (-not $A -or -not $B -or $A.AccountId -ine $B.AccountId) { return $false }
+    if ($A.UserId -and $B.UserId) { return $A.UserId -ieq $B.UserId }
+    return [bool]($A.Email -and $A.Email -ieq $B.Email)
+}
+
+# Why a new sign-in must not become the one of this profile, or nothing.
+function Get-SignInProblem($Cfg, $View, $Old, $New) {
+    if (-not $New -or -not $New.AccountId -or -not ($New.UserId -or $New.Email)) { return 'The new sign-in names no account.' }
+    $who = Format-MaskedEmail $New.Email
+    foreach ($other in @(Get-AllProfileViews $Cfg)) {
+        if ((Test-PathEqual $other.EffectiveCodexDir $View.EffectiveCodexDir) -or $other.UnmanagedDefault) { continue }
+        if (Test-SameMember (Get-DetectedAccount $other) $New) { return "You signed in as $who, the user that profile '$($other.Name)' already has." }
+    }
+    if ($View.Email -and $New.Email -ine $View.Email) { return "You signed in as $who, but '$($View.Name)' is for $(Format-MaskedEmail $View.Email)." }
+    if ($Old -and $Old.AccountId -and -not $Force -and -not (Test-SameMember $Old $New)) {
+        return "You signed in as $who, which is another user or workspace than before. If that is what you want, add -Force."
+    }
+}
+
+# Profiles that hold another seat of the same workspace.
+function Get-SeatNeighbor($Cfg, $View, $Member) {
+    foreach ($other in @(Get-AllProfileViews $Cfg)) {
+        if ((Test-PathEqual $other.EffectiveCodexDir $View.EffectiveCodexDir) -or $other.UnmanagedDefault) { continue }
+        $acc = Get-DetectedAccount $other
+        if ($acc -and $Member.AccountId -and $acc.AccountId -ieq $Member.AccountId) { $other.Name }
+    }
+}
+
+function Invoke-Login {
+    [CmdletBinding(SupportsShouldProcess)]
+    param($Cfg)
+    Assert-NoExtraArgs
+    $view = Get-SignInView $Cfg $script:Tgt
+    $codex = Find-CodexProgram
+    $browserExe = if ($DeviceAuth) { $null } else { Find-SignInBrowser }
+    $way = if ($browserExe) { "in $([IO.Path]::GetFileNameWithoutExtension($browserExe)) with a data folder of its own" } else { 'with a device code' }
+    if (-not $PSCmdlet.ShouldProcess($view.Name, "Sign in $way")) { return }
+    $codexDir = $view.EffectiveCodexDir
+    $target = [IO.Path]::Combine($codexDir, 'auth.json')
+    [void][IO.Directory]::CreateDirectory($codexDir)
+    # An interrupted sign-in can leave its folder, and a key in it. The name has the process that made it.
+    foreach ($left in [IO.DirectoryInfo]::new($codexDir).EnumerateDirectories("$($script:SignInHomePrefix)*")) {
+        $maker = if ($left.Name -match '-home-(\d+)-') { Get-Process -Id $Matches[1] -ErrorAction SilentlyContinue }
+        if (-not $maker -or $maker.StartTime.ToUniversalTime() -gt $left.CreationTimeUtc) { Remove-Contained $left.FullName $codexDir }
+    }
+    # Inside the Codex home: the same rights, and the same drive for the one step that replaces the file.
+    $signInHome = [IO.Path]::Combine($codexDir, "$($script:SignInHomePrefix)$PID-$([guid]::NewGuid().ToString('N'))")
+    [void][IO.Directory]::CreateDirectory($signInHome)
+    try {
+        Invoke-CodexSignIn $Cfg $view $codex $signInHome $browserExe
+        $new = Get-DetectedAccount ([pscustomobject]@{ EffectiveCodexDir = $signInHome })
+        $problem = Get-SignInProblem $Cfg $view (Get-DetectedAccount $view) $new
+        if ($problem -and $browserExe) { [IO.File]::WriteAllText([IO.Path]::Combine($codexDir, $script:SignInBrowserDir, $script:RefusedMark), '') }
+        if ($problem) { throw "$problem $(if ([IO.File]::Exists($target)) { 'The old sign-in of this profile is unchanged.' } else { 'Nothing was saved.' })" }
+        try { Move-FileOver ([IO.Path]::Combine($signInHome, 'auth.json')) $target }
+        catch { throw "Cannot replace $target, so the old sign-in of this profile is unchanged. Close the program that holds the file, or allow writing, and run login again. ($($_.Exception.Message))" }
+    }
+    finally {
+        try { Invoke-IoRetry { Remove-Contained $signInHome $codexDir } }
+        catch { Write-Warn "Delete $signInHome yourself, because a key can be in it: $($_.Exception.Message)" }
+    }
+    Write-Ok "'$($view.Name)' is signed in as $(Format-MaskedEmail $new.Email)$(if ($new.Plan) { " ($($new.Plan))" })."
+    $neighbors = @(Get-SeatNeighbor $Cfg $view $new)
+    if ($neighbors.Count) { Write-Warn "The same workspace: '$($neighbors -join "', '")'. $($script:SeatNote)" }
+    if (@(Get-ChatGptInstances | Where-Object { Test-InstanceMatch $_ $view }).Count) {
+        Write-Note "ChatGPT Desktop of this profile is open and can still hold the old sign-in. Restart it with 'launch $($view.Name) -Restart'."
+    }
+}
+
+# The state of one sign-in, from a live quota read by dot_bridge. It reads typed fields only.
+function Get-SignInState($View) {
+    $state = [ordered]@{ profile = $View.Name; state = 'unknown'; detail = $null }
+    if (-not (Test-ProfileSignedIn $View)) {
+        $state.state = 'never_signed_in'
+        $state.detail = "Sign in: $($script:ToolName) login $($View.Name)"
+        return $state
+    }
+    $prefix = @('--codex-home', $View.EffectiveCodexDir)
+    $answer = Invoke-DotBridge ($prefix + @('quota', '--json'))
+    $report = try { $answer.Text | ConvertFrom-Json -DateKind String -ErrorAction Stop } catch { $null }
+    if ($answer.Code -ne 0 -or -not $report) {
+        $code = if ($report) { Get-ObjectProperty $report 'code' } else { $null }
+        if ($code -ceq 'reauth_required') {
+            $state.state = 'sign_in_again'
+        }
+        $state.detail = [string]$(if ($report) { Get-ObjectProperty $report 'error' } else { "dot_bridge gave no answer (exit code $($answer.Code))." })
+        return $state
+    }
+    $usage = $report.preflight
+    if ($usage.source -cne 'none') {
+        if ($usage.limit_reached -eq $true -or $usage.allowed -eq $false) {
+            $resets = @(foreach ($w in 'five_hour_window', 'weekly_window') { $window = $usage.$w; if ($window -and $window.used_percent -ge 100) { $window.reset_at } })
+            $state.state = 'limit_reached'
+            $state.detail = "The sign-in is valid. The limit for Codex credits is reached$(if ($resets.Count) { " until $(@($resets | Sort-Object)[-1])" })."
+        }
+        else { $state.state = 'ok' }
+        return $state
+    }
+    $reason = Get-ObjectProperty $report 'wham_usage_error'
+    $offline = (Get-ObjectProperty $report 'fault_code') -ceq 'upstream_unreachable'
+    if (-not $offline -and $reason -ceq 'refresh_failed') {
+        # The key expired, or the service refused a good one without a reason. The network and the key itself tell.
+        $look = try { (Invoke-DotBridge ($prefix + @('doctor', '--network', '--json'))).Text | ConvertFrom-Json -ErrorAction Stop } catch { $null }
+        $network = if ($look) { Get-ObjectProperty $look 'network' } else { $null }
+        $reachable = if ($network) { Get-ObjectProperty $network 'upstream_reachable' } else { $null }
+        $offline = $reachable -eq $false
+        $auth = if ($look) { Get-ObjectProperty $look 'auth' } else { $null }
+        $claims = if ($auth) { Get-ObjectProperty $auth 'claims' } else { $null }
+        if ($claims -and (Get-ObjectProperty $claims 'expired') -eq $true) {
+            if ($reachable) { $state.state = 'sign_in_again' }
+            $state.detail = "The key expired and could not be renewed. Sign in again: $($script:ToolName) login $($View.Name)"
+        }
+        else { $state.detail = 'Something refused a key that is still valid, and gave no reason. A proxy can answer like this. Run dot_bridge doctor --live.' }
+    }
+    if ($offline) { $state.state = 'no_network'; $state.detail = 'The service did not answer. Nothing is known about the sign-in.' }
+    elseif (-not $state.detail) { $state.detail = "The service gave no quota ($reason). Run dot_bridge doctor --live." }
+    return $state
+}
+
+function Invoke-Check($Cfg) {
+    $named = @(@($script:Tgt) + $script:RestArgs | Where-Object { $_ })
+    $views = if ($named.Count) { foreach ($id in $named) { Get-SignInView $Cfg $id } }
+    else { Get-AllProfileViews $Cfg | Where-Object { $_.IsDefault -or -not $_.SharesCodexHome } | Where-Object { -not $_.UnmanagedDefault } }
+    $silent = $null
+    $states = @(foreach ($v in $views) {
+            if ($silent -and (Test-ProfileSignedIn $v)) {
+                # Every profile has the same service, and an answer that does not come takes long.
+                [ordered]@{ profile = $v.Name; state = 'no_network'; detail = "Not asked, because the service did not answer for '$silent'." }
+                continue
+            }
+            $one = Get-SignInState $v
+            if ($one.state -ceq 'no_network') { $silent = $v.Name }
+            $one
+        })
+    # The first state in this order that any profile has. A profile that never had a sign-in counts only by name.
+    foreach ($s in $script:CheckExit.Keys) {
+        if ($s -ceq 'never_signed_in' -and -not $named.Count) { continue }
+        if (@($states | Where-Object { $_.state -ceq $s }).Count) { $script:ExitCode = $script:CheckExit[$s]; break }
+    }
+    if ($Json) { [ordered]@{ exit_code = $script:ExitCode; profiles = $states } | ConvertTo-Json -Depth 4; return }
+    foreach ($s in $states) {
+        $line = "$($s.profile): $($s.state)$(if ($s.detail) { ". $($s.detail)" })"
+        if ($s.state -ceq 'ok') { Write-Ok $line } elseif ($s.state -ceq 'never_signed_in' -and -not $named.Count) { Write-Note $line } else { Write-Bad $line }
+    }
+}
+
+#endregion
+
 #region ---------------------------------------------------------------- commands: seed, shortcuts, discover
 
 function Test-SeedItemBlocked([string]$Item) {
@@ -3482,7 +3860,7 @@ function Set-ProfileShortcut {
     Assert-ShortcutScript
     if ($View.Name -ine 'default') {
         $prob = Get-NameProblem $View.Name
-        if ($prob) { throw "Cannot create shortcut: $prob." }
+        if ($prob -and $View.Name -notin $script:LaterCommands) { throw "Cannot create shortcut: $prob." }
     }
     $links = @()
     foreach ($dir in $Dirs) {
@@ -3609,6 +3987,13 @@ function Invoke-Discover($Cfg) {
 #endregion
 #region ---------------------------------------------------------------- commands: doctor & config maintenance
 
+# The app left its files in the profile's folder, or this tool started it for the profile.
+function Test-ProfileUsedApp($View) {
+    $started = (Read-State)['profiles'][$View.Name]
+    if ($started -is [Collections.IDictionary] -and $started['lastLaunched']) { return $true }
+    return Test-ChatGptProfileDir $(if ($View.IsDefault) { [IO.Path]::Combine($env:APPDATA, 'Codex') } else { $View.UserDataDir })
+}
+
 function Invoke-Doctor($Cfg, $ReadResult) {
     Assert-NoExtraArgs
     $fails = 0
@@ -3625,7 +4010,11 @@ function Invoke-Doctor($Cfg, $ReadResult) {
     }
 
     $cands = @(Find-ChatGptAppCandidates $Cfg)
-    if (-not $cands.Count) { $fails++; Write-Bad 'ChatGPT Desktop not found (install it, or set app.exePath).' }
+    if (-not $cands.Count) {
+        $users = @(if ($Cfg['app']['exePath']) { 'app.exePath' }; foreach ($v in @(Get-AllProfileViews $Cfg)) { if (Test-ProfileUsedApp $v) { "'$($v.Name)'" } })
+        if ($users.Count) { $fails++; Write-Bad "ChatGPT Desktop not found (install it, or set app.exePath). Used by $($users -join ', ')." }
+        else { Write-Note 'ChatGPT Desktop is not installed, and no profile has used it. login, check, run and env work without it.' }
+    }
     else {
         $a = $cands[0]
         Write-Ok "App: v$($a.Version) via $($a.Source): $($a.Exe)"
@@ -3644,7 +4033,7 @@ function Invoke-Doctor($Cfg, $ReadResult) {
     $instances = @(Get-ChatGptInstances)
     $states = Get-ConsoleAttachment @($instances | ForEach-Object { $_.Pid })
     $accountOwners = @{}
-    if ($views.Count -gt 1) {
+    if ($views.Count -gt 1 -and $cands.Count) {
         Write-Warn "When several profiles are open, ChatGPT Desktop may show only one tray icon. Minimize a window to keep it on the taskbar. Use 'launch NAME' to reopen a closed profile window."
     }
     foreach ($v in $views) {
@@ -3723,7 +4112,7 @@ function Invoke-Doctor($Cfg, $ReadResult) {
             $names = ($owners | ForEach-Object { "'$($_.Name)'" }) -join ', '
             $distinctUsers = @($owners | Where-Object { $_.UserId } | ForEach-Object { $_.UserId.ToLowerInvariant() } | Select-Object -Unique)
             $kind = if ($distinctUsers.Count -gt 1) { ' (different members of one workspace share the container fork slot on this Windows user)' } else { ' (same workspace, no distinct members identified)' }
-            Write-Warn "profiles $names use the same workspace$kind."
+            Write-Warn "profiles $names use the same workspace$kind.$(if ($distinctUsers.Count -gt 1) { " $($script:SeatNote)" })"
         }
     }
     foreach ($i in $instances) {
@@ -3985,10 +4374,7 @@ function Copy-FileAtomic([string]$Source, [string]$Dest) {
     $tmp = [IO.Path]::Combine($dir, ('.{0}.{1}.tmp' -f [IO.Path]::GetFileName($Dest), [guid]::NewGuid().ToString('N')))
     try {
         [IO.File]::Copy($Source, $tmp, $false)
-        Invoke-IoRetry {
-            if ([IO.File]::Exists($Dest)) { [IO.File]::Replace($tmp, $Dest, [NullString]::Value, $true) }
-            else { [IO.File]::Move($tmp, $Dest) }
-        }
+        Move-FileOver $tmp $Dest
     }
     finally {
         # The rollback half of this copy: the temporary it created above, nothing else.
@@ -4112,6 +4498,28 @@ function Assert-InstallPrerequisites($Cfg) {
     if ($missing.Count) { throw ($missing -join [Environment]::NewLine) }
 }
 
+# The entry point for cmd.exe. 'run' goes through the raw command line, because pwsh -File refuses '--'.
+function Get-ShimText([string]$PwshExe) {
+    $start = "`"$PwshExe`" -NoLogo -NoProfile -ExecutionPolicy Bypass"
+    $tool = "`"%~dp0$($script:ToolName).ps1`""
+    $code = '$r=[Environment]::GetCommandLineArgs();$f=$args[0];$w=@($r|Select-Object -Skip ([array]::IndexOf($r,$f)+1));' +
+        '$i=[array]::IndexOf($w,''--'');if($i -ge 0){$env:CG_PROFILE_RUN=ConvertTo-Json -Compress -InputObject @($w|Select-Object -Skip ($i+1));' +
+        '$w=@($w|Select-Object -First $i)};& ([Environment]::ProcessPath) -NoLogo -NoProfile -ExecutionPolicy Bypass -File $f @w;exit $LASTEXITCODE'
+    return @(
+        '@echo off'
+        'setlocal DisableDelayedExpansion'
+        'if /I "%~1"=="run" goto run'
+        "$start -File $tool %*"
+        'goto end'
+        ':run'
+        "$start -CommandWithArgs `"$code`" $tool %*"
+        ':end'
+        'set "_CG_EC=%ERRORLEVEL%"'
+        'endlocal & exit /b %_CG_EC%'
+        ''
+    ) -join "`r`n"
+}
+
 function Test-ProfileSignedIn($View) {
     return [IO.File]::Exists((Join-Path $View.EffectiveCodexDir 'auth.json'))
 }
@@ -4197,7 +4605,7 @@ function Invoke-Install {
     }
     $pwshExe = Get-StablePwshPath
     if ($pwshExe -match '["%]') { $pwshExe = 'pwsh' }
-    $shimText = "@echo off`r`nsetlocal DisableDelayedExpansion`r`n`"$pwshExe`" -NoLogo -NoProfile -ExecutionPolicy Bypass -File `"%~dp0$($script:ToolName).ps1`" %*`r`nset `"_CG_EC=%ERRORLEVEL%`"`r`nendlocal & exit /b %_CG_EC%`r`n"
+    $shimText = Get-ShimText $pwshExe
     Invoke-WithConfigLock {
         if (Test-PathEqual $src $dest) { Write-Ok "Running the installed copy ($dest), no change." }
         elseif ([IO.File]::Exists($dest) -and (Get-FileSha256 $dest) -eq (Get-FileSha256 $src)) { Write-Ok "no change, identical: $dest" }
@@ -4251,11 +4659,13 @@ function Show-Help {
         '  dots: -OwnToken (default) uses the profile gateway with its own token (ChatGPT Desktop auth mode own_token), usage passthrough off, max model entries on.'
         '  -SignedIn uses the app''s own ChatGPT sign-in (ChatGPT Desktop auth mode signed_in). Usage passthrough is independent and off by default.'
         '  For testing only, use gateway.usagePassthrough = true with -SignedIn outside subagent mode. This experimental relay can block Send.'
+        '  run and login need no app. From cmd.exe and other programs, call the cg_profile command. pwsh -File does not accept --.'
+        '  check asks the service about every profile that has signed in, or about the profiles that you name.'
         '  backend codex sends app turns to its OpenAI model provider (Codex credits). Dot workers started over MCP still spend Dot credits by default. A switch can restart the app.'
         ''
         'COMMON OPTIONS'
         '  -WhatIf, -Confirm    preview or confirm changes     -ConfigPath FILE   use another config file'
-        '  -AppExe PATH         skip app discovery             -Json              machine-readable output (list, show, status, path, setup, backend)'
+        '  -AppExe PATH         skip app discovery             -Json              machine-readable output (list, show, status, path, setup, backend, env, check)'
         ''
         'FILES'
         '  ~/.cg_profiles.json  your profiles: hand-editable, written atomically, validated, locked'
@@ -4263,6 +4673,8 @@ function Show-Help {
         ''
         'EXIT CODES'
         '  0 it did it, 1 it refused or found a problem, 2 it could not run on this host'
+        '  check: 0 every sign-in is valid, 3 sign in again, 4 limit reached, 5 no network, 1 unknown. The first of 3, 1, 5, 4 that applies.'
+        '  run: the exit code of the command'
     )
     Write-Display ($lines -join [Environment]::NewLine)
 }
@@ -4299,6 +4711,24 @@ function Invoke-Main {
         $script:Tgt = $cmd
     }
     if (-not $script:CommandSpec.Contains($verb)) { throw "Missing command specification for $verb" }
+    if ($verb -eq 'run') {
+        if (-not $script:CommandWords.Count) { $script:CommandWords = @($Rest | Where-Object { $null -ne $_ }) }
+        if (-not $script:CommandWords.Count -or -not $script:CommandWords[0]) {
+            if ($script:HasCommand) { throw 'Name a command after --. Nothing was started.' }
+            $verb = 'launch'
+        }
+        else { $script:MachineOutput = $true }
+    }
+    elseif ($script:CommandWords.Count) { throw "Only 'run' takes a command after --." }
+    if ($verb -in 'login', 'check') {
+        # PowerShell binds these spellings itself only behind pwsh -File, and only some of them.
+        $words = @(@($script:Tgt) + $script:RestArgs | Where-Object { $_ })
+        if (@($words -match '\A--json\z').Count) { $script:Json = [switch]$true; $script:MachineOutput = $true }
+        if ($verb -eq 'login' -and @($words -match '\A--device-auth\z').Count) { $script:DeviceAuth = [switch]$true }
+        $words = @($words -notmatch $(if ($verb -eq 'login') { '\A--(json|device-auth)\z' } else { '\A--json\z' }))
+        $script:Tgt = $words | Select-Object -First 1
+        $script:RestArgs = @($words | Select-Object -Skip 1)
+    }
     if ($script:CommandSpec[$verb][0] -notlike '*-Profile *' -and $script:Bound.ContainsKey('InstallProfile')) { throw '-Profile applies to install only.' }
     switch ($verb) {
         'help' { Show-Help; return }
@@ -4327,6 +4757,10 @@ function Invoke-Main {
         'shortcut' { Invoke-Shortcut $cfg }
         'discover' { Invoke-Discover $cfg }
         'path' { Invoke-Path $cfg }
+        'run' { Invoke-Run $cfg }
+        'env' { Invoke-Env $cfg }
+        'login' { Invoke-Login $cfg }
+        'check' { Invoke-Check $cfg }
         'backend' { Invoke-Backend $cfg }
         'setup' {
             Assert-NoExtraArgs

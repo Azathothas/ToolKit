@@ -228,10 +228,10 @@ def test_a_slow_answer_is_waited_for_and_no_second_program_asks(case):
 
 
 def test_the_budget_of_a_caller_ends_its_wait_and_not_the_renewal(case):
-    case.key(-10).tokens.delay = 7.0
+    case.key(-10).tokens.delay = 14.0
     first = case.caller(budget=1.5)
     started = time.monotonic()
-    assert first.stdout.readline().strip() != "ok rt_1" and time.monotonic() - started < 6
+    assert first.stdout.readline().strip() != "ok rt_1" and time.monotonic() - started < 13
     # The next process waits for the open renewal and takes its result.
     assert words(case.caller()) == [["ok rt_1"]]
     case.used_once(1)
@@ -334,6 +334,7 @@ def test_a_key_that_still_counts_goes_to_one_program_only_and_the_silent_one_is_
         AuthManager(case.home, desktop_wait_seconds=0).refresh(previous_access_token=used)
     assert [name for name, _ in started] == ["one"]
     # A program that always hangs must not keep the user signed out until the key has run out.
+    monkeypatch.setattr(auth, "_EXPIRED_FAILURES", {})  # The same failure answers for 20 s.
     AuthManager(case.home, desktop_wait_seconds=0).refresh(previous_access_token=used)
     assert [name for name, _ in started] == ["one", "two"]
     case.used_once(1)

@@ -44,7 +44,7 @@ from . import dot_limits, faults, network, replay, rpc_log, upstream, wire
 from .agent_spec import CONTEXT_WINDOW_FALLBACK
 from .analytics import estimate_tokens
 from .artifacts import FileScope
-from .auth import AccountPin, AuthManager
+from .auth import AccountPin, AuthManager, error_code, recover_unauthorized
 from .compute_errors import Outcome, classify_failure
 from .compute_errors import definitive_rpc_refusal as _definitive_rpc_refusal
 from .errors import (
@@ -1844,13 +1844,11 @@ class AsbClient:
                 raise AsbRpcError(f"ASB {full_method} transport error: {exc}", method=full_method) from exc
 
             retry_reason = f"HTTP {resp.status_code}"
-            if resp.status_code == 401 and not refreshed:
-                refreshed = True
-                with request_deadline(budget.deadline):
-                    self.auth.refresh(previous_access_token=used_token)
-                continue
             if resp.status_code == 401:
-                raise AuthError("ChatGPT login expired or rejected by ASB (HTTP 401).")
+                with request_deadline(budget.deadline):
+                    recover_unauthorized(self.auth, error_code(diagnostic), used_token, refreshed=refreshed)
+                refreshed = True
+                continue
             retry_after = _parse_asb_retry_after(resp.headers.get("Retry-After"), resp.headers.get("Date"))
             if resp.status_code >= 400:
                 error = _unwrap_asb_error(full_method, resp.status_code, diagnostic, retry_after=retry_after)
@@ -2284,14 +2282,13 @@ class AsbClient:
             ):
                 upstream.require_identity(resp)
                 check_status(self.auth, resp)
-                if resp.status_code == 401 and not refreshed:
-                    refreshed = True
+                if resp.status_code == 401:
+                    code = error_code(_diagnostic_text(resp))
                     budget.remaining()
                     with request_deadline(budget.deadline):
-                        self.auth.refresh(previous_access_token=used_token)
+                        recover_unauthorized(self.auth, code, used_token, refreshed=refreshed)
+                    refreshed = True
                     continue
-                if resp.status_code == 401:
-                    raise AuthError("ChatGPT login expired or rejected on ThreadService/Attach (HTTP 401).")
                 if resp.status_code >= 400:
                     body_text = _diagnostic_text(resp)
                     observe_desktop(

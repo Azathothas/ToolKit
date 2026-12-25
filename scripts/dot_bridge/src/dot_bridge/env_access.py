@@ -43,7 +43,7 @@ from .cloud_env import PHASE_STOPPED, EnvService, computer_environment, managed_
 from .compute_record import LeaseRow, WorkLock, clock_text, holder, reconcile
 from .compute_repeat import momentary, steady
 from .container_lock import ContainerLock, compute_root, draft_mutex, workspace_root
-from .errors import AsbRpcError, BridgeError, CloudEnvBusyError, ValidationError
+from .errors import AsbRpcError, AuthError, BridgeError, CloudEnvBusyError, ValidationError
 from .fileio import atomic_replace
 from .upstream import current_deadline, request_deadline
 from .worker_plane import ACTIVE_STATES, WorkerRegistry, key_hash, short_hash
@@ -979,6 +979,8 @@ def _computer_inventory(backend):
     incomplete = "Incomplete computer inventory. Check connected computers before retrying."
     try:
         listed = backend.list_computers(include_cloud=True)
+    except AuthError:
+        raise  # The sign-in is the fault, not the list. Its message has the next step.
     except Exception as exc:
         raise InventoryReadError(incomplete) from exc
     keys = [k for k in ("items", "computers") if isinstance(listed, dict) and k in listed]

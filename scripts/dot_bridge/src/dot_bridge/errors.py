@@ -482,6 +482,37 @@ class AuthError(BridgeError):
     code = "auth_error"
 
 
+# For a client that can be another person: the state and whom to ask, never a path or a command of this PC.
+GATEWAY_SIGN_IN = (
+    "The sign-in of this gateway was revoked. Ask the person who runs it to sign in again. "
+    "`dot_bridge doctor` on that computer shows the command."
+)
+GATEWAY_SIGN_IN_FAILED = (
+    "This gateway cannot use its sign-in. Ask the person who runs it to run `dot_bridge doctor` on that computer."
+)
+GATEWAY_SIGN_IN_TEXT = {
+    "reauth_required": GATEWAY_SIGN_IN,
+    **dict.fromkeys(("auth_error", "refresh_failed", "refresh_unavailable"), GATEWAY_SIGN_IN_FAILED),
+}
+
+
+class SignInRevoked(AuthError):
+    """The service named the key as revoked or refused (auth.TERMINAL_OAUTH_ERROR_CODES). Only a new sign-in helps.
+
+    An expired key, a wrong clock, a proxy, a 403 and a lost connection never raise it."""
+
+    code = "reauth_required"
+
+    def __init__(self, codex_home: Any, service_code: str) -> None:
+        from .model_cli import login_command
+        from .slot_holders import profile_name
+
+        name = profile_name(codex_home.resolve())
+        who = "this profile" if name == "current" else name
+        super().__init__(f"The sign-in of {who} was revoked. Sign in again: {login_command(codex_home)}")
+        self.reason = service_code
+
+
 class BackendError(BridgeError):
     code = "backend_error"
 

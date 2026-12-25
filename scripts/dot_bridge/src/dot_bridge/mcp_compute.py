@@ -22,7 +22,7 @@ import json
 import shlex
 
 from . import compute_calls, compute_lifecycle
-from .errors import BridgeError, ValidationError
+from .errors import GATEWAY_SIGN_IN_TEXT, BridgeError, ValidationError
 
 INSTRUCTIONS = (
     "For compute only: leases you drive yourself, with no Dot worker and no model turn, so no model tokens. "
@@ -398,6 +398,8 @@ def compact(report, code, *, verbose=False, http=False, operation=False):
     step = next_call(report.get("next_argv"))
     if http:
         out = _http_project(report)
+        if out.get("reason") in GATEWAY_SIGN_IN_TEXT:
+            out["detail"] = GATEWAY_SIGN_IN_TEXT[out["reason"]]
     else:
         out = dict(report)
         if not verbose:
@@ -485,6 +487,8 @@ def _listing(report, code, *, verbose, http, owned, scope_stdio=False):
             ],
             "error_count": len(report.get("errors") or {}),
         }
+        if report.get("sign_in"):
+            out["detail"] = GATEWAY_SIGN_IN_TEXT["reauth_required"]
         from .slot_holders import visible_holder
 
         occupied = []

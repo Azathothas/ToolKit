@@ -430,7 +430,23 @@ One refresh runs at a time for each `CODEX_HOME`. Concurrent 401 responses with 
 | 3 | The same handshake with every other discovered codex binary. Not while the access token still counts and step 1 got no answer. |
 | 4 | Direct OAuth refresh behind `auth.lock`. Only with `--allow-direct-refresh`. |
 
-A failed proactive refresh returns the still-valid token and backs off for 60 seconds. An expired token always raises. Errors are `reauth_required`, `refresh_unavailable`, `refresh_failed` and `refresh_busy`. The coordination lock is `dot_bridge_refresh.lock`.
+A failed proactive refresh returns the still-valid token and backs off for 60 seconds. An expired token always raises. For 20 seconds the same expired token gets the same answer without another ladder. Errors are `reauth_required`, `refresh_unavailable`, `refresh_failed` and `refresh_busy`. The coordination lock is `dot_bridge_refresh.lock`.
+
+### Revoked sign-in
+
+The service can answer HTTP 401 with a code that names the key as revoked, such as `token_revoked`. Then the bridge makes one try with one codex binary and does not wait for ChatGPT Desktop. Bridge limit (fixed): 10 seconds. If the key stays the same, every command answers `The sign-in of PROFILE was revoked. Sign in again: COMMAND` with the code `reauth_required`.
+
+`refresh-last.json` records the refusal for the `auth.json` that is on the disk. `status` and `doctor` read it without a network call. Other commands answer from it for 300 seconds and then ask the service again. A new sign-in writes `auth.json` and ends the record at once.
+
+| Fault | What the bridge says |
+| --- | --- |
+| The service names the key as revoked or refused | The sentence above |
+| The key expired, or the clock of this PC is wrong | Nothing. The refresh ladder repairs it. If the ladder fails, the error names each step and does not say revoked. |
+| HTTP 401 without a code | `HTTP 401 without a reason from the service. A proxy can answer like this.` |
+| HTTP 403 | The code of the refusal, such as `forbidden` |
+| No connection | `Could not reach ChatGPT` |
+
+A client of the gateway gets HTTP 401 with the state and the advice to ask the person who runs the gateway. It gets no command and no path of that computer.
 
 ### One renewal per refresh token
 
@@ -669,7 +685,7 @@ Worker and subagent requests use each model's advertised `max_context_window`, w
 
 | Route | Behavior |
 | --- | --- |
-| `GET /readyz` | Authenticated local readiness. Usable or refreshable credentials return 200. Unavailable or expired credentials without refresh return 503 with reasons. The response includes refresh status, cache age and worker source count. It includes drift counters, credit policy and cached network timings. The check performs no network probe or refresh. |
+| `GET /readyz` | Authenticated local readiness. Usable or refreshable credentials return 200. Unavailable or revoked credentials, and expired ones without refresh, return 503 with reasons. The response includes refresh status, cache age and worker source count. It includes drift counters, credit policy and cached network timings. The check performs no network probe or refresh. |
 | `GET /healthz` | Unauthenticated liveness. Returns `{"status": "ok"}`. |
 | `POST /mcp` | Streamable-HTTP MCP JSON-RPC, sharing the stdio dispatcher |
 | `DELETE /mcp` | Send `Mcp-Session-Id` with the same principal. Success returns 202. An unknown or expired session returns 404. |
@@ -1511,7 +1527,8 @@ When a backend renames an endpoint, RPC or field, override it without a code cha
 | `edge_blocked` | HTTP 503 with retry guidance. Check egress, VPN and client version. `doctor` flags the last upstream edge block. |
 | `forbidden` | HTTP 403. Check workspace permissions and Dot sharing. |
 | `account_restricted` | HTTP 403. Check plan, region and account eligibility. |
-| `reauth_required`, `refresh_failed` | Run `codex login` |
+| `reauth_required` | The sign-in was revoked. The message or `dot_bridge doctor` has the command. |
+| `refresh_failed` | The key could not be renewed. Check the network, then sign in again. |
 | `not_owner` | Another session owns this worker. After it exits, call `agent_adopt`. |
 | `unknown_id` | No worker or resource matches. Check `agent_list` or the resource list. |
 | `name_in_use` | A worker already uses that name. Choose another name for `agent_spawn`. |
@@ -6141,6 +6158,9 @@ check in the user's scheduler: a scheduled task on Windows, a systemd user timer
 runs at each sign-in and every 5 minutes, opens no window and needs no administrator. The end of the last lease removes
 it. After a move of the installation status says `outdated`, and the next `compute up` registers it again.
 
+If the sign-in was revoked, the timer asks again every 5 minutes. It goes on at once after a new sign-in, without a
+command. Until then `compute ls` and `compute status` say since when it waits.
+
 `dot_bridge compute autostart status` shows the registration. `compute autostart disable` and
 `compute up --no-autostart` turn it off for good for the profile, and `compute autostart enable` allows it again. MCP
 tools never register it.
@@ -6607,6 +6627,7 @@ It removes other bridge variables before setting the managed instance. The child
 | `CG_PROFILE_BRIDGE` | `distribution` | `Pin the bridge launcher for the profile shim` | `False` |
 | `CG_PROFILE_PROBE_PIDS` | `PS` | `Internal console probe` | `False` |
 | `CG_PROFILE_PROBE_SOURCE` | `PS` | `Internal console probe` | `False` |
+| `CG_PROFILE_RUN` | `distribution` | `Carry the command of cg_profile run to the profile manager` | `False` |
 | `CLAUDE_CODE_OAUTH_TOKEN` | `claude` | `Remove competing child credentials` | `True` |
 | `CLAUDE_CODE_SUBAGENT_MODEL` | `claude` | `Detect competing subagent models` | `False` |
 | `CLAUDE_CODE_USE_BEDROCK` | `claude` | `Detect competing Bedrock routing` | `False` |
@@ -7222,7 +7243,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `purged` | `worker_plane` | `Inspect the redacted cause and operation status before retrying.` |
 | `queue_timeout` | `agent_spec` | `The queue wait expired before admission. Follow next_call. Check agent_list for queue position.` |
 | `rate_limit_exceeded` | `http_server` | `Check pending work and retry only after the indicated delay.` |
-| `reauth_required` | `agent_spec` | `The sign-in expired. Run dot_bridge doctor and sign in again.` |
+| `reauth_required` | `agent_spec` | `The sign-in was revoked. Run dot_bridge doctor on this profile's computer for the command.` |
 | `recovering` | `agent_spec` | `Observe recovery with the generation-pinned wait call, then check permitted actions.` |
 | `refresh_app_server_exited` | `auth` | `Inspect the redacted cause and operation status before retrying.` |
 | `refresh_busy` | `auth` | `Check pending work and retry only after the indicated delay.` |
