@@ -159,6 +159,41 @@ def test_unfinished_snapshot_names_its_command(tmp_path):
     assert f"'{cloud.CONFIG_NAME}' (unfinished snapshot, run dot_bridge cloudenv update)" in text
 
 
+@pytest.mark.parametrize(
+    "journal, command",
+    [
+        ('{"generation":"x","worker":["a"]}', "verify"),
+        ('{"generation":"x"}', "verify"),
+        ("[1]", "verify"),
+        ("", "update"),
+    ],
+)
+def test_a_damaged_snapshot_journal_keeps_the_refusal(tmp_path, journal, command):
+    marker = cloud._snapshot_pending(tmp_path)
+    marker.parent.mkdir(parents=True)
+    marker.write_text(journal)
+    manager, _ = busy(tmp_path, config(cloud.CONFIG_NAME, "main"))
+    assert f"(unfinished snapshot, run dot_bridge cloudenv {command})" in refused(manager)
+
+
+def test_the_command_for_a_damaged_snapshot_journal_answers(tmp_path):
+    marker = cloud._snapshot_pending(tmp_path)
+    marker.parent.mkdir(parents=True)
+    marker.write_text('{"generation":"x","worker":["a"]}')
+    report, code = cloud.cloudenv_command(Listed(config(cloud.CONFIG_NAME, "main")), tmp_path, "verify")
+    assert code and report["status"] == "publication_pending" and "cloud support" in report["action"]
+
+
+def test_stopping_is_offered_only_with_a_named_lease(tmp_path):
+    asb = Listed(config("vm-pool 2", "usable"))
+    slot = ContainerLock.compute(compute_root(tmp_path, asb), "asenvcfg_usable")
+    slot.acquire(client="env", session="other", worker="other")
+    text = refused(env.Environments(tmp_path, FakeBackend(), asb))
+    assert text == "No free compute slot. Busy: 'vm-pool 2' (until another profile releases it). Retry in 120 s."
+    # A snapshot build passes no configurations.
+    assert cloud.draft_refusal((), tmp_path, 120, lambda config: None) == "No free compute slot. Retry in 120 s."
+
+
 def test_held_configurations_are_not_called_free(tmp_path):
     manager, _ = busy(tmp_path, *(config(f"dot-bridge compute {n}", f"compute{n}") for n in (2, 3, 4)))
     root = compute_root(tmp_path, manager.asb)
@@ -213,6 +248,7 @@ def test_only_the_owner_gets_the_way_to_stop_a_lease(tmp_path, caller):
         assert "until the MCP session that owns its lease stops it" in text
         assert f"after that session exited, run dot_bridge env stop --recover --worker {lease}" in text
     assert ("dot_bridge env stop" in text) is (caller is None)
+    assert ("or stop a lease named here" in text) is (lease in text)
 
 
 def test_a_strange_row_never_replaces_the_refusal(tmp_path):

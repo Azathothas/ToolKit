@@ -310,10 +310,11 @@ def _reap_orphans(home=None):
                     spare = None
         except ChildProcessError:
             return
-        children = [child for child in _children() if child != spare]
-        if not children:
+        children = set(_children())
+        if children == {spare}:
             return
-        for child in children:
+        # An empty list proves nothing: a child still runs, and the list can hide it.
+        for child in children - {spare}:
             try:
                 os.kill(child, signal.SIGKILL)
             except ProcessLookupError:
