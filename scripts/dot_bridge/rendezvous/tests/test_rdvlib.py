@@ -2,7 +2,7 @@
 
     python -m unittest test_rdvlib -v        (from scripts/)
 
-FakeRelay models the Durable Object's protocol-3 rules (SPEC-0.10.1 §2): fresh pairing (sid, win, go/paired),
+FakeRelay models the Durable Object's protocol-3 rules (SPEC-0.10.1 section 2): fresh pairing (sid, win, go/paired),
 x.-frame forwarding, park + hold on a cut, resume with X-DBR-Rx, the survivor's binary gated until its x.rx,
 both-legs-dead parking, 404/409 refusals, the park deadline (4002) and the clean-close rule. Frames from an
 endpoint reach the relay after a random delay, so frames in flight across a cut are exercised.
@@ -899,8 +899,9 @@ def frame_log(leg_conn_cls=FakeConn):
 
 
 class CoalesceTests(unittest.IsolatedAsyncioTestCase):
-    """Build 3 (SPEC-0.10.1-b3 §4): small writes merge into frames of up to 64 KiB within 3 ms; RDV_COALESCE=0 sends
-    one frame per write; flush at once on fin, when the window would block, and on a resume; offsets stay exact."""
+    """Build 3 (SPEC-0.10.1-b3 section 4): small writes merge into frames of up to 64 KiB within 3 ms; RDV_COALESCE=0
+    sends one frame per write; flush at once on fin, when the window would block, and on a resume; offsets stay
+    exact."""
 
     async def asyncSetUp(self):
         random.seed(99)

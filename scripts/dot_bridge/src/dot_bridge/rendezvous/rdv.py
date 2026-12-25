@@ -138,7 +138,7 @@ def revoke_all() -> None:
         # 200 = revoked now; 404 = revoked earlier; 403 = expired (refused at the Worker). Afterwards: 403 or 404.
         print(
             json.dumps(
-                {"lease": lease[:6] + "…", "revoke_http": code, "status_after": after, "gone": after in (403, 404)}
+                {"lease": lease[:6] + "\u2026", "revoke_http": code, "status_after": after, "gone": after in (403, 404)}
             )
         )
         if after in (403, 404):
