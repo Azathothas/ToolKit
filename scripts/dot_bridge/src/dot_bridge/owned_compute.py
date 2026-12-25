@@ -148,6 +148,7 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
     rows = []
     errors = {}
     error_classes = {}
+    sign_in = {}
 
     def read(source, load, default):
         try:
@@ -157,6 +158,8 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
 
             error_classes[source] = classify_failure(exc, scope="inventory").value
             errors[source] = getattr(exc, "code", "unreadable")
+            if errors[source] == "reauth_required":
+                sign_in["sign_in"] = str(exc)
             return default
 
     def entry(kind, name, state, command=None, **extra):
@@ -268,6 +271,7 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
             unknown_link_count=marks[None],
             errors=errors,
             error_classes=error_classes,
+            **sign_in,
         )
 
     bindings = {}
@@ -600,5 +604,6 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
         resources=rows,
         errors=errors,
         error_classes=error_classes,
+        **sign_in,
         configurations_source="skipped_offline" if offline else "profile-linked service configurations",
     )

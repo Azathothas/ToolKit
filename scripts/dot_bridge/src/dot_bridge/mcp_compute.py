@@ -22,7 +22,7 @@ import json
 import shlex
 
 from . import compute_calls, compute_lifecycle
-from .errors import BridgeError, ValidationError
+from .errors import GATEWAY_SIGN_IN, BridgeError, ValidationError
 
 INSTRUCTIONS = (
     "For compute only: leases you drive yourself, with no Dot worker and no model turn, so no model tokens. "
@@ -386,6 +386,8 @@ def compact(report, code, *, verbose=False, http=False, operation=False):
     step = next_call(report.get("next_argv"))
     if http:
         out = _http_project(report)
+        if out.get("reason") == "reauth_required":
+            out["detail"] = GATEWAY_SIGN_IN
     else:
         out = dict(report)
         if not verbose:

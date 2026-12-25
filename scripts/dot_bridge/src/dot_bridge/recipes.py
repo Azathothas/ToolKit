@@ -521,6 +521,9 @@ Create an isolated profile with `cg_profile add demo`. Preview `cg_profile launc
 The preview masks argument and environment values. Launch, sign in and run `cg_profile setup demo`.
 Verify paths and running instances. Shared homes share account state.
 
+Without the desktop app, sign in with `cg_profile login demo`.
+Start programs with `cg_profile run demo -- codex --version`.
+Run `cg_profile check` on a schedule. After exit code 3, run the command in the message.
 
 Check `cg_profile backend demo status` before a switch. Dot mode uses the managed gateway.
 The codex selection uses Codex credits. A switch can restart the desktop app.

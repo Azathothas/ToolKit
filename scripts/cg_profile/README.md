@@ -114,7 +114,7 @@ cg_profile add NAME
 cg_profile launch NAME
 ```
 
-Sign in once in the new window. Run `cg_profile setup NAME` after sign-in. Use `cg_profile help` for all options.
+Sign in once in the new window. Run `cg_profile setup NAME` after sign-in. Use `cg_profile help` for all options. For programs in a terminal, see [Without the desktop app](#without-the-desktop-app).
 
 | command | summary |
 | --- | --- |
@@ -124,6 +124,10 @@ Sign in once in the new window. Run `cg_profile setup NAME` after sign-in. Use `
 | `launch NAME -DryRun` | display the executable, argument count and changed environment names. Both preview and `show` hide argument and environment values |
 | `launch NAME -Restart -Force` | stop a running instance and its ChatGPT Desktop app-server processes, then start fresh |
 | `launch NAME -AllowElevated` | permit launching from an elevated administrator shell |
+| `login NAME [-DeviceAuth]` | sign in without the app, in a browser window with a data folder of its own. The old sign-in stays until the new one is complete |
+| `check [NAME...] [-Json]` | ask the service whether each sign-in is valid, with an exit code for each state |
+| `run NAME -- COMMAND` | run a program with the home and the variables of the profile, and return its exit code. Without a command it starts the app, as `launch` does |
+| `env NAME [-Json]` | print the line that selects the profile home in this PowerShell |
 | `stop NAME [-Force]` | close a profile window cleanly, or terminate its full process tree with `-Force` |
 | `add [NAME] -Email E -Alias A` | register a new profile (omitting `NAME` derives one from `-Email`) |
 | `set NAME ...` | edit `-Email`, `-Alias`, `-RemoveAlias`, `-SetEnv NAME=VALUE`, `-UnsetEnv`, `-Notes`, `-ProfileArgs`, or folders |
@@ -145,6 +149,58 @@ Sign in once in the new window. Run `cg_profile setup NAME` after sign-in. Use `
 Minimize the window when you want to keep a profile on the taskbar. If you close it, run `cg_profile list` to check its PID. Use `cg_profile launch NAME` or the profile's shortcut to reopen it. A running profile keeps its process. If it exited, the launcher starts it again.
 
 The production Windows app in MSIX 26.1215.5372.0 requests the same notification-area icon ID for every profile. The icon count alone cannot tell you which profiles are running. To quit a specific profile, use `cg_profile stop NAME`. If it stays in the background, `cg_profile stop NAME -Force` ends its process tree.
+
+### Without the desktop app
+
+A profile also serves programs in a terminal, such as Codex CLI and `dot_bridge`. The app does not have to be installed. `doctor` reports a missing app as a problem only if a profile has used it.
+
+```powershell
+cg_profile add demo -Email demo@example.org
+cg_profile login demo
+cg_profile run demo -- codex --version
+cg_profile env demo
+```
+
+`login` starts Codex CLI with a temporary home and opens the sign-in page in Edge, Chrome or Brave. The window has its own data folder, `.login-browser` in the profile home. Nobody else is signed in there.
+
+`-Browser EXE` names another browser of that family. `-DeviceAuth` opens no browser and shows an address and a code. `--device-auth` works too.
+
+Until the new sign-in is complete, all programs of the profile keep the old one. Then `login` compares the member and the workspace, and replaces `auth.json` in one step. The rights of the old file stay. It keeps the old file and exits with 1 in these cases:
+
+- The address is not the one of the profile. Change the profile first with `set NAME -Email ADDRESS`.
+- Another profile already has this user in this workspace.
+- The user or the workspace is not the one from before. `-Force` accepts the change.
+
+`run` removes the variables of another setup (`CODEX_*`, `OPENAI_*` and others) and adds the ones of the profile. `env` prints the line that selects the profile home. Pipe it to `Invoke-Expression` to use it in this window. It does not print the other variables of the profile, because their values can be secret. Behind `pwsh -File` PowerShell refuses `--`. Use the command `cg_profile` there.
+
+`check` reads the quota of each profile that has signed in, through `dot_bridge`. For a schedule, use its exit code:
+
+| Exit code | State | Meaning |
+| --- | --- | --- |
+| 0 | `ok` | Every sign-in is valid |
+| 3 | `sign_in_again` | The service refused a key, or an expired key cannot be renewed although the network works. Run the command in the message. |
+| 3 | `never_signed_in` | Only for a profile that you name |
+| 1 | `unknown` | The answer does not tell. The message has the reason. |
+| 5 | `no_network` | The service did not answer. Nothing is known about the sign-in. |
+| 4 | `limit_reached` | The sign-in is valid and the limit for Codex credits is reached |
+
+With several profiles, the first line that applies decides, from top to bottom after `ok`.
+
+### Two seats of one workspace
+
+Two users report the same fault. Two members of one workspace were signed in on one PC. One of them lost the sign-in, and each call got HTTP 401. In one case the other member had signed in some hours before. In the other case the sign-ins of both members stayed valid after that.
+
+The cause is not known. Nobody has shown that separate browser windows prevent it.
+
+This order makes a mix-up of the two members visible:
+
+1. Give each profile the address of its member with `set NAME -Email ADDRESS`.
+2. Sign in one profile with `login`. Wait for its end, because both use port 1455.
+3. Run `check`. It asks the service about both.
+4. Sign in the other profile and run `check` again.
+5. Let a schedule run `check`. Exit code 3 names the profile that has to sign in again.
+
+`doctor` and `login` repeat the warning when two profiles use one workspace.
 
 ### Default profile
 
@@ -431,6 +487,7 @@ In `doctor`, email mismatches and duplicate `chatgpt_account_id` bindings across
 - `cg_profile` cannot detach a ChatGPT/Codex process started outside the tool; `status` and `doctor` report it so you can restart it detached with `-Restart -Force`.
 - Job objects that forbid `BREAKAWAY_OK` prevent breaking out of the caller's job; `cg_profile` logs that fact in `launch.log`.
 - `clean` environment mode drops variables set only in the current shell session. Put intentional overrides in `env`.
+- `pwsh -File cg_profile.ps1 run NAME -- COMMAND` fails, because PowerShell refuses `--` there. The commands `cg_profile` and `cg_profile.cmd` pass it on.
 - `pwsh -File` and `cg_profile.cmd` pass comma-separated lists as one string.
   - `-Alias`, `-RemoveAlias`, `-UnsetEnv`, `-Include`, `alias` and `unalias` split on commas.
   - `-AppArgs` and `-ProfileArgs` preserve commas.
@@ -445,6 +502,8 @@ In `doctor`, email mismatches and duplicate `chatgpt_account_id` bindings across
 | `~/.cg_profiles.d/backups/` | latest 30 config snapshots, seed backups, and pre-edit PowerShell profile copies |
 | `~/.cg_profiles.d/state.json` | disposable last-launched metadata per profile |
 | `~/.cg_profiles.d/launch.log` | launch history, job breakaway notes, and verification warnings |
+| `.login-browser/` in the profile home | browser data of `login`. You can delete it when that browser is closed. |
+| `.login-home-*/` in the profile home | a sign-in that is not complete. `login` removes it at its end, or one hour later. |
 | `~/.cg_profiles.d/icons/chatgpt.ico` | stable shortcut icon copied out of the versioned MSIX package folder |
 
 ## Exit codes
@@ -452,6 +511,8 @@ In `doctor`, email mismatches and duplicate `chatgpt_account_id` bindings across
 - `0` command succeeded
 - `1` PowerShell below 7.5, command refused, validation failed, or `doctor` found problems
 - `2` unsupported host or environment precondition missing
+- `3`, `4`, `5` states of `check` (see Without the desktop app)
+- `run` returns the exit code of the command
 
 Read exit codes unpiped from the process.
 
@@ -462,6 +523,8 @@ Read exit codes unpiped from the process.
 ```powershell
 pwsh -NoProfile -File scripts/cg_profile/tests/cg_profile.tests.ps1
 ```
+
+`tests/SignIn.Tests.ps1` covers `login`, `check`, `run` and `env` with stand-ins for Codex CLI, the browser and `dot_bridge`. No test signs in.
 
 The offline suite skips cases that require `-Live`. See `TOOL-57` for the measured results.
 The harness runs `cg_profile.ps1` in isolated subprocesses with temporary configurations under `.tmp/cg_profile-tests`.
@@ -518,6 +581,14 @@ Save a profiles file backup. `backup`.
 cg_profile backup -WhatIf
 ```
 
+### Profile check
+
+Ask the service whether each sign-in is valid. Exit codes: 3 sign in, 4 limit, 5 no network. `check [PROFILE...] [-Json]`.
+
+```powershell
+cg_profile check demo -Json
+```
+
 ### Profile discover
 
 Find existing profile folders (adopt is the same command). `discover [-Register]`. Aliases include `adopt`.
@@ -528,7 +599,7 @@ cg_profile discover
 
 ### Profile doctor
 
-Check isolation, bridge wiring, skills and the instruction block, profile gateway health, model provider, sign-in and plan expiry. `doctor`. Aliases include `check`.
+Check isolation, bridge wiring, skills and the instruction block, profile gateway health, model provider, sign-in and plan expiry. `doctor`.
 
 ```powershell
 cg_profile doctor
@@ -540,6 +611,14 @@ Validate edits before saving. `edit`.
 
 ```powershell
 cg_profile edit -WhatIf
+```
+
+### Profile env
+
+Print the line that selects the profile home in PowerShell. `env PROFILE [-Json]`.
+
+```powershell
+cg_profile env demo -Json
 ```
 
 ### Profile help
@@ -560,7 +639,7 @@ cg_profile install -Profile demo -DryRun
 
 ### Profile launch
 
-Start the profile's instance: run setup if due, start the configured gateway when the profile selects dots, then the app. `launch PROFILE [-Restart [-Force]] [-DryRun] [-NoVerify] [-NoSetup] [-AppArgs ARGS] [-AllowElevated] [-FromShortcut]`. Aliases include `open, run, start`.
+Start the profile's instance: run setup if due, start the configured gateway when the profile selects dots, then the app. `launch PROFILE [-Restart [-Force]] [-DryRun] [-NoVerify] [-NoSetup] [-AppArgs ARGS] [-AllowElevated] [-FromShortcut]`. Aliases include `open, start`.
 
 ```powershell
 cg_profile launch demo -DryRun
@@ -572,6 +651,14 @@ Show profiles and running instances. `list [-Json]`. Aliases include `ls`.
 
 ```powershell
 cg_profile list -Json
+```
+
+### Profile login
+
+Sign in without the app, in a separate browser window. The old sign-in stays until the new one is complete. `login PROFILE [-DeviceAuth \| -Browser EXE] [-CodexExe EXE] [-Force]`.
+
+```powershell
+cg_profile login demo -WhatIf
 ```
 
 ### Profile path
@@ -604,6 +691,14 @@ List profiles file backups, or restore one. `restore [N \| FILE] (list if omitte
 
 ```powershell
 cg_profile restore
+```
+
+### Profile run
+
+Run a program with the profile's home and variables. Returns its exit code. Without a command it starts the app. `run PROFILE -- COMMAND [ARGS]`.
+
+```powershell
+cg_profile run demo -- codex --version
 ```
 
 ### Profile seed
@@ -710,6 +805,8 @@ cg_profile version
 | `-InstallProfile` | `[Alias('Profile')][string[]]$InstallProfile` |
 | `-FunctionName` | `[string]$FunctionName = 'cgp'` |
 | `-AppExe` | `[string]$AppExe` |
+| `-CodexExe` | `[string]$CodexExe` |
+| `-Browser` | `[string]$Browser` |
 | `-ConfigPath` | `[string]$ConfigPath` |
 | `-Restart` | `[switch]$Restart` |
 | `-Force` | `[switch]$Force` |
@@ -726,6 +823,7 @@ cg_profile version
 | `-SignedIn` | `[switch]$SignedIn` |
 | `-OwnToken` | `[switch]$OwnToken` |
 | `-NoRestart` | `[switch]$NoRestart` |
+| `-DeviceAuth` | `[switch]$DeviceAuth` |
 | `-FromShortcut` | `[switch]$FromShortcut` |
 
 Common parameters include `-Verbose, -Debug, -ErrorAction, -WarningAction, -InformationAction, -ProgressAction, -ErrorVariable, -WarningVariable, -InformationVariable, -OutVariable, -OutBuffer, -PipelineVariable, -WhatIf, -Confirm`.
@@ -757,5 +855,5 @@ Common parameters include `-Verbose, -Debug, -ErrorAction, -WarningAction, -Info
 | `workerSpares` | `--worker-spares` |
 | `workerSubagents` | `--worker-subagents` |
 
-All forwarded bridge options include `--allow-codex-credits, --codex-home, --default-context-window, --default-effort, --default-model, --dest, --docs-only, --dry-run, --expected-owner, --expose-cloud-models, --fallback, --if-unused, --json, --max-body-mib, --mode, --no-max-models, --no-usage-passthrough, --owner-only, --port, --rate-limit-per-minute, --setup-plan, --signed-in, --tool-set, --usage-passthrough, --worker-environment, --worker-max, --worker-spares, --worker-strategy, --worker-subagents`.
+All forwarded bridge options include `--allow-codex-credits, --codex-home, --default-context-window, --default-effort, --default-model, --dest, --docs-only, --dry-run, --expected-owner, --expose-cloud-models, --fallback, --if-unused, --json, --max-body-mib, --mode, --network, --no-max-models, --no-usage-passthrough, --owner-only, --port, --rate-limit-per-minute, --setup-plan, --signed-in, --tool-set, --usage-passthrough, --worker-environment, --worker-max, --worker-spares, --worker-strategy, --worker-subagents`.
 <!-- bridge-docs:end profile -->

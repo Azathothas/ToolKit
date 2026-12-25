@@ -11,6 +11,7 @@ from typing import Any
 from . import dot_limits
 from .agent_spec import ERROR_CODES
 from .errors import (
+    GATEWAY_SIGN_IN,
     AsbRpcError,
     AuthError,
     BackendError,
@@ -53,10 +54,14 @@ def _recovery(code: str) -> str:
     return ERROR_CODES.get(code) or failure_for(code).recovery
 
 
-def tool_error(name: str, exc: BridgeError) -> dict[str, Any]:
-    """Project upstream failures onto local recovery text and typed fields, never a response excerpt."""
+def tool_error(name: str, exc: BridgeError, *, http: bool = False) -> dict[str, Any]:
+    """Project upstream failures onto local recovery text and typed fields, never a response excerpt.
+
+    `http`: the caller came through a gateway and can be another person."""
     code = exc.code
-    if code == "backend_error" and name == "dot_start_thread":
+    if code == "reauth_required":
+        message = GATEWAY_SIGN_IN if http else str(exc)
+    elif code == "backend_error" and name == "dot_start_thread":
         message = "Thread creation failed or is unconfirmed. Check existing threads before retrying."
     elif code == "cloud_env_offline" and name.startswith("env_"):
         message = "The workspace service reports an offline Dot. Call dot_environment_status to check its state."
@@ -69,7 +74,6 @@ def tool_error(name: str, exc: BridgeError) -> dict[str, Any]:
         "asb_rpc_error",
         "auth_error",
         "profile_isolation_error",
-        "reauth_required",
         "room_send_uncertain",
     ):
         message = _recovery(code)

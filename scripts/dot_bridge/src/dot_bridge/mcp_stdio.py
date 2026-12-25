@@ -1170,7 +1170,7 @@ class McpDispatcher:
             cleanup = exc.details.get("cleanup") if name.startswith("env_") else None
             if name.startswith(("dot_", "env_")):
                 exc = classify_upstream(exc, arguments)
-            err_payload = tool_error(name, exc)
+            err_payload = tool_error(name, exc, http=http_client is not None)
             err_payload.update(record_refusal(ctx.profile_ctx, name, arguments, exc))
             if name.startswith("agent_"):
                 guidance = (

@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from . import agent_spec, model_health
 from .analytics import AnalyticsLedger
 from .desktop import backend_state
+from .registry import process as bridge_env
 
 
 def cost_evidence(home, *, estimate=None, balance=None):
@@ -225,7 +226,21 @@ def default_model_evidence(home, model, discover):
     return result
 
 
+def _windows_profile(home):
+    """The name under which cg_profile signs this home in, or None for a home that it does not manage."""
+    from .profiles import cg_profiles_config_path
+    from .slot_holders import profile_name
+
+    if os.name != "nt" or not cg_profiles_config_path().is_file():
+        return None
+    name = profile_name(home.resolve())
+    # Another profiles file manages the default home only if it names it. cg_profile knows, this function does not.
+    return None if name == "current" or (name == "default" and bridge_env.get("CG_PROFILES_CONFIG")) else name
+
+
 def login_command(home):
+    if name := _windows_profile(home):
+        return f"cg_profile login {name}"
     path = str(home)
     if os.name == "nt":
         quoted = "'" + re.sub(r"['\u2018-\u201b]", lambda m: "'" + m[0], path) + "'"

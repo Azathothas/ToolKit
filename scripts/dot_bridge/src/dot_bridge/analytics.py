@@ -481,7 +481,7 @@ def action_for(data):
         return "Choose another model from agent_capabilities."
     if code == "worker_lost":
         return "Close the worker and spawn again after checking the original failure."
-    if code in ("auth_error", "forbidden", "edge_blocked"):
+    if code in ("auth_error", "reauth_required", "forbidden", "edge_blocked"):
         return "Check profile access and connectivity."
     if code == "cloud_env_busy":
         return "Wait for the managed slot and observe the retry delay."
@@ -1864,7 +1864,7 @@ def discover_unified_models(
         if not successes:
             codes = [source["code"] for source in sources.values()]
             out["error_code"] = codes[0] if len(set(codes)) == 1 else "catalog_unavailable"
-        if any(source.get("code") == "auth_error" for source in sources.values()):
+        if any(source.get("code") in ("auth_error", "reauth_required") for source in sources.values()):
             out["next_command"] = login_command
     return out
 
@@ -2084,6 +2084,8 @@ def component_error(report, field, exc):
     """Keep source failures visible without returning upstream text or arbitrary codes."""
     public = {
         "auth_error",
+        "reauth_required",
+        "refresh_failed",
         "forbidden",
         "backend_error",
         "upstream_unavailable",
@@ -2352,6 +2354,8 @@ class QuotaInspector:
             _ingest_windows([("primary", pw), ("secondary", sw)])
             rate_limit_type = wham.get("rate_limit_reached_type")
         except BridgeError as exc:
+            if exc.code == "reauth_required":
+                raise  # Every other source of the quota has the same key.
             exhausted = workspace_exhausted(exc)
             try:
                 raw = self.asb.read_account_rate_limits()
@@ -2442,12 +2446,24 @@ class QuotaInspector:
     ) -> dict[str, Any]:
         """Full multi-source quota & hidden Dot signals report."""
         from .dot_limits import snapshot
+        from .upstream import ask_once
 
         out: dict[str, Any] = {
             "preflight": self.preflight(use_cache=False),
             "dot": snapshot(self.ledger.codex_home),
             "dot_hidden_quota_signals": self.ledger.recent_dot_signals(since="24h"),
         }
+        # The preflight repeated its requests to both services. If none answered, every part here asks once.
+        with ask_once(out["preflight"]["source"] == "none"):
+            self._add_parts(
+                out,
+                include_history=include_history,
+                include_breakdown=include_breakdown,
+                include_flags=include_flags,
+            )
+        return out
+
+    def _add_parts(self, out, *, include_history, include_breakdown, include_flags):
         try:
             out["wham_usage"] = _codex_fields(self.backend.get_usage())
         except BridgeError as exc:
@@ -2484,4 +2500,3 @@ class QuotaInspector:
                 out["account_plan_flags"] = quota_fields(self.backend.get_account_plan_flags())
             except BridgeError as exc:
                 component_error(out, "account_plan_flags_error", exc)
-        return out

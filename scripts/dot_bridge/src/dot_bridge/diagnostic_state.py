@@ -9,6 +9,7 @@ from pathlib import Path
 from .registry import process
 
 INTERVAL = 300
+REFRESH_REPORT_NAME = "refresh-last.json"
 
 
 def log_path(home):
@@ -34,6 +35,34 @@ def gateway_log_path(home):
     except (OSError, ValueError, AttributeError):
         pass
     return log_path(home)
+
+
+def auth_stamp(home):
+    try:
+        st = (home / "auth.json").stat()
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size)
+
+
+def load_refresh_report(home):
+    """The last refresh outcome this home recorded (no secrets), or None."""
+    try:
+        data = json.loads((home / ".dot_bridge" / REFRESH_REPORT_NAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def revoked_sign_in(home, *, asking=False):
+    """The service's refusal of the sign-in that is on the disk now: code, since, checked_at. Reads files only.
+
+    A new sign-in writes auth.json, and with that the record ends. `asking`: also a refusal that is being checked."""
+    mark = (load_refresh_report(home) or {}).get("revoked")
+    if not isinstance(mark, dict) or not isinstance(mark.get("code"), str) or (mark.get("asking") and not asking):
+        return None
+    stamp = auth_stamp(home)
+    return mark if stamp is not None and mark.get("auth_stamp") == list(stamp) else None
 
 
 def last_sample(home):

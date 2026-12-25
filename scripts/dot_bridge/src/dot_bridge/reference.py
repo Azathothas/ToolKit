@@ -2223,6 +2223,9 @@ check in the user's scheduler: a scheduled task on Windows, a systemd user timer
 runs at each sign-in and every 5 minutes, opens no window and needs no administrator. The end of the last lease removes
 it. After a move of the installation status says `outdated`, and the next `compute up` registers it again.
 
+If the sign-in was revoked, the timer asks again every 5 minutes. It goes on at once after a new sign-in, without a
+command. Until then `compute ls` and `compute status` say since when it waits.
+
 `dot_bridge compute autostart status` shows the registration. `compute autostart disable` and
 `compute up --no-autostart` turn it off for good for the profile, and `compute autostart enable` allows it again. MCP
 tools never register it.

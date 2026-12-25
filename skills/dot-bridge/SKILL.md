@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close Dot workers or opt-in Codex workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=741868f2c8cc8ac4fe159768a82291bd0469db1481fb84c8132640bc660e6198 -->
+<!-- bridge-sha256: PinnedSha256=1d8dfcfc0d72acfea570aa9cc8df0553e4c9c253b557b3f93eff119da5090640 -->
 
 # dot-bridge
 
@@ -490,7 +490,7 @@ Check `status` on short receipts. Detailed failures give `error_code`. Refusals 
 | `context_window_too_small` | That context_window leaves no room above the worker's preamble. Use at least 56000. |
 | `cancelled` | The turn stopped before completion. Call agent_list to check for pending work. |
 | `auth_error` | Authentication failed. Run `dot_bridge doctor` and sign in again. |
-| `reauth_required` | The sign-in expired. Run `dot_bridge doctor` and sign in again. |
+| `reauth_required` | The sign-in was revoked. Run `dot_bridge doctor` on this profile's computer for the command. |
 | `instructions_not_delivered` | The bridge could not encode developer instructions. Check the message wire map. |
 | `instructions_unconfirmed` | Developer instruction delivery is unconfirmed. For submission=unknown, follow next_call once. Do not resend unconfirmed work. For a started turn, call agent_wait. After rejection, check request_key_reusable before retrying. |
 | `update_config_unavailable` | The server refused the worker configuration (UpdateConfig). Retry; report it if it repeats. |
@@ -517,7 +517,7 @@ Check `status` on short receipts. Detailed failures give `error_code`. Refusals 
 ## Version
 
 <!-- agent_spec:begin stamp -->
-Tool spec `718db77f6d08`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
+Tool spec `93745543c48e`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
 <!-- agent_spec:end stamp -->
 
 By default, `agent_wait` includes answer pages, which can consume thousands of characters of context. Pass `include_text=false` for a short preview and read the answer with `agent_result`. If a receipt lists `files_incomplete`, use `allow_partial=true` with `extract_files` to recover files that open and close cleanly at the top level. Content inside a malformed or incomplete block is skipped. Execute `repair_call` to request the rest.
