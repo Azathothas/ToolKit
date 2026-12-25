@@ -78,7 +78,7 @@ def start(lease, monkeypatch):  # noqa: F811
         (worker_plane, "WorkerPool", lambda *a, **k: SimpleNamespace(close=lambda: None)),
         (cloud_worker_env, "ConfigService", lambda _: f.service),
         (draft, "publication", lambda *a: approved),
-        (f.m, "_claim", lambda pool, worker, row, root, configs: claim(row, configs)),
+        (f.m, "_claim", lambda pool, worker, row, root, configs, *_: claim(row, configs)),
         (compute_repeat, "WAITS", (0, 0, 0)),
         (admission, "ADMIT_WAITS", (0, 0)),
     ):

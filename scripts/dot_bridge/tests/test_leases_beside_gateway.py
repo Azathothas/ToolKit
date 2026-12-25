@@ -44,7 +44,7 @@ def test_a_usage_limit_holds_no_command_or_copy_of_a_lease(gateway, lease, monke
                 ("compute_exec", {"lease": HANDLE, "argv": ["uname", "-a"]}),
                 ("compute_status", {"lease": HANDLE}),
                 ("compute_checkpoint", {"lease": HANDLE}),
-                ("compute_down", {"lease": HANDLE}),
+                ("compute_down", {"lease": HANDLE, "yes": True}),
             ):
                 if name == "compute_checkpoint":
                     collection(lease, payload)
