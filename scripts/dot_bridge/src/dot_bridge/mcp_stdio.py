@@ -506,6 +506,7 @@ class McpDispatcher:
         allow_codex_credits: bool = False,
         result_root: Path | None = None,
         default_effort: str | None = None,
+        default_model: str | None = None,
         fork_seed: str | None = None,
     ) -> None:
         if not 1 <= max_wait_seconds <= agent_spec.WAIT_CAP_LIMIT_S or not 1 <= max_result_chars <= 100000:
@@ -530,6 +531,7 @@ class McpDispatcher:
                 allow_codex_credits=allow_codex_credits,
                 result_root=result_root,
                 default_effort=default_effort,
+                default_model=default_model,
                 fork_seed=fork_seed,
             )
             self.team = AgentTeam(profile_ctx.codex_home, lambda: self._get_clients(profile_ctx), **self._team_options)

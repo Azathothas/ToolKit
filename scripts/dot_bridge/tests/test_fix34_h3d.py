@@ -8,7 +8,7 @@ from conftest import write_auth_json
 from provider_harness import CATALOG
 from test_fix20_g2b import call
 from test_fix26_l4 import manager as manager
-from test_fix32_f5 import ERROR
+from test_fix32_f5 import ALT, ERROR, MODEL
 from test_fix_f import finish_batch, tool
 from test_round3_core import dispatcher as dispatcher
 from test_worker_plane import notif
@@ -31,7 +31,9 @@ def test_admitted_model_refusal(dispatcher, tmp_path, output):
     call(d, "spawn", name="job", prompt="work")
     finish_batch(d, "job")
     result = tool(d, "result", name="job", turn=1)["structuredContent"]
-    assert len(b.asb.added) == 1 and result["error_code"] == "model_unavailable"
+    # A refusal before any output moves on once. After output the turn stays as it is.
+    assert [turn["model"] for turn in b.asb.added] == ([MODEL] if output else [MODEL, ALT])
+    assert result["error_code"] == "model_unavailable"
     if output:
         assert "started" in result["text"]
     with d.team.lock:

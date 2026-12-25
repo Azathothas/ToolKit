@@ -121,14 +121,34 @@ def validate_worker_effort(effort: str) -> str:
     return level
 
 
-def _configured_effort(args: list[str]) -> str | None:
-    level = None
+def validate_worker_model(model: str) -> str:
+    """Check the spelling only. The account's catalog decides at each agent_spawn."""
+    from .model_aliases import _NAME
+
+    name = model.strip()
+    if not _NAME.fullmatch(name) or name.startswith("-"):
+        raise ValidationError("Expected a model name or a configured alias for --default-model.")
+    return name
+
+
+def _configured_option(args: list[str], option: str) -> str | None:
+    found = None
     words = iter(args)
     for word in words:
         key, sep, value = word.partition("=")
-        if key == "--default-effort":
-            level = value if sep else next(words, "")
+        if key == option:
+            found = value if sep else next(words, "")
+    return found
+
+
+def _configured_effort(args: list[str]) -> str | None:
+    level = _configured_option(args, "--default-effort")
     return validate_worker_effort(level) if level is not None else None
+
+
+def _configured_model(args: list[str]) -> str | None:
+    model = _configured_option(args, "--default-model")
+    return validate_worker_model(model) if model is not None else None
 
 
 def inspect_server(entry: dict[str, Any], home: Path, *, probe: bool = False) -> dict[str, Any]:
@@ -150,6 +170,11 @@ def inspect_server(entry: dict[str, Any], home: Path, *, probe: bool = False) ->
     except ValidationError as exc:
         status["effort_error"] = str(exc)
         effort = None
+    try:
+        model = _configured_model(options)
+    except ValidationError as exc:
+        status["model_error"] = str(exc)
+        model = None
     tool_set = _configured_tool_set(options, "agents")
     status["tool_set"] = tool_set
     forwarded = entry.get("env_vars")
@@ -157,7 +182,7 @@ def inspect_server(entry: dict[str, Any], home: Path, *, probe: bool = False) ->
         missing = sorted(key for key in _GENERATED_ENV_VARS if key in forwarded and not bridge_env.get(key))
         if missing:
             status["missing_generated_env_vars"] = missing
-    expected = build_mcp_server_entry(home, tool_set=tool_set, default_effort=effort)
+    expected = build_mcp_server_entry(home, tool_set=tool_set, default_effort=effort, default_model=model)
     direct_command = options[:3] == ["-P", "-m", "dot_bridge"]
     expected_command = sys.executable if direct_command else expected["command"]
     status["different_install"] = bool(command and Path(str(command)) != Path(expected_command))
@@ -225,6 +250,7 @@ def build_mcp_server_entry(
     command: str | None = None,
     tool_set: str = "agents",
     default_effort: str | None = None,
+    default_model: str | None = None,
     allow_cross_profile: bool = False,
     allow_direct_refresh: bool = False,
     tool_timeout_sec: int = DEFAULT_TOOL_TIMEOUT_SEC,
@@ -243,6 +269,8 @@ def build_mcp_server_entry(
     args.extend(["--tool-set", tool_set])
     if default_effort is not None:
         args.extend(["--default-effort", validate_worker_effort(default_effort)])
+    if default_model is not None:
+        args.extend(["--default-model", validate_worker_model(default_model)])
     return {
         "command": cmd,
         "args": args,
@@ -618,8 +646,7 @@ def _merge_mcp_entry(current: dict[str, Any], desired: dict[str, Any]) -> dict[s
     selection = defaults.index("--tool-set")
     tool_set = _configured_tool_set(args, defaults[selection + 1])
     replaced = {"--codex-home", "--profile", "--tool-set"}
-    if "--default-effort" in defaults:
-        replaced.add("--default-effort")
+    replaced.update({"--default-effort", "--default-model"}.intersection(defaults))
     options = []
     words = enumerate(args)
     for index, word in words:
@@ -683,6 +710,7 @@ def update_codex_config(
     command: str | None = None,
     tool_set: str = "agents",
     default_effort: str | None = None,
+    default_model: str | None = None,
     preserve_settings: bool = False,
     bootstrap: bool = False,
     required: bool | None = None,
@@ -733,6 +761,7 @@ def update_codex_config(
             command=command,
             tool_set=tool_set,
             default_effort=default_effort,
+            default_model=default_model,
             allow_cross_profile=allow_cross_profile,
             allow_direct_refresh=allow_direct_refresh,
             tool_timeout_sec=tool_timeout_sec if tool_timeout_sec is not None else DEFAULT_TOOL_TIMEOUT_SEC,
@@ -741,6 +770,7 @@ def update_codex_config(
         if (preserve_settings or bootstrap) and current is not None:
             desired = _merge_mcp_entry(current, desired)
             _configured_effort(desired["args"])
+            _configured_model(desired["args"])
             if required is not None:
                 desired["required"] = required
         elif isinstance(current, dict) and any(k not in desired or k == "env_vars" for k in current):
@@ -847,6 +877,7 @@ def install_mcp_for_targets(
     command: str | None = None,
     tool_set: str = "agents",
     default_effort: str | None = None,
+    default_model: str | None = None,
     allow_cross_profile: bool = False,
     allow_direct_refresh: bool = False,
     uninstall: bool = False,
@@ -883,6 +914,7 @@ def install_mcp_for_targets(
                 command=command,
                 tool_set=tool_set,
                 default_effort=default_effort,
+                default_model=default_model,
                 allow_cross_profile=allow_cross_profile,
                 allow_direct_refresh=allow_direct_refresh,
                 uninstall=uninstall,

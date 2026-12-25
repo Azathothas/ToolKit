@@ -595,6 +595,10 @@ def _compact_receipt(page):
     for key in ("member_actions", "windows", "lifecycle", "guarantees", "usage", "timing"):
         page.pop(key, None)
     settings = page.pop("settings", None) or {}
+    if settings.get("default_substituted_from"):
+        # The settings below name both models already.
+        for key in ("requested_model", "effective_model"):
+            page.pop(key, None)
     changes = {
         k: v
         for k, v in settings.items()
@@ -1246,15 +1250,19 @@ class AgentTeam:
         allow_codex_credits=False,
         result_root=None,
         default_effort=None,
+        default_model=None,
         fork_seed=None,
         gateway_activity=None,
     ):
-        from .install_mcp import validate_worker_effort
+        from .install_mcp import validate_worker_effort, validate_worker_model
         from .worker_plane import fork_seed_policy
 
         effort = default_effort or bridge_env.get("DOT_BRIDGE_DEFAULT_EFFORT", "").strip()
         self.default_effort = validate_worker_effort(effort) if effort else None
         self.effort_source = "server --default-effort" if default_effort else "server DOT_BRIDGE_DEFAULT_EFFORT"
+        # An operator's choice counts as a named model: a refusal is reported, never replaced.
+        model = default_model or bridge_env.get("DOT_BRIDGE_DEFAULT_MODEL", "").strip()
+        self.default_model = validate_worker_model(model) if model else None
         self.fork_seed = fork_seed_policy(fork_seed)
         self.client_roots = None
         self.http = False
@@ -1995,6 +2003,8 @@ class AgentTeam:
         """Attach one generation decision and independent decisions to its displayed members."""
         if provenance := self._substitution_receipt(row, page.get("turn"), member, page.get("member_turns")):
             page["settings"] = {**(page.get("settings") or {}), **provenance}
+            if refused := provenance.get("default_substituted_from"):
+                page.update(requested_model=refused, effective_model=provenance["default_substituted_to"])
         facts = self._facts(row, member, collected=collected)
         if row.get("helpers") != [row["name"]] and page.get("turn"):
             page["batch_turn"] = page["turn"]
@@ -4379,7 +4389,8 @@ class AgentTeam:
             self._persist(job, publish)
             return message_id
 
-        def substitute(helper, selected, refusal):
+        def substitute(helper, selected, refusal, *, ended=False):
+            """Settings of the next model, or None. `ended` marks a turn that the service closed without output."""
             options = row.get("omitted_models", {}).get(helper)
             if row.get("_kind") not in ADMITTED_KINDS or options is None:
                 return None
@@ -4397,7 +4408,16 @@ class AgentTeam:
                 current = self._reload(self._path(name), row["id"])
                 evidence = current["submissions"][number_key][helper]
                 attempts = evidence.setdefault("rejected_models", {})
-                if refusal is not None:
+                if ended:
+                    # The service ended this turn for its model, so no work can still run. Only the
+                    # built-in default may move on, and only once for each member turn.
+                    if selected != spec_mod.DEFAULT_MODEL or attempts or not evidence.get("turn_id"):
+                        return None
+                    attempts[selected] = {
+                        "reason": "refused by the service before any output.",
+                        **{k: evidence[k] for k in ("client_message_id", "turn_id") if evidence.get(k)},
+                    }
+                elif refusal is not None:
                     if (
                         evidence.get("state") not in ("prepared", "rejected")
                         or "refused_attempt" in evidence  # Legacy marker without a model identity.
@@ -4408,7 +4428,9 @@ class AgentTeam:
                     attempts[selected] = {"reason": model_health.rejection_reason(refusal)}
                     if message_id := evidence.get("client_message_id"):
                         attempts[selected]["client_message_id"] = message_id
-                candidates, reasons = model_health.alternatives(health, {m: a["reason"] for m, a in attempts.items()})
+                candidates, reasons = model_health.alternatives(
+                    health, {m: a["reason"] for m, a in attempts.items()}, spec_mod.DEFAULT_MODEL
+                )
                 try:
                     model, effort, window, _ = validate_dots(
                         options,
@@ -4419,6 +4441,8 @@ class AgentTeam:
                         rejection_reasons=reasons,
                     )
                 except ValidationError as exc:
+                    if ended:
+                        return None  # Keep the refusal of the turn that ran.
                     if refusal is not None:
                         self._save(current)
                     raise ValidationError(str(exc), code="model_unavailable", details=exc.details) from exc
@@ -4434,6 +4458,10 @@ class AgentTeam:
                 per_member = current.setdefault("substitutions", {}).setdefault(number_key, {})
                 generation = current.setdefault("generation_substitutions", per_member.copy())
                 generation[helper] = per_member[helper] = receipt
+                if ended:
+                    for key in ("turn_id", "admitted_at", "confirmed"):
+                        evidence.pop(key, None)
+                    current.get("settings_warnings", {}).pop(helper, None)
                 if refusal is not None:
                     evidence.pop("client_message_id", None)
                     evidence["state"] = "prepared"
@@ -9086,7 +9114,7 @@ class AgentTeam:
         model_age = self._models.cache_age(home)
         from .model_health import worker_catalog
 
-        models, patterns, health, refused = worker_catalog(home, rows)
+        models, patterns, health, refused = worker_catalog(home, rows, default=self.default_model)
         if self.default_effort:
             effort = {"value": self.default_effort, "source": self.effort_source}
         else:
@@ -9130,7 +9158,7 @@ class AgentTeam:
             "backends": {"dots": {"enabled": True, "credits": "dot", "default": True}, "codex": codex},
             "defaults": {
                 "backend": spec_mod.DEFAULT_BACKEND,
-                "model": spec_mod.DEFAULT_MODEL,
+                "model": self.default_model or spec_mod.DEFAULT_MODEL,
                 **health,
                 "effort": effort,
                 "context_window": dict(spec_mod.WINDOW_DEFAULTS),
@@ -9400,6 +9428,8 @@ class AgentTeam:
                 and not (result.get("settings") or {}).get("substitutions")
             ):
                 settings = result.get("settings") or {}
+                if settings.get("default_substituted_from"):
+                    result["requested_model"] = settings["default_substituted_from"]
                 result["effective_model"] = settings.get("default_substituted_to", result["model"])
                 result["effective_reason"] = settings.get("reason", "configured_default")
             self.advise_spawn(result)
@@ -9830,6 +9860,8 @@ class AgentTeam:
                     if root is not None:
                         raise ValidationError("Local file callbacks require ephemeral=true.")
                 if backend == "dots":
+                    if self.default_model and "model" not in args:
+                        args = {**args, "model": self.default_model}
                     home = self.root.parent.parent
 
                     rows = self._catalog(bundle)
@@ -9842,7 +9874,9 @@ class AgentTeam:
                     if "model" not in args and (not tasks or any("model" not in task for task in tasks)):
                         health = model_health.default_health(home, spec_mod.DEFAULT_MODEL, rows, on_refusal=True)
                         if health["effective_reason"] == "model_unavailable" or health["model_status"] == "refused":
-                            alternatives, rejection_reasons = model_health.alternatives(health, {})
+                            alternatives, rejection_reasons = model_health.alternatives(
+                                health, {}, spec_mod.DEFAULT_MODEL
+                            )
                     model, effort, window, per_helper = validate_dots(
                         args, home, catalog, alternatives=alternatives, rejection_reasons=rejection_reasons
                     )

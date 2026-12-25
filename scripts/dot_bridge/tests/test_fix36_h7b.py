@@ -76,7 +76,7 @@ def test_keyless_send_after_owner_exit(tmp_path, monkeypatch, crashes):
 @pytest.mark.parametrize("effort", ["xhigh", "turbo"])
 def test_compatible_alternatives(dispatcher, tmp_path, effort):
     d, b, _ = refused(dispatcher, tmp_path)
-    other = "gpt-6.2-astra"
+    other = "gpt-6.2-terra"
     b.backend.get_wham_models = Mock(return_value={"models": [*CATALOG, dict(CATALOG[0], slug=other)]})
     b.asb.script = respond("ok")
     reply = tool(d, "spawn", name="team", prompt="test", effort=effort)
@@ -93,7 +93,7 @@ def test_compatible_alternatives(dispatcher, tmp_path, effort):
 
 def test_choose_alternative_per_assignment(dispatcher, tmp_path):
     d, b, _ = refused(dispatcher, tmp_path)
-    other = "gpt-6.2-astra"
+    other = "gpt-6.2-terra"
     rows = [*CATALOG, dict(CATALOG[0], slug=other)]
     b.backend.get_wham_models = Mock(return_value={"models": rows})
     b.asb.script = respond("ok")
