@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=775d4a8b6d76368414816dea349ddbb92840e53373e8b43e6f174d38f7e3950c -->
+<!-- bridge-sha256: PinnedSha256=9c7a5428eda9965972548645a29aace52edc5d2cc4d76e6edfcdf5174989ec8d -->
 
 # dot-bridge-operator
 
@@ -149,7 +149,8 @@ Live doctor treats sample failures as advisories.
 Gateway status and /readyz report cached timings by family.
 Sample failures never change readiness.
 
-Use `--log-level debug` for RPC timings. Warnings also reach stderr.
+Use `--log-level debug` for RPC timings. With `trace`, each call also lists its HTTP `steps` with their times.
+Warnings also reach stderr.
 MCP and gateway diagnostics rotate under .dot_bridge/logs.
 Doctor and status report MCP and gateway log paths.
 Contract reports response-header wait as server_ms.
