@@ -1179,7 +1179,7 @@ def test_the_portal_handshake_is_repeated_until_it_succeeds(live, monkeypatch): 
     opened.side_effect = portal_error(403)
     with pytest.raises(ValidationError):
         session.proxy(live.m, HANDLE)
-    opened.assert_called_once()
+    assert opened.call_count == 2  # Once more after a new proof, and no more.
 
 
 def test_compute_ssh_forwards_only_what_the_user_asks_for(live, monkeypatch):  # noqa: F811
