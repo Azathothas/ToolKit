@@ -487,7 +487,8 @@ def test_exec_kill_counts_a_match_that_ended_with_an_earlier_one(monkeypatch):
     from dot_bridge import exec_store
 
     child = "import time; print('up', flush=True); time.sleep(30)"
-    parent = f"import subprocess, sys; p = subprocess.Popen([sys.executable, '-c', {child!r}]); print(p.pid, flush=True); p.wait()"
+    start = f"p = subprocess.Popen([sys.executable, '-c', {child!r}])"
+    parent = f"import subprocess, sys; {start}; print(p.pid, flush=True); p.wait()"
     with subprocess.Popen([sys.executable, "-c", parent], stdout=subprocess.PIPE, text=True) as root:
         try:
             first = sorted((root.stdout.readline(), root.stdout.readline()))
