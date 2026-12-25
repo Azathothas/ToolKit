@@ -1900,7 +1900,9 @@ def fork_doubts(root, row) -> dict:
     if not doubts:
         return {}
     advice = FORK_AMBIGUOUS_ADVICE if "ambiguous" in doubts else FORK_UNKNOWN_ADVICE
-    return {"unarchived_forks": doubts, "fork_warning": advice}
+    began = [entries[ref]["began"] for ref in refs if ref in entries]
+    age = {"unarchived_fork_age_s": max(0, int(time.time() - min(began)))} if began else {}
+    return {"unarchived_forks": doubts, **age, "fork_warning": advice}
 
 
 def settle_forks(pool, refs):

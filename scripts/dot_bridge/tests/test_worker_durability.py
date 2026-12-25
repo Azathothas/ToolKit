@@ -15,6 +15,7 @@ from test_agent_tools import client as agent_client
 from test_cloud_review import client as managed_client
 from test_ephemeral_history import wire_client as wire_client
 from test_fix_f import tool, wait_ready
+from test_worker_plane import fakes as fakes
 from test_zero_setup import managed as managed
 
 from dot_bridge import asb, delegate, dot_limits, sessions
@@ -304,3 +305,66 @@ def test_limit_refusal_gives_the_container_slot_back(managed_client, managed, li
     assert d.team._container_lock().holder() is None and not managed.asb.forks
     closed = tool(d, "close", name="ci")["structuredContent"]
     assert (closed["status"], closed["remote_archive"]) == ("closed", "not_needed")
+
+
+# --- uncertain forks have a bounded life and a visible age ---
+
+
+@pytest.fixture
+def lost_fork(fakes, monkeypatch):
+    """One uncertain fork with one candidate that nothing can prove to be ours."""
+    pool, upstream, _ = fakes
+    began = pool.clock()
+    ref = pool.forks.open("source", began, began)
+    upstream.asb_threads = [{"id": "candidate", "createdAt": began, "forkedFromId": "source"}]
+    upstream.meta["candidate"] = {"createdAt": began, "forkedFromId": "source"}
+    monkeypatch.setattr(pool, "_peer_forks", lambda: set())
+
+    def at(hours):
+        monkeypatch.setattr(pool, "clock", lambda: began + hours * 3600)
+        pool.forks.clock = pool.clock
+        return pool.janitor_pass()
+
+    return pool, upstream, ref, at
+
+
+def test_uncertain_fork_checks_end(lost_fork):
+    pool, upstream, ref, at = lost_fork
+    at(1)
+    first = pool.forks.entry(ref)
+    assert (first["state"], first["reason"]) == ("ambiguous", "unverified_ownership")
+    at(23)
+    again = pool.forks.entry(ref)
+    assert again["checks"] == 2 and again["settled_at"] == first["settled_at"]
+    calls = len(upstream.asb_list_threads_calls)
+    at(25)
+    at(26)
+    assert pool.forks.entry(ref)["checks"] == 2 and len(upstream.asb_list_threads_calls) == calls
+    # The verdict stays readable for the retention time, then the entry goes.
+    at(24 * 8 + 2)
+    pool.forks.note_made("other")
+    assert pool.forks.entry(ref) is None
+    assert not upstream.archived
+
+
+def test_fork_check_that_always_fails_ends(lost_fork, monkeypatch):
+    pool, upstream, ref, at = lost_fork
+    monkeypatch.setattr(pool, "_peer_forks", Mock(side_effect=BridgeError("no inventory")))
+    at(1)
+    assert pool.forks.entry(ref)["state"] == "open"
+    at(25)
+    assert pool.forks.entry(ref)["state"] == "ambiguous" and pool.forks.entry(ref)["reason"] == "lookup_expired"
+    assert not pool.forks.unsettled() and not upstream.archived
+
+
+def test_uncertain_fork_age_is_visible(fakes):
+    from dot_bridge.dots_workers import fork_doubts
+
+    pool, _, _ = fakes
+    now = time.time()
+    ref = pool.forks.open("source", now - 120, now - 100)
+    pool.forks.record(ref, [], state="ambiguous", reason="unverified_ownership")
+    row = {"helpers": ["w"], "turns": [{"turn": 1, "diagnostics": {"uncertain_forks": [ref]}}]}
+    assert 119 <= fork_doubts(pool.root, row)["unarchived_fork_age_s"] <= 130
+    pool.forks.defer([ref], "owner", "w", "generation")
+    assert 119 <= pool.forks.cleanup_view("owner")[0]["age_s"] <= 131

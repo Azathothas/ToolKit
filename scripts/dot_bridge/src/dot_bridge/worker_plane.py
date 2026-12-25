@@ -3851,6 +3851,11 @@ class WorkerPool:
             return "pending"
         except Exception as exc:
             _log.info("Fork lookup pending (%s)", getattr(exc, "code", type(exc).__name__))
+            try:
+                # Count the attempt, so that a check that always fails still ends.
+                self.forks.record(ref, [])
+            except OSError:
+                pass
             return "pending"
 
     def _release_fork_claim(self, claim):
