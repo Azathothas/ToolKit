@@ -627,6 +627,8 @@ def test_http_history_and_inventory_show_only_the_session(lease, monkeypatch, tm
             "next_argv": ["dot_bridge", "--codex-home", str(f.m.home), "compute", "ls"],
             "checkpoint": {"path": str(f.m.home / "x.zip"), "sha256": "0" * 64},
             "worker": {"pid": 1},
+            "advice": ["attach: Attach needs tmux"],
+            "guest_end": {"at": "2026-12-25T01:02:03Z", "cause": "the guest rebooted", "path": str(f.m.home)},
         }
         report = {
             "status": "partial",
@@ -652,6 +654,8 @@ def test_http_history_and_inventory_show_only_the_session(lease, monkeypatch, tm
         status, _ = call(d, "compute_status", http=True, scope=scope("s1"), lease=HANDLE, verbose=True)
         assert set(status) - {"next", "exit_code"} <= set(mcp_compute.HTTP_FIELDS)
         assert str(f.m.home) not in json.dumps(status) and status["checkpoint"] == {"sha256": "0" * 64}
+        assert status["advice"] == nested["advice"]
+        assert status["guest_end"] == {"at": "2026-12-25T01:02:03Z", "cause": "the guest rebooted"}
     finally:
         d.close()
 
