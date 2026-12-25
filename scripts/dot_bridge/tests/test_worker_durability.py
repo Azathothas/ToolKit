@@ -10,7 +10,7 @@ from unittest.mock import DEFAULT, Mock
 
 import pytest
 import test_bridge_qa as bridge_qa
-from filelock import Timeout
+from filelock import FileLock, Timeout
 from test_acquisition_diagnostics import workers as workers
 from test_agent_tools import call as agent_call
 from test_agent_tools import client as agent_client
@@ -705,6 +705,60 @@ def test_pending_cleanup_of_an_exited_owner_finishes(managed_client, managed, qu
         assert until(lambda: tombstone(second, "ci"))["container"] == "stopped"
     finally:
         second.close()
+
+
+def test_cleanup_leaves_a_record_that_another_session_adopts(managed_client, managed, quick, tmp_path, monkeypatch):
+    first = managed_client
+    monkeypatch.setattr(agents.AgentTeam, "_start_cleaner", lambda self: None)
+    stuck_container(first, managed)
+    first.close()
+    second = server(tmp_path, managed, result_root=tmp_path)
+    try:
+        team, retried = second.team, []
+        monkeypatch.setattr(team, "_retry_cleanup", lambda row, last: retried.append(row["name"]))
+        path = team._path("ci")
+        path.write_text(json.dumps(json.loads(path.read_text(encoding="utf8")) | {"adopting": "b" * 32}), "utf8")
+
+        def due():
+            team._cleanup_retries = {row["id"]: (0, 0) for row in team._rows()}
+            team._reconcile_cleanup()
+
+        with FileLock(str(team.root / ("b" * 32 + ".owner"))):
+            due()
+            assert not retried
+        due()
+        assert retried == ["ci"]
+    finally:
+        second.close()
+
+
+def test_a_changed_record_keeps_the_outcome_of_the_archive(managed_client, managed, monkeypatch):
+    d = managed_client
+    tool(d, "spawn", name="ci", environment="managed", prompt="x")
+    assert wait_ready(d, ["ci"])[0]["status"] == "completed"
+    pool = d.team._pool
+    [session] = pool._sessions.values()
+    archive = pool._archive_quietly
+
+    def crossed(thread_id):
+        outcome = archive(thread_id)
+        pool.registry.update(session.key_hash, lambda row: dict(row, archive_claim="another"))
+        return outcome
+
+    monkeypatch.setattr(pool, "_archive_quietly", crossed)
+    assert pool._retire(session) == ("confirmed", "unverified")
+
+
+def test_a_record_that_the_janitor_removed_keeps_the_container_state(managed_client, managed):
+    d = managed_client
+    tool(d, "spawn", name="ci", environment="managed", prompt="x")
+    assert wait_ready(d, ["ci"])[0]["status"] == "completed"
+    pool = d.team._pool
+    [session] = pool._sessions.values()
+    row = pool._row(session.key_hash)
+    assert row["compute_owner"] and not row.get("compute_released")
+    pool.registry.update(session.key_hash, lambda _: None)
+    assert pool._finish_reservation(session.key_hash, row, "stopped") == "stopped"
 
 
 def test_failed_archive_of_a_credit_worker_finishes(clients, wire_client, quick):

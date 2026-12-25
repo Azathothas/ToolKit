@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 from contextlib import contextmanager
+from pathlib import Path
 
 import pytest
 from filelock import FileLock
@@ -236,6 +237,42 @@ def test_many_conversations_on_few_guards(tmp_path):
     assert wrong == [] and count[0] > 40
     assert owner_files(tmp_path) == []
     assert len(list(folder(tmp_path).glob("*.lock"))) <= 4
+
+
+def test_threads_queue_for_a_guard(tmp_path, monkeypatch):
+    """Threads that all poll for the guard file starve each other. Only the first of the queue may poll."""
+    polling, most, count, up = 0, 0, threading.Lock(), threading.Event()
+
+    class Counted(FileLock):
+        def acquire(self, *args, **kwargs):
+            nonlocal polling, most
+            guard = not Path(self.lock_file).name.endswith(".owner.lock")
+            with count:
+                polling += guard
+                most = max(most, polling)
+            up.set()
+            try:
+                return super().acquire(*args, **kwargs)
+            finally:
+                with count:
+                    polling -= guard
+
+    monkeypatch.setattr(replay, "FileLock", Counted)
+    served = []
+
+    def work(n):
+        with replay.owned(tmp_path, f"abc{n}", 60):
+            served.append(n)
+
+    threads = [threading.Thread(target=work, args=(n,)) for n in range(20)]
+    with FileLock(str(tmp_path / "abc.lock")):
+        for thread in threads:
+            thread.start()
+        assert up.wait(10)
+        time.sleep(0.1)  # Without the queue the others reach the file in this time.
+    for thread in threads:
+        thread.join()
+    assert most == 1 and sorted(served) == list(range(20))
 
 
 def test_cleanup_and_status_pass_unrelated_work(tmp_path):
