@@ -1964,7 +1964,9 @@ It ends with 0, or with the reason as the last line of stderr and one of these c
 75, try again soon. Every fault of the network, of names, of a web proxy or of the service ends like this, and a
 connection that is lost later, too. 77, the login, the portal or the lease refused, for example a replaced container.
 78, the name, the profile or this PC is wrong. After 77 and 78 another try fails too, until somebody changes something.
-A connection that is lost later also ends with 75.
+
+A silent portal is a lost connection. Bridge limits (fixed): 60 s, and 15 minutes while an upload waits for a machine
+that stands still, if the relay does not say by itself that it lives.
 
 Forward ports with `dot_bridge compute ssh HANDLE -L 8080:127.0.0.1:80`, also `-R`, `-D` and `-N`. With the generated
 stanza, stock ssh takes the same options. A guest busy with heavy disk or CPU work can answer its checks late. Status

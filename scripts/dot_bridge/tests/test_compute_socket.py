@@ -41,8 +41,8 @@ def quick(monkeypatch):
         dial = transport.connect
     else:
         dial = compute_socket.PortalSocket
-        for name, seconds in (("PING_S", 20), ("SILENCE_S", 60), ("LOOK_S", 1)):
-            monkeypatch.setattr(compute_socket, name, seconds / SPEED)
+        for name, seconds in (("PING_S", 20), ("SILENCE_S", 60), ("STALL_S", 300), ("LOOK_S", 1)):
+            monkeypatch.setattr(compute_socket, name, seconds / SPEED, raising=False)
     monkeypatch.setattr(transport, "session_cookie", lambda *a, **k: "cookie")
 
     def opened(port):
@@ -79,13 +79,54 @@ def pumped(ws, source, sink, wait):
     return not thread.is_alive(), result
 
 
-def test_a_silent_peer_is_noticed_while_a_send_is_blocked(peer, quick):
-    """The peer answers the upgrade and then neither reads nor sends: a dead network behind a full buffer."""
-    dead = peer(lambda peer, sock: peer.stop.wait(30))
-    ws = quick(dead.port)
-    ended, result = pumped(ws, Pipe(*[bytes(1 << 20)] * 40), io.BytesIO(), 3 * 60 / SPEED)
+@pytest.mark.parametrize("pings, limit", [(True, 60), (False, 300)], ids=["podportal", "dbrelay"])
+def test_a_silent_peer_is_noticed_while_a_send_is_blocked(peer, quick, pings, limit):
+    """The peer neither reads nor sends any more: a dead network behind a full buffer. A relay that never pings can
+    also stand behind a machine that takes no data, so it gets more time, but not for ever."""
+
+    def session(peer, sock):
+        if pings:
+            sock.sendall(frame(9, b"alive"))
+        peer.stop.wait(40)
+
+    begun = time.monotonic()
+    ended, result = pumped(quick(peer(session).port), Pipe(*[bytes(1 << 20)] * 40), io.BytesIO(), 2 * limit / SPEED)
     assert ended, "a blocked send switched the keepalive off"
-    assert "silent" in result[0]
+    assert "silent" in result[0] and time.monotonic() - begun >= limit / SPEED
+
+
+@pytest.mark.parametrize("size", [20, 1 << 20], ids=["small", "large"])
+def test_an_upload_to_a_machine_that_stands_still_is_not_cut_by_a_relay_that_never_pings(peer, quick, size):
+    """dbrelay copies in order: it answers our pings only after the data before them went to its machine. Here that
+    takes 100 s, and the network takes all of the data at once (small) or not (large)."""
+    chunks, got = [os.urandom(size)] * (40 if size > 20 else 16384), hashlib.sha256()
+
+    def session(peer, sock):
+        sock.sendall(frame(2, b"SSH-2.0-x"))
+        peer.stop.wait(100 / SPEED)
+        left = sum(map(len, chunks))
+        while left:
+            opcode, payload = read_frame(sock)
+            if opcode in (0, 2):
+                got.update(payload)
+                left -= len(payload)
+            if opcode == 9:
+                sock.sendall(frame(10, payload))
+        sock.sendall(frame(2, b"done") + frame(8, b""))
+
+    sink, pipe = io.BytesIO(), Pipe(b"".join(chunks)) if size == 20 else Pipe(*chunks)
+    ended, result = pumped(quick(peer(session).port), pipe, sink, 40)
+    assert ended and result == [None] and sink.getvalue() == b"SSH-2.0-xdone"
+    assert got.hexdigest() == hashlib.sha256(b"".join(chunks)).hexdigest()
+
+
+@pytest.mark.parametrize("typed, limit", [(b"", 60), (b"ls\n", 90)], ids=["nothing sent", "a few bytes sent"])
+def test_a_dead_network_without_an_upload_is_noticed_as_before(peer, quick, typed, limit):
+    ws = quick(peer(lambda peer, sock: peer.stop.wait(40)).port)
+    begun = time.monotonic()
+    ended, result = pumped(ws, Pipe(*[typed] if typed else []), io.BytesIO(), 3 * limit / SPEED)
+    assert ended and f"silent for {limit / SPEED:.0f} s" in result[0]
+    assert time.monotonic() - begun < 2 * limit / SPEED
 
 
 @pytest.mark.parametrize("size", [100, 1 << 20], ids=["a few bytes wait", "the send is blocked"])
@@ -104,7 +145,10 @@ def test_a_machine_that_stands_still_keeps_its_session(peer, quick, size):
             if opcode in (0, 2):
                 got.update(payload)
                 left -= len(payload)
+                sock.sendall(frame(9, b"alive"))  # Reading 40 MB takes a while on a busy PC.
         sock.sendall(frame(2, b"done") + frame(8, b""))
+        while read_frame(sock)[0] != 8:  # The answers to our pings. Closing before them would cut off the end.
+            pass
 
     sink = io.BytesIO()
     ended, result = pumped(quick(peer(session).port), Pipe(*[chunk] * 40), sink, stall + 25)

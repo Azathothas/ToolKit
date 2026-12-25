@@ -3,7 +3,8 @@
 
 The keepalive has to work while a send is blocked: the other side can stand still for minutes, and only its pings
 and pongs tell it from a dead network. Any byte of the peer counts as a sign of life, so a peer that takes no data
-is kept as long as it answers, and a silent network ends the connection after SILENCE_S.
+is kept as long as it answers, and a silent network ends the connection after SILENCE_S. A relay that never pings
+answers nothing while its machine takes no data, so with data under way it gets STALL_S.
 """
 
 import asyncio
@@ -23,6 +24,8 @@ from websockets.frames import Opcode
 
 PING_S = 20
 SILENCE_S = 60
+STALL_S = 900  # As long as podportal waits for a machine that stands still (--stall-after).
+UPLOAD = 256 << 10  # So much without an answer is an upload to a machine that stands still, and no typing.
 LOOK_S = 1
 # Closed without a word about a fault: normal, or a frame without a code.
 DONE = (1000, 1005)
@@ -33,13 +36,17 @@ class Unreachable(ConnectionError):
 
 
 class Heard(ClientConnection):
-    """Notes when the last byte of the peer came."""
+    """Notes when the last byte of the peer came, how much it was sent since then, and whether it pings by itself."""
 
-    heard = 0.0
+    heard, sent, pings = 0.0, 0, False
 
     def data_received(self, data):
-        self.heard = time.monotonic()
+        self.heard, self.sent = time.monotonic(), 0
         super().data_received(data)
+
+    def process_event(self, event):
+        self.pings = self.pings or getattr(event, "opcode", None) is Opcode.PING
+        super().process_event(event)
 
 
 class Dial(connect):
@@ -53,7 +60,8 @@ class PortalSocket:
 
     def __init__(self, uri, **options):
         self.receiving = None  # Since when a recv waits. Without one, silence is our own.
-        self.silent = False
+        self.sending = 0
+        self.silent = None  # For how many seconds the peer was silent when it was given up.
         self.loop = asyncio.new_event_loop()
         self.loop.set_exception_handler(lambda loop, context: None)  # stderr has one line, and that is ours.
         self.thread = threading.Thread(target=self.loop.run_forever, daemon=True, name="portal")
@@ -112,10 +120,18 @@ class PortalSocket:
             if now - looked > 5 * LOOK_S:
                 ws.heard = now  # This PC slept. The peer gets the whole time again.
             looked = now
-            if self.receiving is not None and now - max(ws.heard, self.receiving) > SILENCE_S:
-                self.silent = True
+            limit = self._patience(ws)
+            if self.receiving is not None and now - max(ws.heard, self.receiving) > limit:
+                self.silent = limit
                 ws.transport.abort()
                 return
+
+    def _patience(self, ws):
+        """podportal pings whatever its machine does. dbrelay does not, and it answers our pings only after what we
+        sent before them went to the machine. So there an unanswered upload is no dead network."""
+        if ws.pings or not ws.sent:
+            return SILENCE_S
+        return STALL_S if self.sending or ws.sent >= UPLOAD else SILENCE_S * 1.5
 
     async def _recv(self):
         self.receiving = time.monotonic()
@@ -127,8 +143,19 @@ class PortalSocket:
     def recv(self):
         return self._wait(self._recv())
 
+    async def _send(self, data):
+        self.ws.sent += len(data)
+        self.sending += 1
+        begun = time.monotonic()
+        try:
+            await self.ws.send(data)
+        finally:
+            self.sending -= 1
+        if time.monotonic() - begun > LOOK_S:
+            self.ws.heard = time.monotonic()  # It was blocked, and somebody took the data.
+
     def send(self, data):
-        self._wait(self.ws.send(data))
+        self._wait(self._send(data))
 
     def close(self):
         with suppress(Exception):
@@ -138,7 +165,7 @@ class PortalSocket:
     def lost(self):
         """Why the connection ended although neither side finished, or None."""
         if self.silent:
-            return f"the portal was silent for {SILENCE_S} s"
+            return f"the portal was silent for {round(self.silent)} s"
         received = self.ws.protocol.close_rcvd
         if received is None:
             return "the connection to the portal broke"
