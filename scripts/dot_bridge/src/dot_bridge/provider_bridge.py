@@ -2568,7 +2568,8 @@ class WorkerBridge:
             fence = receipt.data
             if fence["phase"] == "not_admitted":
                 return "unsent"
-            if not news and (binding.environment != "none" or self.environment_for(req).mode != "none"):
+            same = not news and (extends or hashes[-1:] == [fence["last_hash"]])
+            if same and (binding.environment != "none" or self.environment_for(req).mode != "none"):
                 # The commands of this input ran. The same input under another key must not run them again by itself.
                 raise _environment_effects(open_turn=True)
             if evicted:
@@ -2874,8 +2875,9 @@ class WorkerBridge:
         rebuilds = int(saved.get("rebuilt", 0))
         if rebuilds >= MAX_REBUILDS:
             raise _rebuild_limit(rebuilds)
-        # Another gateway on this home can hold the worker, so the thread comes from the registry.
-        thread = replay.saved_thread(st.pool.home, saved) if saved else None
+        # Another gateway on this home can hold the worker, so the thread comes from the registry. Only the lock of a
+        # pool proves that no newer request runs on it.
+        thread = replay.saved_thread(st.pool.home, saved) if saved and receipt.pooled else None
         self._drop_turn(st, binding, over=over, prior=saved, thread=thread)
         if receipt:
             # The old submission is closed. A crash from here on proves that the new one was not sent.

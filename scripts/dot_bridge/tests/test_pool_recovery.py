@@ -1043,6 +1043,23 @@ def test_ended_environment_work_does_not_run_again_under_another_key(h, monkeypa
     goes_on(h, client.say())
 
 
+def test_a_message_whose_text_occurred_before_goes_on_after_a_lost_reply(h, monkeypatch, tmp_path):
+    """The client shortened its history and says "continue" again. That is a new message, no copy of the lost one."""
+    client = managed_client(h, monkeypatch, tmp_path)
+    client.body["input"] = [*client.body["input"][:-1], user("continue"), client.body["input"][-1]]
+    lost(h, client)
+    h.service.unlisted = False
+    client.turn_id("turn-2")
+    client.body["input"] = [user("Summary of the work so far."), user("continue")]
+    end = time.monotonic() + 8
+    while client.post() is None:
+        assert client.failures[-1][0] in (429, 503) and time.monotonic() < end, (client.failures[-1], client.message)
+        for workers in h.pools:
+            workers.janitor_pass()
+        time.sleep(0.2)
+    assert len(h.asb.added) == 2
+
+
 # --- several gateways and several people ---
 
 
@@ -1090,6 +1107,42 @@ def test_running_turn_is_not_started_again_by_the_other_gateway(h, monkeypatch):
         other.server_close()
     assert [name for name, _ in order] == ["add_user_message", "interrupt_turn", "add_user_message"]
     assert order[1][1] - order[0][1] >= 9 and client.ran == ["task-1-1 step 0"] and not h.service.running()
+
+
+def test_a_late_repeat_leaves_the_newer_turn_of_another_gateway_alone(h):
+    """Without a pool no lock says that a newer turn runs on the thread. The late copy starts nothing over it."""
+    h.stop()
+    del h.config["dot_pool"]
+    h.start()
+    other = http_server.create_http_server(h.dispatcher, http_server.HttpGatewayConfig(**h.config))
+    threading.Thread(target=other.serve_forever, daemon=True).start()
+    bases = [h.base, f"http://127.0.0.1:{other.server_address[1]}"]
+    try:
+        client = Client(h).say()
+        assert client.work() == "finished after 1"
+        lost(h, client.say())
+        late = dict(client.body), dict(client.headers)
+        h.base = bases[1]
+        copy_ = Client(h)
+        copy_.patience = 2.0
+        assert copy_.post(*late) is None  # From now on this gateway knows the conversation as it is before the next.
+        h.base = bases[0]
+        h.service.unlisted = False
+        assert client.say().take(client.send())
+        (newer,) = h.service.running()
+        before = list(h.asb.interrupts)
+        h.base = bases[1]
+        end = time.monotonic() + 5
+        while time.monotonic() < end:
+            copy_.post(*late)
+            time.sleep(0.2)
+        assert h.asb.interrupts == before and newer in h.service.running()
+        h.base = bases[0]
+        assert client.work() == "finished after 1"
+    finally:
+        h.base = bases[0]
+        other.shutdown()
+        other.server_close()
 
 
 def test_people_never_share_a_conversation(h):
