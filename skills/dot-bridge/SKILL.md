@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close Dot workers or opt-in Codex workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=3de948c8d681c13c18d399edb6d7db122bece4c60541d346f0cded628e5c0669 -->
+<!-- bridge-sha256: PinnedSha256=2a2c341bd291cfac414e7a8e0d9850cfb14006ec2b0aeedd48878a2b3367ac51 -->
 
 # dot-bridge
 
@@ -516,7 +516,7 @@ Check `status` on short receipts. Detailed failures give `error_code`. Refusals 
 ## Version
 
 <!-- agent_spec:begin stamp -->
-Tool spec `c5eeef15345c`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
+Tool spec `8be097495769`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
 <!-- agent_spec:end stamp -->
 
 By default, `agent_wait` includes answer pages, which can consume thousands of characters of context. Pass `include_text=false` for a short preview and read the answer with `agent_result`. If a receipt lists `files_incomplete`, use `allow_partial=true` with `extract_files` to recover files that open and close cleanly at the top level. Content inside a malformed or incomplete block is skipped. Execute `repair_call` to request the rest.
@@ -585,7 +585,7 @@ Check availability for `expected_generation_id, name`.
 
 ### agent_capabilities
 
-`List roots & models (refresh=true)`
+`List roots & models refresh=true`
 
 The default reply covers direct workers. Check `status`, `unknown` and `stale` for incomplete checks.
 
@@ -669,7 +669,7 @@ Check availability for `compact, current, expected_generation_id, generation_id,
 
 ### agent_result
 
-Read batch/member turn. last_completed=finished last_successful all ack=delivery. full_answer/page_only. eof/hashes
+Read batch/member turn last_completed=finished last_successful all ack=delivery full_answer/page_only eof/hashes
 
     === FILE: hello.py ===
     print(1)
@@ -761,7 +761,7 @@ Check availability for `ack, all, allow_partial, dest, expected_completion_id, e
 
 ### agent_send
 
-`Send a batch turn [request_key]`
+`Send a batch turn request_key`
 
 Suppose helpers `edge` and `copy` finished their first turn together. Each send returns a batch turn number (`turn_scope=batch`). Keep each helper name with the returned `turn`.
 
@@ -788,7 +788,7 @@ Check availability for `expected_generation_id, files, force, interrupt, message
 
 ### agent_spawn
 
-`Start name+prompt/assignments: <first assignment>-batch. Dot credits. 4/spawn, 8 running/session, 2 forking/profile. Lost reply? request_key`
+`Start name+prompt/assignments <first assignment>-batch. Dot credits. 4/spawn, 8 running/session, 2 forking/profile. Lost reply? Same key`
 
 Use paths or inline objects for `files`. Worker network access is proxied unless disabled.
 
@@ -826,7 +826,7 @@ Check availability for `allow_writes, assignments, backend, context_window, effo
 
 ### agent_wait
 
-`Read pending text pages. UTF-8 total_bytes`
+`Read pending text pages UTF-8 total_bytes`
 
 After 60 seconds without a worker event following admission, `stream_status=no_events` flags silence. The turn can still finish. Its execution deadline stays in force. Check `counts` for completed, failed and cancelled members. `failed` includes `outputs_incomplete`. Count `needs_input` separately. Ignore questions with `question_current=false`.
 

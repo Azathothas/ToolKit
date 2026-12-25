@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=d1a0304326144083ac61dfa84750a8b437ec3758d6f400abc997ba3f357808ef -->
+<!-- bridge-sha256: PinnedSha256=2058ba4bb1bd96cbee8599046a6e6df338e3c6e02406ff9303fc86b802e4651e -->
 
 # dot-bridge-operator
 
@@ -2631,7 +2631,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/logs/bridge.log` | `Diagnostics` | `rpc_log` | `Rotating diagnostic log` |
 | `D/logs/bridge.log.lock` | `Diagnostics` | `rpc_log` | `Log rotation lock` |
 | `D/machines/lease-ssh-config` | `Machines` | `machines` | `Owner-only SSH config of machines that are compute leases` |
-| `D/machines/outcomes/{turn}.json` | `Machines` | `machine_supervisor` | `Last typed refusal of a machine worker's turn` |
+| `D/machines/outcomes/{name-hash}-{turn}.json` | `Machines` | `machine_supervisor` | `Last typed refusal of a machine worker's turn` |
 | `D/machines/supervisor{.json,.log,-start.log,.stop-*}` | `Machines` | `machine_supervisor` | `State with the secret of the local control channel, log and stop request` |
 | `D/machines/tls/` | `Machines` | `remote_mcp` | `Private issuer and server key of the tunnel end` |
 | `D/machines/workers/{name-hash}.json, {turn}.md` | `Machines` | `machine_workers` | `Records and collected answers of machine workers` |
@@ -2807,7 +2807,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `~/.dot_bridge/compute/{account}/fork-{hash}.lock` | `Workers and cloud` | `worker_plane` | `Per-source lock shared by the bridge host's OS user across profiles for this workspace` |
 | `~/.dot_bridge/compute/{account}/{slot}/cloud-cooldown.json` | `Workers and cloud` | `container_lock` | `Per-account fork and per-configuration draft slots, mutexes and cooldowns` |
 | `~/.dot_bridge/compute/{account}/{slot}/managed-container.json[.mutex]` | `Workers and cloud` | `container_lock` | `Per-account fork and per-configuration draft slots and mutexes` |
-| `~/.dot_bridge/machine/{pc}/ on the machine` | `Machines` | `machine_agent` | `Client folder, tunnel port, installed client and all files of the workers` |
+| `~/.dot_bridge/machine/{pc}-{name}/ on the machine` | `Machines` | `machine_agent` | `Client folder, tunnel port, installed client and all files of the workers` |
 | `~/.dot_bridge/registries/*.root` | `Workers` | `worker_plane` | `Locates local worker registries for physical thread ownership checks` |
 | `~/.dot_bridge/registries/publication.lock` | `Workers` | `worker_plane` | `Serializes fork publication and archive claims across profile homes` |
 | `~/.local/share/dot-bridge/tools/codex` | `Install` | `runtime_env` | `Private Unix CLI` |

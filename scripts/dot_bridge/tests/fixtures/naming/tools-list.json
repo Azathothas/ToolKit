@@ -2424,7 +2424,7 @@
     },
     {
       "name": "agent_spawn",
-      "description": "Start name+prompt/assignments: <first assignment>-batch. Dot credits. 4/spawn, 8 running/session, 2 forking/profile. Lost reply? request_key",
+      "description": "Start name+prompt/assignments <first assignment>-batch. Dot credits. 4/spawn, 8 running/session, 2 forking/profile. Lost reply? Same key",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2603,7 +2603,7 @@
             "type": "number",
             "minimum": 1,
             "maximum": 1800,
-            "description": "admission seconds"
+            "description": "Model seconds from admission"
           },
           "environment": {
             "enum": [
@@ -2640,7 +2640,7 @@
     },
     {
       "name": "agent_send",
-      "description": "Send a batch turn [request_key]",
+      "description": "Send a batch turn request_key",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2732,7 +2732,7 @@
             "type": "number",
             "minimum": 1,
             "maximum": 1800,
-            "description": "At admission"
+            "description": "From admission"
           }
         },
         "required": [
@@ -2784,7 +2784,7 @@
     },
     {
       "name": "agent_wait",
-      "description": "Read pending text pages. UTF-8 total_bytes",
+      "description": "Read pending text pages UTF-8 total_bytes",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2838,7 +2838,7 @@
     },
     {
       "name": "agent_result",
-      "description": "Read batch/member turn. last_completed=finished last_successful all ack=delivery. full_answer/page_only. eof/hashes",
+      "description": "Read batch/member turn last_completed=finished last_successful all ack=delivery full_answer/page_only eof/hashes",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2927,7 +2927,7 @@
           "dest": {
             "type": "string",
             "minLength": 1,
-            "description": "Relative."
+            "description": "Relative"
           },
           "overwrite": {
             "type": "boolean"
@@ -3017,7 +3017,7 @@
     },
     {
       "name": "agent_capabilities",
-      "description": "List roots & models (refresh=true)",
+      "description": "List roots & models refresh=true",
       "inputSchema": {
         "type": "object",
         "properties": {
