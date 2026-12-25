@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=b5a00f57bc446614da48c720635001f953a5943031c8507fe02e55e5c52abdb2 -->
+<!-- bridge-sha256: PinnedSha256=c6d1be3caac5fed28757efd5abb9bf6987aaf8b1bdea29fea39bf0e2b5adf63c -->
 
 # dot-bridge-operator
 
@@ -70,8 +70,8 @@ Use live acceptance only with permission to spend credits. Compare route, fallba
 ## Workers on a Linux machine
 
 A machine is an SSH host or a compute lease with sshd, Python 3.10 and the coding client.
-Run `dot_bridge machine add build1` for a host of your own SSH config.
-Add `--ssh-config FILE` for another config file, or `--lease LEASE` for a lease of this profile.
+Run `dot_bridge machine add build1` for a host of your own SSH configuration.
+Add `--ssh-config FILE` for another configuration file, or `--lease LEASE` for a lease of this profile.
 
 `dot_bridge machine check build1` says what is missing and what to do.
 With `--install-client` it installs the client and its companion from the official release, checked by digest.
