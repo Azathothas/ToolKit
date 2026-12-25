@@ -6,8 +6,8 @@ computer in the cloud. `dot_bridge` lets the programs on your computer use it. C
 any program that speaks the OpenAI or Anthropic API can give work to **Dot workers**. These are separate helpers. They
 use the credits of your Dot, not your Codex credits.
 
-**You need** a ChatGPT account that has a Dot. Without one, nothing here works. You also need Windows, macOS or Linux,
-[uv](https://docs.astral.sh/uv/) and Git.
+**You need** a ChatGPT account that has a Dot. Without one, no Dot worker can start. You also need Windows, macOS or
+Linux, [uv](https://docs.astral.sh/uv/) and Git.
 
 ### First success in five steps
 
@@ -17,6 +17,8 @@ use the credits of your Dot, not your Codex credits.
    uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.0#subdirectory=scripts/dot_bridge"
    ```
 
+   If the shell does not find `dot_bridge` after that, run `uv tool update-shell` and open a new window.
+
 2. Set it up. This adds the tools to Codex and installs a private copy of Codex CLI if you have none.
 
    ```sh
@@ -24,7 +26,7 @@ use the credits of your Dot, not your Codex credits.
    ```
 
 3. Sign in. If nobody is signed in, step 2 ends with exit code 10 and prints the exact command. Run that command.
-4. Check it. A list of models means that the sign-in works. Without one, this prints the command of step 3.
+4. Check it. A list of models means that the sign-in works. Without a sign-in, this prints the command for it.
 
    ```sh
    dot_bridge models --workers
