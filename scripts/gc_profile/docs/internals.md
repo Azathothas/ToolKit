@@ -886,7 +886,10 @@ record a later start took is that start's: the earlier start writes nothing (its
 runs), since a stop line would close the later start's `keepalive.start`, which has the same key.
 
 `stop` re-reads the record while it waits and ends the supervisor's own pid (with its launcher only
-while the supervisor has not recorded itself), and says `exited` only once that process is gone. A
+while the supervisor has not recorded itself), and says `exited` only once that process is gone. It
+ends a process only when the pid still has the recorded start time, checked on the handle that ends
+it. One whose start time was not recorded is left running and named in `skipped` (`stopMethod:
+skipped`). The `stopped` record makes a supervisor behind it exit by itself. A
 record that does not parse is `unknown`: `stop` leaves a stop file for any supervisor that may still
 run (`exited: null`), sets the record aside (`NAME.json.damaged-STAMP-ID`, a unique name: two in one
 second never overwrite each other; removed after 30 days) for a `stopped` one and records the stop,

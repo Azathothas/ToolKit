@@ -84,6 +84,7 @@ TOO_MANY_FAILURES = "too_many_failures"
 PING_UNSUPPORTED = "ping_unsupported"
 TERMINATED = "terminated"              # stop() had to terminate a stuck supervisor (no reason given)
 DEAD = "dead"                          # stop() found it dead (no reason given)
+SKIPPED = "skipped"                    # stop() left a process running that is not provably the supervisor
 STARTING = "starting"                  # a start claimed the record and is spawning the supervisor
 UNKNOWN = "unknown"                    # the record does not parse
 LIVE = ("running", STARTING)           # states a supervisor may be (or be about to be) running in
@@ -192,6 +193,17 @@ def record_self(profile: Profile, name: str, pid: int, started: str | None, toke
 
 # ---- process identity (pid + start time, so a reused pid never matches) --------------------
 
+def _windows_created(kernel, handle) -> str:
+    """The start-time token of the process behind an open Windows handle."""
+    import ctypes
+    from ctypes import wintypes
+
+    times = [wintypes.FILETIME() for _ in range(4)]
+    if not kernel.GetProcessTimes(wintypes.HANDLE(handle), *[ctypes.byref(t) for t in times]):
+        return "unknown"
+    return str((times[0].dwHighDateTime << 32) | times[0].dwLowDateTime)
+
+
 def process_started(pid: int | None) -> str | None:
     """An opaque start-time token for a live pid, or None if it is not running."""
     if not pid:
@@ -210,11 +222,7 @@ def process_started(pid: int | None) -> str | None:
             code = wintypes.DWORD()
             if not kernel.GetExitCodeProcess(handle, ctypes.byref(code)) or code.value != 259:  # STILL_ACTIVE
                 return None
-            times = [wintypes.FILETIME() for _ in range(4)]
-            if not kernel.GetProcessTimes(handle, *[ctypes.byref(t) for t in times]):
-                return "unknown"
-            created = times[0]
-            return str((created.dwHighDateTime << 32) | created.dwLowDateTime)
+            return _windows_created(kernel, handle)
         finally:
             kernel.CloseHandle(handle)
     try:
@@ -247,7 +255,12 @@ def _is_ours(state: dict) -> bool:
     return same_process(state.get("pid"), state.get("pidStarted"))
 
 
-def _terminate(pid: int) -> bool:
+def _terminate(pid: int, started: str | None, *, force: bool = False) -> bool:
+    """End the process that was recorded as (pid, start time). False, and nothing done, when `pid` is not
+    provably that process: the start time was not recorded, cannot be read, or is another one. `force`: SIGKILL
+    where there is one (Windows always ends it at once)."""
+    if started in (None, "unknown"):
+        return False
     if os.name == "nt":
         import ctypes
         from ctypes import wintypes
@@ -255,15 +268,20 @@ def _terminate(pid: int) -> bool:
         kernel = ctypes.WinDLL("kernel32", use_last_error=True)
         kernel.OpenProcess.restype = wintypes.HANDLE
         kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
-        handle = kernel.OpenProcess(0x0001, False, int(pid))  # PROCESS_TERMINATE
+        handle = kernel.OpenProcess(0x1001, False, int(pid))  # PROCESS_TERMINATE, PROCESS_QUERY_LIMITED_INFORMATION
         if not handle:
             return False
         try:
-            return bool(kernel.TerminateProcess(handle, 1))
+            # The same handle for the check and the end: a pid reused in between cannot redirect it.
+            if _windows_created(kernel, handle) != started:
+                return False
+            return bool(kernel.TerminateProcess(wintypes.HANDLE(handle), 1))
         finally:
             kernel.CloseHandle(handle)
+    if process_started(pid) != started:
+        return False
     try:
-        os.kill(int(pid), signal.SIGTERM)
+        os.kill(int(pid), signal.SIGKILL if force else signal.SIGTERM)
         return True
     except OSError:
         return False
@@ -557,6 +575,9 @@ def stop(profile: Profile, name: str, *, reason: str | None = None) -> dict:
     was dead or had to be terminated (`stopMethod` says which). Without one
     the reason is `requested`, or `dead` / `terminated`.
 
+    A process whose start time the record lacks is not provably ours: it is waited for, never ended, and
+    named in the answer's `skipped`. The stopped record makes a supervisor behind it exit by itself.
+
     The answer's `exited` says whether the supervisor's process is confirmed
     gone (and with it its kernel connection): `down` waits for that before it
     runs anything else on the kernel.
@@ -620,8 +641,8 @@ def stop(profile: Profile, name: str, *, reason: str | None = None) -> dict:
         if not wait_for_exit():
             # The supervisor's own pid first: terminating only a trampoline or bootstrap in front of it
             # would leave it running. Its launcher too, until it has recorded itself; and its systemd unit.
-            for pid, _started in alive():
-                terminated = _terminate(pid) or terminated
+            for pid, started in alive():
+                terminated = _terminate(pid, started) or terminated
             if _unit_up(record()):
                 from .spawn import stop_unit
 
@@ -630,15 +651,13 @@ def stop(profile: Profile, name: str, *, reason: str | None = None) -> dict:
                 # One that recorded itself only while its launcher was being terminated; on POSIX, one still
                 # in a cycle (an exec waits up to minutes; SIGTERM is handled between cycles): it is provably
                 # ours, so end it now.
-                for pid, _started in alive():
-                    if os.name == "nt":
-                        terminated = _terminate(pid) or terminated
-                    else:
-                        with contextlib.suppress(OSError):
-                            os.kill(int(pid), signal.SIGKILL)
+                for pid, started in alive():
+                    terminated = _terminate(pid, started, force=True) or terminated
                 wait_for_exit()
     exited: bool | None = not running()
-    method = TERMINATED if terminated else DEAD
+    skipped = [{"pid": pid, "cause": "start_time_unverified"} for pid, started in alive()
+               if started in (None, "unknown")]
+    method = TERMINATED if terminated else SKIPPED if skipped else DEAD
     with locked(_lock_path(profile, name)):  # the supervisor may be writing its own stop right now
         final = read_json(_state_path(profile, name), default={}) or {}
         if final.get("state") == STARTING and not terminated and not final.get("spawn"):
@@ -649,8 +668,8 @@ def stop(profile: Profile, name: str, *, reason: str | None = None) -> dict:
         recorded_here = final.get("state") != "stopped"
         if recorded_here:
             # The supervisor was dead or had to be terminated: record the stop here, with the same reason.
-            final.update(state="stopped", stoppedAt=iso(), stopReason=reason or (REQUESTED if method == WHILE_STARTING
-                                                                                  else method), stopMethod=method)
+            final.update(state="stopped", stoppedAt=iso(), stopMethod=method,
+                         stopReason=reason or (REQUESTED if method in (WHILE_STARTING, SKIPPED) else method))
             write_json(_state_path(profile, name), final)
     if recorded_here and method != WHILE_STARTING:
         ledger.record("keepalive.stop", profile=profile.name, name=name, key=f"{profile.name}/{name}",
@@ -659,6 +678,8 @@ def stop(profile: Profile, name: str, *, reason: str | None = None) -> dict:
         _stop_path(profile, name).unlink()
     answer = {"name": name, "state": "stopped", "terminated": terminated, "exited": exited, "changed": True,
               "stopReason": stop_reason(final.get("stopReason"))}
+    if skipped:
+        answer["skipped"] = skipped
     if method == WHILE_STARTING:
         # Nothing of it ran yet to have exited: its supervisor, if it ever runs, finds the record stopped.
         answer.update(exited=None, method=WHILE_STARTING)
