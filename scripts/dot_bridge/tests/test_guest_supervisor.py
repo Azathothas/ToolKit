@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -28,7 +29,7 @@ user() {
   esac
 }
 """
-ROUTER = """python3 -c 'import os,socket; socket.socket(1).bind(os.environ["DOT_BRIDGE_GUEST_HOME"] + "/run/net.sock")'
+ROUTER = """cd "$DOT_BRIDGE_GUEST_HOME/run" && python3 -c 'import socket; socket.socket(1).bind("net.sock")'
 exec sleep 300
 """
 
@@ -168,7 +169,7 @@ start && echo up || echo "gave up after $SECONDS"
 def test_the_guest_starts_only_after_the_router_is_ready(vm):
     (vm / "router").write_text(
         "touch run/podnet-wait run/podnet-trial\n"
-        + ROUTER.replace("exec", "sleep 2; echo {} > run/podnet-ready.json\nexec")
+        + ROUTER.replace("exec", "sleep 2; echo {} > podnet-ready.json\nexec")
     )
     body = """
 (sleep 1.5; [ -e "$R"/linux.pid ] && echo early || echo waited) &
@@ -252,3 +253,74 @@ def test_last_end_tolerates_a_missing_or_damaged_record(tmp_path):
     (tmp_path / "vm").mkdir()
     (tmp_path / "vm/ends.jsonl").write_text('{"at": 1}\nnot json\n')
     assert guest_up.last_end(tmp_path) is None
+
+
+NEEDED = ("zstd", "setpriv", "ssh-keygen", "pgrep")
+
+
+@pytest.mark.skipif(not all(map(shutil.which, NEEDED)), reason="needs " + ", ".join(NEEDED))
+def test_the_installer_starts_restarts_and_stops_a_machine(tmp_path):
+    """The whole installer. The guest's kernel is a copy of bash: its first word, `mem=...`, is a script in run/."""
+    import hashlib
+
+    kit, tools = tmp_path / "kit", tmp_path / "tools"
+    kit.mkdir()
+    tools.mkdir()
+    home = tmp_path / "root/dot-bridge-guest"
+    shutil.copy(shutil.which("bash"), kit / "linux")
+    (kit / "passt").write_text("#!/bin/bash\n" + ROUTER.replace("DOT_BRIDGE_GUEST_HOME", "VM_HOME"))
+    (tmp_path / "disk").write_bytes(b"not a file system" * 1000)
+    for name in ("e2fsck", "resize2fs", "debugfs"):
+        (tools / name).write_text("#!/bin/sh\nexit 0\n")
+        (tools / name).chmod(0o755)
+    subprocess.run(["zstd", "-q", str(tmp_path / "disk"), "-o", str(kit / "root.ext4.zst")], check=True)
+    sums = [f"{hashlib.sha256(p.read_bytes()).hexdigest()} {p.name}\n" for p in sorted(kit.iterdir())]
+    (kit / "SHA256SUMS").write_text("".join(sums))
+    (home / "run").mkdir(parents=True)
+    (home / "run/mem=512M").write_text(
+        f"S={home}/share/seed/rw; echo guest console; [ -d $S ] || exit 9\n"
+        "while sleep 0.2; do echo $EPOCHSECONDS > $S/alive; [ ! -e off ] || { echo poweroff > $S/end; exit 0; }; done\n"
+    )
+    # In place of the guest's SSH server: it answers while the guest writes its sign of life.
+    (tools / "ssh").write_text(
+        f"#!/bin/bash\n[ -s {home}/seed/rw/alive ] || exit 255\n"
+        f'case "$*" in *poweroff*) touch {home}/run/off ;; esac\nexit 0\n'
+    )
+    (tools / "ssh").chmod(0o755)
+    env = {
+        **os.environ,
+        "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}",
+        "VM_HOME": str(home),
+        "DOT_BRIDGE_GUEST_HOME": str(home),
+        "DOT_BRIDGE_GUEST_CONTENT": str(tmp_path / "none"),
+        "VM_SPARE": "1",
+    }
+    installed = home / "dot-bridge-guest"
+
+    def call(program, *args):
+        with (tmp_path / "said").open("w+") as said:
+            done = subprocess.run(
+                ["bash", str(program), *args], env=env, stdin=subprocess.DEVNULL, stdout=said, stderr=said, timeout=120
+            )
+            said.seek(0)
+            return done.returncode, said.read()
+
+    try:
+        options = ["--name", "g", "--mem", "512M", "--disk", "1G", "--engine", "inproc", "--ssh-port", "2099"]
+        code, said = call(SETUP, "up", "--kit", str(kit), *options)
+        assert code == 0 and "\nchanged g: " in said, said
+        assert os.readlink(home / "seed") == "share/seed" and (home / "seed/authorized_keys").is_file()
+        first = (home / "run/linux.pid").read_text()
+        os.kill(int(first), 9)
+        for _ in range(100):
+            if (home / "ends.jsonl").exists() and (home / "run/linux.pid").read_text() not in ("", first):
+                break
+            time.sleep(0.2)
+        assert "signal 9" in ends(home)[0]["cause"] and ends(home)[0]["console"] == "guest console"
+        time.sleep(1)
+        code, said = call(installed, "stop")
+        assert code == 0 and "stopped on request" in ends(home)[-1]["cause"], said
+        assert not (home / "life").exists()
+    finally:
+        code, said = call(SETUP, "down")
+    assert code == 0 and not home.exists(), said
