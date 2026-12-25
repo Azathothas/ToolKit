@@ -312,7 +312,8 @@ def load_registry(path: Path) -> dict:
 
 def detect_tree(reg: dict, root: Path) -> str:
     """The registry name of a tree: a [roots] path equal to the root, else its git branch ([checker].tree_branches),
-    else its folder name ([checker].tree_folders), else released (red team L7)."""
+    else its folder name ([checker].tree_folders), else a file only that line has ([checker].tree_markers), else
+    released (red team L7)."""
     for key, value in reg.get("roots", {}).items():
         try:
             if key in TREE_NAMES and Path(value).expanduser().resolve() == root:
@@ -329,6 +330,9 @@ def detect_tree(reg: dict, root: Path) -> str:
             return key
     for key, names in checker.get("tree_folders", {}).items():
         if key in TREE_NAMES and root.name in names:
+            return key
+    for key, marker in checker.get("tree_markers", {}).items():
+        if key in TREE_NAMES and (root / marker).is_file():
             return key
     return "released"
 
@@ -485,7 +489,13 @@ def finding_line(f: S.Finding) -> str:
     return f"{f.rule:30} {f.where():60} [{f.surface}] {f.symbol} :: {f.match!r}{say}"
 
 
-def failing_count(rat: dict, integrity: dict, drops: list) -> int:
+def is_advisory(reg: dict, tree: str) -> bool:
+    return tree in reg.get("checker", {}).get("advisory_trees", [])
+
+
+def failing_count(rat: dict, integrity: dict, drops: list, advisory: bool = False) -> int:
+    if advisory:
+        return len(rat["strict"]) + len(integrity["problems"])
     return (
         len(rat["new"])
         + sum(cur - held for _, cur, held, _ in rat["higher"])
@@ -525,7 +535,8 @@ def render(
         out += ["", "NOTES"] + [f"  {n}" for n in notes]
     out += ["", "RULES"] + rule_status_lines(reg, res)
     out += ["", "COUNTS PER RULE (findings by outcome)"] + count_table(reg, res)
-    failing = failing_count(rat, integrity, drops)
+    advisory = is_advisory(reg, tree.name)
+    failing = failing_count(rat, integrity, drops, advisory)
     groups = rat["groups"]
     out += [
         "",
@@ -538,7 +549,8 @@ def render(
         f"  baseline entries added or raised since the merge base: {len(integrity['grown'])}",
         f"  coverage drops: {len(drops)}",
         f"  shrinkable baseline entries: {len(rat['shrinkable'])} (run baseline --shrink on a full scan)",
-        f"  verdict: {'FAIL' if failing else 'PASS'}",
+        f"  verdict: {'FAIL' if failing else 'PASS'}"
+        + (" (advisory tree: new vocabulary findings and coverage drops are listed, they do not fail)" * advisory),
     ]
     if integrity["problems"]:
         out += ["", "BASELINE INTEGRITY (fails)"] + [f"  {p}" for p in integrity["problems"]]
@@ -555,7 +567,7 @@ def render(
         if len(grown) < len(integrity["grown"]):
             out.append(f"  ... {len(integrity['grown']) - len(grown)} more: every entry is listed in --report FILE")
     if rat["new"] or rat["higher"] or rat["strict"]:
-        out += ["", "FAILING (not held by the baseline)"]
+        out += ["", "NOT HELD BY THE BASELINE" if advisory else "FAILING (not held by the baseline)"]
         out += ["  " + finding_line(f) for f in rat["strict"]]
         out += ["  " + finding_line(f) for f in rat["new"]]
         for _fp, cur, held, fs in rat["higher"]:
@@ -641,7 +653,8 @@ def cmd_scan(args) -> int:
     rat = ratchet(res.findings, base)
     diff = changed_lines(tree.root, args.diff) if args.diff else None
     show = show_set(args.show, bool(args.diff))
-    failing = bool(failing_count(rat, integrity, drops))
+    advisory = is_advisory(reg, tree.name)
+    failing = bool(failing_count(rat, integrity, drops, advisory))
     if args.json:
         listed = [f for f in res.findings if f.outcome in show]
         if "failing" in (args.show or ["failing"]):
@@ -654,7 +667,7 @@ def cmd_scan(args) -> int:
         errors = (
             [f"strict: {finding_line(f)}" for f in rat["strict"]]
             + [f"baseline integrity: {p}" for p in integrity["problems"]]
-            + [f"coverage drop: {d}" for d in drops]
+            + [f"coverage drop: {d}" for d in drops if not advisory]
         )
         print(
             json.dumps(
@@ -677,7 +690,9 @@ def cmd_scan(args) -> int:
                         "shrinkable": len(rat["shrinkable"]),
                     },
                     "errors": errors,
-                    "warnings": res.notes + [n for n in (integrity["note"], cov_note) if n],
+                    "warnings": res.notes
+                    + [n for n in (integrity["note"], cov_note) if n]
+                    + [f"coverage drop: {d}" for d in drops if advisory],
                     "rules": res.rule_status,
                     "baseline_grown": [
                         {k: e.get(k) for k in ("fingerprint", "rule", "file", "symbol", "match", "count", "reason")}
@@ -1095,8 +1110,12 @@ def preserves_fixture_value(key, old, new):
     if type(old) is not type(new):
         return False
     if key.endswith("_argv") and isinstance(old, list):
-        # Commands must still perform the same action on the same resource.
-        return old == new
+        # Commands must still perform the same action on the same resource. The compute line names its launcher file
+        # (tool/dot_bridge.cmd) where the released line prints the bare command.
+        return (
+            bool(old) == bool(new)
+            and [Path(str(v)).stem for v in old[:1]] + old[1:] == [Path(str(v)).stem for v in new[:1]] + new[1:]
+        )
     if isinstance(old, str):
         return not old.strip() or bool(new.strip())
     if isinstance(old, (list, dict)):

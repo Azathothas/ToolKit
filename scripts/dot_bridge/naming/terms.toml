@@ -165,6 +165,12 @@ upstream_owner_words = { claude_code = '(?i)\bclaude[ -]code\b', tailscale = '(?
 # Tree detection when --tree is not given and --root matches no [roots] path: the checkout's branch, then its folder.
 tree_branches = { released = ["main"], dogfood = ["compute-dogfood"], c10a = ["compute-c10a"], rel020 = ["release/0.2.0"] }
 tree_folders = { dogfood = ["dogfood"], c10a = ["c10a"], rel020 = ["rel020"] }
+# A checkout under any other branch or folder name (a topic worktree, a test machine) is known by a file that only its
+# line has.
+tree_markers = { rel020 = "scripts/dot_bridge/src/dot_bridge/mcp_compute.py" }
+# The renames are postponed. In these trees a scan lists new vocabulary findings and coverage drops but does not fail
+# on them. Strict rules, baseline integrity, inventory and fixtures still fail.
+advisory_trees = ["rel020"]
 # rel020 is release/0.2.0: the compute line (dogfood, c10a) with main merged, where the 0.2.0 renames (G02-G19) are
 # applied. A merged tree reads the source patterns of every line it merges, under its own root (tree_reads), and is
 # held by the entries scoped to the lines it continues (tree_lines): the compute-line entries, not the released-only

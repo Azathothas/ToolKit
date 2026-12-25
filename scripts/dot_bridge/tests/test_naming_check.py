@@ -1211,6 +1211,40 @@ def test_merged_tree_tables_name_known_trees():
     assert "[checker].tree_lines.rel020: rel020 is not another tree" in errs
 
 
+def test_a_compute_checkout_is_known_by_its_code_under_any_name(tmp_path):
+    root = make_tree(tmp_path / "some-topic")
+    assert C.detect_tree(REG, root) == "released"
+    (root / "scripts/dot_bridge/src/dot_bridge/mcp_compute.py").write_text("", encoding="utf-8")
+    assert C.detect_tree(REG, root) == "rel020"
+
+
+def test_an_advisory_tree_lists_new_findings_without_failing(tree, tmp_path, capsys):
+    dump = tmp_path / "dump.json"
+    dump.write_text(json.dumps(fake_dump()), encoding="utf-8")
+    base = tmp_path / "baseline.json"
+    args = ["--root", str(tree), "--tree", "rel020", "--dump", str(dump), "--baseline", str(base)]
+    assert C.main(["baseline", *args, "--init", "--reason", REASON]) == 0
+    readme = tree / "scripts/dot_bridge/README.md"
+    readme.write_text(README + "\n## New\n\nA standalone thing.\n", encoding="utf-8")
+    capsys.readouterr()
+    assert C.main(["scan", *args, "--json"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["ok"] and [f["rule"] for f in out["findings"]] == ["R-standalone"]
+    # A file that cannot be read whole still fails.
+    readme.write_text(README + "\n```\nnever closed\n", encoding="utf-8")
+    assert C.main(["scan", *args, "--show", "none"]) == 1
+
+
+def test_a_management_command_may_name_its_launcher_file_only():
+    def missing(new):
+        return C.missing_fixture_fields({"action_argv": ["dot_bridge", "pool", "remove", "a"]}, new, {})
+
+    assert not missing({"action_argv": ["tool/dot_bridge.cmd", "pool", "remove", "a"]})
+    assert missing({"action_argv": ["tool/dot_bridge.cmd", "pool", "remove", "b"]})
+    assert missing({"action_argv": ["tool/other.cmd", "pool", "remove", "a"]})
+    assert missing({"action_argv": []})
+
+
 def test_rename_targets_are_checked_against_the_tree_they_apply_to():
     inventory = json.loads((C.NAMING / "inventory-rel020.json").read_text(encoding="utf-8"))["items"]
     assert v3_errors(REG, inventory=inventory) == []  # RN-1902 and RN-1903 are applied: R2 built them

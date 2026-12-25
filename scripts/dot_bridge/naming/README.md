@@ -115,6 +115,9 @@ existing hits in the baseline, but they can never be accepted, added or raised; 
 
 ## Baseline and ratchet
 
+- The renames are postponed, so `rel020` is an advisory tree (`[checker].advisory_trees`): `scan` lists new vocabulary
+  findings and coverage drops there and exits 0. Strict rules, baseline integrity, `inventory` and `fixtures` still
+  fail. The points below about failing describe the other trees.
 - A fingerprint is `sha256(rule, surface, file, symbol or heading, matched text)`. Line numbers are not part of it,
   so unrelated edits do not churn it. A baseline entry holds a count.
 - `scan` fails on an error or pending fingerprint the baseline does not hold, or on a count above the baseline.
@@ -193,8 +196,8 @@ presence checks (items 1 to 4), because their rows still use proposed names.
 ## A rename round on release/0.2.0 (G02-G19)
 
 Each group of `spec/RENAME-PLAN.md` runs on `release/0.2.0` (or a branch cut from it) as tree `rel020`. The checker
-detects the tree from the worktree path, the branch `release/0.2.0` or the folder name `rel020`; pass `--tree rel020`
-when the checkout sits elsewhere. Clear `CLAUDE*` and `RDV_*` from the environment first.
+detects the tree from the worktree path, the branch `release/0.2.0`, the folder name `rel020` or, under any other name,
+from a file only that line has (`[checker].tree_markers`). Clear `CLAUDE*` and `RDV_*` from the environment first.
 
 1. Before editing: `validate`, `scan`, `inventory` and `fixtures` pass on the tree. Note the baseline count.
 2. Rename the code, help, docs, skills and tests of the group. In the same commit set `status = "applied"` on each
