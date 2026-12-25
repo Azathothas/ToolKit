@@ -278,18 +278,41 @@ def _children():
             yield int(path.parent.name)
 
 
-def _reap_orphans():
+def _gateway_process(home):
+    """The profile's shared gateway serves other clients too, even if this run or its worker had to start it."""
+    from . import gateway
+
+    root = home / ".dot_bridge"
+    try:
+        if not gateway._active(root):
+            return None
+        record = gateway._read_record(root / "managed.json")
+        pid = record.get("pid")
+        # The random instance in its arguments proves that the ID still belongs to that gateway.
+        if type(pid) is int and record["instance"].encode() in Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0"):
+            return pid
+    except (BridgeError, OSError):
+        pass
+    return None
+
+
+def _reap_orphans(home=None):
     # Called only inside a dedicated Linux subreaper. A detached grandchild may
     # have created a new session. Once its parent exits it belongs to us.
     # Only this thread reaps, so a child keeps its process ID until the next pass.
+    spare = _gateway_process(home) if home else None
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
         try:
-            while os.waitpid(-1, os.WNOHANG)[0]:
-                pass
+            while pid := os.waitpid(-1, os.WNOHANG)[0]:
+                if pid == spare:
+                    spare = None
         except ChildProcessError:
             return
-        for child in _children():
+        children = [child for child in _children() if child != spare]
+        if not children:
+            return
+        for child in children:
             try:
                 os.kill(child, signal.SIGKILL)
             except ProcessLookupError:
@@ -517,7 +540,7 @@ def supervise(folder, *, detached=False):
                     outcome = attempt(folder, row, prompt)
                 finally:
                     if reap:
-                        _reap_orphans()
+                        _reap_orphans(Path(row["account"]))
                 if row["terminal"] in ("completed", "failed"):
                     if outcome != "stream error":
                         row["teardown_error"] = outcome
