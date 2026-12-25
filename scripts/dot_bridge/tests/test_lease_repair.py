@@ -464,11 +464,11 @@ def replaced_lease(lease, **compute):  # noqa: F811
 
 
 def test_a_replaced_machine_is_salvaged_and_retired(lease):  # noqa: F811
-    m = replaced_lease(lease)
-    collection(lease, zip_bytes())
+    m, payload = replaced_lease(lease), zip_bytes()
+    collection(lease, payload)
     out, code = lifecycle.command(m, "down", HANDLE)
     assert code == 0 and out["state"] == "released", out
-    assert Path(out["checkpoint"]["path"]).read_bytes() == zip_bytes()
+    assert Path(out["checkpoint"]["path"]).read_bytes() == payload
     assert m.record(HANDLE) is None
     lease.slot.release.assert_called_once()
 
@@ -578,7 +578,8 @@ def test_down_waits_for_the_files_of_a_stopped_machine(lease, monkeypatch):  # n
     started = Mock()
     monkeypatch.setattr(maintenance, "spawn", started)
     admitted_row(lease, checkpoint_required=True)
-    collection(lease, zip_bytes())
+    payload = zip_bytes()
+    collection(lease, payload)
     m.service.status.return_value = {"phase": "stopped", "status": "offline"}
     out, code = lifecycle.down(m, HANDLE, lambda text: None)
     assert code == 1 and out["state"] == "pending" and out["reason"] == "cloud_env_offline", out
@@ -590,7 +591,7 @@ def test_down_waits_for_the_files_of_a_stopped_machine(lease, monkeypatch):  # n
     monkeypatch.setattr(session, "identity", lambda *a: {})
     assert m._check_lease(HANDLE, m.record(HANDLE)) and m.record(HANDLE) is None
     copies = list((m.home / ".dot_bridge/compute-output").rglob("checkpoint-*.zip"))
-    assert [c.read_bytes() for c in copies] == [zip_bytes()]
+    assert [c.read_bytes() for c in copies] == [payload]
 
 
 @pytest.mark.parametrize("how", ["skip", "later"])

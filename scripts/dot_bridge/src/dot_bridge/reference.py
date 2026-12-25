@@ -1806,7 +1806,7 @@ when the service cannot be reached. Each call then starts a fresh OpenSSH proces
 the relay accepts at most four connections at once. A new boot with the same lease host key and workspace is
 a restart: the timer admits the lease again and status shows `restarted`. Another host key or workspace marks the
 lease `replaced`. It is never reconnected, and `next_argv` offers `compute down`, which copies the outputs, or says
-that the new machine has none, and frees the configuration. After a restart status shows `lease_restarted` until all
+that the new container has none, and frees the configuration. After a restart status shows `lease_restarted` until all
 checks passed again. The timer repeats a pass that failed; `compute up --resume` starts one at once.
 `dot_bridge compute ssh-config` prints a `Host *.dbr` stanza for ssh_config. Its KnownHostsCommand,
 `dot_bridge compute known-host HANDLE.dbr`, prints the pinned key, so stock ssh, scp and rsync reach a
@@ -1938,7 +1938,7 @@ After a successful checkpoint, a running profile recovery service checks the dea
 another copy within five minutes. Check the last tick in compute status. A failed final copy retains the lease;
 `compute down HANDLE --skip-copy` ends it without one. An expired lease, or one that the service reports stopped for
 15 minutes, frees its configuration without a command. Before that `compute reap` keeps a stopped lease, and
-`compute down` stays pending: the timer copies the outputs if the machine comes back.
+`compute down` stays pending: the timer copies the outputs if the container comes back.
 Use `dot_bridge compute down HANDLE --json` to checkpoint and retire a running draft.
 Progress goes to stderr. After an acknowledged discard, the command polls the original lease
 for up to six minutes for deletion and by-ID absence. A pending result includes the cause and recovery command.

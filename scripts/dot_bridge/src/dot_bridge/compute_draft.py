@@ -537,7 +537,7 @@ def stop(manager, worker, row):
             manager._store(worker, row)
             until = clock_text(row["compute"]["stopped_since"] + STOPPED_PATIENCE_S)
             raise BridgeError(
-                "The platform stopped the machine before its lease ended, and can start it again with its files. "
+                "The platform stopped the container before its lease ended, and can start it again with its files. "
                 f"The lease timer then copies the outputs and ends the lease. At {until} it ends it without a copy.",
                 code="cloud_env_offline",
             )
