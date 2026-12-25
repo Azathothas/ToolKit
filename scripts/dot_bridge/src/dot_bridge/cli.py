@@ -654,6 +654,12 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         "--output", action="append", help="Workspace-relative checkpoint output. Repeat for multiple paths."
     )
     up.add_argument("--route", choices=routes, default="auto", help="Preferred SSH route.")
+    up.add_argument(
+        "--group",
+        metavar="TEAM",
+        help="Let the leases of this group reach each other by name with ssh, scp and rsync, also while this PC is "
+        "off. Default: dot_bridge.compute.group of the profile. none: no group.",
+    )
     up.add_argument("--resume", metavar="HANDLE", help="Verify an existing compute allocation again.")
     up.add_argument(
         "--no-autostart",
@@ -810,6 +816,17 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     share_parser.add_argument(
         "--off", action="store_true", help="Take it back now, with all connections and programs of the receiver."
     )
+    group_parser = compute_actions.add_parser(
+        "group",
+        parents=[sub_globals],
+        help="Let leases reach each other by name with ssh, scp and rsync, also while this PC is off.",
+        description="Without an option it lists the groups of all profiles on this PC. Whoever controls one lease of a "
+        "group can log in to all others there. So a lease in a group cannot be shared.",
+    )
+    group_parser.add_argument("leases", nargs="*", metavar="NAME", help="Names or handles of leases.")
+    group_change = group_parser.add_mutually_exclusive_group()
+    group_change.add_argument("--join", metavar="TEAM", help="Take the leases into this group. The first one makes it.")
+    group_change.add_argument("--leave", action="store_true", help="Take the leases out of their group.")
     grow_parser = compute_actions.add_parser(
         "grow",
         parents=[sub_globals],
@@ -3496,7 +3513,7 @@ def main(argv: list[str] | None = None) -> int:
                 manager = Environments(pctx.codex_home, backend, asb)
                 if path := getattr(args, "tailscale_credential_file", None):
                     manager.tailscale_credential_file = str(Path(path).expanduser().resolve())
-                if args.compute_action in ("extend", "ssh", "attach", "proxy", "checkpoint", "grow", "share"):
+                if args.compute_action in ("extend", "ssh", "attach", "proxy", "checkpoint", "grow", "share", "group"):
                     from .compute_maintenance import ensure_for_leases
 
                     ensure_for_leases(manager)
@@ -3548,6 +3565,14 @@ def main(argv: list[str] | None = None) -> int:
                     report, code = share_command(manager, args)
                     if "shares" in report and "schema" in report and "handle" not in report and wants_table(args):
                         report = share_table(report)
+                elif args.compute_action == "group":
+                    from .compute_group import command as group_command
+                    from .compute_group import table as group_table
+                    from .compute_machine import wants_table
+
+                    report, code = group_command(manager, args)
+                    if "members" in report and wants_table(args):
+                        report = group_table(report)
                 elif args.compute_action == "grow":
                     from .compute_grow import grow, tell
 

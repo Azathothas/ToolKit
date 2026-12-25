@@ -421,13 +421,14 @@ def room_of(output, mark):
         return None
 
 
-def direct(manager, row, argv, *, room=False, **kwargs):
+def direct(manager, row, argv, *, room=False, given="", **kwargs):
     worker = row["compute"]["generation"]
     local(manager, worker, row)
     host = row["compute"]["uml_identity"]["host_key"]
     compute_keys.fingerprint(host)
     mark = secrets.token_hex(16)
     program = DIRECT.replace("os.execv(", ROOM + "os.execv(", 1) if room else DIRECT
+    program = given + program
     reply = manager.service.execute(
         row["environment_id"], ["python3", "-IB", "-c", program, worker, host, mark, *argv], **kwargs
     )

@@ -225,6 +225,7 @@ OWNERS = {
             "compute top": "compute top --json",
             "compute grow": "compute grow HANDLE 80 --json",
             "compute share": "compute share HANDLE --to bob --for 8h --json",
+            "compute group": "compute group HANDLE --join team --json",
             "workers": "workers list",
             "tailnet": "tailnet --help",
             "tailnet setup": "tailnet setup --tailscale-credential-file FILE --dry-run --json",

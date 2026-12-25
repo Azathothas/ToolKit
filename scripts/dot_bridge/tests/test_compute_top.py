@@ -61,6 +61,7 @@ KEYS = [
     "remaining_seconds",
     "kept_until",
     "shares",
+    "group",
     "warnings",
 ]
 

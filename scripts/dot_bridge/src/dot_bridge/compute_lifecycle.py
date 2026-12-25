@@ -81,6 +81,7 @@ def result(home, worker=None, *, state="observed", reason="lease_observed"):
         "age_seconds": None,
         "machine": None,
         "shares": None,
+        "group": None,
         "restarted": None,
         "timer": None,
         "direct_tailnet": None,
@@ -742,6 +743,10 @@ def maintain(manager, worker, row, *, now=None):
             from .compute_share import tend
 
             tend(manager, worker, row)
+        if member.get("group"):
+            from .compute_group import tend as tend_group
+
+            tend_group(manager, worker, row)
     if due <= now and (previous < deadline - checkpoint_margin(row) or previous + 300 <= now):
         try:
             step("copying the declared outputs")
@@ -894,6 +899,10 @@ def projection(home, worker, row):
         from .compute_share import views
 
         out["shares"] = views(member) or None
+    if member.get("group"):
+        from .compute_group import view
+
+        out["group"] = view(member)
     out["autostart"] = compute_autostart.state(home)
     out["direct_tailnet"] = {"state": "off"}
     if member.get("direct_tailnet"):

@@ -1,0 +1,319 @@
+"""The door of a group with real OpenSSH servers and clients, as `group_door` runs on a machine. Each home folder here
+is one machine. The relay is a stand-in that carries the same bytes with the same command line as podnet."""
+
+import hashlib
+import json
+import os
+import pwd
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+if not sys.platform.startswith("linux") or not Path("/usr/sbin/sshd").is_file():
+    pytest.skip("Needs Linux with an OpenSSH server", allow_module_level=True)
+
+from dot_bridge import compute_group, compute_keys
+from dot_bridge import env_access as env
+
+PYTHON = "/usr/bin/python3"  # as on a machine
+OWN_CONFIG = b"# \xe9 in an old encoding\nHost mine\n    User me"
+# `pair`, `node`, `connect` and `stop` of podnet relay. The relay is a folder: a socket for each node that is there.
+RELAY = """#!/usr/bin/python3 -IB
+import json, os, secrets, socket, sys, threading, time
+from pathlib import Path
+verb, words, relay = sys.argv[2], sys.argv[3:], Path(__file__).resolve().parent.parent / "the-relay"
+if (relay / "away").exists():
+    print("podnet: the relay is away", file=sys.stderr); sys.exit(69)
+def carry(a, b):
+    while data := a(65536): b(data)
+def both(one, two):
+    def way(a, b):
+        try: carry(a.recv, b.sendall)
+        except OSError: pass
+        for s in (a, b):
+            try: s.shutdown(socket.SHUT_RDWR)
+            except OSError: pass
+    threading.Thread(target=way, args=(one, two), daemon=True).start(); way(two, one)
+if verb == "pair":
+    name, token = "p-" + secrets.token_hex(16), secrets.token_hex(32)
+    (relay / (name + ".token")).write_text(token)
+    print(json.dumps({"name": name, "connect_token": token, "expires": int(time.time() * 1000) + 259200000}))
+elif verb == "node":
+    assert "--resume" in words
+    path = relay / words[0]
+    path.unlink(missing_ok=True)
+    s = socket.socket(socket.AF_UNIX); s.bind(str(path)); s.listen(9)
+    print(json.dumps({"event": "ready"}), flush=True)
+    while True:
+        far, _ = s.accept(); near = socket.socket(socket.AF_UNIX)
+        try: near.connect(words[words.index("--to") + 1].removeprefix("unix:"))
+        except OSError: far.close(); continue
+        threading.Thread(target=both, args=(near, far), daemon=True).start()
+elif verb == "connect":
+    assert "--resume" in words and not any(len(w) == 64 for w in words)
+    if Path(words[words.index("--token-file") + 1]).read_text() != (relay / (words[0] + ".token")).read_text():
+        print("podnet: the relay refused the connect token", file=sys.stderr); sys.exit(78)
+    s = socket.socket(socket.AF_UNIX)
+    try: s.connect(str(relay / words[0]))
+    except OSError: print("podnet: node offline", file=sys.stderr); sys.exit(69)
+    threading.Thread(target=lambda: (carry(lambda n: os.read(0, n), s.sendall), s.shutdown(1)), daemon=True).start()
+    carry(s.recv, lambda data: os.write(1, data))
+"""
+
+
+@pytest.fixture
+def team(monkeypatch):
+    """The PC side of compute_group and machines a, b and c, which are folders here."""
+    # The path of a socket has to be short, and OpenSSH takes no keys below a folder that everybody can write to.
+    places = (tempfile.gettempdir(), pwd.getpwuid(os.getuid()).pw_dir)
+    place = next(one for one in places if not os.stat(one).st_mode & 0o022)
+    top = Path(tempfile.mkdtemp(prefix="g", dir=place))
+    (top / "the-relay").mkdir()
+    pin = {"sha256": hashlib.sha256(RELAY.encode()).hexdigest(), "sources": ["https://127.0.0.1:9/podnet"]}
+    monkeypatch.setattr(compute_group, "podnet", lambda: pin)
+    rows, sent = {}, []
+
+    def environment(label):
+        return {**os.environ, "HOME": str(top / label), "HTTPS_PROXY": "http://proxy.test:3128"}
+
+    class Service:
+        def execute(self, label, argv, cwd=None, timeout_ms=0, output_bytes_cap=None):
+            sent.append(argv)
+            done = subprocess.run(argv, env=environment(label), cwd="/tmp", capture_output=True, text=True, timeout=90)
+            return {"exit_code": done.returncode, "stdout": done.stdout, "stderr": done.stderr}
+
+        def write_file(self, label, path, data):
+            assert (os.stat(path).st_mode & 0o777, Path(path).read_bytes()) == (0o600, b"")
+            Path(path).write_bytes(data)
+
+    class Manager:
+        home, backend, asb, service = top / "pc", None, None, Service()
+
+        def record(self, worker):
+            return json.loads(json.dumps(rows[worker]))
+
+        def _store(self, worker, row):
+            rows[worker] = row
+
+    manager = Manager()
+    manager.home.mkdir()
+    monkeypatch.setattr(compute_group, "local", lambda *a: None)
+    monkeypatch.setattr(compute_group, "state", lambda *a: __import__("threading").RLock())
+    monkeypatch.setattr(compute_group, "leases", lambda home: ([(home, w, r) for w, r in rows.items()], True))
+    monkeypatch.setattr(env, "Environments", lambda *a: manager)
+
+    def machine(label):
+        worker = "env-" + (label.encode().hex() * 32)[:32]
+        (top / label / ".local/state/dot-bridge-cloud-worker/leases" / worker).mkdir(parents=True, mode=0o700)
+        (top / label).chmod(0o700)
+        (top / label / ".ssh").mkdir(mode=0o700)
+        (top / label / ".ssh/config").write_bytes(OWN_CONFIG)
+        (top / label / ".local/state/dot-bridge-group").mkdir()
+        podnet = top / label / ".local/state/dot-bridge-group/podnet"
+        podnet.write_text(
+            RELAY.replace('Path(__file__).resolve().parent.parent / "the-relay"', f'Path("{top}/the-relay")')
+        )
+        pin["sha256"] = hashlib.sha256(podnet.read_bytes()).hexdigest()
+        podnet.chmod(0o700)
+        with compute_keys.directory(manager.home, worker, create=True):
+            pass
+        member = {"alias": label, "grant": time.time() + 3600, "schema": "x"}
+        rows[worker] = {"state": "running", "environment_id": label, "compute": member}
+        return worker
+
+    def join(label, name="team"):
+        worker = machine(label)
+        compute_group.enter(manager, worker, name)
+        compute_group.sync(manager, worker)
+        compute_group.spread(manager, name)
+        return worker
+
+    def ssh(own, target, *command, options=(), popen=False, program="ssh"):
+        """OpenSSH takes the home folder of its user from the system and not from HOME, so the paths are written out."""
+        given = (top / own / ".ssh/dot-bridge-group.conf").read_text()
+        config = top / own / "config-of-the-test"
+        config.write_text(given.replace('"~/', f'"{top / own}/'))
+        argv = [program, "-F", str(config), "-o", "BatchMode=yes", *options, *([target] if target else []), *command]
+        pipes = dict(stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        run = subprocess.Popen if popen else subprocess.run
+        return run(argv, env=environment(own), **pipes)
+
+    yield SimpleNamespace(
+        top=top,
+        rows=rows,
+        sent=sent,
+        manager=manager,
+        join=join,
+        ssh=ssh,
+        folder=lambda x: top / x / ".local/state/dot-bridge-group",
+    )
+    for row in rows.values():
+        Service().execute(row["environment_id"], ["sh", "-c", compute_group.RUN, "_", "leave", "0"])
+    shutil.rmtree(top)
+
+
+def runs(folder):
+    return int((folder / "runs").read_text().split("-")[0])
+
+
+def until(check, seconds=15):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if check():
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def alive(pid):
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[0] != "Z"
+    except OSError:
+        return False
+
+
+def test_machines_reach_each_other_by_name_and_with_files(team):
+    for label in "abc":
+        team.join(label)
+    for own, target in ("ab", "ba", "ca", "cb"):
+        done = team.ssh(own, target, "echo $HTTPS_PROXY; exit 3")
+        assert (done.returncode, done.stdout) == (3, "http://proxy.test:3128\n"), done.stderr
+    big = team.top / "big"
+    big.write_bytes(os.urandom(3_000_000))
+    done = team.ssh("a", None, str(big), f"b:{team.top}/copy", program="scp")
+    assert done.returncode == 0 and (team.top / "copy").read_bytes() == big.read_bytes(), done.stderr
+    config = (team.top / "a/.ssh/config").read_bytes()  # Several lists came, and the user's part is untouched.
+    assert config == OWN_CONFIG + b"\nMatch all\nInclude dot-bridge-group.conf\n"
+    assert "tty" in team.ssh("a", "b", "echo a tty: $SSH_TTY", options=["-tt"]).stdout
+
+
+def test_the_key_opens_a_shell_and_files_and_no_forward(team):
+    team.join("a")
+    team.join("b")
+    done = team.ssh("a", "b", options=["-W", "127.0.0.1:22"])
+    assert done.returncode != 0 and "prohibited" in done.stderr
+    done = team.ssh("a", "b", "true", options=["-R", "20022:127.0.0.1:22", "-o", "ExitOnForwardFailure=yes"])
+    assert done.returncode != 0 and "forwarding failed" in done.stderr
+
+
+def test_somebody_outside_reaches_nobody_also_with_the_secret_of_the_pair(team):
+    """The relay, or whoever learns the name and the token of a pair, comes as far as a server that wants a key."""
+    team.join("a")
+    team.join("b")
+    team.join("x", "others")
+    assert "Could not resolve hostname a" in team.ssh("x", "a", "true").stderr
+    for name in ("pairs", "tokens"):  # What only a member has, but not a key.
+        here = team.folder("x") / name
+        shutil.rmtree(here) if here.is_dir() else here.unlink()
+        there = team.folder("a") / name
+        shutil.copytree(there, here) if there.is_dir() else shutil.copy(there, here)
+    text = (team.top / "a/.ssh/dot-bridge-group.conf").read_text()
+    (team.top / "x/.ssh/dot-bridge-group.conf").write_text(text)
+    shutil.copy(team.folder("a") / "known_hosts", team.folder("x") / "known_hosts")
+    done = team.ssh("x", "a", "true")
+    assert done.returncode == 255 and "Permission denied (publickey)" in done.stderr
+    # And a member that takes the name of another one has not its host key.
+    pairs = json.loads((team.folder("b") / "pairs").read_text())
+    (team.folder("b") / "pairs").write_text(json.dumps({**pairs, "a": pairs["b"]}))
+    shutil.copy(team.folder("b") / "tokens/b", team.folder("b") / "tokens/a")
+    assert "HOST IDENTIFICATION HAS CHANGED" in team.ssh("b", "a", "true").stderr
+
+
+def test_a_machine_that_leaves_opens_nothing_any_more_and_its_sessions_end(team):
+    team.join("a")
+    worker = team.join("b")
+    session = team.ssh("b", "a", "echo here; exec sleep 300", popen=True)
+    assert session.stdout.readline() == "here\n"
+    door = runs(team.folder("b"))
+    team.rows[worker]["state"] = "cleanup_pending"  # As at the end of a lease.
+    compute_group.spread(team.manager, "team")
+    assert session.wait(10) != 0
+    done = team.ssh("b", "a", "true")
+    assert done.returncode == 255 and "Permission denied (publickey)" in done.stderr
+    assert "Host b" not in (team.top / "a/.ssh/dot-bridge-group.conf").read_text()
+    team.rows[worker]["state"] = "running"
+    compute_group.edit(team.manager, worker, lambda member: member["group"].update(leaving=True))
+    compute_group.depart(team.manager, worker)
+    assert not alive(door) and not team.folder("b").exists()
+    assert (team.top / "b/.ssh/config").read_bytes() == OWN_CONFIG + b"\n" and "group" not in team.rows[worker][
+        "compute"
+    ]
+
+
+def test_a_restart_keeps_names_and_keys_and_the_door_comes_back(team):
+    team.join("a")
+    worker = team.join("b")
+    before = dict(team.rows[worker]["compute"]["group"])
+    os.kill(runs(team.folder("b")), signal.SIGKILL)
+    started = time.monotonic()
+    waiting = team.ssh("a", "b", "echo back", popen=True)  # It waits for a door that is away for a moment.
+    time.sleep(2)
+    compute_group.look(team.manager, worker)
+    out, err = waiting.communicate(timeout=30)
+    assert out == "back\n" and time.monotonic() - started < 15, err
+    after = team.rows[worker]["compute"]["group"]
+    assert all(before[k] == after[k] for k in ("client", "host", "pair", "told"))
+
+
+def test_a_pair_that_is_nearly_over_is_replaced_and_the_others_learn_it(team):
+    team.join("a")
+    worker = team.join("b")
+    path = team.folder("b") / "pair"
+    old = json.loads(path.read_text())
+    path.write_text(json.dumps({**old, "expires": int(time.time()) + 600}))
+    compute_group.look(team.manager, worker)
+    assert team.rows[worker]["compute"]["group"]["pair"] != old["name"]
+    compute_group.spread(team.manager, "team")
+    assert team.ssh("a", "b", "echo new").stdout == "new\n"
+
+
+def test_without_a_relay_the_way_through_the_pc_is_named(team):
+    team.join("a")
+    team.join("b")
+    (team.top / "the-relay/away").touch()
+    started = time.monotonic()
+    done = team.ssh("a", "b", "true")
+    assert done.returncode == 255 and time.monotonic() - started < 20
+    assert "the relay is away" in done.stderr and "scp -3 a.dbr:FILE b.dbr:FILE" in done.stderr
+
+
+def test_no_secret_in_arguments_or_open_files_and_an_older_list_is_refused(team):
+    worker = team.join("a")
+    team.join("b")
+    token = json.loads((team.folder("a") / "pair").read_text())["token"]
+    assert token not in json.dumps(team.sent) and token not in json.dumps(team.rows)
+    lines = subprocess.run(["ps", "-eo", "args"], capture_output=True, text=True).stdout
+    assert token not in lines
+    for path in team.folder("a").rglob("*"):
+        assert path.is_symlink() or not path.stat().st_mode & 0o077, path
+    assert not list((team.top / "a/.local/state/dot-bridge-cloud-worker").rglob("group-*"))
+    team.rows[worker]["compute"]["group"]["revision"] = 0
+    (team.folder("a") / "revision").write_text(str(int(time.time()) + 500))
+    with pytest.raises(Exception, match="newer list"):
+        compute_group.sync(team.manager, worker)
+
+
+def test_a_guest_starts_its_door_by_itself(team, tmp_path):
+    """With systemd the door is a service. Here only the order is seen, because a test machine has no systemd."""
+    team.join("a")
+    program = (team.folder("a") / "group_door.py").read_text()
+    os.kill(runs(team.folder("a")), signal.SIGKILL)
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin/sudo").write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > {tmp_path}/order\nexit 1\n')
+    (tmp_path / "bin/sudo").chmod(0o755)
+    (team.folder("a") / "group_door.py").write_text(
+        program.replace('Path("/run/systemd/system")', f'Path("{tmp_path}")')
+    )
+    environment = {**os.environ, "HOME": str(team.top / "a"), "PATH": f"{tmp_path}/bin:{os.environ['PATH']}"}
+    argv = [PYTHON, "-IB", str(team.folder("a") / "group_door.py"), "look"]
+    done = subprocess.run(argv, env=environment, capture_output=True, text=True, timeout=60)
+    order = (tmp_path / "order").read_text()
+    assert f"ExecStart=/usr/bin/python3 -IB {team.folder('a')}/group_door.py run" in order and "Restart=always" in order
+    assert json.loads(done.stdout)["up"] is True, done.stderr  # The service was refused, so the door started without.

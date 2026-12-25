@@ -176,10 +176,10 @@ def end(find):
 # --- one connection -----------------------------------------------------------------------------------------
 
 
-def environment(ident):
+def environment(**marks):
     """The words of SetEnv. A value that would need quotes, or an address with a password, is left out."""
     kept = {name: value for name, value in os.environ.items() if PASSED.fullmatch(name) and VALUE.fullmatch(value)}
-    return " ".join(f"{name}={value}" for name, value in {**kept, MARK: ident}.items())
+    return " ".join(f"{name}={value}" for name, value in {**kept, **marks}.items())
 
 
 def seconds_left(folder):
@@ -202,7 +202,16 @@ def serve(ident):
     os.umask(0o077)
     pid = os.getpid()
     log = folder / "run" / f"{int(time.time())}-{pid}-{birth(pid)}.log"
-    argv = [SSHD, "-i", "-f", str(folder / "sshd_config"), "-E", str(log), "-o", "SetEnv=" + environment(ident)]
+    argv = [
+        SSHD,
+        "-i",
+        "-f",
+        str(folder / "sshd_config"),
+        "-E",
+        str(log),
+        "-o",
+        "SetEnv=" + environment(**{MARK: ident}),
+    ]
     log.touch()
     server = subprocess.Popen(argv, env={**os.environ, MARK: ident})
     # The connection is the server's alone, so its end is seen at once.

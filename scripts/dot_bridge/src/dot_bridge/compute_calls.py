@@ -259,6 +259,7 @@ def up(manager, **options):
         keep=None,
         output=None,
         route="auto",
+        group=None,
     )
     unknown = set(options) - set(fields)
     if unknown:

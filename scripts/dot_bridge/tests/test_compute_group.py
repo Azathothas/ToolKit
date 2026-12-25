@@ -1,0 +1,346 @@
+"""`compute group`: who is in the list, what each machine is told, and who is kept out. The machine's part with real
+OpenSSH is in test_group_door.py."""
+
+import json
+import time
+from types import SimpleNamespace
+
+import pytest
+from test_compute_draft import HANDLE, lease  # noqa: F401
+from test_compute_share import host_key
+from test_compute_top import facts
+from test_lease_locks import live  # noqa: F401
+
+from dot_bridge import cli, compute_admission, compute_group, compute_keys, compute_share, compute_top, mcp_compute
+from dot_bridge import compute_lifecycle as lifecycle
+from dot_bridge import compute_session as session
+from dot_bridge.errors import BridgeError
+
+AWAY = BridgeError("The machine is away.", code="cloud_env_offline")
+OTHER = "env-" + "b" * 32
+
+
+def answer(seed, up=True, **pair):
+    made = {"name": "p-" + seed * 8, "token": "secret-of-" + seed * 8, "expires": int(time.time()) + 259_200, **pair}
+    keys = {"client": host_key("client" + seed), "host": host_key("host" + seed)}
+    return {**keys, "pair": made, "up": up, "why": None if up else "podnet: no way out"}
+
+
+class Machine:
+    """What group_door does with its orders, without its processes."""
+
+    def __init__(self):
+        self.list, self.calls, self.away, self.says, self.files = None, [], False, answer("dev"), {}
+
+    def shell(self, manager, row, argv):
+        self.calls.append(argv)
+        if self.away:
+            raise AWAY
+        return "/home/agent/private/" + argv[-1]
+
+    def write(self, manager, row, path, data):
+        self.files[path] = json.loads(data)
+
+    def run(self, manager, row, argv, timeout=90, *, given="", what=""):
+        self.calls.append(argv)
+        if self.away:
+            raise AWAY
+        if given:
+            (self.list,) = self.files.values()
+            assert next(iter(self.files)) in given
+            self.files.clear()
+        elif argv[-2:] == ["leave", "0"]:
+            self.list = None
+            return ""
+        elif self.list is None:
+            raise BridgeError("The lease could not bring its group in line.", code="environment_unverified")
+        return json.dumps(self.says)
+
+
+@pytest.fixture
+def owner(live, tmp_path, monkeypatch, capsys):  # noqa: F811
+    facts(live.m)
+    machine = Machine()
+    monkeypatch.setattr("dot_bridge.slot_holders._profiles", lambda: {})
+    monkeypatch.setattr(compute_group, "_unread", {})
+    monkeypatch.setattr(compute_share, "on_machine", machine.run)
+    monkeypatch.setattr(session, "shell", machine.shell)
+    monkeypatch.setattr(session, "write_guest", machine.write)
+    real = compute_group.leases
+    extra = []
+    monkeypatch.setattr(compute_group, "leases", lambda home: ((r := real(home))[0] + extra, r[1]))
+    from dot_bridge import env_access
+
+    made = env_access.Environments
+
+    def environments(home, *clients):
+        return live.m if home == live.m.home else made(home, *clients)
+
+    monkeypatch.setattr(env_access, "Environments", environments)
+
+    def run(*argv):
+        code = cli.main(["--codex-home", str(live.m.home), "compute", *argv, "--json"])
+        return json.loads(capsys.readouterr().out), code
+
+    def member(label="box2", seed="two", name="team", **change):
+        """A machine of another profile that is in a group."""
+        place, worker = tmp_path / f"other-{seed}", "env-" + (seed.encode().hex() * 16)[:32]
+        place.mkdir(exist_ok=True)
+        said = answer(seed)
+        data = json.dumps(said["pair"]).encode()
+        with (
+            compute_keys.directory(place, worker, create=True) as folder,
+            folder.stage("group-pair", data, overwrite=True) as staged,
+        ):
+            staged[0]()
+        note = {"name": name, "since": 1.0, "client": said["client"], "host": said["host"]}
+        note |= {"pair": said["pair"]["name"], "expires": said["pair"]["expires"]}
+        compute = {"alias": label, "grant": time.time() + 3600, "group": note}
+        row = {"state": "running", "compute": compute}
+        row.update(change)
+        extra.append((place, worker, row))
+        return row
+
+    def note():
+        return live.m.record(HANDLE)["compute"].get("group")
+
+    return SimpleNamespace(m=live.m, machine=machine, run=run, note=note, member=member, extra=extra)
+
+
+def visit(owner, later=0, monkeypatch=None):
+    """The part of a timer visit that looks after the group."""
+    row = owner.m.record(HANDLE)
+    if later:
+        row["compute"]["group"].update(at=time.time() - later, tried=0)
+        owner.m._store(HANDLE, row)
+    before = len(owner.machine.calls)
+    compute_group.tend(owner.m, HANDLE, owner.m.record(HANDLE))
+    return len(owner.machine.calls) - before
+
+
+def test_a_machine_gets_the_others_by_name_with_their_keys_and_they_get_it(owner):
+    owner.member()
+    out, code = owner.run("group", "dev", "--join", "team")
+    assert code == 0 and out["reason"] == "lease_group_joined", out
+    assert out["group"]["state"] == "ready" and out["group"]["with"] == ["box2"], out
+    told = owner.machine.list
+    # The second list has the machine itself too, so that a loop over all names works everywhere.
+    assert told["known_hosts"] == f"box2 {host_key('hosttwo')}\ndev {host_key('hostdev')}\n"
+    rows = told["authorized_keys"].splitlines()
+    assert rows == [f"restrict,pty {host_key('clienttwo')}", f"restrict,pty {host_key('clientdev')}"]
+    assert "\nHost box2\n" in told["ssh_config"] and "group_door.py dial box2\n" in told["ssh_config"]
+    assert told["pairs"]["box2"]["token"] == "secret-of-" + "two" * 8
+    crew, whole = compute_group.members(owner.m.home, "team")
+    assert whole and set(crew) == {"dev", "box2"} and owner.note()["told"] == compute_group.digest(crew)
+
+
+def test_the_secret_of_a_pair_is_only_in_private_files(owner, capsys):
+    owner.member()
+    said = [json.dumps(owner.run("group", "dev", "--join", "team")[0])]
+    for argv in (["group"], ["ls", "--offline"], ["top"], ["status", "dev"]):
+        said.append(json.dumps(owner.run(*argv)[0]))
+    said += [json.dumps(owner.machine.calls), json.dumps(owner.m.record(HANDLE))]
+    assert not any("secret-of-" in text for text in said)
+    assert ['"team"' in text for text in said[:5]] == [True] * 5
+    assert "secret-of-dev" in (owner.m.home / f".dot_bridge/compute-ssh/{HANDLE}.dbr/group-pair").read_text()
+    compute_keys.erase(owner.m.home, HANDLE)
+    assert not (owner.m.home / f".dot_bridge/compute-ssh/{HANDLE}.dbr").exists()
+
+
+@pytest.mark.parametrize(
+    "gone",
+    [
+        {"state": "cleanup_pending"},
+        {"replaced": True},
+        {"grant": 1000.0},
+        {"group": {"name": "other"}},
+        {"group": {"name": "team", "leaving": True}},
+    ],
+)
+def test_a_machine_that_ended_left_or_was_replaced_is_in_no_list(owner, gone):
+    row = owner.member()
+    owner.run("group", "dev", "--join", "team")
+    assert not visit(owner)
+    if "state" in gone:
+        row["state"] = gone["state"]
+    elif "group" in gone:
+        row["compute"]["group"] |= gone["group"]
+    else:
+        row["compute"] |= gone
+    assert visit(owner)  # at the next visit of the timer, without a command
+    told = owner.machine.list
+    assert host_key("clienttwo") not in told["authorized_keys"] and "box2" not in told["ssh_config"] + str(
+        told["pairs"]
+    )
+    assert owner.note()["others"] == [] and not visit(owner)
+
+
+def test_the_new_machine_of_a_name_takes_its_place(owner):
+    owner.member()
+    owner.run("group", "dev", "--join", "team")
+    owner.extra.clear()
+    owner.member(seed="new")
+    assert visit(owner)
+    assert owner.machine.list["known_hosts"].startswith(f"box2 {host_key('hostnew')}\n")
+    assert host_key("clienttwo") not in json.dumps(owner.machine.list)
+
+
+def test_a_look_starts_what_ended_and_learns_a_new_pair(owner):
+    owner.run("group", "dev", "--join", "team")
+    assert not visit(owner)
+    owner.machine.says = answer("dev", name="p-the-next-pair", token="secret-of-the-next")
+    assert visit(owner, later=300) == 1 and owner.machine.calls[-1][-2] == "look"
+    assert owner.note()["pair"] == "p-the-next-pair"
+    assert compute_group.pair_of(owner.m.home, HANDLE)["token"] == "secret-of-the-next"
+    assert visit(owner)  # The own list names the own machine too.
+    row = owner.m.record(HANDLE)
+    row["compute"]["restarted"] = {"at": time.time() + 1, "count": 1}
+    owner.m._store(HANDLE, row)
+    assert visit(owner) == 1
+
+
+def test_a_machine_that_lost_its_home_gets_the_whole_list_again(owner):
+    owner.member()
+    owner.run("group", "dev", "--join", "team")
+    owner.machine.list = None
+    assert visit(owner, later=300)
+    assert "box2" in owner.machine.list["pairs"] and not owner.note()["failed"]
+
+
+def test_a_silent_machine_costs_nothing_and_is_tried_again(owner):
+    owner.machine.away = True
+    out, code = owner.run("group", "dev", "--join", "team")
+    assert code == 1 and out["state"] == "pending" and "timer goes on" in out["detail"], out
+    assert owner.note()["failed"] == "The machine is away." and not visit(owner)
+    owner.machine.away = False
+    row = owner.m.record(HANDLE)
+    row["compute"]["group"]["tried"] -= 120
+    owner.m._store(HANDLE, row)
+    assert visit(owner) and compute_group.view(owner.m.record(HANDLE)["compute"])["state"] == "ready"
+
+
+def test_a_door_that_is_not_open_is_told(owner):
+    owner.machine.says = answer("dev", up=False)
+    out, code = owner.run("group", "dev", "--join", "team")
+    assert code == 1 and out["group"]["state"] == "not ready" and "no way out" in out["group"]["detail"]
+
+
+def test_leaving_deletes_the_key_there_and_here_and_a_late_list_does_not_undo_it(owner):
+    owner.run("group", "dev", "--join", "team")
+    owner.machine.away = True
+    out, code = owner.run("group", "dev", "--leave")
+    assert (
+        code == 1
+        and out["reason"] == "lease_group_leaving"
+        and "dev" not in compute_group.members(owner.m.home, "team")[0]
+    )
+    owner.machine.away = False
+    compute_group.heard(owner.m, HANDLE, json.dumps(owner.machine.says), "team")  # A list that was on its way.
+    assert owner.machine.calls[-1][-2:] == ["leave", "0"] and owner.machine.list is None
+    row = owner.m.record(HANDLE)
+    row["compute"]["group"]["tried"] = 0
+    owner.m._store(HANDLE, row)
+    assert visit(owner) and owner.note() is None
+    assert not (owner.m.home / f".dot_bridge/compute-ssh/{HANDLE}.dbr/group-pair").exists()
+    assert owner.run("group", "dev", "--leave")[0]["reason"] == "lease_not_in_group"
+
+
+def test_a_shared_machine_comes_into_no_group_and_a_member_is_not_shared(owner, monkeypatch, tmp_path):
+    entry = {"id": "a", "until": time.time() + 600, "ended": None, "as": "dev", "way": compute_share.PC}
+    row = owner.m.record(HANDLE)
+    row["compute"]["shares"] = {"bob": entry}
+    owner.m._store(HANDLE, row)
+    out, code = owner.run("group", "dev", "--join", "team")
+    assert code == 1 and out["reason"] == "lease_group_shared" and "bob" in out["detail"] and not owner.note()
+    row = owner.m.record(HANDLE)
+    row["compute"]["shares"]["bob"].update(ended=time.time(), cleared=True)
+    owner.m._store(HANDLE, row)
+    out, code = owner.run("group", "dev", "--join", "team")
+    assert code == 0 and "It was shared before" in out["detail"]
+    out, code = owner.run("share", "dev", "--to", "eve", "--out", str(tmp_path / "eve"))
+    assert code == 1 and out["reason"] == "lease_share_in_group" and "--leave" in out["detail"], out
+    assert "eve" not in owner.m.record(HANDLE)["compute"]["shares"] and not (tmp_path / "eve").exists()
+
+
+def test_one_name_one_machine_and_one_group(owner):
+    owner.member(label="dev")
+    out, code = owner.run("group", "dev", "--join", "team")
+    assert code == 1 and out["reason"] == "lease_group_name_taken" and not owner.note()
+    assert owner.run("group", "dev", "--join", "blue")[1] == 0
+    out, code = owner.run("group", "dev", "--join", "red")
+    assert code == 1 and out["reason"] == "lease_group_other" and owner.note()["name"] == "blue"
+    for wrong in ("Team", "-x", "a b", "none", "../x"):
+        assert owner.run("group", "dev", f"--join={wrong}")[1] != 0
+
+
+def test_a_profile_that_cannot_be_read_ends_no_session(owner, monkeypatch, tmp_path):
+    owner.member()
+    owner.run("group", "dev", "--join", "team")
+    damaged = tmp_path / "damaged"
+    (damaged / ".dot_bridge/env").mkdir(parents=True)
+    (damaged / ".dot_bridge/env/leases.json").write_text("{")
+    homes = compute_top.homes
+    monkeypatch.setattr(compute_top, "homes", lambda home: {**homes(home), damaged: "damaged"})
+    owner.extra.clear()  # Its machines are missing, and nobody knows whether they ended.
+    assert not visit(owner) and "box2" in owner.machine.list["pairs"]
+    monkeypatch.setitem(compute_group._unread, damaged, time.monotonic() - 700)
+    assert visit(owner) and "box2" not in owner.machine.list["pairs"]
+
+
+@pytest.mark.parametrize(
+    "lie",
+    [
+        {"client": "ssh-ed25519 AAAA\nssh-ed25519 more"},
+        {"host": 'command="x" ' + host_key("x")},
+        {"pair": {"name": "--listen=0:22", "token": "x" * 32, "expires": 1}},
+        {"pair": {"name": "p-" + "a" * 20, "token": "x\ny" * 9, "expires": 1}},
+        {"pair": None},
+    ],
+)
+def test_nothing_that_a_machine_says_reaches_the_others_unchecked(owner, lie):
+    owner.machine.says = {**answer("dev"), **lie}
+    out, code = owner.run("group", "dev", "--join", "team")
+    assert code == 1 and out["state"] == "pending" and not owner.note().get("client"), out
+
+
+def test_the_default_of_the_profile_and_none(owner):
+    home = owner.m.home
+    assert compute_group.asked(home, None) is None and compute_group.asked(home, "team") == "team"
+    (home / "config.toml").write_text('[dot_bridge.compute]\ngroup = "team"\n')
+    assert compute_group.asked(home, None) == "team" and compute_group.asked(home, "none") is None
+
+
+def test_up_takes_a_lease_into_the_group_and_a_failure_costs_no_lease(owner):
+    owner.member()
+    args = SimpleNamespace(resume=HANDLE, config_name=None, group="team")
+    out, code = compute_admission.launch(owner.m, args)
+    assert code == 0 and out["state"] == "ready" and out["group"]["with"] == ["box2"], out
+    assert "reaches box2" in out["advice"][-1]
+    owner.run("group", "dev", "--leave")
+    owner.machine.away = True
+    out, code = compute_admission.launch(owner.m, args)
+    assert code == 0 and out["state"] == "ready" and out["group"]["state"] == "joining", out
+    assert "The machine is away. The lease timer goes on with it." in out["advice"][-1]
+
+
+def test_a_session_comes_to_no_machine_of_another_one(owner):
+    owner.run("group", "dev", "--join", "blue")
+    compute_group.only_own(owner.m, "blue", {HANDLE})
+    compute_group.only_own(owner.m, "new", set())
+    with pytest.raises(BridgeError) as refused:
+        compute_group.only_own(owner.m, "blue", {OTHER})
+    assert refused.value.code == "lease_group_foreign"
+    owner.member()
+    with pytest.raises(BridgeError):
+        compute_group.only_own(owner.m, "team", {HANDLE})
+    report = lifecycle.projection(owner.m.home, HANDLE, owner.m.record(HANDLE))
+    assert mcp_compute.compact(report, 0, http=True)["group"] == {"name": "blue", "state": "ready"}
+
+
+def test_the_list_of_the_owner(owner):
+    assert "No group" in compute_group.table(owner.run("group")[0])
+    owner.run("group", "dev", "--join", "team")
+    report, code = owner.run("group")
+    assert code == 0 and [one["machine"] for one in report["members"]] == ["dev"]
+    assert compute_group.table(report) == "dev (current): In the group team."
+    assert owner.run("group", "other")[0]["members"] == []

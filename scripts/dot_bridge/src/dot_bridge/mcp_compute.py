@@ -102,6 +102,7 @@ HTTP_FIELDS = (
     "condition",
     "machine",
     "direct_tailnet",
+    "group",
     "restarted",
     "short_grant",
     "retry_after_s",
@@ -143,6 +144,7 @@ HTTP_NESTED = {
         "missed_looks",
     ),
     "restarted": ("at", "count", "detail"),
+    "group": ("name", "state"),
 }
 HTTP_ROW_FIELDS = ("kind", "name", "state", "mode")
 HTTP_HISTORY_FIELDS = (
@@ -586,6 +588,10 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
 
     def h_up(args, ctx):
         m, resume = target(args, ctx, "resume")
+        if group := args.get("group"):
+            from .compute_group import only_own
+
+            only_own(m, group, visible_leases(dispatcher, ctx))
         tailnet = {"persistent": True, "ephemeral": False}.get(args.get("tailnet"))
         report, code = compute_calls.up(
             m,
@@ -602,6 +608,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
             keep=True if args.get("keep") == "on" else args.get("keep"),
             output=args.get("outputs"),
             route=args.get("route"),
+            group=group,
         )
         if report.get("reason") in ("compute_slot_held", "compute_name_taken"):
             scope_slot_refusal(dispatcher, ctx, m, report)
@@ -719,7 +726,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
             {
                 "config": {"type": "string", "description": "Configuration name."},
                 "name": {"type": "string", "description": "dev gives dev.dbr."},
-                "plain": {"type": "boolean", "description": "No guest."},
+                "plain": {"type": "boolean"},
                 "net": {"type": "string", "enum": ["passt", "podnet"]},
                 "size": {"type": "string", "description": "For example 4v24g53d."},
                 "ram_percent": {"type": "integer", "enum": [80, 90]},
@@ -728,6 +735,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
                 "keep": {"type": "string", "description": "Auto-renew: 48h or on."},
                 "outputs": {"type": "array", "items": {"type": "string"}, "description": "Checkpoint paths."},
                 "route": {**route, "enum": ["auto", "portal", "tailnet"]},
+                "group": {"type": "string", "description": "ssh NAME among its leases."},
                 "resume": LEASE,
                 "verbose": VERBOSE,
             },
@@ -753,7 +761,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
         ),
         tool_spec(
             "compute_exec",
-            "Run argv in a lease over SSH. Returns exit_code, stdout and stderr (capped).",
+            "Run argv in a lease over SSH. Returns exit_code, stdout, stderr (capped).",
             {
                 "lease": LEASE,
                 "argv": {"type": "array", "items": {"type": "string"}, "minItems": 1},
@@ -799,7 +807,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
             "Extend to ttl from now, keep renewed, or grow the guest disk.",
             {
                 "lease": LEASE,
-                "ttl": {"type": "string", "description": "For example 90m."},
+                "ttl": {"type": "string"},
                 "keep": {"type": "string", "description": "48h, ISO time, on or off."},
                 "disk": {"type": "string", "description": "New size in GB."},
                 "verbose": VERBOSE,
