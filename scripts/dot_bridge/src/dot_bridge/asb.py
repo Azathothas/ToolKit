@@ -1432,6 +1432,8 @@ def archive_after_turn(client, thread_id):
     try:
         Context().run(cleanup)
         return True
+    except ThreadNotFoundError:
+        return True  # Nothing is left to archive, for example after a lost acknowledgement.
     except Exception as exc:
         _log.warning("Turn archive failed (%s). Check agent_list.", type(exc).__name__)
         return False

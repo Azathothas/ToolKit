@@ -2,6 +2,8 @@
 """Worker turns keep their answers, producer delays and cleanup when something beside them fails."""
 
 import json
+import threading
+import time
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -11,8 +13,8 @@ from test_agent_tools import call as agent_call
 from test_agent_tools import client as agent_client
 from test_ephemeral_history import wire_client as wire_client
 
-from dot_bridge import asb
-from dot_bridge.errors import BridgeError
+from dot_bridge import asb, delegate, sessions
+from dot_bridge.errors import AsbRpcError, BridgeError
 
 clients = bridge_qa.clients
 
@@ -70,3 +72,91 @@ def test_stream_lost_text_fits_every_route(clients, wire_client):
     result = clients.delegates.delegate("work", mode="subagent", ephemeral=True)
     assert result["error_code"] == "stream_lost"
     assert "Do not submit it again" in result["error"] and "Omit ephemeral" in result["error"]
+
+
+# --- a finished delegation outlives a failed receipt ---
+
+
+def until(check, seconds=5):
+    end = time.monotonic() + seconds
+    while not (value := check()) and time.monotonic() < end:
+        time.sleep(0.02)
+    assert value
+    return value
+
+
+@pytest.fixture
+def durable(clients, tmp_path, monkeypatch):
+    """A manager whose results root fails chosen writes. `stage` names the write by what it records."""
+    manager = clients.delegates
+    manager.results_root = tmp_path / "results"
+    monkeypatch.setattr(delegate, "SETTLE_RETRY_S", (0.05, 0.05, 0.05), raising=False)
+    real, failing = sessions._atomic_write_json, {}
+
+    def write(path, payload):
+        result = payload.get("result", {})
+        stage = (
+            "final"
+            if result.get("finished_at")
+            else "claim"
+            if result.get("remote_archive") == "unconfirmed"
+            else "thread"
+            if result.get("thread_id")
+            else "start"
+        )
+        if failing.get(stage, 0) > 0:
+            failing[stage] -= 1
+            raise PermissionError("sharing violation")
+        return real(path, payload)
+
+    monkeypatch.setattr(sessions, "_atomic_write_json", write)
+    return manager, failing
+
+
+@pytest.mark.parametrize("stage", ["thread", "claim", "final"])
+def test_receipt_write_failure_keeps_answer(wire_client, durable, stage):
+    client, _ = wire_client
+    manager, failing = durable
+    failing[stage] = 1
+    started = manager.delegate("work", mode="subagent", wait=False)
+    final = manager.status(started["id"], wait=True, timeout=5)
+    assert (final["status"], final.get("text"), final["remote_archive"]) == ("completed", "answer", "confirmed")
+    saved = until(lambda: manager._saved(started["id"]) if manager._saved(started["id"])["finished_at"] else None)
+    assert saved["text"] == "answer" and not saved.get("error")
+    client.add_user_message.assert_called_once()
+    client.archive_thread.assert_called_once_with("worker")
+
+
+def test_failed_archive_is_retried(wire_client, durable):
+    client, _ = wire_client
+    manager, _ = durable
+    client.archive_thread.side_effect = [OSError("lost"), OSError("lost"), None]
+    started = manager.delegate("work", mode="subagent", wait=False)
+    final = manager.status(started["id"], wait=True, timeout=5)
+    assert (final["status"], final["text"]) == ("completed", "answer")
+    until(lambda: manager.status(started["id"])["remote_archive"] == "confirmed")
+    until(lambda: manager._saved(started["id"])["remote_archive"] == "confirmed")
+    assert "cleanup_retry_at" not in manager.status(started["id"])
+    assert client.archive_thread.call_count == 3
+    client.add_user_message.assert_called_once()
+
+
+def test_archive_retries_end(wire_client, durable):
+    client, _ = wire_client
+    manager, _ = durable
+    client.archive_thread.side_effect = OSError("lost")
+    result = manager.delegate("work", mode="subagent")
+    assert result["text"] == "answer" and result["remote_archive"] == "unconfirmed" and result["cleanup_retry_at"]
+    until(lambda: client.archive_thread.call_count == 4)
+    time.sleep(0.2)
+    assert client.archive_thread.call_count == 4
+    assert "cleanup_retry_at" not in manager.status(result["id"])
+
+
+def test_uncertain_delegation_never_advises_a_repeat(clients, wire_client):
+    client, _ = wire_client
+    client.add_user_message.side_effect = AsbRpcError("reset", status_code=503)
+    client.list_turns = Mock(side_effect=AsbRpcError("reset", status_code=503))
+    result = clients.delegates.delegate("work", mode="subagent")
+    assert result["status"] == "failed" and result["error_code"] == "asb_rpc_error"
+    assert "Do not submit it again" in result["error"] and "Retry" not in result["error"]

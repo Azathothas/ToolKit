@@ -39,7 +39,14 @@ from filelock import FileLock, Timeout
 from . import dot_limits
 from .analytics import AnalyticsLedger, ModelCapabilityResolver, _ensure_private_dir, estimate_tokens
 from .arguments import check_dot_tier, check_model
-from .asb import DEFAULT_APPROVAL_POLICY, DEFAULT_ASB_EFFORT, DEFAULT_SANDBOX_MODE, AsbClient, archive_after_turn
+from .asb import (
+    DEFAULT_APPROVAL_POLICY,
+    DEFAULT_ASB_EFFORT,
+    DEFAULT_SANDBOX_MODE,
+    AsbClient,
+    archive_after_turn,
+    rejected_before_commit,
+)
 from .backend import DotsBackendClient, RoomSendUncertainError, dot_display_label
 from .credits import require_codex_credits
 from .errors import (
@@ -103,6 +110,9 @@ PUBLIC_ERROR_TEXT: dict[str, str] = {
     "you check its effects. Omit ephemeral for new work.",
     "internal_error": "The delegation failed unexpectedly. Retry, and check the bridge log if it repeats.",
 }
+UNCERTAIN_TURN = (
+    "The delegation failed after its turn may have started. Do not submit it again before you check its effects."
+)
 _SAFE_MESSAGE_ERRORS = ("validation_error", "delegation_error", "unknown_id")
 ROOM_RESULT_TEXT: dict[str, str] = {
     dot_limits.DAILY: dot_limits.DAILY_MESSAGE,
@@ -902,6 +912,9 @@ class DelegationRecord:
     archive_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     owner_pid: int = field(default=0, repr=False)
     remote_archive: str | None = None
+    # A failed archive or result write is retried in the background until these run out.
+    settle_retries: int = field(default=0, repr=False)
+    settle_retry_at: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -922,6 +935,8 @@ class DelegationRecord:
             out["preview"] = redact_text(self.task)[:96]
         if self.remote_archive:
             out["remote_archive"] = self.remote_archive
+        if self.settle_retry_at is not None:
+            out["cleanup_retry_at"] = dt.datetime.fromtimestamp(self.settle_retry_at, dt.UTC).isoformat()
         if self.result_text is not None:
             out["text"] = self.result_text
         if self.thread_id:
@@ -950,11 +965,21 @@ class DelegationRecord:
 
     def fail(self, exc: BaseException) -> None:
         self.error_code, self.error = public_error(exc)
+        if (
+            self.mode == "subagent"
+            and self.thread_id
+            and self.error in (PUBLIC_ERROR_TEXT[code] for code in ("asb_rpc_error", "backend_error", "internal_error"))
+            and not (getattr(exc, "before_dispatch", False) or rejected_before_commit(exc))
+        ):
+            self.error = UNCERTAIN_TURN
         retry_after = getattr(exc, "retry_after", None)
         self.retry_after = float(retry_after) if isinstance(retry_after, (int, float)) else None
 
 
 HEARTBEAT_SECONDS = 30
+# Waits between background retries of a failed archive or result write. The last one ends the retries.
+SETTLE_RETRY_S = (30, 120, 600, 1800, 3600)
+UNSAVED_RESULT = "Result checkpoint failed. Collect this result before disconnect."
 OWNER_GRACE_SECONDS = 60
 
 
@@ -1441,9 +1466,10 @@ class DelegationManager:
                         rec.status = "cancelled" if rec.cancel_event.is_set() else outcome
                         rec.finished_at = time.time()
                 try:
-                    self._checkpoint(rec)
-                except Exception:
-                    rec.error = rec.error or "Result checkpoint failed. Collect this result before disconnect."
+                    saved = self._note(rec)
+                    if not saved:
+                        rec.error = rec.error or UNSAVED_RESULT
+                    self._settle_later(rec, saved)
                 finally:
                     rec.done_event.set()
                     self._release_slot()
@@ -1505,6 +1531,15 @@ class DelegationManager:
             # Analytics must never change a task's outcome.
             pass
 
+    def _note(self, rec, *, unfinished=False) -> bool:
+        """Write the checkpoint of a turn that may already have run. A failure never costs its answer."""
+        try:
+            self._checkpoint(rec, unfinished=unfinished)
+            return True
+        except Exception as exc:
+            log.warning("Delegation checkpoint not written (%s). Retrying later.", type(exc).__name__)
+            return False
+
     def _archive_subagent(self, rec):
         # Let both cancellation and the finalizer observe the same archive receipt.
         with rec.archive_lock:
@@ -1513,12 +1548,55 @@ class DelegationManager:
                 if not tid or rec.remote_archive is not None:
                     return
                 rec.remote_archive = "unconfirmed"
-            # Persist the claim before dispatch so owner loss cannot replay the archive.
-            self._checkpoint(rec, unfinished=True)
+            # The claim tells a later process that this owner sent the archive. Repeating one is harmless.
+            self._note(rec, unfinished=True)
             if archive_after_turn(self.asb, tid):
                 with self._lock:
                     rec.remote_archive = "confirmed"
-                self._checkpoint(rec, unfinished=True)
+                self._note(rec, unfinished=True)
+
+    def _settle_later(self, rec, saved: bool) -> None:
+        """Retry a failed archive or final result write. Stop after the last entry of SETTLE_RETRY_S."""
+
+        def settle(saved=saved):
+            with rec.archive_lock:
+                changed = rec.remote_archive == "unconfirmed" and archive_after_turn(self.asb, rec.thread_id)
+                with self._lock:
+                    if changed:
+                        rec.remote_archive = "confirmed"
+                    rec.settle_retry_at = None
+                if saved and changed:
+                    self._confirm_saved_archive(rec)
+                if not saved:
+                    note, rec.error = rec.error, None if rec.error == UNSAVED_RESULT else rec.error
+                    if not (saved := self._note(rec)):
+                        rec.error = note
+            self._settle_later(rec, saved)
+
+        with self._lock:
+            if (saved and rec.remote_archive != "unconfirmed") or rec.settle_retries >= len(SETTLE_RETRY_S):
+                return
+            delay = SETTLE_RETRY_S[rec.settle_retries]
+            rec.settle_retries += 1
+            rec.settle_retry_at = time.time() + delay
+        timer = threading.Timer(delay, settle)
+        timer.daemon = True
+        timer.start()
+
+    def _confirm_saved_archive(self, rec) -> None:
+        if not self.results_root or not rec.durable:
+            return
+        from .sessions import _atomic_write_json
+
+        path = self.results_root / (rec.id + ".json")
+        try:
+            with FileLock(self.results_root / "results.lock", timeout=5):
+                data = json.loads(path.read_text(encoding="utf8"))
+                if data["generation"] == rec.generation:
+                    data["result"]["remote_archive"] = "confirmed"
+                    _atomic_write_json(path, data)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            log.warning("Archive receipt not saved (%s).", type(exc).__name__)
 
     def _run_subagent(
         self,
@@ -1537,7 +1615,7 @@ class DelegationManager:
         def _record_thread(tid: str) -> None:
             with self._lock:
                 rec.thread_id = tid
-            self._checkpoint(rec, unfinished=True)
+            self._note(rec, unfinished=True)
 
         started = time.monotonic()
         try:
