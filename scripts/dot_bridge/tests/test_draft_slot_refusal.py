@@ -262,3 +262,28 @@ def test_a_strange_row_never_replaces_the_refusal(tmp_path):
     )
     text = refused(manager)
     assert "'dot-bridge compute 4'" in text and text.count("'dot-bridge compute") == 1
+
+
+def test_a_released_setup_that_still_serves_needs_no_update(tmp_path, monkeypatch, old):
+    monkeypatch.setattr(cloud, "RELEASE_WORKER", cloud.config_view(old)["fingerprint"])
+    manager = env.Environments(tmp_path, FakeBackend(), Listed(old))
+    lease = manager.start(draft=True)["worker"]
+    text = refused(manager)
+    assert f"Busy: '{cloud.CONFIG_NAME}' (until its lease ends, run dot_bridge env stop --worker {lease})" in text
+    assert "cloudenv update" not in text
+
+
+def test_compute_up_needs_no_listing_of_all_configurations(tmp_path, monkeypatch):
+    class Claimed(Exception):
+        pass
+
+    def claim(self, pool, worker, row, root, candidates, configs=()):
+        raise Claimed(candidates, configs)
+
+    monkeypatch.setattr(cloud.ConfigService, "list", lambda *a, **k: pytest.fail("listed"))
+    monkeypatch.setattr(env.Environments, "_claim", claim)
+    manager = env.Environments(tmp_path, FakeBackend(), Listed())
+    row = dict(mode="draft", compute={"publication": {"config": "asenvcfg_compute1"}})
+    with pytest.raises(Claimed) as claimed:
+        manager._launch(None, "env-" + "a" * 32, row, compute_root(tmp_path, manager.asb), None)
+    assert claimed.value.args == (["asenvcfg_compute1"], [])
