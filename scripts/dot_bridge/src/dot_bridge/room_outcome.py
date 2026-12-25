@@ -126,7 +126,9 @@ class TurnEvidence:
     def push(self, code: str, payload: dict[str, Any]) -> None:
         """A typed notice from a live event of this room. It is judged against the replies known at the end."""
         message = payload.get("message") if isinstance(payload.get("message"), dict) else payload
-        self._pushed.append((code, references(message)))
+        pushed = (code, references(message))
+        if pushed not in self._pushed:
+            self._pushed.append(pushed)
 
     @property
     def notice(self) -> str | None:

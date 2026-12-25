@@ -1109,21 +1109,36 @@ def wait_for_room_turn(
     last_status: str | None = None
     evidence = TurnEvidence(message_id)
 
+    def live() -> LiveSnapshot:
+        # A replay belongs to the historical message range. Current live
+        # status may belong to a different request, including a later refusal.
+        snap = watcher.snapshot() if watcher and replay_count is None else LiveSnapshot()
+        for notice, payload in snap.notices:
+            evidence.push(notice, payload)
+        return snap
+
     def fetch() -> None:
         nonlocal replies, signature, last_change
         remaining = deadline - now_fn()
         if remaining <= 0:
             return
-        replies, _unknown = collect_dot_replies(
-            backend,
-            room_id=room_id,
-            after=message_id,
-            author_map=author_map,
-            dot_name=dot_name,
-            deadline=time.monotonic() + remaining,
-            evidence=evidence,
-            replay=replay_count is not None,
-        )
+        try:
+            replies, _unknown = collect_dot_replies(
+                backend,
+                room_id=room_id,
+                after=message_id,
+                author_map=author_map,
+                dot_name=dot_name,
+                deadline=time.monotonic() + remaining,
+                evidence=evidence,
+                replay=replay_count is not None,
+            )
+        except Exception:
+            # A failed read does not hide a refusal that the stream already delivered.
+            live()
+            if evidence.refused:
+                return
+            raise
         if replay_count is not None:
             replies = replies[:replay_count]
             if len(replies) != replay_count and not evidence.refused:
@@ -1138,11 +1153,7 @@ def wait_for_room_turn(
     def finish(
         status: str, *, complete: bool, completion: str | None = None, code: str | None = None
     ) -> RoomTurnResult:
-        # A replay belongs to the historical message range. Current live
-        # status may belong to a different request, including a later refusal.
-        snap = watcher.snapshot() if watcher and replay_count is None else LiveSnapshot()
-        for notice, payload in snap.notices:
-            evidence.push(notice, payload)
+        snap = live()
         if evidence.refused and status != "cancelled":
             status, complete, code = "failed", False, dot_limits.DAILY
             result.error = dot_limits.DAILY_MESSAGE

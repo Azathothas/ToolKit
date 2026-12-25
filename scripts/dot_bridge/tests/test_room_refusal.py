@@ -236,6 +236,25 @@ def test_rest_and_push_read_one_typed_code():
         assert notice_code(message) == ws.parse_ws_frames(json.dumps(frame))[0].server_notice == code
 
 
+@pytest.mark.parametrize("path", MANAGERS)
+@pytest.mark.parametrize("status", [502, 504])
+@pytest.mark.parametrize("state", [("completed", False), ("in_progress", True)])
+def test_a_failed_read_does_not_hide_a_pushed_refusal(tmp_path, path, status, state):
+    room, sock = FakeRoom(tmp_path), ScriptedWs()
+    sock.ready()
+    sock.live("old", "completed", False)
+
+    def respond(post):
+        for event in _events(_push(post["id"], DAILY)):
+            sock.q.put(event)
+        sock.live("mine", *state)
+        time.sleep(0.1)
+
+    room.on_post = respond
+    room.read_all_after = Mock(side_effect=BackendError("history unavailable", status_code=status))
+    assert _call(tmp_path, path, room, sock) == DAILY
+
+
 def test_a_seen_refusal_ends_the_turn_before_a_later_read_can_fail(tmp_path):
     room, sock = FakeRoom(tmp_path), ScriptedWs()
     sock.ready()
