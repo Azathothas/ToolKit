@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=ff9f62f48537ee2800fba3935a075998090570610b11968e6e0affedccb5bfdd -->
+<!-- bridge-sha256: PinnedSha256=3183089e38db0af91e2b53e2f6d0b0e36064e939ae98094a16cffd065880a818 -->
 
 # dot-bridge-cloud
 
@@ -556,6 +556,7 @@ dot_bridge compute up dev --ttl 2h --json
 | `--ephemeral-tailnet` | `at most one in group 1` | `Select ephemeral tagged UML enrollment.` |
 | `--tailscale-credential-file FILE` | `optional` | `Local Tailscale credential file (overrides DOT_BRIDGE_TS_CREDENTIAL_FILE).` |
 | `--plain` | `optional` | `Use the existing container SSH mode.` |
+| `--direct-tailnet` | `optional` | `Let the container reach your tailnet over direct UDP, through a node that the service runs beside it. Faster than its own Tailscale, but the whole internet of the container then depends on that node.` |
 | `--ttl TTL` | `optional, default 2h` | `Lifetime to ask the service for, from allocation, for example 90m. The timer renews the service grant up to then. The lease ends with the last grant, which can be later.` |
 | `--keep [DURATION]` | `optional` | `Renew the lease for this long, for example 48h. Without a value: until compute keep --off.` |
 | `--output OUTPUT` | `optional, repeatable` | `Workspace-relative checkpoint output. Repeat for multiple paths.` |
@@ -757,6 +758,7 @@ dot_bridge compute repair HANDLE --json
 | --- | --- | --- |
 | `HANDLE` | `required` | `The name or the handle of a compute lease.` |
 | `--apply` | `optional` | `Restore the programs. Default: only show them.` |
+| `--restart` | `optional` | `Only for a container that lost its internet with its tailnet node: start it again without that node. This ends every program in it.` |
 
 ### compute autostart
 

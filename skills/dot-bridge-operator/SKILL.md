@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=c6d1be3caac5fed28757efd5abb9bf6987aaf8b1bdea29fea39bf0e2b5adf63c -->
+<!-- bridge-sha256: PinnedSha256=f4b468507e1bcdd15e52d315a1e2a25e1f39463a35614146ab078f8185726793 -->
 
 # dot-bridge-operator
 
@@ -2135,6 +2135,9 @@ An unsupported path returns 404. Reinitialize an expired MCP session. Honor retr
 | `GET` | `/ps/plugins/installed` | `backend.py wire.py` |
 | `POST` | `auth.openai.com/oauth/token` | `auth.py` |
 | `POST` | `codex-cloud-backend.chatgpt.com/grpc` | `wire.py asb.py` |
+| `GET` | `codex-cloud-backend.chatgpt.com/v1/environment-configs/{id}/vpn` | `cloud_vpn.py` |
+| `POST` | `codex-cloud-backend.chatgpt.com/v1/environment-configs/{id}/vpn` | `cloud_vpn.py` |
+| `PATCH` | `codex-cloud-backend.chatgpt.com/v1/environment-configs/{id}/drafts/{id}` | `cloud_vpn.py` |
 | `POST` | `api.tailscale.com/api/v2/oauth/token` | `tailnet_worker.py` |
 | `GET` | `api.tailscale.com/api/v2/tailnet/-/acl` | `tailnet_worker.py` |
 | `POST` | `api.tailscale.com/api/v2/tailnet/-/acl/validate` | `tailnet_worker.py` |
@@ -2316,6 +2319,7 @@ An unsupported path returns 404. Reinitialize an expired MCP session. Honor retr
 | `Managed cloud and tailnet` | `Tailnet SCP colon operand` | `tailnet_worker` |
 | `Managed cloud and tailnet` | `Leave or reap orphan nodes, including preview` | `tailnet_worker` |
 | `Managed cloud and tailnet` | `Relay, tag, pin and stock DERP overrides` | `tailnet_worker` |
+| `Managed cloud and tailnet` | `Direct way from a leased container into the tailnet` | `direct_tailnet tailnet_dial` |
 | `Provider and gateway` | `Loopback managed service, saved configuration and rotation` | `gateway` |
 | `Provider and gateway` | `Owner-only status and conditional stop` | `gateway` |
 | `Provider and gateway` | `Custom HTTP listen host, principal mapping and Host allowlist` | `cli` |
@@ -2472,6 +2476,7 @@ It removes other bridge variables before setting the managed instance. The child
 | `DOT_BRIDGE_FORK_CONCURRENCY` | `worker_plane` | `Cross-process creation limit, 2, valid 1..8` | `False` |
 | `DOT_BRIDGE_FORK_SEED` | `worker_plane` | `Missing source policy, auto then explicit alternatives` | `False` |
 | `DOT_BRIDGE_GUEST_PODNET_VIA` | `compute_guest` | `New UML guest route: out (default) or warp` | `False` |
+| `DOT_BRIDGE_GUEST_ROAD` | `guest_up` | `Set by the bridge at a start with --direct-tailnet: the end of the tailnet's names, or -` | `False` |
 | `DOT_BRIDGE_GUEST_TAILNET` | `guest_up` | `Set by the bridge at each guest start: yes or no, asked to join a tailnet` | `False` |
 | `DOT_BRIDGE_HTTP_TOKEN` | `cli, acceptance` | `Gateway or probe credential input. Remote helper reads its private file instead` | `True` |
 | `DOT_BRIDGE_LEAD_EFFORT` | `supervise` | `Lead override before general effort` | `False` |
@@ -2706,6 +2711,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/setup.lock` | `Setup and client` | `install_mcp` | `Configuration updates` |
 | `D/stop-{instance}` | `Managed gateway, remote plan and logs` | `gateway` | `Stop signal` |
 | `D/tailnet/known_hosts_{node-sha}` | `Tailnet` | `tailnet_worker` | `Host key pin. Node status lives in the worker registry` |
+| `D/tailnet/left/{handle}.json` | `Tailnet` | `direct_tailnet` | `A node that tailnet reap still has to delete` |
 | `D/tailnet/locks/{hash}.lock` | `Tailnet` | `tailnet_worker` | `Membership lock` |
 | `D/upstream-last.json` | `Setup and client` | `upstream` | `Failure summary` |
 | `D/usage-index-claude.json` | `Sessions and reporting` | `usage_sources usage_report` | `Claude index` |

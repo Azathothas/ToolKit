@@ -30,6 +30,7 @@
   "machine": null,
   "restarted": null,
   "timer": null,
+  "direct_tailnet": null,
   "autostart": null,
   "checkpoint": null,
   "worker": null,

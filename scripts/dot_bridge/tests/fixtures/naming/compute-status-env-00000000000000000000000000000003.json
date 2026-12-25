@@ -31,6 +31,9 @@
   "machine": null,
   "restarted": null,
   "timer": null,
+  "direct_tailnet": {
+    "state": "off"
+  },
   "autostart": "not_registered",
   "checkpoint": null,
   "worker": null,

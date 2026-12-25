@@ -2444,6 +2444,7 @@ dot_bridge compute up dev --ttl 2h --json
 | `--ephemeral-tailnet` | `at most one in group 1` | `Select ephemeral tagged UML enrollment.` |
 | `--tailscale-credential-file FILE` | `optional` | `Local Tailscale credential file (overrides DOT_BRIDGE_TS_CREDENTIAL_FILE).` |
 | `--plain` | `optional` | `Use the existing container SSH mode.` |
+| `--direct-tailnet` | `optional` | `Let the container reach your tailnet over direct UDP, through a node that the service runs beside it. Faster than its own Tailscale, but the whole internet of the container then depends on that node.` |
 | `--ttl TTL` | `optional, default 2h` | `Lifetime to ask the service for, from allocation, for example 90m. The timer renews the service grant up to then. The lease ends with the last grant, which can be later.` |
 | `--keep [DURATION]` | `optional` | `Renew the lease for this long, for example 48h. Without a value: until compute keep --off.` |
 | `--output OUTPUT` | `optional, repeatable` | `Workspace-relative checkpoint output. Repeat for multiple paths.` |
@@ -2645,6 +2646,7 @@ dot_bridge compute repair HANDLE --json
 | --- | --- | --- |
 | `HANDLE` | `required` | `The name or the handle of a compute lease.` |
 | `--apply` | `optional` | `Restore the programs. Default: only show them.` |
+| `--restart` | `optional` | `Only for a container that lost its internet with its tailnet node: start it again without that node. This ends every program in it.` |
 
 ### compute autostart
 
@@ -5834,8 +5836,39 @@ Wrapped bulk SSH allows 600 seconds to connect. Initial admission and preparatio
 admission gets 210 seconds, with 60 seconds for startup and the handshake. After streaming starts, retry a failed
 transfer explicitly to avoid replaying a remote command.
 
-Retirement revokes the Worker lease and erases its local credentials. The exec-tunnel route remains reserved.
-Tailnet requires a verified enrolled guest. The platform's own sshd is never used.
+Retirement revokes the Worker lease and erases its local credentials.
+
+`dot_bridge compute up NAME --direct-tailnet` gives a container or guest a faster way out into your tailnet. The service
+runs its own Tailscale node beside the container, and TCP to 100.64.0.0/10 and to names in .ts.net goes through it over
+direct UDP. If that way is not there, each connection falls back to the Tailscale inside the lease. Everything else
+stays with that one: UDP, and every way in. `direct_tailnet = "auto"` under `[dot_bridge.compute]` in config.toml asks
+for it with each lease. `off` is the default.
+
+It needs the credential of `dot_bridge tailnet setup`. The node has the same tag as the Tailscale inside the lease, so
+the same rules of your policy decide what it reaches.
+
+- **ssh, scp, rsync and git over ssh:** as usual. A block at the end of `~/.ssh/config` in the lease does it, and your
+  own settings there count first.
+- **curl and git over https:** `dbr-dial run curl https://box.tail1234.ts.net/`. The proxy is for this one command and
+  for the tailnet only.
+- **Any program in a guest:** as usual, because the guest's router knows the way. It has no fallback of its own, so use
+  `dbr-dial run` where you need one.
+
+**The price: the whole internet of the lease depends on that node.** If the node is lost, git, pip and everything else
+get HTTP 503, and the service still calls the container running. The key of the node works once, so a restart by the
+platform always loses it. The lease timer then starts the container once more without the node, before anything starts
+in it. The normal internet is back then, and the direct way is gone for this lease. While this PC sleeps that has to
+wait, and it also ends what somebody started meanwhile through the service's own client.
+
+If the node is lost while programs run, the bridge restarts nothing. `compute status` then says `no_internet`. Save your
+work and run `dot_bridge compute repair HANDLE --restart`, which ends every program in the container.
+
+`compute status` and `compute ls` show `direct_tailnet` as direct or relayed, as this PC measured the path to the node,
+`up` if it could not measure it, or `off` with a reason. The end of the lease deletes the node, and `tailnet reap`
+finishes what Tailscale did not accept then.
+
+The exec-tunnel route remains reserved. Tailnet requires a verified enrolled guest. The platform's own sshd is never
+used.
 
 A waited create, update or verify of `dot-bridge compute` or `dot-bridge compute N` uses the packaged installer and
 release manifest by default. The bake fetches digest-pinned filesystem tools and the default podnet router. If both
@@ -6156,6 +6189,9 @@ worker_lost.
 | `GET` | `/ps/plugins/installed` | `backend.py wire.py` |
 | `POST` | `auth.openai.com/oauth/token` | `auth.py` |
 | `POST` | `codex-cloud-backend.chatgpt.com/grpc` | `wire.py asb.py` |
+| `GET` | `codex-cloud-backend.chatgpt.com/v1/environment-configs/{id}/vpn` | `cloud_vpn.py` |
+| `POST` | `codex-cloud-backend.chatgpt.com/v1/environment-configs/{id}/vpn` | `cloud_vpn.py` |
+| `PATCH` | `codex-cloud-backend.chatgpt.com/v1/environment-configs/{id}/drafts/{id}` | `cloud_vpn.py` |
 | `POST` | `api.tailscale.com/api/v2/oauth/token` | `tailnet_worker.py` |
 | `GET` | `api.tailscale.com/api/v2/tailnet/-/acl` | `tailnet_worker.py` |
 | `POST` | `api.tailscale.com/api/v2/tailnet/-/acl/validate` | `tailnet_worker.py` |
@@ -6337,6 +6373,7 @@ worker_lost.
 | `Managed cloud and tailnet` | `Tailnet SCP colon operand` | `tailnet_worker` |
 | `Managed cloud and tailnet` | `Leave or reap orphan nodes, including preview` | `tailnet_worker` |
 | `Managed cloud and tailnet` | `Relay, tag, pin and stock DERP overrides` | `tailnet_worker` |
+| `Managed cloud and tailnet` | `Direct way from a leased container into the tailnet` | `direct_tailnet tailnet_dial` |
 | `Provider and gateway` | `Loopback managed service, saved configuration and rotation` | `gateway` |
 | `Provider and gateway` | `Owner-only status and conditional stop` | `gateway` |
 | `Provider and gateway` | `Custom HTTP listen host, principal mapping and Host allowlist` | `cli` |
@@ -6495,6 +6532,7 @@ It removes other bridge variables before setting the managed instance. The child
 | `DOT_BRIDGE_FORK_CONCURRENCY` | `worker_plane` | `Cross-process creation limit, 2, valid 1..8` | `False` |
 | `DOT_BRIDGE_FORK_SEED` | `worker_plane` | `Missing source policy, auto then explicit alternatives` | `False` |
 | `DOT_BRIDGE_GUEST_PODNET_VIA` | `compute_guest` | `New UML guest route: out (default) or warp` | `False` |
+| `DOT_BRIDGE_GUEST_ROAD` | `guest_up` | `Set by the bridge at a start with --direct-tailnet: the end of the tailnet's names, or -` | `False` |
 | `DOT_BRIDGE_GUEST_TAILNET` | `guest_up` | `Set by the bridge at each guest start: yes or no, asked to join a tailnet` | `False` |
 | `DOT_BRIDGE_HTTP_TOKEN` | `cli, acceptance` | `Gateway or probe credential input. Remote helper reads its private file instead` | `True` |
 | `DOT_BRIDGE_LEAD_EFFORT` | `supervise` | `Lead override before general effort` | `False` |
@@ -6729,6 +6767,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/setup.lock` | `Setup and client` | `install_mcp` | `Configuration updates` |
 | `D/stop-{instance}` | `Managed gateway, remote plan and logs` | `gateway` | `Stop signal` |
 | `D/tailnet/known_hosts_{node-sha}` | `Tailnet` | `tailnet_worker` | `Host key pin. Node status lives in the worker registry` |
+| `D/tailnet/left/{handle}.json` | `Tailnet` | `direct_tailnet` | `A node that tailnet reap still has to delete` |
 | `D/tailnet/locks/{hash}.lock` | `Tailnet` | `tailnet_worker` | `Membership lock` |
 | `D/upstream-last.json` | `Setup and client` | `upstream` | `Failure summary` |
 | `D/usage-index-claude.json` | `Sessions and reporting` | `usage_sources usage_report` | `Claude index` |
