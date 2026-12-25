@@ -370,6 +370,8 @@ def test_long_silence_is_checked_once_and_only_reported(working, monkeypatch, re
     agent = call(d, "list")["agents"][0]
     assert agent["silent_s"] >= 0 and agent["last_event_at"] and "silence_check" not in agent
     stream = d.team._activity["job"]
+    # The draft is the last event. Only then can the clock move.
+    until(lambda: any(event["kind"] == "output" for event in stream.events))
     with stream.changes.condition:
         stream.last["job"] -= agents.SILENCE_CHECK_S
     until(lambda: "checked_at" in call(d, "list", compact=True)["agents"][0].get("silence_check", {}))
