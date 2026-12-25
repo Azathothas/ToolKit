@@ -21,7 +21,7 @@ from .cloud_worker_env import (
     read_selection,
 )
 from .compute_errors import ConfirmedRefusal
-from .container_lock import ContainerLock, compute_root, workspace_root
+from .container_lock import ContainerLock, compute_root
 from .dots_workers import worker_key
 from .env_access import Environments
 from .errors import BridgeError
@@ -103,26 +103,23 @@ def _configuration_ownership(manager, handle, lease, configs):
 
 
 def _paused_drafts(home, root, shown, read):
-    """Local draft reservations that stand in the way of `compute up` although no lease of this profile has them."""
+    """Local draft reservations that stand in the way of `compute up` although no lease of this profile has them.
+
+    Only configurations that this profile published can be started here. Any other reservation is not its business."""
     published = read(
         "publications", lambda: _local_record(home / ".dot_bridge" / "cloud-readiness.json").get("publications"), None
     )
-    names = {
-        ContainerLock.compute(root, config).dir.name: receipt.get("name")
-        for config, receipt in (published if isinstance(published, dict) else {}).items()
-        if isinstance(receipt, dict)
-    }
-    for folder in sorted(workspace_root(root).glob("draft-*")):
-        if folder.name in shown or not re.fullmatch("draft-[a-f0-9]{64}", folder.name) or folder.is_symlink():
+    for config, receipt in sorted((published if isinstance(published, dict) else {}).items()):
+        lock = ContainerLock.compute(root, config)
+        if lock.dir.name in shown or not isinstance(receipt, dict) or lock.dir.is_symlink():
             continue
-        lock = ContainerLock(folder, durable=True)
         held = read("local draft reservation", lock.holder, None)
         left = read("local draft cooldown", lock.cooldown_left, 0)
         if not held and not left:
             continue
-        name = names.get(folder.name)
+        name = receipt.get("name")
         yield dict(
-            name=folder.name[:14],
+            name=lock.dir.name[:14],
             state="held" if held else "cooldown",
             source="local draft reservation",
             **({"configuration": name} if name else {}),
