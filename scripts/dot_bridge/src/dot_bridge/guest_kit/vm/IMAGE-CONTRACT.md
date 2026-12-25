@@ -1,6 +1,6 @@
 # What setup.sh needs from an image
 
-`setup.sh` (the runtime's side) starts a kernel of the track `uml` with one disk and one network interface. The image is the disk.
+`setup.sh` (the runtime's side, `setup.bash` in this package) starts a kernel of the track `uml` with one disk and one network interface. The image is the disk.
 Anything not named here is the image's own business. In use is podos's (github.com/PodUtils/podos, vm/README.md and vm/SEED.md;
 kit.pin), which takes version 2 of the seed. `image/` here makes one that takes version 1, for a runtime that cannot reach the release.
 setup.sh serves both, and disks of before: an image with a program /usr/local/sbin/NAME-firstboot takes version 1, with NAME in all its

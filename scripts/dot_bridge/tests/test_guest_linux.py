@@ -51,7 +51,7 @@ class GuestFiles(unittest.TestCase):
                     root.mkdir(mode=0o700)
                     inbox = root / "in"
                     inbox.mkdir(mode=0o700)
-                    shutil.copyfile(guest_up.HERE / "vm/setup.sh", inbox / "setup.sh")
+                    shutil.copyfile(guest_up.HERE / "vm/setup.bash", inbox / "setup.sh")
                     for binary in ("debugfs", "e2fsck", "resize2fs"):
                         (inbox / binary).touch()
                     (root / "settings.json").write_text("{}")

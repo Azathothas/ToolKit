@@ -1,4 +1,6 @@
 #!/bin/bash
+# This is bash. The gate of the repository reads every .sh file as plain sh.
+# shellcheck disable=SC3000-SC4000
 # image/audit.sh TREE - the image is public: is there anything in the unpacked root TREE that belongs to one machine or one person?
 # build.sh runs it before it packs, and stops when it finds something. Root. What packages brought is public already, so it looks at
 # what they did not bring, and at what they brought and the build has changed. AUDIT_WORDS: a file with words (a line each) that must
@@ -19,7 +21,7 @@ for p in etc/ssh/ssh_host_* root/.ssh/* home/*/.ssh/* var/lib/tailscale/* var/li
 find var/log -type f -size +0 | grep . && bad "logs"
 find run tmp var/tmp -mindepth 1 | grep . && bad "leftovers of the build"
 # rights that the directory of the build gave to everything below it
-if command -v getfacl >/dev/null; then r=$(getfacl -R -s -p . 2>/dev/null | sed -n 's/^# file: //p'); [ -z "$r" ] || { sed -n 1,5p <<< "$r"; bad "access control lists, on $(wc -l <<< "$r") files"; }; else bad "getfacl is missing (package acl)"; fi
+if command -v getfacl >/dev/null; then r=$(getfacl -R -s -p . 2>/dev/null | sed -n 's/^# file: //p'); [ -z "$r" ] || { printf '%s\n' "$r" | sed -n 1,5p; bad "access control lists, on $(printf '%s\n' "$r" | wc -l) files"; }; else bad "getfacl is missing (package acl)"; fi
 # 2. files that no package brought, or that are not as the package brought them
 sed -E 's#^/(bin|sbin|lib|lib64)/#/usr/\1/#' var/lib/dpkg/info/*.list | sort -u > "$w/owned"
 find . -xdev -type f -printf '/%P\n' | sort -u > "$w/all"; comm -13 "$w/owned" "$w/all" > "$w/look"

@@ -14,6 +14,9 @@ import tarfile
 from pathlib import Path
 from urllib.parse import urljoin
 
+# The last word of a manifest line with a published digest. Older manifests do not have it.
+MARK = "PinnedSha256"
+
 
 def releases(manifest):
     entries = {}
@@ -22,8 +25,7 @@ def releases(manifest):
         if line.startswith("url="):
             base = line[4:].rstrip("/") + "/"
         elif line.startswith(("file=", "alt=")):
-            fields = line.split()
-            digest, source = fields[-2:]
+            digest, source = [word for word in line.split() if word != MARK][-2:]
             if source == "-":
                 continue
             url = urljoin(base, source)
@@ -97,7 +99,7 @@ def fetch_release(url, destination, alternate=None):
 def router_sources(manifest):
     """(digest, address) of each pinned router source in the manifest, in the order to try them."""
     lines = [line.partition("=") for line in manifest.splitlines() if line.startswith("podnet")]
-    found = {name: value.split() for name, _, value in lines}
+    found = {name: [word for word in value.split() if word != MARK] for name, _, value in lines}
     if len(found) != len(lines) or found.keys() - ROUTER_SOURCES.keys():
         raise ValueError("invalid podnet manifest entry")
     sources, digest = [], None
@@ -174,14 +176,14 @@ def default_inputs(directory, tool_pins):
 
 
 BWRAP_VERSION = "0.8.0-2+deb12u1"
-BWRAP_DEB = "3cc9134a3286ad01a323dcd924ba123eb634cefaeec82d774257e06308aeaadb"
-BWRAP_BINARY = "85580dd52ed366ece8844e90fa75ac7c4de8802963071344e123221fb9f6f11e"
+BWRAP_DEB = "3cc9134a3286ad01a323dcd924ba123eb634cefaeec82d774257e06308aeaadb"  # PinnedSha256
+BWRAP_BINARY = "85580dd52ed366ece8844e90fa75ac7c4de8802963071344e123221fb9f6f11e"  # PinnedSha256
 
 
 BWRAP_STATIC_URL = (
     "https://github.com/PodUtils/static-pkgs/releases/download/bubblewrap-0.13.1.2/bwrap-x86_64-Linux-full"
 )
-BWRAP_STATIC = "d368304aa38289126fbc95c317188b1a9d8b9c49a8170e632f83fbcb44a8971f"
+BWRAP_STATIC = "d368304aa38289126fbc95c317188b1a9d8b9c49a8170e632f83fbcb44a8971f"  # PinnedSha256
 
 
 def binary_digest(path):
@@ -217,7 +219,7 @@ def debian_bubblewrap(directory, helper):
 
 
 # SHA-256 of /usr/bin/bwrap from bubblewrap 0.12.0-1~deb13u1 (amd64).
-BWRAP_IMAGE = "573236e5328ac2ebb08f59ae3a9805b4f8d12bdef14be8af4450d5463294985f"
+BWRAP_IMAGE = "573236e5328ac2ebb08f59ae3a9805b4f8d12bdef14be8af4450d5463294985f"  # PinnedSha256
 
 
 def helper_pins():
@@ -295,11 +297,14 @@ def failure_detail(raw):
     return _step_detail(text)
 
 
+STATUS = r"\d{1,3}"
+
+
 def _step_detail(text):
     commands = "|".join(COMMANDS)
-    step = re.search(rf"\b({commands})( self-test)? exit (-?\d{{1,3}})\b", text)
+    step = re.search(rf"\b({commands})( self-test)? exit (-?{STATUS})\b", text)
     if not step:
-        step = re.search(rf"(?:/|')({commands})'.*?returned non-zero exit status (\d{{1,3}})\b", text)
+        step = re.search(rf"(?:/|')({commands})'.*?returned non-zero exit status ({STATUS})\b", text)
     label = ""
     if step:
         label = ("bwrap self-test" if step[1] == "bwrap" else step[1]) + f" exit {step.groups()[-1]}: "
