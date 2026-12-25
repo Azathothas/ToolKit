@@ -1284,12 +1284,13 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         "Create N numbered worker configurations, each with its own draft slot. They stay until you "
         "delete them with cloudenv delete. Use env stop to release a lease."
     )
-    ce_pool = cesub.add_parser(
-        "pool",
-        parents=[sub_globals],
-        help="Add numbered worker configurations or update their setup. "
-        "Use cloudenv delete to remove one, and cloudenv select default to clear a selection.",
-    ).add_subparsers(dest="slots_action", required=True)
+    pool_text = (
+        "Add numbered worker configurations or update their setup. Use cloudenv select default to clear a "
+        "selection and cloudenv delete to remove a configuration."
+    )
+    ce_pool = cesub.add_parser("pool", parents=[sub_globals], help=pool_text, description=pool_text).add_subparsers(
+        dest="slots_action", required=True
+    )
     ce_add = ce_pool.add_parser("add", parents=[sub_globals], help=pool_warning, description=pool_warning)
     ce_add.add_argument("selection", type=int, metavar="N", help="Number of configurations to add.")
 
