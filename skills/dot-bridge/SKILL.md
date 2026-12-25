@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close Dot workers or opt-in Codex workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=16883eecbc0ca95f067a02b7cd819d9866fe9ea0b1aa481daeb6fc3a0772d533 -->
+<!-- bridge-sha256: PinnedSha256=81be536308ae3c06a9c79608b02737409b90d494c493d3bb2ae613cff8cea13c -->
 
 # dot-bridge
 
@@ -641,9 +641,9 @@ For managed work, `exec_ready` marks the run phase. Release clears readiness. Ch
 
 Filter `agent_list` by `name` and `generation_id`. A mismatched generation returns no rows. Use `current=true` for compact rows from this session and orphans outside cleanup. Set `mine=true` to restrict results to this session.
 
-Managed rows give a pinned list call for age and activity. Compact text preserves the recovery decision. Use `detail_call` for a pinned inspection. Check `queue_reason`, `queue_position` and `queued_s` for the cause, place and elapsed seconds. `queue_holder` names the worker in the container slot, its age and state, and the step that frees it.
+Managed rows give a pinned list call for age and activity. Compact text preserves the recovery decision. Use `detail_call` for a pinned inspection. Check `queue_reason`, `queue_position` and `queued_s` for the cause, place and elapsed seconds. `queue_holder` names the worker in the container slot. It shows the age, the state and what frees the slot.
 
-A finished worker keeps its container for follow-ups until other work needs the slot. An unread answer does not hold the slot. Uncaptured files or a turn with an unknown end hold it for ten minutes.
+A finished worker keeps its container for follow-ups. It gives up the slot when other work needs it. An unread answer does not hold the slot. Uncaptured files or a turn with an unknown end hold it for ten minutes.
 
 Check `assignment_status` for each worker's phase and `queue_estimate_s`. Check `limits.fork_concurrency` and `limits.fork_scope` in `agent_capabilities`. Processes share two fork slots per profile by default. Set `DOT_BRIDGE_FORK_CONCURRENCY` from 1 through 8.
 
@@ -828,7 +828,7 @@ Check availability for `allow_writes, assignments, backend, context_window, effo
 
 `Read pending text pages. UTF-8 total_bytes`
 
-After 60 seconds without a worker event following admission, `stream_status=no_events` flags silence. The turn can still finish. Its execution deadline stays in force. Check `silent_s` and `last_event_at` for the last event of a running worker. After five minutes without one, `silence_check` reports the state of the turn at the service. The check never ends or repeats work.
+After 60 seconds without a worker event following admission, `stream_status=no_events` flags silence. The turn can still finish. Its execution deadline stays in force. Check `silent_s` and `last_event_at` for the last event of a running worker. After five quiet minutes, `silence_check` reports the turn state at the service. The check never ends or repeats work.
 
 `registry_busy=true` means other sessions held the worker registry. `agents` then shows the last saved state, and the wait collected nothing. Call it again. Check `counts` for completed, failed and cancelled members. `failed` includes `outputs_incomplete`. Count `needs_input` separately. Ignore questions with `question_current=false`.
 
