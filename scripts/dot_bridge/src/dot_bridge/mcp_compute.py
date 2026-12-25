@@ -21,7 +21,7 @@ explicit field list at every level: no profile paths, command lines, audit rows 
 import json
 import shlex
 
-from . import compute_calls
+from . import compute_calls, compute_lifecycle
 from .errors import BridgeError, ValidationError
 
 INSTRUCTIONS = (
@@ -187,6 +187,24 @@ def visible_leases(dispatcher, ctx, *, home=None):
             h for h, lease in dispatcher._standalone.items() if lease.owner == owner and lease.manager.home == home
         )
     return handles
+
+
+SLOT_TAKEN = (
+    "The configuration already has a lease that this session does not manage. Name another configuration, or end "
+    "that lease with the compute CLI on the gateway host."
+)
+
+
+def scope_slot_refusal(dispatcher, ctx, manager, report):
+    """A session sees the holder of a taken configuration only if it may see that lease in its listing."""
+    from .slot_holders import unknown_holder, visible_holder
+
+    label = report.get("holder") or {}
+    if not label.get("handle"):
+        return
+    if not visible_holder(label, visible_leases(dispatcher, ctx), http=ctx.http_client is not None)["handle"]:
+        listing = compute_lifecycle.result(manager.home)["next_argv"]
+        report.update(holder=unknown_holder(), detail=SLOT_TAKEN, next_argv=listing)
 
 
 def scope_capability_holders(dispatcher, ctx, result):
@@ -550,6 +568,8 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
             output=args.get("outputs"),
             route=args.get("route"),
         )
+        if report.get("reason") == "compute_slot_held":
+            scope_slot_refusal(dispatcher, ctx, m, report)
         return finish("compute_up", args, ctx, report, code, resume)
 
     def h_list(args, ctx):

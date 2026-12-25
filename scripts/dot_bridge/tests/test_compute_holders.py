@@ -346,3 +346,72 @@ def test_cleanup_draft_names_follow_ownership(two_profiles_env, monkeypatch):
     assert alias not in str(out) and HANDLE not in str(out)
     assert out["pending"] == ["draft"] and out["cleanup"]["draft"]["state"] == "owner_unverified"
     assert slot.owns(HANDLE)
+
+
+OTHER = "env-" + "b" * 32
+TAKEN = dict(mode="draft", state="running", environment_config_id="cfg")
+
+
+def refused_start(monkeypatch, home, root, **compute):
+    """Every start of this profile meets the real slot choice, whose configurations are taken."""
+    from dot_bridge import compute_admission, env_access
+
+    def start(self, **options):
+        row = dict(mode="draft", state="starting", created=1.0, account=root.name, **compute)
+        return self._claim(None, OTHER, row, root, ["cfg"] if compute else ["cfg", "cfg-2"])
+
+    monkeypatch.setattr(env_access.Environments, "start", start)
+    monkeypatch.setattr(compute_admission, "selection", lambda *a: "dot-bridge compute")
+    monkeypatch.setattr(env_access, "compute_root", lambda *a: root)
+
+
+@pytest.mark.parametrize("tool_name", ["compute_up", "env_start"])
+@pytest.mark.parametrize("http", [True, False])
+def test_a_refused_start_names_only_leases_of_the_session(tmp_path, dots, monkeypatch, tool_name, http):  # noqa: F811
+    from test_mcp_compute import call, scope
+    from test_mcp_compute import server as full_server
+
+    d = full_server(tmp_path, tool_set="full" if tool_name == "env_start" else "compute", bundle=dots)
+    try:
+        root = compute_root(tmp_path, dots.asb)
+        compute = {"publication": {"name": "dot-bridge compute"}, "session_bound": True}
+        Environments(tmp_path, dots.backend, dots.asb)._save({HANDLE: dict(TAKEN, account=root.name, owner="custody")})
+        refused_start(monkeypatch, tmp_path, root, **({"compute": compute} if tool_name == "compute_up" else {}))
+        ContainerLock.compute(root, "cfg-2").note_refused(60)
+        args = {"plain": True} if tool_name == "compute_up" else {"draft": True}
+        for allowed in (False, True):
+            owner = scope("first") if http else d._stdio_owner
+            mcp_compute._owners(d)[HANDLE] = owner if allowed else scope("second")
+            out, failed = call(d, tool_name, http=http, scope=scope("first"), **args)
+            if tool_name == "env_start":  # The tool layer replaces the text of this code.
+                assert failed and out["error_code"] == "cloud_env_busy" and HANDLE not in json.dumps(out)
+                continue
+            assert failed and out["error_code"] == "compute_slot_held", out
+            assert (HANDLE in json.dumps(out)) == allowed, out
+            assert ("does not manage" in out["error"]) != allowed
+            assert out["next"]["tool"] == ("compute_status" if allowed else "compute_list")
+    finally:
+        d.close()
+
+
+def test_a_reserved_configuration_names_only_a_verified_holder(two_profiles_env):
+    from dot_bridge.env_access import paused_slot
+    from dot_bridge.errors import CloudEnvBusyError
+
+    home, peer = two_profiles_env["alpha"], two_profiles_env["beta"]
+    root = compute_root(home, None)
+    key = "c" * 64
+    row = dict(mode="draft", compute={"publication": {"name": "dot-bridge compute 2"}})
+    slot = ContainerLock.compute(root, "cfg")
+    slot.acquire(client="private", worker=key, session="secret-session")
+    refusal = paused_slot(home, root, row, slot, CloudEnvBusyError("Busy."))
+    text = str(refusal) + json.dumps(refusal.details)
+    assert "'dot-bridge compute 2' is reserved by a holder that no profile" in text
+    assert key not in text and "secret-session" not in text
+
+    fork = ContainerLock.compute(root)
+    fork.acquire(client="env", worker=HANDLE, session=HANDLE)
+    Environments(peer, None, None)._save({HANDLE: dict(mode="fork", state="running", account=root.name)})
+    refusal = paused_slot(home, root, dict(mode="fork"), fork, CloudEnvBusyError("Busy."))
+    assert f"The fork slot is reserved by {HANDLE} (fork, profile beta)" in str(refusal)
+    assert refusal.details["label"] == dict(handle=HANDLE, profile="beta", kind="fork")

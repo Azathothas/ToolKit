@@ -1216,15 +1216,20 @@ def cleanup_report(row, worker=None, *, home=None):
 
 
 def _slot_name(row):
+    if row["mode"] == "fork":
+        return "The fork slot"
     name = ((row.get("compute") or {}).get("publication") or {}).get("name")
     return f"Configuration {name!r}" if name else "A draft configuration"
 
 
 def held_slot(home, row, owner, lease):
-    """Name the lease that holds a configuration, its state and the command that frees it."""
+    """Name the lease that holds a configuration, its state and the command that frees it.
+
+    `label` is its public label. A session that may not see the lease gets another text (mcp_compute)."""
     from .compute_draft import STOPPED_PATIENCE_S, other_build
     from .compute_errors import ConfirmedRefusal
     from .compute_lifecycle import lifetime_text
+    from .slot_holders import holder as slot_holder
 
     member = lease.get("compute") or {}
     alias = (member.get("guest_options") or {}).get("alias")
@@ -1248,20 +1253,27 @@ def held_slot(home, row, owner, lease):
         f"{_slot_name(row)} already has a lease: {who}, {state}. This is a rule of the bridge (one lease for each "
         f"configuration), not a limit of the service. Free it with {command}, or name another configuration.",
         code="compute_slot_held",
-        details={"reason": "compute_slot_held", "holder": owner},
+        details={"reason": "compute_slot_held", "holder": owner, "label": slot_holder(home, owner, lease["mode"])},
     )
 
 
-def paused_slot(home, row, slot, exc):
-    """Name the local back-off, or the holder in another profile."""
+def paused_slot(home, root, row, slot, exc):
+    """Name the local back-off, or the holder outside this profile's leases if its label is verified."""
     from .compute_errors import ConfirmedRefusal
+    from .slot_holders import shared_holder
 
     if held := slot.holder():
+        label = shared_holder(home, slot.dir, held, member_root=root)
+        who = (
+            f"{label['handle']} ({label['kind']}, profile {label['profile']})"
+            if label["handle"]
+            else "a holder that no profile of this user confirms"
+        )
         return ConfirmedRefusal(
-            f"{_slot_name(row)} is reserved by {held.get('worker')} of another profile of this user, since "
-            f"{held.get('acquired_at')}. End that lease in its profile, or name another configuration.",
+            f"{_slot_name(row)} is reserved by {who} since {held.get('acquired_at')}. "
+            "End it in its profile, or name another configuration.",
             code="compute_slot_held",
-            details={"reason": "compute_slot_held"},
+            details={"reason": "compute_slot_held", "label": label},
         )
     left = slot.cooldown_left()
     if left <= 0:
@@ -1740,7 +1752,7 @@ class Environments:
                 except CloudEnvBusyError as exc:
                     self._store(worker, None)
                     retry = min(retry or 600, exc.retry_after or 120)
-                    blocked.append(paused_slot(self.home, row, slot, exc))
+                    blocked.append(paused_slot(self.home, root, row, slot, exc))
                     continue
                 return slot
             if len(blocked) == 1 and "compute" in row:

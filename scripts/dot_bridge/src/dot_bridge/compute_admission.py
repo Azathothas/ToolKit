@@ -1748,8 +1748,11 @@ def launch(manager, args):
             out.update(handle=worker, next_argv=recovery(manager, worker, reason))
         elif reason in ("compute_slot_held", "cloud_env_busy"):
             # The configuration is fine: another lease or a pause of the bridge stands in the way.
-            holder = getattr(exc, "details", {}).get("holder")
+            details = getattr(exc, "details", {})
+            holder = details.get("holder")
             out.update(next_argv=prefix(manager) + (["status", holder] if holder else ["ls"]))
+            if label := details.get("label"):
+                out["holder"] = label
         elif name is not None:
             out.update(next_argv=allocation_recovery(manager, name))
         else:
