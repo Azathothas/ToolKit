@@ -663,12 +663,12 @@ class ConfigService:
                 return out
         raise CloudEnvConfigError("Cloud configuration listing was incomplete. Retry the lookup.")
 
-    def draft_candidates(self, home=None):
+    def draft_candidates(self, home=None, configs=None):
         """Only current, private bridge configurations qualify for standalone drafts."""
         spec = build_spec()
         candidates = []
         occupied = False
-        for cfg in self.list():
+        for cfg in self.list() if configs is None else configs:
             name = cfg.get("name")
             ident = cfg.get("id")
             if not worker_config_name(name) or (home and name == CONFIG_NAME and _snapshot_pending(home).exists()):
@@ -915,6 +915,30 @@ def verify(cfg: dict[str, Any], spec: ConfigSpec) -> dict[str, Any]:
         "ready": view["ready"],
     }
     return {"ok": all(checks.values()), "checks": checks, "config": view, "local_fingerprint": spec.fingerprint}
+
+
+def passed_over(configs, available):
+    """Explain the usable configurations that draft_candidates skips only for their name or setup content."""
+    spec = build_spec()
+    count = 0
+    action = "Run dot_bridge cloudenv pool add 1 to add one that it can use."
+    for cfg in configs:
+        checks = verify(cfg, spec)["checks"]
+        if (
+            (checks["content_current"] and checks["cwd"] and worker_config_name(cfg.get("name")))
+            or not all(ok for name, ok in checks.items() if name not in ("content_current", "cwd"))
+            or _field(cfg, "draft") is not None
+            or not available(cfg["id"])
+        ):
+            continue
+        count += 1
+        # Only a published release setup is safe to replace. Other content can be custom or from a newer version.
+        if _upgrade_revision(cfg, spec):
+            action = f"Run dot_bridge cloudenv update to update {CONFIG_NAME!r}."
+    if not count:
+        return ""
+    have = "configuration has" if count == 1 else "configurations have"
+    return f" {count} free {have} a name or setup that this version does not use. {action}"
 
 
 # --- which config a worker forks onto ---

@@ -1461,7 +1461,9 @@ class Environments:
                 return False
         return True
 
-    def _claim(self, pool, worker, row, root, candidates):
+    def _claim(self, pool, worker, row, root, candidates, configs=()):
+        from .cloud_worker_env import passed_over
+
         # Inventory may need a network request. The atomic compute claim below
         # still arbitrates between simultaneous admissions, including other homes.
         if row["mode"] == "fork" and (busy := pool.managed_slot_busy()):
@@ -1495,7 +1497,19 @@ class Environments:
                     retry = min(retry or 600, exc.retry_after or 120)
                     continue
                 return slot
-            raise CloudEnvBusyError("No free compute slot.", retry_after=retry or 120)
+
+            def available(config):
+                slot = ContainerLock.compute(root, config)
+                try:
+                    return not (
+                        any(r.get("environment_config_id") == config for r in rows.values())
+                        or slot.holder()
+                        or slot.cooldown_left()
+                    )
+                except BridgeError:
+                    return False
+
+            raise CloudEnvBusyError("No free compute slot." + passed_over(configs, available), retry_after=retry or 120)
 
     def _launch(self, pool, worker, row, root, cancel):
         from .asb import rejected_before_commit
@@ -1505,12 +1519,12 @@ class Environments:
         rejected = set()
         while True:
             with draft_mutex(root) if draft else nullcontext():
+                service = ConfigService(self.asb)
+                configs = service.list() if draft else []
                 candidates = (
-                    [c for c in ConfigService(self.asb).draft_candidates(self.home) if c not in rejected]
-                    if draft
-                    else [None]
+                    [c for c in service.draft_candidates(self.home, configs) if c not in rejected] if draft else [None]
                 )
-                slot = self._claim(pool, worker, row, root, candidates)
+                slot = self._claim(pool, worker, row, root, candidates, configs)
             try:
                 if cancel and cancel.is_set():
                     raise BridgeError("Environment startup cancelled.", code="cancelled")
