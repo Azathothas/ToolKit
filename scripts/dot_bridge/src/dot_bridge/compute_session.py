@@ -180,6 +180,10 @@ def exempt_exactly(values):
     return isinstance(values, list) and len(values) == 1 and set(values[0].split(",")) == EXEMPT
 
 
+def read_identity(manager, row, worker):
+    return json.loads(shell(manager, row, ["/usr/bin/python3", "-IB", "-c", GUEST_IDENTITY, worker]))
+
+
 def identity(manager, row, worker=None):
     """One exec: the guest boot id and lease host key (compared first), then the lease listener gate."""
     worker = worker or row["compute"]["generation"]
@@ -193,7 +197,7 @@ def identity(manager, row, worker=None):
             "Guest router restarted. Resume admission to certify its new listener.",
         )
         return observed
-    seen = json.loads(shell(manager, row, ["/usr/bin/python3", "-IB", "-c", GUEST_IDENTITY, worker]))
+    seen = read_identity(manager, row, worker)
     same_machine(row["compute"], seen)
     info = row["compute"].get("ssh") or {}
     expected = info.get("port", seen.get("port"))
@@ -257,6 +261,45 @@ def same_machine(member, seen):
             code="environment_replaced",
             details={"reason": "replaced", "changed": changed},
         )
+
+
+def same_files(manager, worker, row):
+    """Before the final copy of a lease that is being retired: this is still the machine with its files.
+
+    The machine can have restarted. Nothing admits a retired lease again, so its boot is new and its SSH server is
+    gone. The copy needs neither of them: it goes over the exec channel."""
+    if "guest_options" in row["compute"]:
+        return guest_with_files(manager, worker, row)
+    try:
+        same_machine(row["compute"], read_identity(manager, row, worker))
+    except Restarted:
+        pass
+
+
+def guest_with_files(manager, worker, row):
+    """The outputs are on the disk of the guest. A restart of its container ended the guest: start it again."""
+    from . import compute_guest
+    from .compute_admission import FAILURES, unavailable
+    from .compute_draft import guest_unreachable
+    from .compute_maintenance import time_for_repair
+    from .compute_record import step
+
+    member = row["compute"]
+    try:
+        compute_guest.seen(manager, worker, row)
+    except FAILURES as exc:
+        ended = guest_unreachable(exc) and not unavailable(exc)
+        admitted = member.get("admission") == "admitted" or member.get("admitted_at")
+        startable = admitted and member.get("uml_identity") and not member.get("guest_stopped")
+        if not (ended and startable and time_for_repair()):
+            raise
+        step("starting the guest to copy its outputs")
+        try:
+            compute_guest.seen(manager, worker, row, "up")
+        except Replaced:
+            raise
+        except FAILURES:
+            raise exc from None  # The first failure says that the guest is unreachable, which bounds the attempts.
 
 
 def origin(manager, row):

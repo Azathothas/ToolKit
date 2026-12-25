@@ -238,9 +238,10 @@ def read_part(manager, worker, row, path, size):
 
 
 def check_machine(manager, worker, row, salvage=False):
-    """Prove the machine before its files count. `salvage` reads a replaced machine of the same environment."""
+    """Prove the machine before its files count. `salvage` reads a replaced machine of the same environment. The final
+    copy of a retired lease needs the machine with its files, but not its admitted boot or SSH server."""
     from .compute_admission import FAILURES, record_failure, replaced_error
-    from .compute_session import identity
+    from .compute_session import identity, same_files
 
     member = row["compute"]
     if member.get("replaced") and not salvage:
@@ -248,7 +249,10 @@ def check_machine(manager, worker, row, salvage=False):
     try:
         proof(manager, worker, row, running=True)
         if member.get("ssh") and not salvage:
-            identity(manager, row)
+            if row.get("state") == "cleanup_pending":
+                same_files(manager, worker, row)
+            else:
+                identity(manager, row)
     except FAILURES as exc:
         if "admission" in member:
             record_failure(manager, worker, row, exc)

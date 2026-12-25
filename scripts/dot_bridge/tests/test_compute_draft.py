@@ -1010,7 +1010,8 @@ def test_existing_plain_publication_selects_bound_relay(lease, monkeypatch):
     resumed, code = admission.launch(f.m, SimpleNamespace(resume=HANDLE, config_name=f.cfg["name"]))
     assert code == 0 and resumed["state"] == "ready"
     collection(f, zip_bytes())
-    monkeypatch.setattr(compute_session, "identity", lambda *a: {"boot_id": "boot-1"})
+    for reader in ("identity", "read_identity"):  # before a checkpoint, and before the final copy
+        monkeypatch.setattr(compute_session, reader, lambda *a: {"boot_id": "boot-1"})
     copy, code = life.command(f.m, "checkpoint", HANDLE)
     assert code == 0 and Path(copy["checkpoint"]["path"]).is_file()
     with pytest.raises(BridgeError):

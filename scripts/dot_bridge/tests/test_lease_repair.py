@@ -1,6 +1,7 @@
 """The lease timer, restarts, retirement and the reasons that a user reads."""
 
 import errno
+import itertools
 import json
 import os
 import re
@@ -22,13 +23,22 @@ from test_compute_lifecycle import OTHER, collection, spec, zip_bytes
 from test_compute_routes import ORIGIN, admitted_row, args_for, parse, with_pin
 from test_lease_locks import SRC, live, work_lock_elsewhere  # noqa: F401
 
-from dot_bridge import cli, compute_checkpoint, compute_portal, container_lock, env_access, owned_compute
+from dot_bridge import (
+    cli,
+    compute_checkpoint,
+    compute_guest,
+    compute_portal,
+    container_lock,
+    env_access,
+    owned_compute,
+)
 from dot_bridge import compute_admission as admission
 from dot_bridge import compute_draft as draft
 from dot_bridge import compute_lifecycle as lifecycle
 from dot_bridge import compute_maintenance as maintenance
 from dot_bridge import compute_session as session
 from dot_bridge.errors import AsbRpcError, BridgeError, CloudEnvBusyError, ValidationError
+from dot_bridge.upstream import request_deadline
 
 MARK = "ab" * 16
 
@@ -454,6 +464,39 @@ def test_a_restarted_machine_that_fails_a_check_is_admitted_again_later(machine)
     assert not machine.visit() and machine.passes == 2 and "restart" not in machine.compute()
 
 
+def test_a_lasting_failure_is_certified_less_and_less_often(machine, monkeypatch):
+    machine.failing = ("R7",)
+    machine.restart("boot-2")
+    start, clock, ticks = time.time(), [0], itertools.count()
+    monkeypatch.setattr(time, "time", lambda: start + clock[0] + next(ticks) / 1e6)
+    passes = []
+    for clock[0] in range(0, 7200, 30):  # within the grant of the stand-in
+        before = machine.passes
+        assert not machine.visit()
+        if machine.passes > before:
+            passes.append(clock[0])
+    waits = [b - a for a, b in zip(passes, passes[1:], strict=False)]
+    assert len([p for p in passes if p < 3600]) <= 5, passes
+    assert waits == sorted(waits) and 120 <= waits[0] <= 180, waits
+    assert admission.REPEAT_LIMIT_S <= waits[-1] <= admission.REPEAT_LIMIT_S + 60, waits
+    machine.failing = ()
+    machine.restart("boot-3")  # another restart does not wait
+    clock[0] = passes[-1] + 60
+    assert not machine.visit() and "restart" not in machine.compute()
+
+
+def test_the_status_of_a_restarted_lease_names_a_missing_timer(machine, monkeypatch):
+    machine.failing = ("R4",)
+    machine.restart("boot-2")
+    machine.visit()
+    out, _ = lifecycle.command(machine.m, "status", HANDLE)
+    assert out["reason"] == "lease_restarted" and "The lease timer repeats the admission" in out["detail"], out
+    monkeypatch.setattr(maintenance, "alive", lambda home: False)
+    out, _ = lifecycle.command(machine.m, "status", HANDLE)
+    assert out["reason"] == "lease_restarted" and "timer is not running" in out["detail"], out
+    assert "repeats the admission" not in out["detail"] and parse(out["next_argv"]).resume == HANDLE
+
+
 def test_a_second_restart_during_the_admission_is_not_lost(machine):
     machine.failing = ("R4",)
     machine.restart("boot-2")
@@ -633,13 +676,50 @@ def test_the_sweep_keeps_a_machine_that_is_stopped_for_a_moment(lease):  # noqa:
     assert "already stopped the machine" in out["results"][0]["detail"]
 
 
-def test_down_waits_for_the_files_of_a_stopped_machine(lease, monkeypatch):  # noqa: F811
+NO_PROGRAMS = dict(daemon=False, lease_listening=False, lease_loopback_only=False, lease_socket_owned=False)
+RESTARTED = {**NO_PROGRAMS, "boot_id": "boot-2"}
+
+
+def retirable(lease, **seen):  # noqa: F811
+    """An admitted lease whose machine answers the exec channel with its outputs, and `seen` for its identity."""
+    row, host = with_pin(lease, checkpoint_required=True, workspace_id=MARK)
+    row["compute"]["ssh"].update(pid=7, birth="1")
+    lease.m._store(HANDLE, row)
+    payload = zip_bytes()
+    collection(lease, payload)
+    machine = dict(
+        daemon=True,
+        complete_tables=True,
+        lease_listening=True,
+        lease_loopback_only=True,
+        lease_socket_owned=True,
+        penalty_exempt=[",".join(session.EXEMPT)],
+        port=20480,
+        pid=7,
+        birth="1",
+        boot_id="boot-1",
+        workspace=MARK,
+        host_fingerprint=session.compute_keys.fingerprint(host),
+    )
+    machine.update(seen)
+    answer = lease.m.service.execute.side_effect
+    lease.m.service.execute.side_effect = lambda env, argv, **k: (
+        {"exit_code": 0, "stdout": json.dumps(machine)} if session.GUEST_IDENTITY in argv else answer(env, argv, **k)
+    )
+    lease.m._wait = Mock(return_value={"phase": "deleted"})
+    return machine, payload
+
+
+def copies(m):
+    return [c.read_bytes() for c in (m.home / ".dot_bridge/compute-output").rglob("checkpoint-*.zip")]
+
+
+@pytest.mark.parametrize("back", [{}, NO_PROGRAMS, RESTARTED], ids=["as it was", "same boot", "new boot"])
+def test_down_waits_for_the_files_of_a_stopped_machine(lease, monkeypatch, back):  # noqa: F811
     m = lease.m
     started = Mock()
     monkeypatch.setattr(maintenance, "spawn", started)
-    admitted_row(lease, checkpoint_required=True)
-    payload = zip_bytes()
-    collection(lease, payload)
+    machine, payload = retirable(lease)
     m.service.status.return_value = {"phase": "stopped", "status": "offline"}
     out, code = lifecycle.down(m, HANDLE, lambda text: None)
     assert code == 1 and out["state"] == "pending" and out["reason"] == "cloud_env_offline", out
@@ -647,11 +727,58 @@ def test_down_waits_for_the_files_of_a_stopped_machine(lease, monkeypatch):  # n
     assert m.record(HANDLE)["state"] == "cleanup_pending" and not discards(lease)
     started.assert_called_once_with(m.home)  # the timer completes it
     m.service.status.return_value = {"phase": "running", "status": "connected"}
-    m._wait = Mock(return_value={"phase": "deleted"})
-    monkeypatch.setattr(session, "identity", lambda *a: {})
+    machine.update(back)
     assert m._check_lease(HANDLE, m.record(HANDLE)) and m.record(HANDLE) is None
-    copies = list((m.home / ".dot_bridge/compute-output").rglob("checkpoint-*.zip"))
-    assert [c.read_bytes() for c in copies] == [payload]
+    assert copies(m) == [payload]
+
+
+@pytest.mark.parametrize("seen", [NO_PROGRAMS, RESTARTED], ids=["same boot", "new boot"])
+def test_down_copies_the_files_of_a_restarted_lease(lease, seen):  # noqa: F811
+    _, payload = retirable(lease, **seen)
+    out, code = lifecycle.command(lease.m, "down", HANDLE)
+    assert code == 0 and out["state"] == "released" and "incomplete_copy" not in out["retirement"], out
+    assert copies(lease.m) == [payload] and lease.m.record(HANDLE) is None
+
+
+def test_down_still_tells_another_workspace_from_the_files_of_the_lease(lease):  # noqa: F811
+    retirable(lease, **RESTARTED, workspace="cd" * 16)
+    out, code = lifecycle.command(lease.m, "down", HANDLE)
+    assert code == 1 and out["reason"] == "environment_replaced" and not discards(lease), out
+    assert lease.m.record(HANDLE)["compute"]["replaced"]["changed"] == ["boot_id", "workspace"]
+    out, code = lifecycle.command(lease.m, "reap", HANDLE)  # from now on as a replaced machine
+    assert code == 0 and out["state"] == "released" and discards(lease), out
+
+
+GUEST_OFF = "Guest kit operation failed. FileNotFoundError: supervisor.sock"
+
+
+@pytest.mark.parametrize("case", ["restarted", "router", "stopped by the user", "outage", "gateway", "cannot start"])
+def test_the_final_copy_starts_the_guest_of_a_restarted_container(lease, monkeypatch, case):  # noqa: F811
+    m, calls = lease.m, []
+    row = admitted_row(lease, guest_options={}, uml_identity={"name": "guest"})
+    row["state"] = "cleanup_pending"
+    row["compute"]["ssh"].update(pid=7, birth="1")
+    row["compute"]["guest_stopped"] = case == "stopped by the user"
+    m._store(HANDLE, row)
+    off = BridgeError(GUEST_OFF, code="environment_unverified")
+
+    def seen(manager, worker, sampled, action="ident"):
+        calls.append(action)
+        if case == "outage":
+            raise httpx.ConnectError("no route")
+        if case != "router" and (action == "ident" or case == "cannot start"):
+            raise off if action == "ident" else BridgeError("no memory", code="environment_unverified")
+        return {"pid": 9, "birth": "2", "port": 2022}
+
+    monkeypatch.setattr(compute_guest, "seen", seen)
+    limited = request_deadline(time.monotonic() + 10) if case == "gateway" else nullcontext()
+    works = case in ("restarted", "router")
+    expected = nullcontext() if works else pytest.raises(httpx.ConnectError if case == "outage" else BridgeError)
+    with limited, expected as failure:
+        compute_checkpoint.check_machine(m, HANDLE, row)
+    assert calls == (["ident", "up"] if case in ("restarted", "cannot start") else ["ident"])
+    if not works and case != "outage":
+        assert failure.value is off  # which bounds the attempts
 
 
 @pytest.mark.parametrize("how", ["skip", "later"])
