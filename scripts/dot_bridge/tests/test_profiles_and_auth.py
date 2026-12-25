@@ -103,7 +103,7 @@ def test_auth_prefers_codex_app_server_refresh_before_direct_oauth(
 
     calls: list[list[str]] = []
 
-    def fake_rpc(argv: list[str], *, env: dict[str, str], requests: list[dict[str, Any]], timeout: float):
+    def fake_rpc(argv: list[str], *, env: dict[str, str], requests: list[dict[str, Any]], timeout: float, **_: Any):
         calls.append(argv)
         assert env["CODEX_HOME"] == str(home)
         assert [r.get("method") for r in requests] == ["initialize", "initialized", "account/read"]
