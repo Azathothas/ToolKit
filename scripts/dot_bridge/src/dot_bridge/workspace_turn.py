@@ -59,6 +59,13 @@ def run_workspace_turn(client, prompt, *, dynamic_tools, tool_handler, **kwargs)
             raise TimeoutError("Workspace turn deadline exceeded")
         return left
 
+    def command_remaining():
+        try:
+            return remaining()
+        except TimeoutError as exc:
+            # run_turn must interrupt, not answer. Its own deadline is later than this budget.
+            raise CancelledError("Workspace turn deadline exceeded") from exc
+
     def remember(tid):
         nonlocal thread_id
         if not tid or (thread_id is not None and tid != thread_id):
@@ -77,7 +84,7 @@ def run_workspace_turn(client, prompt, *, dynamic_tools, tool_handler, **kwargs)
 
     def invoke(name, args):
         nonlocal calls
-        remaining()
+        command_remaining()
         schema = schemas.get(name)
         if (
             not schema
@@ -89,7 +96,7 @@ def run_workspace_turn(client, prompt, *, dynamic_tools, tool_handler, **kwargs)
         if calls >= _MAX_CALLS:
             raise RuntimeError("Workspace call limit exceeded")
         calls += 1
-        token = _command_remaining.set(remaining)
+        token = _command_remaining.set(command_remaining)
         try:
             return tool_handler(name, args)
         finally:
@@ -115,6 +122,9 @@ def run_workspace_turn(client, prompt, *, dynamic_tools, tool_handler, **kwargs)
         if turn.status != "completed":
             raise RuntimeError(f"ASB turn ended with status {turn.status}")
         return turn
+    except CancelledError:
+        remaining()
+        raise
     finally:
         if thread_id is not None and not retain:
             archive_after_turn(client, thread_id)
