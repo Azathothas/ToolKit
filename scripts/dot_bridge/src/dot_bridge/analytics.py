@@ -23,7 +23,7 @@ import secrets
 import threading
 import time
 from contextlib import contextmanager
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -626,7 +626,7 @@ def flush_refusals(*, now=None):
     for entry in rows:
         if entry["repeats"]:
             entry["data"] = dict(entry["data"], repeats=entry["repeats"])
-            _write_refusal(entry)
+            entry["context"].run(_write_refusal, entry)
 
 
 atexit.register(flush_refusals)
@@ -653,7 +653,8 @@ def record_refusal(profile, tool, arguments, exc):
     flush_refusals(now=now)
     # A client that repeats a refused call in a loop gets one row at first and one row for each window.
     member = worker_label(args.get("name"))
-    same = (str(profile.codex_home), profile.name, kind, member, exc.code, refusal_reason(exc), str(exc))
+    reason = refusal_reason(exc)
+    same = (str(profile.codex_home), profile.name, current_client(), kind, member, exc.code, reason, str(exc))
     with _refusals_lock:
         if known := _refusals.get(same):
             known["repeats"] += 1
@@ -665,10 +666,12 @@ def record_refusal(profile, tool, arguments, exc):
         correlation_id=secrets.token_hex(12),
         retryable=False,
         error_code=exc.code,
-        refusal_reason=refusal_reason(exc),
+        refusal_reason=reason,
     )
     data["suggested_action"] = action_for(data)
     entry = dict(profile=profile, code=exc.code, data=data, repeats=0, until=now + REFUSAL_WINDOW_S)
+    # A later call of another client can write the repeats.
+    entry["context"] = copy_context()
     with _refusals_lock:
         _refusals[same] = entry
     _write_refusal(entry)

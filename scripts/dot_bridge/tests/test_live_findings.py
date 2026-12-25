@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: 0BSD
 """Regression tests for the findings of the live test of 0.1.18."""
 
+import datetime as dt
 import json
 import os
 import signal
@@ -19,22 +20,28 @@ import pytest
 from conftest import write_auth_json
 from provider_harness import CATALOG, TOKEN, Harness
 from test_attach_circuit_cancel import FakeAsb as RpcClient
+from test_cloud_env import EnvAsb
 from test_cloud_worker_env import FakeAsb as ConfigAsb
 from test_cloud_worker_env import ready_config
+from test_fix22_g7 import Snapshot
+from test_fix22_g7 import snapshot as snapshot
+from test_fix27_m1 import stage
 from test_fix_f import server, tool, wait_ready
 from test_qa_blind_fixes import answer_script, make_bundle
 from test_r17_p6 import base as base
 from test_r17_p6 import config as config
 from test_r17_p6 import gateway as pooled  # noqa: F401
 from test_receipt_locks import held
+from test_w3_c import Compute
 from test_worker_plane import FakeAsb, FakeBackend, make_pool
 from test_zero_setup import managed as managed
 
-from dot_bridge import analytics, cli, env_access, gateway, owned_compute, replay
+from dot_bridge import affinity, analytics, cli, env_access, gateway, owned_compute, replay, upstream
 from dot_bridge import cloud_worker_env as cloud
 from dot_bridge.env_access import Environments
 from dot_bridge.errors import AsbRpcError
 from dot_bridge.fork_ledger import ForkLedger
+from dot_bridge.input_files import InputFile
 from dot_bridge.install_mcp import DEFAULT_MODEL_PROVIDER_ID
 from dot_bridge.worker_plane import WorkerPool
 
@@ -130,10 +137,15 @@ def first_use(tmp_path, managed, monkeypatch):  # noqa: F811
     service = ConfigAsb()
     create = service.unary
 
+    def lost(method, request, **kw):
+        raise AsbRpcError("timed out", method=method, status_code=504) from httpx.ReadTimeout("read")
+
+    managed.create_draft = lost
+
     def config_rpc(method, request=None, **kw):
         if method.endswith("CreateOnboardingDraft"):
             service.calls.append(("CreateOnboardingDraft", request))
-            raise AsbRpcError("timed out", method=method, status_code=504) from httpx.ReadTimeout("read")
+            return managed.create_draft(method, request, **kw)
         reply = create(method, request, **kw)
         if method.endswith("CreateConfig"):
             service.configs[0].update(ready_config(id="asenvcfg_new"))
@@ -482,3 +494,219 @@ def test_unconfirmed_fork_names_a_command_that_shows_it(tmp_path):
         assert ref in pool.gc(older_than_s=3600, dry_run=True)["would_reconcile"]
     finally:
         pool.close()
+
+
+# --- After the review ---
+
+
+class Clock:
+    """The wall clock of the leases. Everything else keeps the real time."""
+
+    def __init__(self):
+        self.now = time.time()
+
+    def time(self):
+        return self.now
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
+class LateDraft(Compute):
+    """The service makes the container. The request for it runs its full 120 seconds and gets no answer."""
+
+    def __init__(self, clock):
+        super().__init__()
+        self.clock, self.failed, self.during = clock, False, lambda: None
+        self.config = ready_config()
+
+    def unary(self, method, request=None, **opts):
+        name = method.split("/")[-1]
+        if name == "ListConfigs":
+            return {"data": {"values": [self.config]}}
+        if name == "ReadConfig":
+            if self.failed:
+                raise AsbRpcError("unavailable", status_code=503)
+            return {"config": self.config}
+        if name == "CreateOnboardingDraft":
+            created = dt.datetime.fromtimestamp(self.clock.now + 2, dt.UTC).isoformat()
+            self.config["draft"] = dict(id="late", environment_id="draft-live", revision=17, created_at=created)
+            self.during()
+            self.clock.now += 120.04
+            self.failed = True
+            raise AsbRpcError("timed out", status_code=504)
+        return super().unary(method, request, **opts)
+
+
+@pytest.fixture
+def late(tmp_path, monkeypatch):
+    clock = Clock()
+    monkeypatch.setattr(env_access, "time", clock)
+    return Environments(tmp_path, FakeBackend(), LateDraft(clock))
+
+
+@pytest.mark.parametrize("how", ["read_failed", "killed"])
+def test_container_of_a_lost_create_is_taken_over(late, how):
+    asb, saved = late.asb, {}
+    asb.during = lambda: saved.update(late.records())
+    with pytest.raises(AsbRpcError):
+        late.start(draft=True)
+    (lease,) = late.records()
+    if how == "killed":
+        # The process ended during the request. Nothing after this record was written.
+        assert saved[lease]["state"] == "starting" and "create_ended_at" not in saved[lease]
+        late._save(saved)
+    asb.failed = False
+    assert late.gc(recheck=lease)["pending"] == [lease] and not asb.discards
+    asb.clock.now += env_access.DRAFT_SETTLE_S
+    assert late.gc(recheck=lease)["released"] == [lease]
+    assert asb.discards == ["late"] and not late.records()
+
+
+def test_draft_of_somebody_else_stays(late):
+    """Made after the end of our request, so it is not ours."""
+    with pytest.raises(AsbRpcError):
+        late.start(draft=True)
+    (lease,) = late.records()
+    late.asb.failed = False
+    after = dt.datetime.fromtimestamp(late.asb.clock.now + 5, dt.UTC).isoformat()
+    late.asb.config["draft"].update(id="other", created_at=after)
+    late.asb.clock.now += env_access.DRAFT_SETTLE_S
+    assert late.gc(recheck=lease)["pending"] == [lease] and not late.asb.discards
+
+
+def test_inventories_say_that_the_container_is_unknown(late, tmp_path):
+    saved = {}
+    late.asb.during = lambda: saved.update(late.records())
+    with pytest.raises(AsbRpcError):
+        late.start(draft=True)
+    (lease,) = late.records()
+    for rows in (late.records(), saved):
+        late._save(rows)
+        (item,) = [r for r in late.recovery_status() if r["scope"] == "lease"]
+        assert item["cause"] == "create_unconfirmed" and f"--recheck {lease}" in item["suggested_action"]
+        report = owned_compute.inventory(tmp_path, late.backend, late.asb, offline=True)
+        row = next(r for r in report["resources"] if r["kind"] == "lease")
+        assert row["action_argv"][-3:] == ["gc", "--recheck", lease] and "one may exist" in row["reason"]
+
+
+def test_closing_server_does_not_wait_for_a_create(first_use, tmp_path, monkeypatch):
+    d, bundle, home = first_use
+    monkeypatch.setattr(upstream, "SHORT_REQUEST_S", 0.5, raising=False)
+    entered, release = threading.Event(), threading.Event()
+
+    def answer(request):
+        entered.set()
+        release.wait(12)
+        return httpx.Response(200, json={})
+
+    client = RpcClient(tmp_path)
+    client.timeout = 120
+    client._client = httpx.Client(transport=httpx.MockTransport(answer))
+    bundle.create_draft = client.unary
+    tool(d, "spawn", name="box", environment="managed", prompt="Work")
+    assert entered.wait(10)
+    try:
+        time.sleep(1)
+        # While the server is open, the request keeps its time.
+        assert tool(d, "list")["structuredContent"]["agents"][0]["status"] == "running"
+        started = time.monotonic()
+        d.close()
+        assert time.monotonic() - started < 6
+        ((lease, row),) = Environments(home, None, None).records().items()
+        # Its container can still appear, so no end of the request is on record.
+        assert row["state"] == "cleanup_pending" and "create_ended_at" not in row
+        assert env_access.create_unknown(row)
+    finally:
+        release.set()
+
+
+def test_next_spawn_builds_the_own_configuration(first_use, monkeypatch):
+    d, bundle, home = first_use
+    creates = lambda: bundle.service.names().count("CreateOnboardingDraft")  # noqa: E731
+    tool(d, "spawn", name="one", environment="managed", prompt="Work")
+    wait_ready(d, ["one"])
+    (lease,) = Environments(home, None, None).records()
+    # The outcome is still open: no second request, and the text names the one next step.
+    tool(d, "spawn", name="two", environment="managed", prompt="Work")
+    page = wait_ready(d, ["two"])[0]
+    assert page["error_code"] == "cloud_env_busy"
+    assert page["container_lease"]["command"] == f"dot_bridge env gc --recheck {lease}"
+    assert creates() == 1
+    monkeypatch.setattr(env_access, "DRAFT_SETTLE_S", 0)
+    monkeypatch.setattr(env_access, "_verified_computers", lambda backend: set())
+    assert Environments(home, bundle.backend, bundle.asb).gc(recheck=lease)["released"] == [lease]
+    tool(d, "spawn", name="three", environment="managed", prompt="Work")
+    wait_ready(d, ["three"])
+    assert creates() == 2 and bundle.service.names().count("CreateConfig") == 1
+
+
+@pytest.mark.parametrize("change", [{}, {"own_create": None}, {"config": "asenvcfg_other"}, {"fingerprint": "old"}])
+def test_spawn_publishes_only_what_its_own_create_made(snapshot, change):  # noqa: F811
+    asb, pending = snapshot.asb, cloud._snapshot_pending(snapshot.home)
+    record = dict(fingerprint=cloud.build_spec().fingerprint, config=asb.configs[0]["id"], own_create=True)
+    pending.write_text(json.dumps({k: v for k, v in (record | change).items() if v is not None}))
+    pool = WorkerPool.__new__(WorkerPool)
+    pool.home, pool.asb, pool.env_config_resolver = snapshot.home, asb, cloud.resolve
+
+    def spawn():
+        selection = cloud.preflight(pool)
+        return cloud.prepare(pool, selection, threading.Event(), offline=False, deadline=time.monotonic() + 60)
+
+    assert isinstance(asb, Snapshot)
+    if change:
+        with pytest.raises(cloud.CloudEnvConfigError):
+            spawn()
+        assert not {"BeginOnboardingDraftApproval", "CreateOnboardingDraft"} & set(asb.names())
+        assert pending.exists()
+    else:
+        assert not spawn()["fallback"]
+        assert asb.names().count("BeginOnboardingDraftApproval") == 1 and not pending.exists()
+
+
+def test_refusals_belong_to_their_client(agent, monkeypatch):
+    d, ledger = agent
+    clock = [time.monotonic()]
+    monkeypatch.setattr(analytics.time, "monotonic", lambda: clock[0])
+    refused = lambda: analytics.record_refusal(d.profile_ctx, "agent_result", {"name": "x"}, AsbRpcError("no"))  # noqa: E731
+    for name, count in (("codex", 3), ("claude", 2)):
+        with analytics.client_context(name):
+            for _ in range(count):
+                refused()
+    clock[0] += analytics.REFUSAL_WINDOW_S + 1
+    with analytics.client_context("dot-bridge"):
+        refused()
+    counts = {}
+    for row in map(json.loads, ledger.read_text().splitlines()):
+        counts[row["client"]] = counts.get(row["client"], 0) + analytics.refusal_count(row)
+    assert counts == {"codex": 3, "claude": 2, "dot_bridge": 1}
+
+
+def test_large_file_gets_longer(monkeypatch):
+    client, seen = EnvAsb(), {}
+    unary = client.unary
+
+    def timed(method, request=None, *, timeout=None):
+        if method.endswith("WriteFile"):
+            size = len(request["data_base64"])
+            seen[size] = upstream.RetryBudget(timeout, None).remaining(**({"change": True} if CHANGES else {}))
+        return unary(method, request, timeout=timeout)
+
+    CHANGES = "change" in upstream.RetryBudget.remaining.__kwdefaults__
+    monkeypatch.setattr(client, "unary", timed)
+    stage(client, [InputFile("small", b"x"), InputFile("large", bytes(4 * 1024 * 1024))])
+    assert min(seen.values()) < 5.1 and seen[max(seen)] > 20
+
+
+def test_pooled_repeat_looks_after_its_client_often(tmp_path, monkeypatch):
+    waits = []
+    owned = replay.owned
+    monkeypatch.setattr(
+        replay, "owned", lambda root, key, wait=0, **kw: waits.append(wait) or owned(root, key, 0, **kw)
+    )
+    options = dict(
+        scope="s", revision="r", explicit="a", previous="", prefixes=[], outputs=[], fallback="", deadline=None
+    )
+    with affinity.Affinity(tmp_path).lock(fingerprint="f" * 64, **options):
+        pass
+    assert waits[0] <= replay.OWNER_WAIT_S

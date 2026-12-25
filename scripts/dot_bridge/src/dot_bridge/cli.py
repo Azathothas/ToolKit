@@ -3058,10 +3058,10 @@ def main(argv: list[str] | None = None) -> int:
                 homes = [m.profile.codex_home for m in pool.config.members] if pool else [pctx.codex_home]
                 stack.callback(monitor(homes, endpoints(args.base_url, args.asb_url, include_scheme=True)))
                 server.prime_local_catalog()
-                sys.stderr.write(f"dot_bridge HTTP gateway listening on http://{cfg.host}:{server.server_port}\n")
-                sys.stderr.flush()
                 if server.gateway_activity is None:
                     stack.enter_context(serving(pctx.codex_home, server.server_port))
+                sys.stderr.write(f"dot_bridge HTTP gateway listening on http://{cfg.host}:{server.server_port}\n")
+                sys.stderr.flush()
                 try:
                     server.serve_forever()
                 except KeyboardInterrupt:
