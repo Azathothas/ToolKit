@@ -1109,13 +1109,11 @@ class McpDispatcher:
                 # Classify full pages first so hidden artifacts and drafts still count.
                 structured["ready"] = [agent_spec.wait_receipt(page) for page in pages]
             inline = []
-            if arguments.get("export_artifacts") is True and any(
+            # The files are on disk. The reply carries a second copy only on request.
+            if arguments.get("inline_artifacts") is True and any(
                 p.get("written") and p.get("artifacts") for p in pages
             ):
-                if "inline_artifacts" not in arguments:
-                    structured["inline_hint"] = "For disk only, set inline_artifacts=false."
-                if arguments.get("inline_artifacts", True):
-                    inline.extend(_artifact_content(self._agent_team(ctx).artifacts, pages))
+                inline.extend(_artifact_content(self._agent_team(ctx).artifacts, pages))
             seen_retries = {}
             if name.startswith("agent_"):
                 structured = _project_retries(structured, self._tools, seen_retries)
@@ -1170,7 +1168,7 @@ class McpDispatcher:
                 if exc.code == "recovering":
                     err_payload["status"] = "recovering"
                 if name == "agent_result" and "written" in exc.details:
-                    for key in ("written", "result_root", "status", "member_turns"):
+                    for key in ("written", "result_root", "status", "turn", "generation_id", "member_turns"):
                         if key in exc.details:
                             err_payload[key] = exc.details[key]
                 if "skipped_turns" in exc.details:
@@ -2694,7 +2692,6 @@ _META_KEYS = (
     "capped_at",
     "save_scope",
     "inline_incomplete",
-    "inline_hint",
     "batch_turn",
     "member_turn",
     "member_turns",

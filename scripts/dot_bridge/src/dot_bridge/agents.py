@@ -31,6 +31,7 @@ from .activity import Changes, LiveActivity, Steering
 from .analytics import _ensure_private_dir
 from .arguments import check_assignment_names, codex_settings
 from .catalog import ModelCatalog, cached_models
+from .container_lock import SLOT_HELD_BY
 from .credits import billing_of, require_codex_credits, workspace_exhausted, workspace_text
 from .dots_workers import (
     EPHEMERAL_REFUSAL,
@@ -50,6 +51,7 @@ from .dots_workers import (
     fork_doubts,
     helper_settings,
     managed_retry_allowed,
+    read_call,
     receipt_evidence,
     record_preparation_failure,
     refuse_backend_fields,
@@ -104,6 +106,20 @@ CLEANUP_GIVEN_UP = "Cleanup stayed unconfirmed for a day. The bridge stopped che
 # A closed name's record (`<hash>.closed`) keeps a repeated agent_close idempotent across sessions this long.
 CLOSED_NAME_TTL_S = 7 * 86400
 RELEASE_GRACE_S = 5
+# How long uncaptured outputs or a turn without a proven end keep a container while other work waits for it.
+RELEASE_CAPTURE_S = 600
+# A running turn without any stream event for this long is looked up at the service once.
+SILENCE_CHECK_S = 300
+SILENCE_ENDED = "The turn ended at the service. Call agent_wait to collect it. Do not send the task again."
+# Backoff for a release that the service has not confirmed.
+RELEASE_RETRY_S = 15.0
+RELEASE_RETRY_MAX_S = 300.0
+# How long agent_wait and agent_list compete for a held registry lock before they read without it.
+REGISTRY_GRACE_S = 1.0
+REGISTRY_BUSY_NOTE = (
+    "Other sessions hold the worker registry. No news was collected. agents shows the last saved state. "
+    "Call agent_wait again, or agent_result for a finished turn."
+)
 RELEASE_WARNING = "Queued managed work will release this container. Unsaved files, processes and memory will be lost."
 
 
@@ -555,8 +571,19 @@ QUEUE_ERROR = spec_mod.error_text("queue_timeout")
 def _queue_left(row):
     left = row["_queue_deadline"] - time.monotonic()
     if left <= 0:
-        raise BridgeError(QUEUE_ERROR, code="queue_timeout")
+        holder = row.get("_slot_holder")
+        raise BridgeError(
+            f"{QUEUE_ERROR} {_holder_text(holder)}" if holder else QUEUE_ERROR,
+            code="queue_timeout",
+            details=dict(holder=holder) if holder else None,
+        )
     return left
+
+
+def _holder_text(holder):
+    who = f"worker {holder['worker']!r} ({holder['holder']})" if holder.get("worker") else holder["holder"]
+    age = f" for {holder['age_s']} s" if "age_s" in holder else ""
+    return f"{SLOT_HELD_BY} {who}{age}, state {holder['state']}. {holder['free_with']}"
 
 
 def _schedule_managed(root, order, stop, dispatch, deadline):
@@ -592,7 +619,9 @@ def error_message(exc: BaseException, code: str, model_provider: str | None = No
     """The message an agent result shows for a failed turn: the bridge's own text for codes whose message
     the bridge writes, else the documented message of the code (agent_spec.ERROR_CODES), never generic
     quota text and never server text."""
-    if code in spec_mod.OWN_MESSAGE_CODES or code.startswith(spec_mod.OWN_MESSAGE_PREFIXES):
+    # A refusal that names the slot holder was written here too.
+    own = code in spec_mod.OWN_MESSAGE_CODES or (getattr(exc, "details", None) or {}).get("holder")
+    if own or code.startswith(spec_mod.OWN_MESSAGE_PREFIXES):
         message = redact_text(str(exc)) or spec_mod.error_text(code, model_provider)
     else:
         message = spec_mod.error_text(code, model_provider)
@@ -979,6 +1008,11 @@ def _expects_question(row, helper, info):
     )
 
 
+def _silence(seconds):
+    at = datetime.fromtimestamp(time.time() - seconds, UTC).isoformat(timespec="seconds")
+    return dict(silent_s=seconds, last_event_at=at)
+
+
 def _question(text, info):
     # Display only, after the caller has negotiated a question. Never change the stored answer.
     prefix = "[[NEEDS_INPUT]] "
@@ -1075,6 +1109,9 @@ def _has_answer_text(t):
     return bool(_BATCH_LABELS.sub("", t.get("text") or "").strip())
 
 
+QUEUE_EXPIRED = "The queue wait expired before admission."
+
+
 def _turn_error(t, advice):
     """A turn's cause is independent of the current delivery decision."""
     code = t.get("error_code")
@@ -1089,7 +1126,8 @@ def _turn_error(t, advice):
     if t.get("status") == "interrupted":
         return "The worker turn was interrupted."
     if code == "queue_timeout":
-        return "The queue wait expired before admission."
+        holder = (t.get("error") or "").partition(SLOT_HELD_BY)[1:]
+        return "The queue wait expired before admission. " + "".join(holder) if any(holder) else QUEUE_EXPIRED
     if advice.get("submission") == "unknown" and advice.get("error_stage") == "start":
         return f"{code}. {decisions.UNCERTAIN_START}"
     if code == "turn_timeout":
@@ -1110,19 +1148,24 @@ def _turn_error(t, advice):
     return t.get("error")
 
 
-def _no_export_reason(t, args, advice):
-    state = t["status"] + (f", {t['error_code']}" if t.get("error_code") and t["error_code"] != t["status"] else "")
-    if not t.get("text"):
-        return f"Turn {t['turn']} has no answer text to save ({state}). " + advice.get(
-            "suggested_action", "Check agent_list."
-        )
+def _ended(t):
+    code = t.get("error_code")
+    return f"{t['status']}, {code}" if code and code != t["status"] else t["status"]
+
+
+def _no_export_reason(t, advice):
+    step = advice.get("suggested_action", "Check agent_list.")
+    return f"Turn {t['turn']} ended and has no answer text to save ({_ended(t)}). No file was written. {step}"
+
+
+def _unaccepted_draft(t, args):
     size = f"{len(t['text'])}-character partial draft"
     if args.get("extract_files"):
         return (
-            f"Turn {t['turn']} ended {state} with a {size}. "
+            f"Turn {t['turn']} ended {_ended(t)} with a {size}. "
             "Omit extract_files for incomplete answers. Call agent_result with save_to=path and allow_partial=true."
         )
-    return f"Turn {t['turn']} ended {state} with a {size}. Repeat agent_result with allow_partial=true to save it."
+    return f"Turn {t['turn']} ended {_ended(t)} with a {size}. Repeat agent_result with allow_partial=true to save it."
 
 
 def _batch_failure(row, number, parts, settings):
@@ -1893,7 +1936,12 @@ class AgentTeam:
                 and delivery_ledger.cursor(row, t, h) not in collected
             ):
                 item["offset"] = 0
-            if item.get("question") or item.get("text_missing") or item.get("unsent", {}).get("tool") == "agent_send":
+            if (
+                item.get("question")
+                or item.get("text_missing")
+                or "damaged_blocks" in item
+                or item.get("unsent", {}).get("tool") == "agent_send"
+            ):
                 try:
                     refuse_missing_history(row, item["name"])
                 except BridgeError:
@@ -2042,6 +2090,10 @@ class AgentTeam:
             if refused := provenance.get("default_substituted_from"):
                 page.update(requested_model=refused, effective_model=provenance["default_substituted_to"])
         facts = self._facts(row, member, collected=collected)
+        if not page.get("outputs_incomplete"):
+            # Damaged blocks that nobody declared concern only the page that shows them.
+            for item in facts["items"]:
+                item.pop("damaged_blocks", None)
         if row.get("helpers") != [row["name"]] and page.get("turn"):
             page["batch_turn"] = page["turn"]
         page.pop("first_read", None)
@@ -2583,8 +2635,9 @@ class AgentTeam:
         return page
 
     def _live_view(self, row, queued):
-        """A running turn's liveness: idle_s (seconds since the last upstream event; per member in
-        assignment_status) and any settings_warning the server revealed mid-turn."""
+        """A running turn's liveness: silent_s and last_event_at of its last upstream event (per member in
+        assignment_status), the one service check after a long silence, and any settings_warning the
+        server revealed mid-turn."""
         if row.get("helpers") and row["helpers"] != [row["name"]]:
             states = self._roster_status(row)
             for name, live in queued.get("assignment_status", {}).items():
@@ -2611,17 +2664,54 @@ class AgentTeam:
                         if getattr(control.handle, "first_event_ms", None) is not None:
                             silent.discard(member)
         if idle:
-            out["idle_s"] = min(idle.values())
+            out.update(_silence(min(idle.values())))
+            checks = {member: self._check_silence(row, stream, member, idle[member]) for member in idle}
+            if len(idle) == 1 and (check := next(iter(checks.values()))):
+                out["silence_check"] = check
             if silent and silent == idle.keys():
                 out["stream_status"] = "no_events"
             for member, state in (out.get("assignment_status") or {}).items():
                 if member in idle and state.get("status") == "running":
-                    state["idle_s"] = idle[member]
+                    state.update(_silence(idle[member]))
+                    if checks[member]:
+                        state["silence_check"] = checks[member]
                     if member in silent:
                         state["stream_status"] = "no_events"
         if row.get("settings_warnings"):
             out["settings_warning"] = dict(row["settings_warnings"])
         return out
+
+    def _check_silence(self, row, stream, member, silent_s):
+        """After SILENCE_CHECK_S without an event, read the turn's state from the service once.
+
+        The report informs the caller. Silence alone never ends or resubmits work."""
+        if silent_s < SILENCE_CHECK_S:
+            return None
+        last = stream.last.get(member)
+        checked, report = stream.checks.get(member, (None, None))
+        if checked == last:
+            return report
+        numbers = [int(n) for n, members in row.get("inflight", {}).items() if member in members]
+        evidence = row.get("submissions", {}).get(str(max(numbers, default=0)), {}).get(member) or {}
+        thread, remote = evidence.get("thread_id"), evidence.get("turn_id")
+        if not thread or not remote:
+            return None
+        report = {"status": "checking"}
+        stream.checks[member] = last, report
+
+        def check():
+            try:
+                found = self.clients().asb._try_recover_completed_turn(thread, remote, propagate_error=True)
+                result = dict(status=found[0] if found else "unknown")
+                if found and found[0] != "running":
+                    result["suggested_action"] = SILENCE_ENDED
+            except Exception as exc:
+                result = dict(status="unknown", error_code=getattr(exc, "code", type(exc).__name__))
+            stream.checks[member] = last, dict(result, checked_at=_utc_now_iso())
+            self._changes.wake()
+
+        threading.Thread(target=check, name="silence-" + row["name"], daemon=True).start()
+        return report
 
     @staticmethod
     def _recap(row, helper):
@@ -3235,17 +3325,82 @@ class AgentTeam:
             if self.gateway_activity:
                 self.gateway_activity.background(-1)
 
-    def _watch_idle(self, pool, name, job_id, turn):
+    def _watch_idle(self, name, job_id, turn):
         try:
-            self._watch_slot(pool, name, job_id, turn)
-        except (Timeout, OSError):
+            self._watch_slot(self._worker_pool(self.clients()), name, job_id, turn)
+        except (Timeout, OSError, BridgeError):
             # Preserve custody on storage failure. An explicit close can recheck the binding.
             return
 
+    def _keep_slot(self, row):
+        """Watch the container slot of a finished or adopted worker until other work needs it."""
+        if not row.get("slot_id") or (row.get("released") or {}).get("slot") == "released":
+            return
+        target = (row["name"], row["id"], row["turn"])
+        watching = self._idle_thread
+        if watching and watching.is_alive() and watching.target == target:
+            return
+        thread = threading.Thread(target=self._watch_idle, args=target, daemon=True)
+        thread.target = target
+        self._idle_thread = thread
+        thread.start()
+
+    def _ledger_ids(self, row):
+        """The remote thread and turn of a single-member turn. The ledger stores short hashes only."""
+        try:
+            saved = json.loads(self._path(row["name"]).read_text(encoding="utf-8"))
+            (entry,) = saved["submissions"][str(row["turn"])].values()
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return {}
+        return {k: entry[k] for k in ("thread_id", "turn_id") if entry.get(k)}
+
+    def _shared_slot(self, pool):
+        """The slot that every profile of this login shares, or None for a pool without one."""
+        from .container_lock import ContainerLock, compute_root
+
+        try:
+            return ContainerLock.compute(compute_root(pool.home, pool.asb))
+        except (AttributeError, OSError, BridgeError):
+            return None
+
+    def _uncaptured(self, row):
+        """What releasing the container would lose: capture, uncaptured (files), unsettled (a turn) or None."""
+        view = self._capture_view(row)
+        if view.get("phase") == "capture":
+            return "capture"
+        failures = (view.get("capture") or {}).get("failures") or {}
+        if view.get("status") and any(f.get("cause") != "missing_in_workspace" for f in failures.values()):
+            return "uncaptured"
+        if any(t["status"] == "interrupted" and t.get("error_code") != "not_submitted" for t in row["turns"]):
+            # Nothing proves that this turn ended. It can still run in the container.
+            return "unsettled"
+
+    def _yield_slot(self, row):
+        """Fence new turns, and stop waiting for files that the container cannot supply."""
+        lost = []
+        for plans in row.get("captures", {}).values():
+            for plan in plans.values():
+                if absent := [p for p in plan["paths"] if p not in plan.get("items", {})]:
+                    # A retired plan starts no transfer, so the answer stays readable.
+                    plan.update(abandoned=absent, retired=True)
+                    lost.extend(absent)
+        if lost:
+            row["abandoned_outputs"] = lost
+        row["yielding"] = True
+        self._save(row)
+
     def _watch_slot(self, pool, name, job_id, turn):
-        """Preserve a single worker's conversation until a different job actually needs its slot."""
+        """Keep a finished worker's container for follow-ups until other work needs the slot.
+
+        An unread answer never holds the slot. A release that could not be confirmed is retried until it is."""
         path = self._path(name)
+        shared = self._shared_slot(pool)
+        delay = RELEASE_RETRY_S
+        retry_at = 0.0
+        recollected = False
         while not self._shutdown.wait(0.5):
+            if time.monotonic() < retry_at:
+                continue
             with self.lock.acquire(timeout=PERSIST_TIMEOUT_S):
                 if not path.exists() or self.closed:
                     return
@@ -3254,34 +3409,61 @@ class AgentTeam:
                     current["id"] != job_id
                     or current["owner"] != self.session
                     or current["turn"] != turn
-                    or (
-                        current["status"] not in ("completed", "needs_input")
-                        and current.get("error_code") != "input_upload_failed"
-                    )
+                    or current["status"] == "archiving"
                     or current.get("yielding")
-                    or current.get("released")
                 ):
                     return
-                queue = self._managed_queue()
-                if not queue or queue[0]["id"] == job_id:
-                    if current.pop("release_warning", None):
+                if current["status"] in ACTIVE:
+                    # An adopted worker can still finish its turn.
+                    continue
+                recollect = False
+                if released := current.get("released"):
+                    if released.get("slot") == "released":
+                        return
+                    if current["id"] in self._retirements:
+                        # The upload retirement still owns this release.
+                        continue
+                else:
+                    queue = self._managed_queue()
+                    waiting = queue[0]["id"] if queue and queue[0]["id"] != job_id else None
+                    asked = None if waiting or not shared else shared.wanted()
+                    if asked:
+                        waiting = "another profile"
+                    if not waiting:
+                        if current.pop("release_warning", None):
+                            self._save(current)
+                        continue
+                    warning = current.get("release_warning") or {}
+                    if warning.get("queued_generation") != waiting:
+                        current["release_warning"] = {
+                            "message": RELEASE_WARNING,
+                            "queued_generation": waiting,
+                            "release_after_s": time.time() + RELEASE_GRACE_S,
+                        }
                         self._save(current)
-                    continue
-                warning = current.get("release_warning") or {}
-                if warning.get("queued_generation") != queue[0]["id"]:
-                    current["release_warning"] = {
-                        "message": RELEASE_WARNING,
-                        "queued_generation": queue[0]["id"],
-                        "release_after_s": time.time() + RELEASE_GRACE_S,
-                    }
-                    self._save(current)
-                    continue
-                if time.time() < warning["release_after_s"]:
-                    continue
-                if self._capture_view(current).get("status"):
-                    continue
-                current["yielding"] = True
-                self._save(current)
+                        recollected = False
+                        continue
+                    late = time.time() - warning["release_after_s"]
+                    if late < 0 or (asked and asked < warning["release_after_s"]):
+                        # Another profile cannot withdraw its request. Only a new one proves that it still waits.
+                        continue
+                    if self._has_collectors(current):
+                        continue
+                    if state := self._uncaptured(current):
+                        # The container holds the only copy or live work. Wait for it, but not for good.
+                        if state == "capture" or late < RELEASE_CAPTURE_S:
+                            continue
+                        recollect = not recollected
+                if not recollect:
+                    self._yield_slot(current)
+            if recollect:
+                recollected = True
+                try:
+                    self._recollect(current)
+                except (BridgeError, OSError):
+                    pass
+                # The wait or the worker can have changed during the transfer. Check both again.
+                continue
             try:
                 released = self._release_managed(pool, current)
             except Exception as exc:
@@ -3298,8 +3480,67 @@ class AgentTeam:
                 else:
                     current["released_s"] = time.time()
                     current["note"] = "Container released for queued work. Spawn again for further work."
+                    if held := current.pop("held_workspace", None):
+                        # A batch kept this workspace for one member. It is gone, so nothing can be recollected.
+                        current["captures"][held["turn"]][held["name"]]["retired"] = True
+                    if current["status"] == "cleanup_pending" and current["turns"]:
+                        # The cleanup is complete. Show how the last turn ended again.
+                        status = current["turns"][-1]["status"]
+                        current.update(status=status, phase=status)
                 self._save(current)
-            return
+            if released.get("slot") == "released":
+                return
+            retry_at = time.monotonic() + delay
+            delay = min(RELEASE_RETRY_MAX_S, delay * 2)
+
+    def _slot_holder(self, busy=None):
+        """Who holds the managed slot, for how long, in which state, and the step that frees it."""
+        gate = self._container_lock()
+        busy = busy or {}
+        try:
+            held = gate.holder()
+            if not held and busy.get("reason") != "standalone":
+                # The session that took the slot is gone, but its worker keeps the container.
+                left = gate._read(gate.path)
+                row = self._load(self._path(left["worker"])) if left and left.get("worker") else {}
+                done = (row.get("released") or {}).get("slot") == "released"
+                if left and not done and row.get("slot_id") == left.get("slot_id"):
+                    held = left
+        except BridgeError:
+            held = None
+        if not held or not held.get("worker"):
+            if busy.get("state") not in ("held", "stopping"):
+                return None
+            what = "a standalone environment" if busy.get("reason") == "standalone" else "another profile or session"
+            return dict(
+                holder=what,
+                state=busy["state"],
+                **({"age_s": busy["held_s"]} if busy.get("held_s") is not None else {}),
+                free_with="Close it in its own session. If its process is gone, run dot_bridge env gc.",
+            )
+        name = held["worker"]
+        out = dict(worker=name, holder=held["holder"], age_s=gate.held_s(held), state=held["state"])
+        try:
+            row = self._load(self._path(name))
+        except BridgeError:
+            # Another principal's worker, or a record that no longer exists.
+            row = None
+        if held["state"] == "stopping":
+            return dict(out, free_with="Run dot_bridge env gc.")
+        if not row:
+            return dict(out, free_with="Its own session must call agent_close. If that session ended, run env gc.")
+        target = dict(name=name, expected_generation_id=row["id"])
+        out["state"] = row["status"]
+        if row["status"] in ACTIVE and not self._absent(row):
+            wait = "Call agent_wait. " if row["owner"] == self.session else ""
+            return dict(out, free_with=f"It still works. {wait}Queued work gets the slot after its turn.")
+        if row["owner"] == self.session:
+            return dict(out, free_with="Call agent_close.", free_call=dict(tool="agent_close", arguments=target))
+        if self._absent(row):
+            call = dict(tool="agent_adopt", arguments=target)
+            step = "Its session ended. Call agent_adopt. Queued work gets the slot after its turn."
+            return dict(out, free_with=step, free_call=call)
+        return dict(out, free_with="Its own session must call agent_close.")
 
     def _try_managed(self, row, pool, stop):
         """Return a delay or reserve the slot. Slow pool probes run outside the registry."""
@@ -3334,6 +3575,10 @@ class AgentTeam:
                 else:
                     busy = pool.managed_slot_busy()
                 if busy:
+                    # The holder in this profile sees the queue itself, and also when a job leaves it.
+                    own = busy.get("reason") in ("live_managed_worker", "container_stopping")
+                    if not own and (shared := self._shared_slot(pool)):
+                        shared.want()
                     raise CloudEnvBusyError("Managed slot busy.", retry_after=busy["retry_after_s"])
             with self.lock.acquire(timeout=0.1, poll_interval=0.01):
                 if stop.is_set():
@@ -3369,10 +3614,12 @@ class AgentTeam:
                 if current["status"] != "stopping":
                     retry = min(2, exc.retry_after or 1, math.ceil(_queue_left(row)))
                     current.update(status="queued", phase="queued", retry_after_s=retry, exec_ready=False)
+                    holder = row["_slot_holder"] = self._slot_holder(busy)
                     current["assignment_status"][helper] = {
                         "status": "queued",
                         "queue_reason": (busy or {}).get("reason", "managed_slot"),
                         "retry_after_s": retry,
+                        **({"queue_holder": holder} if holder else {}),
                     }
                     self._save(current)
             return min(2, exc.retry_after or 1)
@@ -3642,6 +3889,8 @@ class AgentTeam:
                 fields = ("state", "reason", "phase", "held_s", "owner_liveness")
                 detail = {k: busy[k] for k in fields if k in busy}
             retry = busy["retry_after_s"]
+        if holder := self._slot_holder(detail):
+            detail["queue_holder"] = holder
         return {"free": False, "error_code": "cloud_env_busy", "retry_after_s": int(retry), **detail}
 
     def _show_phase(self, row, phase):
@@ -4927,6 +5176,7 @@ class AgentTeam:
                     member_usage=_member_usage(row, members, settings, status)
                     if len(members) > 1 and not coordinator
                     else None,
+                    **self._ledger_ids(row),
                     submission_id=submission,
                     profile=bundle.profile_name,
                     plane="room" if coordinator else "dot_worker" if dots else "subagent",
@@ -5172,14 +5422,8 @@ class AgentTeam:
                     if self.gateway_activity:
                         self.gateway_activity.background(1)
                     retire.start()
-                idle = status in ("completed", "needs_input") or error_code == "input_upload_failed"
-                if managed and not running and idle and not current.get("released"):
-                    self._idle_thread = threading.Thread(
-                        target=self._watch_idle,
-                        args=(self._pool, name, current["id"], current["turn"]),
-                        daemon=True,
-                    )
-                    self._idle_thread.start()
+                if not running and current["status"] not in ACTIVE:
+                    self._keep_slot(current)
                 if self.gateway_activity:
                     self.gateway_activity.background(-1)
                 return current
@@ -5281,7 +5525,14 @@ class AgentTeam:
                 view["effort_source"] = "requested"
             elif view.get("effort_source") == "mixed":
                 view.pop("effort_source")
-            for field in ("task_preview", "preview", "idle_s", "stream_status"):
+            for field in (
+                "task_preview",
+                "preview",
+                "silent_s",
+                "last_event_at",
+                "silence_check",
+                "stream_status",
+            ):
                 view.pop(field, None)
             if own.get("context_window") is not None:
                 view["context_window"] = own["context_window"]
@@ -5565,6 +5816,7 @@ class AgentTeam:
             "next_offset": end if end < len(text) else None,
             "error": error,
             **capture,
+            **({"marker_warning": note} if (note := delivery_files.marker_warning(row, t)) else {}),
         }
         modes = []
         if self._artifact_validation(row, t, {"extract_files": True, "turn": t["turn"]}, page=page) in (
@@ -6087,6 +6339,9 @@ class AgentTeam:
                 self._drained.notify_all()
 
     def _repair_outputs(self, row, turn, helper=None, *, recheck=True):
+        if row.get("yielding") or row.get("discard_outputs") or row.get("abandoned_outputs"):
+            # _transfer refuses these workers. What was saved stays readable.
+            return
         number = turn["turn"]
         states = row.get("captures", {}).get(str(number), {})
         for member, state in states.items():
@@ -6679,6 +6934,13 @@ class AgentTeam:
             if row["owner"] != self.session:
                 raise self._not_owner(row)
             paths = row.get("captures", {}).get(key, {}).get(member, {}).get("paths")
+            if member not in row.get("inflight", {}).get(key, []):
+                ended = self._member_answer if helper else lambda t, _: t
+                for t in row["turns"]:
+                    if t["turn"] == number and (not helper or self._includes(row, t, helper)):
+                        # A poller that watched the running turn gets its end, not an argument error.
+                        page = self._page(row, ended(t, helper), full_settings=False)
+                        return dict(page, name=member, snapshot=False)
             if not paths or member not in row.get("inflight", {}).get(key, []):
                 raise ValidationError(
                     "No active output declaration matches. Call agent_result for the assignment and its running turn."
@@ -7172,12 +7434,26 @@ class AgentTeam:
                     (item for item in reversed(row["turns"]) if requested is None or item["turn"] == requested), None
                 )
                 if t is None:
-                    raise ValidationError("No completed result for that turn.")
+                    known = [item["turn"] for item in row["turns"]]
+                    raise ValidationError(
+                        f"{name!r} has no turn {requested}. Its latest turn is {row['turn']}. "
+                        f"Call agent_result with one of its turns {known}.",
+                        details={"available_turns": known},
+                    )
         if args.get("export_artifacts"):
             out = self._page(row, t, full_settings=False, verbose=args.get("verbose", False), ack=args.get("ack"))
             if out.get("phase") == "capture":
                 return dict(out, written=[])
-            if not out.get("assignments") and not out.get("artifacts") and rescue.rejected(t, helper or name):
+            ended = (
+                t["status"] not in ("completed", "needs_input")
+                and not out.get("outputs_incomplete")
+                and out.get("terminal_state") != "not_submitted"
+            )
+            if (
+                not out.get("assignments")
+                and not out.get("artifacts")
+                and (ended or rescue.rejected(t, helper or name))
+            ):
                 return dict(out, written=[], available=False)
             if out.get("outputs_incomplete") and (snapshot := out.get("capture")) and "assignment" in snapshot:
                 old = before["captures"][str(snapshot["turn"])][snapshot["assignment"]]
@@ -7568,7 +7844,9 @@ class AgentTeam:
             if page is not None and self.http and not self.result_root:
                 check_inline_size(parsed)
         except ResultFileError:
-            return "invalid"
+            # Quoted markers alone are text, not a damaged delivery.
+            quoted = not answer.get("parts") and delivery_files.marker_warning(row, answer)
+            return "no_files" if quoted else "invalid"
         return validation_scope(parsed) if parsed else "no_files"
 
     def _skip_reason(self, row, member, answer, args, batch):
@@ -7762,7 +8040,13 @@ class AgentTeam:
             if args.get("save_to"):
                 raise BridgeError(spec_mod.ERROR_CODES["file_output_disabled"], code="file_output_disabled")
         partial_save = False
-        if failure := _failure_fields(t):
+        failure = _failure_fields(t)
+        if not t.get("text") or (failure and not _has_answer_text(t)):
+            # The request is valid and the turn is over. Answer with its state, as a plain read does.
+            page = self._page(row, t, full_settings=False, verbose=args.get("verbose") is True, ack=args.get("ack"))
+            page["error"] = " ".join(filter(None, [page.get("error"), _no_export_reason(t, page)]))
+            return dict(page, written=[], available=False)
+        if failure:
             if not args.get("allow_partial"):
                 failure.update(self._guidance(row))
                 raise ValidationError(failure["error"], code=failure["error_code"], details=failure)
@@ -7772,17 +8056,10 @@ class AgentTeam:
                     f"Every assignment of turn {t['turn']} failed. There is nothing to extract. "
                     "Call agent_result without export options to inspect member_actions."
                 )
-            if args.get("save_to") and not _has_answer_text(t):
-                # Headings and failure labels only: refuse, and return the failure itself as the diagnostics.
-                raise ValidationError(
-                    f"No assignment of turn {t['turn']} produced answer text, so the draft would hold only "
-                    "headings and failure labels. Call agent_result without save_to to inspect member_actions.",
-                    details=failure,
-                )
         terminal = _complete_answer(t)
         if not failure and not terminal:
             partial_save = args.get("save_to") and args.get("allow_partial") and not args.get("extract_files")
-        if not t.get("text") or (not terminal and not partial_save):
+        if not terminal and not partial_save:
             advice = self._turn_advice(row, t, verbose=args.get("verbose", False))
             details = {
                 k: advice[k]
@@ -7796,10 +8073,13 @@ class AgentTeam:
                 )
                 if k in advice
             }
-            draft = advice.get("terminal_state") in ("timeout_draft", "stream_draft")
-            raise ValidationError(
-                _no_export_reason(t, args, advice), details=details if draft or not t.get("text") else None
-            )
+            if advice.get("terminal_state") not in ("timeout_draft", "stream_draft"):
+                # The draft is the only text this turn will ever have. Name the call that saves it.
+                save = dict(save_to=args["save_to"]) if args.get("save_to") else {}
+                call = read_call(row, t.get("assignment") or row["name"], t["turn"], allow_partial=True, **save)
+                details = dict(next_call=call, suggested_action="Accept the partial draft with allow_partial=true.")
+            details.update(status=t["status"], turn=t["turn"], generation_id=row["id"], written=[], retryable=False)
+            raise ValidationError(_unaccepted_draft(t, args), code=t.get("error_code") or t["status"], details=details)
         sliced = args.get("save_to") and ("limit" in args or args.get("offset", 0) > 0)
         offset = args.get("offset", 0) if sliced else 0
         page = self._page(
@@ -7846,7 +8126,7 @@ class AgentTeam:
         if args.get("extract_files"):
             parsed, spans = self._parse_files(row, t, args, page=page)
             if not parsed:
-                if page.get("files_incomplete"):
+                if page.get("repair_call"):
                     raise ResultFileError(
                         page["error"],
                         details={
@@ -8120,11 +8400,34 @@ class AgentTeam:
                 f"Wait timeout must be between 0 and {self.max_wait} seconds. Call agent_wait again to keep waiting."
             )
 
-    def _observe(self, action, args, ctx):
+    def _peek(self, action, args, ctx):
+        """Records are replaced atomically, so they can be read without the lock. Only a delivery needs it."""
+        for _ in range(3):
+            try:
+                out = self._observe(action, args, ctx, peek=True)
+                break
+            except RuntimeError:
+                # Another thread of this server changed its own bookkeeping during the read.
+                continue
+        else:
+            out = dict(agents=[], next_wait_hint_seconds=2)
+            if action == "wait":
+                out.update(pending=[], ready=[], unknown=[], closed=[])
+        return dict(out, registry_busy=True, registry_note=REGISTRY_BUSY_NOTE)
+
+    def _registry_stamp(self):
+        """A cheap sign of any registry change, so an idle wait leaves the lock to the writers."""
+        try:
+            with os.scandir(self.root) as entries:
+                return {e.name: e.stat().st_mtime_ns for e in entries if e.name.endswith(".json")}
+        except OSError:
+            return None
+
+    def _observe(self, action, args, ctx, *, peek=False):
         asked = args.get("timeout_s", args.get("timeout", self.max_wait))
         self.check_wait_timeout(asked)
         started = getattr(ctx, "received_at", None)
-        end = (started if isinstance(started, float) else time.monotonic()) + asked
+        end = (started if isinstance(started, float) else time.monotonic()) + (0 if peek else asked)
         verbose = args.get("verbose") is True
         previous = {}
         next_progress = 0.0
@@ -8132,20 +8435,28 @@ class AgentTeam:
         pinned = {}
         names = args.get("names")
         watch = args.get("activity") or "cursor" in args
+        # Zero-time polls and long lock holders both get a bounded turn at the lock.
+        lock_until = max(end, time.monotonic()) + REGISTRY_GRACE_S
+        quiet = None
+        rescan = 0.0
         while True:
             observed = self._changes.sequence
             if ctx.cancel_event.is_set():
                 raise CancelledError
-            # A contended file lock normally polls for five seconds. Bound even a zero-time poll
-            # and leave the inbox unread on failure, so a later wait can still collect the answers.
-            try:
-                guard = self.lock.acquire(timeout=0 if action == "wait" else self.lock.timeout)
-            except Timeout:
-                remaining = end + 0.2 - time.monotonic()
-                if action != "wait" or remaining <= 0:
-                    raise BridgeError("Worker registry busy. Retry shortly.", code="busy") from None
-                ctx.cancel_event.wait(min(0.02, remaining))
+            stamp = None if peek or action != "wait" else self._registry_stamp()
+            if quiet and quiet == (observed, stamp) and time.monotonic() < min(end, rescan):
+                self._changes.wait(observed, max(0, min(0.1, end - time.monotonic())))
                 continue
+            if peek:
+                guard = nullcontext()
+            else:
+                try:
+                    guard = self.lock.acquire(timeout=0)
+                except Timeout:
+                    if time.monotonic() >= lock_until:
+                        return self._peek(action, args, ctx)
+                    ctx.cancel_event.wait(0.01)
+                    continue
             with guard:
                 if ctx.cancel_event.is_set():
                     raise CancelledError
@@ -8221,6 +8532,7 @@ class AgentTeam:
                             "inputs_ready",
                             "exec_ready",
                             "queue_reason",
+                            "queue_holder",
                             "queued_s",
                             "queue_timeout_s",
                             "queued_follow_ups",
@@ -8281,7 +8593,9 @@ class AgentTeam:
                             "failed_members",
                             "failed_count",
                             "partial",
-                            "idle_s",
+                            "silent_s",
+                            "last_event_at",
+                            "silence_check",
                             "stream_status",
                             "settings_warning",
                             "settings_mismatch",
@@ -8393,6 +8707,9 @@ class AgentTeam:
                         source = dict(r, turns=[*r["turns"], partial]) if partial else r
                         asking[r["name"]] = rescue.questions(source)
                 questions = any(asking[r["name"]].get(h) is t for r, t, _, targets in unread for h in targets)
+                if peek:
+                    # Leave the inbox alone. The roster still shows which answers are ready to read.
+                    unread = []
                 collect = bool(unread) and (not args.get("all") or questions)
                 if (
                     collect
@@ -8403,7 +8720,7 @@ class AgentTeam:
                     coalesce_until = coalesce_until or time.monotonic() + 0.1
                     collect = time.monotonic() >= coalesce_until
                 updates = []
-                if watch:
+                if watch and not peek:
                     for r in selected:
                         stream = self._activity.get(r["name"])
                         if stream and r["owner"] == self.session:
@@ -8516,6 +8833,7 @@ class AgentTeam:
                                 "inputs_ready",
                                 "exec_ready",
                                 "queue_reason",
+                                "queue_holder",
                                 "queued_s",
                                 "queue_timeout_s",
                                 "queued_follow_ups",
@@ -8546,7 +8864,9 @@ class AgentTeam:
                                 "failed_count",
                                 "partial",
                                 "note",
-                                "idle_s",
+                                "silent_s",
+                                "last_event_at",
+                                "silence_check",
                                 "stream_status",
                                 "settings_warning",
                                 "settings_mismatch",
@@ -8576,12 +8896,11 @@ class AgentTeam:
                                 if agent["status"] in ("running", "queued"):
                                     agent["status"] = own[0]["status"]
                                 agent["phase"] = own[0]["phase"]
-                                if "idle_s" in own[0]:
-                                    agent["idle_s"] = own[0]["idle_s"]
-                                    if own[0].get("stream_status"):
-                                        agent["stream_status"] = own[0]["stream_status"]
-                                elif "idle_s" in agent:
-                                    del agent["idle_s"]
+                                live = ("silent_s", "last_event_at", "silence_check", "stream_status")
+                                for field in live:
+                                    agent.pop(field, None)
+                                    if field in own[0]:
+                                        agent[field] = own[0][field]
                     if ctx.cancel_event.is_set():
                         raise CancelledError
                     if watch:
@@ -8687,6 +9006,9 @@ class AgentTeam:
                 else:
                     ctx.emit_progress(1, None, " | ".join(messages)[:256])
                 next_progress = time.monotonic() + 1
+            # An unread answer still waits for its siblings. Otherwise nothing happens until a record changes.
+            quiet = None if unread or stamp is None else (observed, stamp)
+            rescan = time.monotonic() + 0.5
             self._changes.wait(observed, max(0, min(0.1, end - time.monotonic())))
 
     def _rows(self, *, scheduling=False):
@@ -9518,7 +9840,21 @@ class AgentTeam:
             args = dict(args)
             args.pop("force")
         with dot_limits.request(force=force):
-            result = self._call(action, args, ctx)
+            try:
+                result = self._call(action, args, ctx)
+            except Timeout as exc:
+                if action not in ("result", "capabilities") or exc.lock_file != self.lock.lock_file:
+                    raise
+                raise BridgeError(
+                    "Other sessions hold the worker registry. Repeat this call.",
+                    code="busy",
+                    details=dict(
+                        retryable=True,
+                        retry_safe=True,
+                        retry_after_s=2,
+                        next_call=dict(tool="agent_" + action, arguments=dict(args)),
+                    ),
+                ) from exc
         if callable(result):
             # Native steering does network I/O. Never hold team.lock across it.
             result = result()
@@ -10495,6 +10831,7 @@ class AgentTeam:
                 for record in recovered.values():
                     if record["status"] == "running":
                         self._follow_recovery(row, record)
+                self._keep_slot(row)
             if action == "adopt":
                 view = self._view(row)
                 if not absent_before and not recovered:

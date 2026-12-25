@@ -338,6 +338,9 @@ def _record(home, code, key, at, *, success=False, source=None, hint=None, turn=
         count = old.get("count", 0) + 1
         since, step, end = _wait(old) if old.get("count") else (at, 0, at)
         within = at < end
+        known = retry_hint(WORKER, old.get("hint")) if old.get("count") else None
+        # A refusal without a clock does not withdraw the reset time that the service named before.
+        kept = within or bool(known and _retry_at(known, old["at"]) > at)
         return dict(
             wait_since=since if within else at,
             wait_step=step if within else step + 1,
@@ -347,8 +350,8 @@ def _record(home, code, key, at, *, success=False, source=None, hint=None, turn=
             recovery=recovery,
             recovery_first=recovery_first,
             count=count,
-            source=old.get("source") if within and not hint else source,
-            hint=hint or (old.get("hint") if within else None),
+            source=old.get("source") if kept and not hint else source,
+            hint=hint or (old.get("hint") if kept else None),
             turn=digest,
             seen=seen,
         )

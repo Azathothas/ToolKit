@@ -575,7 +575,7 @@ def test_a06_image_only_list_items(tmp_path, dots):
         assert result["structuredContent"]["text"] == ""
         assert result["structuredContent"]["artifacts"][0]["bytes"] == len(stream.getvalue())
         assert not any(item["type"] == "image" for item in result["content"])
-        exported = tool(d, "result", name="lost", export_artifacts=True)
+        exported = tool(d, "result", name="lost", export_artifacts=True, inline_artifacts=True)
         assert not exported["isError"]
         assert any(item["type"] == "image" for item in exported["content"])
     finally:

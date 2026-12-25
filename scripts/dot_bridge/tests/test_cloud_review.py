@@ -535,9 +535,10 @@ def test_driver_timeout_preserves_delta(client, managed, monkeypatch, tmp_path, 
     assert page["error_code"] == "turn_timeout" and page["text"] == draft
     assert page["partial"] is bool(draft)
     result = tool(client, "result", name="ci", save_to="saved.txt")
-    assert result["isError"] and not (tmp_path / "saved.txt").exists()
+    # Without any draft the reply is the state of the ended turn, not a refusal that invites a corrected call.
+    assert result["isError"] is bool(draft) and not (tmp_path / "saved.txt").exists()
     explicit = tool(client, "result", name="ci", save_to="saved.txt", allow_partial=True)
-    assert explicit["isError"] is (not draft)
+    assert not explicit["isError"] and bool(explicit["structuredContent"]["written"]) is bool(draft)
     if draft:
         assert (tmp_path / "saved.txt").read_text() == draft
 

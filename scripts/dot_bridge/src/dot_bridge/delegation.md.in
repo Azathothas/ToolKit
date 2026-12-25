@@ -171,7 +171,7 @@ Execute a retry's `next_call` as given or follow `next_call_ref` within structur
 
 Older records use the original member manifest and saved digests. Check `input_file_refused` for the missing or unverifiable input. Stop if the outcome remains uncertain.
 
-Use the proposed partial export with `export_artifacts=true`, `allow_partial=true` and `inline_artifacts=false`. Omit `ack` for that export.
+Use the proposed partial export with `export_artifacts=true` and `allow_partial=true`. Omit `ack` for that export.
 Keep the suggested destination. For `unpublished_only=true`, select one member and one turn.
 This skips files with matching export receipts. Verify the actual bytes under `written`.
 

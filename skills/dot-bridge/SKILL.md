@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close Dot workers or opt-in Codex workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=cc77182fdd4a1ac98f43f6e9ccde98d1f8b41f2ec823c0f345d550e2d9efd4c3 -->
+<!-- bridge-sha256: PinnedSha256=16883eecbc0ca95f067a02b7cd819d9866fe9ea0b1aa481daeb6fc3a0772d533 -->
 
 # dot-bridge
 
@@ -274,7 +274,7 @@ Execute a retry's `next_call` as given or follow `next_call_ref` within structur
 
 Older records use the original member manifest and saved digests. Check `input_file_refused` for the missing or unverifiable input. Stop if the outcome remains uncertain.
 
-Use the proposed partial export with `export_artifacts=true`, `allow_partial=true` and `inline_artifacts=false`. Omit `ack` for that export.
+Use the proposed partial export with `export_artifacts=true` and `allow_partial=true`. Omit `ack` for that export.
 Keep the suggested destination. For `unpublished_only=true`, select one member and one turn.
 This skips files with matching export receipts. Verify the actual bytes under `written`.
 
@@ -641,7 +641,9 @@ For managed work, `exec_ready` marks the run phase. Release clears readiness. Ch
 
 Filter `agent_list` by `name` and `generation_id`. A mismatched generation returns no rows. Use `current=true` for compact rows from this session and orphans outside cleanup. Set `mine=true` to restrict results to this session.
 
-Managed rows give a pinned list call for age and activity. Compact text preserves the recovery decision. Use `detail_call` for a pinned inspection. Check `queue_reason`, `queue_position` and `queued_s` for the cause, place and elapsed seconds.
+Managed rows give a pinned list call for age and activity. Compact text preserves the recovery decision. Use `detail_call` for a pinned inspection. Check `queue_reason`, `queue_position` and `queued_s` for the cause, place and elapsed seconds. `queue_holder` names the worker in the container slot, its age and state, and the step that frees it.
+
+A finished worker keeps its container for follow-ups until other work needs the slot. An unread answer does not hold the slot. Uncaptured files or a turn with an unknown end hold it for ten minutes.
 
 Check `assignment_status` for each worker's phase and `queue_estimate_s`. Check `limits.fork_concurrency` and `limits.fork_scope` in `agent_capabilities`. Processes share two fork slots per profile by default. Set `DOT_BRIDGE_FORK_CONCURRENCY` from 1 through 8.
 
@@ -682,6 +684,10 @@ Use one assignment name with `member_turn` to select by its own sequence. Start 
 The values in `member_turns`, `assignments[].turn` and `source_span.turn` are batch turns. During recovery, `generation_state` and `recovery_wait` accompany available historical results. After export, follow the pinned acknowledgement call. For sparse reads, follow `outstanding_ranges` in order. Pin each member separately to claim results from different turns.
 
 Absent members show `not_in_this_turn` and the other turn number. A wrong member pin returns `available_turns`. Use `last_completed=true` for the latest finish. This includes failures even during newer work. Use `last_successful=true` for each member's latest completed turn. Members share the page limit.
+
+A turn that ended without answer text returns its `status`, `error` and `next_call`. With `save_to` or `extract_files` it also returns `written=[]`. Stop polling that turn.
+
+Without declared `outputs`, an answer without any complete FILE block is text. `marker_warning` names the markers that it quotes. With declared `outputs`, only the declared paths count.
 
 Completion alone does not validate files. Check `artifact_validation` for `block_format`, `digest_verified`, `signatures_only`, `invalid` or `no_files`.
 
@@ -741,7 +747,7 @@ Put each delimiter on its own line. For a fence, put the language first. Use one
 
 `sha256_checked` lists verified paths. `manifest_checked` refers to names. `block_format` alone checks syntax. An incomplete block prevents extraction even with `allow_partial=true`. Use `save_to` alone to inspect the raw answer.
 
-Use `strip_prefix` with `extract_files=true` or `export_artifacts=true`. It removes a matching folder. For disk exports, set `inline_artifacts=false` to skip duplicate image and resource blocks. Disk exports need a result root. By default the bridge requests inline copies at every size. If the bridge omits requested inline copies, check `inline_incomplete`.
+Use `strip_prefix` with `extract_files=true` or `export_artifacts=true`. It removes a matching folder. `export_artifacts=true` writes the files under the result root. Set `inline_artifacts=true` to also return them as image and resource blocks. If the bridge omits requested inline copies, check `inline_incomplete`.
 
 An otherwise completed export reports `status=partial`. Read the files listed in `written` under `result_root`. If no path matches, the export fails.
 
@@ -822,7 +828,9 @@ Check availability for `allow_writes, assignments, backend, context_window, effo
 
 `Read pending text pages. UTF-8 total_bytes`
 
-After 60 seconds without a worker event following admission, `stream_status=no_events` flags silence. The turn can still finish. Its execution deadline stays in force. Check `counts` for completed, failed and cancelled members. `failed` includes `outputs_incomplete`. Count `needs_input` separately. Ignore questions with `question_current=false`.
+After 60 seconds without a worker event following admission, `stream_status=no_events` flags silence. The turn can still finish. Its execution deadline stays in force. Check `silent_s` and `last_event_at` for the last event of a running worker. After five minutes without one, `silence_check` reports the state of the turn at the service. The check never ends or repeats work.
+
+`registry_busy=true` means other sessions held the worker registry. `agents` then shows the last saved state, and the wait collected nothing. Call it again. Check `counts` for completed, failed and cancelled members. `failed` includes `outputs_incomplete`. Count `needs_input` separately. Ignore questions with `question_current=false`.
 
 Success with failure or cancellation gives `outcome=mixed`. A text-free wait consumes the notification. An answer stays available for its first claim.
 

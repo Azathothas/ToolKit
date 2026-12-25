@@ -481,6 +481,16 @@ def observations(row, store):
                         repair_key=delivery_files.repair_key(row, h, number),
                         repaired=(h, number) in repairs,
                     )
+            if number == latest.get(h) and status == "completed" and (issues := delivery_files.damaged(row, t, h)):
+                # Nobody declared these files, so they never block a close. They still need a next step.
+                item.update(
+                    damaged_blocks=[p for p in issues["paths"] if p is not None],
+                    extraction_error=issues["error"],
+                    repair_key=delivery_files.repair_key(row, h, number),
+                    repaired=(h, number) in repairs,
+                )
+            if "text_missing" in item or "damaged_blocks" in item:
+                item["inspected"] = h in row.get("inspected", {}).get(key, ())
             if plan or info.get("artifacts"):
                 files = dict(plan.get("items", {}))
                 files.update({i["path"]: i for i in info.get("artifacts", ()) if i.get("generated") or not plan})

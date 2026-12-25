@@ -27,10 +27,13 @@ from .fileio import retry_sharing_violation
 
 LOCK_FILE = "managed-container.json"
 COOLDOWN_FILE = "cloud-cooldown.json"
+# How long a refused caller's request for the slot stays valid.
+WANTED_S = 10.0
 COOLDOWN_MIN_S = 5.0
 COOLDOWN_MAX_S = 600.0
 # A held (live) container has no known end; the caller should close it or check back.
 HELD_RETRY_S = 120
+SLOT_HELD_BY = "The managed container slot is held by"
 
 
 def _now() -> float:
@@ -138,6 +141,29 @@ class ContainerLock:
             return None
         return rec
 
+    def want(self) -> None:
+        """Ask the holder for the slot. Callers in other profiles cannot see each other's queue."""
+        try:
+            with self.mutex.acquire(timeout=0):
+                rec = self._cooldown()
+                now = self.clock()
+                if self.path.exists() and not 0 <= now - rec.get("wanted_at", 0) < WANTED_S / 4:
+                    self._write(self.cooldown_path, {**rec, "wanted_at": now})
+        except (OSError, BridgeError):
+            # The refusal stands without the request.
+            return
+
+    def wanted(self) -> float | None:
+        """When a caller last asked, if that was in the last seconds and after the current holder took the slot."""
+        try:
+            asked = self._cooldown().get("wanted_at")
+            since = (self._read(self.path) or {}).get("since")
+        except BridgeError:
+            return None
+        if type(asked) not in (int, float) or type(since) not in (int, float):
+            return None
+        return asked if asked > since and 0 <= self.clock() - asked < WANTED_S else None
+
     def owns(self, worker):
         rec = self.holder()
         return bool(
@@ -161,6 +187,8 @@ class ContainerLock:
                     stale = self._stale(rec)
                     same = rec.get("session") == session and rec.get("worker") == worker
                     if not stale and (not same or self.durable or rec.get("state") == "stopping"):
+                        if self.durable:
+                            self.want()
                         raise self._busy(rec)
                 wait = self.cooldown_left()
                 if wait > 0:
@@ -192,23 +220,34 @@ class ContainerLock:
                 "Another process is taking the cloud container slot right now.", retry_after=10
             ) from exc
 
+    def held_s(self, rec: dict[str, Any]) -> int:
+        since = rec.get("since")
+        return max(0, int(self.clock() - since)) if type(since) in (int, float) else 0
+
     def _busy(self, rec: dict[str, Any]) -> CloudEnvBusyError:
-        held = max(0, int(self.clock() - float(rec.get("since") or self.clock())))
+        """Name the holder, how long it has held the slot, and the step that frees it."""
+        held = self.held_s(rec)
         stopping = rec.get("state") == "stopping"
-        retry = HELD_RETRY_S
-        what = f"has held it for {held} s"
+        who = str(rec.get("holder"))
+        if not self.durable:
+            who += f" (worker {rec.get('worker')!r})"
         if stopping:
-            return CloudEnvBusyError(
-                "The managed fork stop remains unverified. Run dot_bridge env gc.", retry_after=retry
+            what = f"{SLOT_HELD_BY} {who}. Its container stop is unverified for {held} s. Run dot_bridge env gc."
+        elif self.durable:
+            what = (
+                f"{SLOT_HELD_BY} {who} for {held} s, possibly in another profile. "
+                "If that worker is done, close it with agent_close in its own session. "
+                "If its process is gone, run dot_bridge env gc."
             )
-        if self.durable:
-            return CloudEnvBusyError("Compute reservation in use.", retry_after=retry)
-        err = CloudEnvBusyError(
-            f"The managed fork slot is held by {rec.get('holder')} (worker {rec.get('worker')!r}), "
-            f"which {what}. Close that worker with agent_close, or retry in about {retry} s.",
-            retry_after=retry,
-        )
-        err.details = {**err.details, "holder": rec.get("holder"), "worker": rec.get("worker")}
+        else:
+            what = (
+                f"{SLOT_HELD_BY} {who} for {held} s. If that worker is done, close it with agent_close, "
+                f"or retry in about {HELD_RETRY_S} s."
+            )
+        err = CloudEnvBusyError(what, retry_after=HELD_RETRY_S)
+        err.details = {**err.details, "holder": who, "held_s": held, "state": rec.get("state", "held")}
+        if not self.durable:
+            err.details.update(holder=rec.get("holder"), worker=rec.get("worker"))
         return err
 
     def released(self, session, worker):

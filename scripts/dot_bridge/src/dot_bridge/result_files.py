@@ -37,6 +37,7 @@ import stat
 import sys
 import threading
 import time
+from collections import Counter
 from contextlib import ExitStack, contextmanager, suppress
 from copy import copy
 from dataclasses import dataclass
@@ -628,6 +629,11 @@ def _marker_path(value: str) -> str:
     return value
 
 
+def _quoted_path(label: str) -> str | None:
+    """The path that a damaged label most likely names."""
+    return label.strip("`'\"").removesuffix(" (base64)").strip("`'\"") or None
+
+
 def file_marker(line: str) -> str | None:
     """The path of a `=== FILE: path ===` line, else None."""
     body = _marker_body(line)
@@ -761,10 +767,51 @@ def _fence_path(info):
     return name, False, "A file fence needs exactly one complete, nonempty path label."
 
 
-def file_block_spans(text: str, *, incomplete=None, diagnostics=None):
-    """Yield clean top-level blocks. Once damaged, a frame cannot publish a span."""
+def _complete_blocks(text, pos, stop):
+    """Where each complete FILE block from pos on ends, by the position of its opening line.
+
+    A marker without its own END line opens nothing. pos is outside every fence."""
+    ends, stack, names = {}, [], Counter()
+    fence = None
+    while pos < stop:
+        start = pos
+        end = text.find("\n", pos)
+        pos = len(text) if end < 0 else end + 1
+        bare = _bare(text[start:pos].removesuffix("\n"))
+        if fence:
+            if _closes(bare, fence):
+                fence = None
+            continue
+        if opened := FENCE_OPEN.match(bare):
+            fence = opened["fence"]
+            continue
+        marker = _marker_body(bare)
+        if marker is None:
+            continue
+        if marker.startswith(("FILE:", "FILE (base64):")):
+            name = _quoted_path(marker.split(":", 1)[1].strip())
+            stack.append((start, name))
+            names[name] += 1
+        elif stack and (closing := _end_parts(marker)):
+            name = stack[-1][1] if closing[0] is None else _quoted_path(closing[0].strip())
+            while names[name]:
+                start, opener = stack.pop()
+                names[opener] -= 1
+                if opener == name:
+                    ends[start] = pos
+                    break
+    return ends
+
+
+def file_block_spans(text: str, *, incomplete=None, diagnostics=None, declared=None):
+    """Yield clean top-level blocks. Once damaged, a frame cannot publish a span.
+
+    With declared paths, a marker for any other path is quoted text: it opens no frame and reports no issue.
+    A complete block for another path is quoted as a whole, so an example inside it is not the declared file."""
 
     def issue(path, message):
+        if declared is not None and path not in declared:
+            return
         if incomplete is None:
             raise ResultFileError(message)
         incomplete.append(path)
@@ -782,6 +829,7 @@ def file_block_spans(text: str, *, incomplete=None, diagnostics=None):
     fence = path = None
     binary = publish = False
     start = pos = lineno = 0
+    others = None
     while pos < parse_end:
         line_start = pos
         end = text.find("\n", pos)
@@ -828,6 +876,13 @@ def file_block_spans(text: str, *, incomplete=None, diagnostics=None):
         marker = _marker_body(bare)
         if marker is not None and marker.startswith(("FILE:", "FILE (base64):")):
             label = marker.split(":", 1)[1].strip()
+            if declared is not None and not frames and _quoted_path(label) not in declared:
+                if others is None:
+                    others = _complete_blocks(text, line_start, parse_end)
+                after = others.get(line_start, pos)
+                lineno += text.count("\n", pos, after)
+                pos = after
+                continue
             if frames and publish:
                 issue(
                     frames[0],
@@ -845,7 +900,7 @@ def file_block_spans(text: str, *, incomplete=None, diagnostics=None):
                 if not path:
                     raise ResultFileError("A FILE marker needs a path.")
             except ResultFileError as error:
-                path = label.strip("`'\"").removesuffix(" (base64)") or None
+                path = _quoted_path(label)
                 issue(path, str(error))
                 publish = False
             else:
@@ -886,7 +941,9 @@ def file_block_spans(text: str, *, incomplete=None, diagnostics=None):
             publish = False
             opener = re.match(r"^=+\s*file\b(?:\s*:\s*(.*?)\s*=*$)?", bare, re.I)
             if opener:
-                name = (opener[1] or "").strip("`'\"") or None
+                name = _quoted_path(opener[1] or "")
+                if declared is not None and not frames and name not in declared:
+                    continue
                 issue(name, message)
                 frames.append(name)
             elif not frames:
@@ -897,12 +954,18 @@ def file_block_spans(text: str, *, incomplete=None, diagnostics=None):
         issue(path, f"Unterminated file fence for {path!r}. Extraction requires complete blocks.")
 
 
-def file_blocks(text: str, *, input_image=None, attachment=None, incomplete=None) -> list[FileBlock]:
-    """Extract and validate the bytes within the parser's complete spans."""
+def file_blocks(
+    text: str, *, input_image=None, attachment=None, incomplete=None, diagnostics=None, declared=None
+) -> list[FileBlock]:
+    """Extract and validate the bytes within the parser's complete spans, for declared paths only when given."""
     if len(text) > MAX_PARSE_CHARS:
         raise ResultFileError(f"The answer is over {MAX_PARSE_CHARS} characters. Request a smaller answer or page it.")
     blocks = []
-    for path, binary, start, stop in file_block_spans(text, incomplete=incomplete):
+    for path, binary, start, stop in file_block_spans(
+        text, incomplete=incomplete, diagnostics=diagnostics, declared=declared
+    ):
+        if declared is not None and path not in declared:
+            continue
         if len(blocks) >= MAX_FILES:
             raise ResultFileError(f"At most {MAX_FILES} files per call.")
         body = text[start:stop]

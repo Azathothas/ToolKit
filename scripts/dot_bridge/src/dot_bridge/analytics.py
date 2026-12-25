@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Any
 
 from filelock import FileLock, Timeout
 
-from . import network
+from . import __version__, network
 from .agent_spec import ERROR_CODES
 from .credits import workspace_credits, workspace_exhausted, workspace_text
 from .errors import FORBIDDEN_MESSAGES, GRPC_NAMES, AsbRpcError, BackendError, BridgeError, ValidationError, redact_text
@@ -70,6 +70,7 @@ DIAGNOSTICS = frozenset(
     {
         "error_stage",
         "error_detail",
+        "refusal_reason",
         "fault_code",
         "legacy_upstream",
         "phase",
@@ -93,6 +94,7 @@ DIAGNOSTICS = frozenset(
 ALLOWED_LEDGER_FIELDS = DIAGNOSTICS | frozenset(
     {
         "ts",
+        "bridge_version",
         *ATTEMPT_GROUPS,
         "metadata_incomplete",
         "client_scope",
@@ -581,6 +583,18 @@ def failure_summary(records):
     }
 
 
+def refusal_reason(exc) -> str:
+    """The bridge function that refused. A code such as validation_error covers many different checks."""
+    reason = "unknown"
+    frame = exc.__traceback__
+    while frame:
+        module = frame.tb_frame.f_globals.get("__name__", "")
+        if module.startswith("dot_bridge."):
+            reason = f"{module.removeprefix('dot_bridge.')}.{frame.tb_frame.f_code.co_name}"
+        frame = frame.tb_next
+    return reason
+
+
 def record_refusal(profile, tool, arguments, exc):
     if tool not in (
         "agent_spawn",
@@ -605,6 +619,7 @@ def record_refusal(profile, tool, arguments, exc):
         correlation_id=secrets.token_hex(12),
         retryable=False,
         error_code=exc.code,
+        refusal_reason=refusal_reason(exc),
     )
     data["suggested_action"] = action_for(data)
     try:
@@ -628,6 +643,8 @@ def _ledger_diagnostic(item, *, emit=True):
             fields[key] = safe_detail(fields[key])
     if fields.get("error_detail") == "<redacted>":
         fields.pop("error_detail")
+    if "refusal_reason" in fields and not re.fullmatch(r"[\w.<>]{1,120}", str(fields["refusal_reason"])):
+        fields.pop("refusal_reason")
     if "suggested_action" in fields:
         fields["suggested_action"] = action_for(item)
     if item.get("prior_attempts"):
@@ -639,15 +656,28 @@ def _ledger_diagnostic(item, *, emit=True):
         refusal = fields.get("error_stage") == "validation"
         log.log(
             logging.DEBUG if refusal else logging.WARNING,
-            "worker %s correlation_id=%s stage=%s code=%s upstream=%s detail=%s",
+            "worker %s correlation_id=%s stage=%s code=%s upstream=%s detail=%s reason=%s",
             "refusal" if refusal else "failure",
             fields.get("correlation_id"),
             fields["error_stage"],
             item.get("error_code"),
             fields.get("upstream"),
             fields.get("error_detail"),
+            fields.get("refusal_reason"),
         )
     return fields
+
+
+HASH_NAMESPACE = b"dot_bridge.usage.v1\x00"
+
+
+def hash_id(value: Any) -> str:
+    """Stable one-way key for an identifier. Empty for a missing one, unchanged for a key from the ledger."""
+    if value is None or value == "":
+        return ""
+    if isinstance(value, str) and re.fullmatch("[0-9a-f]{16}", value):
+        return value
+    return hashlib.sha256(HASH_NAMESPACE + str(value).encode("utf-8", "replace")).hexdigest()[:16]
 
 
 def response_digest(value: str) -> str:
@@ -915,6 +945,7 @@ class AnalyticsLedger:
             "winner": bool(winner and not probe),
             "probe": probe,
             "ts": ts or _utc_now_iso(),
+            "bridge_version": __version__,
             "host": client_family(self.host) if self.host else None,
             "host_version": self.host_version
             if isinstance(self.host_version, str)
@@ -925,10 +956,11 @@ class AnalyticsLedger:
             # A worker's environment mode (none, managed, pc_readonly); never an environment id.
             "environment": environment if environment in ("none", "managed", "pc_readonly") else None,
             "project_id": str(project_id) if project_id else None,
-            "thread_id": str(thread_id) if thread_id else None,
+            # Short one-way hashes. They join rows of one thread without naming it.
+            "thread_id": hash_id(thread_id) or None,
             # The conversation hash of the gateway access log. Never the client's own id.
             "conv": conv if isinstance(conv, str) and re.fullmatch(r"[0-9a-f]{12}", conv) else None,
-            "turn_id": str(turn_id) if turn_id else None,
+            "turn_id": hash_id(turn_id) or None,
             "model": str(model) if model else None,
             "effort": str(effort) if effort else None,
             "service_tier": str(service_tier) if service_tier else None,
