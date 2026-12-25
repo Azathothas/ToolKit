@@ -2686,6 +2686,8 @@ def main(argv: list[str] | None = None) -> int:
             with AsbClient(auth, asb_url=args.asb_url) as asb:
                 if args.replay_action == "status":
                     report = replay.status(pctx.codex_home, asb)
+                    if pools := replay.pool_status(pctx):
+                        report["pools"] = pools
                 else:
                     try:
                         report = replay.resolve(

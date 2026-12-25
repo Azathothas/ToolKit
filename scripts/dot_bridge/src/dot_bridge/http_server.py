@@ -3324,6 +3324,8 @@ def create_http_server(
                             isinstance(cause, _GenerationCancelled)
                             or cause.details.get("reconcile_after")
                             or cause.details.get("operator_action")
+                            # A final refusal of this request names its check. Another writer is not one.
+                            or (cause.code == "conversation_conflict" and cause.reason)
                         )
                     ):
                         exc = cause
@@ -3589,18 +3591,47 @@ def create_http_server(
                         wall_ms=int((time.monotonic() - started) * 1000),
                     )
 
-            def settle(attempt):
+            def settle(attempt, waited):
                 ctx = attempt.member.profile
                 bundle = dispatcher._get_clients(ctx)
                 request = attempt.request
                 request.account_scope = _account_id(bundle, attempt.member)
                 attempt.member.verify_account(request.account_scope)
                 with replay.claim(ctx.codex_home, attempt.receipt_key, expire=False) as prior:
-                    if not prior.data:
-                        raise pool.PoolError("pool_uncertain")
-                    state.bridge.settle_prior(ctx, bundle, request, attempt.principal_id, prior, deadline)
+                    prior.pooled = ctx.name
+                    if not prior.data or prior.data.get("state") == "frontier":
+                        return "unsent"
+                    if prior.data.get("state") == "complete":
+                        return "ended"
+                    return state.bridge.settle_prior(
+                        ctx, bundle, request, attempt.principal_id, prior, deadline, waited
+                    )
 
-            def submit(attempt, resume=False):
+            def attempt_once(attempt, resume=False):
+                """One attempt on one member. An error says what its receipt proves about the turn."""
+                held = []
+                try:
+                    return submit(attempt, resume, held)
+                except (BridgeError, OSError) as exc:
+                    if not held and getattr(exc, "code", None) == "conversation_conflict":
+                        # A live writer owns the receipt, or it is closed. Only what it records can prove anything.
+                        raise
+                    # Without the receipt, a first attempt has sent nothing, and a repeat knows nothing.
+                    saved = held[0].data if held else {"unread": True} if resume else {}
+                    if (saved and not replay.undispatched(saved)) or getattr(exc, "turn_closed", None):
+                        raise
+                    if not isinstance(exc, BridgeError):
+                        error = BridgeError(
+                            "Cannot open the receipt store. This attempt sent nothing. Retry the same request.",
+                            code="server_busy",
+                        )
+                        error.reason, error.retry_after, error.__cause__ = "receipt_store", 1, exc
+                        exc = error
+                    # A rebuild drops the original turn before it prepares the next one.
+                    exc.turn_closed = "dropped" if saved.get("rebuilt") else "unsent"
+                    raise exc from exc.__cause__
+
+            def submit(attempt, resume, held):
                 nonlocal response_id
                 member = attempt.member
                 ctx = member.profile
@@ -3625,10 +3656,14 @@ def create_http_server(
                     log_refusal(False)
                 with ExitStack() as claim:
                     receipt = claim.enter_context(replay.claim(ctx.codex_home, attempt.receipt_key))
+                    held.append(receipt)
                     request.receipt = receipt
-                    receipt.pooled = True
+                    receipt.pooled = member.profile.name
                     member.verify_account(_account_id(bundle, member))
                     self._forget_limited(receipt, request)
+                    if receipt.data.get("state") == "frontier":
+                        # It counts lookups before a submission. Nothing was sent.
+                        receipt.rejected()
                     saved = receipt.data
                     response_id = (not self._limit and saved.get("response_id")) or response_id
                     receipt.response_id = response_id
@@ -3675,7 +3710,11 @@ def create_http_server(
                             resume_only=bool(saved),
                         )
                     except BridgeError as exc:
-                        if not saved and (
+                        if replay.undispatched(receipt.data):
+                            # Nothing of this attempt went out. Free the member for another choice.
+                            held[0] = SimpleNamespace(data=receipt.data)
+                            receipt.rejected()
+                        elif not saved and (
                             getattr(exc, "before_dispatch", False)
                             or (
                                 getattr(exc, "submission", None) == "rejected"
@@ -3695,9 +3734,9 @@ def create_http_server(
                 with router.dispatch(
                     req,
                     principal_id=principal.principal_id,
-                    submit=submit,
+                    submit=attempt_once,
                     compatible=compatible,
-                    reattach=lambda attempt: submit(attempt, True),
+                    reattach=lambda attempt: attempt_once(attempt, True),
                     settle=settle,
                     full_history=not req.previous_response_id,
                     artifact_account=self._artifact_account,
@@ -3708,6 +3747,8 @@ def create_http_server(
                     deadline=deadline,
                 ) as turn:
                     ex = turn.exchange
+                    if turn.restarted:
+                        ex.recovery = "isolated_rebuild"
                     log.update(
                         pool_revision=router.config.revision[:16], pool_index=router.config.members.index(turn.member)
                     )
@@ -4854,7 +4895,12 @@ def create_http_server(
     if pool_config:
         if pool_config.probe and config.worker_environment != "none":
             raise ValidationError("Canaries require environment-free Dot workers.")
-        state.dot_pool = pool.DotPool(pool_config, probe=probe, verify_login=verify_login)
+        state.dot_pool = pool.DotPool(
+            pool_config,
+            probe=probe,
+            verify_login=verify_login,
+            test_limit=lambda member, wait: state.limit_waits.test(member.profile, wait),
+        )
 
     def test_limit(ctx):
         started = time.monotonic()

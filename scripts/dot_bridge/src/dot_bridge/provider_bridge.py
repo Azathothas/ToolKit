@@ -2146,6 +2146,9 @@ class Exchange:
                 self.handle.submit_tool_output(
                     rid, f"The client returned no result for this call ({why}).", success=False
                 )
+            except ThreadNotFoundError:
+                # The service closed this call long ago. A reader that lost its stream waits for it before it attaches.
+                self.handle._driver.close_call(rid)
             except BridgeError:
                 continue
         for cid in [c for c, r in self.binding.calls.items() if r in request_ids]:
@@ -2463,22 +2466,8 @@ class WorkerBridge:
                     effects = (
                         binding.environment != "none" or getattr(handle.session, "environment", NONE).mode != "none"
                     )
-                    # Work with effects may finish. A service that does not answer can come back.
-                    wait = (effects and result.status == "in_progress") or result.outcome == "unreachable"
-                    if self.clock() - binding.orphan_since < (replay.MAX_OUTAGE_S if wait else UNCERTAIN_S):
-                        cause = "is still running" if result.status == "in_progress" else "cannot be verified"
-                        error = prior.prior_error(f"lost its client and {cause}")
-                        error.reason = "prior_request_open"
-                        raise error
-                    # The client moved on. Its next complete request continues from the history.
-                    if effects:
-                        handle._driver.detach()
-                    self._drop_turn(st, binding, over=effects)
-                    binding.orphan = None
-                    if effects:
-                        raise _environment_effects(open_turn=True)
-                    if not whole_history:
-                        raise _no_history()
+                    waited = self.clock() - binding.orphan_since
+                    self._leave_prior(st, binding, prior, result, waited, effects, whole_history)
                 elif handle.status not in TERMINAL_TURN_STATES:
                     handle._driver.detach()
                 st.store.save(binding, required=True)
@@ -2489,21 +2478,45 @@ class WorkerBridge:
             binding.lock.release()
             raise
 
+    def _leave_prior(self, st, binding, prior, result, waited, effects, whole_history, thread=None):
+        """The client went on without an earlier request, and its turn is not known to be over.
+
+        Refuse for a bounded time. Then stop the turn: the next complete request continues from the history."""
+        # Work with effects may finish. A service that does not answer can come back.
+        wait = (effects and result.status == "in_progress") or result.outcome == "unreachable"
+        if waited < (replay.MAX_OUTAGE_S if wait else UNCERTAIN_S):
+            cause = "is still running" if result.status == "in_progress" else "cannot be verified"
+            error = prior.prior_error(f"lost its client and {cause}")
+            error.reason = "prior_request_open"
+            raise error
+        if effects and binding.handle:
+            binding.handle._driver.detach()
+        turn = {"turn_id": result.turn_id or prior.data.get("turn_id")}
+        self._drop_turn(st, binding, over=effects, prior=turn, thread=thread)
+        binding.orphan = None
+        if effects:
+            raise _environment_effects(open_turn=True)
+        if not whole_history:
+            raise _no_history()
+
     @staticmethod
     def _detach_terminal(live, fence):
-        from .affinity import PoolError
-
+        """Stop reading a turn that is over. False: this reader belongs to another turn."""
         if (
             fence["phase"] != "terminal"
             or replay._digest(live.turn_id) != fence["turn_digest"]
             or short_hash(live.session.thread_id, 32) != fence["thread_hash"]
             or live.session.generation != fence["generation"]
         ):
-            raise PoolError("pool_uncertain")
+            return False
         live._driver.detach()
+        return True
 
-    def settle_prior(self, pctx, bundle, req, principal_id, receipt, deadline):
-        """Consume only a verified earlier input prefix on its original pool member."""
+    def settle_prior(self, pctx, bundle, req, principal_id, receipt, deadline, waited):
+        """Close the turn of an earlier request on its original pool member, before this request goes on.
+
+        `unsent`: nothing was submitted. `ended`: the turn is over, and its thread goes on. `dropped`: nobody could
+        prove its end in time, so the gateway stopped it."""
         from .affinity import PoolError
 
         owner = _sha(compact([principal_id, getattr(pctx, "name", None), req.account_scope]))
@@ -2512,9 +2525,9 @@ class WorkerBridge:
             raise PoolError("pool_uncertain")
         st = self.state(pctx, bundle)
         binding = st.store.get(key)
-        if binding and binding.scope != binding_scope(owner, req.agent_name, req.lane):
+        scope = binding_scope(owner, req.agent_name, req.lane)
+        if binding and binding.scope != scope:
             raise PoolError("pool_uncertain")
-        # A changed transport envelope alone must not consume the original retry.
         saved = receipt.data
         prefix = saved.get("prefix") or []
         count = saved.get("prefix_length", len(prefix))
@@ -2522,54 +2535,67 @@ class WorkerBridge:
         hashes = [item_hash(i) for i in req.items]
         extends = count and replay._digest(hashes[:count]) == digest
         if extends:
-            if not any(i.get("role") == "user" for i in req.items[count:]):
-                raise PoolError("pool_replay_required")
-        elif (
-            not hashes
-            or req.items[-1].get("role") != "user"
-            or hashes[-1] == saved.get("last_hash")
-            or hashes[-1] in prefix
-            or (binding and hashes[-1] in binding.prefix)
-        ):
-            raise PoolError("pool_replay_required")
-        if not binding:
-            # Status may record terminal proof before the binding is evicted. A
-            # cached worker can still own the exact old reader after that eviction.
-            receipt.settle(pctx.codex_home, st.pool.asb, deadline)
-            session = st.pool.get(key)
-            if session and session.busy:
-                with session._lock:
-                    live = session._turn
-                if live:
-                    self._detach_terminal(live, receipt.data)
-            return
+            news = any(i.get("role") == "user" or i.get("type") in OUTPUT_TYPES for i in req.items[count:])
+        else:
+            known = {saved.get("last_hash"), *prefix, *(binding.prefix if binding else ())}
+            news = bool(hashes) and req.items[-1].get("role") == "user" and hashes[-1] not in known
+        if not news and waited < UNCERTAIN_S:
+            # A changed envelope alone must not consume the original retry, which can still get its answer.
+            error = receipt.prior_error("has the same input and waits for its own retry")
+            error.reason = "prior_request_open"
+            raise error
+        evicted = binding is None
+        binding = binding or st.store.create(key, "header", scope)
         if not binding.lock.acquire(timeout=min(replay.PRIOR_WAIT_S, max(0, deadline - time.monotonic()))):
             raise receipt.prior_error("still owns the conversation")
         try:
-            receipt.settle(pctx.codex_home, st.pool.asb, deadline)
+            thread = replay.saved_thread(pctx.codex_home, saved)
+            if left := receipt.settle(pctx.codex_home, st.pool.asb, deadline):
+                effects = binding.environment != "none" or self.environment_for(req).mode != "none"
+                stopped = replay.Lookup("admitted", "interrupted", saved.get("turn_id"))
+                try:
+                    self._leave_prior(st, binding, receipt, left, waited, effects, _whole_history(req), thread)
+                except BridgeError as exc:
+                    if exc.reason != "prior_request_open":
+                        exc.turn_closed = "refused"
+                        receipt.retire(stopped)
+                    elif evicted:
+                        st.store.forget(binding)
+                    raise
+                receipt.retire(stopped)
+                return "dropped"
             fence = receipt.data
             if fence["phase"] == "not_admitted":
-                return
-            if binding.generation > fence["generation"] or replay._digest(binding.prefix) not in (
-                fence["prefix_digest"],
-                fence["previous_digest"],
-            ):
-                raise PoolError("pool_uncertain")
+                return "unsent"
+            if evicted:
+                # Status may record terminal proof before the binding is evicted. A
+                # cached worker can still own the exact old reader after that eviction.
+                session = st.pool.get(key)
+                if session and session.busy:
+                    with session._lock:
+                        live = session._turn
+                    if live:
+                        self._detach_terminal(live, fence)
+                return "ended"
             live = binding.live_handle()
-            if live:
-                self._detach_terminal(live, fence)
-            if extends:
+            if live and not self._detach_terminal(live, fence):
+                self._drop_turn(st, binding, over=False)
+                return "dropped"
+            verified = replay._digest(binding.prefix) in (fence["prefix_digest"], fence["previous_digest"])
+            if extends and verified and not fence["undelivered"] and binding.generation <= fence["generation"]:
                 if binding.prefix != hashes[:count]:
                     binding.answer_prefix_start = None
                 binding.prefix = hashes[:count]
             else:
-                # Compacted or edited history uses the normal transcript bootstrap on this member.
+                # Compacted or edited history, or a tool result that the ended turn may never have got, uses the
+                # normal transcript bootstrap on this member.
                 binding.hash_version = 0
             binding.calls = {}
             binding.paused = {}
             binding.handle = None
             binding.last_response_id = None
             st.store.save(binding, required=True)
+            return "ended"
         finally:
             binding.lock.release()
 
@@ -2821,12 +2847,16 @@ class WorkerBridge:
             if live:
                 live._driver.detach()
             self._drop_turn(st, binding, over=True)
-            raise _environment_effects(open_turn=open_turn)
+            error = _environment_effects(open_turn=open_turn)
+            error.turn_closed = "refused"
+            raise error
         if not _whole_history(req):
             self._drop_turn(st, binding, over=over)
             if receipt:
                 receipt.rejected()
-            raise _no_history()
+            error = _no_history()
+            error.turn_closed = "dropped"
+            raise error
         if saved and not receipt.safe:
             error = receipt.blocked()
             error.reason = "prior_turn_unverified"
@@ -2834,7 +2864,7 @@ class WorkerBridge:
         rebuilds = int(saved.get("rebuilt", 0))
         if rebuilds >= MAX_REBUILDS:
             raise _rebuild_limit(rebuilds)
-        self._drop_turn(st, binding, over=over, turn_id=saved.get("turn_id"))
+        self._drop_turn(st, binding, over=over, prior=saved)
         if receipt:
             # The old submission is closed. A crash from here on proves that the new one was not sent.
             receipt.data = {}
@@ -2851,18 +2881,24 @@ class WorkerBridge:
             )
             receipt.recovery = "isolated_rebuild"
 
-    def _drop_turn(self, st, binding, *, over, turn_id=None):
-        """Stop the old turn as far as possible and forget it. The next request starts from its history."""
+    def _drop_turn(self, st, binding, *, over, prior=None, thread=None):
+        """Stop the old turn as far as possible and forget it. The next request starts from its history.
+
+        A receipt (`prior`) without a turn ID lost the reply of its submission. Then stop whatever runs on the thread,
+        and not the turn of an earlier pause."""
         from .upstream import request_deadline
 
         live = binding.live_handle()
-        turn_id = turn_id or binding.paused.get("turn_id")
+        turn_id = (prior or binding.paused).get("turn_id")
         if live:
             _stop_reader(live)
-        elif not over and (session := st.pool.get(binding.worker_key or binding.key)):
+        elif not over:
+            session = st.pool.get(binding.worker_key or binding.key)
+            thread = thread or session and session.thread_id
             try:
                 with request_deadline(time.monotonic() + 2):
-                    st.pool.asb.interrupt_turn(session.thread_id, turn_id=turn_id)
+                    if thread:
+                        st.pool.asb.interrupt_turn(thread, turn_id=turn_id)
             except (BridgeError, OSError) as exc:
                 log.warning("lost turn not interrupted: %s", type(exc).__name__)
         binding.handle = None
@@ -3104,6 +3140,9 @@ class WorkerBridge:
                 if status != "in_progress" or now >= last_check:
                     break
                 check_at = min(time.monotonic() + 5, last_check)
+            if status != "completed" and self._turn_failed(st, live, saved):
+                # The turn ended around a lost tool delivery. Its thread may lack the result.
+                raise TurnLost()
             if status != "completed":
                 calls = live.pending_tool_calls()
                 originals = binding.paused.get("upstream", {})
@@ -3185,6 +3224,8 @@ class WorkerBridge:
             else:
                 binding.answer_prefix_start = None
         binding.prefix = saved["prefix"]
+        # An earlier lost turn may have reset it. The thread of this receipt holds exactly this prefix.
+        binding.hash_version = 2
         st.store.save(binding, required=True)
         receipt.save(**(saved | dict(state="active", phase="admitted", turn_id=turn)))
 

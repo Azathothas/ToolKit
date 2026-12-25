@@ -4016,6 +4016,10 @@ class AsbTurnDriver:
             with self._lock:
                 self._submitting.discard(request_id)
             raise
+        self.close_call(request_id)
+
+    def close_call(self, request_id: str) -> None:
+        """Nobody waits for this tool result any more: the service has it, or it has closed the call."""
         with self._cond:
             self._submitting.discard(request_id)
             if len(self._pending) == 1 and request_id in self._pending:

@@ -1719,7 +1719,7 @@ A local Attach refusal can trigger two waits within 20 seconds. A shorter reques
 Check `rpc_method`, `grpc_status`, `cause_class` and `operator_action` in the access log.
 
 It can redeliver results for verified open calls or rebuild once from a full client transcript.
-Automatic rebuild excludes pooled admissions, abbreviated requests and server-side actions such as managed work.
+Automatic rebuild excludes abbreviated requests and server-side actions such as managed work.
 Check replay_outcome in the access log.
 
 For explicit tool-free title requests, the gateway can return a local title from the first user text in JSON or SSE.
@@ -1763,8 +1763,22 @@ The gateway skips members with a recorded worker block when work can move.
 After dispatch, only a confirmed dot_worker_limit rejection before output permits a switch.
 A started turn stays on its owner. Look for x-dot-bridge-profile-failover set to 1.
 
-Honor Retry-After on 429 or 503. Retry uncertainty on the same member. For pool_replay_required send complete paired
-history within 64 MiB.
+When a limited member is due for a check and another member is free, the gateway sends its own small test turn.
+No client request tests the member.
+
+Honor Retry-After on 429 or 503. After pool_uncertain, retry the same request. For pool_replay_required send complete
+paired history within 64 MiB.
+
+A lost answer blocks only its own conversation. While the member can find the turn, a repeat follows it there.
+If nothing was sent or the turn is over, the conversation goes on at once.
+
+A turn that nobody can verify gets 20 seconds. It gets 15 minutes if the service or the member does not answer.
+Then the gateway interrupts it and starts anew from the full history on a free member.
+The access log shows this as `isolated_rebuild` in replay_outcome.
+
+Work that can change files at the service never starts anew by itself. Its request gets one final 409.
+
+Run `dot_bridge replay status` in the gateway home. It lists each open turn with its member and the next command.
 
 Private SQLite affinity stores hashes, bindings, generations, pending intent and health. Membership changes invalidate
 aliases. Completed retry ownership is separate from the current conversation. Replay leaves that pointer unchanged.

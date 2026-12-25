@@ -4,26 +4,36 @@
 from __future__ import annotations
 
 import copy
+import functools
 import json
 import secrets
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import Future
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from contextvars import copy_context
 from dataclasses import dataclass, replace
 from typing import Any
 
 from filelock import FileLock, Timeout
 
-from . import dot_limits
+from . import dot_limits, replay
 from .affinity import Affinity, Conversation, Intent, PoolError, Route, digest
-from .errors import BridgeError, ProfileIsolationError, ValidationError
+from .errors import BridgeError, ProfileIsolationError, ValidationError, refusal_reason
 from .profiles import Member, PoolConfig
-from .provider_bridge import CALL_TYPES, OUTPUT_TYPES, ProviderRequest, item_hash
+from .provider_bridge import (
+    CALL_TYPES,
+    OUTPUT_TYPES,
+    ProviderRequest,
+    _environment_effects,
+    _whole_history,
+    item_hash,
+)
 
 PROBE_INTERVAL = 420
+# A conversation waits this long for the limit test of its own member. Then it goes to a free one.
+TEST_WAIT_S = 30
 FAILOVER_HEADER = "x-dot-bridge-profile-failover"
 AUTH_FAILURES = {"auth_error", "reauth_required"}
 
@@ -64,7 +74,32 @@ def check_pool_request(headers: Mapping, body: Mapping, *, plane: str = "worker"
         raise ProfileIsolationError("Dot pools cannot override the authorized worker route.")
 
 
+class _Restart(PoolError):
+    """Nothing of the original turn can still run. `how`: see `closed_turn`."""
+
+    def __init__(self, cause: BridgeError | None, how: str):
+        super().__init__("pool_uncertain", retry_after=1)
+        self.cause, self.how = cause, how
+
+
+def closed_turn(exc: BaseException) -> str | None:
+    """What an error proves about the turn of an intent. None: it can still run.
+
+    `unsent`: nothing was submitted, and the conversation is as before. `dropped`: the turn is over or was stopped,
+    and only the history of the client is left. `refused`: as `dropped`, but this request must never run again."""
+    return getattr(exc, "turn_closed", None)
+
+
+def _uncertain(cause: BaseException | None = None) -> PoolError:
+    error = PoolError("pool_uncertain", retry_after=replay.OUTAGE_RETRY_S)
+    if isinstance(cause, BridgeError) and cause.code != "pool_uncertain":
+        error.reason = refusal_reason(cause)
+    return error
+
+
 def _refused(exc: BridgeError) -> bool:
+    if closed_turn(exc):
+        return True
     if getattr(exc, "output_seen", False) is not False:
         return False
     submission = getattr(exc, "submission", None)
@@ -113,27 +148,17 @@ def _prefixes(seed: str, items: Sequence[dict]) -> list[str]:
 
 
 def _portable(req: ProviderRequest) -> bool:
-    """An exact replay must carry both halves of each tool exchange and resolved content."""
-    calls: dict[str, str] = {}
-    seen = set()
+    """An exact replay must carry the call of each tool result and resolved content."""
     # Also bound non-HTTP adapters. Never clip items, tools or context to make a move fit.
     remaining = 64 * 1024 * 1024
     for part in json.JSONEncoder(ensure_ascii=False).iterencode([req.instructions, req.tools, req.items]):
         remaining -= len(part.encode("utf-8"))
         if remaining < 0:
             return False
+    if not _whole_history(req):
+        return False
     for item in req.items:
-        kind = item.get("type")
-        call_id = item.get("call_id")
-        if kind in CALL_TYPES:
-            if not isinstance(call_id, str) or not call_id or call_id in seen:
-                return False
-            calls[call_id] = kind + "_output"
-            seen.add(call_id)
-        elif kind in OUTPUT_TYPES:
-            if not isinstance(call_id, str) or calls.pop(call_id, None) != kind:
-                return False
-        elif kind not in ("message", "reasoning"):
+        if item.get("type") not in ("message", "reasoning", *CALL_TYPES, *OUTPUT_TYPES):
             return False
         for key in ("content", "output"):
             parts = item.get(key)
@@ -144,7 +169,7 @@ def _portable(req: ProviderRequest) -> bool:
                 for p in parts
             ):
                 return False
-    return bool(req.items) and not calls
+    return bool(req.items)
 
 
 def _attempt(member: Member, req: ProviderRequest, scope: str, intent: Intent) -> Attempt:
@@ -166,6 +191,21 @@ def _attempt(member: Member, req: ProviderRequest, scope: str, intent: Intent) -
     )
 
 
+def _after(route: Route, environment: str) -> Route:
+    """The conversation stays on the member of its closed turn."""
+    prior = route.intent
+    return replace(
+        route,
+        intent=None,
+        open_since=0,
+        account=prior.account,
+        binding=prior.binding,
+        environment=environment,
+        pending=(),
+        refused=False,
+    )
+
+
 @dataclass
 class Turn:
     exchange: Any
@@ -174,6 +214,8 @@ class Turn:
     _tip: str
     _replayable: bool
     refusal: dict | None = None
+    # The original turn was lost, and this one starts anew from the history.
+    restarted: bool = False
 
     @property
     def member(self) -> Member:
@@ -213,6 +255,7 @@ class Turn:
         route = replace(
             conv.route,
             intent=None,
+            open_since=0,
             pending=tuple(digest(c) for c in pending),
             replayable=self._replayable and output_items is not None,
         )
@@ -241,6 +284,26 @@ class Turn:
             conv.store.note(self.member.account, success=True)
 
 
+def _restart_once(dispatch):
+    """If the conversation of a request has a turn that is gone, route the request again as a new one."""
+
+    @functools.wraps(dispatch)
+    @contextmanager
+    def route(self, req, **options):
+        how = None
+        with ExitStack() as held:
+            try:
+                turn = held.enter_context(dispatch(self, req, **options))
+            except _Restart as closed:
+                how = closed.how
+            if how:
+                turn = held.enter_context(dispatch(self, req, **options, dropped=how == "dropped"))
+                turn.restarted = how == "dropped"
+            yield turn
+
+    return route
+
+
 @dataclass
 class _Load:
     running: int = 0
@@ -254,6 +317,7 @@ class DotPool:
         *,
         probe: Callable[[Member, dict], ProbeResult] | None = None,
         verify_login: Callable[[Member, dict], str] | None = None,
+        test_limit: Callable[[Member, float], bool] | None = None,
         capacity: int = 8,
         queue_s: float = 1.0,
     ):
@@ -270,6 +334,7 @@ class DotPool:
         self._load = {m.account: _Load() for m in config.members}
         self._sequence = 0
         self._verify_login = verify_login
+        self._test_limit = test_limit
         self._closed = False
         self._checks: set[threading.Event] = set()
         self._login_retry: dict[str, float] = {}
@@ -461,6 +526,7 @@ class DotPool:
         ):
             raise ProfileIsolationError("Dot pools accept only pinned worker routes.")
 
+    @_restart_once
     @contextmanager
     def dispatch(
         self,
@@ -470,7 +536,7 @@ class DotPool:
         submit: Callable[[Attempt], Any],
         compatible: Callable[[Member, ProviderRequest], bool],
         reattach: Callable[[Attempt], Any] | None = None,
-        settle: Callable[[Attempt], None] | None = None,
+        settle: Callable[[Attempt, float], str] | None = None,
         full_history: bool = False,
         artifact_account: str | None = None,
         environment: str = "none",
@@ -478,6 +544,7 @@ class DotPool:
         identity: tuple[str, str] | None = None,
         payload_digest: str | None = None,
         deadline: float | None = None,
+        dropped: bool = False,
     ) -> Iterator[Turn]:
         self._validate(req, principal_id, pinned_profile, environment)
         if self._closed or (deadline is not None and time.monotonic() >= deadline):
@@ -517,6 +584,7 @@ class DotPool:
             artifact_account,
         )
         outputs = [digest(i.get("call_id")) for i in req.items if i.get("type") in OUTPUT_TYPES]
+        whole = full_history is True and _whole_history(req)
         with self._store.lock(
             scope=scope,
             fingerprint=fingerprint if identity else None,
@@ -526,6 +594,7 @@ class DotPool:
             prefixes=tips,
             outputs=outputs,
             fallback=digest("one", fingerprint),
+            whole=whole,
             deadline=deadline,
         ) as conv:
             if isinstance(conv, Intent):
@@ -537,12 +606,22 @@ class DotPool:
                 ):
                     raise ProfileIsolationError("Invalid receipt owner.")
                 attempt = replace(_attempt(owner, req, seed, conv), completed=not conv.resume_only)
-                exchange = self._recover(reattach, attempt)
+                try:
+                    exchange = self._recover(reattach, attempt)
+                except _Restart as closed:
+                    if closed.how == "refused" or not whole:
+                        raise closed.cause from None
+                    self._store.forget(scope, fingerprint)
+                    raise
                 if exchange is None:
                     raise PoolError("pool_uncertain")
                 yield Turn(exchange, attempt, None, "", False)
                 return
             route = conv.route
+            anew = whole and not previous and environment == "none"
+            if dropped and anew and not route.intent and conv.prefix in tips:
+                # Only the history is left of this request, so any member can take it.
+                route, conv.response, conv.prefix = Route(self.config.revision), "", ""
             if route.account and route.environment != environment:
                 raise ProfileIsolationError("A pooled conversation cannot change its worker environment.")
             if route.account and artifact_account is not None and route.account != artifact_account:
@@ -550,33 +629,24 @@ class DotPool:
             advancing = bool(route.intent and route.intent.fingerprint != fingerprint)
             if advancing:
                 prior = route.intent
-                member = next((m for m in self.config.members if m.account == prior.account), None)
-                if (
-                    not settle
-                    or not member
-                    or not prior.keyed
-                    or prior.receipt_key != digest(seed, prior.account, explicit, prior.fingerprint)
-                ):
-                    raise PoolError("pool_uncertain")
-                if artifact_account not in (None, member.account):
+                if artifact_account not in (None, prior.account):
                     raise ProfileIsolationError("A pooled conversation cannot use another account's artifacts.")
                 if previous or not full_history:
                     raise PoolError("pool_replay_required")
                 # Still holding the scoped conversation lock. Commit the historical pointer
                 # and clear the old pause atomically, before creating a different intent.
-                settle(_attempt(member, req, seed, prior))
-                route = replace(
-                    route,
-                    intent=None,
-                    account=prior.account,
-                    binding=prior.binding,
-                    environment=environment,
-                    pending=(),
-                    refused=False,
-                )
-                conv.save(route, response="", completed=prior)
+                try:
+                    how = self._settle(settle, req, digest(scope, route.revision), prior, route.open_since)
+                except _Restart as closed:
+                    self._reopen(conv, route, closed, anew, environment, advancing=True)
+                except BridgeError as exc:
+                    self._still_open(conv, route, exc, anew, environment, advancing=True)
+                if how != "ended" or route.revision != self.config.revision:
+                    self._reopen(conv, route, _Restart(None, how), anew, environment, advancing=True)
+                route = _after(route, environment)
+                conv.save(route, response="", completed=prior if prior.keyed else None)
             matched = bool(conv.prefix and conv.prefix in tips)
-            if not previous and not matched and set(outputs).intersection(route.pending):
+            if not previous and not matched and not whole and set(outputs).intersection(route.pending):
                 raise PoolError("pool_replay_required")
             complete = full_history is True and not previous and (not conv.prefix or (matched and route.replayable))
             if route.revision != self.config.revision:
@@ -620,6 +690,11 @@ class DotPool:
                 if owner and owner not in skipped and not route.intent:
                     current = next(m for m in self.config.members if m.account == owner)
                     evidence = dot_limits.health(current.profile.codex_home)
+                    testable = evidence.get("probe_due") or evidence.get("probe_owner")
+                    if testable and self._spare(current, compatible, req):
+                        # The small test turn of the gateway decides about this member, not the request.
+                        self._test_limit(current, TEST_WAIT_S)
+                        evidence = dot_limits.health(current.profile.codex_home)
                     if dot_limits.blocked(evidence):
                         if not can_move or not _portable(req):
                             raise dot_limits.refusal(evidence)
@@ -637,12 +712,18 @@ class DotPool:
                     raise ProfileIsolationError("Unknown artifact owner.")
                 if not route.intent:
                     ready = []
+                    due = []
                     for m in candidates:
                         evidence = dot_limits.health(m.profile.codex_home)
                         if dot_limits.blocked(evidence):
                             limited.append(evidence)
                         elif compatible(m, copy.deepcopy(req)) is True:
                             ready.append(m)
+                            if evidence.get("probe_due"):
+                                due.append(m)
+                    if self._test_limit and due and any(m not in due and self._signed_in(m) for m in ready):
+                        # Another member is free, so the small test turn decides about a due one.
+                        ready = [m for m in ready if m not in due or self._test_limit(m, 0)]
                     if not ready and limited:
                         raise dot_limits.refusal(min(limited, key=lambda r: r["retry_after"]))
                     if limited:
@@ -663,9 +744,14 @@ class DotPool:
                     if advancing:
                         attempt.request.full_history = True
                     if route.intent:
-                        exchange = self._recover(reattach, attempt)
+                        try:
+                            exchange = self._recover(reattach, attempt)
+                        except _Restart as closed:
+                            self._reopen(conv, route, closed, anew, environment)
+                        except PoolError as exc:
+                            self._still_open(conv, route, exc, anew, environment)
                     else:
-                        conv.save(replace(route, intent=intent))
+                        conv.save(replace(route, intent=intent, open_since=0))
                         if self._closed or (deadline is not None and time.monotonic() >= deadline):
                             conv.save(route)
                             raise PoolError()
@@ -699,6 +785,9 @@ class DotPool:
                                 raise PoolError("pool_replay_required") from None
                             failover = True
                             continue
+                        except _Restart as closed:
+                            # The reply was lost, and the member then proved that nothing runs.
+                            self._reopen(conv, replace(route, intent=intent), closed, anew, environment)
                         except BridgeError as exc:
                             if _refused(exc):
                                 conv.save(route)
@@ -714,6 +803,7 @@ class DotPool:
                                 environment=environment,
                                 intent=intent,
                                 refused=False,
+                                open_since=0,
                             )
                         )
                     except BaseException:
@@ -722,6 +812,25 @@ class DotPool:
                         raise
                     yield Turn(exchange, attempt, conv, tip, replayable, limited[0] if limited else None)
                     return
+
+    @staticmethod
+    def _signed_in(member: Member) -> bool:
+        """An account without a login has no evidence. It takes no request."""
+        return bool(dot_limits.member_evidence(member.profile.codex_home))
+
+    def _spare(self, owner: Member, compatible, req: ProviderRequest) -> bool:
+        """Another member is free, so nobody has to try the owner with a real request."""
+
+        def free(m):
+            evidence = dot_limits.health(m.profile.codex_home)
+            return self._signed_in(m) and not (
+                dot_limits.blocked(evidence)
+                or evidence.get("probe_due")
+                or self._store.health(m.account).quarantined
+                or compatible(m, copy.deepcopy(req)) is not True
+            )
+
+        return bool(self._test_limit) and any(free(m) for m in self.config.members if m != owner)
 
     def _submit(
         self, submit: Callable[[Attempt], Any], reattach: Callable[[Attempt], Any] | None, attempt: Attempt
@@ -750,9 +859,60 @@ class DotPool:
             raise PoolError("pool_uncertain")
         try:
             return reattach(attempt)
-        except (BridgeError, OSError):
+        except (BridgeError, OSError) as exc:
+            if how := closed_turn(exc):
+                raise _Restart(exc, how) from None
             # A refusal during lookup says nothing about the original submission.
-            raise PoolError("pool_uncertain") from None
+            raise _uncertain(exc) from None
+
+    def _settle(self, settle, req: ProviderRequest, issuer: str, prior: Intent, since: float) -> str:
+        """Ask the member of an earlier request about its turn: `unsent`, `ended` or `dropped`."""
+        member = next((m for m in self.config.members if m.account == prior.account), None)
+        if not settle or not member:
+            raise _uncertain()
+        try:
+            return settle(_attempt(member, req, issuer, prior), time.time() - since if since else 0)
+        except OSError:
+            raise _uncertain() from None
+
+    def _still_open(self, conv, route, exc, anew, environment, *, advancing=False):
+        """Nobody can say how the original turn stands. Refuse, but not for ever: always raises."""
+        cause = exc.__context__ if exc.code == "pool_uncertain" else exc
+        # The bridge counts its own time for a turn that it can ask about.
+        counted = isinstance(cause, BridgeError) and (
+            cause.details.get("reconcile_after") or cause.details.get("operator_action") or cause.reason
+        )
+        # Another process owns the receipt while it works on the request. Its lock ends with it.
+        owned = getattr(cause, "code", None) == "conversation_conflict"
+        if not route.open_since:
+            conv.save(replace(route, open_since=time.time()))
+        elif not counted and not owned and time.time() - route.open_since >= replay.MAX_OUTAGE_S:
+            closed = _Restart(None, "dropped")
+            if environment != "none":
+                closed = _Restart(_environment_effects(open_turn=True), "refused")
+            self._reopen(conv, route, closed, anew, environment, advancing=advancing)
+        raise exc if counted or exc.code == "pool_uncertain" else _uncertain(exc) from None
+
+    def _reopen(self, conv, route, closed: _Restart, anew, environment, *, advancing=False):
+        """Forget a turn that cannot run any more, and dispatch the request again if it may run: always raises."""
+        prior, how = route.intent, closed.how
+        if how == "unsent":
+            conv.save(replace(route, intent=None, open_since=0))
+            raise closed
+        if how == "refused" and not advancing and not prior.keyed:
+            # Only the intent can recognize an equal repeat. The next message closes it.
+            raise closed.cause
+        # An equal repeat of a request that another one replaced, or that may have effects, must not run again.
+        pointer = prior if prior.keyed and (advancing or how == "refused") else None
+        fresh = anew and how != "refused"
+        conv.save(
+            Route(self.config.revision) if fresh else _after(route, environment),
+            response="",
+            prefix="" if fresh else None,
+            completed=pointer,
+            resume_only=how == "refused",
+        )
+        raise closed if fresh else closed.cause or PoolError("pool_replay_required")
 
     def reauthenticated(self, member: Member, account_id: str) -> None:
         """Operator event after a successful sign-in, never a request setting."""
