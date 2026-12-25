@@ -54,7 +54,7 @@ QUEUE_TIMEOUT_DEFAULT_S = 300
 # A managed tool loop runs much longer than a text answer (QA round 3: slow turns died at 240 s).
 MANAGED_TIMEOUT_DEFAULT_S = 900
 SPAWN_TIMEOUT_MAX_S = 1800
-TIMEOUT_DESCRIPTION = "Seconds the model may work."
+TIMEOUT_DESCRIPTION = "Seconds from admission."
 TURN_CLOCK = (
     "The timeout starts at admission or after staging, whichever comes later. "
     "It sets an approximate limit on model time. Cancellation and cleanup can take longer."
@@ -368,9 +368,12 @@ SPAWN_RULE = (
 
 
 def spawn_description() -> str:
+    from .worker_plane import fork_concurrency
+
     return (
         f"Start a worker ({'+'.join(SOLO_INPUTS)}) or a batch ({BATCH_INPUT}, named <first assignment>-batch). "
-        "Spends Dot credits. After a lost reply repeat it with the same request_key"
+        f"Spends Dot credits. Limits: {MAX_ASSIGNMENTS} per spawn, {MAX_RUNNING_WORKERS} running per session, "
+        f"{fork_concurrency()} starting per profile"
     )
 
 
@@ -385,12 +388,12 @@ def client_platform() -> str:
 
 
 TURN_RULE = "Turn numbers count across the batch."
-SEND_DESCRIPTION = "Send a worker or batch its next message"
+SEND_DESCRIPTION = "Send a worker or batch its next turn"
 LIST_DESCRIPTION = "List your workers and unread answers"
 
 
 WAIT_PREVIEW_CHARS = 160
-WAIT_TEXT_DESCRIPTION = "false: UTF-8 total_bytes."
+WAIT_TEXT_DESCRIPTION = "false: only UTF-8 total_bytes."
 
 
 def wait_description() -> str:
@@ -534,7 +537,7 @@ QUESTION_RULE = (
     + "\n"
     + client_platform()
 )
-_RESULT_OPTIONS = "Read an answer again or save its files. A long one has pages. "
+_RESULT_OPTIONS = "Read the answer of a turn, batch or member again, or save its files. A long one has pages. "
 RESULT_DESCRIPTION = _RESULT_OPTIONS + "Check eof"
 REMOTE_RESULT_DESCRIPTION = _RESULT_OPTIONS + "Check eof. file_output_disabled? extract_files returns the content"
 ADOPT_DESCRIPTION = "Take over a worker whose session ended"

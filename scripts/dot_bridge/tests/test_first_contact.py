@@ -190,9 +190,19 @@ def test_the_status_says_who_answers_on_the_port(tmp_path, monkeypatch):
 
 
 NEEDED = {
-    "agent_spawn": ("force", "request_key", "expect_input", "outputs", "require_fresh", "ephemeral"),
+    "agent_spawn": ("force", "request_key", "outputs", "require_fresh", "ephemeral"),
     "agent_send": ("interrupt", "steer"),
-    "agent_result": ("expected_generation_id", "ack", "turn", "offset", "save_to", "extract_files", "dest"),
+    "agent_wait": ("include_text",),
+    "agent_result": (
+        "expected_generation_id",
+        "last_completed",
+        "ack",
+        "turn",
+        "offset",
+        "save_to",
+        "extract_files",
+        "dest",
+    ),
     "agent_close": ("discard_unread",),
 }
 

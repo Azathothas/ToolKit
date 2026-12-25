@@ -37,13 +37,13 @@ def test_result_switches_and_budget():
             continue
         assert len(json.dumps({"tools": tools}).encode()) < 8192, mode
         result = next(t for t in tools if t["name"] == "agent_result")
-        description = result["description"]
-        for word in ("last_completed", "finished", "last_successful", "member", "all", "batch", "ack", "delivery"):
+        description, fields = result["description"], result["inputSchema"]["properties"]
+        for word in ("turn", "member", "batch", "pages", "eof"):
             assert word in description, mode
-        if "save_to" in result["inputSchema"]["properties"]:
-            assert "full_answer" in description and "page_only" in description
-            if "file_output_disabled" not in description:
-                assert "eof" in description
+        assert "finished" in fields["last_completed"]["description"] and "last_successful" in fields
+        assert "read" in fields["ack"]["description"] and "next_offset" in fields["offset"]["description"]
+        if "save_to" in fields:
+            assert "answer" in fields["save_to"]["description"]
         caps = next(t for t in tools if t["name"] == "agent_capabilities")
         assert "refresh=true" in caps["description"]
 

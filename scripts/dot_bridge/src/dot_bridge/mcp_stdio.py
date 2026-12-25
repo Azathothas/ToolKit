@@ -454,7 +454,7 @@ def advertisements(specs, *, http: bool, workspace: bool, remote_files: bool, su
                 if field == INLINE_FILE:
                     # Every part but resource is text. The bytes say more in the descriptions.
                     return {
-                        **field,
+                        "type": "object",
                         "properties": {k: {} if k != "resource" else v for k, v in field["properties"].items()},
                     }
                 if "anyOf" in field:
