@@ -1,0 +1,116 @@
+"""tools/kit_pins.py: one command moves one pin, and what ran before stays accepted."""
+
+import importlib.util
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from dot_bridge.guest_kit import release_cache, verify
+
+HERE = Path(verify.__file__).parents[3]
+NEXT = {
+    "podnet": "a1" * 32,
+    "linux": "b2" * 32,
+    "passt": "c3" * 32,
+    "disk": "d4" * 32,
+    "podportal": "e5" * 32,
+    "smp": "a7" * 32,
+    "one": "b8" * 32,
+}
+
+
+@pytest.fixture
+def tree(tmp_path, monkeypatch):
+    """A copy of the files of the pins with a history, and a release for each program."""
+    if not shutil.which("git"):
+        pytest.skip("needs git")
+    for name in ("src/dot_bridge/guest_kit/pins.env", "cloud_worker/pins.tsv", "tools/kit_pins.py"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(HERE / name, tmp_path / name)
+    (tmp_path / "src/dot_bridge/guest_kit/vm").mkdir()
+    for name in ("kit.pin", "alt.pin", "setup.bash"):
+        shutil.copy(HERE / "src/dot_bridge/guest_kit/vm" / name, tmp_path / "src/dot_bridge/guest_kit/vm" / name)
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "core.autocrlf=false"]
+    for words in (["init", "-q"], ["add", "-A"], ["commit", "-q", "--no-verify", "-m", "before"]):
+        subprocess.run([*git, *words], cwd=tmp_path, check=True)
+    spec = importlib.util.spec_from_file_location("kit_pins", tmp_path / "tools/kit_pins.py")
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    files = {
+        tool.ROUTER: "podnet",
+        tool.RELAY: "podportal",
+        "uml-smp-linux": "smp",
+        "uml-linux": "one",
+        **dict(zip(tool.DISK.values(), ("linux", "passt", "disk"), strict=False)),
+    }
+
+    def fetch(url):
+        if url.startswith("https://api.github.com/"):
+            return json.dumps({"assets": [{"id": 77, "name": tool.ROUTER}]})
+        assert url.endswith("/NEXT/SHA256SUMS")
+        rest = {name: "f6" * 32 for name in tool.DISK.values()}
+        return "".join(f"{d}  {n}\n" for n, d in {**rest, **{n: NEXT[k] for n, k in files.items()}}.items())
+
+    monkeypatch.setattr(tool, "fetch", fetch)
+    pins = tmp_path / "src/dot_bridge/guest_kit/pins.env"
+
+    def read():
+        rows = (line.split()[0] for line in pins.read_text().splitlines() if not line.startswith("#"))
+        return dict(row.split("=", 1) for row in rows)
+
+    tool.pins_now = read
+    return tool
+
+
+def test_the_committed_pins_are_those_of_the_committed_files(tree):
+    before = tree.pins_now()
+    tree.settle()
+    assert tree.pins_now() == before == verify.read_pins()
+
+
+def test_a_new_router_is_one_command_and_the_one_before_is_the_fallback(tree):
+    before = tree.pins_now()
+    tree.podnet("NEXT")
+    tree.settle()
+    tree.settle()  # Again before a commit: nothing piles up.
+    now, manifest = tree.pins_now(), tree.KIT_PIN.read_text()
+    current, _, previous, _ = sources = release_cache.router_sources(manifest)
+    assert current[0] == now["PIN_PODNET"] == NEXT["podnet"] and "/NEXT/" in current[1]
+    assert previous[0] == now["PIN_PODNET_PREVIOUS"] == before["PIN_PODNET"] and len(sources) == 4
+    assert verify.accepted(now, "PODNET") == {NEXT["podnet"]} | verify.accepted(before, "PODNET")
+    assert verify.accepted(now, "KIT_PIN") > verify.accepted(before, "KIT_PIN")
+    assert len(now) == len(before) + 2 and "NEXT" in tree.PINS.read_text()
+    tree.podnet("NEXT")
+    tree.settle()
+    assert tree.pins_now() == now
+
+
+def test_a_new_disk_and_a_new_relay(tree):
+    before = tree.pins_now()
+    tree.podos("NEXT")
+    tree.settle()
+    now = tree.pins_now()
+    for name, key in (("LINUX", "linux"), ("PASST", "passt")):
+        assert now["PIN_" + name] == NEXT[key] and now[f"PIN_{name}_PREVIOUS"] == before["PIN_" + name]
+        assert verify.accepted(now, name) == {NEXT[key]} | verify.accepted(before, name)
+    assert f"file=root.ext4.zst {NEXT['disk']} ubuntu-vm-amd64.ext4.zst PinnedSha256" in tree.KIT_PIN.read_text()
+    tree.engines("NEXT")
+    for path in (tree.KIT_PIN, tree.ALT_PIN):
+        rows = [line.split() for line in path.read_text().splitlines() if line.startswith("alt=")]
+        found = {name.partition("=")[2]: (digest, url) for name, file, digest, url, _ in rows if file == "linux"}
+        assert found["smp"] == (NEXT["smp"], f"{tree.GITHUB}/podos/releases/download/NEXT/uml-smp-linux")
+        assert found["one"][0] == NEXT["one"] and len(rows) == 5
+    tree.podportal("NEXT")
+    row = next(line for line in tree.TOOLS.read_text().splitlines() if line.startswith("podportal\t")).split("\t")
+    assert row[3] == "PINNED_SHA256=" + NEXT["podportal"] and row[4:] == ["bin", "-", "always"]
+
+
+def test_a_release_without_the_file_changes_nothing(tree, monkeypatch):
+    monkeypatch.setattr(tree, "fetch", lambda url: "a" * 64 + "  another\n")
+    before = tree.pins_now()
+    with pytest.raises(SystemExit, match="has no podnet"):
+        tree.podnet("NEXT")
+    assert tree.pins_now() == before

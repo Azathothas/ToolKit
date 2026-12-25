@@ -38,19 +38,17 @@ def releases(manifest):
     return entries
 
 
-PODNET_URL = "https://github.com/PodUtils/podnet/releases/download/v0.4.0-beta.29/podnet-x86_64-unknown-linux-musl"
-PODNET_ALTERNATE = "https://api.github.com/repos/PodUtils/podnet/releases/assets/930898312"
-# The previous router stays a pinned source: the bake takes it only when both places of the current one fail.
-PODNET_PREVIOUS_URL = (
-    "https://github.com/Azathothas/ToolKit/releases/download/dbr-guest-deps-20261219/podnet-x86_64-unknown-linux-musl"
-)
-PODNET_PREVIOUS_ALTERNATE = "https://api.github.com/repos/Azathothas/ToolKit/releases/assets/904398448"
-# Manifest line, and the one address it may name, in the order in which the bake tries them.
+# The lines of a manifest for the router, in the order in which the bake tries them, and what each may name. The digest
+# in the manifest says which file it is, and the pins say which manifest. The previous router stays a pinned source: the
+# bake takes it only when both places of the current one fail.
+REPOSITORY = r"(?:PodUtils/podnet|Azathothas/ToolKit)/releases"
+RELEASE = rf"https://github\.com/{REPOSITORY}/download/[\w.-]+/podnet-x86_64-unknown-linux-musl"
+ASSET = rf"https://api\.github\.com/repos/{REPOSITORY}/assets/\d+"
 ROUTER_SOURCES = {
-    "podnet": PODNET_URL,
-    "podnet-alt": PODNET_ALTERNATE,
-    "podnet-previous": PODNET_PREVIOUS_URL,
-    "podnet-previous-alt": PODNET_PREVIOUS_ALTERNATE,
+    "podnet": RELEASE,
+    "podnet-alt": ASSET,
+    "podnet-previous": RELEASE,
+    "podnet-previous-alt": ASSET,
 }
 
 
@@ -103,7 +101,7 @@ def router_sources(manifest):
     if len(found) != len(lines) or found.keys() - ROUTER_SOURCES.keys():
         raise ValueError("invalid podnet manifest entry")
     sources, digest = [], None
-    for name, address in ROUTER_SOURCES.items():
+    for name, pattern in ROUTER_SOURCES.items():
         if name not in found:
             if not name.endswith("-alt"):
                 digest = None
@@ -113,9 +111,9 @@ def router_sources(manifest):
             if len(fields) != 2 or not re.fullmatch("[a-f0-9]{64}", fields[0]):
                 raise ValueError("invalid podnet manifest entry")
             digest = fields.pop(0)
-        if digest is None or fields != [address]:
+        if digest is None or len(fields) != 1 or not re.fullmatch(pattern, fields[0]):
             raise ValueError("invalid podnet release")
-        sources.append((digest, address))
+        sources.append((digest, fields[0]))
     return sources
 
 

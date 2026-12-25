@@ -19,13 +19,9 @@ def read_pins():
 
 
 def accepted(pins, key):
-    values = {pins["PIN_" + key]}
-    # A snapshot baked before the current pin holds the previous router.
-    if key in {"SETUP_SH", "KIT_PIN", "PODNET"} and "PIN_" + key + "_PREVIOUS" in pins:
-        values.add(pins["PIN_" + key + "_PREVIOUS"])
-    if key in {"SETUP_SH", "KIT_PIN"}:
-        values.update(value for name, value in pins.items() if name.startswith("PIN_" + key + "_PACKAGED_"))
-    return values
+    """The current pin, and those before it: a snapshot that was baked earlier holds them."""
+    older = ("PIN_" + key + "_PREVIOUS", "PIN_" + key + "_PACKAGED_V")
+    return {pins["PIN_" + key], *(value for name, value in pins.items() if name.startswith(older))}
 
 
 def verify(path, expected):

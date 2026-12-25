@@ -141,9 +141,10 @@ def install(path, data):
     return True
 
 
-# The guest's link ends at the router outside. When the router starts again, the guest stays without a network until the
-# link goes down and up, and with vec=0 its kernel does not even say that the other end is gone. So the installer writes
-# a file into the seed when the new router serves (rejoin in setup.sh), and this looks at it each second.
+# The guest's link ends at the router outside. When the router starts again, a guest with an older kernel stays without
+# a network until the link goes down and up, and with vec=0 its kernel does not even say that the other end is gone. So
+# the installer writes a file into the seed when the new router serves (rejoin in setup.sh), and this looks at it each
+# second. The kernels after vm-20261225-dac5838 (mark b10c63f1) connect the link again by themselves.
 LINK_PROGRAM = b"""#!/bin/bash
 link=eth0 seed=/run/dot-bridge-seed router=
 mkdir -p "$seed"
@@ -170,12 +171,27 @@ WantedBy=multi-user.target
 """
 
 
+def rejoins(release, version):
+    """Does this kernel connect the link again by itself when the router outside has started again?"""
+    number = tuple(int(part) for part in re.match(r"(\d+)\.(\d+)", release).groups())
+    return number >= (7, 4) and "b10c63f1" not in version
+
+
 def follow_router(engine):
-    """Installed once, or when it changed. After that it belongs to the guest's user, who may disable it."""
+    """Installed once, or when it changed. After that it belongs to the guest's user, who may disable it. A guest whose
+    disk got a newer kernel does not need it any more."""
     if engine == "qemu":
         return
-    program = install(Path("/usr/local/lib/dot-bridge-link"), LINK_PROGRAM)
-    if install(Path("/etc/systemd/system/dot-bridge-link.service"), LINK_UNIT) or program:
+    program, unit = Path("/usr/local/lib/dot-bridge-link"), Path("/etc/systemd/system/dot-bridge-link.service")
+    if rejoins(os.uname().release, os.uname().version):
+        if unit.exists():
+            subprocess.run(["systemctl", "disable", "--now", unit.name], check=False)
+            for path in (unit, program):
+                path.unlink(missing_ok=True)
+            subprocess.run(["systemctl", "daemon-reload"], check=False)
+        return
+    changed = install(program, LINK_PROGRAM)
+    if install(unit, LINK_UNIT) or changed:
         subprocess.run(["systemctl", "daemon-reload"], check=False)
         subprocess.run(["systemctl", "enable", "dot-bridge-link.service"], check=False)
         subprocess.run(["systemctl", "restart", "dot-bridge-link.service"], check=False)
@@ -219,8 +235,8 @@ def main():
         b"KbdInteractiveAuthentication no\nGatewayPorts no\n"
         # A dead session gives its forwarded port back. With 10 s in place of 15, idle connections of some clients end.
         b"ClientAliveInterval 15\nClientAliveCountMax 2\n"
-        # Many logins at the same moment, as on a machine without a guest (cloud_worker/lease-sshd.conf).
-        b"MaxStartups 100\nMaxSessions 100\n",
+        # Many logins at the same moment. One that waits takes about 1.2 MB of the guest until it has logged in.
+        b"MaxStartups 200\nMaxSessions 100\n",
     )
     if changed or first:
         subprocess.run(["/usr/sbin/sshd", "-t"], check=first)

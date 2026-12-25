@@ -112,6 +112,7 @@ def test_an_upload_to_a_machine_that_stands_still_is_not_cut_by_a_relay_that_nev
                 left -= len(payload)
             if opcode == 9:
                 sock.sendall(frame(10, payload))
+        pipe.end.set()  # ssh was at its end.
         sock.sendall(frame(2, b"done") + frame(8, b""))
 
     sink, pipe = io.BytesIO(), Pipe(b"".join(chunks)) if size == 20 else Pipe(*chunks)
@@ -146,12 +147,13 @@ def test_a_machine_that_stands_still_keeps_its_session(peer, quick, size):
                 got.update(payload)
                 left -= len(payload)
                 sock.sendall(frame(9, b"alive"))  # Reading 40 MB takes a while on a busy PC.
+        pipe.end.set()  # ssh was at its end.
         sock.sendall(frame(2, b"done") + frame(8, b""))
         while read_frame(sock)[0] != 8:  # The answers to our pings. Closing before them would cut off the end.
             pass
 
-    sink = io.BytesIO()
-    ended, result = pumped(quick(peer(session).port), Pipe(*[chunk] * 40), sink, stall + 25)
+    sink, pipe = io.BytesIO(), Pipe(*[chunk] * 40)
+    ended, result = pumped(quick(peer(session).port), pipe, sink, stall + 25)
     assert ended and sink.getvalue() == b"done" and result == [None]
     assert got.hexdigest() == hashlib.sha256(chunk * 40).hexdigest()
 
@@ -190,6 +192,23 @@ def test_the_end_of_the_ssh_client_ends_the_proxy(peer, quick, answers):
         stdin.end.set()
         ended, result = pumped(quick(peer(session).port), stdin, io.BytesIO(), 10)
         assert ended and result == [None]
+
+
+@pytest.mark.parametrize("ends", ["never", "a moment later"])
+def test_a_normal_close_before_ssh_has_ended_is_a_lost_connection(peer, quick, ends):
+    """The relay says 1000 also to a client that it takes for dead, for example after this PC slept."""
+
+    def session(peer, sock):
+        read_frame(sock)
+        sock.sendall(frame(8, b"\x03\xe8"))
+        peer.stop.wait(30)
+
+    stdin = Pipe(b"typed")
+    if ends != "never":
+        threading.Timer(0.3, stdin.end.set).start()  # A login that the server refused: ssh ends right after it.
+    ended, result = pumped(quick(peer(session).port), stdin, io.BytesIO(), 10)
+    stdin.end.set()
+    assert ended and result == ["the lease ended the connection before ssh did" if ends == "never" else None]
 
 
 def test_a_redirect_never_receives_the_lease_token(peer, quick):

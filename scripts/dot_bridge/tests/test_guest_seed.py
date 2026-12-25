@@ -38,13 +38,16 @@ def test_the_kernel_the_disk_and_the_lists_of_the_kit_are_of_one_release():
     assert digests["passt"] == pins["PIN_PASST"] and digests["linux"] == pins["PIN_LINUX"]
 
 
-@pytest.mark.parametrize("baked, words", [("now", ""), ("same kernel", ""), ("before", "uml_patch=0")])
+@pytest.mark.parametrize(
+    "baked, words", [("now", ""), ("same kernel", ""), ("the kernel before", ""), ("before", "uml_patch=0")]
+)
 def test_only_a_container_that_was_baked_before_gets_the_word_for_the_old_kernel(folders, baked, words):
     data = (VM / "kit.pin").read_bytes()
     if baked == "same kernel":
         data = data.replace(b" PinnedSha256", b"")  # A manifest that differs elsewhere, as after a new router pin.
-    elif baked == "before":
-        data = re.sub(rb"(?m)^file=linux \w+", b"file=linux " + b"1" * 64, data)
+    elif baked != "now":
+        digest = "1" * 64 if baked == "before" else verify.read_pins()["PIN_LINUX_PREVIOUS"]
+        data = re.sub(rb"(?m)^file=linux \w+", b"file=linux " + digest.encode(), data)
     (folders.inbox / "kit.pin").write_bytes(data)
     assert guest_up.kernel_arguments() == words
 
@@ -81,7 +84,9 @@ def test_the_certificate_of_the_proxy_is_there_before_the_first_boot(folders, mo
 
 def test_a_guest_of_the_release_before_keeps_its_network_program():
     pins = verify.read_pins()
-    assert endpoint.passt_digests(pins) == {pins["PIN_PASST"], pins["PIN_PASST_PREVIOUS"]}
+    older = {pins["PIN_PASST_PREVIOUS"], pins["PIN_PASST_PACKAGED_V1"]}
+    assert endpoint.passt_digests(pins) == {pins["PIN_PASST"]} | older == verify.accepted(pins, "PASST")
+    assert "176b2aa3b46f7ff801189a9f696b416983bd09c132fd81b26e7e05593b977f1a" in older  # PinnedSha256
     assert endpoint.passt_digests({"PIN_PASST": "a"}) == {"a"}  # The pins of a kit that has no older one.
 
 

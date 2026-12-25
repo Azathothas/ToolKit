@@ -13,7 +13,7 @@ clean, and have room for that many group descriptors. No journal outside it, no 
 Beside it in the archive: `linux`, `passt`, and the kernel's `linux.modules.builtin` and `linux.modules.builtin.modinfo` if there are any.
 
 **The kernel** of the release (Linux 7.4) gets `rw rootflags=barrier=0 hostfs.seed=DIR hostfs.content=DIR hostfs.drive=DIR` and starts
-`/sbin/init`; each share is a full path without a link in it. `vec=0` at the network device stays until the next release (podos T-234). The
+`/sbin/init`; each share is a full path without a link in it. The
 older kernels of `alt.pin` do not know shares by name, and an image of version 1 knows only its own words. There the line is
 `root=/dev/ubda rw rootflags=noinit_itable,barrier=0 hostfs=DIR dot-bridge-guest.seed=/seed`, with the sysctl words that follow.
 `hostfs_owner=1000` (kernels from 8g on) shows everything under `DIR` as agent's, and `sysctl.net.ipv4.ip_forward=1` is set before Docker starts, so that
@@ -41,7 +41,7 @@ guest_up.py uses `ca/` and `rw/ssh-host-keys`. A file that is older than the sta
 | `mounts` | lines `DIRECTORY PLACE`: `mount -t hostfs -o DIRECTORY none PLACE` (`/content /content`; `/drive /content/drive` when the host mounts shared storage) |
 | `mirror` | a package mirror's address: once per machine, instead of archive.ubuntu.com and security.ubuntu.com in the sources |
 | `modules/modules.builtin*` | into /lib/modules/$(uname -r), then `depmod`, so that `modprobe overlay` says yes |
-| `router` | a new line when the network program outside has started again. The service `dot-bridge-link`, which guest_up.py puts into the guest, then takes the link down and up |
+| `router` | a new line when the network program outside has started again. The kernel connects the link again by itself. In a guest with an older one the service `dot-bridge-link` (trust.py) takes it down and up |
 | `rw/ts-key` | Legacy raw inputs are refused. The installer joins over SSH with a verified, single-use tagged key. |
 | `rw/tailnet-ip` | written by the image: the tailnet address, at each boot; absent when it is in no tailnet |
 | `rw/expires`, `rw/notice` | when the runtime ends (as `date -d` reads it) and lines of text: read at each login and shown there. setup.sh writes them at any moment (a second line while the host is low on memory) |

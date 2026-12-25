@@ -1,9 +1,19 @@
 # SPDX-License-Identifier: 0BSD
 """Reviewed integration points outside argparse and MCP."""
 
+import re
+from pathlib import Path
+
 from . import wire
 from .agent_spec import DEFAULT_MODEL
 from .result_files import CAPTURE_MULTI_KIB, CAPTURE_SINGLE_KIB
+
+# The router of a guest, as the pins of the kit name it: the build, its release, and the build before it.
+PODNET = re.search(
+    r"^podnet=(\w{8}).*/download/([^/]+)/.*^podnet-previous=(\w{8})",
+    (Path(__file__).with_name("guest_kit") / "vm/kit.pin").read_text(encoding="utf-8"),
+    re.M | re.S,
+).groups()
 
 MUTATION_POLICY = (
     "The full set lists `env_start` and `env_stop` even when the server blocks mutations. "
@@ -2208,8 +2218,8 @@ certificate fingerprint with `--ca-sha256 HEX` on first boot.
 The container needs Linux cgroup v2, taskset, Python 3.11+, OpenSSH and bubblewrap. The namespace gives the
 installer its own PID table and maps temporary files into the lease.
 
-UML defaults to podnet `unix-eth:` with v0.4.0-beta.29 (`b59eb445`) and `via: out`, the host proxy with the guest CA.
-A snapshot baked with the previous build `952bd393` still works.
+UML defaults to podnet `unix-eth:` with PODNET_TAG (`PODNET_BUILD`) and `via: out`, the host proxy with the guest CA.
+A snapshot baked with the previous build `PODNET_BEFORE` still works.
 
 Under `via: out` a guest that is to join a tailnet
 gets a WARP session for Tailscale's names and for connections to bare addresses, because the proxy refuses them. Stock
@@ -2227,9 +2237,10 @@ podnet carries WARP through its relay. A state directory of its own keeps the WA
 the WARP route fails to start or loses egress, the guest moves to `via: out`, then to passt. Startup or egress failure
 of `via: out` selects passt automatically.
 
-When the router ends, its supervisor starts it again alone. A small service in the guest, dot-bridge-link, connects
-the network link to it, and programs in the guest go on. Connections through the router end. If the guest has no
-network after 60 s, or the router ends again within 60 s, the guest and the router both start again.
+When the router ends, its supervisor starts it again alone. The guest connects its network link to it by itself, and
+programs in the guest go on. Connections through the router end. If the guest has no network after 60 s, or the router
+ends again within 60 s, the guest and the router both start again. In a guest with an older kernel a small service,
+dot-bridge-link, connects the link.
 
 The guest-up reply lists each skipped route and its cause under `fallback`. Use `--net passt` to select passt
 directly or `--plain` for the container. The default persistent enrollment requires a configured OAuth file and a
@@ -2469,7 +2480,9 @@ For a background job in the guest use `setsid sh job.sh </dev/null >job.log 2>&1
 
 Always run `dot_bridge env stop --worker HANDLE` in cleanup and verify termination. Retry cleanup_pending.
 
-"""
+""".replace("PODNET_TAG", PODNET[1])
+    .replace("PODNET_BUILD", PODNET[0])
+    .replace("PODNET_BEFORE", PODNET[2])
     + MUTATION_POLICY
     + """
 

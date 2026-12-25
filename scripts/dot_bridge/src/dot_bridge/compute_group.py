@@ -138,10 +138,13 @@ def programs():
 
 
 def podnet():
-    from .guest_kit.release_cache import PODNET_ALTERNATE, PODNET_URL
+    """The router of a guest, which holds the way to the relay here. One pin for both."""
+    from .guest_kit.release_cache import router_sources
     from .guest_kit.verify import read_pins
 
-    return {"sha256": read_pins()["PIN_PODNET"], "sources": [PODNET_URL, PODNET_ALTERNATE]}
+    pinned = read_pins()["PIN_PODNET"]
+    manifest = (Path(__file__).with_name("guest_kit") / "vm/kit.pin").read_text(encoding="utf8")
+    return {"sha256": pinned, "sources": [url for digest, url in router_sources(manifest) if digest == pinned]}
 
 
 def pair_of(home, worker):
