@@ -726,13 +726,15 @@ def run_room_turn(
         watcher = RoomLiveWatcher(backend, room_id, ws_client=ws_client).start() if use_live else None
 
         def exchange(prompt: str, post_token: str, *, correcting: RoomTurnResult | None = None) -> RoomTurnResult:
-            if idempotency_key and _saved_refusal(abandoned.folder, room_id, post_token):
+            tokens = (post_token, _correction_token(post_token)) if idempotency_key else ()
+            refusal = next((t for t in tokens if _saved_refusal(abandoned.folder, room_id, t)), None)
+            if refusal:
                 # Nothing is posted or read, so neither a busy room nor a post that left the page matters.
                 return RoomTurnResult(
                     status="failed",
                     complete=False,
                     message_id="",
-                    request_id=request_id_for_token(post_token),
+                    request_id=request_id_for_token(refusal),
                     reconciled=True,
                     replayed=True,
                     settled=True,

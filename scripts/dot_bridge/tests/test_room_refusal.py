@@ -487,7 +487,8 @@ def test_a_refusal_first_seen_by_a_retry_changes_the_limit_state(tmp_path, monke
     assert [turn.call(1), turn.call(2)] == [DAILY, DAILY] and seen == ["served", "refused"]
 
 
-def test_a_refused_correction_withdraws_the_cached_answer(tmp_path):
+@pytest.mark.parametrize("gone", ["refusal-row", "not-on-the-page", "lookup-fails"])
+def test_a_refused_correction_withdraws_the_cached_answer(tmp_path, gone):
     turn = Keyed(tmp_path, "delegate")
     replies = iter([BROKEN, SINGLE])
     respond = turn.room.on_post
@@ -510,7 +511,13 @@ def test_a_refused_correction_withdraws_the_cached_answer(tmp_path):
     assert call(0) is None and len(turn.room.posts) == 2
     _dot(turn.room, turn.room.messages[2]["id"], "refused", DAILY)
     assert call(1) == DAILY
-    turn.room.messages.pop()
+    if gone == "refusal-row":
+        turn.room.messages.pop()
+    else:
+        failed = BackendError("history unavailable", status_code=502)
+        turn.room.find_message_by_request_id = Mock(
+            return_value=None, side_effect=failed if gone == "lookup-fails" else None
+        )
     assert [call(2), call(0)] == [DAILY, DAILY] and len(turn.room.posts) == 2
 
 
