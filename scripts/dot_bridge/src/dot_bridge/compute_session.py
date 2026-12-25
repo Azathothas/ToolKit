@@ -890,6 +890,13 @@ def forwarding(args):
     return out
 
 
+def after_mark(output, mark):
+    """What the command printed, without what a login file of the user (.bashrc) printed before it."""
+    line = mark + "\n"
+    _, found, rest = output.partition(line.encode() if isinstance(output, bytes) else line) if output else ("", "", "")
+    return rest if found else output
+
+
 def ssh(manager, worker, row, route, command, *, tty=False, identity=None, host_plane=False, forwards=(), **kwargs):
     """Run one fresh OpenSSH process. Caller verifies admission and handles a failed preflight separately."""
     extra = {**({"host_plane": True} if host_plane else {}), **({"forwards": forwards} if forwards else {})}
@@ -901,7 +908,13 @@ def ssh(manager, worker, row, route, command, *, tty=False, identity=None, host_
         # input, or a terminal). Interactive `compute ssh` and `attach` capture nothing and keep their stdin.
         kwargs.pop("input", None)
         kwargs["stdin"] = subprocess.DEVNULL
-    return subprocess.run(argv, **kwargs)
+    if not kwargs.get("capture_output") or not command or tty:
+        return subprocess.run(argv, **kwargs)
+    mark = secrets.token_hex(16)
+    argv[-1] = f"echo {mark}; {argv[-1]}"
+    result = subprocess.run(argv, **kwargs)
+    result.stdout = after_mark(result.stdout, mark)
+    return result
 
 
 def ssh_invocation(manager, worker, row, route, command, *, tty=False, identity=None, host_plane=False, forwards=()):

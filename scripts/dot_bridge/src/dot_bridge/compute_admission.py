@@ -449,7 +449,9 @@ def clock_sample(manager, worker, row, route, timeout=60):
     timer = threading.Timer(timeout, proc.kill)
     timer.start()
     try:
-        require(proc.stdout.readline().strip() == b"ready", "Guest clock session did not start.")
+        # A login file of the user can print lines of its own first.
+        ready = any(line.strip() == b"ready" for line in iter(proc.stdout.readline, b""))
+        require(ready, "Guest clock session did not start.")
         t1 = time.time()
         proc.stdin.write(b"x\n")
         proc.stdin.flush()

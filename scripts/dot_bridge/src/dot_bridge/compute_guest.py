@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 import re
+import secrets
 from contextvars import ContextVar
 from pathlib import Path
 
@@ -11,7 +12,7 @@ from . import compute_keys
 from .cloud_worker_env import require_compute_config
 from .compute_draft import local, operation, require
 from .compute_errors import stderr_detail
-from .compute_session import handle_of
+from .compute_session import after_mark, handle_of
 from .errors import BridgeError
 
 KIT = Path(__file__).with_name("guest_kit")
@@ -355,7 +356,8 @@ if known.read_text()!="[127.0.0.1]:2022 "+sys.argv[2]+"\\n": raise ValueError("g
 os.execv("/usr/bin/ssh",["ssh","-F","/dev/null","-T","-o","StrictHostKeyChecking=yes",
     "-o","UserKnownHostsFile="+str(known),"-o","GlobalKnownHostsFile=/dev/null","-o","UpdateHostKeys=no",
     "-o","IdentitiesOnly=yes","-o","IdentityAgent=none","-o","BatchMode=yes","-o","ConnectTimeout=20",
-    "-o","ClearAllForwardings=yes","-i",str(key),"-p","2022","agent@127.0.0.1",shlex.join(sys.argv[3:])])
+    "-o","ClearAllForwardings=yes","-i",str(key),"-p","2022","agent@127.0.0.1",
+    "echo "+sys.argv[3]+"; "+shlex.join(sys.argv[4:])])
 """
 
 
@@ -364,9 +366,13 @@ def direct(manager, row, argv, **kwargs):
     local(manager, worker, row)
     host = row["compute"]["uml_identity"]["host_key"]
     compute_keys.fingerprint(host)
-    return manager.service.execute(
-        row["environment_id"], ["python3", "-IB", "-c", DIRECT, worker, host, *argv], **kwargs
+    mark = secrets.token_hex(16)
+    reply = manager.service.execute(
+        row["environment_id"], ["python3", "-IB", "-c", DIRECT, worker, host, mark, *argv], **kwargs
     )
+    if isinstance(reply.get("stdout"), str):
+        reply["stdout"] = after_mark(reply["stdout"], mark)
+    return reply
 
 
 def seen(manager, worker, row, action="ident", *options):

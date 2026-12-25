@@ -102,6 +102,7 @@ BUSY_EXIT = 75
 PERIODIC = {"on": False}
 SSH_CONNECT_S = 20
 SSH_TRIES = 3
+OUTPUT = "dot-bridge-output-6f0c1f9e"
 _SSH_BUSY = ("timed out", "banner exchange", "connection reset", "connection closed by", "broken pipe")
 
 
@@ -154,6 +155,8 @@ def ssh(*cmd, **kwargs):
     original errors, so podnet still falls back to passt."""
     if not kwargs.get("capture_output") and "stderr" not in kwargs:
         kwargs["stderr"] = subprocess.PIPE
+    if kwargs.get("text"):
+        cmd = (f"echo {OUTPUT};", *cmd)
     argv = [
         "/usr/bin/ssh",
         "-o",
@@ -169,7 +172,11 @@ def ssh(*cmd, **kwargs):
     tries = SSH_TRIES if PERIODIC["on"] else 1
     for attempt in range(tries):
         try:
-            return run(*argv, **kwargs)
+            result = run(*argv, **kwargs)
+            if kwargs.get("text") and result.stdout:
+                # The user's login files can print something before the command does.
+                result.stdout = result.stdout.rpartition(OUTPUT + "\n")[2]
+            return result
         except subprocess.TimeoutExpired as exc:
             if PERIODIC["on"]:
                 raise GuestBusy(describe(exc)) from exc
