@@ -1,0 +1,228 @@
+"""`compute up` uses the first free configuration, and adds one only when it is told to."""
+
+import hashlib
+import json
+import time
+from types import SimpleNamespace
+
+import pytest
+from test_cloud_worker_env import ready_config
+
+from dot_bridge import cli, container_lock
+from dot_bridge import cloud_worker_env as cwe
+from dot_bridge import compute_admission as admission
+from dot_bridge import compute_configurations as configurations
+from dot_bridge.compute_errors import ConfirmedRefusal
+from dot_bridge.errors import BridgeError, CloudEnvBusyError
+
+BASE = cwe.COMPUTE_CONFIG_NAME
+HANDLES = ["env-" + letter * 32 for letter in "abcdef"]
+
+
+def held(name="x"):
+    return ConfirmedRefusal(f"Configuration {name!r} already has a lease.", code="compute_slot_held")
+
+
+@pytest.fixture
+def account(tmp_path, monkeypatch):
+    """Published configurations and leases of one profile. `starts` is what the service was asked for."""
+    root = tmp_path / "account"
+    (tmp_path / ".dot_bridge").mkdir()
+    monkeypatch.setattr(container_lock, "compute_root", lambda home, asb: root)
+    state = SimpleNamespace(home=tmp_path, asb=None, rows={}, starts=[], said=[], created=[], refuse={}, names={})
+
+    def publish(*names):
+        state.names.update({name: "asenvcfg_" + hashlib.sha256(name.encode()).hexdigest()[:8] for name in names})
+        receipts = {ident: {"config": ident, "name": name} for name, ident in state.names.items()}
+        path = tmp_path / ".dot_bridge/cloud-readiness.json"
+        path.write_text(json.dumps({"account": root.name, "publications": receipts}))
+
+    def lease(name, grant=9000):
+        handle = HANDLES[len(state.rows)]
+        ident = state.names[name]
+        container_lock.ContainerLock.compute(root, ident).acquire(client="env", worker=handle, session=handle)
+        grant += time.time()
+        state.rows[handle] = {"environment_config_id": ident, "state": "running", "compute": {"grant": grant}}
+
+    def start(*, draft, compute_config, compute_request):
+        state.starts.append(compute_config)
+        if error := state.refuse.get(compute_config):
+            raise error
+        raise BridgeError("started", code="stand_in")
+
+    def cloudenv(asb, home, verb, *, config_name, timeout_s):
+        state.created.append((verb, config_name, len(state.said)))
+        publish(config_name)
+        return {"created": True}, 0
+
+    service = SimpleNamespace(list=lambda: [{"name": name} for name in (*state.names, *state.elsewhere)])
+    state.elsewhere = []
+    monkeypatch.setattr(configurations, "ConfigService", lambda asb: service)
+    monkeypatch.setattr(configurations, "cloudenv_command", cloudenv)
+    monkeypatch.setattr(admission, "allocation_recovery", lambda manager, name: ["cloudenv", name])
+    state.records = lambda **options: state.rows
+    state.publish, state.lease, state.start, state.root = publish, lease, start, root
+
+    def up(*argv):
+        args = cli._build_parser().parse_args(["compute", "up", "--plain", *argv])
+        args.progress = state.said.append
+        return admission.launch(state, args)
+
+    state.up = up
+    return state
+
+
+def test_up_takes_the_first_configuration_without_a_lease(account):
+    account.publish(f"{BASE} 10", f"{BASE} 2", BASE, f"{BASE} 3")
+    account.lease(BASE)
+    account.up()
+    account.lease(f"{BASE} 2")
+    account.up()
+    account.lease(f"{BASE} 3")
+    account.up()
+    assert account.starts == [f"{BASE} 2", f"{BASE} 3", f"{BASE} 10"]
+
+
+def test_an_expired_lease_does_not_hold_its_configuration(account):
+    account.publish(BASE, f"{BASE} 2")
+    account.lease(BASE, grant=-5)
+    account.up()
+    assert account.starts == [BASE]
+
+
+def test_a_paused_configuration_is_passed_over(account):
+    account.publish(BASE, f"{BASE} 2")
+    slot = container_lock.ContainerLock.compute(account.root, account.names[BASE])
+    slot.dir.mkdir(parents=True)
+    slot.note_refused(90)
+    account.up()
+    assert account.starts == [f"{BASE} 2"]
+
+
+@pytest.mark.parametrize(
+    "refusal", [held(), CloudEnvBusyError("It waits.", details={"reason": "local_cooldown"})], ids=["lease", "pause"]
+)
+def test_a_configuration_that_was_just_taken_leads_to_the_next(account, refusal):
+    account.publish(BASE, f"{BASE} 2")
+    account.refuse[BASE] = refusal
+    out, _ = account.up()
+    assert account.starts == [BASE, f"{BASE} 2"] and out["reason"] == "stand_in"
+
+
+def test_another_error_does_not_try_the_other_configurations(account):
+    account.publish(BASE, f"{BASE} 2")
+    account.refuse[BASE] = BridgeError("Stale publication.", code="environment_unverified")
+    out, code = account.up()
+    assert code == 1 and account.starts == [BASE] and out["next_argv"] == ["cloudenv", BASE]
+
+
+def test_a_named_configuration_is_the_only_one(account):
+    account.publish(BASE, f"{BASE} 2")
+    account.refuse[f"{BASE} 2"] = held(f"{BASE} 2")
+    out, code = account.up("--config", f"{BASE} 2")
+    assert code == 1 and account.starts == [f"{BASE} 2"] and out["reason"] == "compute_slot_held"
+
+
+def test_without_the_option_nothing_is_added_and_the_refusal_names_it(account):
+    account.publish(BASE, f"{BASE} 2")
+    account.lease(BASE)
+    account.lease(f"{BASE} 2")
+    account.refuse[BASE] = held(BASE)
+    out, code = account.up()
+    assert code == 1 and out["reason"] == "compute_slot_held" and not account.created
+    assert "All 2 compute configurations of this profile are taken" in out["detail"]
+    assert "--add-configuration" in out["detail"]
+
+
+def test_the_option_adds_one_configuration_and_says_first_that_it_stays(account):
+    account.publish(BASE, f"{BASE} 2")
+    account.elsewhere = [f"{BASE} 3", "dot-bridge cloud worker"]  # another PC of the account has number 3
+    account.lease(BASE)
+    account.lease(f"{BASE} 2")
+    account.refuse[BASE] = held(BASE)
+    out, _ = account.up("--add-configuration")
+    (verb, name, said) = account.created[0]
+    assert len(account.created) == 1 and (verb, name) == ("create", f"{BASE} 4") and account.starts[-1] == name
+    before = " ".join(account.said[:said])
+    assert "cannot delete a configuration" in before and "30 minutes" in before and f"{BASE} 4" in before
+
+
+def test_the_option_adds_nothing_while_one_is_free(account):
+    account.publish(BASE, f"{BASE} 2")
+    account.lease(BASE)
+    account.up("--add-configuration")
+    assert account.starts == [f"{BASE} 2"] and not account.created
+
+
+def test_one_start_adds_one_configuration_at_most(account):
+    account.publish(BASE)
+    account.lease(BASE)
+    account.refuse = {BASE: held(BASE), f"{BASE} 2": held(f"{BASE} 2")}
+    out, code = account.up("--add-configuration")
+    assert code == 1 and len(account.created) == 1 and out["reason"] == "compute_slot_held"
+
+
+def test_an_interrupted_addition_is_finished_before_another_one(account, monkeypatch):
+    account.publish(BASE)
+    account.lease(BASE)
+    account.refuse[BASE] = held(BASE)
+
+    def interrupted(*args, **options):
+        account.elsewhere.append(options["config_name"])  # it exists, but its image was never published
+        raise BridgeError("The image could not be prepared.", code="cloud_env_config_error")
+
+    working = configurations.cloudenv_command
+    monkeypatch.setattr(configurations, "cloudenv_command", interrupted)
+    out, code = account.up("--add-configuration")
+    assert code == 1 and out["next_argv"] == ["cloudenv", f"{BASE} 2"] and account.starts == [BASE, BASE]
+    monkeypatch.setattr(configurations, "cloudenv_command", working)
+    account.up("--add-configuration")
+    assert [name for _, name, _ in account.created] == [f"{BASE} 2"] and account.starts[-1] == f"{BASE} 2"
+
+
+def test_the_intent_that_is_written_first_fits_the_real_creation(tmp_path, monkeypatch):
+    """The real create command finds the journal of the addition, creates the configuration and publishes it."""
+    from test_compute_config import converge
+
+    name = f"{BASE} 2"
+    cfg = ready_config(id="asenvcfg_new", name=name, version_revision=1)
+    service, publish = converge(monkeypatch, cfg)
+    service.configs, created = [], []
+
+    def create(self, spec):
+        created.append(spec.name)
+        service.configs.append(cfg)
+        return cfg
+
+    monkeypatch.setattr(cwe.ConfigService, "create", create)
+    monkeypatch.setattr(configurations, "published", lambda manager: {BASE: "x"})
+    (tmp_path / ".dot_bridge").mkdir()
+    pending = cwe._snapshot_pending(tmp_path, name)
+    seen = []
+
+    def finish(*args):
+        seen.append(json.loads(pending.read_text()))
+        pending.unlink()
+        return cfg, {}
+
+    publish.side_effect = finish
+    manager = SimpleNamespace(home=tmp_path, asb=service)
+    assert configurations.add(manager, 1, lambda text: None) == name
+    assert created == [name] and set(seen[0]) == {"fingerprint", "guest_inbox"} and not pending.exists()
+
+
+@pytest.mark.parametrize("other", [["--config", BASE], ["--resume", HANDLES[0]]])
+def test_the_option_does_not_go_with_a_given_configuration_or_lease(account, other):
+    account.publish(BASE)
+    out, code = account.up("--add-configuration", *other)
+    assert code == 1 and out["reason"] == "invalid_input" and other[0] in out["detail"] and not account.starts
+
+
+def test_a_configuration_that_the_user_deleted_is_passed_over(account):
+    account.publish(BASE, f"{BASE} 2")
+    account.refuse[BASE] = cwe.CloudEnvConfigError("found 0", details={"count": 0})
+    account.up()
+    assert account.starts == [BASE, f"{BASE} 2"]
+    account.refuse[f"{BASE} 2"] = cwe.CloudEnvConfigError("found 0", details={"count": 0})
+    out, code = account.up()
+    assert code == 1 and out["next_argv"] == ["cloudenv", f"{BASE} 2"]

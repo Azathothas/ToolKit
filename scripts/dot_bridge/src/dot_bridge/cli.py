@@ -580,8 +580,20 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         metavar="NAME",
         help="A name for the lease, for example dev. Every compute command takes it, and ssh takes dev.dbr.",
     )
-    up.add_argument("--config", "--config-name", dest="config_name", help="Exact owned configuration name.")
+    up.add_argument(
+        "--config",
+        "--config-name",
+        dest="config_name",
+        help="Exact owned configuration name. Default: the first one of this profile without a lease.",
+    )
     up.add_argument("--name", help="The same as NAME.")
+    up.add_argument(
+        "--add-configuration",
+        action="store_true",
+        help="If no configuration is free, create one more and prepare its image, for at most 30 minutes. This "
+        "program cannot delete a configuration: it stays in your account until you delete it in the settings of the "
+        "service.",
+    )
     up.add_argument(
         "--net", choices=("passt", "podnet"), help="UML guest network (default: podnet, with automatic passt fallback)."
     )

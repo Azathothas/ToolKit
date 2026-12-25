@@ -1706,6 +1706,10 @@ def launch(manager, args):
                 flags.append("--persistent-tailnet" if enrollment else "--ephemeral-tailnet")
             if flags:
                 raise BridgeError(f"Guest options conflict with --plain: {', '.join(flags)}.", code="invalid_input")
+        adding = bool(getattr(args, "add_configuration", False))
+        if adding and (worker is not None or args.config_name is not None):
+            other = "--resume" if worker is not None else "--config"
+            raise BridgeError(f"--add-configuration does not go with {other}.", code="invalid_input")
         if worker is None:
             name = selection(manager, args.config_name)
             request = {
@@ -1749,8 +1753,17 @@ def launch(manager, args):
             if kept is not None:
                 request["keep"] = kept
             say("allocating the machine")
+            from .compute_configurations import allocate
+
             with compute_repeat.telling(say):
-                allocation = manager.start(draft=True, compute_config=name, compute_request=request)
+                name, allocation = allocate(
+                    manager,
+                    lambda config: manager.start(draft=True, compute_config=config, compute_request=request),
+                    name=name,
+                    named=args.config_name is not None,
+                    adding=adding,
+                    say=say,
+                )
             worker = allocation["worker"]
             if alias is not None:
                 publish_names(manager)
@@ -1801,6 +1814,7 @@ def launch(manager, args):
     except FAILURES as exc:
         cleanup = getattr(exc, "details", {}).get("cleanup", {})
         worker = worker or cleanup.get("worker")
+        name = getattr(exc, "compute_config", name)
         reason = getattr(exc, "code", type(exc).__name__)
         if began:
             end_certification(manager, worker)
