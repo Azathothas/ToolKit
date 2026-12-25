@@ -7,6 +7,7 @@ clients read a real HTTP answer."""
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -398,3 +399,18 @@ def test_the_quota_repeats_its_requests_only_once_for_the_whole_report(run, serv
     run("quota", code=0)
     paths = [path for path, _ in service.seen]
     assert paths.count("/wham/usage") == 1 + 4 + 1, paths
+
+
+@pytest.mark.skipif(os.name != "nt", reason="The profile tool runs on Windows only.")
+def test_the_entry_point_hands_over_the_words_of_another_program(monkeypatch):
+    """pwsh -File refuses a double dash, and it reads what follows as its own parameters."""
+    from dot_bridge import __main__ as entry
+
+    calls = []
+    monkeypatch.setattr(entry.subprocess, "call", lambda argv, env: calls.append((argv, env)) or 0)
+    for words in (["run", "demo", "--", "codex", "-x:1", "--json", ""], ["check", "--json"]):
+        monkeypatch.setattr("sys.argv", ["cg_profile", *words])
+        assert entry.cg_profile() == 0
+    (argv, env), (plain, plain_env) = calls
+    assert argv[-2:] == ["run", "demo"] and json.loads(env["CG_PROFILE_RUN"]) == ["codex", "-x:1", "--json", ""]
+    assert plain[-2:] == ["check", "--json"] and "CG_PROFILE_RUN" not in plain_env
