@@ -75,33 +75,37 @@ PREVIOUS_COMPUTE_RECIPES = {"0e710a0dc3fe2c79", "5ab53c9723a4f562", "db0e0c3a10a
 # Full install-script hash, release fingerprint and executable digest for bound leases.
 # The current manifest verifier accepts the manifests of these releases.
 BOUND_RECIPES = {
-    "4e527ee30173d3684e0ba66c27b5846f7e0013b467501a089ba68e5eafa575f0": (
+    "91b89a88feb6ebf780c6a1cd9c73a81f438762188d1f7f5ea6f7a1dafba8819d": (  # PinnedSha256
+        "37efd82c62f0ab8d",
+        "ab9b36750607acc1c33fed4d451a2de1446ceb87a0c47b43bb5acd9e489dc875",  # PinnedSha256
+    ),
+    "4e527ee30173d3684e0ba66c27b5846f7e0013b467501a089ba68e5eafa575f0": (  # PinnedSha256
         "8025bc5231d5c5e3",
-        "ab9b36750607acc1c33fed4d451a2de1446ceb87a0c47b43bb5acd9e489dc875",
+        "ab9b36750607acc1c33fed4d451a2de1446ceb87a0c47b43bb5acd9e489dc875",  # PinnedSha256
     ),
-    "2e057bba32baa4b304f9dc5d6bc4a140076020816e82ef6c04351974cfb059e9": (
+    "2e057bba32baa4b304f9dc5d6bc4a140076020816e82ef6c04351974cfb059e9": (  # PinnedSha256
         "47a3a4482a64697d",
-        "6f8236cd2aa8444998e74679b2defeffd6a5b5905d4a8a39f07a08d70cc5830a",
+        "6f8236cd2aa8444998e74679b2defeffd6a5b5905d4a8a39f07a08d70cc5830a",  # PinnedSha256
     ),
-    "0e863d2e6c9bee1350848fdc827c306566ae7447a6a019814c91295c57aeee16": (
+    "0e863d2e6c9bee1350848fdc827c306566ae7447a6a019814c91295c57aeee16": (  # PinnedSha256
         "ef6772bb9b7f23bc",
-        "8294bf522806f1d91618bf6802ac6f8c29b50b14ca13192ab8d068ca800e3c19",
+        "8294bf522806f1d91618bf6802ac6f8c29b50b14ca13192ab8d068ca800e3c19",  # PinnedSha256
     ),
-    "37799a81b34f5766d121f3e564aa2b86d8827be551650a6680e107014177ae97": (
+    "37799a81b34f5766d121f3e564aa2b86d8827be551650a6680e107014177ae97": (  # PinnedSha256
         "db281d7dadd0fcb8",
-        "6f8236cd2aa8444998e74679b2defeffd6a5b5905d4a8a39f07a08d70cc5830a",
+        "6f8236cd2aa8444998e74679b2defeffd6a5b5905d4a8a39f07a08d70cc5830a",  # PinnedSha256
     ),
-    "c2675f21eb0b158666ef42e9158e0c62e3fc44a82bbc8b02cab72e28f61770d7": (
+    "c2675f21eb0b158666ef42e9158e0c62e3fc44a82bbc8b02cab72e28f61770d7": (  # PinnedSha256
         "e761c460f83a9dc8",
-        "e14256189186b3350cd1f1130d78e510c4524ecd34d572053d3dbd857cfdc474",
+        "e14256189186b3350cd1f1130d78e510c4524ecd34d572053d3dbd857cfdc474",  # PinnedSha256
     ),
-    "439ae5ed642379ac1934184060fc118d07f144b316759f94a4a5a4774e3087ce": (
+    "439ae5ed642379ac1934184060fc118d07f144b316759f94a4a5a4774e3087ce": (  # PinnedSha256
         "a0baf7ad9107bba3",
-        "16d141457243208c1b5fbda008f2c9548a2d97c6ca7114fbfd2e145909a7cc5a",
+        "16d141457243208c1b5fbda008f2c9548a2d97c6ca7114fbfd2e145909a7cc5a",  # PinnedSha256
     ),
-    "09317250ab8f22848b78d3093a80e179ef73ec1edb11218f32bc52e8d5345430": (
+    "09317250ab8f22848b78d3093a80e179ef73ec1edb11218f32bc52e8d5345430": (  # PinnedSha256
         "cfea1852d9dc70d3",
-        "ab9b36750607acc1c33fed4d451a2de1446ceb87a0c47b43bb5acd9e489dc875",
+        "ab9b36750607acc1c33fed4d451a2de1446ceb87a0c47b43bb5acd9e489dc875",  # PinnedSha256
     ),
 }
 PREVIOUS_COMPUTE_RECIPES.update(fingerprint for fingerprint, _ in BOUND_RECIPES.values())
@@ -1460,7 +1464,7 @@ def manifest_argv(mode, *, guest=False, relay_digest=None):
         _read_text(SOURCE_DIR / "compute-manifest.py"),
         "guest" if guest else "direct",
         mode,
-        relay_digest or _read_text(SOURCE_DIR / "relay/dbrelay.sha256").split()[0],
+        relay_digest or _read_text(SOURCE_DIR / "relay/dbrelay.sha256").split()[0].removeprefix("PINNED_SHA256="),
     ]
 
 

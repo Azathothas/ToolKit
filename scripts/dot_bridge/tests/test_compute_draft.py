@@ -982,7 +982,7 @@ def test_existing_plain_publication_selects_bound_relay(lease, monkeypatch):
 
     script = gzip.decompress((Path(__file__).parent / "fixtures/compute-plain-9cdc862.sh.gz").read_bytes()).decode()
     digest = hashlib.sha256(script.encode()).hexdigest()
-    relay = "e14256189186b3350cd1f1130d78e510c4524ecd34d572053d3dbd857cfdc474"
+    relay = "e14256189186b3350cd1f1130d78e510c4524ecd34d572053d3dbd857cfdc474"  # PinnedSha256
     f.cfg["install_script"] = script
     f.row["compute"]["publication"]["recipe"] = digest
     f.m._store(HANDLE, f.row)
@@ -1021,7 +1021,7 @@ def test_existing_plain_publication_selects_bound_relay(lease, monkeypatch):
     assert code == 0 and retired["retirement"]["lease_absent"]
 
 
-@pytest.mark.parametrize("revision", ["9cdc862", "fbac9fc", "8f44097", "be3034ec", "39792de9", "2fd57546"])
+@pytest.mark.parametrize("revision", ["9cdc862", "fbac9fc", "8f44097", "be3034ec", "39792de9", "2fd57546", "e14a8a7c"])
 def test_bound_recipe_survives_install(lease, monkeypatch, tmp_path, revision):
     import io
     import subprocess

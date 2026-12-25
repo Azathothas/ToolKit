@@ -1,7 +1,7 @@
 package main
 
 // Protocol 3 (dbr-rendezvous 0.10.1): a resumable session between ws-dial and a PC client, carried over a
-// sequence of WebSocket legs (SPEC-0.10.1 §2; the same contract as rdvlib.ResumableLeg and the Worker).
+// sequence of WebSocket legs (SPEC-0.10.1 section 2; the same contract as rdvlib.ResumableLeg and the Worker).
 //
 //   - binary frames carry the stream; each direction has implicit offsets from 0 and no frame headers;
 //   - "x."-prefixed text is end to end: "x.ack:<delivered>", "x.fin:<total>", "x.rx:<delivered>";
@@ -113,7 +113,7 @@ type sessCfg struct {
 	coalesce time.Duration                               // after a target read, keep reading this long (0: off)
 	ping     time.Duration                               // protocol ping interval per leg (0: off)
 	dial     func(sid string, rx int64) (*wsConn, error) // resume dial
-	// Build 3 (SPEC-0.10.1-b3 §1): end a session whose target is gone at once (close 1000) instead of waiting for
+	// Build 3 (SPEC-0.10.1-b3 section 1): end a session whose target is gone at once (close 1000) instead of waiting for
 	// the peer's fin or the park deadline. lingerPark (flag -linger-park) restores build 2's behaviour.
 	lingerPark bool
 	goneGrace  time.Duration // how long a target that has ended waits for the peer's in-flight fin (0: defaultGoneGrace)
@@ -137,7 +137,7 @@ const (
 	gonePoll         = 50 * time.Millisecond // the target-gone check polls only between the target's end and the session's end
 )
 
-// Close codes (SPEC-0.10.1 §2).
+// Close codes (SPEC-0.10.1 section 2).
 const (
 	codeNormal    = 1000
 	codeLease     = 1001 // with a reason starting "lease": expired or revoked (final)
@@ -295,7 +295,7 @@ func (s *sess) checkDone() {
 	}()
 }
 
-// ---- build 3: clean end when the target is gone (SPEC-0.10.1-b3 §1)
+// ---- build 3: clean end when the target is gone (SPEC-0.10.1-b3 section 1)
 //
 // ssh terminates its ProxyCommand when the session ends, often before the PC client has sent its fin and its clean
 // close, so the relay parks the session and (in build 2) this end held it, and its pool slot, until the park
@@ -341,7 +341,7 @@ func (s *sess) quietMode() string {
 	return "ssh"
 }
 
-// noteHead records the target's first bytes until an SSH version line is seen or ruled out (RFC 4253 §4.2: the
+// noteHead records the target's first bytes until an SSH version line is seen or ruled out (RFC 4253 section 4.2: the
 // server may send other lines first; the version line starts "SSH-") (call with s.mu held).
 func (s *sess) noteHead(p []byte, ended bool) {
 	if s.headDone {
@@ -840,7 +840,7 @@ func (s *sess) onText(w *wsConn, t string) error {
 	if traceCtl && !strings.HasPrefix(t, "x.ack:") && t != "pong" {
 		shown := t
 		if strings.HasPrefix(t, "sid:") {
-			shown = "sid:…"
+			shown = "sid:\u2026"
 		}
 		log.Printf("session %d: recv %s (sent %d acked %d rx %d delivered %d q %d flowing %v awaitRx %v waitingRx %v)",
 			s.num, shown, s.sent, s.acked, s.rx, s.delivered, s.qBytes, s.flowing, s.awaitRx, s.waitingRx)
