@@ -2146,6 +2146,9 @@ class Exchange:
                 self.handle.submit_tool_output(
                     rid, f"The client returned no result for this call ({why}).", success=False
                 )
+            except ThreadNotFoundError:
+                # The service closed this call long ago. A reader that lost its stream waits for it before it attaches.
+                self.handle._driver.close_call(rid)
             except BridgeError:
                 continue
         for cid in [c for c, r in self.binding.calls.items() if r in request_ids]:
@@ -3104,6 +3107,9 @@ class WorkerBridge:
                 if status != "in_progress" or now >= last_check:
                     break
                 check_at = min(time.monotonic() + 5, last_check)
+            if status != "completed" and self._turn_failed(st, live, saved):
+                # The turn ended around a lost tool delivery. Its thread may lack the result.
+                raise TurnLost()
             if status != "completed":
                 calls = live.pending_tool_calls()
                 originals = binding.paused.get("upstream", {})
@@ -3185,6 +3191,8 @@ class WorkerBridge:
             else:
                 binding.answer_prefix_start = None
         binding.prefix = saved["prefix"]
+        # An earlier lost turn may have reset it. The thread of this receipt holds exactly this prefix.
+        binding.hash_version = 2
         st.store.save(binding, required=True)
         receipt.save(**(saved | dict(state="active", phase="admitted", turn_id=turn)))
 
