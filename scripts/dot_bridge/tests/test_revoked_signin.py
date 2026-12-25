@@ -10,12 +10,17 @@ import json
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest.mock import Mock
 
 import httpx
 import pytest
 from conftest import make_test_jwt, write_auth_json
+from test_compute_draft import HANDLE, lease  # noqa: F401
 
 from dot_bridge import auth, cli, http_server
+from dot_bridge import compute_lifecycle as lifecycle
+from dot_bridge import compute_machine as machine
+from dot_bridge import compute_maintenance as maintenance
 from dot_bridge.auth import AuthManager
 from dot_bridge.diagnostic_state import revoked_sign_in
 from dot_bridge.doctor import readiness
@@ -327,6 +332,50 @@ def test_idle_maintenance_goes_on_after_a_new_sign_in(home, renewals):
                 previous_access_token=auth.load_auth_file(home).access_token, refresh_reason="token_revoked"
             )
         assert not task._stop.is_set()
+
+
+# --- the lease timer ---------------------------------------------------------------------------------------------
+
+
+def test_the_timer_waits_for_the_sign_in_says_since_when_and_goes_on(lease, monkeypatch):  # noqa: F811
+    m = lease.m
+    write_auth_json(m.home)
+    row = m.record(HANDLE)
+    row["compute"]["admission"] = "admitted"
+    m._store(HANDLE, row)
+    used = auth.load_auth_file(m.home).access_token
+    monkeypatch.setattr(lifecycle, "renew", lambda *a: AuthManager(m.home).read())
+    checked = Mock(
+        side_effect=lambda *a, **kw: AuthManager(m.home).refresh(
+            previous_access_token=used, refresh_reason="token_revoked"
+        )
+    )
+    monkeypatch.setattr(m, "_check_lease", checked)
+    visits = maintenance.Visits(lambda: m)
+
+    def look():
+        visits.look()
+        visits.threads[HANDLE].join(20)
+
+    look()
+    timer = m.record(HANDLE)["compute"]["timer"]
+    since = revoked_sign_in(m.home)["since"]
+    assert timer["failed"]["reason"] == "reauth_required" and timer["failed"]["since"] == since
+    text = maintenance.problem_text(timer)
+    assert text.startswith(f"signed out since {since}") and "was revoked. Sign in again: " in text, text
+    assert text.endswith("codex login") and "Trying again" not in text
+    assert "signed out since" in machine.silent_timer(
+        {"timer": {**timer, "last_tick": time.time() - 5}} | {"timer": timer}
+    )
+    # The pause is long, also for a lease that ends soon.
+    assert visits.due[HANDLE] - time.time() > maintenance.BACKOFF_S - 30
+    look()
+    assert checked.call_count == 1
+    # The new sign-in is seen at the next look, without a command and without the rest of the pause.
+    write_auth_json(m.home, access_token=make_test_jwt(exp=int(time.time()) + 7200))
+    checked.side_effect = None
+    look()
+    assert checked.call_count == 2 and HANDLE not in visits.due and HANDLE not in visits.signed_out
 
 
 def test_an_expired_key_that_nobody_can_renew_costs_one_wait_and_is_not_called_revoked(run, home, service, renewals):
