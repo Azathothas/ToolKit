@@ -855,6 +855,27 @@ def test_failures_before_a_stop_do_not_count_after_it(lease):  # noqa: F811
     assert draft.abandon_final_copy(m, HANDLE, row, httpx.ConnectError("no route")) is None
 
 
+@pytest.mark.parametrize("answer", ["guest off", "guest busy"])
+@pytest.mark.parametrize("state", ["admitted", "certifying", "incomplete"])
+def test_one_failed_copy_never_ends_a_guest_that_was_admitted(lease, monkeypatch, state, answer):  # noqa: F811
+    m = lease.m
+    admitted_row(
+        lease,
+        guest_options={},
+        uml_identity={"name": "guest"},
+        checkpoint_required=True,
+        admission=state,
+        admitted_at=time.time() - 3600,
+    )
+    off = BridgeError(GUEST_OFF, code="environment_unverified")
+    failure = CloudEnvBusyError("The guest is busy.") if answer == "guest busy" else off
+    monkeypatch.setattr(compute_guest, "seen", Mock(side_effect=failure))
+    m._wait = Mock(return_value={"phase": "deleted"})
+    out, code = lifecycle.command(m, "down", HANDLE)
+    assert code == 1 and not discards(lease), out
+    assert m.record(HANDLE)["compute"]["final_copy_failures"] == 1
+
+
 @pytest.mark.parametrize("how", ["skip", "later"])
 def test_a_stopped_machine_can_be_ended_without_a_copy(lease, how):  # noqa: F811
     m = lease.m
