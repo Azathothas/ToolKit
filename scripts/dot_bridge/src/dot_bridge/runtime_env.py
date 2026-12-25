@@ -552,7 +552,7 @@ def _select_codex(found: list[CodexCandidate]) -> CodexSelection:
                 f"The private Codex CLI {private['path']} ({private['version']}) is older than "
                 f"{chosen['path']} ({chosen['version']}). "
                 "Run dot_bridge post-install --yes to remove the private copy. "
-                "This also accepts an offered cloud worker update."
+                "It leaves the cloud worker configuration alone."
             )
     if chosen is not None and reason != "explicit" and chosen["version"] and not chosen["compatible"]:
         notes.append(

@@ -1478,7 +1478,7 @@ class Environments:
         row = self.records().get(worker)
         if not row or row.get("owner") != (_sha(owner, 64) if owner is not None else None):
             return False
-        if row.get("state") == "running":
+        if row.get("state") in ("starting", "running"):
             atomic_write_text(self._stop_request(worker), str(time.time()))
         return True
 
@@ -1543,7 +1543,7 @@ class Environments:
                     row["state"] = before  # A lease on its way out never runs again.
                 rows[worker] = row
             self._save(rows)
-            if row is None or row.get("state") != "running":
+            if row is None or row.get("state") not in ("starting", "running"):
                 self._stop_request(worker).unlink(missing_ok=True)
             if isinstance(row, LeaseRow):
                 row.rebase()
@@ -2187,6 +2187,8 @@ class Environments:
                         row["guarded"] = True
                     if transferable:
                         row["transferable"] = True
+                    if self._stop_request(worker).exists():
+                        raise BridgeError("The start was stopped by env stop.", code="cancelled")
                     row["state"] = "running"
                     self._store(worker, row)
                     if verified:

@@ -69,8 +69,10 @@ class Service(Snapshot):
         self.deleted.append((verb, url.removeprefix("https://service.invalid")))
         answer = self.answers.pop(0) if self.answers else 204
         ident = url.rsplit("/", 1)[1]
-        if answer in (204, "lost"):
+        if answer in (204, "lost", "gone"):
             self.configs = [cfg for cfg in self.configs if cfg["id"] != ident]
+        if answer == "gone":
+            answer = 404
         if isinstance(answer, str):
             raise httpx.ReadError("gone")
         return httpx.Response(answer, request=httpx.Request(verb, url))
@@ -213,12 +215,21 @@ def test_a_break_costs_one_build_and_the_next_call_goes_on(pool, step):
     assert not list((home / ".dot_bridge").glob("cloud-snapshot.*"))
 
 
-def test_a_fault_stops_the_run_and_names_the_same_command(pool):
+@pytest.mark.parametrize("fault", [AsbRpcError("broken", status_code=500), httpx.ConnectError("refused")])
+def test_one_that_fails_each_time_keeps_no_other_from_its_update(pool, fault):
     home, asb = pool
-    asb.fail["UpdateConfigDraft", "asenvcfg_two"] = AsbRpcError("broken", status_code=500)
+    asb.fail["UpdateConfigDraft", "asenvcfg_two"] = fault
     report, code = slots.update(asb, home, yes=True)
-    assert code == 1 and actions(report)[f"{POOL} 2"] == "failed" and actions(report)[f"{POOL} 6"] == "not started"
-    assert "cloudenv update" not in json.dumps(report)
+    assert code == 1 and actions(report)[f"{POOL} 2"] == "failed" and actions(report)[f"{POOL} 6"] == "updated"
+    assert report["status"] == "failed" and "cloudenv update" not in json.dumps(report)
+
+
+def test_two_faults_in_a_row_end_the_run(make, releases):
+    home, asb = make(*[config(f"{POOL} {n}", f"p{n}", **releases["older"]) for n in (2, 3, 4)])
+    for n in (2, 3):
+        asb.fail["UpdateConfigDraft", f"asenvcfg_p{n}"] = AsbRpcError("broken", status_code=500)
+    report, code = slots.update(asb, home, yes=True)
+    assert code == 1 and list(actions(report).values()) == ["failed", "failed", "not started"]
 
 
 def test_a_draft_that_appears_meanwhile_is_left_alone(pool, monkeypatch):
@@ -290,7 +301,39 @@ def test_the_default_needs_its_own_word(pool):
     assert slots.delete(asb, home, [cloud.CONFIG_NAME], default=True, yes=True)[0]["deleted"] == 1
 
 
-@pytest.mark.parametrize("answers, gone", [([404], True), (["lost"], True), (["silent"], False), ([500], False)])
+def test_a_name_alone_is_no_proof_that_it_is_ours(pool):
+    """vm-pool 5 has a setup that no release made. Only a person who reads that can delete it."""
+    home, asb = pool
+    for options in ({"yes": True}, {}):
+        report, code = slots.delete(asb, home, [f"{POOL} 2", f"{POOL} 5"], **options)
+        assert code == 1 and "setup is unknown" in report["configurations"][1]["reason"] and not asb.deleted
+    asked = []
+    report, code = slots.delete(asb, home, [f"{POOL} 5"], ask=lambda text: asked.append(text) or True)
+    assert code == 0 and report["deleted"] == 1 and f"The setup of '{POOL} 5' is unknown" in asked[0]
+
+
+@pytest.mark.parametrize("runs_on, code", [("asenvcfg_two", 1), (None, 1), ("asenvcfg_main", 0)])
+def test_a_managed_container_keeps_the_configuration_that_it_runs_on(pool, runs_on, code):
+    home, asb = pool
+    ContainerLock.compute(compute_root(home, asb)).acquire(client="one", session="s" * 32, worker="w" * 64)
+    if runs_on:
+        row = {"confirmed": {"environment_config": {"config": slots.short_hash(runs_on)}}}
+        slots.WorkerRegistry(home / ".dot_bridge/workers").update("w" * 64, lambda old: row)
+    report, found = slots.delete(asb, home, [f"{POOL} 2"], yes=True)
+    assert found == code and len(asb.deleted) == 1 - code
+    assert not code or "managed container" in report["configurations"][0]["reason"]
+
+
+def test_a_fault_after_the_first_deletion_keeps_the_report(pool):
+    home, asb = pool
+    asb.answers = [204, 500]
+    report, code = slots.delete(asb, home, [f"{POOL} 2", f"{POOL} 6"], yes=True)
+    assert code == 1 and report["deleted"] == 1 and actions(report) == {f"{POOL} 2": "deleted", f"{POOL} 6": "failed"}
+
+
+@pytest.mark.parametrize(
+    "answers, gone", [(["gone"], True), ([404], False), (["lost"], True), (["silent"], False), ([500], False)]
+)
 def test_a_delete_is_believed_only_with_proof(pool, answers, gone):
     home, asb = pool
     asb.answers = answers
@@ -349,6 +392,24 @@ def test_a_stop_during_a_probe_is_never_lost(leased, monkeypatch, then):
     else:
         assert other._recheck("lease", worker, other.records()[worker])
     assert worker not in manager.records() and not list(manager.path.parent.glob("*.stop"))
+
+
+def test_a_stop_during_the_start_ends_the_lease(tmp_path, monkeypatch):
+    asb = Listed(config(f"{POOL} 2", "two"))
+    manager, other = (env.Environments(tmp_path, FakeBackend(), asb) for _ in range(2))
+    monkeypatch.setattr(env, "STOP_WAIT_S", {"stop": 0.05, "close": 0.05})
+    wait = env.Environments._wait
+
+    def stopped(self, *args, **kw):
+        (worker,) = other.records()
+        with pytest.raises(BridgeError, match="The stop is stored"):
+            other.stop(worker)
+        return wait(self, *args, **kw)
+
+    monkeypatch.setattr(env.Environments, "_wait", stopped)
+    with pytest.raises(BridgeError, match="stopped by env stop"):
+        manager.start(draft=True)
+    assert not manager.records() and not list(manager.path.parent.glob("*.stop")) and asb.stopped
 
 
 def test_a_stop_waits_for_a_probe(leased):

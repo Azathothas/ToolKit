@@ -123,7 +123,7 @@ dot_bridge needs Codex CLI 0.177.4 or newer. Check with `codex --version`. Packa
 
 Setup downloads Codex CLI 0.177.4 from GitHub (`openai/codex`). It verifies the SHA-256 digest. Windows uses `%LOCALAPPDATA%/DotBridge/tools/codex.exe`. Unix uses `~/.local/share/dot-bridge/tools/codex` by default. If you set `XDG_DATA_HOME`, Unix uses `$XDG_DATA_HOME/dot-bridge/tools/codex`.
 
-`dot_bridge post-install --dry-run` exits 11 when local CLI setup would ask. It skips the signed-in cloud check. `dot_bridge doctor` reports the selected binary's path and version. When a newer binary replaces the private copy, setup reports the unused copy. Run `dot_bridge post-install --yes` to remove it. This also accepts an offered cloud worker update. To decide separately, run `dot_bridge post-install` interactively.
+`dot_bridge post-install --dry-run` exits 11 when local CLI setup would ask. It skips the signed-in cloud check. `dot_bridge doctor` reports the selected binary's path and version. When a newer binary replaces the private copy, setup reports the unused copy. Run `dot_bridge post-install --yes` to remove it. It leaves the cloud worker configuration alone. To decide separately, run `dot_bridge post-install` interactively.
 <!-- bridge-docs:end requirements -->
 
 ```sh

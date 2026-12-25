@@ -1213,7 +1213,7 @@ def requirements_text(known):
             "when local CLI setup would ask. It skips the signed-in cloud check. "
             "`dot_bridge doctor` reports the selected binary's path and version. "
             "When a newer binary replaces the private copy, setup reports the unused copy. "
-            "Run `dot_bridge post-install --yes` to remove it. This also accepts an offered cloud worker update. "
+            "Run `dot_bridge post-install --yes` to remove it. It leaves the cloud worker configuration alone. "
             "To decide separately, run `dot_bridge post-install` interactively.",
         ]
     )
