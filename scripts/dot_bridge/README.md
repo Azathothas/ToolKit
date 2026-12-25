@@ -423,10 +423,28 @@ One refresh runs at a time for each `CODEX_HOME`. Concurrent 401 responses with 
 | --- | --- |
 | 1 | `codex app-server` `account/read` with `refreshToken` uses the pinned CLI or the newest detected CLI. |
 | 2 | When the token has already expired, a bounded wait for ChatGPT Desktop to rotate `auth.json` |
-| 3 | The same handshake with every other discovered codex binary |
+| 3 | The same handshake with every other discovered codex binary. Not while the access token still counts and step 1 got no answer. |
 | 4 | Direct OAuth refresh behind `auth.lock`. Only with `--allow-direct-refresh`. |
 
 A failed proactive refresh returns the still-valid token and backs off for 60 seconds. An expired token always raises. Errors are `reauth_required`, `refresh_unavailable`, `refresh_failed` and `refresh_busy`. The coordination lock is `dot_bridge_refresh.lock`.
+
+### One renewal per refresh token
+
+A refresh token is good for one renewal. A service can end the whole sign-in when a used one comes again. So the bridge does not cut off a renewal that has begun.
+
+- The codex program runs outside the process tree of the bridge. A command can end before it. The program then stores the new token by itself.
+- The file `$CODEX_HOME/.dot_bridge/refresh-open.json` names the process of that program. It holds no token. Every other bridge process waits for the program and then reads `auth.json`.
+- The program has 60 seconds to start and 60 seconds to answer. Then the bridge ends it.
+
+Sign in to each `CODEX_HOME` separately. Never copy or link one `auth.json` into two homes. Each home renews by itself, so the second one sends a used refresh token.
+
+Known limits:
+
+- On Windows, an app can start the bridge inside a job that no program can leave. Many apps do. If that app closes during a renewal, the new token can be lost. In `refresh-last.json`, the entry of the program then has `in_job`.
+- A stopped service and a stopped container also end the codex program.
+- Codex CLI, ChatGPT Desktop and the bridge can renew at the same moment. They share no lock for the request, so the same refresh token can go out twice. Start several codex programs of one home one after the other.
+- `--allow-direct-refresh` asks inside the bridge process. If that process ends before the answer, the new token is lost.
+- dot_bridge 0.1.17 and older do not read `refresh-open.json`. Update every copy that uses the same home.
 
 ### Version detection
 
@@ -5791,6 +5809,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/recovery-live.json` | `Managed gateway, remote plan and logs` | `recovery` | `Local activity sample for recovery status` |
 | `D/recovery-live.lock` | `Managed gateway, remote plan and logs` | `recovery` | `Serializes activity samples` |
 | `D/refresh-last.json` | `Setup and client` | `auth` | `Refresh report` |
+| `D/refresh-open.json` | `Setup and client` | `auth` | `Last started renewal` |
 | `D/remote-mcp-{port}-{target-hash}.tls/prepare.lock` | `Managed gateway, remote plan and logs` | `remote_mcp` | `Serialize relay preparation` |
 | `D/remote-mcp-{port}-{target-hash}.tls/{ca.pem,server.pem,server.key,relay.py}` | `Managed gateway, remote plan and logs` | `remote_mcp` | `Per-target TLS relay and private server key` |
 | `D/remote-mcp-{port}-{target-hash}.token[.lock]` | `Managed gateway, remote plan and logs` | `remote_mcp` | `Prepared private local file and lock` |
