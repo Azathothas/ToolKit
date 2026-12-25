@@ -424,6 +424,7 @@ machine() {                                                         # one life o
   echo $! > "$R"/passt.pid; t=$SECONDS
   # podnet.py makes podnet-wait when its router tells in podnet-ready.json that every network and port is up. A start without that takes away podnet-trial.
   until [ -S "$R"/net.sock ] && { [ ! -e "$R"/podnet-wait ] || [ -s "$R"/podnet-ready.json ]; }; do
+    if [ -e "$R"/stop ]; then kill -KILL "$(cat "$R"/passt.pid)" 2>/dev/null || true; wait "$(cat "$R"/passt.pid)" 2>/dev/null || true; return 0; fi      # stop() ends only a program of bin/passt, and podnet is another one
     if [ ! -d "/proc/$(cat "$R"/passt.pid)" ] || [ $((SECONDS - t)) -ge 75 ]; then
       kill -KILL "$(cat "$R"/passt.pid)" 2>/dev/null || true; wait "$(cat "$R"/passt.pid)" 2>/dev/null || rc=$?
       echo "the network program did not start (exit $rc): $(grep -av '^[[:space:]]*$' "$R"/network.log | tail -n 1 | scrub_console | cut -c1-300)" | tee "$R"/why > "$R"/router; cat "$R"/router; return 1

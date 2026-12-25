@@ -151,6 +151,19 @@ def test_a_router_that_does_not_start_is_named_and_is_no_fault_of_the_kernel(vm)
     assert not (vm / "run/linux.pid").exists()
 
 
+def test_a_stop_during_the_start_of_the_router_ends_the_router(vm):
+    (vm / "router").write_text("exec sleep 300\n")
+    body = """
+(sleep 1; touch "$R"/stop) &
+machine && echo "life over"
+[ -d "/proc/$(cat "$R"/passt.pid)" ] && echo left || echo gone
+[ -e "$R"/router ] || echo "no fault"
+"""
+    code, said = bash(vm, body, timeout=15)
+    assert code == 0 and "life over\ngone\nno fault" in said, (code, said)
+    assert not (vm / "run/linux.pid").exists()
+
+
 @pytest.mark.parametrize("trial", [False, True])
 def test_a_start_ends_at_a_dead_router_unless_another_way_is_left(vm, trial):
     """The other kernels do not help a router: trying them all cost 7 minutes before the next network ran."""
@@ -312,9 +325,17 @@ def test_the_installer_starts_restarts_and_stops_a_machine(tmp_path):
         assert os.readlink(home / "seed") == "share/seed" and (home / "seed/authorized_keys").is_file()
         first = (home / "run/linux.pid").read_text()
         os.kill(int(first), 9)
-        for _ in range(100):
-            if (home / "ends.jsonl").exists() and (home / "run/linux.pid").read_text() not in ("", first):
-                break
+
+        def again():
+            """The next life runs. Its PID file is gone until its router is ready."""
+            try:
+                return (home / "ends.jsonl").exists() and (home / "run/linux.pid").read_text() not in ("", first)
+            except FileNotFoundError:
+                return False
+
+        until = time.monotonic() + 40
+        while not again():
+            assert time.monotonic() < until, (home / "log").read_text() if (home / "log").exists() else "no new life"
             time.sleep(0.2)
         assert "signal 9" in ends(home)[0]["cause"] and ends(home)[0]["console"] == "guest console"
         time.sleep(1)
