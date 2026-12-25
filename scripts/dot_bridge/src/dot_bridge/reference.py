@@ -2066,8 +2066,10 @@ on this PC, and neither the portal nor the relay. The platform's SSH server on p
 the connection on to the SSH server of the lease, where the pinned host key and the client key are checked as on every
 route.
 
-`compute ssh` and the stanza of `compute ssh-config` try this route first, because it opens sooner. If it fails, the
-portal follows at once. If it is not open after 3 seconds, the portal starts as well, and the first open one is used.
+`compute ssh` and the stanza of `compute ssh-config` try this route first, because it needs neither the portal nor the
+relay. If it fails, the portal follows at once. If it is not open after 3 seconds, the portal starts as well, and the
+first open one is used.
+
 A connection that lasts, with `compute proxy NAME`, and a copy over MCP take the portal first, and this route if the
 portal refuses or stays away for about 8 seconds. One line on stderr then names the reason.
 

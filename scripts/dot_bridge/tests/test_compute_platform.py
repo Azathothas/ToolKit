@@ -456,6 +456,25 @@ def test_the_tries_of_the_portal_end_when_the_tunnel_is_open(race):
     assert race.portal.calls == calls
 
 
+def test_ctrl_c_ends_a_tunnel_that_is_on_its_way(race, monkeypatch):
+    """It runs in a session of its own and hears nothing of Ctrl-C. It stayed for up to 20 seconds."""
+    real = platform.queue.SimpleQueue
+
+    class Queue:
+        def __init__(self):
+            self.real, self.until = real(), time.monotonic() + 1.5
+            self.put = self.real.put
+
+        def get(self, timeout):
+            if time.monotonic() > self.until:
+                raise KeyboardInterrupt
+            return self.real.get(timeout=timeout)
+
+    monkeypatch.setattr(platform.queue, "SimpleQueue", Queue)
+    assert race.run(Way("tunnel", 4.0), Way("portal", 4.0)) == session.INTERRUPTED
+    assert race.pumped == [] and race.tunnel.abandon.call_count == 1
+
+
 def test_when_both_fail_the_portal_says_why(race, capsys):
     fault = platform.unreachable("HTTP 503: no.")
     assert race.run(Way("tunnel", 1.5, fault), Way("portal", fault=refusal(404))) == 77
@@ -954,7 +973,8 @@ def test_a_short_fault_of_the_portal_is_repeated_before_the_platform_admits(admi
 
     monkeypatch.setattr(admission, "admit", admit)
     monkeypatch.setattr(admission, "check_row", lambda *a: None)
-    monkeypatch.setattr(admission.time, "sleep", waits.append)
+    # `subprocess` waits for ssh-keygen with the same function, in very short steps.
+    monkeypatch.setattr(admission.time, "sleep", lambda s: waits.append(s) if s >= 1 else time_sleep(s))
     admission.admit_steadily(admitting.m, HANDLE, admitting.m.record(HANDLE))
     routes = [route for route, _ in admitting.tried]
     assert routes == ["portal"] * 3 + ["platform"] and waits == list(admission.ADMIT_WAITS)

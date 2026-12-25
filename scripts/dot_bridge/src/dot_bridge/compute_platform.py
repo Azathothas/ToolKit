@@ -11,7 +11,8 @@ of the machine can copy that key, so a pin would prove nothing.
 The platform can change all this without notice. So the portal is always beside it, a failure pauses this route for
 longer and longer, and no failure here says anything about the lease.
 
-One login or command takes this route first, because it opens sooner (`quick`). A connection that lasts, and a copy,
+One login or command takes this route first, because it needs neither the portal nor our relay (`quick`). It is not
+faster: a login to the lease took 4.9 s, and 4.8 s over the portal (MEASURED). A connection that lasts, and a copy,
 take the portal first (`instead`).
 """
 
@@ -52,7 +53,7 @@ OLDEST = (0, 177, 0)  # 0.167 does not know --environment-id.
 TRANSPORT = "websocket"
 OPEN_S = 20
 END_S = 3
-# It opens in about 3 s (MEASURED). Later than this the portal starts as well, and the first one that is open wins.
+# It opens in a little less than this. Later the portal starts as well, and the first one that is open wins.
 QUICK_S = 3
 # Where the portal is first, it gets this long before this route is tried. A short fault is over by then.
 AFTER_PORTAL_S = 8
@@ -399,6 +400,18 @@ class Superseded(Exception):
     """The other route is open already."""
 
 
+@contextmanager
+def ending(opening_now, winner):
+    """The tunnel has a session of its own, so it hears nothing of Ctrl-C, and would stay for up to OPEN_S."""
+    try:
+        yield
+    except BaseException:
+        winner.append(None)
+        for stream, _ in opening_now:
+            stream.abandon()
+        raise
+
+
 def quick(manager, worker, row, deadline, over_portal):
     """For one login or command: this route first. The portal starts as soon as this one failed, or as well if it is
     not open after QUICK_S. The first open one wins. `over_portal(check)` calls `check` before each of its tries."""
@@ -438,21 +451,22 @@ def quick(manager, worker, row, deadline, over_portal):
                 return results.get(timeout=min(0.2, seconds))  # Short, so that Ctrl-C is heard on Windows.
         return None, None
 
+    faults = {}
     enter(ROUTE, lambda: connect(manager, worker, row, deadline, started=check, renew=False))
-    name, found = result(QUICK_S)
+    with ending(opening_now, winner):
+        name, found = result(QUICK_S)
+        if name is None:
+            enter("portal", lambda: over_portal(check))
+            while isinstance((answer := result())[1], Exception):
+                faults.update([answer])
+                if answer[0] == ROUTE:
+                    failed(manager, worker, answer[1])
+                if len(faults) == 2:
+                    raise faults["portal"]
+            name, found = answer
     if isinstance(found, Exception):
         failed(manager, worker, found)
         return over_portal(instead=after)
-    faults = {}
-    if name is None:
-        enter("portal", lambda: over_portal(check))
-        while isinstance((answer := result())[1], Exception):
-            faults.update([answer])
-            if answer[0] == ROUTE:
-                failed(manager, worker, answer[1])
-            if len(faults) == 2:
-                raise faults["portal"]
-        name, found = answer
     if name == ROUTE:
         worked(manager, worker, row)
         return found
