@@ -297,6 +297,9 @@ Use live acceptance only with permission to spend credits. Compare route, fallba
 Ask for `agent_spawn(name="review", prompt="Print the hostname", environment="managed")` on the client.
 Use Dot credits. Check the route. Wait for the first turn.
 
+The first managed spawn creates the private configuration `dot-bridge cloud worker` on your account.
+It stays there. Only the web page of the service can delete it. The receipt says so in `account_change`.
+
 {fact:agents.readiness_rule}
 
 Bridge limit: one container fork per workspace for the bridge host's OS user and one draft slot per owned configuration.

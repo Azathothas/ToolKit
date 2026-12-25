@@ -963,7 +963,7 @@ Managed assignments queue in order across batches and spawns. Each profile allow
 
 The queue is shared across processes. `agent_list` shows `assignment_status`, `queue_position` and `retry_after_s`. Set `queue_timeout_s` for the managed queue and fork capacity waits. Startup can reach its own deadline first. Check `queue_reason` and `queued_s` in `agent_list`.
 
-A missing cloud configuration builds in the background during `preparing cloud environment`. A failed build reports `cloud_env_config_error`. <!--fact:agents.turn_clock-->The timeout starts at admission or after staging, whichever comes later. It sets an approximate limit on model time. Cancellation and cleanup can take longer.<!--/fact-->
+A missing cloud configuration builds in the background during `preparing cloud environment`. This creates the private configuration `dot-bridge cloud worker` on your account, and only the web page of the service can delete it. A failed build reports `cloud_env_config_error`. <!--fact:agents.turn_clock-->The timeout starts at admission or after staging, whichever comes later. It sets an approximate limit on model time. Cancellation and cleanup can take longer.<!--/fact-->
 
 Each managed batch assignment can release its container after the bridge verifies its required outputs. A single worker keeps the container for follow-ups until another job needs the slot or you close it. After release, read saved results with `agent_result` and spawn a fresh worker for more work. Busy managed requests through the provider API can return HTTP 429. The MCP queue also applies to `/mcp` over HTTP.
 

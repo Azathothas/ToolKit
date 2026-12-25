@@ -173,15 +173,21 @@ _deadline: ContextVar[float | None] = ContextVar("upstream_deadline", default=No
 _cancel = ContextVar("upstream_cancel", default=None)
 
 
+# Set while a cancelled operation still has to learn what its last change did at the service.
+_await_changes: ContextVar[bool] = ContextVar("await_changes", default=False)
+
+
 @contextmanager
-def request_deadline(deadline: float, *, cancel=None):
+def request_deadline(deadline: float, *, cancel=None, await_changes=False):
     """Carry an operation's budget and cancellation through nested lookups and retries."""
     outer = _deadline.get()
     marker = _deadline.set(min(deadline, outer) if outer is not None else deadline)
     cancellation = _cancel.set(cancel if cancel is not None else _cancel.get())
+    changes = _await_changes.set(await_changes or _await_changes.get())
     try:
         yield
     finally:
+        _await_changes.reset(changes)
         _cancel.reset(cancellation)
         _deadline.reset(marker)
 
@@ -225,7 +231,8 @@ class RetryBudget:
                 self.deadline = min(self.deadline, cutoff)
         self.first: BridgeError | None = None
 
-    def remaining(self) -> float:
+    def remaining(self, *, change=False) -> float:
+        """The time for one request. `change`: a request that nobody may simply repeat."""
         cancel = _cancel.get()
         if cancel is not None and cancel.is_set():
             raise BridgeError("Request cancelled.", code="cancelled")
@@ -238,7 +245,9 @@ class RetryBudget:
             error.local_deadline = True
             raise error
         # An in-flight synchronous request can only stop at its transport timeout.
-        return min(left, 5.0 if cancel is not None else self.timeout)
+        # Giving up a change early does not cancel it. It only hides what the service did.
+        short = cancel is not None and not (change and _await_changes.get())
+        return min(left, 5.0 if short else self.timeout)
 
     def retry(self, error: BridgeError, delay: float, sleep) -> None:
         status = getattr(error, "status_code", None)

@@ -1744,7 +1744,11 @@ class AsbClient:
                 with (
                     rpc_log.rpc(logged_method, attempt + 1 + int(refreshed), retry_reason, correlation),
                     self._client.stream(
-                        "POST", self.asb_url, json=payload, headers=headers, timeout=budget.remaining()
+                        "POST",
+                        self.asb_url,
+                        json=payload,
+                        headers=headers,
+                        timeout=budget.remaining(change=not safe),
                     ) as resp,
                 ):
                     upstream.require_identity(resp)

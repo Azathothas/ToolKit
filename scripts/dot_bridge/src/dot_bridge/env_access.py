@@ -1135,6 +1135,26 @@ def _record_phase(row, phase):
     row.update(last_phase=phase, observed_at=_now_iso())
 
 
+def create_unknown(row):
+    """The service never confirmed the container of this lease. Nobody knows yet whether it exists."""
+    known = ("draft_id", "environment_id", "thread_id", "onboarding_thread")
+    return row.get("mode") == "draft" and bool(row.get("create_intent")) and not any(row.get(k) for k in known)
+
+
+def _unknown_create_action(row, worker):
+    # An earlier check cannot tell a late container from no container.
+    age = _age(row.get("create_at", row.get("created")))
+    when = "Run"
+    if age is not None and age <= DRAFT_SETTLE_S:
+        due = dt.datetime.fromtimestamp(row.get("create_at", row.get("created")) + DRAFT_SETTLE_S + 1, dt.UTC)
+        when = f"After {due:%H:%M:%S} UTC, run"
+    return (
+        "The service did not confirm the new container, so one may exist. "
+        f"{when} dot_bridge env gc --recheck {worker}. It checks only this request. "
+        "An open worker server or gateway also checks by itself from then on."
+    )
+
+
 def cleanup_report(row, worker=None):
     phase = row.get("last_phase") or "unknown"
     if row.get("reservation_released"):
@@ -1151,6 +1171,10 @@ def cleanup_report(row, worker=None):
         reason = "release_pending"
         action = "Local reservation release is pending. Recheck this lease."
         next_call = f"dot_bridge env gc --recheck {worker}" if worker else None
+    elif worker and create_unknown(row):
+        reason = "create_unconfirmed"
+        action = _unknown_create_action(row, worker)
+        next_call = f"dot_bridge env gc --recheck {worker}"
     elif row.get("account_changed"):
         reason = "account_changed"
         action = "Restore the original account in this profile. Then run dot_bridge env gc."
@@ -1745,6 +1769,15 @@ class Environments:
                 raise
             detail = {
                 **(cleanup_report(row) if row.get("environment_id") else {}),
+                **(
+                    dict(
+                        outcome="unknown",
+                        recovery=_unknown_create_action(row, worker),
+                        next_call=f"dot_bridge env gc --recheck {worker}",
+                    )
+                    if create_unknown(row)
+                    else {}
+                ),
                 "worker": worker,
                 "state": "cleanup_pending",
                 "error_code": getattr(exc, "code", type(exc).__name__),

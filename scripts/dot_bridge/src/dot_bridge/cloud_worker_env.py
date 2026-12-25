@@ -46,6 +46,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+import httpx
 from filelock import FileLock, Timeout
 
 from .distribution import resource
@@ -555,6 +556,22 @@ def _preparation_wait(seconds):
     _check_cancelled()
 
 
+def creation_notice(name, *, when="This spawn creates"):
+    return (
+        f"{when} the private configuration '{name}' on your account. It stays there. "
+        "Only the web page of the service (Codex settings) can delete it."
+    )
+
+
+def spawn_notice(pool, selection, *, offline):
+    """Say before the work starts that this spawn leaves a lasting configuration on the account."""
+    if not offline:
+        return creation_notice(selection.creates) if getattr(selection, "creates", None) else None
+    if readiness_history(pool.asb, pool.home).get("offline", {}).get("state") == "ready":
+        return None
+    return creation_notice(OFFLINE_CONFIG_NAME, when="If it is missing, this spawn creates")
+
+
 def preflight(pool):
     """Read before queueing. The slot holder prepares this selection and the fork rechecks it."""
     result = pool._managed_resolution()
@@ -574,7 +591,7 @@ def prepare(pool, selection, stop, *, offline, deadline=None, owner=None):
     cancellation = _preparing.set(stop)
     session = _setup_owner.set(owner)
     try:
-        with request_deadline(deadline, cancel=stop) if deadline is not None else nullcontext():
+        with request_deadline(deadline, cancel=stop, await_changes=True) if deadline is not None else nullcontext():
             _check_cancelled()
             result = pool.prepare_managed(offline=offline)
             _check_cancelled()
@@ -1065,6 +1082,8 @@ class Resolution:
     # The config's own name when it resolved to a named config (not an id: names are the operator's).
     name: str | None = None
     needs_setup: bool = False
+    # The name of the configuration that a spawn has to create first.
+    creates: str | None = None
     version_id: str | None = None
     bridge_setup: bool | None = None
 
@@ -1197,6 +1216,7 @@ def _resolve_choice(asb: Any, choice: str, origin: str, home: Path) -> Resolutio
                     "fallback:base",
                     f"no owned config named {choice!r}",
                     needs_setup=choice == CONFIG_NAME,
+                    creates=CONFIG_NAME if choice == CONFIG_NAME else None,
                 )
             cfg = matches[0]
     except (AsbRpcError, CloudEnvConfigError) as exc:
@@ -1334,6 +1354,9 @@ def config_readiness(asb: Any, home: Path) -> dict[str, Any]:
             if mode == "offline"
             else not _snapshot_pending(home).exists() and verify(matches[0], build_spec())["ok"]
         )
+    chosen = (bridge_env.get(ENV_OVERRIDE) or "").strip() or _selection_path(home).exists() or _wire_choice()
+    if not chosen and not any(c.get("name") == CONFIG_NAME for c in owned):
+        out["creates"] = CONFIG_NAME
     return out
 
 
@@ -1405,13 +1428,21 @@ def ensure_config(
     except (CloudEnvBusyError, CloudEnvConfigError):
         raise
     except (Timeout, OSError, AsbRpcError, KeyError) as exc:
-        cause = getattr(exc, "code", type(exc).__name__)
+        cause = setup_cause(exc)
         cleanup = getattr(exc, "details", {}).get("cleanup")
         action = (cleanup.get("recovery") or "Run dot_bridge env gc.") if cleanup else "Run dot_bridge cloudenv verify."
+        unsent = "The task was not sent. " if _preparing.get() is not None else ""
         raise CloudEnvConfigError(
-            f"Cloud setup failed ({cause}). {action}",
+            f"Cloud setup failed ({cause}). {unsent}{action}",
             details={"cause": cause, **({"cleanup": cleanup} if cleanup else {})},
         ) from exc
+
+
+def setup_cause(exc):
+    """The cause in one word. A request without an answer in time is a timeout, whatever its error class."""
+    if getattr(exc, "status_code", None) == 504 or isinstance(exc.__cause__, TimeoutError | httpx.TimeoutException):
+        return "timeout"
+    return getattr(exc, "code", type(exc).__name__)
 
 
 def _publication_exit(record, home):
@@ -1424,6 +1455,30 @@ def _publication_exit(record, home):
     if record.get("approval_failed") or record.get("approval_conflict"):
         return "Ask cloud support to check the original approval.", None
     return "Run dot_bridge cloudenv update.", "dot_bridge cloudenv update"
+
+
+def _publication_view(home, live):
+    """What is known about an unfinished snapshot, and what the update command would do. Reads only."""
+    path = _snapshot_pending(home)
+    since = path.stat().st_mtime
+    try:
+        record = _pending_record(path)
+        action, call = _publication_exit(record, home)
+        state = "approval_requested" if record.get("generation") else "not_built"
+    except CloudEnvConfigError as exc:
+        record, state, action, call = {}, "unreadable", str(exc), None
+    effect = (
+        "dot_bridge cloudenv update builds the snapshot in a container. Then it publishes the snapshot to this private "
+        "configuration on your account. Until then no managed worker starts with it."
+    )
+    return {
+        "name": CONFIG_NAME,
+        "id": live[0]["id"] if len(live) == 1 else None,
+        "state": state,
+        "since": dt.datetime.fromtimestamp(record.get("created") or since, dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "explanation": effect if call else action,
+        "next_call": call,
+    }
 
 
 def _pending_record(path):
@@ -2004,12 +2059,19 @@ def cloudenv_command(
         result = {
             "local": local_summary(spec),
             "live": [config_view(c, show_ids=show_ids) for c in matches],
-            "resolves_to": resolve(asb, home, use_cache=False).public(),
         }
+        try:
+            result["resolves_to"] = resolve(asb, home, use_cache=False).public()
+        except CloudEnvConfigError:
+            if not _snapshot_pending(home).exists():
+                raise
+            result["resolves_to"] = None
         if len(matches) == 1:
             _show_cleanup(result, asb, home, matches[0].get("id"))
-        if result["resolves_to"].get("source") == "fallback:base":
+        if (result["resolves_to"] or {}).get("source") == "fallback:base":
             result["status"] = "fallback"
+        if _snapshot_pending(home).exists():
+            result.update(status="publication_pending", publication=_publication_view(home, result["live"]))
         return result, 0
     if verb in ("update", "build"):
         pending = _snapshot_pending(home)

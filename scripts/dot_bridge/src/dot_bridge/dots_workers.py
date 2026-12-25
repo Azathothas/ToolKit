@@ -811,6 +811,17 @@ def _receipt(row, name, startup, code=None, exc=None):
             retry_safe=safe,
             retryable=retryable,
         )
+        if (left := (getattr(exc, "details", None) or {}).get("cleanup")) and left.get("worker"):
+            # `submission` describes the task. The setup before it can still have left a container.
+            data.update(
+                container=left.get("outcome", "cleanup_pending"),
+                container_lease=dict(
+                    id=left["worker"],
+                    state="cleanup_pending",
+                    command=left.get("next_call") or f"dot_bridge env gc --recheck {left['worker']}",
+                    suggested_action=left.get("recovery") or "Run the command to settle this lease.",
+                ),
+            )
     previous = row.get("_diagnostics", {}).get(name)
     if previous and previous.get("error_code") == "cloud_env_busy":
         prior = [*previous.get("prior_attempts", []), {k: v for k, v in previous.items() if k != "prior_attempts"}]

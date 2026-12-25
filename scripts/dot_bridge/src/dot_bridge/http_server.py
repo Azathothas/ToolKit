@@ -3408,9 +3408,7 @@ def create_http_server(
             # A repeat that streams waits this long for the first sign of life. Without a stream there is none.
             limit = replay.JOIN_IDLE_S if req.stream else config.worker_turn_timeout_s
             if time.monotonic() - started >= limit:
-                error = BridgeError(
-                    "The same request still runs. Send it again to get its answer.", code="server_busy"
-                )
+                error = BridgeError("The same request still runs. Send it again to get its answer.", code="server_busy")
                 error.reason, error.retry_after = "same_request_running", 2
                 raise error
 
