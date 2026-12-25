@@ -88,8 +88,9 @@ class LimitWaits:
         self._thread = None
         self._closed = False
         self._next = None
-        # The due time that a test turn already used, for each account.
+        # The due time that a test turn already used, and the test turn that runs, for each account.
         self._tested = {}
+        self._testing = {}
 
     def accepts(self, wait):
         """False if waiting cannot help: no verified login, too many, or a named reset after the wait."""
@@ -131,6 +132,31 @@ class LimitWaits:
             since = min(w.since for w in self._waiting)
             return dict(waiting=len(self._waiting), since=dot_limits._stamp(since), next_try=self._next)
 
+    def test(self, ctx, wait):
+        """One test turn for each due time of an account. Wait for its end. True: it is over, or none is due."""
+        home = ctx.codex_home
+        state = dot_limits.member_evidence(home)
+        with self._changed:
+            running = self._testing.get(home)
+            if running is None:
+                if self._closed or not state.get("probe_due") or self._tested.get(home) == state["retry_after"]:
+                    return True
+                running = self._testing[home] = threading.Event()
+                self._tested[home] = state["retry_after"]
+
+                def work():
+                    try:
+                        self._probe(ctx)
+                    except Exception as exc:  # noqa: BLE001 - the account stays due, and a request then decides
+                        _log.warning("limit test failed: %s", type(exc).__name__)
+                    finally:
+                        with self._changed:
+                            del self._testing[home]
+                        running.set()
+
+                threading.Thread(target=work, name="dot-bridge-limit-test", daemon=True).start()
+        return running.wait(wait)
+
     def _run(self):
         while True:
             with self._changed:
@@ -150,8 +176,7 @@ class LimitWaits:
         states = {home: dot_limits.member_evidence(home) for home in homes}
         for home, state in states.items():
             if state.get("probe_due") and self._tested.get(home) != state["retry_after"]:
-                self._tested[home] = state["retry_after"]
-                self._probe(homes[home])
+                self.test(homes[home], 2 * PROBE_TIMEOUT_S)
                 states[home] = dot_limits.member_evidence(home)
         # A test that ended without evidence leaves the account due. The first request then decides.
         ready = {

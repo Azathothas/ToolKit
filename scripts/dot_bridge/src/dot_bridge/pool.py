@@ -317,6 +317,7 @@ class DotPool:
         *,
         probe: Callable[[Member, dict], ProbeResult] | None = None,
         verify_login: Callable[[Member, dict], str] | None = None,
+        test_limit: Callable[[Member, float], bool] | None = None,
         capacity: int = 8,
         queue_s: float = 1.0,
     ):
@@ -333,6 +334,7 @@ class DotPool:
         self._load = {m.account: _Load() for m in config.members}
         self._sequence = 0
         self._verify_login = verify_login
+        self._test_limit = test_limit
         self._closed = False
         self._checks: set[threading.Event] = set()
         self._login_retry: dict[str, float] = {}
@@ -688,6 +690,11 @@ class DotPool:
                 if owner and owner not in skipped and not route.intent:
                     current = next(m for m in self.config.members if m.account == owner)
                     evidence = dot_limits.health(current.profile.codex_home)
+                    testable = evidence.get("probe_due") or evidence.get("probe_owner")
+                    if testable and self._spare(current, compatible, req):
+                        # The small test turn of the gateway decides about this member, not the request.
+                        self._test_limit(current, TEST_WAIT_S)
+                        evidence = dot_limits.health(current.profile.codex_home)
                     if dot_limits.blocked(evidence):
                         if not can_move or not _portable(req):
                             raise dot_limits.refusal(evidence)
@@ -705,12 +712,18 @@ class DotPool:
                     raise ProfileIsolationError("Unknown artifact owner.")
                 if not route.intent:
                     ready = []
+                    due = []
                     for m in candidates:
                         evidence = dot_limits.health(m.profile.codex_home)
                         if dot_limits.blocked(evidence):
                             limited.append(evidence)
                         elif compatible(m, copy.deepcopy(req)) is True:
                             ready.append(m)
+                            if evidence.get("probe_due"):
+                                due.append(m)
+                    if self._test_limit and due and any(m not in due and self._signed_in(m) for m in ready):
+                        # Another member is free, so the small test turn decides about a due one.
+                        ready = [m for m in ready if m not in due or self._test_limit(m, 0)]
                     if not ready and limited:
                         raise dot_limits.refusal(min(limited, key=lambda r: r["retry_after"]))
                     if limited:
@@ -799,6 +812,25 @@ class DotPool:
                         raise
                     yield Turn(exchange, attempt, conv, tip, replayable, limited[0] if limited else None)
                     return
+
+    @staticmethod
+    def _signed_in(member: Member) -> bool:
+        """An account without a login has no evidence. It takes no request."""
+        return bool(dot_limits.member_evidence(member.profile.codex_home))
+
+    def _spare(self, owner: Member, compatible, req: ProviderRequest) -> bool:
+        """Another member is free, so nobody has to try the owner with a real request."""
+
+        def free(m):
+            evidence = dot_limits.health(m.profile.codex_home)
+            return self._signed_in(m) and not (
+                dot_limits.blocked(evidence)
+                or evidence.get("probe_due")
+                or self._store.health(m.account).quarantined
+                or compatible(m, copy.deepcopy(req)) is not True
+            )
+
+        return bool(self._test_limit) and any(free(m) for m in self.config.members if m != owner)
 
     def _submit(
         self, submit: Callable[[Attempt], Any], reattach: Callable[[Attempt], Any] | None, attempt: Attempt

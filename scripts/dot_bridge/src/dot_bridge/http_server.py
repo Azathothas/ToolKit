@@ -4895,7 +4895,12 @@ def create_http_server(
     if pool_config:
         if pool_config.probe and config.worker_environment != "none":
             raise ValidationError("Canaries require environment-free Dot workers.")
-        state.dot_pool = pool.DotPool(pool_config, probe=probe, verify_login=verify_login)
+        state.dot_pool = pool.DotPool(
+            pool_config,
+            probe=probe,
+            verify_login=verify_login,
+            test_limit=lambda member, wait: state.limit_waits.test(member.profile, wait),
+        )
 
     def test_limit(ctx):
         started = time.monotonic()
