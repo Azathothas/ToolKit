@@ -4,10 +4,12 @@
 reasons are read from the source, so a new one fails here until it is in the list."""
 
 import ast
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from test_compute_draft import HANDLE, lease  # noqa: F401
 
 from dot_bridge import compute_admission as admission
 from dot_bridge import compute_errors, errors
@@ -77,6 +79,7 @@ NEEDS_SOMEBODY = {
     "lease_ended": """
         Compute lease is unavailable.
         The lease has ended and is being retired.""",
+    "admission_incomplete": "Compute lease is unavailable.",
     "machine_deleted": "Compute draft is unavailable: the service reports the machine as *",
     "lease_ending": "Lease is nearing expiry*",
     "guest_kit_changed": "Guest kit operation failed. *",
@@ -242,6 +245,19 @@ def test_each_reason_says_whether_another_try_can_help(kind, text, code, reason)
     assert expected is not None, f"{word}: {text!r} is in no list. Who ends this state: the timer, or a person?"
     assert ending == expected
     assert ("Try again." in session.failure_line("proxy", exc)) == (ending == 75)
+
+
+@pytest.mark.parametrize(
+    "age, works, ending", [(5, False, 75), (3600, True, 75), (3600, False, 77), (86400, False, 77)]
+)
+def test_a_start_that_was_killed_does_not_say_try_again_for_ever(lease, monkeypatch, age, works, ending):  # noqa: F811
+    lease.m._store(HANDLE, {**lease.row, "state": "starting", "created": time.time() - age})
+    since = {"action": "create", "since": 1.0, "pid": 7} if works else None
+    monkeypatch.setattr(lease.m, "work_holder", lambda worker: since)
+    with pytest.raises(errors.BridgeError) as refused:
+        admission.authorize(lease.m, HANDLE, purpose="proxy")
+    word = "lease_starting" if ending == 75 else "admission_incomplete"
+    assert session.failure(refused.value)[::2] == (word, ending)
 
 
 def member(**changed):

@@ -1124,11 +1124,17 @@ def _authorize(manager, host, purpose):
     worker = compute_session.resolve_handle(manager, host)
     token = bridge_env.get(compute_session.TICKET_ENV)
     row = manager.record(worker)
+    from .env_access import DRAFT_SETTLE_S
+
     state_now = (row or {}).get("state")
+    # A killed `compute up` leaves the record in this state, and then nobody goes on with it.
+    begins = state_now == "starting" and (
+        manager.work_holder(worker) or 0 <= time.time() - row.get("created", 0) < DRAFT_SETTLE_S
+    )
     require(
         state_now in ("running", "cleanup_pending"),
         "Compute lease is unavailable.",
-        "lease_starting" if state_now == "starting" else "lease_ended",
+        "lease_starting" if begins else "admission_incomplete" if state_now == "starting" else "lease_ended",
     )
     local(manager, worker, row)
     member = row["compute"]
