@@ -2604,7 +2604,7 @@
           "timeout_s": {
             "type": "number",
             "maximum": 1800,
-            "description": "Seconds from admission."
+            "description": "Model seconds from admission"
           },
           "environment": {
             "enum": [
@@ -2712,7 +2712,7 @@
           "timeout_s": {
             "type": "number",
             "maximum": 1800,
-            "description": "Seconds from admission."
+            "description": "Model seconds from admission"
           }
         },
         "required": [
