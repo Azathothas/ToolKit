@@ -136,7 +136,8 @@ Live doctor treats sample failures as advisories.
 Gateway status and /readyz report cached timings by family.
 Sample failures never change readiness.
 
-Use `--log-level debug` for RPC timings. Warnings also reach stderr.
+Use `--log-level debug` for RPC timings. With `trace`, each call also lists its HTTP `steps` with their times.
+Warnings also reach stderr.
 MCP and gateway diagnostics rotate under .dot_bridge/logs.
 Doctor and status report MCP and gateway log paths.
 Contract reports response-header wait as server_ms.
