@@ -157,6 +157,20 @@ def test_registration(place, capsys):
     assert gone.value.code == "machine_unknown"
 
 
+def test_git_bash_paths_of_the_machine_commands():
+    """Git Bash rewrites /workspace to a folder of its own installation before the program sees it."""
+    from dot_bridge import msys_paths
+
+    def cygpath(value):
+        return "C:/Program Files/Git/" if value == "/" else None
+
+    for form in (["--dir", "C:/Program Files/Git/workspace/x"], ["--dir=C:/Program Files/Git/workspace/x"]):
+        argv = ["machine", "add", "a", *form, "--ssh-config", "/c/x/config", "--client", "/opt/client"]
+        parsed = cli._build_parser().parse_args(msys_paths.convert_argv(argv, cli._build_parser(), cygpath=cygpath))
+        assert parsed.machine_folder == "/workspace/x" and parsed.machine_client == "/opt/client"
+        assert str(parsed.ssh_config).replace("/", "\\") == "C:\\x\\config"
+
+
 def test_ssh_options_beat_the_users_file():
     row = dict(ssh="ssh", ssh_config="C:/x/config", host="h")
     argv = machine_supervisor.ssh_argv(row, "cmd", "-o", "ClearAllForwardings=no")

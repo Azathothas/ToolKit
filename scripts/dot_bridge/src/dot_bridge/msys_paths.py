@@ -25,6 +25,7 @@ import re
 import shutil
 import subprocess
 from collections.abc import Callable, Sequence
+from pathlib import Path
 
 from .errors import ValidationError
 from .registry import process as bridge_env
@@ -47,6 +48,7 @@ LOCAL_PATH_DESTS = frozenset(
         "dest",
         "from_file",
         "guest_inbox",
+        "ssh_config",
         "fleet_file",
         "log_dir",
         "log_file",
@@ -63,6 +65,8 @@ LOCAL_PATH_DESTS = frozenset(
         "workspace_root",
     }
 )
+# Options that name a path on a registered Linux machine.
+REMOTE_PATH_DESTS = ("machine_folder", "machine_client")
 # Positional local paths, by command.
 LOCAL_PATH_POSITIONALS = {"upload": ("path",), "download": ("dest",)}
 
@@ -104,8 +108,10 @@ def _path_values(ns: argparse.Namespace) -> list[str]:
     for dest in wanted:
         raw = getattr(ns, dest, None)
         for item in raw if isinstance(raw, list) else [raw]:
-            if item is not None and str(item).startswith("/"):
-                values.append(str(item))
+            # A Path that argparse built on Windows shows backslashes. The word on the command line has none.
+            text = item.as_posix() if isinstance(item, Path) else str(item)
+            if item is not None and text.startswith("/"):
+                values.append(text)
     return values
 
 
@@ -128,7 +134,22 @@ def convert_argv(
             ns, _unknown = parser.parse_known_args(indexed)
     except (SystemExit, ValidationError):
         return list(argv)
-    mapping = {value: to_windows_path(value, cygpath=cygpath) for value in _path_values(ns)}
+    written = [value for value in _path_values(ns) if any(w == value or w.endswith("=" + value) for w in argv)]
+    mapping = {value: to_windows_path(value, cygpath=cygpath) for value in written}
+
+    def original(value: str) -> str:
+        # A native entry point invoked directly from Git Bash receives already
+        # rewritten arguments. Undo only its own installation prefix on remote paths.
+        normalized = value.replace("\\", "/")
+        if re.match(r"^[A-Za-z]:/", normalized) and cygpath:
+            root = (cygpath("/") or "").replace("\\", "/").rstrip("/")
+            if root and normalized.casefold().startswith(root.casefold() + "/"):
+                return normalized[len(root) :]
+        return value
+
+    for name in REMOTE_PATH_DESTS:
+        if value := getattr(ns, name, None):
+            mapping[str(value)] = original(str(value))
     out: list[str] = []
     transfer = ns.command == "env" and hasattr(ns, "local")
     for token in indexed:
@@ -136,15 +157,7 @@ def convert_argv(
             out.append(to_windows_path(token, cygpath=cygpath))
             continue
         if transfer and token is ns.remote:
-            # A native entry point invoked directly from Git Bash receives already
-            # rewritten arguments. Undo only its own installation prefix on remote paths.
-            remote = str(token)
-            normalized = remote.replace("\\", "/")
-            if re.match(r"^[A-Za-z]:/", normalized) and cygpath:
-                root = (cygpath("/") or "").replace("\\", "/").rstrip("/")
-                if root and normalized.casefold().startswith(root.casefold() + "/"):
-                    remote = normalized[len(root) :]
-            out.append(remote)
+            out.append(original(str(token)))
             continue
         if token in mapping:
             out.append(mapping[token])

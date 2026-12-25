@@ -51,8 +51,15 @@ def add_parser(parser, parent):
     add.add_argument("--host", metavar="HOST", help="SSH host alias or [user@]hostname.")
     add.add_argument("--ssh-config", type=Path, metavar="FILE", help="OpenSSH config file that defines the host.")
     add.add_argument("--lease", metavar="LEASE", help="Use a compute lease of this profile, by handle or guest name.")
-    add.add_argument("--dir", metavar="PATH", help="Folder on the machine for worker files. Must survive a restart.")
-    add.add_argument("--client", metavar="PATH", help="Coding client on the machine, if it is not in PATH.")
+    add.add_argument(
+        "--dir",
+        dest="machine_folder",
+        metavar="FOLDER",
+        help="Folder on the machine for worker files. Must survive a restart.",
+    )
+    add.add_argument(
+        "--client", dest="machine_client", metavar="PROGRAM", help="Coding client on the machine, if it is not in PATH."
+    )
     sub.add_parser("list", parents=[parent], help="Show machines, tunnels and running workers. Contacts no machine.")
     check = sub.add_parser("check", parents=[parent], help="Say what is missing on a machine and what to do.")
     check.add_argument("name", metavar="NAME")
@@ -555,8 +562,8 @@ def run(args, home, emit):
             host=args.host,
             ssh_config=args.ssh_config,
             lease=args.lease,
-            directory=args.dir,
-            client=args.client,
+            directory=args.machine_folder,
+            client=args.machine_client,
         )
     report = check(home, args.name, install=getattr(args, "install_client", False))
     if action == "add" and (note := _signin_note(home)):

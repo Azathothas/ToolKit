@@ -962,6 +962,9 @@ def _limits_block() -> str:
             "Workspace reservations in `managed-container.json` span profiles. Allow about "
             f"{MANAGED_FIRST_TURN_S} s for startup. Capacity refusals can delay a slot for "
             f"{MANAGED_COOL_DOWN_S} s. Managed assignments queue in order. |",
+            "| Machine worker | "
+            + MACHINE_RULE.replace("agent_spawn(", "`agent_spawn(").replace("').", "')`.").replace("'", '"')
+            + " |",
             f"| Host timeout | Codex defaults to `tool_timeout_sec = {DEFAULT_TOOL_TIMEOUT_SEC}`. "
             "Other hosts set their own limits. Poll asynchronous work with `agent_wait`. "
             "Keep synchronous calls like `env_exec` inside the host timeout or raise it first. |",

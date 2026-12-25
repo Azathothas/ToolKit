@@ -14,6 +14,8 @@ BRIDGE = HERE.parents[1]
 CONTRACT = HERE / "doc_contract.json"
 # Only the declarations and the offline checker itself are outside production.
 DECLARATIONS = {"recipes", "reference", "docs", "doc_audit", "doc_spec", "doc_examples", "registry"}
+# Runs on another machine and hands its environment on to the client. It reads no setting of the bridge.
+REMOTE_PROGRAMS = {"machine_agent"}
 STATE = re.compile(r"\.(?:jsonl?|toml|sqlite|bak|lock|owner|log|pending|guard|txt|db|md)(?:\Z|[.*])", re.I)
 ERROR_KEYS = {"code", "err_code", "error_code", "failure_code", "reason_code"}
 SHELL = re.compile(r"\$\{?([A-Z][A-Z0-9_]*)\b")
@@ -31,7 +33,7 @@ def script_references(text, extension):
     return keys
 
 
-def python_references(text):
+def python_references(text, remote=False):
     tree = ast.parse(text)
     writes_allowed = writes(tree)
     facts = {"environment": [], "state": [], "errors": [], "routes": []}
@@ -48,6 +50,8 @@ def python_references(text):
             and isinstance(node.ctx, ast.Load)
         ):
             if isinstance(node.value, ast.Name) and node.value.id == "os" and node.lineno in writes_allowed:
+                continue
+            if remote:
                 continue
             raise ValueError(f"Unregistered environment read at {node.lineno}. Use bridge_env.")
         if isinstance(node, ast.Name) and node.id in ("bridge_env", "environ"):
@@ -152,7 +156,7 @@ def surface():
         all_text.append(text)
         name = p.relative_to(ROOT).as_posix()
         try:
-            facts = python_references(text) if p.suffix == ".py" else {}
+            facts = python_references(text, p.stem in REMOTE_PROGRAMS) if p.suffix == ".py" else {}
             names = script_references(text, p.suffix)
             # Include local shell names in the review so a loop or a handoff cannot silently become a setting.
             if p.suffix != ".py":
