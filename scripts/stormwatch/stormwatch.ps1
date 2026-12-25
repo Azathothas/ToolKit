@@ -954,14 +954,18 @@ function Invoke-Resident {
 
 #region install and status
 
+# Apart from its caller, so that a test can supply the rows.
+function Get-ShellRows {
+    Get-CimInstance Win32_Process -Filter "Name='powershell.exe' OR Name='pwsh.exe'" -ErrorAction SilentlyContinue
+}
+
 # The running watchdog of this installation, but not this process. Stopping the task does
 # not always end the PowerShell under it, and a survivor keeps the single-instance lock, so
 # a new copy would exit at once. Only a process whose -File argument is the installed script
 # is ours; any other one that runs a stormwatch.ps1 is named and left alone.
 function Stop-Watchdogs {
     $own = [IO.Path]::GetFullPath((Join-Path $script:InstallDir 'stormwatch.ps1'))
-    $rows = @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe' OR Name='pwsh.exe'" -ErrorAction SilentlyContinue)
-    foreach ($row in $rows) {
+    foreach ($row in @(Get-ShellRows)) {
         if ($row.ProcessId -eq $PID -or [string]$row.CommandLine -notmatch '(?i)\s-f(?:ile)?\s+(?:"([^"]*\bstormwatch\.ps1)"|(\S*\bstormwatch\.ps1))\s+run(?:\s|$)') { continue }
         $file = if ($Matches[1]) { $Matches[1] } else { $Matches[2] }
         # A relative path belongs to a folder this process cannot know.

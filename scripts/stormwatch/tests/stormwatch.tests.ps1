@@ -174,7 +174,7 @@ try {
             (New-Row $b 'powershell.exe -NoProfile -File "C:\Program Files\StormWatch-dev\stormwatch.ps1" run')
             (New-Row $c 'powershell.exe -NoProfile -Command "code C:\src\stormwatch.ps1"')
             (New-Row $d $mine))
-        function Get-CimInstance { $rows }
+        function Get-ShellRows { $rows }
         $script:said = (Stop-Watchdogs | Out-String)
     }
     [void]$d.WaitForExit(3000)

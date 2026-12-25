@@ -1168,7 +1168,7 @@ The room route and the Dot messaging commands share one transport.
 
 - To retry a room request through Responses or Chat, repeat its `Idempotency-Key` header or Codex turn metadata `turn_id`. The same principal, room and effective request share one submission. Reordering tools preserves the key. A cache hint, thread or session alone starts fresh work.
 - Completion comes from the room's live state. When the live view never shows the turn, a quiet period (6 s default) without a new or edited Dot message ends the wait.
-- A typed daily refusal that belongs to the turn fails it, whatever answer or other notice came first. A message belongs to the turn when it replies to our post or to a reply of this turn. A keyed receipt keeps a refusal that a message of the turn or a linked push proves: a retry with the same key returns it without a post or a read. A pushed refusal that names no message fails the turn too, but a retry reads the room again and can still return the answer.
+- A typed daily refusal that belongs to the turn fails it, whatever answer or other notice came first. A message belongs to the turn when it replies to our post or to a reply of this turn. A keyed receipt keeps a refusal that a message of the turn or a linked push proves. A retry with the same key returns it without a post or a read. A pushed refusal that names no message fails the turn too, but a retry reads the room again and can still return the answer.
 - One room turn runs at a time (`room_turn_lock`). A background request that cannot get the lock in time fails fast with `room_busy` (HTTP 429 with a retry hint).
 - If delivery is uncertain, the bridge checks the request reference before retrying with the same key. An unresolved send returns `room_send_uncertain`.
 - The WebSocket (`/celsius/ws/user`) is preferred. Polling with jitter takes over when push drops. Page limits are capped at 32.
@@ -2559,7 +2559,7 @@ dot_bridge delegate review
 | `--approval-policy APPROVAL_POLICY` | `optional, default ASK_FOR_APPROVAL_STRING_ON_REQUEST` | `approval policy` |
 | `--allow-danger-sandbox` | `optional` | `allow danger sandbox` |
 
-Use `dot_delegate_list` for `wait=false` room jobs. Server exit or history pruning removes them. Only saved background subagent jobs survive a restart. If such a job still shows `remote_archive=unconfirmed`, a later `delegate` command or a server with `--tool-set full` retries the archive for a day. `cleanup_retry_at` shows the next attempt.
+Use `dot_delegate_list` for `wait=false` room jobs. Server exit or history pruning removes them. Only saved background subagent jobs survive a restart. The bridge retries an archive with `remote_archive=unconfirmed` for a day. A later `delegate` command or a server with `--tool-set full` starts the retry. `cleanup_retry_at` shows the next attempt.
 
 The CLI window minimum applies to `delegate`. Dot workers need at least 56000 tokens in `agent_spawn`.
 
@@ -2837,7 +2837,7 @@ dot_bridge workers list
 
 Use `dot_bridge workers probe` to test a fork. Review idle entries with `dot_bridge workers gc --dry-run`. Apply with `dot_bridge workers gc`.
 
-Direct forks expire after an idle hour. A direct fork of an agent worker that is not closed is kept for 24 idle hours. Managed forks expire after 30 minutes. Live owners clear their own idle forks and retain configured spares. Failed archives retry with backoff. Use `dot_bridge workers close KEY` for one worker.
+Direct forks expire after an idle hour. Direct forks of unclosed agent workers expire after 24 idle hours. Managed forks expire after 30 minutes. Live owners clear their own idle forks and retain configured spares. Failed archives retry with backoff. Use `dot_bridge workers close KEY` for one worker.
 
 ### tailnet
 
@@ -3660,7 +3660,7 @@ Collect outstanding results with `agent_wait` before closing the batch. For `unr
 
 During recovery, `remote_cancel=unavailable` means the bridge cannot cancel remote work. With `discard_unread=true` it stops local observation.
 
-A close that stays `cleanup_pending` is retried in the background. `agent_list` shows `cleanup_age_s`. After one day without proof the bridge ends the record, frees the name and reports the last known state. It keeps a record that holds an unread answer. One closing member of a batch follows the same rules.
+A close that stays `cleanup_pending` is retried in the background. `agent_list` shows `cleanup_age_s`. After one day without proof the bridge ends the record. It frees the name and reports the last known state. It keeps a record that holds an unread answer. One closing member of a batch follows the same rules.
 
 After close, `agent_list.fork_cleanup` shows direct fork checks. They stop after one hour or four attempts. The bridge archives only with a creation receipt. A source and timestamp alone leave candidates untouched. To stop checking a closed generation, use `agent_close` with its name, `expected_generation_id` and `clear_fork_cleanup=true`.
 

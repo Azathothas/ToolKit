@@ -219,7 +219,10 @@ def test_refresh_then_keep_or_back_up_a_local_edit(tmp_path, monkeypatch):
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows installer")
-def test_broken_uv_tool_diagnosed_outside_package(layout, monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    "arguments,tag", [(("-Ref", "dot-bridge-v9.8.7"), "dot-bridge-v9.8.7"), (("-Uninstall",), "TAG")]
+)
+def test_broken_uv_tool_diagnosed_outside_package(layout, monkeypatch, tmp_path, arguments, tag):
     import subprocess
 
     root, bins = layout
@@ -228,13 +231,16 @@ def test_broken_uv_tool_diagnosed_outside_package(layout, monkeypatch, tmp_path)
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
     script = Path(__file__).parents[1] / "install.ps1"
     result = subprocess.run(
-        ["powershell.exe", "-NoProfile", "-NonInteractive", "-File", script, "-Ref", "dot-bridge-v0.1.14", "-DryRun"],
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-File", script, *arguments, "-DryRun"],
         capture_output=True,
         text=True,
     )
     assert result.returncode == 5
     assert "reinstall dot_bridge" in result.stdout
-    assert 'uv tool install --force --python 3.13 "git+https://github.com/' in result.stdout
+    # The hint installs what the caller asked for. An uninstall names no version, so it points to the releases.
+    source = f"git+https://github.com/Azathothas/ToolKit@{tag}#subdirectory=scripts/dot_bridge"
+    assert f'uv tool install --force --python 3.13 "{source}"' in result.stdout
+    assert ("/releases?q=dot-bridge" in result.stdout) == (tag == "TAG")
 
 
 def test_ordinary_launch_recovers_abandoned_switch(update):

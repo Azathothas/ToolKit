@@ -3,7 +3,7 @@
     "command": "dot_bridge doctor --local-only --json"
   },
   "version": "1.2.3",
-  "commit": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0",
+  "commit": "c0c0c0c0c0c0",
   "profile": {
     "name": "sample",
     "codex_home": "profile",
