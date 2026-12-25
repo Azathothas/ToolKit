@@ -279,8 +279,11 @@ def status(manager, lease):
     return compute_lifecycle.command(manager, "status", lease)
 
 
-def down(manager, lease, progress):
-    return compute_lifecycle.down(manager, lease, progress)
+def down(manager, lease, progress, *, yes=False):
+    """`compute down LEASE [--yes]`: work that only exists on the machine refuses the stop without `yes`."""
+    from .compute_unsaved import guard
+
+    return guard(manager, lease, yes=yes, say=progress) or compute_lifecycle.down(manager, lease, progress)
 
 
 def extend(manager, lease, ttl):

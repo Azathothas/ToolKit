@@ -111,6 +111,7 @@ HTTP_FIELDS = (
     "error_class",
     "guest_end",
     "advice",
+    "unsaved",
 )
 HTTP_NESTED = {
     "timer": ("last_tick", "next_due", "live"),
@@ -691,7 +692,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
             steps[0] += 1
             ctx.emit_progress(steps[0], None, compute_calls.scrub(message))
 
-        report, code = compute_calls.down(m, lease, progress)
+        report, code = compute_calls.down(m, lease, progress, yes=bool(args.get("yes")))
         return finish("compute_down", args, ctx, report, code, lease)
 
     route = {"type": "string", "enum": list(compute_calls.ROUTES), "default": "auto"}
@@ -701,8 +702,8 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
             "Create a lease: a draft on a compute configuration with a guest (plain=true for none), then verify SSH "
             "routes and admission. No model turn. compute_down removes it. resume re-verifies one.",
             {
-                "config": {"type": "string", "description": "Owned configuration name."},
-                "name": {"type": "string", "description": "Alias: dev gives dev.dbr."},
+                "config": {"type": "string", "description": "Configuration name."},
+                "name": {"type": "string", "description": "dev gives dev.dbr."},
                 "plain": {"type": "boolean", "description": "No guest."},
                 "net": {"type": "string", "enum": ["passt", "podnet"]},
                 "size": {"type": "string", "description": "For example 4v24g53d."},
@@ -780,7 +781,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
         ),
         tool_spec(
             "compute_extend",
-            "Extend a lease to ttl from now, or keep it renewed.",
+            "Extend to ttl from now, or keep renewed.",
             {
                 "lease": LEASE,
                 "ttl": {"type": "string", "description": "For example 90m."},
@@ -793,8 +794,8 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
         ),
         tool_spec(
             "compute_down",
-            "Checkpoint a lease, then delete and verify its draft, guest node and record.",
-            {"lease": LEASE, "verbose": VERBOSE},
+            "Copy the outputs, then end the lease. Unsaved work refuses without yes.",
+            {"lease": LEASE, "yes": {"type": "boolean"}, "verbose": VERBOSE},
             ("lease",),
             destructive,
             draft_hint(h_down, "env_stop"),

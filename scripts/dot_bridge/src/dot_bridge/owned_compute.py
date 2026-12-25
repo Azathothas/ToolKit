@@ -350,6 +350,8 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
         command = ["env", "stop", "--worker", handle]
         if lease.get("owner"):
             command += ["--recover"]
+        elif isinstance(lease.get("compute"), dict):
+            command = ["compute", "down", handle]  # It asks before it ends work that exists only there.
         if state == "cleanup_pending":
             command = ["env", "gc", "--recheck", handle]
         elif state == "unverified_stopped":

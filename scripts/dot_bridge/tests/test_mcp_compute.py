@@ -237,6 +237,8 @@ def test_mcp_only_client_runs_the_compute_flow(lease, monkeypatch):  # noqa: F81
         collection(f, zip_bytes())
         monkeypatch.setattr(f.m, "_wait", lambda *a, **kw: {"phase": "deleted"})
         down, failed = call(d, "compute_down", lease=HANDLE)
+        assert failed and down["reason"] == "unsaved_work"  # this machine gives every command the same answer
+        down, failed = call(d, "compute_down", lease=HANDLE, yes=True)
         assert not failed and down["state"] == "released" and down["retirement"]["lease_absent"], down
         assert f.m.record(HANDLE) is None
 

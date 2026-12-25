@@ -698,6 +698,15 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
             action.description = CLOCK_CHECK_SCOPE
             action.add_argument("--ttl", required=True, help="Requested lifetime from now, for example 90m.")
         if verb == "down":
+            action.description = (
+                "Before it stops a machine, it looks there for uncommitted files, commits that no remote has, stashes "
+                "and files outside the declared outputs, for at most 45 seconds. It lists what would be lost and asks "
+                "in a terminal. Elsewhere it stops nothing without --yes then. A machine that has ended or does not "
+                "answer needs no --yes."
+            )
+            action.add_argument(
+                "--yes", action="store_true", help="Stop it without looking for unsaved work and without a question."
+            )
             action.add_argument(
                 "--skip-copy",
                 action="store_true",
@@ -3292,13 +3301,14 @@ def main(argv: list[str] | None = None) -> int:
                     )
                 elif args.compute_action == "down":
                     from .compute_lifecycle import down
+                    from .compute_unsaved import guard, terminal_question
 
-                    report, code = down(
-                        manager,
-                        args.handle,
-                        lambda message: print(message, file=sys.stderr, flush=True),
-                        **({"skip_copy": True} if args.skip_copy else {}),
-                    )
+                    def say(message):
+                        print(message, file=sys.stderr, flush=True)
+
+                    refused = guard(manager, args.handle, yes=args.yes, ask=terminal_question(), say=say)
+                    options = {"skip_copy": True} if args.skip_copy else {}
+                    report, code = refused or down(manager, args.handle, say, **options)
                 elif args.compute_action == "repair":
                     from .compute_host import repair
 
