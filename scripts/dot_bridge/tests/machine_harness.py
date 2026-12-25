@@ -45,6 +45,8 @@ home = config.parent / "hosts" / host
 with open(home / "calls", "a") as log: log.write(f"{os.getpid()} {'tunnel' if forward else 'call'}\\n")
 if (home / "down").exists():
     print("ssh: connect to host: Connection refused", file=sys.stderr); sys.exit(255)
+if forward and (home / "no-forward").exists():
+    print("Error: remote port forwarding failed", file=sys.stderr); sys.exit(255)
 def copy(source, sink, close):
     try:
         while data := source(): sink(data)
@@ -211,8 +213,8 @@ class LocalSupervisor:
 
 def tunnel_pids(host):
     """Live SSH stand-ins that hold a tunnel to this host."""
-    found = []
-    for line in (host / "calls").read_text().splitlines():
+    found, calls = [], host / "calls"
+    for line in calls.read_text().splitlines() if calls.exists() else ():
         pid, kind = line.split()
         with contextlib.suppress(OSError):
             os.kill(int(pid), 0)
@@ -334,6 +336,15 @@ class Farm:
         for pid in tunnel_pids(host):
             os.kill(pid, signal.SIGKILL)
         until(lambda: self.supervisor.value.states[name]["state"] != "up")
+
+    def without_tunnel(self, name="m1"):
+        """The machine answers, but nobody can open the way back to this PC."""
+        host = self.folder / "hosts" / name
+        (host / "no-forward").touch()
+        for pid in tunnel_pids(host):
+            os.kill(pid, signal.SIGKILL)
+        until(lambda: self.supervisor.value.states[name]["state"] != "up")
+        return host / "no-forward"
 
     def back(self, name="m1"):
         (self.folder / "hosts" / name / "down").unlink()

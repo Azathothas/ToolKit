@@ -6,6 +6,7 @@ python tests/machine_drill.py --ssh-config FILE --dir /remote/folder HOST [HOST 
 
 import argparse
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -21,6 +22,7 @@ import psutil  # noqa: E402
 from machine_harness import Gateway, make_home, until  # noqa: E402
 
 from dot_bridge import machines  # noqa: E402
+from dot_bridge.errors import BridgeError  # noqa: E402
 from dot_bridge.mcp_stdio import McpDispatcher  # noqa: E402
 from dot_bridge.profiles import resolve_profile  # noqa: E402
 
@@ -146,8 +148,32 @@ class Drill:
         assert not self.ssh(one, "pgrep -f '^sleep 300$' || true").strip()
         say("close ended the running job and its detached child")
 
-        (Path(self.home) / "gone").touch()
-        for name in "abcde":
+        row = self.good("spawn", name="g", prompt="DETACH\nSLEEP 300", **spawn)
+        until(lambda: self.good("list", name="g")["agents"][0]["phase"] == "working", 30)
+        time.sleep(2)
+        self.ssh(
+            one, f"kill -9 $(grep -o '[0-9]*' {folder}/dir/*/workers/{row['generation_id']}/runner.json | head -1)"
+        )
+        self.good("send", name="g", message="MODEL next")
+        page = self.finish("g")["g"]
+        while page["turn"] < 2:
+            page = self.finish("g")["g"]
+        assert "model says next" in page["text"], page
+        assert not self.ssh(one, "pgrep -f '^sleep 300$' || true").strip()
+        say("after kill -9 of a runner the next message ran alone")
+
+        copy = make_home(self.home.with_name("copy"), self.gateway)
+        kept = shutil.ignore_patterns("*.lock", "*.log")
+        shutil.copytree(self.home / ".dot_bridge/machines", copy / ".dot_bridge/machines", ignore=kept)
+        port = self.tunnel(one)["port"]
+        try:
+            machines.check(copy, one)
+            raise AssertionError("a copied profile may use the machine")
+        except BridgeError as exc:
+            say(f"copied profile: {exc}")
+        assert not machines.ensure_supervisor(copy) and self.tunnel(one)["port"] == port
+
+        for name in "abcdeg":
             assert self.good("close", name=name, discard_unread=True)["status"] == "closed"
         shown = self.ssh(one, "ps -eo args | grep -i '[b]earer\\|[t]oken_' || true; find " + folder + " -name token")
         token = self.ssh(one, f"cat {shown.strip().splitlines()[-1]}").strip()
