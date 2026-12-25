@@ -145,7 +145,7 @@ def test_hints(tmp_path, capsys):
     assert "recovery status" in recovery.reconcile(tmp_path, "unknown")["next_command"]
     with pytest.raises(SystemExit):
         cli.main(["cloudenv", "pool", "--help"])
-    assert "select default" in capsys.readouterr().out
+    assert "cloudenv select default" in " ".join(capsys.readouterr().out.split())
 
 
 def test_account_evidence_and_human_view(tmp_path, capsys, services):
