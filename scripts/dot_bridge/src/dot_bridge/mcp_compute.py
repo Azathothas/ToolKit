@@ -101,6 +101,7 @@ HTTP_FIELDS = (
     "age_seconds",
     "condition",
     "machine",
+    "direct_tailnet",
     "restarted",
     "short_grant",
     "retry_after_s",

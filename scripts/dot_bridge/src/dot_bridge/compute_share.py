@@ -250,6 +250,12 @@ def way_to(manager, row, worker, to, entry, folder, key):
     return ["ProxyCommand " + command_text(argv).replace("%", "%%")], own, known
 
 
+def in_tailnet(member):
+    """Can programs in this lease reach the tailnet, over the guest's own node or over the one beside the container?"""
+    guest = "guest_options" in member and (member.get("guest_node") or {}).get("node_sha")
+    return bool(guest or (member.get("direct_tailnet") or {}).get("state") == "on")
+
+
 def share(manager, lease, to, *, duration=None, key=None, folder=None, name=None, tailnet=False):
     """Hand one machine to `to`, or move the end of a share that exists. Returns the report and the exit code."""
     from .compute_admission import prove, seconds
@@ -340,7 +346,7 @@ def share(manager, lease, to, *, duration=None, key=None, folder=None, name=None
             GUEST if guest else PLAIN,
             *([wall["detail"]] if guest and wall.get("ok") is False and wall.get("detail") else []),
             *([UNASKED] if guest and not wall else []),
-            *([NODE] if guest and (member.get("guest_node") or {}).get("node_sha") else []),
+            *([NODE] if in_tailnet(member) else []),
             f"Give the folder {folder} to {to}."
             + (" It works from every PC that the rules of your tailnet let through." if tailnet else ""),
         ]

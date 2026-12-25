@@ -7,8 +7,10 @@ import ipaddress
 import json
 import os
 import re
+import socket
 import stat
 import tempfile
+import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -103,6 +105,10 @@ USER_RULES = b"""# Your own rules of this guest's network, one in each line. The
 """
 # Whether the guest was asked to join a tailnet. Only then does its router open a WARP session.
 ASKED = "tailnet-asked"
+# The direct road into the tailnet: the service's own node beside this container, an HTTP proxy for TCP only. The
+# file has the end of the tailnet's names. By name only: the router closes 100.64.0.0/10 before it reads a rule, and it
+# opens that net only together with every private one, also with the addresses of this container.
+ROAD, NODE = "tailnet-road", ("proxy", 8088)
 
 
 def open_addresses(trie=Path("/proc/net/fib_trie")):
@@ -132,10 +138,29 @@ def ask_tailnet(folder, answer):
     return before != (answer == "yes")
 
 
-def route(argv, run, via="out", state=None, *, tailscale=False, previous=False, layered=False, closed=()):
+def road(folder, address=NODE, tries=5):
+    """(the node as a network of the router, its rule), or (None, ""). Without a node nothing listens there."""
+    try:
+        suffix = (folder / ROAD).read_text()
+    except FileNotFoundError:
+        return None, ""
+    if not re.fullmatch(r"[a-z0-9.-]+\.ts\.net", suffix):
+        return None, ""
+    for attempt in range(tries):
+        time.sleep(attempt and 1)
+        try:
+            host, port = socket.getaddrinfo(*address, socket.AF_INET, socket.SOCK_STREAM)[0][4]
+            socket.create_connection((host, port), timeout=2).close()
+        except OSError:
+            continue
+        return f"http://{host}:{port}", f"domain:.{suffix}=road\n"
+    return None, ""
+
+
+def route(argv, run, via="out", state=None, *, tailscale=False, previous=False, layered=False, closed=(), node=None):
     """The route file. `previous` leaves out what the build before the current pin does not know; `layered` uses what
     only the builds after TRIAL_BUILDS know. The state folder of this guest is kept on its disk. `closed`: addresses
-    that route.rules closes."""
+    that route.rules closes. `node`: the direct road into the tailnet."""
     parser = argparse.ArgumentParser(allow_abbrev=False)
     for option in ("-f", "--seqpacket", "--no-namespaces", "--fence", "-4", "--no-map-gw", "--no-dhcp", "-q"):
         parser.add_argument(option, action="store_true")
@@ -183,7 +208,9 @@ def route(argv, run, via="out", state=None, *, tailscale=False, previous=False, 
         # Four sessions: several flows together get faster, one flow stays on one session. `out` stays declared, so
         # it remains available.
         networks = {"warp": "warp" if previous else "warp:lanes=4", **networks}
-    if closed or tailscale and not layered:
+    if node:
+        networks["road"] = node
+    if closed or node or tailscale and not layered:
         guest["rules"] = f"{run}/route.rules"
     if layered:
         guest["user_rules"] = str(run.parent / "user.rules")
@@ -246,19 +273,20 @@ def prepare(run, argv, via, *, previous=False, waits=True, layered=False):
     A router with a WARP session that does not come up ends, and the guest would have no network. TRIAL marks a start
     with the way for Tailscale; the installer removes it once the router is ready. A marker that is still there means
     that such a start failed, so this one leaves that way out and the next one tries it again. A `layered` build needs
-    none of this: its WARP session is optional."""
+    none of this: its WARP session is optional. The direct road is left out in the same way, in every build."""
     waits = waits and not previous
     trial = run / TRIAL
-    tailscale = via == "out" and waits and (layered or not trial.exists()) and tailnet_asked(run.parent)
+    failed = trial.exists()
+    tailscale = via == "out" and waits and (layered or not failed) and tailnet_asked(run.parent)
+    node, names = road(run.parent) if waits and not failed else (None, "")
     closed = open_addresses()
     # The first rule that matches wins, so the closed addresses come first.
-    rules = "".join(f"cidr:{ip}/32=reject\n" for ip in closed)
-    if layered:
-        trial.unlink(missing_ok=True)
-        if not (run.parent / "user.rules").exists():
-            atomic_data(run.parent, "user.rules", USER_RULES)
-    elif tailscale:
+    rules = "".join(f"cidr:{ip}/32=reject\n" for ip in closed) + names
+    if layered and not (run.parent / "user.rules").exists():
+        atomic_data(run.parent, "user.rules", USER_RULES)
+    if tailscale and not layered:
         rules += TAILSCALE_RULES
+    if node or tailscale and not layered:
         atomic_data(run, TRIAL, b"")
     else:
         trial.unlink(missing_ok=True)
@@ -268,7 +296,9 @@ def prepare(run, argv, via, *, previous=False, waits=True, layered=False):
     state.mkdir(mode=0o700, exist_ok=True)
     private_directory(state)
     cfg = run / "podnet-route.yml"
-    spec = route(argv, run, via, state, tailscale=tailscale, previous=previous, layered=layered, closed=closed)
+    spec = route(
+        argv, run, via, state, tailscale=tailscale, previous=previous, layered=layered, closed=closed, node=node
+    )
     atomic_data(run, cfg.name, block_yaml(spec).encode())
     if not waits:
         return ["route", "--config", str(cfg)]

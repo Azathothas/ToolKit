@@ -334,6 +334,21 @@ def test_a_plain_machine_and_a_guest_say_what_the_receiver_has(owner, monkeypatc
     assert code == 0 and "whole guest, with sudo" in out["detail"] and hole in out["detail"]
 
 
+@pytest.mark.parametrize(
+    ("member", "told"),
+    [
+        ({}, False),
+        ({"direct_tailnet": {"state": "off"}}, False),
+        ({"direct_tailnet": {"state": "on"}}, True),
+        ({"guest_options": {}, "direct_tailnet": {"state": "on"}}, True),
+        ({"guest_options": {}, "guest_node": {"node_sha": "x"}}, True),
+        ({"guest_options": {}}, False),
+    ],
+)
+def test_the_owner_is_warned_whenever_the_receiver_can_reach_the_tailnet(member, told):
+    assert compute_share.in_tailnet(member) is told
+
+
 def test_another_pc_comes_over_the_tailnet_without_the_owners_pc(owner, monkeypatch):
     out, code = owner.run("dev", "--to", "bob", "--tailnet")
     assert code == 1 and out["reason"] == "lease_share_no_tailnet" and not owner.machine.calls

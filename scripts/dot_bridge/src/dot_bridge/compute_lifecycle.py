@@ -83,6 +83,7 @@ def result(home, worker=None, *, state="observed", reason="lease_observed"):
         "shares": None,
         "restarted": None,
         "timer": None,
+        "direct_tailnet": None,
         "autostart": None,
         "checkpoint": None,
         "worker": None,
@@ -733,6 +734,10 @@ def maintain(manager, worker, row, *, now=None):
         return False
     if member.get("admission") == "admitted":
         compute_machine.observe(manager, worker, row)
+        if member.get("direct_tailnet"):
+            from .direct_tailnet import observe as observe_road
+
+            observe_road(manager, worker, row)
         if member.get("shares"):
             from .compute_share import tend
 
@@ -890,6 +895,11 @@ def projection(home, worker, row):
 
         out["shares"] = views(member) or None
     out["autostart"] = compute_autostart.state(home)
+    out["direct_tailnet"] = {"state": "off"}
+    if member.get("direct_tailnet"):
+        from .direct_tailnet import report as road_report
+
+        out["direct_tailnet"] = road_report(row)
     if found := compute_machine.warnings(out["machine"], out["name"] or worker):
         out["warning"] = " ".join(filter(None, (out.get("warning"), *found)))
     if work := holder(home / ".dot_bridge" / "env" / (worker + ".lock")):

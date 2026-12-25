@@ -1046,7 +1046,10 @@ def chain(config, failed=None):
 
 def tailnet_changed(root, action):
     """The bridge says whether this guest is in a tailnet or about to join one (podnet.ASKED)."""
-    answer = os.environ.get("DOT_BRIDGE_GUEST_TAILNET")
+    answer, road = os.environ.get("DOT_BRIDGE_GUEST_TAILNET"), os.environ.get("DOT_BRIDGE_GUEST_ROAD")
+    if action == "up" and road:
+        (root / "vm").mkdir(mode=0o700, exist_ok=True)
+        podnet.atomic_data(root / "vm", podnet.ROAD, road.encode())  # For the next start of the router.
     if action != "up" or answer not in ("yes", "no"):
         return False
     (root / "vm").mkdir(mode=0o700, exist_ok=True)

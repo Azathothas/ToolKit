@@ -632,6 +632,12 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     up.add_argument("--tailscale-credential-file", metavar="FILE", help=credential_help)
     up.add_argument("--plain", action="store_true", help="Use the existing container SSH mode.")
     up.add_argument(
+        "--direct-tailnet",
+        action="store_true",
+        help="Let the container reach your tailnet over direct UDP, through a node that the service runs beside it. "
+        "Faster than its own Tailscale, but the whole internet of the container then depends on that node.",
+    )
+    up.add_argument(
         "--ttl",
         default="2h",
         help="Lifetime to ask the service for, from allocation, for example 90m. The timer renews the service grant "
@@ -825,6 +831,12 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     )
     repair_parser.add_argument("handle", help=lease_help)
     repair_parser.add_argument("--apply", action="store_true", help="Restore the programs. Default: only show them.")
+    repair_parser.add_argument(
+        "--restart",
+        action="store_true",
+        help="Only for a container that lost its internet with its tailnet node: start it again without that node. "
+        "This ends every program in it.",
+    )
     autostart_parser = compute_actions.add_parser(
         "autostart",
         parents=[sub_globals],
@@ -2574,7 +2586,10 @@ def _tailnet_action(args, pctx, workers) -> int:
             env_id = None
         res = workers.leave(str(khash), env_id)
     elif verb == "reap":
-        res = workers.reap(dry_run=args.dry_run)
+        from . import direct_tailnet
+
+        roads = direct_tailnet.reap(workers, dry_run=args.dry_run)  # First: its nodes have the same tag.
+        res = {**workers.reap(dry_run=args.dry_run), "direct_tailnet": roads}
     elif verb in ("ssh", "scp"):
         argv = list(args.argv)
         if argv and argv[0] == "--":
@@ -2584,7 +2599,7 @@ def _tailnet_action(args, pctx, workers) -> int:
     else:
         raise ValidationError(f"Unknown tailnet verb {verb!r}.")
     _emit(res, as_json=args.as_json)
-    return int(verb == "reap" and bool(res["failed"] or res.get("unknown")))
+    return int(verb == "reap" and bool(res["failed"] or res.get("unknown") or res["direct_tailnet"]["failed"]))
 
 
 def _parse_listen_host_port(spec: str) -> tuple[str, int]:
@@ -3540,7 +3555,7 @@ def main(argv: list[str] | None = None) -> int:
                 elif args.compute_action == "repair":
                     from .compute_host import repair
 
-                    report, code = repair(manager, args.handle, apply=args.apply)
+                    report, code = repair(manager, args.handle, apply=args.apply, restart=args.restart)
                 elif args.compute_action == "guest-up":
                     from .compute_guest import command as guest_command
 

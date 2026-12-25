@@ -287,6 +287,10 @@ def control(manager, worker, row, action, *options, **environment):
         "Invalid guest operation.",
     )
     local(manager, worker, row)
+    if action in {"up", "restart"} and row["compute"].get("direct_tailnet"):
+        from .direct_tailnet import heal
+
+        heal(manager, worker, row)  # Every start of a guest comes through here, also the user's own command.
     argv = ["python3", "-IB", "-c", VERIFY, worker, json.dumps(known_digests(row["compute"])), action, *options]
     # A kit of an earlier build ignores a variable that it does not know. An unknown option would refuse the guest.
     extra = {"environment": environment} if environment else {}
@@ -336,6 +340,10 @@ def command(manager, args):
                 mark_stopped()
             if args.guest_action == "up":
                 requested_net = args.net or member["guest_options"]["net"]
+                if requested_net == "passt" and (member.get("direct_tailnet") or {}).get("vpn"):
+                    from .direct_tailnet import PASST
+
+                    raise BridgeError(PASST, code="invalid_input")
                 fingerprint = prepare(manager, worker, row, requested_net)
                 reserve_allocation(manager, worker, row, requested_net, args.ram_percent or 80, args.size)
                 opts += ["--ca-sha256", fingerprint, *route_option()]
@@ -546,7 +554,10 @@ def setup(manager, worker, row, platform_key):
     from .compute_guest_tailnet import asked
 
     wish = "yes" if asked(manager, member) else "no"
-    data = seen(manager, worker, row, "up", *opts, DOT_BRIDGE_GUEST_TAILNET=wish)
+    from .direct_tailnet import names
+
+    road = {"DOT_BRIDGE_GUEST_ROAD": suffix} if (suffix := names(row)) else {}
+    data = seen(manager, worker, row, "up", *opts, DOT_BRIDGE_GUEST_TAILNET=wish, **road)
     require(data["host_fingerprint"] != platform_key, "Guest host key matches the container.")
     check = seen(manager, worker, row)
     require(

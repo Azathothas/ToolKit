@@ -162,8 +162,9 @@ def restore(manager, row, writes, files):
     return json.loads(reply["stdout"])
 
 
-def repair(manager, handle, *, apply=False):
-    """`compute repair HANDLE [--apply]`: compare the bridge's own programs with the bake and put them back."""
+def repair(manager, handle, *, apply=False, restart=False):
+    """`compute repair HANDLE [--apply]`: compare the bridge's own programs with the bake and put them back. A machine
+    that lost its internet with its direct tailnet road gets it back only with `restart`, which ends its programs."""
     from .compute_admission import prefix
     from .compute_lifecycle import LEASE_BUSY_RETRY_S, result
     from .compute_session import resolve_handle
@@ -189,6 +190,13 @@ def repair(manager, handle, *, apply=False):
             if apply and any(item["action"] for item in rows):
                 failures = restore(manager, row, writes, files)
                 settle(rows, failures, inspect(manager, row))
+            offline = False
+            if (row["compute"].get("direct_tailnet") or {}).get("vpn"):
+                from .direct_tailnet import NO_INTERNET, heal, look_from
+
+                offline = look_from(manager, row)[0] == "lost" and not (
+                    restart and heal(manager, worker, row, force=True)
+                )
         out["programs"] = rows
         blocked = [item["path"] for item in rows if not item["action"] and not item.get("done")]
         again = [*prefix(manager), "repair", worker, "--apply"]
@@ -207,6 +215,14 @@ def repair(manager, handle, *, apply=False):
         else:
             lease_manifest(manager, row)
             out.update(state="observed", reason="lease_programs_restored")
+        if restart and not offline:
+            looked = "direct_tailnet" in row["compute"]
+            out["detail"] = "The container has its internet." if looked else "This lease has no --direct-tailnet."
+        if offline and out["reason"] != "lease_repair_available":
+            out.update(state="degraded", reason="lease_no_internet", detail=NO_INTERNET)
+            out["next_argv"] = [*prefix(manager), "repair", worker, "--restart"]
+        elif offline:
+            out["detail"] = NO_INTERNET
         if out["state"] == "observed":
             out["next_argv"] = [*prefix(manager), "status", worker]
         return out, int(out["state"] != "observed")

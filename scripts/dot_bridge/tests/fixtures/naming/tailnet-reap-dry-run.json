@@ -8,5 +8,10 @@
   "deleted": 0,
   "failed": 0,
   "unknown": 0,
-  "dry_run": true
+  "dry_run": true,
+  "direct_tailnet": {
+    "found": 0,
+    "removed": 0,
+    "failed": 0
+  }
 }

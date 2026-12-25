@@ -721,6 +721,20 @@ class PcTailscale:
             return False
         return "pong from" in (res.stdout or "")
 
+    def path(self, node_sha: str) -> str | None:
+        """How packets of this PC reach a node, measured by Tailscale's own ping: direct, relayed (DERP or a peer
+        relay), or None without an answer. The ping ends with the first direct answer."""
+        peer = self.peer(node_sha)
+        if not (addr := peer_addr(peer) if peer else None):
+            return None
+        options = dict(capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=40)
+        try:
+            text = self.run([self.cli, "ping", "-c", "5", "--timeout", "3s", addr], **options).stdout or ""
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        ways = re.findall(r"pong from .* via (\S+) in ", text)
+        return ("relayed" if ways[-1].startswith(("DERP(", "peer-relay(")) else "direct") if ways else None
+
 
 def peer_addr(peer: dict[str, Any]) -> str | None:
     for ip in peer.get("TailscaleIPs") or []:
