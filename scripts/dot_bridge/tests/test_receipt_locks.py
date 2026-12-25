@@ -309,7 +309,7 @@ def test_gateway_serves_a_request_beside_unrelated_work(h, monkeypatch):
     assert reply.status_code == 200 and len(h.asb.added) == 1
 
 
-def test_gateway_names_a_busy_store_and_a_second_writer(h, monkeypatch):
+def test_gateway_names_a_busy_store_and_waits_for_a_second_writer(h, monkeypatch):
     monkeypatch.setattr(replay, "OWNER_WAIT_S", 0.2, raising=False)
     monkeypatch.setattr(replay, "GUARD_WAIT_S", 0.2, raising=False)
     body, headers = dict(model=CATALOG[0]["slug"], input="hello"), {"idempotency-key": "one"}
@@ -319,9 +319,14 @@ def test_gateway_names_a_busy_store_and_a_second_writer(h, monkeypatch):
         busy = h.post("/v1/responses", body, headers)
     assert busy.status_code == 503 and int(busy.headers["Retry-After"]) >= 1
     assert busy.json()["error"]["code"] == "server_busy" and "receipt store" in busy.json()["error"]["message"]
+    second = []
     with held(h.home, key):
-        second = h.post("/v1/responses", body, headers)
-    assert second.status_code == 409 and second.json()["error"]["code"] == "conversation_conflict"
+        thread = threading.Thread(target=lambda: second.append(h.post("/v1/responses", body, headers)))
+        thread.start()
+        time.sleep(0.6)
+        assert second == []
+    thread.join(10)
+    assert second[0].status_code == 200 and second[0].headers["x-dot-bridge-replayed"] == "true"
     assert h.post("/v1/responses", body, headers).headers["x-dot-bridge-replayed"] == "true"
     assert len(h.asb.added) == 1
 

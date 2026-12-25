@@ -195,12 +195,22 @@ func lockFile(f string) bool {
 // Credential shapes, email addresses and home paths are checked in every fixture.
 func goldenHexFixture(f string) bool {
 	switch f {
-	case "scripts/dot_bridge/tests/fixtures/naming/agent_capabilities.json",
+	case "scripts/dot_bridge/naming/baseline-rel020.json", // It counts findings by the names of these files.
+		"scripts/dot_bridge/tests/fixtures/naming/agent_capabilities.json",
 		"scripts/dot_bridge/tests/fixtures/naming/agent_list.json",
 		"scripts/dot_bridge/tests/fixtures/naming/agent_result.json",
 		"scripts/dot_bridge/tests/fixtures/naming/agent_wait.json",
 		"scripts/dot_bridge/tests/fixtures/naming/analytics-group-account.json",
 		"scripts/dot_bridge/tests/fixtures/naming/analytics-group-pool.json",
+		"scripts/dot_bridge/tests/fixtures/naming/compute-guest-up-env-00000000000000000000000000000002-ident.json",
+		"scripts/dot_bridge/tests/fixtures/naming/compute-guest-up-env-00000000000000000000000000000002-status.json",
+		"scripts/dot_bridge/tests/fixtures/naming/compute-reap-dry-run.json",
+		"scripts/dot_bridge/tests/fixtures/naming/compute-reap-env-00000000000000000000000000000003-dry-run.json",
+		"scripts/dot_bridge/tests/fixtures/naming/compute-status-env-00000000000000000000000000000002.json",
+		"scripts/dot_bridge/tests/fixtures/naming/compute-status-env-00000000000000000000000000000003.json",
+		"scripts/dot_bridge/tests/fixtures/naming/compute_list.json",
+		"scripts/dot_bridge/tests/fixtures/naming/compute_reap.json",
+		"scripts/dot_bridge/tests/fixtures/naming/compute_status.json",
 		"scripts/dot_bridge/tests/fixtures/naming/doctor-docs-only.json",
 		"scripts/dot_bridge/tests/fixtures/naming/doctor-local-only.json",
 		"scripts/dot_bridge/tests/fixtures/naming/doctor.json",

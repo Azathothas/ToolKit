@@ -182,6 +182,25 @@ class AuthCredentials:
         }
 
 
+_IDENTITY_KEYS = frozenset({"account_id", "chatgpt_account_id", "chatgpt_user_id"})
+
+
+def hide_identity(data: Any) -> Any:
+    """People paste command output into issues. An alias still tells two accounts apart."""
+    if isinstance(data, list):
+        return [hide_identity(item) for item in data]
+    if not isinstance(data, dict):
+        return data
+    out = {}
+    for key, value in data.items():
+        if key == "email" and isinstance(value, str) and value:
+            value = value[0] + "***@***"
+        elif key in _IDENTITY_KEYS and isinstance(value, str) and value:
+            value = "hidden-" + hashlib.sha256(value.encode()).hexdigest()[:8]
+        out[key] = hide_identity(value)
+    return out
+
+
 def decode_jwt_payload(token: str) -> dict[str, Any]:
     """Decode the unverified JWT payload segment for metadata and expiry inspection."""
     parts = token.split(".")
@@ -259,16 +278,22 @@ def _refresh_timestamp(value: Any) -> float | None:
         return None
 
 
+UNREADABLE_WAIT_S = 1.0
+
+
 def load_auth_file(codex_home: Path) -> AuthCredentials:
     """Read $CODEX_HOME/auth.json fresh from disk."""
     auth_path = codex_home / "auth.json"
     if not auth_path.is_file():
         raise AuthError(f"No ChatGPT login in {auth_path}. Run `codex login` for this profile.")
-    try:
-        raw = json.loads(auth_path.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError) as exc:
-        # Another program can write it at this moment.
-        raise AuthError(f"Could not read {auth_path}: {exc}", details={"reason": "sign_in_unreadable"}) from exc
+    for wait in (UNREADABLE_WAIT_S, None):
+        try:
+            raw = json.loads(auth_path.read_text(encoding="utf-8-sig"))
+            break
+        except (OSError, ValueError) as exc:
+            if wait is None:
+                raise AuthError(f"Could not read {auth_path}: {exc}. Run `codex login` for this profile.") from exc
+        time.sleep(wait)  # Another program can write it at this moment.
     return _credentials(raw, auth_path)
 
 

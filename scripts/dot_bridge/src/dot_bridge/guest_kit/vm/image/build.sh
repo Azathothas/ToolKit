@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# This is bash. The gate of the repository reads every .sh file as plain sh.
+# shellcheck disable=SC1091,SC2154,SC3000-SC4000
 # Build a compressed Ubuntu guest disk with Docker or a local chroot.
 # Build products and the download cache live under OUTDIR.
 set -euo pipefail

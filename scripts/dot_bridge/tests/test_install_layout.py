@@ -1,23 +1,28 @@
 # SPDX-License-Identifier: 0BSD
 """The Windows installer keeps its generations outside uv's tools folder, which must hold only package names."""
 
+import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import test_h6_update
 
-from dot_bridge import release_layout, upgrade_install
+from dot_bridge import documentation, gateway, install_mcp, release_layout, update_clients, updater, upgrade_install
 
 ROOT = Path(__file__).resolve().parents[1]
 layout = test_h6_update.layout
 windows = pytest.mark.skipif(os.name != "nt", reason="Windows installer")
 OLD = "1" * 32
+REPAIR = update_clients.repair
 
 
 def install(candidate, private_bin):
@@ -30,6 +35,10 @@ def install(candidate, private_bin):
 def update(root, bins, *steps):
     upgrade_install.open_store(root, bins, root.parents[1] / "local")
     upgrade_install.replace(root, bins, *steps)
+
+
+def ask(*argv):
+    return subprocess.run(argv, check=True, capture_output=True, text=True).stdout.strip()
 
 
 def folders(tools):
@@ -145,14 +154,140 @@ def test_launch_of_the_new_version_moves_the_previous_one(earlier, monkeypatch):
     assert folders(root.parent) == []
 
 
+@pytest.fixture
+def installed(tmp_path, monkeypatch):
+    """A tool with a program that started before the last installation."""
+    root = tmp_path / "tools/dot-bridge"
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", root], check=True)
+    python = root / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    code = "print('ready', flush=True); input()"
+    program = subprocess.Popen([python, "-c", code], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        assert program.stdout.readline().strip() == "ready"
+        (root / "uv-receipt.toml").touch()
+        future = time.time() + 5
+        os.utime(root / "uv-receipt.toml", (future, future))
+        home = tmp_path / "home"
+        home.mkdir()
+        monkeypatch.setattr(sys, "prefix", str(root))
+        monkeypatch.setattr(updater, "resolve_profile", lambda **_: SimpleNamespace(codex_home=home, discovered=[]))
+        monkeypatch.setattr(updater, "gateway_info", lambda *_: {"running": False})
+        monkeypatch.setattr(update_clients, "repair", lambda *_, **__: {})
+        yield root, home, program
+    finally:
+        program.communicate("\n", timeout=30)
+
+
+def test_installer_names_a_program_that_runs_the_previous_version(installed, capsys):
+    root, _, program = installed
+    launcher = root.parents[1] / "bin/dot_bridge"
+    updater.leftovers(str(root.parent), str(launcher))
+    (line,) = capsys.readouterr().out.splitlines()
+    assert f"process {program.pid}" in line and f"(process {os.getpid()})" in line
+    past = time.time() - 3600
+    os.utime(root / "uv-receipt.toml", (past, past))
+    updater.leftovers(str(root.parent), str(launcher))
+    assert not capsys.readouterr().out
+
+
+def test_installer_names_a_gateway_that_runs_the_previous_version(installed, monkeypatch, capsys):
+    root, home, program = installed
+    monkeypatch.setattr(updater, "older_processes", lambda _: {})
+    row = dict(running=True, running_version="0.0.1+old")
+    monkeypatch.setattr(updater, "gateway_info", lambda *_: row)
+    updater.leftovers(str(root.parent), "dot_bridge")
+    said, stop, start = capsys.readouterr().out.splitlines()
+    assert str(home) in said and "0.0.1" in said
+    for command, action in ((stop, "stop"), (start, "start")):
+        assert "gateway" in command and action in command and str(home) in command
+    row["running_version"] = gateway._code_version()
+    updater.leftovers(str(root.parent), "dot_bridge")
+    assert not capsys.readouterr().out
+    assert program.poll() is None
+
+
+@pytest.mark.parametrize("state", ["older", "current", "edited"])
+def test_installer_names_the_command_for_older_skills(installed, monkeypatch, capsys, state):
+    root, home, _ = installed
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(home.parent))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home.parent / ".claude"))
+    monkeypatch.setattr(updater, "older_processes", lambda _: {})
+    monkeypatch.setattr(update_clients, "repair", REPAIR)
+    # `repair` binds the launcher for the rest of its process. Undo that after this test.
+    monkeypatch.setattr(install_mcp, "installed_command", install_mcp.installed_command)
+    key = "skills/dot-bridge/SKILL.md"
+    documents = documentation.bundle("codex")
+    if state == "older":
+        stamp = re.compile(r"(?m)^<!-- bridge-sha256: PinnedSha256=([a-f0-9]{64}) -->\n")
+        text = documents[key] + "a line of an older release\n"
+        digest = hashlib.sha256(stamp.sub("", text).encode()).hexdigest()
+        documents[key] = text.replace(stamp.search(text)[1], digest)
+    rows = documentation.reconcile(home, documents, documentation.LEGACY, documentation.LEGACY_HINT)
+    path = Path(rows[key]["path"])
+    if state == "edited":
+        path.write_text("my own text")
+    before = path.read_bytes()
+    updater.leftovers(str(root.parent), "dot_bridge")
+    out = capsys.readouterr().out
+    assert (f"dot-bridge-v{updater.__version__}" in out) == (state == "older"), out
+    assert "Could not check" not in out and path.read_bytes() == before
+
+
+def test_failed_check_does_not_look_like_a_failed_installation(installed, monkeypatch, capsys):
+    root, _, _ = installed
+
+    def fail(*_, **__):
+        raise RuntimeError("no access")
+
+    monkeypatch.setattr(updater, "older_processes", fail)
+    updater.leftovers(str(root.parent), "dot_bridge")
+    assert capsys.readouterr().out == "Could not check what still uses the previous version: no access\n"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="install.sh")
+def test_shell_installer_keeps_its_exit_code_and_names_a_client(tmp_path):
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "VIRTUAL_ENV", "PYTHONHOME")}
+    cache = Path(env.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "uv"
+    env.setdefault("UV_CACHE_DIR", str(cache))
+    env.setdefault("UV_PYTHON_INSTALL_DIR", ask("uv", "python", "dir"))
+    env.update(
+        UV_OFFLINE="1",
+        HOME=str(tmp_path / "user"),
+        CODEX_HOME=str(tmp_path / "home"),
+        UV_TOOL_DIR=str(tmp_path / "tools"),
+        UV_TOOL_BIN_DIR=str(tmp_path / "bin"),
+    )
+    (tmp_path / "user").mkdir()
+    (tmp_path / "home").mkdir()
+    codex = tmp_path / "codex"
+    codex.write_text("#!/bin/sh\necho codex-cli 99.0.0\n")
+    codex.chmod(0o755)
+    env["DOT_BRIDGE_CODEX_BIN"] = str(codex)
+    options = dict(env=env, cwd=tmp_path, text=True)
+    script = ["sh", ROOT / "install.sh", "--source", ROOT, "--yes"]
+    first = subprocess.run(script, capture_output=True, timeout=120, **options)
+    client = subprocess.Popen(
+        [tmp_path / "bin/dot_bridge", "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, **options
+    )
+    try:
+        client.stdin.write('{"jsonrpc":"2.0","id":1,"method":"ping"}\n')
+        client.stdin.flush()
+        assert json.loads(client.stdout.readline())["id"] == 1
+        second = subprocess.run(script, capture_output=True, timeout=120, **options)
+    finally:
+        client.communicate(timeout=30)
+    # 10 is the missing sign-in of post-install.
+    assert first.returncode == second.returncode == 10, (first.stderr[-900:], second.stderr[-900:])
+    assert "previous version" not in first.stdout
+    assert f"dot_bridge process {client.pid}, started by" in second.stdout
+
+
 @windows
 @pytest.mark.parametrize("shell", ["powershell.exe", "pwsh.exe"])
 def test_real_installer_repairs_uv_tool_list(tmp_path, shell):
     if not shutil.which(shell):
         pytest.skip(shell + " is not installed")
-
-    def ask(*argv):
-        return subprocess.run(argv, check=True, capture_output=True, text=True).stdout.strip()
 
     user, tools, bins = tmp_path / "user", tmp_path / "tools", tmp_path / "bin"
     env = dict(
@@ -239,6 +374,7 @@ def test_real_installer_repairs_uv_tool_list(tmp_path, shell):
     assert folders(tools) == []
     store = Path((tools / ".dot-bridge-store").read_text())
     assert "still use the previous version" in result.stdout
+    assert f"dot_bridge process {program.pid}, started by" in result.stdout
     assert store.is_relative_to(user / "local") and (store / OLD).is_dir()
     for marker in store.glob(".dot-bridge-retire-*/inactive-since"):
         marker.write_text("1")

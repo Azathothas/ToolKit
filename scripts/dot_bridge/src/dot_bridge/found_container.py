@@ -31,7 +31,8 @@ LOOK_S = 20
 MARKED_S = 600  # Longer than a start waits for its container before it sets up the lease in it.
 BOOTED_S = 240  # A start waits at most 210 s for its container. One that booted later was started again.
 FRESH_S = 60  # A look this old decides nothing any more.
-GRANT_S = 6 * 3600  # The longest grant. A container that stays stopped this long is over, whatever its grant was.
+GRANT_S = 6 * 3600  # The longest grant. A container that is seen stopped for this long is over, whatever its grant was.
+UNSEEN_S = 900  # After a longer pause between two looks nobody knows whether the container was stopped all the time.
 ABSENT_S = 900  # As long as a missing answer about a container can be a fault of the moment.
 OURS, OTHER, UNUSED = "ours", "other_lease", "unused"
 IN_USE, YOUNG, SILENT, UNPROVEN = "in_use", "too_young", "no_answer", "not_from_this_start"
@@ -164,7 +165,8 @@ def examine(manager, worker, row, env):
         # The retirement of a compute lease never discards the draft of a deleted container: only the start is open.
         verdict = GONE if "compute" in row else ENDED
     elif verdict in (STOPPED, ABSENT):
-        seen["since"] = last["since"] if last.get("found") == verdict else now
+        same = last.get("found") == verdict and (verdict == ABSENT or now - last["at"] <= UNSEEN_S)
+        seen["since"] = last["since"] if same else now
         seen["due"] = seen["since"] + (GRANT_S if verdict == STOPPED else ABSENT_S)
         if verdict == STOPPED and (end := grant_end(manager, env)) is not None:
             seen.update(grant=end, due=now + end - service_time(now))

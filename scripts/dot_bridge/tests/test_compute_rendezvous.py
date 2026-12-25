@@ -104,7 +104,7 @@ def test_mint_reuse_revoke_and_guest_delivery(lease, tmp_path, monkeypatch, targ
         pass
     monkeypatch.setattr(route.rdvlib, "_dpapi", lambda data, protect: data)
     monkeypatch.setattr(admission, "live_proof", lambda *args: ({}, row["compute"]["grant"]))
-    monkeypatch.setattr(session, "guest_home", lambda *a: "/home/agent")
+    monkeypatch.setattr(session, "guest_home", lambda *a: "/home/user")
     shell, write = Mock(), Mock()
     monkeypatch.setattr(session, "shell", shell)
     monkeypatch.setattr(session, "write_guest", write)
@@ -397,7 +397,8 @@ def test_fake_relay_ignores_inherited_log(tmp_path):
 @pytest.mark.parametrize("verdict,usable", [("supported", True), ("blocked", False)])
 def test_previous_bulk_relay_checks_proxy_before_reuse(lease, monkeypatch, verdict, usable):  # noqa: F811
     row = admitted_row(lease)
-    row["compute"]["publication"]["recipe"] = "439ae5ed642379ac1934184060fc118d07f144b316759f94a4a5a4774e3087ce"
+    recipe = "439ae5ed642379ac1934184060fc118d07f144b316759f94a4a5a4774e3087ce"  # PinnedSha256
+    row["compute"]["publication"]["recipe"] = recipe
     lease.m._store(HANDLE, row)
     with route.compute_keys.directory(lease.m.home, HANDLE, create=True):
         pass

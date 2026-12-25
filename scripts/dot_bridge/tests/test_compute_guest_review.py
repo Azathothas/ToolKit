@@ -66,7 +66,7 @@ def test_checkpoint_survives_one_route_loss(lease, monkeypatch, lost):
 
     def answer(argv):
         if argv[0] == "sh":
-            return "/home/agent"
+            return "/home/user"
         if argv[0] == "rm":
             return ""
         if argv[-1] == HANDLE:
@@ -272,7 +272,7 @@ def test_unenrolled_export_resumes_verified_blocks(lease, monkeypatch):
     f.m._store(HANDLE, f.row)
 
     def direct(manager, row, argv, **kw):
-        return {"exit_code": 0, "stdout": "/home/agent" if argv[0] == "sh" else json.dumps(manifest)}
+        return {"exit_code": 0, "stdout": "/home/user" if argv[0] == "sh" else json.dumps(manifest)}
 
     monkeypatch.setattr(guest, "direct", direct)
     reads = []

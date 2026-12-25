@@ -92,7 +92,7 @@ def collection(fixture, payload):
 
     def execute(env, argv, **kw):
         if argv[:2] == ["sh", "-c"] and "HOME" in argv[2]:
-            return {"exit_code": 0, "stdout": "/home/agent"}
+            return {"exit_code": 0, "stdout": "/home/user"}
         if argv[:2] == ["python3", "-I"]:
             # Staging is in the lease's own directory, named by the handle (never /tmp or platform state).
             assert argv[-1] == HANDLE
@@ -103,7 +103,7 @@ def collection(fixture, payload):
     reader = fixture.m.service.read_file
 
     def read(env, path):
-        assert path.startswith(f"/home/agent/.local/state/dot-bridge-cloud-worker/leases/{HANDLE}/checkpoint-")
+        assert path.startswith(f"/home/user/.local/state/dot-bridge-cloud-worker/leases/{HANDLE}/checkpoint-")
         return reader.return_value  # tests replace return_value to simulate a corrupt copy
 
     reader.side_effect = read

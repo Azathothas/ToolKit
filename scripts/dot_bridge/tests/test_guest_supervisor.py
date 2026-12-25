@@ -1,4 +1,4 @@
-"""The guest's supervisor (vm/setup.sh) with stand-ins for its kernel and its network program (#179, #160)."""
+"""The guest's supervisor (vm/setup.bash) with stand-ins for its kernel and its network program (#179, #160)."""
 
 import json
 import os
@@ -13,7 +13,8 @@ import pytest
 
 from dot_bridge.guest_kit import guest_up
 
-SETUP = Path(guest_up.__file__).with_name("vm") / "setup.sh"
+NOTHING = "{ :; }"  # The body of a shell function that does nothing.
+SETUP = Path(guest_up.__file__).with_name("vm") / "setup.bash"
 pytestmark = pytest.mark.skipif(
     os.name != "posix" or not shutil.which("bash") or not os.path.isdir("/proc/self/task"), reason="Linux processes"
 )
@@ -333,7 +334,7 @@ def test_an_answer_is_the_banner_of_sshd(vm, reply, alive):
 )
 def test_each_end_of_a_life_has_a_time_and_a_cause(vm, life, cause):
     body = f"""
-room() {{ :; }}; short() {{ :; }}; enough() {{ :; }}; ulimit -c 0
+room() {NOTHING}; short() {NOTHING}; enough() {NOTHING}; ulimit -c 0
 user() {{ case "$*" in */bin/passt*) exec bash "$W"/router ;; */bin/linux*) sleep 1; {life} ;; esac; }}
 (sleep 5; touch "$R"/stop) &
 run
@@ -356,7 +357,7 @@ run
 def test_each_exit_code_of_the_kernel_has_its_own_answer(vm, code, state, lives):
     say = f'printf "state={state}\\n" > "$W"/seed/rw/state;' if state else ""
     body = f"""
-room() {{ :; }}; short() {{ :; }}; enough() {{ :; }}
+room() {NOTHING}; short() {NOTHING}; enough() {NOTHING}
 sleep() {{ command sleep 0.1; }}
 user() {{ case "$*" in
   */bin/passt*) exec bash "$W"/router ;;

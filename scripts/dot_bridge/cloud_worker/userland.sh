@@ -30,6 +30,7 @@ mkdir -p "$BIN" "$OPT" "$SHARE/installed" "$STATE" "$CACHE" || exit 1
 # Every tool this setup runs keeps its own config, caches and data in compute's state directory, never in
 # the platform's dot directories (Go writes telemetry on every invocation otherwise).
 account_xdg_config=${XDG_CONFIG_HOME:-$HOME/.config}
+# shellcheck disable=SC1091
 . "$CW_DIR/isolate.sh" && cw_isolate "$STATE/xdg" || exit 1
 # Marks the start of this bake, so a check can list anything written since in the platform's directories.
 : > "$STATE/bake-started"
@@ -182,7 +183,7 @@ compute_tools() {
   prefix=$OPT/compute-packages
   mkdir -p "$prefix"
   while read -r name url sum; do
-    fetch "$url" "$sum" "$build/archive"
+    fetch "$url" "${sum#PINNED_SHA256=}" "$build/archive"
     if [ "$name" = claude ]; then
       tar xzf "$build/archive" -C "$build" package/claude
       install -m 755 "$build/package/claude" "$BIN/claude"

@@ -459,6 +459,12 @@ def released(client):
     return call(client, "list", name="one")["agents"][0].get("released")
 
 
+def given_back(client):
+    """The next worker can get the slot, and even finish, just before the list says so."""
+    until(lambda: released(client))
+    return released(client)["slot"] == "released"
+
+
 @pytest.mark.parametrize("other_profile", [False, True])
 def test_a_spawn_gets_the_slot_of_a_finished_worker(clients, managed, monkeypatch, tmp_path, real_queue, other_profile):
     monkeypatch.setattr(agents, "RELEASE_GRACE_S", 0.5)
@@ -469,7 +475,7 @@ def test_a_spawn_gets_the_slot_of_a_finished_worker(clients, managed, monkeypatc
     try:
         call(second, "spawn", name="two", environment="managed", prompt="run")
         assert wait_ready(second, ["two"])[0]["status"] == "completed"
-        assert released(first)["slot"] == "released"
+        assert given_back(first)
     finally:
         second.close()
 
@@ -519,7 +525,7 @@ def test_a_restart_does_not_lose_the_slot(clients, managed, monkeypatch, real_qu
         assert call(second, "capabilities", slot_only=True)["managed_slot"]["queue_holder"]["worker"] == "one"
         call(second, "adopt", **holder["free_call"]["arguments"])
     assert wait_ready(second, ["two"])[0]["status"] == "completed"
-    assert released(second)["slot"] == "released"
+    assert given_back(second)
 
 
 # The stopped client is still a thread of this process and finds its turn taken over.
@@ -554,7 +560,7 @@ def test_a_worker_adopted_at_work_gives_the_slot_back_later(clients, managed, mo
     assert row["status"] == ("recovering" if known else "interrupted") and not row.get("released")
     state = "completed"
     assert wait_ready(second, ["two"])[0]["status"] == "completed"
-    assert released(second)["slot"] == "released"
+    assert given_back(second)
     if known:
         assert call(second, "result", name="one")["text"] == "answer"
 

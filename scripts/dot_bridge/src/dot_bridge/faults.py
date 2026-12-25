@@ -20,7 +20,7 @@ from pathlib import Path
 
 import httpx
 
-from .fileio import atomic_write_text, restrict_to_owner
+from .fileio import atomic_write_text, restrict_to_owner, retry_sharing_violation
 
 MAX_SECONDS = 1800
 _current: Switch | None = None
@@ -128,8 +128,11 @@ def enabled(home, port):
 def status(home):
     rows = []
     for path in (home / ".dot_bridge").glob("test-faults-*/status.json"):
+        read = []
         try:
-            data = json.loads(path.read_text("utf-8"))
+            # The server replaces the file each second, and Windows refuses a reader at that moment.
+            retry_sharing_violation(lambda path=path, read=read: read.append(path.read_text("utf-8")))
+            data = json.loads(read[0])
             now = time.monotonic()
             if 0 <= now - data["sampled"] <= 5:
                 left = max(0, data["until"] - now)

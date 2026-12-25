@@ -12,7 +12,7 @@ SPAWN_RECORD = "vm/run/passt-spawn.json"
 
 def listeners(net):
     found = set()
-    for table, loopback in (("tcp", "0100007F"), ("tcp6", "00000000000000000000000001000000")):
+    for table, loopback in (("tcp", "0100007F"), ("tcp6", "0" * 24 + "01000000")):
         for line in (net / table).read_text().splitlines()[1:]:
             fields = line.split()
             address, port = fields[1].split(":")

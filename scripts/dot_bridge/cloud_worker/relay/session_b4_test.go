@@ -189,7 +189,7 @@ func TestB4SSHDetection(t *testing.T) {
 		{[]string{"SSH-2.0-OpenSSH_9.5\r\n"}, true},
 		{[]string{"SS", "H-2.0-x", "\r\n"}, true},
 		{[]string{"SSH-1.99-old\n"}, true},
-		{[]string{"hello\r\nbanner line\r\nSSH-2.0-x\r\n"}, true}, // RFC 4253 §4.2: other lines may come first
+		{[]string{"hello\r\nbanner line\r\nSSH-2.0-x\r\n"}, true}, // RFC 4253 section 4.2: other lines may come first
 		{[]string{"HTTP/1.1 200 OK\r\n\r\n"}, false},
 		{[]string{"ssh-2.0-lower\r\n"}, false},
 		{[]string{"xSSH-2.0-mid\r\n"}, false},

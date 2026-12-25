@@ -910,7 +910,7 @@ def portal_setup_call(site, f, patch, fail):
     reads = {
         "origin": (session, "origin", "https://unit.invalid"),
         "identity": (session, "identity", {}),
-        "home": (session, "guest_home", "/home/agent"),
+        "home": (session, "guest_home", "/home/user"),
         "write": (session, "write_guest", None),
         "relay": (session, "shell", ""),
     }
@@ -988,7 +988,7 @@ def provisioning_call(site, f, patch, fail):
     patch.setattr(rendezvous, "_read", lambda *a: None)
     patch.setattr(rendezvous, "_save", lambda *a: None)
     patch.setattr(rendezvous, "needs_proxy_check", lambda *a: site == "selector")
-    patch.setattr(session, "guest_home", fail if site == "home" else lambda *a: "/home/agent")
+    patch.setattr(session, "guest_home", fail if site == "home" else lambda *a: "/home/user")
     patch.setattr(rendezvous.rdvlib, "base_url", lambda: "https://unit.invalid")
     patch.setattr(rendezvous.rdvlib, "revoke", lambda *a, **kw: (200, {}))
     patch.setattr(

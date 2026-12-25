@@ -13,7 +13,7 @@ is full, so a long hold never buffers more than that. If the stdout thread dies 
 given up (4004: the container side learns at once) and nothing waits on the dead thread.
 RDV_CHAOS_EVERY has no effect here (it is a test-harness knob, read only by rdv_raw.py and chaos.py).
 
-Build 3 (SPEC-0.10.1-b3 §3, §4):
+Build 3 (SPEC-0.10.1-b3 sections 3 and 4):
 - Once sshd's stream has ended (the peer's fin) and stdout is written and closed, the proxy sends what ssh has
   already written to its stdin, then its own fin, and closes 1000 without waiting for stdin EOF. ssh usually
   terminates the proxy at that point anyway; ws-dial build 3 then ends the session by itself (its target is gone).

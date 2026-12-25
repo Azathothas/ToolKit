@@ -398,7 +398,7 @@ def guest_router(root):
 
     prove = runpy.run_path(str(kit / "endpoint.py"))["router"]
     rows = (kit / "pins.env").read_text().splitlines()
-    pins = dict(row.split("=", 1) for row in rows if row and not row.startswith("#"))
+    pins = dict(row.split()[0].split("=", 1) for row in rows if row and not row.startswith("#"))
     return lambda: prove(root, pins)
 
 

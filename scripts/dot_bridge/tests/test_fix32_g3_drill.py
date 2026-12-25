@@ -7,6 +7,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from unittest.mock import Mock
 
 import httpx
@@ -21,7 +22,7 @@ from test_provider_bridge import codex_turn_script, completed, fixture, follow_u
 from test_resilience import BODY, HEADERS, PATH
 from test_worker_plane import FakeAsb, done, notif
 
-from dot_bridge import __main__, affinity, cli, faults, media, replay
+from dot_bridge import __main__, affinity, cli, faults, fileio, media, replay
 from dot_bridge import pool as pool_module
 from dot_bridge.asb import ADMISSION_STARTED, RPC_METHODS, AsbClient
 from dot_bridge.backend import DotsBackendClient
@@ -88,6 +89,19 @@ def test_explicit_entry_and_status(tmp_path, monkeypatch, capsys):
     with pytest.raises(SystemExit) as exc:
         __main__.run()
     assert exc.value.code == 2 and faults._current is None
+
+
+def test_status_waits_for_a_file_that_is_being_replaced(drill, tmp_path, monkeypatch):
+    busy, read = [PermissionError("another program has it")] * 2, Path.read_text
+    monkeypatch.setattr(fileio, "_transient", lambda exc: isinstance(exc, PermissionError))
+
+    def read_text(path, *args, **kwargs):
+        if path.name == "status.json" and busy:
+            raise busy.pop()
+        return read(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    assert len(faults.status(tmp_path)) == 1 and not busy
 
 
 def test_loopback_stream(drill):

@@ -48,6 +48,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
+import httpx
 from filelock import FileLock, Timeout
 
 from .distribution import resource
@@ -74,33 +75,37 @@ PREVIOUS_COMPUTE_RECIPES = {"0e710a0dc3fe2c79", "5ab53c9723a4f562", "db0e0c3a10a
 # Full install-script hash, release fingerprint and executable digest for bound leases.
 # The current manifest verifier accepts the manifests of these releases.
 BOUND_RECIPES = {
-    "4e527ee30173d3684e0ba66c27b5846f7e0013b467501a089ba68e5eafa575f0": (
+    "91b89a88feb6ebf780c6a1cd9c73a81f438762188d1f7f5ea6f7a1dafba8819d": (  # PinnedSha256
+        "37efd82c62f0ab8d",
+        "ab9b36750607acc1c33fed4d451a2de1446ceb87a0c47b43bb5acd9e489dc875",  # PinnedSha256
+    ),
+    "4e527ee30173d3684e0ba66c27b5846f7e0013b467501a089ba68e5eafa575f0": (  # PinnedSha256
         "8025bc5231d5c5e3",
-        "ab9b36750607acc1c33fed4d451a2de1446ceb87a0c47b43bb5acd9e489dc875",
+        "ab9b36750607acc1c33fed4d451a2de1446ceb87a0c47b43bb5acd9e489dc875",  # PinnedSha256
     ),
-    "2e057bba32baa4b304f9dc5d6bc4a140076020816e82ef6c04351974cfb059e9": (
+    "2e057bba32baa4b304f9dc5d6bc4a140076020816e82ef6c04351974cfb059e9": (  # PinnedSha256
         "47a3a4482a64697d",
-        "6f8236cd2aa8444998e74679b2defeffd6a5b5905d4a8a39f07a08d70cc5830a",
+        "6f8236cd2aa8444998e74679b2defeffd6a5b5905d4a8a39f07a08d70cc5830a",  # PinnedSha256
     ),
-    "0e863d2e6c9bee1350848fdc827c306566ae7447a6a019814c91295c57aeee16": (
+    "0e863d2e6c9bee1350848fdc827c306566ae7447a6a019814c91295c57aeee16": (  # PinnedSha256
         "ef6772bb9b7f23bc",
-        "8294bf522806f1d91618bf6802ac6f8c29b50b14ca13192ab8d068ca800e3c19",
+        "8294bf522806f1d91618bf6802ac6f8c29b50b14ca13192ab8d068ca800e3c19",  # PinnedSha256
     ),
-    "37799a81b34f5766d121f3e564aa2b86d8827be551650a6680e107014177ae97": (
+    "37799a81b34f5766d121f3e564aa2b86d8827be551650a6680e107014177ae97": (  # PinnedSha256
         "db281d7dadd0fcb8",
-        "6f8236cd2aa8444998e74679b2defeffd6a5b5905d4a8a39f07a08d70cc5830a",
+        "6f8236cd2aa8444998e74679b2defeffd6a5b5905d4a8a39f07a08d70cc5830a",  # PinnedSha256
     ),
-    "c2675f21eb0b158666ef42e9158e0c62e3fc44a82bbc8b02cab72e28f61770d7": (
+    "c2675f21eb0b158666ef42e9158e0c62e3fc44a82bbc8b02cab72e28f61770d7": (  # PinnedSha256
         "e761c460f83a9dc8",
-        "e14256189186b3350cd1f1130d78e510c4524ecd34d572053d3dbd857cfdc474",
+        "e14256189186b3350cd1f1130d78e510c4524ecd34d572053d3dbd857cfdc474",  # PinnedSha256
     ),
-    "439ae5ed642379ac1934184060fc118d07f144b316759f94a4a5a4774e3087ce": (
+    "439ae5ed642379ac1934184060fc118d07f144b316759f94a4a5a4774e3087ce": (  # PinnedSha256
         "a0baf7ad9107bba3",
-        "16d141457243208c1b5fbda008f2c9548a2d97c6ca7114fbfd2e145909a7cc5a",
+        "16d141457243208c1b5fbda008f2c9548a2d97c6ca7114fbfd2e145909a7cc5a",  # PinnedSha256
     ),
-    "09317250ab8f22848b78d3093a80e179ef73ec1edb11218f32bc52e8d5345430": (
+    "09317250ab8f22848b78d3093a80e179ef73ec1edb11218f32bc52e8d5345430": (  # PinnedSha256
         "cfea1852d9dc70d3",
-        "ab9b36750607acc1c33fed4d451a2de1446ceb87a0c47b43bb5acd9e489dc875",
+        "ab9b36750607acc1c33fed4d451a2de1446ceb87a0c47b43bb5acd9e489dc875",  # PinnedSha256
     ),
 }
 PREVIOUS_COMPUTE_RECIPES.update(fingerprint for fingerprint, _ in BOUND_RECIPES.values())
@@ -667,9 +672,36 @@ def _preparation_wait(seconds):
     _check_cancelled()
 
 
-def preflight(pool):
-    """Read before queueing. The slot holder prepares this selection and the fork rechecks it."""
-    result = pool._managed_resolution()
+def creation_notice(name, *, when="This spawn creates"):
+    return (
+        f"{when} the private configuration '{name}' on your account. It stays there. "
+        "Only the web page of the service (Codex settings) can delete it."
+    )
+
+
+def spawn_notice(pool, selection, *, offline):
+    """Say before the work starts that this spawn leaves a lasting configuration on the account."""
+    if not offline:
+        return creation_notice(selection.creates) if getattr(selection, "creates", None) else None
+    if readiness_history(pool.asb, pool.home).get("offline", {}).get("state") == "ready":
+        return None
+    return creation_notice(OFFLINE_CONFIG_NAME, when="If it is missing, this spawn creates")
+
+
+def preflight(pool, *, builds=False):
+    """Read before queueing. The slot holder prepares this selection and the fork rechecks it.
+
+    Only a caller that `builds` may go on while the own configuration is still open. For all others the base
+    configuration would be a silent replacement.
+    """
+    try:
+        result = pool._managed_resolution()
+    except CloudEnvConfigError as exc:
+        if not builds or exc.details.get("state") != "publication_pending" or not _own_build_open(pool.home):
+            raise
+        return Resolution(
+            BASE_CONFIG_ID, WORKSPACE_CWD, "fallback:base", "the own configuration is not built yet", needs_setup=True
+        )
     # A custom pool resolver can report a transport failure as a fallback.
     if (result.detail or "").startswith("lookup failed:"):
         raise CloudEnvConfigError("Cloud configuration lookup failed. Retry the spawn.")
@@ -678,7 +710,7 @@ def preflight(pool):
     return result
 
 
-def prepare(pool, selection, stop, *, offline, deadline=None, owner=None):
+def prepare(pool, selection, stop, *, offline, deadline=None, owner=None, closing=None):
     # Only reuse the admission read in this thread, for the first resolution.
     # After first-use setup, prepare_managed and the fork must both read fresh.
     cleanup = _cleanup_context.set(copy_context())
@@ -686,7 +718,8 @@ def prepare(pool, selection, stop, *, offline, deadline=None, owner=None):
     cancellation = _preparing.set(stop)
     session = _setup_owner.set(owner)
     try:
-        with request_deadline(deadline, cancel=stop) if deadline is not None else nullcontext():
+        budget = dict(cancel=stop, await_changes=True, closing=closing)
+        with request_deadline(deadline, **budget) if deadline is not None else nullcontext():
             _check_cancelled()
             result = pool.prepare_managed(offline=offline)
             _check_cancelled()
@@ -1211,6 +1244,8 @@ class Resolution:
     # The config's own name when it resolved to a named config (not an id: names are the operator's).
     name: str | None = None
     needs_setup: bool = False
+    # The name of the configuration that a spawn has to create first.
+    creates: str | None = None
     version_id: str | None = None
     bridge_setup: bool | None = None
 
@@ -1343,6 +1378,7 @@ def _resolve_choice(asb: Any, choice: str, origin: str, home: Path) -> Resolutio
                     "fallback:base",
                     f"no owned config named {choice!r}",
                     needs_setup=choice == CONFIG_NAME,
+                    creates=CONFIG_NAME if choice == CONFIG_NAME else None,
                 )
             cfg = matches[0]
     except (AsbRpcError, CloudEnvConfigError) as exc:
@@ -1428,7 +1464,7 @@ def manifest_argv(mode, *, guest=False, relay_digest=None):
         _read_text(SOURCE_DIR / "compute-manifest.py"),
         "guest" if guest else "direct",
         mode,
-        relay_digest or _read_text(SOURCE_DIR / "relay/dbrelay.sha256").split()[0],
+        relay_digest or _read_text(SOURCE_DIR / "relay/dbrelay.sha256").split()[0].removeprefix("PINNED_SHA256="),
     ]
 
 
@@ -1638,6 +1674,9 @@ def config_readiness(asb: Any, home: Path) -> dict[str, Any]:
             if mode == "offline"
             else not _snapshot_pending(home).exists() and all(_worker_checks(matches[0], build_spec()).values())
         )
+    chosen = (bridge_env.get(ENV_OVERRIDE) or "").strip() or _selection_path(home).exists() or _wire_choice()
+    if not chosen and not any(c.get("name") == CONFIG_NAME for c in owned):
+        out["creates"] = CONFIG_NAME
     return out
 
 
@@ -1671,7 +1710,7 @@ def ensure_config(
                     _bind_pending(pending, spec, None)
                 cfg = service.create(spec)
                 if not offline:
-                    _bind_pending(pending, spec, str(cfg["id"]), source=_publication_source(cfg))
+                    _bind_pending(pending, spec, str(cfg["id"]), source=_publication_source(cfg), own=True)
             if error := _identity_error(cfg):
                 raise CloudEnvConfigError(f"Cannot use this config ({error}). Run dot_bridge cloudenv verify.")
             config_id = str(cfg["id"])
@@ -1709,13 +1748,21 @@ def ensure_config(
     except (CloudEnvBusyError, CloudEnvConfigError):
         raise
     except (Timeout, OSError, AsbRpcError, KeyError) as exc:
-        cause = getattr(exc, "code", type(exc).__name__)
+        cause = setup_cause(exc)
         cleanup = getattr(exc, "details", {}).get("cleanup")
         action = (cleanup.get("recovery") or "Run dot_bridge env gc.") if cleanup else "Run dot_bridge cloudenv verify."
+        unsent = "The task was not sent. " if _preparing.get() is not None else ""
         raise CloudEnvConfigError(
-            f"Cloud setup failed ({cause}). {action}",
+            f"Cloud setup failed ({cause}). {unsent}{action}",
             details={"cause": cause, **({"cleanup": cleanup} if cleanup else {})},
         ) from exc
+
+
+def setup_cause(exc):
+    """The cause in one word. A request without an answer in time is a timeout, whatever its error class."""
+    if getattr(exc, "status_code", None) == 504 or isinstance(exc.__cause__, TimeoutError | httpx.TimeoutException):
+        return "timeout"
+    return getattr(exc, "code", type(exc).__name__)
 
 
 def _publication_exit(record, home):
@@ -1728,6 +1775,53 @@ def _publication_exit(record, home):
     if record.get("approval_failed") or record.get("approval_conflict"):
         return "Ask cloud support to check the original approval.", None
     return "Run dot_bridge cloudenv update.", "dot_bridge cloudenv update"
+
+
+def _publication_view(home, live):
+    """What is known about an unfinished snapshot, and what the update command would do. Reads only."""
+    path = _snapshot_pending(home)
+    since = path.stat().st_mtime
+    try:
+        record = _pending_record(path)
+        action, call = _publication_exit(record, home)
+        state = "approval_requested" if record.get("generation") else "not_built"
+    except CloudEnvConfigError as exc:
+        record, state, action, call = {}, "unreadable", str(exc), None
+    effect = (
+        "dot_bridge cloudenv update builds the snapshot in a container. Then it publishes the snapshot to this private "
+        "configuration on your account. "
+    ) + (
+        "The next managed worker also does this."
+        if record.get("own_create")
+        else "Until then no managed worker starts with it."
+    )
+    return {
+        "name": CONFIG_NAME,
+        "id": live[0]["id"] if len(live) == 1 else None,
+        "state": state,
+        "since": dt.datetime.fromtimestamp(record.get("created") or since, dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "explanation": effect if call else action,
+        "next_call": call,
+    }
+
+
+def _marker(pending):
+    """The pending configuration and content, without the note that our own create made it."""
+    return {k: v for k, v in _pending_record(pending).items() if k != "own_create"}
+
+
+def _own_build_open(home):
+    """True only if the reply to our create named this configuration, and nothing was approved since."""
+    record = _pending_record(_snapshot_pending(home))
+    # The base revision is checked again before the build. Any other field belongs to an approval or a guest image.
+    known = {"fingerprint", "config", "own_create", "name", "authorized_source", "bake_source"}
+    return (
+        record.get("own_create") is True
+        and record.keys() <= known
+        and bool(record.get("config"))
+        and record.get("fingerprint") == build_spec().fingerprint
+        and record.get("name", CONFIG_NAME) == CONFIG_NAME
+    )
 
 
 def _pending_record(path):
@@ -2329,7 +2423,7 @@ def _update_snapshot(asb, service, spec, pending, wait, timeout_s, show_ids, exp
         if track_source:
             marker.update(name=spec.name, authorized_source=source, bake_source=source if content_matches else None)
             if bound and expected_upgrade is None:
-                marker = journal
+                marker = _marker(pending)
 
         def record_update():
             _atomic_write_json(pending, marker)
@@ -2487,8 +2581,10 @@ def _slot_busy(asb, home, cfg, config_id):
     return bool(held and (_field(cfg, "draft") or not Environments(home, None, asb).retiring(held, config_id, root)))
 
 
-def _bind_pending(pending: Path, spec: ConfigSpec, config_id: str | None, *, source=None) -> None:
-    """Record intent before create. Bind an interrupted create only after a verified read."""
+def _bind_pending(pending: Path, spec: ConfigSpec, config_id: str | None, *, source=None, own: bool = False) -> None:
+    """Record intent before create. Bind an interrupted create only after a verified read.
+
+    `own`: the service named this configuration in its reply to our create. A later spawn may build it."""
     from .sessions import _atomic_write_json
 
     intended = {"fingerprint": spec.fingerprint}
@@ -2501,6 +2597,8 @@ def _bind_pending(pending: Path, spec: ConfigSpec, config_id: str | None, *, sou
             record = json.loads(data) if data else intended
         except ValueError as exc:
             raise CloudEnvConfigError("Unreadable pending cloud update.") from exc
+        if isinstance(record, dict):
+            own = record.pop("own_create", False) is True or own
         if (
             isinstance(record, dict)
             and "authorized_source" in record
@@ -2512,7 +2610,7 @@ def _bind_pending(pending: Path, spec: ConfigSpec, config_id: str | None, *, sou
             raise CloudEnvConfigError("Pending snapshot differs from the live config. Retry cloudenv update.")
     if source is not None:
         bound.update(name=spec.name, authorized_source=source, bake_source=source)
-    _atomic_write_json(pending, bound)
+    _atomic_write_json(pending, {**bound, "own_create": True} if own and config_id else bound)
     clear_resolution_cache()
 
 
@@ -2538,19 +2636,28 @@ def _publish(service, config_id, spec, pending, timeout_s):
         raise CloudEnvConfigError("Rebuilding the pending snapshot requires the original guest inbox.")
     if hasattr(service.asb, "auth"):
         from .container_lock import ContainerLock, compute_root
-        from .env_access import Environments
+        from .env_access import Environments, cleanup_report, create_unknown
 
         home = pending.parent.parent
         root = compute_root(home, service.asb)
         held = ContainerLock.compute(root, config_id).holder()
         if held and not Environments(home, None, service.asb).retiring(held, config_id, root):
-            raise CloudEnvBusyError("The draft slot is occupied. Run dot_bridge env gc.", retry_after=120)
+            row = Environments(home, None, None).records().get(held.get("session"), {})
+            busy = CloudEnvBusyError("The draft slot is occupied. Run dot_bridge env gc.", retry_after=120)
+            if create_unknown(row):
+                # The next step of this spawn is the open request of an earlier one.
+                left = cleanup_report(row, held["session"])
+                busy = CloudEnvBusyError(f"The draft slot is occupied. {left['recovery']}", retry_after=120)
+                busy.details = {**busy.details, "cleanup": dict(left, worker=held["session"], outcome="unknown")}
+            raise busy
     cfg = checked()
     source = _publication_source(cfg)
     journal = _pending_record(pending)
     if (
         journal.get("config")
         and "authorized_source" not in journal
+        # The reply to our own create can come before the first version. Its content was checked just now.
+        and journal.get("own_create") is not True
         and (source is not None or hasattr(service.asb, "auth"))
     ):
         raise CloudEnvConfigError("The pending publication lacks its base revision. Verify for a fresh --if-release.")
@@ -2696,12 +2803,19 @@ def _cloudenv_command(
         result = {
             "local": local_summary(spec),
             "live": [config_view(c, show_ids=show_ids) for c in matches],
-            "resolves_to": resolve(asb, home, use_cache=False).public(),
         }
+        try:
+            result["resolves_to"] = resolve(asb, home, use_cache=False).public()
+        except CloudEnvConfigError:
+            if not _snapshot_pending(home).exists():
+                raise
+            result["resolves_to"] = None
         if len(matches) == 1:
             _show_cleanup(result, asb, home, matches[0].get("id"))
-        if result["resolves_to"].get("source") == "fallback:base":
+        if (result["resolves_to"] or {}).get("source") == "fallback:base":
             result["status"] = "fallback"
+        if _snapshot_pending(home).exists():
+            result.update(status="publication_pending", publication=_publication_view(home, result["live"]))
         return result, 0
     if verb in ("update", "build"):
         pending = _snapshot_pending(home)
@@ -3260,7 +3374,7 @@ def _build_snapshot(
         _check_cancelled()
         spec = replace(build_spec(), name=(lease or {}).get("config_name", CONFIG_NAME))
         if lease:
-            marker = _pending_record(_snapshot_pending(asb.auth.codex_home, spec.name))
+            marker = _marker(_snapshot_pending(asb.auth.codex_home, spec.name))
             onboarding = service._call("READ_ONBOARDING", {"environment_config_id": config_id, "draft_id": draft_id})
             _check_onboarding(lease, onboarding)
             _check_thread(asb, lease, before_approval=True)
@@ -3317,7 +3431,7 @@ def _build_snapshot(
                 or _field(cfg, "environment_id") not in (None, env_id)
                 or _field(info, "base_version_id") != base
                 or _field(info, "environment_id") not in (None, env_id)
-                or _pending_record(pending) != marker
+                or _marker(pending) != marker
             ):
                 raise CloudEnvConfigError("Snapshot draft changed. Check dot_bridge cloudenv verify.")
             if "authorized_source" in marker:

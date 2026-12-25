@@ -146,8 +146,8 @@ def test_checkpoint_reads_the_uml_guest_even_if_container_has_a_same_named_file(
     monkeypatch.setattr(checkpoint, "proof", lambda *a, **kw: None)
     probe = Mock(return_value={"exit_code": 0, "stdout": base64.b64encode(b"guest").decode()})
     monkeypatch.setattr(guest, "direct", probe)
-    assert checkpoint.read_part(manager, HANDLE, row, "/home/agent/part", 5) == b"guest"
-    assert probe.call_args.args[2][-4:] == ["/home/agent/part", "0", "5", "5"]
+    assert checkpoint.read_part(manager, HANDLE, row, "/home/user/part", 5) == b"guest"
+    assert probe.call_args.args[2][-4:] == ["/home/user/part", "0", "5", "5"]
     manager.service.read_file.assert_not_called()
 
 

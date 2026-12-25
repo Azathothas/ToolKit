@@ -454,7 +454,7 @@ async def heartbeat(ws, every: float = 20.0):
 
 # ---------------------------------------------------------------- protocol 3: resumable legs (0.10.1)
 #
-# Wire contract (SPEC-0.10.1 §2, shared with the Worker and ws-dial 0.0.3, build 2):
+# Wire contract (SPEC-0.10.1 section 2, shared with the Worker and ws-dial 0.0.3, build 2):
 # - binary frames: stream bytes, implicit offsets from 0 per direction, no headers;
 # - "x."-prefixed text: end to end ("x.ack:<delivered>", "x.fin:<total>", "x.rx:<delivered>"), forwarded verbatim;
 # - other text: relay control ("sid:", "win:", "park:", "paired"/"go", "hold", "resume:<n>", "resumed", "pong").
@@ -475,10 +475,10 @@ PARK_S = 45.0  # park deadline used until the relay announces its own ("park:<ms
 PARK_SLACK = 5.0  # resume dials keep trying this long past the park deadline
 WRITE_LIMIT = 1 << 20  # websockets write buffer: control frames never queue behind more than this
 BACKOFF = (0.25, 0.5, 1.0, 2.0, 4.0)
-# Build 3 (SPEC-0.10.1-b3 §4): coalesce small writes (ssh hands rdv_proxy ~6 KiB at a time) into one data frame: wait
-# at most COALESCE_WAIT for COALESCE_MAX (or the adaptive frame cap, if smaller) to gather; flush at once on fin, on a
-# rewind (resume), when the writer would block on the window, and on close. RDV_COALESCE=0 restores build 2 (one
-# frame per write as soon as the sender runs).
+# Build 3 (SPEC-0.10.1-b3 section 4): coalesce small writes (ssh hands rdv_proxy ~6 KiB at a time) into one data
+# frame: wait at most COALESCE_WAIT for COALESCE_MAX (or the adaptive frame cap, if smaller) to gather; flush at once
+# on fin, on a rewind (resume), when the writer would block on the window, and on close. RDV_COALESCE=0 restores build
+# 2 (one frame per write as soon as the sender runs).
 COALESCE_MAX = 64 << 10
 COALESCE_WAIT = 0.003
 
@@ -1173,10 +1173,8 @@ class ResumableLeg:
 
     def _on_text(self, conn, m: str) -> None:
         if self.trace and not m.startswith("x.ack:") and m != "pong":
-            self.log(
-                f"recv {m[:4] + '…' if m.startswith('sid:') else m} "
-                f"(sent={self.sent} acked={self.acked} rx={self.rx} delivered={self.delivered})"
-            )
+            shown = "sid:\u2026" if m.startswith("sid:") else m
+            self.log(f"recv {shown} (sent={self.sent} acked={self.acked} rx={self.rx} delivered={self.delivered})")
         if m.startswith("x.ack:"):
             n = int(m[6:])
             if n > self.acked:

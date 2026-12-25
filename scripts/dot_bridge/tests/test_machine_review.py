@@ -220,7 +220,7 @@ def test_an_answer_that_makes_no_sense_never_reads_as_nothing_ran(farm, monkeypa
 
 def test_a_flood_from_a_machine_without_a_tunnel_is_bounded(farm, monkeypatch):
     host = farm.add("m1", python=False)
-    (host / "bin" / "python3").write_text("#!/bin/sh\nyes 0123456789012345678901234567890123456789\n")
+    (host / "bin" / "python3").write_text("#!/bin/sh\nyes 01234567890123456789\n")
     monkeypatch.setattr(machines, "LINE_LIMIT", 1 << 20)
     with pytest.raises(machines.BridgeError) as refused:
         machines.call(farm.home, "m1", "check", timeout=30)

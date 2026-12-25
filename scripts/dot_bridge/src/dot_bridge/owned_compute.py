@@ -25,7 +25,7 @@ from .cloud_worker_env import (
 from .compute_errors import ConfirmedRefusal
 from .container_lock import ContainerLock, compute_root, workspace_root
 from .dots_workers import worker_key
-from .env_access import Environments
+from .env_access import Environments, cleanup_report, create_unknown
 from .errors import BridgeError
 from .fork_ledger import ForkLedger
 from .gateway import _saved_settings
@@ -381,7 +381,9 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
         if bound:
             attempt_row.update({k: bound[k] for k in ("action", "action_argv", "action_tool") if k in bound})
         else:
-            attempt_row["reason"] = "Ownership is unresolved. Run dot_bridge recovery status before cleanup."
+            attempt_row["reason"] = (
+                "Nobody confirmed this fork. dot_bridge workers gc checks it again. Add --dry-run to list it there."
+            )
     profile = profile_name(home) if leases else None
     for handle, lease in leases.items():
         state = lease.get("state") or "unverified"
@@ -390,7 +392,7 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
             command += ["--recover"]
         elif isinstance(lease.get("compute"), dict):
             command = ["compute", "down", handle]  # It asks before it ends work that exists only there.
-        if state == "cleanup_pending":
+        if state == "cleanup_pending" or create_unknown(lease):
             command = ["env", "gc", "--recheck", handle]
         elif state == "unverified_stopped":
             command = ["env", "gc", "--forget", handle]
@@ -410,6 +412,8 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
                 item.update(action_argv=None, reason="Made by another build of dot_bridge. Manage it with that build.")
         if state == "unverified":
             item["reason"] = "Lease journal omitted state."
+        elif create_unknown(lease):
+            item["reason"] = cleanup_report(lease, handle)["recovery"]
         phase = lease.get("last_phase")
         current = False
         if not offline and lease.get("environment_id") and account and lease.get("account") == account.name:

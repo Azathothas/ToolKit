@@ -5,6 +5,7 @@ import argparse
 import difflib
 import json
 import re
+from itertools import groupby
 
 from . import agent_spec, gateway, http_server, registry
 from .capabilities import INDEX
@@ -500,7 +501,7 @@ def worker_help(name):
             "If cloud data is missing, `capability_cache.cloud_config_last_known` can show prior checks and ages. "
             "Partial lists preserve prior checks. The detailed reply puts history at the top level. "
             "Use only current `cloud_config_state` and `managed_slot.free` for managed forks.\n\n"
-            "Use `agent_capabilities(slot_only=true)` for the workspace member’s fork slot alone. "
+            "Use `agent_capabilities(slot_only=true)` for the workspace member's fork slot alone. "
             "Check `retry_after_s` before retrying. The slot check excludes drafts.\n\n"
             "Detailed replies give `freshness` by section. The catalog and capability caches have independent ages. "
             "A retry decision includes `retry_after_s`.\n\n"
@@ -707,7 +708,7 @@ def worker_help(name):
             "A finished worker keeps its container for follow-ups. "
             "It gives up the slot when other work needs it. "
             "An unread answer does not hold the slot. "
-            "Uncaptured files hold it for ten minutes. So does a turn with an unknown end.\n\n"
+            "Uncaptured files hold it for ten minutes. A turn with an unknown end does too.\n\n"
             "Check `assignment_status` for each worker's phase and `queue_estimate_s`. "
             "Check `limits.fork_concurrency` and `limits.fork_scope` in `agent_capabilities`. "
             "Processes share two fork slots per profile by default. "
@@ -1239,9 +1240,13 @@ def toolgroups_text(known):
             "",
             MUTATION_POLICY,
             "",
-            "On HTTP these tools require `--enable-destructive-tools`. " + words(known["tools.destructive"]) + ".",
+            "On HTTP these tools require `--enable-destructive-tools`:",
+            "",
         ]
     )
+    # One line for each family: `dot`, `env` and `compute`.
+    for _, names in groupby(known["tools.destructive"], key=lambda name: name.split("_")[0]):
+        rows.append(f"- {words(list(names))}")
     return "\n".join(rows)
 
 

@@ -473,7 +473,7 @@ def test_tool_list_budgets():
 
 
 def test_next_call_mapping():
-    pre = ["dot_bridge", "--codex-home", "/home/u/.codex", "compute"]
+    pre = ["dot_bridge", "--codex-home", "/home/user/.codex", "compute"]
     assert mcp_compute.next_call(pre + ["ls"]) == {"tool": "compute_list", "arguments": {}}
     assert mcp_compute.next_call(pre + ["up", "--resume", HANDLE]) == {
         "tool": "compute_up",
@@ -817,7 +817,7 @@ def test_budget_check_requires_every_measured_mode():
 
 
 def test_next_call_names_missing_input():
-    pre = ["dot_bridge", "--codex-home", "/home/u/.codex", "compute"]
+    pre = ["dot_bridge", "--codex-home", "/home/user/.codex", "compute"]
     assert mcp_compute.next_call(pre + ["ssh", HANDLE, "--", "id", "-un"]) == {
         "tool": "compute_exec",
         "arguments": {"lease": HANDLE, "argv": ["id", "-un"]},

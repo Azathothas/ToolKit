@@ -272,7 +272,7 @@ def main():
     proxy = proxy_settings(saved["https_proxy"])["https_proxy"]
     binary = vm.parent / "in" / "podnet"
     pins = dict(
-        line.split("=", 1)
+        line.split()[0].split("=", 1)
         for line in (vm.parent / "pins.env").read_text().splitlines()
         if line and not line.startswith("#")
     )

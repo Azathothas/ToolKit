@@ -79,7 +79,6 @@ PASSING = frozenset(
         "platform_unreachable",
         "portal_unavailable",
         "renewal_due",
-        "sign_in_unreadable",
         "unreadable_answer",
     }
 )

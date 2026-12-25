@@ -1,4 +1,6 @@
 #!/bin/bash
+# This is bash. The gate of the repository reads every .sh file as plain sh.
+# shellcheck disable=SC3000-SC4000
 # image/settings.sh - inside a container of what packages.sh made: how the machine is set up. The result is an ordinary Ubuntu 24.04
 # server; what is special about it is dot-bridge-guest-firstboot, the network's fixed address, the line of / in /etc/fstab.
 set -euo pipefail
