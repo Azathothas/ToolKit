@@ -5,7 +5,7 @@ import json
 import sys
 import time
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import DEFAULT, Mock
 
 import pytest
 import test_bridge_qa as bridge_qa
@@ -20,7 +20,8 @@ from test_worker_plane import fakes as fakes
 from test_zero_setup import managed as managed
 
 from dot_bridge import agents, asb, delegate, dot_limits, sessions
-from dot_bridge.errors import AsbRpcError, BridgeError, CloudEnvBusyError
+from dot_bridge.container_lock import ContainerLock
+from dot_bridge.errors import AsbRpcError, BridgeError, CloudEnvBusyError, ThreadNotFoundError
 from dot_bridge.worker_plane import DotWorkerLimitError
 
 clients = bridge_qa.clients
@@ -161,6 +162,89 @@ def test_archive_retries_end(wire_client, durable):
     assert "cleanup_retry_at" not in manager.status(result["id"])
 
 
+def exited(manager, delegation_id, **changes):
+    """Rewrite a saved delegation as one whose owner process is gone."""
+    path = manager.results_root / (delegation_id + ".json")
+    data = json.loads(path.read_text(encoding="utf8"))
+    data["owner_pid"] = 0
+    data["result"].update(changes)
+    path.write_text(json.dumps(data), encoding="utf8")
+    return path
+
+
+def unarchived(manager, client):
+    """A finished delegation whose archive request keeps failing."""
+    client.archive_thread.side_effect = OSError("lost")
+    started = manager.delegate("work", mode="subagent", wait=False)
+    result = manager.status(started["id"], wait=True, timeout=5)
+    assert (result["text"], result["remote_archive"]) == ("answer", "unconfirmed")
+    return result
+
+
+def another_manager(manager):
+    """What a later process builds on the same results root."""
+    later = delegate.DelegationManager(manager.backend, manager.asb, allow_codex_credits=True)
+    later.results_root = manager.results_root
+    return later
+
+
+def test_pending_archive_of_an_exited_owner_is_retried(wire_client, durable, monkeypatch):
+    client, _ = wire_client
+    manager, _ = durable
+    monkeypatch.setattr(delegate, "SETTLE_RETRY_S", ())
+    result = unarchived(manager, client)
+    path = exited(manager, result["id"])
+    monkeypatch.setattr(delegate, "SETTLE_RETRY_S", (0.05, 0.05, 0.05))
+    client.archive_thread.reset_mock(side_effect=True)
+    client.archive_thread.side_effect = [OSError("lost"), None]
+    another_manager(manager)
+    # Nobody asks for this delegation. Its archive settles by itself.
+    saved = until(
+        lambda: (r := json.loads(path.read_text(encoding="utf8"))["result"])["remote_archive"] == "confirmed" and r
+    )
+    assert saved["text"] == "answer" and "cleanup_retry_at" not in saved
+    assert client.archive_thread.call_count == 2
+    client.add_user_message.assert_called_once()
+
+
+def test_pending_archive_of_an_exited_owner_is_spaced_and_ends(wire_client, durable, monkeypatch):
+    client, _ = wire_client
+    manager, _ = durable
+    monkeypatch.setattr(delegate, "SETTLE_RETRY_S", ())
+    result = unarchived(manager, client)
+    client.archive_thread.reset_mock()
+    monkeypatch.setattr(delegate, "SETTLE_RETRY_S", (3600, 3600))
+    exited(manager, result["id"])
+    later = another_manager(manager)
+    first = until(lambda: (page := later.status(result["id"])).get("cleanup_retry_at") and page)
+    assert later.status(result["id"]) == first and first["text"] == "answer"
+    until(lambda: client.archive_thread.call_count == 1)
+    # An old record gets its attempts, then a final state instead of endless retries.
+    old = {"finished_at": "2020-01-01T00:00:00+00:00", "cleanup_retry_at": "2020-01-01T00:00:00+00:00"}
+    exited(manager, result["id"], **old)
+    ended = later.status(result["id"])
+    assert ended["remote_archive"] == "unconfirmed" and ended["cleanup_final"] and "cleanup_retry_at" not in ended
+    assert later.status(result["id"]) == ended and client.archive_thread.call_count == 2
+
+
+def test_archive_of_a_live_owner_is_left_to_it(wire_client, durable, monkeypatch):
+    client, _ = wire_client
+    manager, _ = durable
+    monkeypatch.setattr(delegate, "SETTLE_RETRY_S", (3600,))
+    result = unarchived(manager, client)
+    later = another_manager(manager)
+    assert later.status(result["id"])["remote_archive"] == "unconfirmed"
+    client.archive_thread.assert_called_once()
+
+
+def test_a_missing_thread_counts_as_archived(wire_client, durable):
+    client, _ = wire_client
+    manager, _ = durable
+    client.archive_thread.side_effect = ThreadNotFoundError("gone")
+    assert manager.delegate("work", mode="subagent")["remote_archive"] == "confirmed"
+    client.archive_thread.assert_called_once()
+
+
 def test_uncertain_delegation_never_advises_a_repeat(clients, wire_client):
     client, _ = wire_client
     client.add_user_message.side_effect = AsbRpcError("reset", status_code=503)
@@ -228,6 +312,115 @@ def test_registry_contention_fails_only_the_next_member(managed_client, managed)
     assert confirmed["left"]["status"] == "completed" and turn["parts"]["left"]
     assert confirmed["right"]["error_code"] == "registry_unavailable"
     assert confirmed["right"]["diagnostics"]["submission"] == "rejected"
+
+
+def finished_turn(d, name="ci"):
+    until(lambda: not d.team.jobs, 20)
+    return d.team._load(d.team._path(name))["turns"][0]
+
+
+def test_registry_contention_keeps_the_answer_of_a_retried_start(managed_client, managed, monkeypatch):
+    d = managed_client
+    monkeypatch.setattr(ContainerLock, "note_refused", lambda self, retry_after=None: 0)
+    send = managed.asb.add_user_message
+    refused = CloudEnvBusyError("session limit reached", status_code=429, retry_after=0.01)
+    managed.asb.add_user_message = Mock(side_effect=[refused, DEFAULT], wraps=send)
+    refuse_registry(d.team, lambda: managed.asb.added, "_run_managed")
+    tool(d, "spawn", name="ci", environment="managed", prompt="x")
+    turn = finished_turn(d)
+    assert (turn["status"], bool(turn["text"]), len(managed.asb.added)) == ("completed", True, 1), turn
+    # The container of the accepted attempt is still held for a follow-up.
+    assert not d.team._load(d.team._path("ci")).get("released")
+
+
+@pytest.mark.parametrize("step", ["cooldown", "tailnet"])
+def test_a_busy_file_after_the_turn_keeps_the_answer(managed_client, managed, monkeypatch, step):
+    from dot_bridge import tailnet_worker
+
+    d = managed_client
+    hits = []
+
+    def busy(*args, **kwargs):
+        hits.append(step)
+        raise Timeout("busy.lock")
+
+    run, managed_run = d.team._run_dots, d.team._run_managed
+
+    def active(*args):
+        outcome = run(*args)
+        outcome[1]["confirmed"]["ci"]["environment_activity"] = 1
+        return outcome
+
+    def on_tailnet(bundle, row, *args):
+        return managed_run(bundle, dict(row, tailnet=True), *args)
+
+    if step == "cooldown":
+        monkeypatch.setattr(d.team, "_run_dots", active)
+        monkeypatch.setattr(ContainerLock, "note_provisioned", busy)
+    else:
+        monkeypatch.setattr(d.team, "_run_managed", on_tailnet)
+        monkeypatch.setattr(tailnet_worker, "join_agent_worker", busy)
+    tool(d, "spawn", name="ci", environment="managed", prompt="x")
+    turn = finished_turn(d)
+    assert hits and (turn["status"], bool(turn["text"])) == ("completed", True), turn
+    if step == "tailnet":
+        assert turn["tailnet"] == {"status": "failed", "error_code": "Timeout"}
+
+
+def test_registry_contention_keeps_a_held_workspace(managed_client, managed, monkeypatch):
+    d = managed_client
+    execute = managed.asb._exec
+
+    def missing(fs, argv, req):
+        return {"exitCode": 44, "stdout": ""} if argv[0] == "/usr/bin/python3" else execute(fs, argv, req)
+
+    monkeypatch.setattr(managed.asb, "_exec", missing)
+    hits = refuse_registry(d.team, lambda: managed.asb.added, "_run_managed")
+    tasks = [{"name": n, "prompt": n} for n in ("left", "right")]
+    tool(d, "spawn", name="ci", environment="managed", allow_writes=True, outputs=["x"], assignments=tasks)
+    turn = finished_turn(d)
+    assert hits and turn["parts"]["left"] and len(managed.asb.added) == 1, turn
+    # The write is repeated with the final commit, so a retry still finds the workspace.
+    assert d.team._load(d.team._path("ci"))["held_workspace"]["name"] == "left"
+
+
+def test_an_unsaved_member_answer_survives_a_later_abort(managed_client, managed, monkeypatch):
+    from dot_bridge import cloud_worker_env
+
+    d = managed_client
+    prepare, calls = cloud_worker_env.prepare, []
+
+    def broken(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 2:
+            raise BridgeError("broken setup", code="cloud_env_config_error")
+        return prepare(*args, **kwargs)
+
+    monkeypatch.setattr(cloud_worker_env, "prepare", broken)
+    # Only the early publication of the first answer fails.
+    hits = refuse_registry(d.team, lambda: len(managed.asb.added) == 1 and not hits, "publish")
+    tasks = [{"name": n, "prompt": n} for n in ("left", "right")]
+    tool(d, "spawn", name="ci", environment="managed", assignments=tasks)
+    turn = finished_turn(d)
+    assert hits == ["publish"] and turn["parts"]["left"], turn
+    assert turn["settings"]["confirmed"]["left"]["status"] == "completed"
+    assert not turn["parts"]["right"]
+
+
+def test_an_unreadable_record_keeps_the_answer(workers):
+    d, upstream, _ = workers
+    reload, hits = d.team._reload, []
+
+    def read(path, generation):
+        if upstream.added and sys._getframe(1).f_code.co_name == "progress":
+            hits.append(1)
+            raise BridgeError("Unreadable worker record.", code="invalid_registry") from PermissionError("shared")
+        return reload(path, generation)
+
+    d.team._reload = read
+    tool(d, "spawn", name="helper", prompt="test")
+    page = wait_ready(d, ["helper"])[0]
+    assert hits and page["status"] == "completed" and "echo:" in page["text"]
 
 
 def test_registry_contention_keeps_credit_answer(clients, wire_client):
@@ -515,6 +708,39 @@ def test_stop_verified_by_the_janitor_frees_the_name(managed_client, managed, mo
     assert (closed["status"], closed["container"]) == ("closed", "stopped")
 
 
+@pytest.mark.parametrize("stopped", [False, True])
+def test_a_janitor_during_the_close_keeps_the_confirmed_archive(managed_client, managed, monkeypatch, stopped):
+    from dot_bridge import worker_plane
+
+    d = managed_client
+    monkeypatch.setattr(d.team, "_start_cleaner", lambda: None)
+    container = stuck_container(d, managed)
+    pool, wait, seen = d.team._pool, worker_plane.wait_stopped, []
+
+    def crossed(*args, **kwargs):
+        # The janitor checks the same container while this close waits for it.
+        if not seen:
+            seen.append(1)
+            if stopped:
+                managed.asb.stopped.add(container)
+            pool.gc(older_than_s=0, managed_older_than_s=0)
+            if not stopped:
+                return "stopping"
+        return wait(*args, **kwargs)
+
+    monkeypatch.setattr(worker_plane, "wait_stopped", crossed)
+    first = tool(d, "close", name="ci")["structuredContent"]
+    assert seen and first["remote_archive"] == "confirmed", first
+    if stopped:
+        assert not pool.list_registry()
+    else:
+        assert first["status"] == "cleanup_pending" and first["container"] in ("stopping", "still_running")
+        managed.asb.stopped.add(container)
+    final = tool(d, "close", name="ci")["structuredContent"]
+    assert (final["status"], final["remote_archive"], final["container"]) == ("closed", "confirmed", "stopped")
+    assert len(managed.asb.archived) == 1 and d.team._container_lock().holder() is None
+
+
 def test_cleanup_without_proof_ends(managed_client, managed, quick):
     d = managed_client
     stuck_container(d, managed)
@@ -593,6 +819,31 @@ def test_env_command_refusal_keeps_producer_delay(workers, monkeypatch):
         d.close()
 
 
+def test_container_status_keeps_producer_delay():
+    from dot_bridge.worker_plane import WorkerSession
+
+    session = SimpleNamespace(
+        environment=SimpleNamespace(mode="managed"),
+        pool=SimpleNamespace(asb=Mock(), _container_env_id=Mock(side_effect=None, return_value="env")),
+        check_capacity=Mock(side_effect=offline(17)),
+    )
+    assert WorkerSession.container_status(session)["retry_after_s"] == 17
+    session.check_capacity.side_effect = offline(None)
+    assert WorkerSession.container_status(session)["retry_after_s"] == 5
+
+
+@pytest.mark.parametrize("environment", ["none", "managed"])
+def test_a_rate_limit_shows_its_delay_in_seconds(managed_client, managed, environment):
+    d = managed_client
+    limited = asb._unwrap_asb_error("AddUserMessage", 429, {"message": "slow down"}, retry_after=9)
+    managed.asb.add_user_message = Mock(side_effect=limited)
+    tool(d, "spawn", name="ci", environment=environment, prompt="x")
+    page = wait_ready(d, ["ci"])[0]
+    for found in (page, tool(d, "result", name="ci")["structuredContent"]):
+        assert found["error_code"] == "rate_limit_exceeded", found
+        assert (found["retry_after_s"], found["retry_after_ms"]) == (9, 9000)
+
+
 def test_container_worker_keeps_producer_delay(managed_client, managed):
     d = managed_client
     managed.asb.add_user_message = Mock(side_effect=offline())
@@ -650,3 +901,79 @@ def test_pending_member_close_finishes(workers, quick):
     assert until(lambda: tombstone(d, "left"))["remote_archive"] == "confirmed"
     assert len(upstream.archived) == 1
     assert tool(d, "close", name="team")["structuredContent"]["status"] == "closed"
+
+
+def stuck_member(d, upstream):
+    """Close one member of an open batch while its archive keeps failing."""
+    tool(d, "spawn", name="team", assignments=[{"name": n, "prompt": n} for n in ("left", "right")])
+    wait_ready(d, ["left", "right"], n=2)
+    until(lambda: not d.team.jobs)
+    working = upstream.archive_thread
+    upstream.archive_thread = Mock(side_effect=AsbRpcError("unavailable", status_code=503))
+    assert tool(d, "close", name="left")["structuredContent"]["status"] == "cleanup_pending"
+    return working
+
+
+def test_pending_member_close_has_an_age_and_ends(workers, quick):
+    d, upstream, _ = workers
+    working = stuck_member(d, upstream)
+    assert tool(d, "list")["structuredContent"]["agents"][0]["cleanup_age_s"] >= 0
+    until(lambda: upstream.archive_thread.call_count > 3)
+    assert tombstone(d, "left") is None
+    path = d.team._path("team")
+    with d.team.lock:
+        row = d.team._load(path)
+        row["member_cleanup"]["left"]["since"] -= 90000
+        d.team._save(row)
+    mark = until(lambda: tombstone(d, "left"))
+    assert mark["fork_final"] and mark["remote_archive"] == "failed" and "left remote work" in mark["fork_warning"]
+    row = until(lambda: "left" in (r := d.team._load(path)).get("released_names", ()) and r)
+    assert not row["closing_members"] and not row["member_cleanup"]
+    # The other member stays usable, and nothing repeats the ended cleanup.
+    tries = upstream.archive_thread.call_count
+    time.sleep(0.3)
+    assert upstream.archive_thread.call_count == tries
+    upstream.archive_thread = working
+    assert "cleanup_age_s" not in tool(d, "list")["structuredContent"]["agents"][0]
+    assert tool(d, "send", name="right", message="more")["structuredContent"]["status"] in ("running", "queued")
+    assert wait_ready(d, ["right"])[0]["status"] == "completed"
+
+
+def test_pending_member_close_never_ends_an_unread_answer(workers, quick):
+    d, upstream, _ = workers
+    tool(d, "spawn", name="team", assignments=[{"name": n, "prompt": n} for n in ("left", "right")])
+    until(lambda: not d.team.jobs)
+    path = d.team._path("team")
+    with d.team.lock:
+        row = d.team._load(path)
+        row["closing_members"] = {"left": False}
+        row["member_cleanup"] = {"left": {"since": time.time() - 90000}}
+        d.team._save(row)
+    d.team._start_cleaner()
+    time.sleep(0.5)
+    assert tombstone(d, "left") is None and not upstream.archived
+    assert tool(d, "result", name="left")["structuredContent"]["text"]
+
+
+def test_pending_member_close_of_an_exited_owner_finishes(workers, quick, monkeypatch, tmp_path):
+    first, upstream, _ = workers
+    monkeypatch.setattr(first.team, "_start_cleaner", lambda: None)
+    working = stuck_member(first, upstream)
+    second = server(tmp_path, first.team.clients())
+    try:
+        tool(second, "list")
+        time.sleep(0.3)
+        # The owner is alive, so its close is its own.
+        assert upstream.archive_thread.call_count == 1
+        first.close()
+        upstream.archive_thread = working
+        tool(second, "list")
+        assert until(lambda: tombstone(second, "left"))["remote_archive"] == "confirmed"
+        assert len(upstream.archived) == 1
+        # Only the requested close ran. The batch still waits for adoption.
+        row = until(
+            lambda: "left" in (r := second.team._load(second.team._path("team"))).get("released_names", ()) and r
+        )
+        assert row["owner"] == first.team.session
+    finally:
+        second.close()
