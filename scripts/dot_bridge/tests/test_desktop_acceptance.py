@@ -290,7 +290,7 @@ def test_plane_refusal_is_advisory_until_a_verified_provider_block(tmp_path, mon
 
 
 def test_gateway_rewrites_the_managed_catalog_on_refresh_and_never_a_user_file(tmp_path):
-    home = _home(tmp_path, [ROW], 'model = "gpt-6.3-astra"\n')
+    home = _home(tmp_path, [ROW], 'model = "gpt-6.2-astra"\n')
     update_codex_provider_config(home, set_default=True)
     path = local_catalog_path(home)
     srv, base, disp = _serve(tmp_path, home)
@@ -299,7 +299,7 @@ def test_gateway_rewrites_the_managed_catalog_on_refresh_and_never_a_user_file(t
         assert thread is not None
         thread.join(5)
         rows = read_local_catalog(path)
-        assert [r["slug"] for r in rows] == ["gpt-6.3-astra", "gpt-reserve"]
+        assert [r["slug"] for r in rows] == ["gpt-6.2-astra", "gpt-reserve"]
         with httpx.Client(timeout=5) as client:
             served = client.get(base + "/v1/codex/models", headers={"Authorization": "Bearer tok"}).json()["models"]
         assert rows == served  # byte-for-byte the route's document

@@ -838,6 +838,19 @@ class WorkerRegistry:
         finally:
             self.lock.release()
 
+    def move(self, khash: str, target: str) -> bool:
+        """Give the record of a failed archive another key. False when there is no such record."""
+        try:
+            with self.lock:
+                rows = self.load()
+                if rows.get(khash, {}).get("status") != "archive_failed":
+                    return False
+                rows[target] = rows.pop(khash)
+                self.save(rows)
+                return True
+        except Timeout:
+            return False  # The next acquisition reports the busy registry.
+
 
 # --- sessions and turns ---
 
@@ -1494,6 +1507,8 @@ class WorkerSession:
         with self._lock:
             if self._turn is not None and self._turn.status not in TERMINAL_TURN_STATES:
                 raise BridgeError("A turn is already running on this worker.", code="busy")
+            if self._turn is not None and self._turn.turn_id:
+                driver._pre_existing_turns.add(self._turn.turn_id)
             if self.pool._released(self):
                 raise BridgeError("Worker was released.", code="worker_released")
             fields = self._turn_fields(client_policy, handle=handle, override=developer_instructions)
@@ -1560,11 +1575,11 @@ class WorkerSession:
                     details=exc.details,
                 ) from exc
             raise
-        except ModelUnavailableError:
+        except ModelUnavailableError as exc:
             from . import model_health
 
             if self.route != ROUTE_CODEX_PREWARM:
-                model_health.observe(self.pool.home, driver.limit_scope, model, accepted=False)
+                model_health.observe_refusal(self.pool.home, driver.limit_scope, model, exc)
             raise
         except ThreadNotFoundError:
             self.pool._record(self, status="lost")
@@ -5805,6 +5820,19 @@ class WorkerPool:
             if container is not None:
                 out["container"] = container
             return out
+
+    def replace_refused(self, key: str, binding: dict[str, Any]) -> None:
+        """Archive the worker of a refused turn and free its key for the next one. A failed archive never
+        stops the next worker: the record moves to a key of its own, and the janitor repeats the archive."""
+        try:
+            outcome = self.release(key, binding=binding)["remote_archive"]
+        except BridgeError as exc:
+            outcome = exc.code
+        if outcome in ("confirmed", "not_needed"):
+            return
+        with self._key_lock(key):
+            moved = self.registry.move(key_hash(key), key_hash("refused:" + secrets.token_hex(16)))
+        _log.warning("The fork of a refused turn is not archived yet (%s). Moved for the janitor: %s", outcome, moved)
 
     def _detach_idle(self, session, snapshot, threshold, *, dry_run):
         """Release an expired local binding without racing a turn start, key acquisition or capture."""

@@ -19,7 +19,7 @@ from test_round12_integrity import respond
 from dot_bridge import capability_cache, worker_plane
 
 SOL = "gpt-6.2-sol"
-ASTRA = "gpt-6.3-astra"
+ASTRA = "gpt-6.2-astra"
 
 
 def sha(data):

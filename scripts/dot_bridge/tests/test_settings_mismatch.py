@@ -20,7 +20,7 @@ pytest_plugins = ["test_agent_tools"]
 
 CATALOG = [
     {
-        "slug": "gpt-6.3-astra",
+        "slug": "gpt-6.2-astra",
         "default_reasoning_level": "low",
         "supported_reasoning_levels": [
             {"effort": e} for e in ("low", "medium", "high", "xhigh", "max", "ultra", "persistent")
@@ -53,12 +53,12 @@ def _wait(a, name):
 def test_settings_mismatch_compares_model_effort_and_window():
     from dot_bridge.worker_plane import settings_mismatch
 
-    requested = {"model": "gpt-6.3-astra", "effort": "ultra", "context_window": 872000}
-    assert settings_mismatch(requested, {"model": "gpt-6.3-astra", "effort": "xhigh", "context_window": 828400}) == {
+    requested = {"model": "gpt-6.2-astra", "effort": "ultra", "context_window": 872000}
+    assert settings_mismatch(requested, {"model": "gpt-6.2-astra", "effort": "xhigh", "context_window": 828400}) == {
         "effort": {"requested": "ultra", "confirmed": "xhigh"}
     }
     assert settings_mismatch(requested, {"model": "gpt-6.2-sol", "effort": None, "context_window": 258400}) == {
-        "model": {"requested": "gpt-6.3-astra", "confirmed": "gpt-6.2-sol"},
+        "model": {"requested": "gpt-6.2-astra", "confirmed": "gpt-6.2-sol"},
         "context_window": {"requested": 872000, "confirmed": 258400},
     }
     # Unconfirmed values are not mismatches; equal values in another case are not either.
@@ -67,7 +67,7 @@ def test_settings_mismatch_compares_model_effort_and_window():
 
 
 def test_mid_turn_warning_uses_the_same_comparison():
-    requested = {"model": "gpt-6.3-astra", "effort": "persistent", "context_window": 872000}
+    requested = {"model": "gpt-6.2-astra", "effort": "persistent", "context_window": 872000}
     update = TurnEvent(type="signal", kind="configurationUpdate", data={"effort": "disabled"})
     assert dots_workers.settings_warning(requested, update) == {
         "settings_mismatch": {"effort": {"requested": "persistent", "confirmed": "disabled"}}
@@ -138,7 +138,7 @@ def test_efforts_a_dot_worker_cannot_run_are_refused_at_spawn(tmp_path, dots, mo
     assert out["error_code"] == "unsupported_effort"
     assert "not available to Dot workers" in out["error"]
     valid = "low, xhigh" if model else "low, medium, high, xhigh, max"
-    assert f"Valid for {model or 'gpt-6.3-astra'}: {valid}." in out["error"]
+    assert f"Valid for {model or 'gpt-6.2-astra'}: {valid}." in out["error"]
     assert not dots.asb.forks and not call(a, "list")["structuredContent"]["agents"]
     # An assignment's own effort is checked the same way.
     bad = call(
@@ -153,7 +153,7 @@ def test_capabilities_do_not_offer_worker_unsupported_efforts(tmp_path, dots):
     a = client(tmp_path, "host", dots)
     caps = call(a, "capabilities")["structuredContent"]
     rows = {m["model"]: m["efforts"] for m in caps["models"]}
-    assert rows["gpt-6.3-astra"] == ["low", "medium", "high", "xhigh", "max"]
+    assert rows["gpt-6.2-astra"] == ["low", "medium", "high", "xhigh", "max"]
     assert rows["gpt-6.2-sol"] == ["low", "xhigh"]
     assert set(caps["worker_unsupported_efforts"]) == {"ultra", "persistent"}
     a.close()

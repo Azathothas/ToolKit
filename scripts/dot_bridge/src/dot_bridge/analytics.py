@@ -32,7 +32,16 @@ from filelock import FileLock, Timeout
 from . import __version__, network
 from .agent_spec import ERROR_CODES
 from .credits import workspace_credits, workspace_exhausted, workspace_text
-from .errors import FORBIDDEN_MESSAGES, GRPC_NAMES, AsbRpcError, BackendError, BridgeError, ValidationError, redact_text
+from .errors import (
+    FORBIDDEN_MESSAGES,
+    GRPC_NAMES,
+    AsbRpcError,
+    BackendError,
+    BridgeError,
+    ModelUnavailableError,
+    ValidationError,
+    redact_text,
+)
 from .fileio import atomic_write_text, restrict_to_owner
 from .registry import FAILURES
 from .registry import process as bridge_env
@@ -254,7 +263,16 @@ _PRIVATE_DETAIL = re.compile(
 )
 
 
+# ModelUnavailableError.reason: a typed code and model names, which the records hold anyway.
+_MODEL_DETAIL = re.compile(
+    r"modelNotFound(?:: the service refused [a-z0-9][a-z0-9._-]{0,63}"
+    r"(?:, the turn asked for [a-z0-9][a-z0-9._-]{0,63})?)?"
+)
+
+
 def safe_detail(value: object) -> str:
+    if isinstance(value, str) and _MODEL_DETAIL.fullmatch(value) and redact_text(value) == value:
+        return value
     # Remove whole values before clipping. Clipping can hide the delimiter which
     # identifies a secret or leave the start of a hostname in the retained prefix.
     text = redact_text(str(value))
@@ -450,6 +468,8 @@ def diagnosis(exc, stage, code, *, attempts=1, retry_after=None):
     detail = upstream_detail(exc) if exc and upstream != "local" else safe_detail(getattr(exc, "code", code))
     if isinstance(exc, ValidationError):
         detail = safe_detail(code)
+    elif isinstance(exc, ModelUnavailableError):
+        detail = safe_detail(exc.reason)
     data = dict(error_stage=stage, upstream=upstream, attempts=attempts)
     if detail and detail != "<redacted>":
         data["error_detail"] = detail

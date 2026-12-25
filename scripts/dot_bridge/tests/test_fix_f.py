@@ -53,7 +53,7 @@ def codex_bundle():
     """A bundle whose ASB run_turn answers like the Codex route (AsbTurnResult-shaped)."""
     b = make_bundle(FakeAsb())
     b.sessions.model_resolver.resolve.side_effect = lambda model=None, effort=None, context_window=None: (
-        model or "gpt-6.3-astra",
+        model or "gpt-6.2-astra",
         effort or "medium",
         context_window or 872000,
     )
@@ -177,7 +177,7 @@ def test_both_backends_share_the_call_shape_result_schema_and_paging(tmp_path, m
     )
     assert not spawn["isError"], spawn
     view = spawn["structuredContent"]
-    assert view["effort"] == "mixed" and view["assignments"] == {"a1": "gpt-6.3-astra/high", "a2": "gpt-6.3-astra/low"}
+    assert view["effort"] == "mixed" and view["assignments"] == {"a1": "gpt-6.2-astra/high", "a2": "gpt-6.2-astra/low"}
     # A timed wait can deliver just a2. This check needs the complete two-member page.
     finish_batch(d, "team")
     page = wait_ready(d, ["team"], all=True, verbose=True)[0]
@@ -197,7 +197,7 @@ def test_both_backends_share_the_call_shape_result_schema_and_paging(tmp_path, m
     nxt = tool(d, "result", name="team", offset=20, limit=20)["structuredContent"]
     assert nxt["text"] and list(nxt)[0] == "text"
     own = tool(d, "result", name="a2")["structuredContent"]
-    assert own["name"] == "a2" and own["batch"] == "team" and own["requested"].startswith("gpt-6.3-astra/low")
+    assert own["name"] == "a2" and own["batch"] == "team" and own["requested"].startswith("gpt-6.2-astra/low")
     assert "first long question" not in own["text"]
     # A partial batch page does not confirm either member's complete answer.
     pending = tool(d, "close", name="team")["structuredContent"]
@@ -305,7 +305,7 @@ def test_every_error_code_the_agent_path_raises_is_documented():
 def test_capabilities_reports_backends_models_limits_and_slot_without_network(tmp_path, dots):
     write_catalog(
         tmp_path / "home",
-        [{"slug": "gpt-6.3-astra", "default_reasoning_level": "low", "supported_reasoning_levels": ["low", "high"]}],
+        [{"slug": "gpt-6.2-astra", "default_reasoning_level": "low", "supported_reasoning_levels": ["low", "high"]}],
     )
     dots.quota.preflight.return_value = {
         "allowed": False,
@@ -320,7 +320,7 @@ def test_capabilities_reports_backends_models_limits_and_slot_without_network(tm
     assert codex["quota"]["weekly_window"]["reset_at"] == "2026-12-20T00:00:00Z"
     assert cap["models"] == [
         {
-            "model": "gpt-6.3-astra",
+            "model": "gpt-6.2-astra",
             "efforts": ["low", "high"],
             "catalog_effort_hint": "low",
             "max_context_window": spec_mod.CONTEXT_WINDOW_FALLBACK,
@@ -591,7 +591,7 @@ def test_wait_accepts_assignment_names_and_prompt_is_optional_with_assignments(t
     assert [p["name"] for p in got] == ["x2"] and got[0]["batch"] == "batch" and "beta" in got[0]["text"]
     assert "alpha" not in got[0]["text"] and dots.asb.added[0]["text"] in ("alpha", "beta")
     one = tool(d, "wait", names=["x1"], timeout=1)["structuredContent"]
-    assert one["unknown"] == [] and one["ready"][0]["requested"] == "gpt-6.3-astra/xhigh (requested)"
+    assert one["unknown"] == [] and one["ready"][0]["requested"] == "gpt-6.2-astra/xhigh (requested)"
     assert tool(d, "spawn", name="none")["structuredContent"]["code"] == "validation_error"
     d.close()
 
@@ -646,11 +646,11 @@ def test_a_fresh_server_closes_a_dead_owners_worker_and_not_owner_says_adopt(tmp
 
 def test_unknown_model_is_refused_with_a_fetched_catalog_when_none_is_cached(tmp_path, dots):
     dots.backend.get_wham_models = lambda client_version=None: {
-        "models": [{"slug": "gpt-6.3-astra", "supported_reasoning_levels": ["low", "medium"]}]
+        "models": [{"slug": "gpt-6.2-astra", "supported_reasoning_levels": ["low", "medium"]}]
     }
     d = server(tmp_path, dots)
     refused = tool(d, "spawn", name="u", prompt="x", model="gpt-0-nonexistent")["structuredContent"]
-    assert refused["code"] == "validation_error" and "gpt-6.3-astra" in refused["error"]
+    assert refused["code"] == "validation_error" and "gpt-6.2-astra" in refused["error"]
     bad_effort = tool(d, "spawn", name="u", prompt="x", effort="turbo")["structuredContent"]
     assert "Valid: low, medium" in bad_effort["error"]
     d.close()

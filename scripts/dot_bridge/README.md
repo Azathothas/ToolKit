@@ -316,9 +316,9 @@ For a client with fixed model names, save a JSON object at `$CODEX_HOME/.dot_bri
 
 ```json
 {
-  "claude-*": {"model": "gpt-6.3-astra", "effort": "high", "context_window": 128000},
+  "claude-*": {"model": "gpt-6.2-astra", "effort": "high", "context_window": 128000},
   "gpt-5*": "gpt-6.2-sol",
-  "o3": "gpt-6.3-astra"
+  "o3": "gpt-6.2-astra"
 }
 ```
 
@@ -500,7 +500,7 @@ Installations from before this change used a plaintext forward. Stop the older f
 
 The remote block verifies TLS, the skill digest, gateway challenge, catalog, model and effort.
 It sets `CODEX_HOME` to a dedicated `$HOME/.dot-bridge-remote-PORT-ID` and installs the skill there.
-It selects `gpt-6.3-astra` at `high` for Codex. Remote setup pins omitted MCP worker effort to `xhigh`.
+It selects `gpt-6.2-astra` at `high` for Codex. Remote setup pins omitted MCP worker effort to `xhigh`.
 
 The provider reads the token with `cat`. Required MCP uses `http_headers_helper` to run the private
 `mcp-headers.sh` (mode 700). Both read the same token file by absolute path at startup.
@@ -736,7 +736,7 @@ Compare the skill stamp with `<version>+<spec hash>` from `initialize` (`serverI
 | `prompt` | Solo workers need a prompt. Batches can use a shared preamble. |
 | `backend` | `dots` (default, Dot credits) or `codex` (Codex credits). `codex` is refused with `codex_credits_disabled` unless the MCP server was started with `--allow-codex-credits`; the refusal says how to opt in. Both backends share a result shape, error codes and paging. On `codex`, `effort_evidence` is `requested`. |
 | `assignments` | 1 to <!--fact:agents.assignments-->4<!--/fact--> items of `{name, prompt}` with optional `files`, `model`, `effort`, `context_window` and `ephemeral` (only `true`; `false` is refused). Each item gets its own worker (on `codex`, its own thread), run in parallel except for managed containers. |
-| `model`, `effort` | <!--fact:agents.effort_rule-->Check `defaults.model_status` for `gpt-6.3-astra`. After refusal, only omitted models use the next of its class. Explicit effort precedes `--default-effort`, then `DOT_BRIDGE_DEFAULT_EFFORT`, then `catalog_effort_hint`. Fresh `post-install` leaves effort unpinned but upgrades can keep pins. By default, `setup-profile` and remote setup pin `xhigh`. Fallback effort is `medium` when supported, otherwise the first supported effort.<!--/fact--> Check `agent_capabilities` for valid choices. |
+| `model`, `effort` | <!--fact:agents.effort_rule-->Check `defaults.model_status` for `gpt-6.2-astra`. After refusal, only omitted models use the next of its class. Explicit effort precedes `--default-effort`, then `DOT_BRIDGE_DEFAULT_EFFORT`, then `catalog_effort_hint`. Fresh `post-install` leaves effort unpinned but upgrades can keep pins. By default, `setup-profile` and remote setup pin `xhigh`. Fallback effort is `medium` when supported, otherwise the first supported effort.<!--/fact--> Check `agent_capabilities` for valid choices. |
 | `files` | Up to <!--fact:agents.input_files-->32<!--/fact--> paths under the result root (no `..`, links or junctions) or inline UTF-8 objects with `path` and `content`. The same limits apply to `agent_send`. Use `data_base64` and `mimeType` for binary data. |
 | Assignment inputs | Top-level files go to all workers. Add `assignments[].files` for one worker. Check `assignment_files` in the receipt. Each worker needs unique paths. Private files exclude shared room fallback. |
 | `outputs` | Declare relative paths on spawn or send. Text workers return FILE blocks. Managed workers write files under `/workspace`. |
@@ -761,7 +761,7 @@ Compare the skill stamp with `<version>+<spec hash>` from `initialize` (`serverI
 A spawn receipt can show `route: null` while the worker starts. Verify settings after the turn finishes. Batch receipts show `turn_scope=batch`. <!--fact:agents.turn_rule-->Turn numbers count across the batch.<!--/fact--> The roster gives each worker's `billing` as `dot` or `codex`.
 
 - Use `verbose=true` with `agent_wait` or `agent_result` to check `settings.requested`, `settings.confirmed` and `settings.route`. <!--fact:agents.window_rule-->The bridge sets `context_window_mismatch` only when the confirmed window falls below 90% of the request. A window of exactly 90% passes. An unconfirmed window remains unknown.<!--/fact-->
-- Compact answers show `confirmed`. With `timing: buffered`, treat missing durations as unknown. For example, `gpt-6.3-astra/high ok window 828400` confirms the effort. A rejected model gives `unconfirmed`. Missing effort evidence gives `? effort unverified`.
+- Compact answers show `confirmed`. With `timing: buffered`, treat missing durations as unknown. For example, `gpt-6.2-astra/high ok window 828400` confirms the effort. A rejected model gives `unconfirmed`. Missing effort evidence gives `? effort unverified`.
 - The `effort_evidence` field distinguishes a switch (`configuration_update`) from the original thread setting (`thread_default`). The bridge reads that setting with `ReadThread` when it creates the fork. Other values include `unchanged_since_confirmed` and `unverified`. The initial count in `fork_inherited_turns` stays fixed.
 
 Send to the batch with `agent_send` or address one worker with `agent_send name=NAME`. Use `agent_wait names=[NAME]` for that worker's answers. Check `assignments[].confirmed` for each helper. Each row reports status and available timing. For different efforts the roster shows `effort: mixed` and an `assignments` map.
@@ -1264,7 +1264,7 @@ Fanout returns aggregate counts for completed, failed, cancelled and timed-out t
 
 ASB uses `medium` as a fallback.
 
-<!--fact:agents.effort_rule-->Check `defaults.model_status` for `gpt-6.3-astra`. After refusal, only omitted models use the next of its class. Explicit effort precedes `--default-effort`, then `DOT_BRIDGE_DEFAULT_EFFORT`, then `catalog_effort_hint`. Fresh `post-install` leaves effort unpinned but upgrades can keep pins. By default, `setup-profile` and remote setup pin `xhigh`. Fallback effort is `medium` when supported, otherwise the first supported effort.<!--/fact-->
+<!--fact:agents.effort_rule-->Check `defaults.model_status` for `gpt-6.2-astra`. After refusal, only omitted models use the next of its class. Explicit effort precedes `--default-effort`, then `DOT_BRIDGE_DEFAULT_EFFORT`, then `catalog_effort_hint`. Fresh `post-install` leaves effort unpinned but upgrades can keep pins. By default, `setup-profile` and remote setup pin `xhigh`. Fallback effort is `medium` when supported, otherwise the first supported effort.<!--/fact-->
 
 Use `--context-window default` or `DOT_BRIDGE_CONTEXT_WINDOW=default` for the standard window. The catalog is the source of truth, so treat these numbers as measurements.
 
@@ -1669,7 +1669,7 @@ dot_bridge fleet run docs --brief brief.md
 | `--brief FILE` | `required` | `UTF-8 instructions.` |
 | `--account ACCOUNT` | `optional` | `Profile whose profile gateway the fleet session uses: a cg_profile name or an absolute profile home. Keep it for the life of the fleet session.` |
 | `--effort EFFORT` | `optional, default xhigh` | `Reasoning effort, if the model offers it.` |
-| `--model MODEL` | `optional, default gpt-6.3-astra` | `Select the worker model.` |
+| `--model MODEL` | `optional, default gpt-6.2-astra` | `Select the worker model.` |
 | `--out OUT` | `optional` | `Checkpoint and report directory. Defaults to the working directory.` |
 | `--skip-git-repo-check` | `optional` | `Explicitly allow a non-repository working directory.` |
 | `--sandbox {read-only,workspace-write}` | `optional` | `Override the profile sandbox for the working directory. --out only selects report paths.` |
@@ -5365,7 +5365,7 @@ Use hosts.claude_env and pin ANTHROPIC_MODEL plus the default Sonnet, Opus and H
 Keep keys out of arguments, logs and MCP configuration. Remove competing credentials.
 
 Choose an offered model or explicitly map it in .dot_bridge/model-aliases.json, for example
-`{"claude-sonnet-4-6":"gpt-6.3-astra"}`.
+`{"claude-sonnet-4-6":"gpt-6.2-astra"}`.
 
 Try `claude --bare -p --model claude-sonnet-4-6 --tools Read --allowedTools Read -- "Read a.png"`.
 

@@ -59,6 +59,13 @@ def observe(home, key, model, *, accepted):
     dot_limits._update(home, STORE, key, change)
 
 
+def observe_refusal(home, key, model, cause):
+    """Store a refusal only for the model that the service refused."""
+    cause.asked = model
+    if not cause.foreign and (cause.proven or cause.named == model):
+        observe(home, key, model, accepted=False)
+
+
 def remember_catalog(home, key, names):
     if key:
         catalog = list(dict.fromkeys(m for m in names if valid_model(m)))
@@ -141,6 +148,8 @@ def refused_empty_turn(client, session, handle):
     if (
         getattr(handle, "status", None) != "failed"
         or not isinstance(getattr(handle, "upstream_error", None), ModelUnavailableError)
+        or handle.upstream_error.foreign
+        or not handle.upstream_error.proven
         or not getattr(handle, "turn_id", None)
         or getattr(handle, "first_output_ms", -1) is not None
         or getattr(handle, "partial_text", None) != ""
@@ -248,9 +257,17 @@ def refused_models(home):
 
 
 def refusal(home, key, model, cause):
+    """Record the refusal of a turn and return it with the names of models to use."""
     from .asb import model_hidden
     from .catalog import base_rows, cached_models
 
+    observe_refusal(home, key, model, cause)
+    if cause.foreign:
+        return _refusal(
+            cause,
+            f"Dot ended the turn for {cause.named}, but it asked for {model}. "
+            f"This tells nothing about {model}. Send the work again.",
+        )
     row = _row(home, key)
     now = time.time()
     names = _recent_catalog(row, now)
@@ -271,13 +288,19 @@ def refusal(home, key, model, cause):
         message += " Catalog alternatives (not yet observed): " + ", ".join(alternatives) + "."
     else:
         message += " Refresh agent_capabilities to check the catalog."
-    return ModelUnavailableError(
+    return _refusal(cause, message)
+
+
+def _refusal(cause, message):
+    result = ModelUnavailableError(
         message,
         method=cause.method,
         rpc_code=cause.rpc_code,
         status_code=cause.status_code,
         codex_error_info=cause.codex_error_info,
     )
+    result.asked, result.named, result.proven = cause.asked, cause.named, cause.proven
+    return result
 
 
 def explicit_refusals(home, models, catalog):

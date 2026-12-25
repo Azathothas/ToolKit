@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close Dot workers or opt-in Codex workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=741868f2c8cc8ac4fe159768a82291bd0469db1481fb84c8132640bc660e6198 -->
+<!-- bridge-sha256: PinnedSha256=890ba639de2a77f27c40fa146f715d9e59ada16cbd2d33e73bc3e7ddae6e3b42 -->
 
 # dot-bridge
 
@@ -66,7 +66,7 @@ Both backends share the same result shape, error codes and paging. Only Dot supp
 
 HTTP limits workspace reads to `--allowed-file-root`. Dot routes cannot confirm Fast. HTTP rejects nondefault tiers with 400 `unsupported_service_tier`.
 
-Check `defaults.model_status` for `gpt-6.3-astra`. After refusal, only omitted models use the next of its class. Explicit effort precedes `--default-effort`, then `DOT_BRIDGE_DEFAULT_EFFORT`, then `catalog_effort_hint`. Fresh `post-install` leaves effort unpinned but upgrades can keep pins. By default, `setup-profile` and remote setup pin `xhigh`. Fallback effort is `medium` when supported, otherwise the first supported effort.
+Check `defaults.model_status` for `gpt-6.2-astra`. After refusal, only omitted models use the next of its class. Explicit effort precedes `--default-effort`, then `DOT_BRIDGE_DEFAULT_EFFORT`, then `catalog_effort_hint`. Fresh `post-install` leaves effort unpinned but upgrades can keep pins. By default, `setup-profile` and remote setup pin `xhigh`. Fallback effort is `medium` when supported, otherwise the first supported effort.
 
 Dot `context_window` choices
 
@@ -87,7 +87,7 @@ Receipts, wait pages, results and roster entries show mismatches by assignment n
 
 Supply `name` and `prompt` for one worker or `assignments` for a batch. Each assignment needs its own name and prompt. A batch can include a shared prompt. Omitted batch names use the first assignment name. Keep its first 58 characters and append `-batch`.
 
-The server reads `$CODEX_HOME/.dot_bridge/model-aliases.json`. Map exact names or trailing `*` patterns to a catalog model, for example `{"claude-*":{"model":"gpt-6.3-astra","effort":"high","context_window":128000}}`. The longest matching prefix wins after exact names. Alias settings override defaults. See `agent_capabilities(refresh=true)` for all models and `alias_patterns` for prefixes. Check each worker's `settings.confirmed` for `model_alias`.
+The server reads `$CODEX_HOME/.dot_bridge/model-aliases.json`. Map exact names or trailing `*` patterns to a catalog model, for example `{"claude-*":{"model":"gpt-6.2-astra","effort":"high","context_window":128000}}`. The longest matching prefix wins after exact names. Alias settings override defaults. See `agent_capabilities(refresh=true)` for all models and `alias_patterns` for prefixes. Check each worker's `settings.confirmed` for `model_alias`.
 
 A `request_key` covers one submission within a spawn generation, shared across spawn, batch sends and assignment sends. Matching normalized arguments and input hashes return `replayed: true`. Changed arguments return `request_key_conflict` with field names. Keys survive adoption. Closed workers retire keys with `request_key_retired`.
 
@@ -401,7 +401,7 @@ Add `tailnet=true` for an operator-managed join after turn 1. The operator needs
 ## What a result proves
 
 - Pass `verbose=true` for full `settings`, diagnostics and timing. Spawn reports selected settings. The `settings_paths` map describes each operation. Compact results show `confirmed`. Check `assignments[].confirmed` in a batch. With `timing: buffered`, treat missing durations as unknown.
-- For example, `gpt-6.3-astra/high ok window 828400` confirms the model and effort. Look for `unconfirmed` after a model rejection or `? effort unverified` without effort evidence.
+- For example, `gpt-6.2-astra/high ok window 828400` confirms the model and effort. Look for `unconfirmed` after a model rejection or `? effort unverified` without effort evidence.
 - `settings.confirmed` is what the server reported for model, effort and `context_window`. Check `context_window_evidence` before interpreting `context_window_mismatch`.
 - Read `effort_evidence`. A switch gives `configuration_update`. The worker's initial effort gives `thread_default` without a switch. A previous confirmation can give `unchanged_since_confirmed`. Codex reports only `requested`. Treat `unverified` as unknown.
 - `fork_inherited_turns` is how many turns the worker's thread inherited from its source when it was forked (normally 1). It never changes.
@@ -517,7 +517,7 @@ Check `status` on short receipts. Detailed failures give `error_code`. Refusals 
 ## Version
 
 <!-- agent_spec:begin stamp -->
-Tool spec `718db77f6d08`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
+Tool spec `6134e12d9472`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
 <!-- agent_spec:end stamp -->
 
 By default, `agent_wait` includes answer pages, which can consume thousands of characters of context. Pass `include_text=false` for a short preview and read the answer with `agent_result`. If a receipt lists `files_incomplete`, use `allow_partial=true` with `extract_files` to recover files that open and close cleanly at the top level. Content inside a malformed or incomplete block is skipped. Execute `repair_call` to request the rest.

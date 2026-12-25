@@ -20,6 +20,11 @@ logger = logging.getLogger("dot_bridge.rpc")
 rpc_info = ContextVar("rpc_info", default=None)
 contract_timings = ContextVar("contract_timings", default=None)
 LEVELS = ("error", "warning", "info", "debug", "trace")
+# These libraries log from inside the state of an HTTP/2 connection, which threads share without a lock.
+# Writing a record there lets another thread in, and both calls fail. Their debug records stay off.
+SHARED_STATE = ("httpcore", "h2", "hpack")
+STEPS_MAX = 64
+_steps = False
 
 
 def log_summary(path, cutoff):
@@ -76,7 +81,7 @@ class SharedRotatingHandler(logging.handlers.RotatingFileHandler):
                     if self.stream:
                         self.stream.close()
                         self.stream = None
-        except (OSError, TimeoutError):
+        except Exception:  # noqa: BLE001 - a record that cannot be written never fails the caller
             self.handleError(record)
         finally:
             self.writing.active = False
@@ -85,7 +90,10 @@ class SharedRotatingHandler(logging.handlers.RotatingFileHandler):
         # The stdlib error handler prints raw LogRecord arguments, including third-party headers.
         import sys
 
-        sys.stderr.write("dot_bridge: diagnostic log write failed.\n")
+        try:
+            sys.stderr.write("dot_bridge: diagnostic log write failed.\n")
+        except (AttributeError, OSError, ValueError):
+            pass  # A detached process has no stderr.
 
 
 class SafeFormatter(logging.Formatter):
@@ -107,9 +115,11 @@ class SafeFormatter(logging.Formatter):
 
 
 def configure(level, path=None):
+    global _steps
     level = network.setting("DOT_BRIDGE_LOG_LEVEL", LEVELS, "warning", level)
     if str(path) == "inherit":
         return None
+    previous_steps, _steps = _steps, level == "trace"
     parent = logging.getLogger("dot_bridge")
     if path and str(path) != "-":
         path = Path(path).expanduser()
@@ -135,11 +145,13 @@ def configure(level, path=None):
     for name in ("httpx", "httpcore", "filelock", "h2", "hpack", "websockets"):
         third = logging.getLogger(name)
         third_party.append((third, third.level, third.parent))
-        third.setLevel(logging.WARNING if level != "trace" else logging.DEBUG)
+        third.setLevel(logging.DEBUG if level == "trace" and name not in SHARED_STATE else logging.WARNING)
         # Route library traces through the same formatter so header bytes never reach stderr.
         third.parent = parent
 
     def restore():
+        global _steps
+        _steps = previous_steps
         if console is not None:
             parent.removeHandler(console)
             console.close()
@@ -154,6 +166,15 @@ def configure(level, path=None):
             third.parent = old_parent
 
     return restore
+
+
+def quiet(step, *args):
+    """Run one diagnostic step. A fault in it never reaches the call that it describes."""
+    try:
+        return step(*args)
+    except Exception as exc:  # noqa: BLE001 - see above
+        logger.debug("diagnostic step failed: %s", type(exc).__name__)
+        return None
 
 
 @contextmanager
@@ -238,6 +259,10 @@ class TimedStream(httpx.SyncByteStream):
 
 
 def finish(row, start):
+    quiet(_finish, row, start)
+
+
+def _finish(row, start):
     row["total_ms"] = network.elapsed(start)
     row.pop("tcp_started", None)
     row.pop("started_at", None)
@@ -249,6 +274,54 @@ def service_error(kind, method, status, details):
     """Keep the redacted text of an answer that names no usable status. The formatter redacts it again."""
     row = dict(method=str(method).rsplit("/", 1)[-1], status=status, **details)
     logger.warning("%s %s", kind, json.dumps(row, separators=(",", ":"), ensure_ascii=False))
+
+
+def _begin(request, start):
+    row = request_record(request.url.path, request.headers)
+    from .upstream import current_admission, current_deadline
+
+    row["connect_timeout_s"] = request.extensions.get("timeout", {}).get("connect")
+    deadlines = [
+        (end, name)
+        for end, name in ((current_admission(), "stream_admission"), (current_deadline(), "request_deadline"))
+        if end is not None
+    ]
+    if deadlines:
+        cutoff, source = min(deadlines)
+        row["deadline"] = source
+        row["deadline_remaining_ms"] = round(max(0, cutoff - start) * 1000, 2)
+    return row
+
+
+def _step(row, phases, start, event):
+    """One step of the HTTP library. It runs inside the shared connection, so it only keeps values in memory."""
+    if _steps and len(steps := row.setdefault("steps", [])) < STEPS_MAX:
+        steps.append([event, network.elapsed(start)])
+    action, _, stage = event.rpartition(".")
+    action = action.rsplit(".", 1)[-1]
+    key = {"start_tls": "tls", "receive_response_headers": "headers"}.get(action)
+    if key and stage == "started":
+        phases[key] = time.monotonic()
+        network.progress(key)
+    elif key in phases and stage in ("complete", "failed"):
+        row[key + "_ms"] = network.elapsed(phases.pop(key))
+
+
+def _answered(row, response, start):
+    row.update(status=response.status_code, http_version=response.http_version)
+    stream = response.extensions.get("network_stream")
+    sock = stream.get_extra_info("socket") if stream else None
+    if sock and sock.family in (network.socket.AF_INET, network.socket.AF_INET6):
+        try:
+            row["peer_address"] = sock.getpeername()[0]
+        except OSError:
+            pass
+        row["address_family"] = "6" if sock.family == network.socket.AF_INET6 else "4"
+    network.progress("first_event", address_family=row["address_family"])
+    attach = network.attach_phase.get()
+    if attach is not None:
+        row.update(first_event_ms=None, started_at=start)
+        attach["rpc_row"] = row
 
 
 class Transport(httpx.BaseTransport):
@@ -268,52 +341,25 @@ class Transport(httpx.BaseTransport):
         ):
             return self.inner.handle_request(request)
         start = time.monotonic()
-        row = request_record(request.url.path, request.headers)
-        from .upstream import current_admission, current_deadline
-
-        row["connect_timeout_s"] = request.extensions.get("timeout", {}).get("connect")
-        deadlines = [
-            (end, name)
-            for end, name in ((current_admission(), "stream_admission"), (current_deadline(), "request_deadline"))
-            if end is not None
-        ]
-        if deadlines:
-            cutoff, source = min(deadlines)
-            row["deadline"] = source
-            row["deadline_remaining_ms"] = round(max(0, cutoff - start) * 1000, 2)
+        row = quiet(_begin, request, start)
+        if row is None:
+            return self.inner.handle_request(request)
         previous = request.extensions.get("trace")
         phases = {}
 
         def trace(event, info):
-            action, _, stage = event.rpartition(".")
-            action = action.rsplit(".", 1)[-1]
-            key = {"start_tls": "tls", "receive_response_headers": "headers"}.get(action)
-            if key and stage == "started":
-                phases[key] = time.monotonic()
-                network.progress(key)
-            elif key in phases and stage in ("complete", "failed"):
-                row[key + "_ms"] = network.elapsed(phases.pop(key))
+            try:
+                _step(row, phases, start, event)
+            except Exception as exc:  # noqa: BLE001 - keep it in memory, a record here would be the same fault
+                row["step_fault"] = type(exc).__name__
             if previous:
-                previous(event, info)
+                previous(event, info)  # The hook of the caller. It may end the call.
 
         request.extensions["trace"] = trace
         token = network.observation.set(row)
         try:
             response = self.inner.handle_request(request)
-            row.update(status=response.status_code, http_version=response.http_version)
-            stream = response.extensions.get("network_stream")
-            sock = stream.get_extra_info("socket") if stream else None
-            if sock and sock.family in (network.socket.AF_INET, network.socket.AF_INET6):
-                try:
-                    row["peer_address"] = sock.getpeername()[0]
-                except OSError:
-                    pass
-                row["address_family"] = "6" if sock.family == network.socket.AF_INET6 else "4"
-            network.progress("first_event", address_family=row["address_family"])
-            attach = network.attach_phase.get()
-            if attach is not None:
-                row.update(first_event_ms=None, started_at=start)
-                attach["rpc_row"] = row
+            quiet(_answered, row, response, start)
             response.stream = TimedStream(response.stream, row, start)
             return response
         except Exception as exc:
