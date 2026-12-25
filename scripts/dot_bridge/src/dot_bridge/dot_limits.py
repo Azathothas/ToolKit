@@ -82,9 +82,9 @@ def attach_retry(error, structured, message, *, source="ListTurns"):
         error.retry_after = _recheck_at(target, error.retry_observed) - error.retry_observed
 
 
-def _retry_fields(hint, observed, now, source="ListTurns"):
+def _retry_fields(hint, observed, now, source="ListTurns", *, since=None):
     target = _retry_at(hint, observed)
-    recheck = _recheck_at(target, observed)
+    recheck = _recheck_at(target, observed if since is None else since)
     return dict(
         retry_after=_stamp(recheck),
         retry_after_source=source if recheck == target else "bridge recheck",
@@ -299,6 +299,14 @@ def _update(home, code, key, change):
         return _merge_legacy(home, code, key, _read(path).get(key, {}))
 
 
+def _wait(row):
+    """The start, step and end of the current wait. A refusal within the wait does not move it."""
+    since, step = row.get("wait_since", row["at"]), row.get("wait_step", row["count"])
+    if hint := retry_hint(WORKER, row.get("hint")):
+        return since, step, _recheck_at(_retry_at(hint, row["at"]), since)
+    return since, step, since + min(MAX_LOCAL_BLOCK_SECONDS, 600 * 2 ** min(3, step - 1))
+
+
 def _record(home, code, key, at, *, success=False, source=None, hint=None, turn=None):
     digest = hashlib.sha256(turn.encode()).hexdigest() if turn else None
 
@@ -328,15 +336,19 @@ def _record(home, code, key, at, *, success=False, source=None, hint=None, turn=
                 recovery_first = old.get("first")
             return dict(at=at, success=at, count=0, seen=seen, recovery=recovery, recovery_first=recovery_first)
         count = old.get("count", 0) + 1
+        since, step, end = _wait(old) if old.get("count") else (at, 0, at)
+        within = at < end
         return dict(
+            wait_since=since if within else at,
+            wait_step=step if within else step + 1,
             at=at,
             first=old.get("first", at),
             success=old.get("success"),
             recovery=recovery,
             recovery_first=recovery_first,
             count=count,
-            source=source,
-            hint=hint,
+            source=old.get("source") if within and not hint else source,
+            hint=hint or (old.get("hint") if within else None),
             turn=digest,
             seen=seen,
         )
@@ -457,10 +469,10 @@ def _state(home, key, code, now, *, row=None):
         result.update(state="unknown", probe_due=False)
         return result
     result.update(service_code=SERVICE_CODE, daily=_state(home, key, DAILY, now).get("state") == "refused")
+    since, _, deadline = _wait(row)
     if hint := retry_hint(WORKER, row.get("hint")):
-        result.update(_retry_fields(hint, at, now, row["source"]))
+        result.update(_retry_fields(hint, at, now, row["source"], since=since))
     else:
-        deadline = at + min(3600, 600 * 2 ** min(3, count - 1))
         result.update(retry_after=_stamp(deadline), retry_after_source="bridge backoff", probe_due=deadline <= now)
     if until := _retire_probe(row, now).get("probe_until"):
         result.update(
@@ -583,6 +595,12 @@ def refusal(data):
     exc.limit_fields = data
     exc.before_dispatch = True
     return exc
+
+
+def member_evidence(home):
+    """The evidence of this login alone, without its workspace peers. Empty without a verified login."""
+    key = scope(home)
+    return _state(home, key, WORKER, time.time()) | {"member": key[:16]} if key else {}
 
 
 def admit(home, *, claim=False, dispatch=False):
