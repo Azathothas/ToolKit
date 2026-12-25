@@ -630,6 +630,19 @@ def _scan_windows_proc_env(thread_id: str, tool_call_id: str | None, excluded_pi
     return matched
 
 
+def _why_not_killed(pid: int, started: float | None) -> str:
+    if os.name == "nt":
+        now = windows_start(pid)
+        return "already_gone" if now is None else "not_stopped" if now == started else "pid_reused"
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return "already_gone"
+    except OSError:
+        pass
+    return "not_stopped"
+
+
 def find_and_kill_dot_processes(
     thread_id: str,
     *,
@@ -643,6 +656,7 @@ def find_and_kill_dot_processes(
     With `log_dir`, a running proxy for that log dir is first asked to inject `process/terminate`
     for the thread's live processes (so the harness sees a clean exit). The environment scan
     always runs afterwards and tree-kills anything still alive. `thread_id` is matched exactly.
+    `killed_pids` holds the matches that were stopped. The others are in `skipped`, each with a reason.
     """
     tid = (thread_id or "").strip()
     if not tid:
@@ -674,24 +688,35 @@ def find_and_kill_dot_processes(
         except OSError:
             pass
 
+    starts: dict[int, float] = {}
     if os.name == "nt":
         starts = _scan_windows_proc_env(tid, tcid, excluded)
         pids = list(starts)
     else:
         pids = _scan_linux_proc_env(tid, tcid, excluded)
 
-    killed: list[int] = []
+    stopped: set[int] = set()
     errors: list[str] = []
+    groups: dict[int, int] = {}
     if not dry_run:
+        if os.name != "nt":
+            for pid in pids:
+                try:
+                    groups[pid] = os.getpgid(pid)
+                except OSError:
+                    pass
         for pid in pids:
             try:
-                if os.name == "nt":
-                    terminate_process_tree(pid, started=starts[pid])
-                else:
-                    terminate_process_tree(pid)
-                killed.append(pid)
+                stopped |= terminate_process_tree(pid, started=starts.get(pid))
             except Exception as exc:
                 errors.append(f"pid={pid}: {redact_text(str(exc))}")
+    # A match can go with the tree or the process group of an earlier one.
+    killed = [pid for pid in pids if pid in stopped or groups.get(pid) in stopped]
+    skipped = [
+        {"pid": pid, "reason": _why_not_killed(pid, starts.get(pid))}
+        for pid in pids
+        if not dry_run and pid not in killed
+    ]
 
     out: dict[str, Any] = {
         "thread_id": tid,
@@ -702,6 +727,8 @@ def find_and_kill_dot_processes(
     }
     if protocol is not None:
         out["protocol"] = protocol
+    if skipped:
+        out["skipped"] = skipped
     if errors:
         out["errors"] = errors
     return out
