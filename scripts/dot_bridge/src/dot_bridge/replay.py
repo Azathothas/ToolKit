@@ -441,8 +441,10 @@ def transport_failure(exc):
 
 def _unanswered(exc):
     """The service replied, but with no usable status: UNKNOWN, INTERNAL or a bare HTTP 5xx."""
+    from .asb import _uncertain_limit
     from .errors import AsbRpcError
 
+    exc = _uncertain_limit(exc)
     if type(exc) is not AsbRpcError or transport_failure(exc):
         return False
     rpc = exc.rpc_code

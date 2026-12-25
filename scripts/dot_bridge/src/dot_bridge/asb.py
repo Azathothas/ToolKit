@@ -313,6 +313,10 @@ def is_idempotent_method(method: str) -> bool:
     return method.rsplit("/", 1)[-1].startswith(IDEMPOTENT_PREFIXES)
 
 
+def _is_read(method: str) -> bool:
+    return is_idempotent_method(method) or method == RPC_METHODS["ATTACH"]
+
+
 def _full_method(name: str) -> str:
     return str(wire.value("asb.method_prefix")) + name
 
@@ -596,19 +600,26 @@ class TurnFailedError(BridgeError):
 
 
 class AnswerUnreadableError(BridgeError):
-    """The turn is known to be finished. No source could supply its final answer."""
+    """The turn is known to be finished. No source could supply its final answer.
+
+    `draft` is the last message that the service holds without the mark of a final answer."""
 
     code = "stream_lost"
 
-    def __init__(self, cause: BaseException | None = None) -> None:
+    def __init__(self, cause: BaseException | None = None, *, draft: str = "") -> None:
         super().__init__(
             "The turn finished. Its answer could not be read. Retry the same request to read it again. "
             "This does not start the turn again.",
             details={"outcome": "answer_unreadable"},
         )
+        self.draft = draft or getattr(cause, "draft", "")
         # The cause is no RPC failure of the turn, so it stays out of the exception chain.
         if cause is not None and not isinstance(cause, AnswerUnreadableError):
             self.details["cause"] = getattr(cause, "code", type(cause).__name__)
+
+
+class IncompleteHistoryError(AsbRpcError):
+    """The service supplied the items of a turn, but they are cut off or contradict each other."""
 
 
 class AsbInvalidArgumentError(AsbRpcError):
@@ -771,7 +782,9 @@ def _unwrap_asb_error(
     if unknown or (rpc_code is None and (status_code or 0) >= 500):
         details = _service_details(codex_error_info, clean_msg)
         rpc_log.service_error("rpc_unknown", method, status_code, details)
-    if _ambiguous_response(status_code, rpc_code) and not (unknown and verified):
+    # Only a read may take the type of the limit. A submission with this answer can still have run,
+    # and callers send the work again after a limit.
+    if _ambiguous_response(status_code, rpc_code) and not (unknown and verified and _is_read(method)):
         return AsbRpcError(
             full_msg,
             method=method,
@@ -1040,7 +1053,7 @@ def scoped_items(client, thread_id: str, turn_id: str) -> list[dict]:
             if ident:
                 value = None if image else entry
                 if ident in ids or found.setdefault(ident, value) != value:
-                    raise AsbRpcError("Incomplete item history.", method=RPC_METHODS["LIST_ITEMS"])
+                    raise IncompleteHistoryError("Incomplete item history.", method=RPC_METHODS["LIST_ITEMS"])
         ids.update(found)
         collected.extend(items)
         more = [e[k] for e in envelopes for k in ("nextCursor", "next_cursor") if k in e]
@@ -1051,7 +1064,7 @@ def scoped_items(client, thread_id: str, turn_id: str) -> list[dict]:
         if not items or more[0] in cursors:
             break
         cursors.append(more[0])
-    raise AsbRpcError("Incomplete item history.", method=RPC_METHODS["LIST_ITEMS"])
+    raise IncompleteHistoryError("Incomplete item history.", method=RPC_METHODS["LIST_ITEMS"])
 
 
 _STREAM_MISMATCH = "The confirmed result differs from the stream. Check the original turn before retrying."
@@ -1314,47 +1327,65 @@ def execution_state(client, thread_id: str, turn_id: str) -> str | None:
     state = reply.get("state") if isinstance(reply, dict) else None
     if not isinstance(state, dict):
         return None
-    idle = state.get("isIdle", state.get("is_idle", False))
+    # A state without this field has a shape that this code does not know.
+    idle = state.get("isIdle", state.get("is_idle"))
     if idle is False:
         return "running"
     after = state.get("idleAfterTurnId", state.get("idle_after_turn_id"))
     return "ended" if idle is True and after == turn_id else None
 
 
-def _is_answer(items: list[dict], *, ended: bool) -> bool:
-    """The last item is the answer when the turn has ended, or when the service marks it as final."""
+def _last_message(items: list[dict]) -> tuple[str, bool]:
+    """The text of the last item if it is a visible message, and whether the service marks it as final."""
     if not items:
-        return False
+        return "", False
     item = items[-1].get("item", items[-1])
     found = _message_snapshot(item, items[-1])
     if not found or found[2] or not found[1].strip():
-        return False
+        return "", False
     phase = item.get("agentMessage", item.get("assistantMessage", item)).get("phase")
     values = phase.values() if isinstance(phase, dict) else (phase,)
-    return ended or any(str(value).upper().endswith("FINAL_ANSWER") for value in values)
+    return found[1], any(str(value).upper().endswith("FINAL_ANSWER") for value in values)
 
 
 def recover_without_turns(client, thread_id: str, turn_id: str, images: GeneratedImages | None = None):
     """Read the turn from its execution state and items, for the case that ListTurns cannot describe it.
 
-    Same result as `_try_recover_completed_turn`. None means that no source knows the turn."""
+    Same result as `_try_recover_completed_turn`. None means that no source knows the turn.
+    An idle thread proves that the turn ended, not that it succeeded. Only the mark of a final answer
+    does that, so any other end raises `AnswerUnreadableError` and the replay decides."""
     state = execution_state(client, thread_id, turn_id)
-    if state == "running":
-        return "running", "", None, None
-    ended = state == "ended"
+    failure = None
+    items = []
     try:
         items = scoped_items(client, thread_id, turn_id)
     except Exception as exc:
-        if ended:
-            raise AnswerUnreadableError() from exc
-        return None
-    if not _is_answer(items, ended=ended):
-        if ended:
-            raise AnswerUnreadableError()
-        return None
-    images = GeneratedImages(None) if images is None else images
-    images.snapshot({"items": items}, turn_id, thread_id)
-    return "completed", images.text, None, None
+        failure = exc
+    text, final = _last_message(items)
+    if final:
+        images = GeneratedImages(None) if images is None else images
+        images.snapshot({"items": items}, turn_id, thread_id)
+        return "completed", images.text, None, None
+    if state == "ended":
+        raise AnswerUnreadableError(draft=text) from failure
+    return ("running", "", None, None) if state == "running" else None
+
+
+def _uncertain_limit(exc: BaseException) -> BaseException:
+    """A limit inside an UNKNOWN answer does not prove that a submitted turn was refused.
+
+    Callers send the work again after a limit, so a reader of a submitted turn drops that type."""
+    if type(exc) is not UsageLimitExceededError or not _ambiguous_response(exc.status_code, exc.rpc_code):
+        return exc
+    return AsbRpcError(
+        str(exc),
+        method=exc.method,
+        rpc_code=exc.rpc_code,
+        status_code=exc.status_code,
+        codex_error_info=exc.codex_error_info,
+        retry_after=exc.retry_after,
+        details=_service_details(exc.codex_error_info, str(exc)),
+    )
 
 
 def _half_budget():
@@ -2310,7 +2341,9 @@ class AsbClient:
             if turn is None:
                 cursor = turns_res.get("nextCursor") or turns_res.get("next_cursor")
                 if not isinstance(cursor, str) or not cursor or cursor in seen:
-                    return recover_without_turns(self, thread_id, expected_turn_id, images)
+                    # A running thread does not explain why a readable history lacks this turn.
+                    found = recover_without_turns(self, thread_id, expected_turn_id, images)
+                    return None if found and found[0] == "running" else found
                 seen.add(cursor)
                 options["cursor"] = cursor
                 continue
@@ -2479,6 +2512,9 @@ class AsbClient:
         poll_delay = _REOPEN_S
         blind_checks = 0
         checked_at = 0.0
+        # Set when the turn is known to have ended: the failed read, then the replay that followed it.
+        unreadable = None
+        last_replay = None
         running_at = None
 
         def recover(*, terminal_received=False, reader_ended=False):
@@ -2619,6 +2655,8 @@ class AsbClient:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     stream_cancel.set()
+                    if unreadable is not None:
+                        raise AnswerUnreadableError(unreadable) from unreadable
                     status = "timeout"
                     self._safe_interrupt(active_thread_id, expected_turn_id)
                     break
@@ -2635,6 +2673,8 @@ class AsbClient:
                 if (cancel_event is not None and cancel_event.is_set()) or time.monotonic() >= deadline:
                     continue
 
+                if kind == "error":
+                    payload = _uncertain_limit(payload)
                 if (
                     kind == "error"
                     and not transient_rpc(payload)
@@ -2653,9 +2693,14 @@ class AsbClient:
                             history_failures += 1
                             if exc.code != "stream_lost":
                                 raise
-                            if not _retry_history(exc, history_failures):
-                                raise AnswerUnreadableError() from exc
+                            # The replay can still hold the answer. Give up only after it had its turn.
+                            replayed = last_replay is not None and last_replay.is_set()
+                            if replayed and not _retry_history(exc, history_failures):
+                                raise AnswerUnreadableError(exc) from exc
+                            unreadable = exc
                             recovered = None
+                        if recovered and recovered[0] == "running":
+                            unreadable = last_replay = None
                         if recovered and recovered[0] != "running":
                             rec_status, rec_text, rec_dur, rec_err = recovered
                             if rec_status == "failed":
@@ -2669,10 +2714,10 @@ class AsbClient:
                                 server_duration_ms = rec_dur
                             break
                         alive = kind == "probe" and reader_threads[-1].is_alive()
-                        interval = replay.SILENCE_S if alive else poll_delay
+                        interval = replay.SILENCE_S if alive and unreadable is None else poll_delay
                         next_probe = time.monotonic() + _recovery_delay(remaining, interval)
                         poll_delay = _REOPEN_S if alive else min(_MAX_REOPEN_S, poll_delay * 2)
-                        if recovered is None and not alive:
+                        if recovered is None and (not alive or (unreadable is not None and last_replay is None)):
                             # No source knows the turn. Its replay stays available for the whole deadline.
                             blind = kind == "probe"
                             wait = recovery_wait(blind_checks, RECOVERY_WAITS_S)
@@ -2706,12 +2751,16 @@ class AsbClient:
                         messages.begin_replay()
                         next_ready = threading.Event()
                         next_conn = threading.Event()
+                        stream_cancel.set()
                         stream_cancel = threading.Event()
                         end = _spawn_reader(next_ready, next_conn, stream_cancel)
                         _wait_reader(next_ready, min(end, time.monotonic() + 10), cancel_event)
+                        if unreadable is not None:
+                            last_replay = next_conn
                         if next_probe is not None and next_conn.is_set():
                             now = time.monotonic()
-                            next_probe = now + _recovery_delay(deadline - now, replay.SILENCE_S)
+                            interval = replay.SILENCE_S if unreadable is None else _REOPEN_S
+                            next_probe = now + _recovery_delay(deadline - now, interval)
                         continue
                     if kind == "error":
                         raise payload
@@ -3565,6 +3614,9 @@ class AsbTurnDriver:
     or by the deadline); after a terminal event no further events are produced.
     """
 
+    # The last message of an ended turn that no source marked as its final answer.
+    _draft = ""
+
     def __init__(
         self,
         asb: AsbClient,
@@ -3612,7 +3664,11 @@ class AsbTurnDriver:
         self._reopen_delay = _REOPEN_S
         self._running_at = None
         self._history_failures = 0
+        # When the turn was first known to have ended, and the replay that was opened after that.
         self._finished_at = None
+        self._last_replay: threading.Event | None = None
+        # The first stream delivered the end of the turn, so it has nothing left to replay.
+        self._ended_here = False
         # Consecutive readings in which no source knew the turn.
         self._blind = 0
         self._lookup_failed = False
@@ -4271,12 +4327,15 @@ class AsbTurnDriver:
             else:
                 self._reopen_delay = _REOPEN_S
             return
-        if self._continuity_losses and self.turn_id:
+        if self.turn_id and (self._continuity_losses or self._finished_at is not None):
             # A missing page or a transient read error does not end an admitted turn.
             # Its replay is an independent source, so a dead reader is replaced here too.
             self._wait_blind()
             if self._readers and (self._reader_lost or not self._readers[-1].is_alive()):
                 self._reattach()
+            elif self._history_failures > 1 and self._last_replay is None:
+                # The turn has ended and this stream stays quiet. A new one replays the end of the turn.
+                self._close_streams()
             return
         self._missing_checks += 1
         if self._lookup_failed and self.turn_id:
@@ -4327,12 +4386,22 @@ class AsbTurnDriver:
         self.signals.setdefault("recovery", {"checks": 0, "last": "Attach ended"})
         # A replacement that fails at once adds nothing to the reading that preceded it.
         checked = self._blind > 0 and self._clock() - self._last_probe_at < 1
-        if isinstance(exc, UsageLimitExceededError) and self.turn_id and self._recover():
-            # The refused read says nothing about a turn that already ended.
-            return
-        if isinstance(
+        final = isinstance(
             exc, (UsageLimitExceededError, ThreadNotFoundError, AuthError, UpstreamForbidden, AsbInvalidArgumentError)
-        ):
+        )
+        if isinstance(exc, UsageLimitExceededError) and self.turn_id:
+            # The refused read says nothing about a turn that already ended.
+            if self._recover():
+                return
+            # An UNKNOWN answer is no proof against a turn that still runs or is known to have ended.
+            checked = True
+            if _ambiguous_response(exc.status_code, exc.rpc_code):
+                final = not self._pinned_running and self._finished_at is None
+                if self._finished_at is not None:
+                    # This limit can last for hours. The replay had its turn.
+                    self._last_replay = threading.Event()
+                    self._last_replay.set()
+        if final:
             self.upstream_error = exc
             code, message = classify_turn_error(exc)
             self._finish(TURN_FAILED, code=code, message=message)
@@ -4450,7 +4519,9 @@ class AsbTurnDriver:
             self.signals["recovery"]["reattach"] = self.signals["reattached"]
         self._messages.begin_replay()
         self.meter.begin_replay()
-        ready, _, _ = self._spawn_reader()
+        ready, connected, _ = self._spawn_reader()
+        if self._finished_at is not None:
+            self._last_replay = connected
         _wait_reader(ready, min(self._probe_deadline(), time.monotonic() + self.connect_timeout_s), self._reader_cancel)
 
     def _recover(self, *, probe=False) -> bool:
@@ -4498,7 +4569,8 @@ class AsbTurnDriver:
         if status == "running":
             self._pinned_running = self._running_seen = True
             self._blind = 0
-            self._finished_at = None
+            self._history_failures = 0
+            self._finished_at = self._last_replay = None
             self._running_at = self._clock()
             return False
         if duration is not None:
@@ -4542,19 +4614,37 @@ class AsbTurnDriver:
         return min(self.deadline or float("inf"), time.monotonic() + min(10, self.turn_timeout_s - self.busy_s))
 
     def _history_failure(self, exc):
+        """The turn has ended, and this read did not supply its answer. A stream still can."""
         self.upstream_error = exc.__cause__ or exc
         self._history_failures += 1
-        if report := self.signals.get("recovery"):
-            now = self._clock()
-            self._finished_at = self._finished_at or now
-            report["last"] = "history unverified"
-            if _retry_history(exc, self._history_failures) and now - self._finished_at < replay.MAX_OUTAGE_S:
-                return False
+        if "recovery" not in self.signals and (self._contradicted(exc) or self._ended_here):
+            self._finish_unreadable()
+            return True
+        self._draft = getattr(exc, "draft", "") or self._draft
+        now = self._clock()
+        self._finished_at = self._finished_at or now
+        report = self.signals.setdefault("recovery", {"checks": 1, "last": ""})
+        report["last"] = "history unverified"
+        replayed = self._last_replay is not None and self._last_replay.is_set()
+        if now - self._finished_at < replay.MAX_OUTAGE_S and (
+            not replayed or _retry_history(exc, self._history_failures)
+        ):
+            return False
         self._finish_unreadable()
         return True
 
+    @staticmethod
+    def _contradicted(exc):
+        """The items were read, and they do not fit the turn. This is no failed read."""
+        cause = exc.__cause__
+        return isinstance(cause, IncompleteHistoryError) or (
+            cause is None and not isinstance(exc, AnswerUnreadableError)
+        )
+
     def _finish_unreadable(self):
-        self.upstream_error = error = AnswerUnreadableError(self.upstream_error)
+        self.upstream_error = error = AnswerUnreadableError(self.upstream_error, draft=self._draft)
+        if self._draft and self._draft.startswith(self._messages.text):
+            self._messages.result_text = self._draft
         self.signals["outcome"] = error.details["outcome"]
         self._finish(TURN_FAILED, code=error.code, message=str(error))
 
@@ -4823,7 +4913,13 @@ class AsbTurnDriver:
             # Missing or unknown: never count it as completed. ListTurns decides.
             note_drift("turnStatus", [], home=self.drift_home)
             self.signals["turn_status_unknown"] = "unknown" if raw_status else "<missing>"
-            if not self._recover() and not self._pinned_running and not self._continuity_losses:
+            self._ended_here = "recovery" not in self.signals
+            if (
+                not self._recover()
+                and not self._pinned_running
+                and not self._continuity_losses
+                and self._finished_at is None
+            ):
                 self._finish(
                     TURN_FAILED,
                     code="unknown_turn_status",
