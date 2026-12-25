@@ -144,7 +144,11 @@ def test_the_option_adds_one_configuration_and_says_first_that_it_stays(account)
     (verb, name, said) = account.created[0]
     assert len(account.created) == 1 and (verb, name) == ("create", f"{BASE} 4") and account.starts[-1] == name
     before = " ".join(account.said[:said])
-    assert "cannot delete a configuration" in before and "30 minutes" in before and f"{BASE} 4" in before
+    assert (
+        "stays until you delete it with dot_bridge cloudenv delete" in before
+        and "30 minutes" in before
+        and f"{BASE} 4" in before
+    )
 
 
 def test_the_option_adds_nothing_while_one_is_free(account):

@@ -73,6 +73,9 @@ class LeaseStore:
     def work_holder(self, worker):
         return None
 
+    def _leaving(self, worker, row):
+        return False
+
     def record(self, worker):
         return json.loads(self.path.read_bytes() if self.path else self.disk[worker])
 
