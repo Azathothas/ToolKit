@@ -474,10 +474,15 @@ def test_lost_stream_after_a_lost_delivery(h):
 
 def test_failed_turn_and_then_a_short_fault(h):
     """The failure of the turn is reported. The repeat then meets a service that does not answer."""
-    h.service.pace = 0.4
     client = Client(h).say()
-    threading.Timer(0.8, h.service.fail, [1]).start()
     h.service.silent = True
+
+    def fail():
+        until(h.service.running)
+        time.sleep(0.3)
+        h.service.fail(1)
+
+    threading.Thread(target=fail).start()
     assert client.post() is None and client.failures[-1] == (200, "response.failed", None)
     h.service.silent, h.service.down = False, True
     for _ in range(2):
