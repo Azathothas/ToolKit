@@ -133,9 +133,10 @@ def environment(**extra):
 
 
 def birth_of(pid):
-    """The start time of a process, or None when there is none."""
+    """The start time of a process, or None when it does not run. A dead one stays listed until its parent asks."""
     try:
-        return Path(f"/proc/{int(pid)}/stat").read_text().rsplit(")", 1)[1].split()[19]
+        fields = Path(f"/proc/{int(pid)}/stat").read_text().rsplit(")", 1)[1].split()
+        return None if fields[0] == "Z" else fields[19]
     except (OSError, ValueError, IndexError):
         return None
 
@@ -176,16 +177,17 @@ def own(root, target, port, pid, birth):
 
 
 def portal_argv(root, origin, targets):
-    """The first target is the machine of the user. A guest can stand still for 10 minutes while its disk is busy."""
+    """The first target is the machine of the user. A guest can stand still for 10 minutes while its disk is busy, so
+    a target gets 15."""
     argv = [str(portal_program()), "serve", "--listen", LISTEN, "--path", "/ws"]
     for target in targets:
         argv += ["--target", f"{target}=@{owner_file(root, target)}"]
     argv += ["--target-header", "X-Dot-Plane", "--token-header", "X-Dot-Lease-Token", "--token-form", "hex"]
     argv += ["--token-sha256-file", str(root / "portal-token.sha256"), "--origin", origin]
-    argv += ["--max-connections", "32", "--stall-after", "600s", "--drain", "7d"]
+    argv += ["--max-connections", "32", "--stall-after", "15m", "--drain", "7d"]
     # A running one hands its open port over and ends by itself when its last connection does.
     # Relative to the folder it runs in: the whole path is too long for the address of a socket on a plain machine.
-    argv += ["--status-socket", "portal.sock", "--replace", "--wait-port", "10s"]
+    argv += ["--status-socket", "portal.sock", "--replace", "--wait-port", "3s"]
     return [*argv, "--log-file", str(root / "portal.log")]
 
 
@@ -232,7 +234,7 @@ def launch(root, argv, facts, env=None):
         started = birth_of(child.pid)
         for _ in range(150):
             if child.poll() is not None:
-                raise RuntimeError("portal relay exited before readiness")
+                raise RuntimeError(f"portal relay exited before readiness (exit {child.returncode})")
             if listening(proc):
                 put(root / RECORD, json.dumps(dict(pid=child.pid, birth=started, argv=argv, **facts)).encode())
                 return
@@ -243,6 +245,16 @@ def launch(root, argv, facts, env=None):
             child.terminate()
             child.wait(timeout=10)
         raise
+
+
+def answers(root, record):
+    """Does the recorded podportal answer at its own socket? One that hangs keeps the port and serves nobody."""
+    argv = [str(portal_program()), "status", "--socket", "portal.sock", "--json"]
+    try:
+        done = subprocess.run(argv, cwd=root, env=environment(), capture_output=True, timeout=5)
+        return json.loads(done.stdout)["pid"] == record["pid"]
+    except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
+        return False
 
 
 def serve(root, origin, verifier, digest, targets):
@@ -257,9 +269,12 @@ def serve(root, origin, verifier, digest, targets):
         previous = recorded(root)
         facts = {"verifier": verifier, "digest": digest}
         same = previous.get("argv") == argv and all(previous.get(k) == v for k, v in facts.items())
-        if not (same and runs(previous) and listening(Path("/proc") / str(previous["pid"]))):
-            if runs(previous) and previous.get("digest") is None:
+        alive = runs(previous) and (previous.get("digest") is None or answers(root, previous))
+        if not (same and alive):
+            if alive and previous.get("digest") is None:
                 retire(previous)  # A dbrelay of this lease has the port. It cannot hand it over.
+            elif not alive and runs(previous):
+                os.kill(int(previous["pid"]), signal.SIGKILL)
             launch(root, argv, facts)
     detach(lambda: keep(root))
 

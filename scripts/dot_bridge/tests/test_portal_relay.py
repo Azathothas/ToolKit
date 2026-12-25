@@ -27,21 +27,28 @@ VERIFIER = hashlib.sha256(bytes.fromhex(TOKEN)).hexdigest()
 PODPORTAL = """#!/usr/bin/env python3
 import json, os, socket, sys, threading
 words = sys.argv[1:]
-assert words.pop(0) == "serve"
+verb = words.pop(0)
 def flag(name): return words[words.index(name) + 1]
+def ask(path, word):
+    with socket.socket(socket.AF_UNIX) as old:
+        old.connect(path); old.sendall(word); return old.recv(100)
+if verb == "status":
+    print(json.dumps({"pid": int(ask(flag("--socket"), b"status"))})); sys.exit()
 targets = dict(words[i + 1].split("=@", 1) for i, w in enumerate(words) if w == "--target")
 host, port = flag("--listen").rsplit(":", 1)
 path = flag("--status-socket")
 if "--replace" in words and os.path.exists(path):
-    try:
-        with socket.socket(socket.AF_UNIX) as old: old.connect(path); old.recv(1)
+    try: ask(path, b"replace")  # Its answer is the end of the connection.
     except ConnectionRefusedError: pass
 listener = socket.create_server((host, int(port)))
 if os.path.exists(path): os.unlink(path)
 status = socket.socket(socket.AF_UNIX); status.bind(path); status.listen()
-def replaced():
-    held = status.accept(); os._exit(0)  # The new one waits for the end of this connection.
-threading.Thread(target=replaced, daemon=True).start()
+def control():
+    while True:
+        c, _ = status.accept()
+        if c.recv(100) == b"replace": os._exit(0)
+        c.sendall(str(os.getpid()).encode()); c.close()
+threading.Thread(target=control, daemon=True).start()
 while True:
     c, _ = listener.accept()
     c.sendall(open(targets[next(iter(targets))], "rb").read()); c.close()
@@ -164,7 +171,7 @@ def test_podportal_gets_its_settings_and_nothing_of_the_platform(machine, router
     argv = m.record["argv"]
     assert argv[:2] == [str(m.home / ".local/bin/podportal"), "serve"]
     settings = dict(zip(argv, argv[1:], strict=False))
-    assert (settings["--max-connections"], settings["--stall-after"]) == ("32", "600s")
+    assert (settings["--max-connections"], settings["--stall-after"]) == ("32", "15m")
     assert settings["--origin"] == ORIGIN and settings["--token-header"] == "X-Dot-Lease-Token"
     assert settings["--target"] == f"lease=@{m.root}/portal-lease.json"
     assert m.owner("lease") == {"port": 20480, "pid": sshd.pid, "start": birth(sshd.pid)}
@@ -208,10 +215,13 @@ def test_the_keeper_follows_the_router_and_brings_the_relay_back(machine, router
     (m.root / "router").write_text(json.dumps({"port": 2022, "pid": second.pid, "birth": birth(second.pid)}))
     until(lambda: m.owner("guest")["pid"] == second.pid, 5)
     assert m.record["pid"] == relay
-    os.kill(relay, signal.SIGKILL)
-    again = until(lambda: m.record["pid"] != relay and m.record["pid"])
-    with socket.create_connection(("127.0.0.1", m.port), 5) as probe:
-        assert again and probe
+    for _ in range(2):  # Its second death leaves a child of the keeper behind.
+        dead = m.record["pid"]
+        os.kill(dead, signal.SIGKILL)
+        until(lambda dead=dead: m.record["pid"] != dead, 20)
+        with socket.create_connection(("127.0.0.1", m.port), 5) as probe:
+            assert probe
+    m.guest(second.pid)
 
 
 @LINUX
@@ -227,6 +237,19 @@ def test_a_new_podportal_takes_the_port_over_and_the_old_one_is_not_started_agai
     until(lambda: not alive(old))
     time.sleep(2.5)
     assert m.record["pid"] == new and alive(new)
+
+
+@LINUX
+def test_a_relay_that_hangs_is_replaced_at_the_next_call(machine, router):
+    """It still has the port, so a look at the port alone says that all is well."""
+    m, sshd = machine(), router()
+    m.plain(sshd.pid)
+    hangs = m.record["pid"]
+    os.kill(hangs, signal.SIGSTOP)
+    m.plain(sshd.pid)
+    assert m.record["pid"] != hangs and not alive(hangs)
+    with socket.create_connection(("127.0.0.1", m.port), 5) as probe:
+        assert probe
 
 
 @LINUX
