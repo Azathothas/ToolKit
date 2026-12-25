@@ -610,6 +610,9 @@ def render_cli(command, expect=0):
             stack.enter_context(patch("dot_bridge.env_access.EnvService.status", return_value={"phase": "stopped"}))
         if command.startswith("remote-mcp"):
             stack.enter_context(patch("sys.executable", "/fixture/bin/python"))
+        if command.startswith("compute "):
+            # The holder of a lease's work lock notes when its process started. Linux reads that outside the inputs.
+            stack.enter_context(patch("dot_bridge.worker_plane._process_start", return_value="1"))
         code = cli.main([*argv, "--json"])
     if command.startswith(("fleet watch", "exec watch", "watch-codex", "watch --")) and not code:
         return [json.loads(line) for line in output.getvalue().splitlines()]
