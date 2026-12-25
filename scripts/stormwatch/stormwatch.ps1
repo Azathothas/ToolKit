@@ -763,9 +763,9 @@ function Stop-RecordedTree($Snap, [object[]]$Roots, $Gone) {
                 $born = $p.StartTime.ToUniversalTime()
                 if (-not $p.HasExited -and [math]::Abs(($born - ([datetime]$row.CreationDate).ToUniversalTime()).Ticks) -lt 10) { $start = $born }
             }
-            catch [ArgumentException] { $null = $_ }
-            catch [InvalidOperationException] { $null = $_ }
-            catch [ComponentModel.Win32Exception] { $null = $_ }
+            # Gone, or closed to this user (its StartTime then reads as null): not verified, so
+            # it is skipped, and the others still end.
+            catch { $null = $_ }
             if (-not $start) { if ($p) { $p.Dispose() }; continue }
             $pinned[$id] = @{ Process = $p; Start = $start }
             $order.Add($id)

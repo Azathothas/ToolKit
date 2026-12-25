@@ -10,9 +10,8 @@ function Get-PinnedProcess([int]$ProcessId, $Created) {
         $delta = ($p.StartTime.ToUniversalTime() - $Created.ToUniversalTime()).Ticks
         if (-not $p.HasExited -and [math]::Abs($delta) -lt 10) { return $p }
     }
-    catch [ArgumentException] { return }
-    catch [InvalidOperationException] { $null = $_ }
-    catch [ComponentModel.Win32Exception] { $null = $_ }
+    # Gone, or closed to this user (its StartTime then reads as null): not verified, no process.
+    catch { $null = $_ }
     if ($p) { $p.Dispose() }
 }
 

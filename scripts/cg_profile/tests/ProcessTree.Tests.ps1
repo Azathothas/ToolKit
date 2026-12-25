@@ -92,6 +92,12 @@ Describe 'Windows profile test cleanup' {
         Test-UserDataDir 'app.exe --user-data-dir="C:\a b\c"' 'C:\a b\c' | Should Be $true
     }
 
+    It 'gives nothing for a process that this user cannot open, and does not throw' {
+        . (Join-Path $PSScriptRoot '../../common/process-tree.ps1')
+        # The recorded time is not the real one, so an elevated user gets nothing either.
+        ($null -eq (Get-PinnedProcess (Get-Process services).Id (Get-Date))) | Should Be $true
+    }
+
     It 'stops the children of a root that ends during the kill' {
         . (Join-Path $PSScriptRoot '../../common/process-tree.ps1')
         $psi = [Diagnostics.ProcessStartInfo]::new((Join-Path ([Environment]::SystemDirectory) 'ping.exe'), '-n 30 127.0.0.1')

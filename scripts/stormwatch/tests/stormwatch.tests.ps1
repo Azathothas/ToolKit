@@ -39,6 +39,9 @@ function Assert-Case([string]$Name, [bool]$Ok, [string]$Detail = '') {
     else { $script:Fail++; Write-Output "FAIL  $Name $Detail" }
 }
 
+# An error that leaves a block skips the cases behind it. It is a failure, not silence.
+trap { $script:Fail++; Write-Output "FAIL  unexpected error, line $($_.InvocationInfo.ScriptLineNumber): $_"; continue }
+
 $t0 = (Get-Date).AddHours(-2)
 function New-Proc([int]$ProcessId, [int]$Parent, [string]$Name, [string]$Cmd, [int]$AgeMin, [string]$Exe = '') {
     [pscustomobject]@{ ProcessId = $ProcessId; ParentProcessId = $Parent; Name = $Name; CommandLine = $Cmd
@@ -244,7 +247,10 @@ try {
     $script:logged = @(); $script:alerts = @()
     & {
         # The first two through the automatic kill, the others through mitigate, child first.
-        $table = New-Snap $rows
+        # The first shell also has a child that this user cannot open. Its recorded time is not
+        # the real one, so no user can stop it here. It must not keep the others from ending.
+        $closed = [pscustomobject]@{ ProcessId = (Get-Process services).Id; ParentProcessId = $ids[0]; Name = 'services.exe'; CommandLine = $null; CreationDate = Get-Date }
+        $table = New-Snap ($rows + $closed)
         $script:group = [pscustomobject]@{ CommandLine = 'cmd'; Procs = @($ids[0..1] | ForEach-Object { $table[$_] }); Kill = @($ids[0..1]) }
         $script:targets = @($rows | Where-Object { $_.ProcessId -in $ids[2..3] -or $_.ParentProcessId -in $ids[2..3] } | Sort-Object { $_.Name -ne 'PING.EXE' } |
                 ForEach-Object { [pscustomobject]@{ pid = $_.ProcessId; name = $_.Name; commandLine = 'x'; verdict = 'SAFE'; created = $_.CreationDate } })
