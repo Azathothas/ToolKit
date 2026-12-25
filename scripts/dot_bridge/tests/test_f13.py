@@ -337,6 +337,27 @@ print(pid,flush=True)
         stranger.wait()
 
 
+@pytest.mark.parametrize(
+    "listed, gateway, clean",
+    [([], None, False), ([], 7, False), ([7], 7, True)],
+    ids=["hidden child", "hidden child, gateway elsewhere", "only the gateway"],
+)
+def test_reaper_reports_a_live_child_that_the_list_hides(tmp_path, monkeypatch, listed, gateway, clean):
+    """The process list can hide children, for example with the hidepid mount option."""
+    clock = iter(range(100))
+    monkeypatch.setattr(fleet, "time", SimpleNamespace(monotonic=lambda: next(clock), sleep=lambda s: None))
+    monkeypatch.setattr(fleet.os, "WNOHANG", 1, raising=False)
+    # The kernel says that a child still runs.
+    monkeypatch.setattr(fleet.os, "waitpid", lambda pid, flags: (0, 0))
+    monkeypatch.setattr(fleet, "_children", lambda: iter(listed))
+    monkeypatch.setattr(fleet, "_gateway_process", lambda home: gateway)
+    if clean:
+        fleet._reap_orphans(tmp_path)
+    else:
+        with pytest.raises(OSError, match="did not exit"):
+            fleet._reap_orphans(tmp_path)
+
+
 @pytest.mark.skipif(sys.platform != "linux", reason="The subreaper exists on Linux only.")
 @pytest.mark.parametrize("starter", ["supervisor", "worker"])
 @pytest.mark.parametrize("proven", [True, False])
