@@ -738,7 +738,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
         ),
         tool_spec(
             "compute_exec",
-            "Run argv in a ready lease over SSH. Returns exit_code, stdout and stderr (capped).",
+            "Run argv in a lease over SSH. Returns exit_code, stdout and stderr (capped).",
             {
                 "lease": LEASE,
                 "argv": {"type": "array", "items": {"type": "string"}, "minItems": 1},
@@ -794,15 +794,15 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
         ),
         tool_spec(
             "compute_down",
-            "Copy the outputs, then end the lease. Unsaved work refuses without yes.",
-            {"lease": LEASE, "yes": {"type": "boolean"}, "verbose": VERBOSE},
+            "Copy the outputs and end the lease. Unsaved work needs yes.",
+            {"lease": LEASE, "yes": {"type": "boolean", "description": "Stop anyway."}, "verbose": VERBOSE},
             ("lease",),
             destructive,
             draft_hint(h_down, "env_stop"),
         ),
         tool_spec(
             "compute_checkpoint",
-            "Copy the declared outputs to the profile as a verified ZIP.",
+            "Copy the outputs to the profile as a verified ZIP.",
             {"lease": LEASE, "verbose": VERBOSE},
             ("lease",),
             destructive,
@@ -810,7 +810,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
         ),
         tool_spec(
             "compute_reap",
-            "Finish pending cleanup of one lease (on stdio without lease: of all).",
+            "Finish pending cleanup of one lease (stdio, no lease: of all).",
             {"lease": LEASE, "dry_run": {"type": "boolean"}, "verbose": VERBOSE},
             (),
             destructive,

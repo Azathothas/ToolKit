@@ -26,10 +26,7 @@ from .errors import BridgeError
 ADD_WAIT_S = 2700
 BAKE_S = 1800
 MAX_NUMBER = 9999
-STAYS = (
-    "This program cannot delete a configuration: it stays in your account until you delete it in the settings of the "
-    "service."
-)
+STAYS = "This program cannot delete a configuration: it stays until you delete it in the settings of the service."
 
 
 def number(name):

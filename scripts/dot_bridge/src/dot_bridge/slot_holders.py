@@ -27,8 +27,8 @@ def _profiles():
         return None
 
 
-def account_name(home):
-    """The name that the user gave the profile of these leases, which stands for its account."""
+def profile_name(home):
+    """The name that the user gave this profile."""
     return (_profiles() or {}).get(home) or "current"
 
 

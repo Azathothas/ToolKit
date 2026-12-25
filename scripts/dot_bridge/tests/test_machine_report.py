@@ -57,7 +57,7 @@ def test_the_visit_of_the_timer_observes_the_machine_and_ls_asks_nobody(machine,
     assert (seen["size"], seen["disk_used_percent"], seen["kernel"]) == ("8v32g100d", 50, "6.12.8")
     assert (seen["process_limit"], seen["process_percent"]) == (32_000, 0) and seen["observed_seconds_ago"] < 60
     assert row["compute"]["age_seconds"] < 60 and row["compute"]["expires_at"] and row["compute"]["lifetime"]
-    assert row["compute"]["condition"] == "running" and row["account"] == "current"
+    assert row["compute"]["condition"] == "running" and row["profile"] == "current"
     assert "warning" not in row["compute"]
 
 
@@ -166,7 +166,7 @@ def test_ls_is_a_table_for_a_person_and_json_for_a_program(machine, monkeypatch,
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True, raising=False)
     cli.main(argv)
     lines = capsys.readouterr().out.splitlines()
-    assert lines[0].split() == ["NAME", "STATE", "SIZE", "DISK", "PROCS", "AGE", "ENDS", "KERNEL", "ACCOUNT"]
+    assert lines[0].split() == ["NAME", "STATE", "SIZE", "DISK", "PROCS", "AGE", "ENDS", "KERNEL", "PROFILE"]
     assert lines[1].split()[:5] == ["dev", "running", "8v32g100d", "95%", "0%"] and "kept until turned off" in lines[1]
     assert "6.12.8" in lines[1] and any(line.startswith("dev: The disk is 95 percent full") for line in lines)
     cli.main([*argv, "--json"])

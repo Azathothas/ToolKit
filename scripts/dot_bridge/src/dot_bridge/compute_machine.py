@@ -175,7 +175,7 @@ def condition(row):
 
 # --- compute ls in a terminal -------------------------------------------------------------------------------
 
-COLUMNS = ("NAME", "STATE", "SIZE", "DISK", "PROCS", "AGE", "ENDS", "KERNEL", "ACCOUNT")
+COLUMNS = ("NAME", "STATE", "SIZE", "DISK", "PROCS", "AGE", "ENDS", "KERNEL", "PROFILE")
 
 
 def span(seconds):
@@ -205,7 +205,7 @@ def lease_row(row):
         dash if lease.get("age_seconds") is None else span(lease["age_seconds"]),
         ends,
         seen.get("kernel") or dash,
-        row.get("account") or dash,
+        row.get("profile") or dash,
     )
 
 

@@ -568,7 +568,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     # Tailnet requires a certified guest enrollment. Exec-tunnel remains reserved.
     routes = ("auto", "portal", "tailnet")
     lease_help = "The name or the handle of a compute lease."
-    raw_id_help = "Add the raw environment id, for tools that open their own connection to it."
+    raw_id_help = "Add the raw id of the container, for tools that open their own connection to it."
     up = compute_actions.add_parser(
         "up",
         parents=[deepcopy(sub_globals)],
@@ -591,9 +591,8 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     up.add_argument(
         "--add-configuration",
         action="store_true",
-        help="If no configuration is free, create one more and prepare its image, for at most 30 minutes. This "
-        "program cannot delete a configuration: it stays in your account until you delete it in the settings of the "
-        "service.",
+        help="If no configuration is free, create one more and prepare its image. Bridge limit (fixed): 30 minutes. "
+        "This program cannot delete a configuration: it stays until you delete it in the settings of the service.",
     )
     up.add_argument(
         "--net", choices=("passt", "podnet"), help="UML guest network (default: podnet, with automatic passt fallback)."
@@ -720,9 +719,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
             action.add_argument("--ttl", required=True, help="Requested lifetime from now, for example 90m.")
         if verb == "down":
             action.description = (
-                "Before it stops a machine, it looks there for uncommitted files, commits that no remote has, stashes "
-                "and files outside the declared outputs, for at most 45 seconds. It lists what would be lost and asks "
-                "in a terminal. Elsewhere it stops nothing without --yes then. A machine that has ended or does not "
+                "It first looks in the lease for uncommitted files, commits that no remote has, stashes and files "
+                "outside the declared outputs. Bridge limit (fixed): 45 seconds. It lists what would be lost and asks "
+                "in a terminal. Elsewhere it then stops nothing without --yes. A lease that has ended or does not "
                 "answer needs no --yes."
             )
             action.add_argument(
@@ -755,7 +754,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         choices=("enable", "disable", "status", "check"),
         help="check is what the scheduler runs.",
     )
-    autostart_parser.add_argument("--dry-run", action="store_true", help="Show the registration and change nothing.")
+    autostart_parser.add_argument("--dry-run", action="store_true", help="Show what would change and change nothing.")
     keep = compute_actions.add_parser(
         "keep",
         parents=[sub_globals],

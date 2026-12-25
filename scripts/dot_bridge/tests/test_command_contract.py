@@ -59,7 +59,7 @@ MACHINE = {
     "observed_at": TEXT,
     "observed_seconds_ago": int,
 }
-LS_ROW = {"kind": TEXT, "name": TEXT, "state": TEXT, "mode": TEXT, "account": TEXT, "compute": dict}
+LS_ROW = {"kind": TEXT, "name": TEXT, "state": TEXT, "mode": TEXT, "profile": TEXT, "compute": dict}
 FACTS = dict(
     cpus=4,
     memory_bytes=2**34,

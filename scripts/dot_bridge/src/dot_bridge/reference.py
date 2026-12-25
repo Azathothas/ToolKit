@@ -1884,7 +1884,7 @@ Use an installed OpenSSH client for the SSH steps.
    returned deadline. If the lease changed during observation, request status again.
    On a warning or short grant, checkpoint immediately and retrieve remaining files.
 5. Always run `dot_bridge compute down HANDLE --json` in cleanup, even after a failed command or interrupted setup
-   that returned a lease. While work exists only on the machine it stops nothing and lists it under `unsaved`: save
+   that returned a lease. While work exists only in the lease it stops nothing and lists it under `unsaved`: save
    it, or repeat the command with `--yes`. Direct cleanup reports `retirement.lease_absent`. A delayed or repeated cleanup can
    return `state=released` without that field. Confirm the handle is absent with
    `dot_bridge --profile PROFILE compute list --json` for the original profile. If cleanup is pending, keep the
@@ -1921,15 +1921,15 @@ configuration, starts the lease's own key-only SSH daemon and the bundled relay,
 readiness checks over the owner portal. Check `core_checks` for admission and `tool_checks` before
 running optional tools. R8 needs a current tick of the profile timer. The result includes the handle,
 the checks and a profile-qualified `next_argv`. Without --json a ready lease prints one READY line.
-NAME is optional, for a guest and for a plain machine: 1 to 63 lowercase letters, digits and hyphens with a letter
+NAME is optional, for a guest and for a plain container: 1 to 63 lowercase letters, digits and hyphens with a letter
 first. Every compute command takes it in place of the handle, and stock ssh takes `dev.dbr`. A name that another lease
 of the profile holds is refused with that lease.
 Each configuration holds one lease. Without `--config` a start takes the first configuration of the profile without
 one: `dot-bridge compute`, then `dot-bridge compute 2` and so on. If none is free, `--add-configuration` creates one
 more and prepares its image. The bridge cannot delete a configuration, so it never adds one without this option.
 A fault of the moment, such as a server error, a lost connection, WinError 10035 or a partial list of computers, is
-repeated on the same machine. Bridge limits (fixed): 5 tries of one step within about 30 seconds, 3 of the checks. The
-request for a machine is sent again only if it never reached the service, so one start never makes two machines.
+repeated on the same lease. Bridge limits (fixed): 5 tries of one step within about 30 seconds, 3 of the checks. The
+request for a container is sent again only if it never reached the service, so one start never makes two containers.
 Open a shell or run a command with `dot_bridge compute ssh HANDLE -- id -un`, or attach to tmux `main`
 with `dot_bridge compute attach HANDLE`. Each call proves the lease live first. A recent proof is used only
 when the service cannot be reached. Each call then starts a fresh OpenSSH process whose ProxyCommand is
@@ -1941,8 +1941,8 @@ that the new container has none, and frees the configuration. After a restart st
 checks passed again. The timer repeats a pass that failed, at first after about 2 minutes and then after longer waits.
 Bridge limit (fixed): 30 minutes. `compute up --resume` starts a pass at once. `compute down` also copies the outputs
 of a restarted lease that is not admitted again. A restart keeps /workspace, the SSH key and the lease. It ends running
-programs, background jobs and /dev/shm, and a guest starts again from its disk. If only the bridge's SSH server on a
-plain machine ended, the timer or `compute up --resume` starts it again on the same boot, host key and workspace.
+programs, background jobs and /dev/shm, and a guest starts again from its disk. If only the bridge's SSH server in a
+plain container ended, the timer or `compute up --resume` starts it again on the same boot, host key and workspace.
 `dot_bridge compute ssh-config` prints a `Host *.dbr` stanza for ssh_config. Its KnownHostsCommand,
 `dot_bridge compute known-host HANDLE.dbr`, prints the pinned key, so stock ssh, scp and rsync reach a
 lease as HANDLE.dbr without a known_hosts file. They get the same decision as `compute ssh`: nothing before
@@ -2059,8 +2059,8 @@ login. Port 22 on each tailnet address must present the enrolled node's Tailscal
 lease daemon listens on loopback and its port must be unreachable through either tailnet address.
 
 List profile-owned resources with `dot_bridge compute ls --offline`. In a terminal it prints a table of the leases:
-size, disk, processes, age, end, kernel and account. A program gets the JSON report. `machine` in ls and status is what
-the lease timer last saw, with its age, so ls asks no machine. Both warn above 90 percent of the disk and from 60
+size, disk, processes, age, end, kernel and profile. A program gets the JSON report. Size, disk, processes and
+kernel are what the lease timer last saw, with the age of that look, so ls opens no connection. Both warn above 90 percent of the disk and from 60
 percent of the process limit. For a compute draft, inspect
 its receipt and service deadline with `dot_bridge compute status HANDLE --json`.
 Use `compute extend HANDLE --ttl 90m` to request 90 minutes from now. The original allocation time stays fixed.
@@ -2084,11 +2084,11 @@ another copy within five minutes. Check the last tick in compute status. A faile
 `compute down HANDLE --skip-copy` ends it without one. An expired lease, or one that the service reports stopped for
 15 minutes, frees its configuration without a command. Before that `compute reap` keeps a stopped lease, and
 `compute down` stays pending: the timer copies the outputs if the container comes back.
-Use `dot_bridge compute down HANDLE --json` to checkpoint and retire a running draft. It first looks on the machine for
+Use `dot_bridge compute down HANDLE --json` to checkpoint and retire a running draft. It first looks in the lease for
 uncommitted files, commits that no remote has, stashes and files outside the declared outputs, in /workspace and in the
 home directory without its hidden folders. Bridge limit (fixed): 45 seconds. It lists what would be lost and asks in a
 terminal. Without a terminal it then stops nothing and returns the list under `unsaved`, unless you give `--yes`.
-A machine that ended, was replaced or does not answer needs no `--yes`. Files that Git ignores are not listed.
+A lease that ended, was replaced or does not answer needs no `--yes`. Files that Git ignores are not listed.
 Progress goes to stderr. After an acknowledged discard, the command polls the original lease
 for up to six minutes for deletion and by-ID absence. A pending result includes the cause and recovery command.
 Use `dot_bridge compute reap HANDLE --dry-run` to inspect pending cleanup, then
