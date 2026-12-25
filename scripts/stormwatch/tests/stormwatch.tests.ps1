@@ -224,6 +224,48 @@ try {
 }
 finally { Remove-Item -LiteralPath $rep -Force; foreach ($p in $a, $b) { if (-not $p.HasExited) { $p.Kill() } } }
 
+# A shell whose command is stopped exits by itself. It was stopped too, and counts.
+$shells = @(1..4 | ForEach-Object {
+        $psi = New-Object Diagnostics.ProcessStartInfo 'powershell.exe', "-NoProfile -Command $ping -n 40 127.0.0.1"
+        $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true
+        [Diagnostics.Process]::Start($psi)
+    })
+$rep = [IO.Path]::GetTempFileName()
+$pings = @()
+try {
+    $ids = @($shells | ForEach-Object { $_.Id })
+    $until = (Get-Date).AddSeconds(10)
+    do {
+        Start-Sleep -Milliseconds 200
+        $rows = @(Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -in $ids -or $_.ParentProcessId -in $ids })
+    } until (@($rows | Where-Object { $_.Name -eq 'PING.EXE' }).Count -eq 4 -or (Get-Date) -gt $until)
+    $pings = @($rows | Where-Object { $_.Name -eq 'PING.EXE' } | ForEach-Object { [Diagnostics.Process]::GetProcessById($_.ProcessId) })
+    foreach ($x in $pings) { $null = $x.Handle }
+    $script:logged = @(); $script:alerts = @()
+    & {
+        # The first two through the automatic kill, the others through mitigate, child first.
+        $table = New-Snap $rows
+        $script:group = [pscustomobject]@{ CommandLine = 'cmd'; Procs = @($ids[0..1] | ForEach-Object { $table[$_] }); Kill = @($ids[0..1]) }
+        $script:targets = @($rows | Where-Object { $_.ProcessId -in $ids[2..3] -or $_.ParentProcessId -in $ids[2..3] } | Sort-Object { $_.Name -ne 'PING.EXE' } |
+                ForEach-Object { [pscustomobject]@{ pid = $_.ProcessId; name = $_.Name; commandLine = 'x'; verdict = 'SAFE'; created = $_.CreationDate } })
+        Set-Content -LiteralPath $rep -Value '{ "findings": [] }' -Encoding UTF8
+        function Get-Snap { $table }
+        function Get-MsysTable { @{} }
+        function Find-OrphanLoops { $script:group }
+        function Test-Cooldown { $false }
+        function Write-StormLog([string]$Message) { $script:logged += $Message }
+        function Send-Alert($Title) { $script:alerts += $Title }
+        function Invoke-Verify { [pscustomobject]@{ findings = @([pscustomobject]@{ kind = 'leak'; verdict = 'SAFE TO KILL'; index = 1; targets = $targets }) } }
+        $script:Cfg.AutoKillOrphans = $true
+        try { Invoke-OrphanCheck } finally { $script:Cfg.AutoKillOrphans = $false }
+        $script:mit = Invoke-Mitigate $rep
+    }
+    Assert-Case 'auto-kill: shells that end with their command count' ($alerts -join ';' -eq 'Killed 2 leaked loops') "$($logged -join ';') / $($alerts -join ';')"
+    Assert-Case 'mitigate: shells that end with their command count' (@($mit.killed).Count -eq $targets.Count -and -not @($mit.skipped).Count) "killed=$(@($mit.killed).Count) skipped=$(@($mit.skipped | ForEach-Object { "$($_.name) $($_.reason)" }) -join ',')"
+    Assert-Case 'stops: a whole tree is gone' ($pings.Count -eq 4 -and -not @($shells + $pings | Where-Object { -not $_.WaitForExit(3000) }).Count)
+}
+finally { Remove-Item -LiteralPath $rep -Force; foreach ($x in $shells + $pings) { if (-not $x.HasExited) { $x.Kill() } } }
+
 # --- the commands, each through its own process
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ('stormwatch-tests-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $tmp | Out-Null

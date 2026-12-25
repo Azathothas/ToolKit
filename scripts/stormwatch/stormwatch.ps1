@@ -743,33 +743,49 @@ function Test-KillAllowed([string]$Verdict, [bool]$Owned, [bool]$Orphaned) {
     $Verdict -eq 'SAFE' -or ($Owned -and $Verdict -eq 'OWNED') -or ($Orphaned -and $Verdict -eq 'ORPHANED')
 }
 
-# Pin every identity before descending. A late child can be attributed
-# only within the verified lifetime of a parent that we actually stopped.
-function Stop-RecordedTree($Snap, [int]$ProcessId, $Created, $Gone) {
-    if (-not $Created -or $Gone.ContainsKey($ProcessId)) { return }
-    $p = $null
+# Ends the recorded processes and their trees. Every one is pinned before the first ends: a
+# shell whose command is stopped exits by itself, and that is this stop too. $Gone gets each
+# pinned process that ended, with its verified lifetime, so a late child can be attributed.
+function Stop-RecordedTree($Snap, [object[]]$Roots, $Gone) {
+    $pinned = @{}
+    $order = New-Object System.Collections.Generic.List[int]
+    $queue = New-Object System.Collections.Generic.Queue[object]
+    foreach ($row in $Roots) { $queue.Enqueue($row) }
     try {
-        $p = [Diagnostics.Process]::GetProcessById($ProcessId)
-        $null = $p.Handle
-        $start = $p.StartTime.ToUniversalTime()
-        if ($p.HasExited -or [math]::Abs(($start - ([datetime]$Created).ToUniversalTime()).Ticks) -ge 10) { return }
-        foreach ($child in $Snap.Values) {
-            if ($child.ParentProcessId -eq $ProcessId -and $child.CreationDate -and
-                $child.CreationDate.ToUniversalTime() -gt $start -and -not $p.HasExited) {
-                $null = Stop-RecordedTree $Snap $child.ProcessId $child.CreationDate $Gone
+        while ($queue.Count) {
+            $row = $queue.Dequeue()
+            $id = [int]$row.ProcessId
+            if (-not $row.CreationDate -or $pinned.ContainsKey($id) -or $Gone.ContainsKey($id)) { continue }
+            $p = $null; $start = $null
+            try {
+                $p = [Diagnostics.Process]::GetProcessById($id)
+                $null = $p.Handle
+                $born = $p.StartTime.ToUniversalTime()
+                if (-not $p.HasExited -and [math]::Abs(($born - ([datetime]$row.CreationDate).ToUniversalTime()).Ticks) -lt 10) { $start = $born }
+            }
+            catch [ArgumentException] { $null = $_ }
+            catch [InvalidOperationException] { $null = $_ }
+            catch [ComponentModel.Win32Exception] { $null = $_ }
+            if (-not $start) { if ($p) { $p.Dispose() }; continue }
+            $pinned[$id] = @{ Process = $p; Start = $start }
+            $order.Add($id)
+            foreach ($child in $Snap.Values) {
+                if ($child.ParentProcessId -eq $id -and $child.CreationDate -and
+                    $child.CreationDate.ToUniversalTime() -gt $start) { $queue.Enqueue($child) }
             }
         }
-        if ($p.HasExited) { return }
-        $p.Kill()
-        if ($p.WaitForExit(1000)) {
-            $Gone[$ProcessId] = @{ Start = $start; End = $p.ExitTime.ToUniversalTime() }
+        # Parents first: a stopped parent cannot start another child.
+        foreach ($id in $order) {
+            try { $pinned[$id].Process.Kill() }
+            catch [InvalidOperationException] { $null = $_ }
+            catch [ComponentModel.Win32Exception] { $null = $_ }
         }
-        return $true
+        foreach ($id in $order) {
+            $p = $pinned[$id].Process
+            if ($p.WaitForExit(1000)) { $Gone[$id] = @{ Start = $pinned[$id].Start; End = $p.ExitTime.ToUniversalTime() } }
+        }
     }
-    catch [ArgumentException] { return }
-    catch [InvalidOperationException] { return }
-    catch [ComponentModel.Win32Exception] { return }
-    finally { if ($p) { $p.Dispose() } }
+    finally { foreach ($x in $pinned.Values) { $x.Process.Dispose() } }
 }
 
 # Why a process that was to be stopped was left alone.
@@ -803,6 +819,7 @@ function Invoke-Mitigate([string]$Path) {
     $skipped = New-Object System.Collections.Generic.List[object]
     $done = @{}
     $gone = @{}
+    $chosen = New-Object System.Collections.Generic.List[object]
     $snap = Get-Snap
     foreach ($fd in $before.findings) {
         foreach ($t in $fd.targets) {
@@ -810,14 +827,17 @@ function Invoke-Mitigate([string]$Path) {
             $done[[int]$t.pid] = $true
             $go = Test-KillAllowed $t.verdict $script:KillOwned $script:KillOrphaned
             if (-not $go) { if ($t.verdict -in 'OWNED', 'ORPHANED') { $left.Add($t) }; continue }
-            # In $gone already: it went with the tree of an earlier target.
-            if ((Stop-RecordedTree $snap $t.pid $t.created $gone) -or $gone.ContainsKey([int]$t.pid)) { $killed.Add($t) }
-            else { $skipped.Add([pscustomobject]@{ pid = [int]$t.pid; name = $t.name; reason = (Get-SkipReason $t.pid $t.created) }) }
+            $chosen.Add($t)
         }
         if ($fd.kind -eq 'trace' -and $fd.verdict -eq 'STILL PRESENT') {
             $src = @($doc.findings)[$fd.index - 1]
             foreach ($s in @($src.sessions)) { & logman.exe stop $s -ets 2>&1 | Out-Null; $killed.Add([pscustomobject]@{ pid = 0; name = $s; verdict = 'trace' }) }
         }
+    }
+    Stop-RecordedTree $snap @($chosen | ForEach-Object { [pscustomobject]@{ ProcessId = $_.pid; CreationDate = $_.created } }) $gone
+    foreach ($t in $chosen) {
+        if ($gone.ContainsKey([int]$t.pid)) { $killed.Add($t) }
+        else { $skipped.Add([pscustomobject]@{ pid = [int]$t.pid; name = $t.name; reason = (Get-SkipReason $t.pid $t.created) }) }
     }
     # Retain the three sweeps for children forked during cleanup.
     foreach ($round in 1..3) {
@@ -825,8 +845,9 @@ function Invoke-Mitigate([string]$Path) {
         $snapNow = Get-Snap
         $strays = @($snapNow.Values | Where-Object { Test-LateChild $_ $gone })
         if (-not $strays.Count) { break }
+        Stop-RecordedTree $snapNow $strays $gone
         foreach ($p in $strays) {
-            if (-not (Stop-RecordedTree $snapNow $p.ProcessId $p.CreationDate $gone)) { continue }
+            if (-not $gone.ContainsKey([int]$p.ProcessId)) { continue }
             $killed.Add([pscustomobject]@{ pid = [int]$p.ProcessId; created = $p.CreationDate; name = $p.Name; verdict = "child of a killed process (round $round)"; commandLine = $p.CommandLine })
         }
     }
@@ -857,7 +878,7 @@ function Invoke-OrphanCheck {
         $sig = 'orphan-' + (Get-Signature $g.CommandLine)
         if ($script:Cfg.AutoKillOrphans) {
             $gone = @{}
-            foreach ($k in $g.Kill) { $null = Stop-RecordedTree $snap $k $snap[$k].CreationDate $gone }
+            Stop-RecordedTree $snap @($g.Kill | ForEach-Object { $snap[$_] }) $gone
             $ended = @($g.Procs | Where-Object { $gone.ContainsKey([int]$_.ProcessId) }).Count
             $why = @($g.Procs | Where-Object { -not $gone.ContainsKey([int]$_.ProcessId) } |
                     ForEach-Object { [pscustomobject]@{ Id = $_.ProcessId; Reason = Get-SkipReason $_.ProcessId $_.CreationDate } })
@@ -946,7 +967,9 @@ function Stop-Watchdogs {
         # A relative path belongs to a folder this process cannot know.
         $full = if ($file -match '^(?:[A-Za-z]:[\\/]|\\\\)') { [IO.Path]::GetFullPath($file) } else { $file }
         if ($full -ne $own) { Write-Output "skipped pid $($row.ProcessId): it runs $file, not this installation"; continue }
-        if (-not (Stop-RecordedTree @{} $row.ProcessId $row.CreationDate @{})) {
+        $gone = @{}
+        Stop-RecordedTree @{} @($row) $gone
+        if (-not $gone.ContainsKey([int]$row.ProcessId)) {
             Write-Output "skipped pid $($row.ProcessId): $(Get-SkipReason $row.ProcessId $row.CreationDate)"
         }
     }
