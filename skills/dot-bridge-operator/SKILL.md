@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=3ccea092ac89298073d30f1e512d469344cdfba00d01c71cd3eb0428cc8c565e -->
+<!-- bridge-sha256: PinnedSha256=2dd15c763f2e620e24f988eec2f44100d64d00422ff1aa08d4bb13508d9f4146 -->
 
 # dot-bridge-operator
 
@@ -275,7 +275,8 @@ Repeat with the displayed `--confirm CODE` to remove that list. A change to a ca
 Use `post-install --no-agents-md` or `setup-profile --no-agents-md` to remove the managed block and remember the choice.
 Resolve conflicts separately if you edited the block. The skills remain installed.
 
-After sign-in, `post-install` can offer a recognized cloud update. Review custom changes manually.
+After sign-in, `post-install` can offer a cloud update. The setup of an older release works without it.
+Review custom changes manually.
 For a guarded update use `dot_bridge cloudenv update --if-release REVISION`.
 Use the `upgrade_revision` from `cloudenv verify --json`. Verify again if the configuration changes.
 
@@ -2139,6 +2140,7 @@ An unsupported path returns 404. Reinitialize an expired MCP session. Honor retr
 | `GET` | `codex-cloud-backend.chatgpt.com/v1/environment-configs/{id}/vpn` | `cloud_vpn.py` |
 | `POST` | `codex-cloud-backend.chatgpt.com/v1/environment-configs/{id}/vpn` | `cloud_vpn.py` |
 | `PATCH` | `codex-cloud-backend.chatgpt.com/v1/environment-configs/{id}/drafts/{id}` | `cloud_vpn.py` |
+| `DELETE` | `codex-cloud-backend.chatgpt.com/v1/environment-configs/{id}` | `cloud_slots.py` |
 | `POST` | `api.tailscale.com/api/v2/oauth/token` | `tailnet_worker.py` |
 | `GET` | `api.tailscale.com/api/v2/tailnet/-/acl` | `tailnet_worker.py` |
 | `POST` | `api.tailscale.com/api/v2/tailnet/-/acl/validate` | `tailnet_worker.py` |
@@ -2634,7 +2636,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/cloud-pool.json` | `Workers and cloud` | `cloud_worker_env` | `Numbered configurations that this profile made` |
 | `D/cloud-readiness.json` | `Workers and cloud` | `capability_cache` | `Last known configuration readiness` |
 | `D/cloud-snapshot.pending` | `Workers and cloud` | `cloud_worker_env` | `Build marker` |
-| `D/cloud-snapshot.{sha16}.pending` | `Workers and cloud` | `cloud_worker_env` | `Build marker of compute's own configuration (one per name; recovered by the timer and env gc)` |
+| `D/cloud-snapshot.{sha16}.pending` | `Workers and cloud` | `cloud_worker_env` | `Build marker of a compute or numbered configuration (one per name; recovered by the timer and env gc)` |
 | `D/cloud_worker_env.json` | `Workers and cloud` | `cloud_worker_env` | `Saved selection` |
 | `D/compute-ssh/connections-off` | `Workers and cloud` | `compute_switch` | `Present while connections are off` |
 | `D/compute-ssh/names.conf` | `Workers and cloud` | `compute_session` | `Lease names for compute ssh-config` |
@@ -2655,6 +2657,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/env/compute-configuration.lock` | `Workers and cloud` | `compute_configurations` | `One added configuration at a time` |
 | `D/env/env-{handle}.lock` | `Workers and cloud` | `env_access` | `Standalone startup and cleanup mutex` |
 | `D/env/env-{handle}.owner` | `Workers and cloud` | `env_access` | `Local stdio lease ownership lock` |
+| `D/env/env-{handle}.stop` | `Workers and cloud` | `env_access` | `A stop that met another operation of the lease` |
 | `D/env/env-{handle}.work` | `Workers and cloud` | `compute_record` | `What the holder of a lease mutex does now` |
 | `D/env/env-{handle}.{state\|rendezvous\|tunnel0-7}.lock` | `Workers and cloud` | `env_access` | `Short lease mutexes for logins` |
 | `D/env/leases.json` | `Workers and cloud` | `env_access` | `Private handles, lifecycle and cleanup confirmations` |

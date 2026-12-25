@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close Dot workers or opt-in Codex workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=3f11bcae0d3f599ba71dea2da3a1a3efd5248eb7aa72f880575b3b134ed9e8ea -->
+<!-- bridge-sha256: PinnedSha256=aca37ccb26f53641748744216b5f3f5e5796139f5d00336327d033b430fe1e7d -->
 
 # dot-bridge
 
@@ -356,7 +356,7 @@ agent_list()
 | Machine | Check `cw-session-start --status` on the named worker. The base runs as `agent` without sudo. Use `uv` or install packages in a virtual environment. |
 | Configuration | The operator's cloud worker provides `cw-session-start`, `rootbox`, `/workspace/AGENTS.md` and skills in `~/.agents/skills`. Check `settings.confirmed.*.environment_config`. Check `source` and `fallback`. An unavailable explicit selection blocks admission. |
 | Direct commands | If the fork is busy, try `dot_bridge env start --draft` on the operator host. Check the returned handle and stop it with `dot_bridge env stop --worker HANDLE`. |
-| First turn | Allow 50 to 201 s for provisioning. Stale content can block admission. Run `dot_bridge cloudenv update`. Run `dot_bridge cloudenv verify` before retrying. |
+| First turn | Allow 50 to 201 s for provisioning. A setup of an unknown version blocks admission. Run `dot_bridge cloudenv update`. Run `dot_bridge cloudenv verify` before retrying. |
 | Writes | With `allow_writes=false`, the whole file system stays read-only, including `/workspace`, `/tmp` and `~`. Use `allow_writes=true` for builds. Check `environment_config.thread_sandbox` for `workspace_write` or a refusal. |
 | Lost writes | If `/workspace` becomes read-only, the worker ends with `WRITE_ACCESS_LOST`. Check `write_access_lost`. Close the worker. Spawn again. |
 | Network | On by default through the proxy. `network=false` uses the offline configuration with networking disabled and a blank installer by default. Overrides can add setup and skills. The server creates it on first use and refuses to run if verification fails. The bridge verifies the disabled network policy at fork time. Check the guest environment for inherited variables. Keep credentials private. File transfers use the platform control service. The bridge does not independently measure egress on each run. `connecting` means the container is still starting. |
