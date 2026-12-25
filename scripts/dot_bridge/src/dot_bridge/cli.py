@@ -361,7 +361,19 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
 
     remote = _add("remote-mcp", "Print a loopback gateway, reverse SSH tunnel and remote Codex setup.")
     remote.add_argument(
-        "target", nargs="?", default="tailnet-host", help="SSH destination [user@]host (default tailnet-host)."
+        "target", nargs="?", default="tailnet-host", help="SSH destination [user@]host[:port] (default tailnet-host)."
+    )
+    remote.add_argument("--ssh-config", metavar="FILE", help="OpenSSH client configuration file for this machine.")
+    remote.add_argument("--ssh-port", type=int, help="SSH port of the machine.")
+    remote.add_argument(
+        "--ssh-option",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="OpenSSH option, repeatable. Options that start a program work only from --ssh-config.",
+    )
+    remote.add_argument(
+        "--connect-timeout", type=int, metavar="SECONDS", help="SSH connect timeout (default 60 for the tunnel)."
     )
     remote.add_argument("--port", type=int, help="Free loopback port (default: first available from 18441).")
     remote.add_argument("--prepare", action="store_true", help="Create or reuse the dedicated local token.")
@@ -2662,7 +2674,16 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "remote-mcp":
             from .remote_mcp import instructions, plan
 
-            data = plan(pctx.codex_home, args.target, args.port, prepare=args.prepare)
+            data = plan(
+                pctx.codex_home,
+                args.target,
+                args.port,
+                prepare=args.prepare,
+                ssh_config=args.ssh_config,
+                ssh_port=args.ssh_port,
+                ssh_options=args.ssh_option,
+                connect_timeout=args.connect_timeout,
+            )
             _emit(data if args.as_json else instructions(data), as_json=args.as_json)
             return 0
 

@@ -420,6 +420,8 @@ Check for local edits before replacement. Reconnect and compare tools/list.
 
 Run `dot_bridge remote-mcp operator@host` to print a plan. Review the host and port.
 Follow its preparation, loopback server, transfer and reverse SSH tunnel steps on the operator PC.
+Use `HOST:PORT` or `--ssh-port` for another SSH port, `--ssh-config FILE` for a separate client configuration and
+`--ssh-option KEY=VALUE` for one option. Raise `--connect-timeout` for a machine that answers slowly.
 
 Updates keep Claude tool sets and refresh shared skills once.
 Unattended updates stop for edited skills.
