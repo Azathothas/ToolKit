@@ -373,17 +373,18 @@ if verb == 'end':
     words = [text(f) for f in (home + '/seed/rw/state', home + '/seed/rw/end') if os.path.exists(f) and os.path.getmtime(f) > since]
     said, last = (words or [''])[0].partition('\n')[0].removeprefix('state=').strip(), lines(run + '/console', 16000)
     notes = [x for x in last if re.match(r'(\[ *[\d.]+\] *)?um: ', x) or 'Kernel panic' in x]
+    panic = [x for x in notes if 'Kernel panic' in x]                 # what comes after it is only where
     cause = (why or ({'reboot': 'the guest rebooted', 'poweroff': 'the guest powered itself off', 'halt': 'the guest powered itself off'}.get(said))
              or {10: 'the guest rebooted',
-                 11: 'the guest kernel panicked. The guest was started again',
-                 12: 'the guest kernel lost one of its processes on the host. The guest was started again',
-                 13: 'a processor of the guest stood still for a minute. The guest was started again',
-                 14: 'this host refuses what the guest kernel needs. The next start tries another kernel',
-                 15: 'the host has too few processes or too little memory left for the guest. It is started again, later each time'}.get(code)
+                 11: 'the guest kernel panicked, and the guest was started again',
+                 12: 'the guest kernel lost one of its processes on the host, and the guest was started again',
+                 13: 'a processor of the guest stood still for a minute, and the guest was started again',
+                 14: 'this host refuses what the guest kernel needs, so the next start tries another kernel',
+                 15: 'the host has too few processes or too little memory left, so the guest is tried again, later each time'}.get(code)
              or ('the guest kernel ended itself: it lost a host thread' if notes and 'the guest ends' in notes[-1] else None)
              or (f'the guest kernel was ended by signal {code - 128}' if code > 128 else f'the guest kernel ended with exit {code}'))
     row = {'at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now)), 'lived_s': max(0, int(now) - begun), 'exit': code, 'cause': cause[:300],
-           'console': (notes or last or [''])[-1][:300], 'evidence': os.path.basename(evidence)}
+           'console': (panic or notes or last or [''])[-1][:300], 'evidence': os.path.basename(evidence)}
     path = home + '/ends.jsonl'; kept = text(path, 40000).splitlines()[-19:]
     with open(path + '.new', 'w') as f: f.write('\n'.join([*kept, json.dumps(row)]) + '\n')
     os.replace(path + '.new', path); print(row['at'], 'ended after', row['lived_s'], 's:', cause)
@@ -454,6 +455,7 @@ rejoin() {                                                          # PID: the n
   rejoined=$SECONDS; echo "$(date -u +%FT%TZ) the network program ended: it is started again, and the guest goes on"
   lives record "$W/ends/$(date -u +%Y%m%dT%H%M%SZ).txt" "the network program ended" || true
   network || return 1
+  ( umask 022; echo "$(date +%s) $(cat "$R"/passt.pid)" > "$W"/seed/router.new ); mv "$W"/seed/router.new "$W"/seed/router      # the guest looks at it each second
   until answers; do [ -d "/proc/$1" ] && [ ! -e "$R"/stop ] && [ $((SECONDS - rejoined)) -lt "$JOIN" ] || return 1; sleep "$LOOK"; done
   echo "$(date -u +%FT%TZ) the guest has its network again after $((SECONDS - rejoined)) s"
 }

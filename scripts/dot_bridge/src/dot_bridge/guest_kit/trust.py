@@ -141,21 +141,22 @@ def install(path, data):
     return True
 
 
-# The guest's link ends at the router outside. When the router starts again, the kernel's driver only says that the
-# other end is gone, and stays without a network until the link goes down and up. Nothing is done while it is there.
+# The guest's link ends at the router outside. When the router starts again, the guest stays without a network until the
+# link goes down and up, and with vec=0 its kernel does not even say that the other end is gone. So the installer writes
+# a file into the seed when the new router serves (rejoin in setup.sh), and this looks at it each second.
 LINK_PROGRAM = b"""#!/bin/bash
-link=eth0 gate=192.168.127.1
-exec 3< <(exec dmesg --follow-new --notime)
+link=eth0 seed=/run/dot-bridge-seed router=
+mkdir -p "$seed"
+mountpoint -q "$seed" || mount -t hostfs -o ro,/seed none "$seed" || exit 1
+look() { read -r router 2>/dev/null < "$seed/router"; }
+look; seen=$router
+exec 3<> <(:)
 while :; do
-  : 2>/dev/null > "/dev/udp/$gate/9"  # Something has to be sent before the driver notices.
-  rc=0  # Kept by hand: a loop whose body never ran ends with 0, whatever `read` said.
-  while read -r -t 5 line <&3 || { rc=$?; false; }; do
-    case $line in *"$link: sendmmsg err=-32"*) ;; *) continue ;; esac
-    ip link set "$link" down
-    until ip link set "$link" up; do sleep 1; done
-    while read -r -t 1 line <&3; do :; done  # Said about the old end.
-  done
-  [ $rc -gt 128 ] || exit 1  # Not the time limit: dmesg ended.
+  read -r -t 1 -u 3  # One second, without a program for it.
+  look; [ "$router" != "$seen" ] || continue
+  ip link set "$link" down
+  until ip link set "$link" up; do sleep 1; done
+  seen=$router
 done
 """
 LINK_UNIT = b"""[Unit]

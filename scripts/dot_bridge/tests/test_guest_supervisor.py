@@ -158,7 +158,9 @@ for p in $(cat "$R"/routers); do [ ! -d /proc/$p ] || echo "left $p"; done
 """
     code, said = bash(vm, body, timeout=30)
     assert code == 0 and "it is started again, and the guest goes on" in said and "has its network again" in said, said
-    assert len((vm / "run/routers").read_text().split()) == 2 and "left" not in said
+    routers = (vm / "run/routers").read_text().split()
+    assert len(routers) == 2 and "left" not in said
+    assert (vm / "seed/router").read_text().split()[1] == routers[1]  # So the guest hears of it (trust.LINK_PROGRAM).
     assert (vm / "still").read_text().strip() and (vm / "router-runs").read_text().strip()
     assert not (vm / "ends.jsonl").exists()
 
@@ -202,13 +204,45 @@ for p in $all; do [ ! -d /proc/$p ] || echo "left $p"; done
     assert code == 0 and "stopped" in said and "left" not in said, said
 
 
-def test_the_kernel_gets_the_arguments_of_the_kit(vm):
-    """uml_patch=0 until the pinned kernel is repaired: from the kit through the installer's settings to the kernel."""
-    (vm / "conf").write_text((vm / "conf").read_text().replace("extra=", "extra=" + guest_up.KERNEL_ARGUMENTS))
-    standins = STANDINS.replace('exec "$W"/bin/linux 300', 'echo "$@" > "$W"/kernel; exec "$W"/bin/linux 300')
-    code, said = bash(vm, "\nmachine || true\n", timeout=25, standins=standins)
+KERNEL_LINE = STANDINS.replace('exec "$W"/bin/linux 300', 'printf "%s\\n" "$@" > "$W"/kernel; exec "$W"/bin/linux 300')
+
+
+@pytest.mark.parametrize("disk", ["", "colab"], ids=["a new disk", "a disk of before"])
+@pytest.mark.parametrize("kernel", ["7.4", "older"])
+def test_the_kernel_gets_the_words_that_it_and_the_disk_know(vm, kernel, disk):
+    """A machine keeps its disk when its kernel moves on, and the kernels for a refusing host are older ones."""
+    (vm / "conf").write_text((vm / "conf").read_text().replace("extra=", "extra=uml_patch=0"))
+    body = f"""
+named_shares() {{ {"true" if kernel == "7.4" else "false"}; }}; image_prefix() {{ {f"echo {disk}" if disk else ":"}; }}
+mkdir -p "$W"/share/drive "$W"/share/content; seeded; machine || true
+"""
+    code, said = bash(vm, body, timeout=25, standins=KERNEL_LINE)
     assert code == 0, said
-    assert guest_up.KERNEL_ARGUMENTS in (vm / "kernel").read_text().split()
+    words = (vm / "kernel").read_text().split()
+    share = (vm / "share").resolve()
+    named = {f"hostfs.{name}={share}/{name}" for name in ("seed", "content", "drive")}
+    before = {"root=/dev/ubda", "sysctl.net.ipv4.ip_forward=1", "sysctl.vm.dirty_bytes=209715200"}
+    assert "uml_patch=0" in words and not any(w.startswith("shmem_enabled") for w in words)
+    assert next(w for w in words if w.startswith("vec0:")).endswith(",vec=0")
+    assert named <= set(words) if kernel == "7.4" else f"hostfs={vm}/share" in words and not named & set(words)
+    assert ("GLIBC_TUNABLES=glibc.pthread.rseq=0" in words) is (kernel == "older")
+    assert before <= set(words) if disk or kernel == "older" else not before & set(words)
+    assert ("colab.seed=/seed" in words) is bool(disk)
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_the_kernel_itself_says_whether_it_shares_folders_by_name(vm, known):
+    (vm / "bin/linux").write_text(f"#!/bin/sh\necho '  hostfs.{'<name>' if known else 'x'}=<dir>'\n")
+    assert bash(vm, "\nnamed_shares && echo named || echo old\n")[1].strip() == ("named" if known else "old")
+
+
+@pytest.mark.parametrize("files, prefix", [("podos-firstboot README", "podos"), ("README", ""), (None, "")])
+def test_a_disk_says_by_its_programs_which_seed_it_takes(vm, files, prefix):
+    listing = "\n".join(f"/1/100755/0/0/{name}/1/" for name in (files or "").split())
+    code, said = bash(
+        vm, f"\ndebugfs() {{ echo '{listing}'; return {int(files is None)}; }}\necho \"[$(image_prefix)]\"\n"
+    )
+    assert code == 0 and said.strip() == f"[{prefix}]"
 
 
 def test_a_router_that_does_not_start_is_named_and_is_no_fault_of_the_kernel(vm):
@@ -286,6 +320,14 @@ def test_an_answer_is_the_banner_of_sshd(vm, reply, alive):
     [
         ('echo "um: the host has ended process 26 (no memory left?): the guest ends"; exit 1', "lost a host thread"),
         ('echo poweroff > "$W"/seed/rw/end; exit 0', "powered itself off"),
+        ('printf "state=poweroff\\ntime=1\\n" > "$W"/seed/rw/state; exit 0', "powered itself off"),
+        ('printf "state=running\\ntime=1\\n" > "$W"/seed/rw/state; exit 10', "the guest rebooted"),
+        ("exit 11", "the guest kernel panicked"),
+        ('echo "um: CPU 1: a process is lost"; exit 12', "lost one of its processes on the host"),
+        ("exit 13", "stood still for a minute"),
+        ('echo "um: host: memfd_create is refused"; exit 14', "this host refuses what the guest kernel needs"),
+        ('echo "um: host: 3 processes are left"; exit 15', "too few processes or too little memory"),
+        ("exit 1", "the guest kernel ended with exit 1"),
         ("kill -SEGV $BASHPID", "ended by signal 11"),
     ],
 )
@@ -304,6 +346,54 @@ run
     assert set(seen) == {"at", "lived_s", "cause", "console", "evidence"}
     if "host thread" in cause:
         assert first["console"].startswith("um: ") and (vm / "ends" / first["evidence"]).is_file()
+
+
+@pytest.mark.parametrize(
+    "code, state, lives",
+    # A reboot starts again at once, a power-off and a host that refuses this kernel do not, the rest waits longer.
+    [(0, "reboot", 4), (10, "reboot", 4), (0, "poweroff", 1), (0, "halt", 1), (14, "", 1), (11, "", 3), (15, "", 3)],
+)
+def test_each_exit_code_of_the_kernel_has_its_own_answer(vm, code, state, lives):
+    say = f'printf "state={state}\\n" > "$W"/seed/rw/state;' if state else ""
+    body = f"""
+room() {{ :; }}; short() {{ :; }}; enough() {{ :; }}
+sleep() {{ command sleep 0.1; }}
+user() {{ case "$*" in
+  */bin/passt*) exec bash "$W"/router ;;
+  */bin/linux*) echo x >> "$W"/lives; [ "$(wc -l < "$W"/lives)" -lt {lives} ] || touch "$R"/stop; {say}
+    echo "um: host: a reason"; exit {code} ;; esac; }}
+run; [ ! -e "$R"/off ] || echo "it is off"; cat "$R"/host 2>/dev/null
+"""
+    done, said = bash(vm, body, timeout=40)
+    assert done == 0 and len((vm / "lives").read_text().split()) == lives, said
+    assert ("it is off" in said) is (state in ("poweroff", "halt")) and ("um: host: a reason" in said) is (code == 14)
+
+
+def test_the_word_of_the_life_before_says_nothing_about_this_one(vm):
+    """The image reads the old file to tell how the life before ended, so it stays there at a start."""
+    (vm / "seed/rw/state").write_text("state=poweroff\ntime=1\n")
+    body = """
+room() { :; }; short() { :; }; enough() { :; }
+user() { case "$*" in */bin/passt*) exec bash "$W"/router ;; */bin/linux*) sleep 1; exit 11 ;; esac; }
+(sleep 4; touch "$R"/stop) &
+run; [ -e "$R"/off ] || echo "it goes on"
+"""
+    code, said = bash(vm, body, timeout=30)
+    assert code == 0 and "it goes on" in said, said
+    assert "panicked" in ends(vm)[0]["cause"]
+
+
+@pytest.mark.parametrize("state, ended", [("running", True), ("starting", False)])
+def test_a_guest_that_starts_slowly_gets_the_time_of_a_first_sign(vm, state, ended):
+    """rw/state is written each second while the guest starts, and a busy disk can still make it late."""
+    standins = STANDINS.replace("FIRST=3", "FIRST=20")
+    body = f"""
+(sleep 1; echo state={state} > "$W"/seed/rw/state; sleep 7; [ ! -d "/proc/$(cat "$R"/linux.pid)" ] || echo "it goes on"
+ touch "$R"/stop; kill -KILL "$(cat "$R"/linux.pid)" 2>/dev/null) &
+lives() {{ false; }}; machine || true; wait
+"""
+    code, said = bash(vm, body, timeout=40, standins=standins)
+    assert code == 0 and ("it goes on" in said) is not ended, said
 
 
 def test_a_supervisor_that_was_ended_from_outside_is_noted_by_the_next_one(vm):

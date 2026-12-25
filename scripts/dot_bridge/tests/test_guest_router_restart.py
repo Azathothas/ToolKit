@@ -21,7 +21,6 @@ from dot_bridge.errors import BridgeError
 from dot_bridge.guest_kit import guest_up, trust
 
 LINUX = pytest.mark.skipif(not sys.platform.startswith("linux") or not shutil.which("bash"), reason="Linux shell")
-GONE = "eth0: sendmmsg err=-32"
 
 
 # --- in the guest ------------------------------------------------------------------------------------------------
@@ -29,71 +28,59 @@ GONE = "eth0: sendmmsg err=-32"
 
 @pytest.fixture
 def link(tmp_path):
-    """The program that the kit installs, with stand-ins for the kernel's log and for `ip`."""
-    tools = tmp_path / "tools"
-    tools.mkdir()
-    log, calls = tmp_path / "kmsg", tmp_path / "calls"
-    log.write_text("something old\n")
+    """The program that the kit installs, with stand-ins for the mount of the seed and for `ip`."""
+    tools, seed, calls = tmp_path / "tools", tmp_path / "seed", tmp_path / "calls"
+    for folder in (tools, seed):
+        folder.mkdir()
     calls.write_text("")
     # The first attempts to bring the link up fail: the new router does not listen yet.
     ip = f'#!/bin/bash\necho "$*" >> {calls}\n[ "$4" != up ] || [ "$(grep -c up {calls})" -ge 3 ]\n'
-    for name, text in (("dmesg", f"#!/bin/bash\nexec tail -n 0 -f {log}\n"), ("ip", ip)):
+    for name, text in (
+        ("mountpoint", "#!/bin/sh\nexit 1\n"),
+        ("mount", f'#!/bin/sh\necho "$*" >> {calls}\n'),
+        ("ip", ip),
+    ):
         (tools / name).write_text(text)
         (tools / name).chmod(0o755)
     program = tmp_path / "link"
-    program.write_text(trust.LINK_PROGRAM.decode().replace("192.168.127.1", "127.0.0.1"))
+    program.write_text(trust.LINK_PROGRAM.decode().replace("/run/dot-bridge-seed", str(seed)))
     env = {"PATH": f"{tools}:{os.environ['PATH']}"}
-    # As the unit starts it. It needs bash: dash has neither `read -t` nor /dev/udp.
+    # As the unit starts it. It needs bash: dash has no `read -t`.
     started = next(line for line in trust.LINK_UNIT.decode().splitlines() if line.startswith("ExecStart="))
     shell, installed = started.removeprefix("ExecStart=").split()
     assert (shell, installed) == ("/bin/bash", "/usr/local/lib/dot-bridge-link")
     running = subprocess.Popen([shell, str(program)], env=env, start_new_session=True)
     time.sleep(1)
-    yield SimpleNamespace(log=log, calls=calls, running=running)
+    assert calls.read_text() == f"-t hostfs -o ro,/seed none {seed}\n"
+    calls.write_text("")
+
+    def router(text):
+        (seed / "router.new").write_text(text)
+        (seed / "router.new").rename(seed / "router")
+
+    yield SimpleNamespace(router=router, calls=calls, running=running)
     subprocess.run(["pkill", "-KILL", "-s", str(running.pid)], check=False)
     running.wait()
 
 
 @LINUX
-def test_a_quiet_guest_still_hears_the_one_message_about_its_router(link):
-    """The driver says it once. The program ended after each quiet 5 s, and mostly it was not there to hear it."""
-    for _ in range(12):
-        time.sleep(1)
-        assert link.running.poll() is None, "the link program ended without a reason"
-    with link.log.open("a") as log:
-        log.write(f"{GONE}\n")
-    until = time.monotonic() + 10
+def test_the_guest_connects_its_link_again_once_for_each_new_router(link):
+    time.sleep(3)
+    assert link.calls.read_text() == ""  # Nothing is done while the router is there.
+    wanted = "link set eth0 "
+    link.router("1 10\n")
+    until = time.monotonic() + 15
     while link.calls.read_text().count("up") < 3:
         assert time.monotonic() < until, link.calls.read_text()
         time.sleep(0.2)
-    time.sleep(7)
-    assert link.running.poll() is None and link.calls.read_text().count("down") == 1
-
-
-@LINUX
-def test_the_link_program_ends_when_the_log_of_the_kernel_ends(link):
-    """Then systemd starts it again."""
-    subprocess.run(["pkill", "-KILL", "-s", str(link.running.pid), "tail"], check=True)
-    assert link.running.wait(10) == 1
-
-
-@LINUX
-def test_the_guest_connects_its_link_again_only_when_the_other_end_is_gone(link):
-    with link.log.open("a") as log:
-        log.write("eth0: sendmmsg err=-11\nusb: sendmmsg err=-32\nanother line\n")
-        log.flush()
-        time.sleep(1.5)
-        assert link.calls.read_text() == ""
-        log.write(f"{GONE}\n{GONE}\n")
-        log.flush()
-        until = time.monotonic() + 15
-        while link.calls.read_text().count("up") < 3:
-            assert time.monotonic() < until, link.calls.read_text()
-            time.sleep(0.2)
-        time.sleep(2.5)  # What the kernel said about the old end is no reason for a second time.
-    wanted = "link set eth0 "
+    time.sleep(3)
     assert link.calls.read_text().splitlines() == [wanted + "down", wanted + "up", wanted + "up", wanted + "up"]
-    assert link.running.poll() is None
+    link.router("1 10\n")  # The same router.
+    time.sleep(2)
+    assert link.calls.read_text().count("down") == 1
+    link.router("2 11\n")
+    time.sleep(3)
+    assert link.calls.read_text().count("down") == 2 and link.running.poll() is None
 
 
 @pytest.mark.parametrize("engine, changed", [("inproc", True), ("inproc", False), ("qemu", True)])
