@@ -32,7 +32,9 @@ WHERE = {
     "compute_keys.py": "directory read_pins fingerprint",
     "compute_lifecycle.py": "grant_deadline timestamp",
     "compute_machine.py": "observe listener_ended",
+    "compute_platform.py": "server_argv _unopened opening connect dialed race last_try",
     "compute_portal.py": "host_key_pin session_cookie",
+    "compute_switch.py": "refuse",
     "compute_session.py": "handle_of resolve_handle guest_aliases shell read_identity identity same_machine origin "
     "portal_token proxy dial known_host",
     "env_access.py": "_verified_computers",
@@ -64,6 +66,8 @@ PASSES = {
         Expected one lease HTTP portal.""",
     "inventory_ambiguous": "Computer inventory is ambiguous. *",
     "platform_key_unreadable": "Invalid portal SSH host key.",
+    "connections_off": "The connections of this profile are switched off. *",
+    "platform_crowded": "Too many logins to this machine start at the same time over the platform's tunnel.",
     "unreadable_answer": """
         Malformed draft receipt.
         Conflicting draft receipt aliases.
@@ -101,7 +105,9 @@ NEEDS_SOMEBODY = {
         Invalid portal SSH public key encoding.
         Invalid owner portal origin.
         Missing portal bearer.""",
+    "platform_refused": "HTTP {}: the platform's tunnel refused this account or does not know this machine.",
     "environment_unverified": """
+        Invalid environment id.
         Portal SSH host key changed.
         Portal changed.
         Expected a private owner portal.
@@ -152,6 +158,7 @@ THIS_PC = {
         Unknown guest name.
         No lease of this profile is named *""",
     "invalid_input": "Invalid compute host.",
+    "tunnel_program_missing": "The platform route needs the Codex program *",
     OTHER_BUILD: "Another build of dot_bridge created this lease, *",
 }
 # These do not come from here: only a retirement reads a phase that is missing, or waits for a clean-up.

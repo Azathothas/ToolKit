@@ -29,6 +29,7 @@ from . import (
     compute_keys,
     compute_lifecycle,
     compute_maintenance,
+    compute_platform,
     compute_repeat,
     compute_session,
     compute_transport,
@@ -594,6 +595,8 @@ def derive(manager, worker, row):
     requested = member["route_requested"]
     eligible = (*ENABLED, "tailnet") if (member.get("guest_node") or {}).get("node_sha") else ENABLED
     available = [r for r in ORDER if r in eligible and routes.get(r, {}).get("ok")]
+    if not available and routes.get(compute_platform.ROUTE, {}).get("ok"):
+        available = [compute_platform.ROUTE]
     chosen = next((r for r in available if requested in ("auto", r)), None)
     pre = prefix(manager)
     out.update(
@@ -602,7 +605,7 @@ def derive(manager, worker, row):
         checks=checks,
         core_checks=core,
         tool_checks=tools,
-        routes=routes,
+        routes=compute_platform.shown_routes(member),
         route_reason="verified_order" if chosen else "no_verified_route",
         ssh_argv=None,
         attach_argv=None,
@@ -647,9 +650,11 @@ def derive(manager, worker, row):
         if not restart or (member.get("ssh") or {}).get("origin"):
             # After a restart logins work as soon as the portal is open: each one proves the machine itself.
             called = out["name"] or out.get("guest_name") or worker
+            # Who copies this command keeps the change to another route, unless the lease is bound to one.
+            way = "auto" if requested == "auto" and chosen in ("portal", compute_platform.ROUTE) else chosen
             out.update(
-                ssh_argv=pre + ["ssh", called, "--route", chosen],
-                attach_argv=pre + ["attach", called, "--route", chosen],
+                ssh_argv=pre + ["ssh", called, "--route", way],
+                attach_argv=pre + ["attach", called, "--route", way],
             )
         out["next_argv"] = out["ssh_argv"] if ok else pre + ["up", "--resume", worker]
     else:
@@ -662,6 +667,8 @@ def derive(manager, worker, row):
         else:
             out.update(reason="lease_timer_down", next_argv=pre + ["up", "--resume", worker])
             checks["R8"]["detail"] = TIMER_DOWN
+    if out["reason"] == "readiness_stale" and not failing and chosen == compute_platform.ROUTE:
+        out.update(reason="portal_closed", error_class=Outcome.TRANSIENT.value, detail=compute_platform.PORTAL_CLOSED)
     if out["reason"] == "lease_restarted":
         ended = member["restart"].get("reason") == compute_session.LISTENER_ENDED
         what = "The lease's SSH server on the machine ended" if ended else "The machine restarted"
@@ -1046,6 +1053,7 @@ PARALLEL = (
     "restart",
     "stopped_since",
     "host_route",
+    "platform",
     "admission_revision",
     "direct_tailnet",
     "shares",
@@ -1431,8 +1439,13 @@ def certification(manager, worker, row):
                 routes[route] = observed_check(lambda r=route: certify(manager, worker, row, r, wrong, prepare[r]))
             else:
                 routes[route] = {"ok": False, "at": time.time(), "reason": "route_not_enabled"}
-    available = [route for route in ORDER if routes[route]["ok"]]
-    complete = bool(available) if "guest_options" in member else all(route in available for route in ENABLED)
+        available = [route for route in ORDER if routes[route]["ok"]]
+        complete = bool(available) if "guest_options" in member else all(route in available for route in ENABLED)
+        # The key in `wrong` has to be there for this, too.
+        instead = available or compute_platform.certify_instead(manager, worker, row, wrong, routes.values())
+        if instead and not available:
+            # The portal is closed. Its fault stays in `routes`, and compute up --resume checks it again.
+            available, complete, routes[compute_platform.ROUTE] = [compute_platform.ROUTE], True, instead
     checks["R2"] = dict(ok=complete, at=time.time(), reason="verified" if complete else "route_unverified")
     if complete:
         step("checking tools, network and clock")
@@ -1671,7 +1684,11 @@ def admit_steadily(manager, worker, row):
     """`admit`, again on the same machine after a fault of the moment, at most len(ADMIT_WAITS) times."""
     for attempt, pause in enumerate((*ADMIT_WAITS, None), 2):
         try:
-            checked = admit(manager, worker, row)
+            comes_back = compute_platform.PORTAL_COMES_BACK.set(pause is not None)
+            try:
+                checked = admit(manager, worker, row)
+            finally:
+                compute_platform.PORTAL_COMES_BACK.reset(comes_back)
             why = momentary_pass(row["compute"]) if checked and row["compute"].get("admission") != "admitted" else None
             if why is None or pause is None:
                 return checked
@@ -1742,7 +1759,8 @@ def resume(manager, worker, args, kept, say):
         if member.get("replaced"):
             raise replaced_error(member)
         work = manager.work_holder(worker)
-        if session_admitted(member) and not member.get("restart") and not member.get("guest_repair_pending"):
+        unfinished = member.get("restart") or member.get("guest_repair_pending")
+        if session_admitted(member) and not unfinished and not compute_platform.certified_alone(member):
             started = ensure(manager.home) == "started"
             refusal = login_refusal(manager, worker)
             report, code = compute_lifecycle.command(manager, "status", worker)
@@ -2127,7 +2145,8 @@ def connect(manager, args, *, attempt=0):
             row = manager.record(worker)
             local(manager, worker, row)
             member = row["compute"]
-            bulk = selected(manager.home, args.route) == "rendezvous"
+            way = selected(manager.home, args.route)
+            bulk = way in ("rendezvous", compute_platform.ROUTE)  # Not certified, and prepared on connect.
             verification_route = "auto" if bulk else args.route
             snapshot = {**row, "compute": {**member, "grant": grant, "route_requested": verification_route}}
             derived = derive(manager, worker, snapshot)
@@ -2140,17 +2159,18 @@ def connect(manager, args, *, attempt=0):
             if args.as_json:
                 next_is_ssh = out["next_argv"] == out["ssh_argv"]
                 for key in ("ssh_argv", "attach_argv"):
-                    out[key] = [*out[key][:-1], "rendezvous"]
+                    out[key] = [*out[key][:-1], way]
+                if way == "rendezvous":
+                    out["routes"] = {**out["routes"], way: {"ok": None, "reason": "prepare_on_connect"}}
                 out.update(
                     route_requested=args.route,
-                    route_chosen="rendezvous",
-                    route_reason="opt_in_bulk",
-                    routes={**out["routes"], "rendezvous": {"ok": None, "reason": "prepare_on_connect"}},
+                    route_chosen=way,
+                    route_reason="opt_in_bulk" if way == "rendezvous" else "named",
                     next_argv=out["ssh_argv"] if next_is_ssh else out["next_argv"],
                 )
                 return out, 0
             with compute_session.ticket(token):
-                return attach_or_run(manager, worker, member, grant, "rendezvous", args)
+                return attach_or_run(manager, worker, member, grant, way, args)
         if args.as_json:
             return out, 0
         chosen = derived["route_chosen"]
@@ -2164,18 +2184,17 @@ def connect(manager, args, *, attempt=0):
                 try:
                     with authority_check(manager, worker, row, locked=False):
                         probe = compute_session.ssh(
-                            manager, worker, row, chosen, ["true"], timeout=20, capture_output=True
+                            manager, worker, row, "auto", ["true"], timeout=20, capture_output=True
                         )
-                        if probe.returncode == 255 and any(
-                            text in probe.stderr.lower()
-                            for text in (b"connection timed out", b"connection refused", b"connection reset")
-                        ):
+                        if probe.returncode == 255:  # OpenSSH got no login. Every route checks the same pinned key.
                             raise ConnectionError("Portal preflight unavailable.")
                         require(probe.returncode == 0, "Portal preflight refused.")
                 except FAILURES as exc:
                     if not unavailable(exc):
                         raise
                     chosen = "tailnet"
+            if args.route == "auto" and (chosen == "portal" or derived["route_chosen"] == compute_platform.ROUTE):
+                chosen = "auto"  # The login itself goes on to the platform route if the portal is slow or fails.
             return attach_or_run(manager, worker, member, grant, chosen, args)
     except FAILURES as exc:
         reason = getattr(exc, "code", type(exc).__name__)

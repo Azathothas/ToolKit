@@ -105,13 +105,13 @@ def test_cmp39_a_lock_held_past_the_budget_is_reported_as_lease_busy(monkeypatch
     assert len(calls) == 1
 
 
-def test_cmp39_proxy_and_known_host_report_lease_busy_on_stderr(monkeypatch, capsys):
+def test_cmp39_proxy_and_known_host_report_lease_busy_on_stderr(monkeypatch, capsys, tmp_path):
     def busy(manager, host, *, purpose):
         raise admission.lease_busy()
 
     monkeypatch.setattr(admission, "authorize", busy)
     with pytest.raises(BridgeError) as proxy_error:
-        session.proxy(object(), HANDLE + ".dbr")
+        session.proxy(SimpleNamespace(home=tmp_path), HANDLE + ".dbr")
     with pytest.raises(BridgeError) as known_error:
         session.known_host(object(), HANDLE + ".dbr")
     assert proxy_error.value.code == known_error.value.code == "lease_busy"

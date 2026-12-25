@@ -2508,7 +2508,7 @@ dot_bridge compute ssh HANDLE -- id -un
 | `-R SPEC` | `optional, repeatable` | `Forward a port of the lease to this PC, as in ssh: PORT:HOST:HOSTPORT.` |
 | `-D SPEC` | `optional, repeatable` | `Open a local SOCKS port through the lease, as in ssh.` |
 | `-N` | `optional` | `Run no command, only forward ports.` |
-| `--route {auto,portal,tailnet,rendezvous}` | `optional, default auto` | `Select a verified SSH route.` |
+| `--route {auto,portal,tailnet,platform,rendezvous}` | `optional, default auto` | `Select an SSH route. auto takes the portal, and the platform's own tunnel if the portal is slow or fails, then the tailnet.` |
 
 ### compute attach
 
@@ -2521,11 +2521,11 @@ dot_bridge compute attach HANDLE
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `HANDLE` | `required` | `The name or the handle of a compute lease.` |
-| `--route {auto,portal,tailnet,rendezvous}` | `optional, default auto` | `Select a verified SSH route.` |
+| `--route {auto,portal,tailnet,platform,rendezvous}` | `optional, default auto` | `Select an SSH route. auto takes the portal, and the platform's own tunnel if the portal is slow or fails, then the tailnet.` |
 
 ### compute proxy
 
-`OpenSSH ProxyCommand for the lease owner portal or the optional rendezvous route.`
+`OpenSSH ProxyCommand for a lease: the owner portal, the platform's own tunnel or the rendezvous route.`
 
 ```sh
 dot_bridge compute proxy HANDLE.dbr
@@ -2534,7 +2534,7 @@ dot_bridge compute proxy HANDLE.dbr
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--host` | `optional` | `Select the certified container listener.` |
-| `--route {portal,rendezvous}` | `optional, default portal` | `route` |
+| `--route {auto,portal,platform,rendezvous}` | `optional, default auto` | `auto takes the portal, and the platform's own tunnel if the portal is slow or fails.` |
 | `--share WHO` | `optional` | `Carry the login of a receiver of compute share.` |
 | `HANDLE` | `required` | `The name or the handle of a compute lease. HANDLE.dbr and NAME.dbr work too.` |
 
@@ -2560,7 +2560,7 @@ dot_bridge compute ssh-config
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--route {auto,portal,tailnet,rendezvous}` | `optional, default auto` | `route` |
+| `--route {auto,portal,tailnet,platform,rendezvous}` | `optional, default auto` | `route` |
 | `--output OUTPUT` | `optional` | `Write an owner-only OpenSSH config file.` |
 
 ### compute ls
@@ -2718,6 +2718,18 @@ dot_bridge compute repair HANDLE --json
 | `HANDLE` | `required` | `The name or the handle of a compute lease.` |
 | `--apply` | `optional` | `Restore the programs. Default: only show them.` |
 | `--restart` | `optional` | `Only for a container that lost its internet with its tailnet node: start it again without that node. This ends every program in it.` |
+
+### compute connections
+
+`Switch the SSH connections to all leases of this profile off or on, for example for a new sign-in.`
+
+```sh
+dot_bridge compute connections status --json
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `{off,on,status}` | `required` | `connections action` |
 
 ### compute autostart
 
@@ -3021,6 +3033,7 @@ dot_bridge env start
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--draft` | `optional` | `Start a draft instead of a no-turn fork: a container with no thread on your worker configuration (or a numbered worker configuration). Bridge limit: one draft per configuration (draft slot). Stop it with env stop.` |
+| `--config-name NAME` | `optional` | `With --draft, take exactly this worker configuration. Without it a start takes 'dot-bridge cloud worker' or a numbered configuration that this profile made or selected, never another one of the account.` |
 | `--allow-adoption` | `optional` | `Let a local stdio session take ownership with env_start(adopt_worker=HANDLE).` |
 | `--proxy` | `optional` | `Install guest shell proxy and trusted CA settings.` |
 
@@ -5816,10 +5829,11 @@ The pinned host key is checked on every connection. The portal's session is kept
 keys of the lease for at most an hour, readable by you alone.
 
 Each call starts a fresh OpenSSH process, whose ProxyCommand is `dot_bridge compute proxy HANDLE.dbr`. It opens one
-owner-portal WebSocket with the per-lease token, and the relay accepts at most four connections at once. A new boot
-with the same lease host key and workspace is a restart: the timer admits the lease again and status shows
-`restarted`. Another host key or workspace marks the lease `replaced`. It is never reconnected, and `next_argv` offers
-`compute down`, which copies the outputs, or says that the new container has none, and frees the configuration.
+owner-portal WebSocket with the per-lease token, or the platform route. The relay behind the portal accepts at most
+four connections at once. A new boot with the same lease host key and workspace is a restart: the timer admits the
+lease again and status shows `restarted`. Another host key or workspace marks the lease `replaced`. It is never
+reconnected, and `next_argv` offers `compute down`, which copies the outputs, or says that the new container has none,
+and frees the configuration.
 
 After a restart status shows `lease_restarted` until all checks passed again. The timer repeats a pass that failed, at
 first after about 2 minutes and then after longer waits. Bridge limit (fixed): 30 minutes. `compute up --resume`
@@ -5860,18 +5874,48 @@ A silent portal is a lost connection. Bridge limits (fixed): 60 s, and 15 minute
 container that stands still, if the relay does not say by itself that it lives.
 
 Forward ports with `dot_bridge compute ssh HANDLE -L 8080:127.0.0.1:80`, also `-R`, `-D` and `-N`. With the generated
-stanza, stock ssh takes the same options. A guest busy with heavy disk or CPU work can answer its checks late. Status
+stanza, stock ssh does the same on every route: `ssh -N -L 8080:127.0.0.1:80 dev.dbr` opens one port of the lease on
+this PC, `ssh -N -D 1080 dev.dbr` opens a SOCKS port that reaches every port of the lease, and
+`ssh -W 127.0.0.1:80 dev.dbr` connects stdin and stdout with one port.
+
+A guest busy with heavy disk or CPU work can answer its checks late. Status
 then reports `degraded` with the transient reason `cloud_env_busy`. The lease keeps its admission and last proof, and
 the timer checks again after 30 s.
 
 Once the guest answers, the lease is ready again without a resume. Checks use the host key pinned from the guest disk
 at first boot instead of reading the disk image again. For write-heavy work such as test worktrees, prefer the guest's
 tmpfs (`/dev/shm`), which a guest restart clears. A scoped retry uses `dot_bridge compute up --resume HANDLE --json`.
-The portal is the default.
+Routes: the portal, `platform`, `tailnet` for an enrolled guest, and rendezvous by name.
 
 An enrolled guest also offers `--route tailnet` after its node, key, login and transfers pass verification. Automatic
 fallback probes before sending a user command. Use `compute ssh HANDLE --host` for an interactive session on the
 separately pinned container daemon.
+
+The route `platform` is the tunnel of the official client program, `codex tcp-tunnel`. It needs Codex 0.177.0 or later
+on this PC, and neither the portal nor the relay. The platform's SSH server on port 22 of the container only passes
+the connection on to the SSH server of the lease, where the pinned host key and the client key are checked as on every
+route.
+
+A login starts with the portal. If the portal is not open after 3 seconds, this route starts beside it, and it starts
+at once if the portal refuses or cannot be reached. The first open one is used, and one line on stderr names the fault
+of the portal. The next logins to that lease start with this route for 5 minutes, or until the portal opens again.
+
+A login takes as long as over the portal. Choose this route yourself for one large upload: 64 MB went up with 46
+Mbit/s, and with 25 over the portal (median of 3 each, and some uploads ran at 10 to 15). Several uploads at once were
+faster over the portal, and downloads were the same. `dot_bridge compute ssh-config --route platform --output up.conf`
+makes a file for it, and then `scp -F up.conf FILE dev.dbr:/workspace/` uses it.
+
+After a failure this route is left out for 1 minute, and for twice as long after each further one. Bridge limit
+(fixed): 10 minutes. `--route platform` selects it at any time, and `--route portal` only the portal. Status and ls
+show its last use under `routes`, or null, and warn if a login used it because the portal failed.
+
+Its tunnels never renew the login of the profile. They get the access key alone, in `.dot_bridge/tunnel` of the
+profile, and only the bridge renews. If no other route passes an admission, the checks run over this one. Status then
+says `portal_closed`, logins return to the portal as soon as it opens, and `compute up --resume` checks it again.
+
+`dot_bridge compute connections off` ends all SSH connections of one profile and keeps new ones away until `compute
+connections on`, for example while you sign in again. Other profiles go on, and so does the lease timer. A client that
+keeps its connection gets exit code 75 meanwhile and comes back by itself.
 
 NAME is optional, for a guest and for a plain container: 1 to 63 lowercase letters, digits and hyphens with a letter
 first. Every compute command takes it in place of the handle, and stock ssh takes `dev.dbr`. A name that another lease
@@ -5941,8 +5985,8 @@ work and run `dot_bridge compute repair HANDLE --restart`, which ends every prog
 `up` if it could not measure it, or `off` with a reason. The end of the lease deletes the node, and `tailnet reap`
 finishes what Tailscale did not accept then.
 
-The exec-tunnel route remains reserved. Tailnet requires a verified enrolled guest. The platform's own sshd is never
-used.
+The exec-tunnel route remains reserved. Tailnet requires a verified enrolled guest. No session runs on the platform's
+own SSH server.
 
 A waited create, update or verify of `dot-bridge compute` or `dot-bridge compute N` uses the packaged installer and
 release manifest by default. The bake fetches digest-pinned filesystem tools and the default podnet router. If both
@@ -6251,6 +6295,8 @@ Plan for persistent configurations. Stop their machines before removal.
 Contention never adds configurations automatically.
 
 Numbered worker configurations are named 'dot-bridge vm-pool N'. Each adds a draft slot.
+`env start --draft` takes 'dot-bridge cloud worker', or a numbered one that this profile made or selected. The others
+of the account can belong to machines of other people. Only `env start --draft --config-name NAME` takes one of them.
 Provisioning reports tool availability for pip, pytest,
 cmake, node and uv as booleans.
 
@@ -6832,10 +6878,12 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/claude-settings-{digest}.json` | `Setup and client` | `claude` | `Original Claude settings and managed fields` |
 | `D/cloud-config.lock` | `Workers and cloud` | `cloud_worker_env` | `Publication lock` |
 | `D/cloud-cooldown.json` | `Workers and cloud` | `container_lock` | `Wait estimate` |
+| `D/cloud-pool.json` | `Workers and cloud` | `cloud_worker_env` | `Numbered configurations that this profile made` |
 | `D/cloud-readiness.json` | `Workers and cloud` | `capability_cache` | `Last known configuration readiness` |
 | `D/cloud-snapshot.pending` | `Workers and cloud` | `cloud_worker_env` | `Build marker` |
 | `D/cloud-snapshot.{sha16}.pending` | `Workers and cloud` | `cloud_worker_env` | `Build marker of compute's own configuration (one per name; recovered by the timer and env gc)` |
 | `D/cloud_worker_env.json` | `Workers and cloud` | `cloud_worker_env` | `Saved selection` |
+| `D/compute-ssh/connections-off` | `Workers and cloud` | `compute_switch` | `Present while connections are off` |
 | `D/compute-ssh/names.conf` | `Workers and cloud` | `compute_session` | `Lease names for compute ssh-config` |
 | `D/computer.json` | `Local Work` | `headless` | `Private installation, owner digest, executor and active service settings` |
 | `D/computer.lock` | `Local Work` | `headless` | `Protect the registration record` |
@@ -6855,7 +6903,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/env/env-{handle}.lock` | `Workers and cloud` | `env_access` | `Standalone startup and cleanup mutex` |
 | `D/env/env-{handle}.owner` | `Workers and cloud` | `env_access` | `Local stdio lease ownership lock` |
 | `D/env/env-{handle}.work` | `Workers and cloud` | `compute_record` | `What the holder of a lease mutex does now` |
-| `D/env/env-{handle}.{state\|rendezvous}.lock` | `Workers and cloud` | `env_access` | `Short lease mutexes for logins` |
+| `D/env/env-{handle}.{state\|rendezvous\|tunnel0-7}.lock` | `Workers and cloud` | `env_access` | `Short lease mutexes for logins` |
 | `D/env/leases.json` | `Workers and cloud` | `env_access` | `Private handles, lifecycle and cleanup confirmations` |
 | `D/env/leases.json.lock` | `Workers and cloud` | `env_access` | `Lease lock before container lock` |
 | `D/exec-events-{UTC day}.jsonl or --log-dir` | `Sessions and reporting` | `exec_recorder` | `Daily events. Unpinned fallback directories only` |
@@ -6916,6 +6964,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/tailnet/known_hosts_{node-sha}` | `Tailnet` | `tailnet_worker` | `Host key pin. Node status lives in the worker registry` |
 | `D/tailnet/left/{handle}.json` | `Tailnet` | `direct_tailnet` | `A node that tailnet reap still has to delete` |
 | `D/tailnet/locks/{hash}.lock` | `Tailnet` | `tailnet_worker` | `Membership lock` |
+| `D/tunnel/auth.json` | `Workers and cloud` | `compute_platform` | `Access key for tunnels of the platform route` |
 | `D/upstream-last.json` | `Setup and client` | `upstream` | `Failure summary` |
 | `D/usage-index-claude.json` | `Sessions and reporting` | `usage_sources usage_report` | `Claude index` |
 | `D/usage-index.json` | `Sessions and reporting` | `usage_sources usage_report` | `Codex rollout index` |
