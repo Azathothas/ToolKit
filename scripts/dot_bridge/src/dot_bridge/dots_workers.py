@@ -10,6 +10,7 @@ import secrets
 import threading
 import time
 from concurrent.futures import CancelledError, ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -35,6 +36,22 @@ from .upstream import request_deadline
 from .ws import wait_for_dot_reply
 
 _log = logging.getLogger(__name__)
+
+
+def storage_failed(exc):
+    """A busy or unreadable local file, not a decision about the work."""
+    return isinstance(exc, OSError) or (isinstance(exc, BridgeError) and isinstance(exc.__cause__, OSError))
+
+
+@contextmanager
+def beside_answer(what):
+    """A write beside a running or finished turn. Failing local storage never costs the turn its answer."""
+    try:
+        yield
+    except (OSError, BridgeError) as exc:
+        if not storage_failed(exc):
+            raise
+        _log.warning("%s not saved (%s). The turn continues.", what, type(exc).__name__)
 
 
 def room_lock(home: Path, timeout: float):
@@ -1100,11 +1117,8 @@ def run_dot_workers(
     stage_lock = threading.Lock()
 
     def observe(*args, **kwargs):
-        """Publish live progress. A busy or failing registry never costs a running turn its answer."""
-        try:
+        with beside_answer("Live progress"):
             progress(*args, **kwargs)
-        except OSError as exc:
-            _log.warning("Live progress not saved (%s). The turn continues.", type(exc).__name__)
 
     def report(name, phase, attempt):
         if not row.get("_kind"):

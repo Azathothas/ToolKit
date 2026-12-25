@@ -142,9 +142,11 @@ class StagingPool:
             self.published.set()
         try:
             self._progress(*args, **kwargs)
-        except OSError:
+        except (OSError, BridgeError) as exc:
+            from .dots_workers import storage_failed
+
             # Only transfer progress is optional. A lost worker binding must still stop the start.
-            if not kwargs.get("staging"):
+            if not kwargs.get("staging") or not storage_failed(exc):
                 raise
 
     def facts(self):

@@ -44,6 +44,7 @@ from .dots_workers import (
     admission_action,
     batch_phase,
     batch_text,
+    beside_answer,
     catalog_default_effort,
     catalog_window,
     fork_doubts,
@@ -3381,15 +3382,32 @@ class AgentTeam:
                 one.pop("_admitted_at", None)
 
             def update(status, helper=helper, files=files, **extra):
+                if status in MEMBER_DONE:
+                    # The final commit still holds this member's answer.
+                    with beside_answer("Member status"):
+                        publish(status, helper, files, **extra)
+                    return
                 try:
                     publish(status, helper, files, **extra)
                 except OSError as exc:
-                    if status not in MEMBER_DONE:
-                        raise BridgeError("Worker registry busy.", code="registry_unavailable") from exc
-                    # The final commit still holds this member's answer.
-                    _log.warning("Member status not saved (%s). The batch continues.", type(exc).__name__)
+                    raise BridgeError("Worker registry busy.", code="registry_unavailable") from exc
 
             def publish(status, helper, files, **extra):
+                if batch and status not in ("queued", "running"):
+                    # A later assignment may spend minutes in cooldown or be cancelled.
+                    if helper in confirmed:
+                        confirmed[helper]["member_ready_ms"] = _since_queue(row)
+                    row["_partial_batch"] = {
+                        "turn": row["turn"],
+                        "parts": parts,
+                        "environment_setup": {"assignments": setups},
+                        "partial": True,
+                        "settings": settings,
+                        "status": status,
+                        "error": None,
+                        "text": "",
+                        **{key: settings[key] for key in ("note", "guarantees") if key in settings},
+                    }
                 with self.lock:
                     current = self._reload(self._path(row["name"]), row["id"])
                     if current["status"] != "stopping":
@@ -3404,20 +3422,7 @@ class AgentTeam:
                         if status in ("queued", "running"):
                             current.update(status=status, phase=extra.get("phase", status))
                         elif batch:
-                            # A later assignment may spend minutes in cooldown or be cancelled.
-                            if helper in confirmed:
-                                confirmed[helper]["member_ready_ms"] = _since_queue(row)
-                            current["partial_batch"] = {
-                                "turn": row["turn"],
-                                "parts": parts,
-                                "environment_setup": {"assignments": setups},
-                                "partial": True,
-                                "settings": settings,
-                                "status": status,
-                                "error": None,
-                                "text": "",
-                                **{key: settings[key] for key in ("note", "guarantees") if key in settings},
-                            }
+                            current["partial_batch"] = row["_partial_batch"]
                         self._save(current)
 
             for attempt in range(3):
@@ -3477,16 +3482,12 @@ class AgentTeam:
                         if setup is not None:
                             setups[helper] = setup
                         if info["confirmed"][helper].get("environment_activity"):
-                            self._container_lock().note_provisioned(started)
+                            with beside_answer("Slot cooldown"):
+                                self._container_lock().note_provisioned(started)
                         if row.get("tailnet"):
                             tailnet = self._tailnet_join(bundle, one)
                     if not batch:
                         keep = info["route"] != ROUTE_COORDINATOR
-                        if keep and attempt:
-                            with self.lock:
-                                current = self._reload(self._path(row["name"]), row["id"])
-                                current.pop("released", None)
-                                self._save(current)
                         if settings.get("note") and not info.get("note"):
                             info["note"] = settings["note"]
                         return (text, info, counts, workers, answers), setup, tailnet
@@ -3558,11 +3559,13 @@ class AgentTeam:
                     usage = _batch_usage(observations.values()) if batch else observations[helper]
                     row["_observed_usage"] = usage
                     if batch and keep and getattr(files, "outputs", ()):
-                        with self.lock:
+                        # The final commit repeats this write.
+                        row["_held_workspace"] = dict(name=helper, turn=str(row["turn"]))
+                        with beside_answer("Held workspace"), self.lock:
                             current = self._reload(self._path(row["name"]), row["id"])
                             if current["owner"] != self.session:
                                 raise CancelledError
-                            current["held_workspace"] = dict(name=helper, turn=str(row["turn"]))
+                            current["held_workspace"] = row["_held_workspace"]
                             self._save(current)
                     if not keep:
                         settled = self._finish_managed_attempt(pool, one, helper, retry, stop, files)
@@ -3622,14 +3625,10 @@ class AgentTeam:
         return {"free": False, "error_code": "cloud_env_busy", "retry_after_s": int(retry), **detail}
 
     def _show_phase(self, row, phase):
-        """The turn already has its answer here. A busy registry must not discard it."""
-        try:
-            with self.lock:
-                current = self._reload(self._path(row["name"]), row["id"])
-                current["phase"] = phase
-                self._save(current)
-        except OSError as exc:
-            _log.warning("Worker phase not saved (%s). The turn continues.", type(exc).__name__)
+        with beside_answer("Worker phase"), self.lock:
+            current = self._reload(self._path(row["name"]), row["id"])
+            current["phase"] = phase
+            self._save(current)
 
     def _post_provision(self, bundle, row):
         """After a managed worker's first turn: the cloud worker config's bootstrap and start hook (a
@@ -3664,9 +3663,11 @@ class AgentTeam:
         self._show_phase(row, "joining tailnet")
         try:
             return join_agent_worker(self._worker_pool(bundle), worker_key(row, row["helpers"][0]))
-        except BridgeError as exc:
-            reason = exc.details.get("reason") or exc.details.get("step")
-            return {"status": "failed", "error_code": exc.code, **({"reason": reason} if reason else {})}
+        except Exception as exc:  # The turn already has its answer.
+            details = getattr(exc, "details", None) or {}
+            reason = details.get("reason") or details.get("step")
+            code = getattr(exc, "code", type(exc).__name__)
+            return {"status": "failed", "error_code": code, **({"reason": reason} if reason else {})}
 
     def _run_codex(self, bundle, row, prompt, assignments, stop, files, remember, mark_turn):
         """backend=codex: one ASB thread per assignment (Codex credits), the same result shape as dots:
@@ -4654,16 +4655,13 @@ class AgentTeam:
                 self._save(current)
 
         def mark_turn(turn_id, helper):
-            try:
-                with self.lock:
-                    current = self._reload(self._path(name), row["id"])
-                    current["submissions"][number_key][helper].update(state="admitted", turn_id=turn_id)
-                    if helper == name:
-                        current.update(remote_turn=turn_id)
-                    self._save(current)
-            except OSError as exc:
-                # The turn runs. The saved thread and dispatching state still identify it after an owner exit.
-                _log.warning("Turn identity not saved (%s). The turn continues.", type(exc).__name__)
+            # The saved thread and dispatching state still identify the turn after an owner exit.
+            with beside_answer("Turn identity"), self.lock:
+                current = self._reload(self._path(name), row["id"])
+                current["submissions"][number_key][helper].update(state="admitted", turn_id=turn_id)
+                if helper == name:
+                    current.update(remote_turn=turn_id)
+                self._save(current)
 
         finished = threading.Event()
 
@@ -4866,7 +4864,8 @@ class AgentTeam:
             # still settle its receipt and preserve any measured counters.
             try:
                 json.dumps(
-                    [text, parts, settings, error, usage, diagnostics, setup, tailnet, refs], ensure_ascii=False
+                    [text, parts, settings, error, usage, diagnostics, setup, tailnet, refs, row.get("_partial_batch")],
+                    ensure_ascii=False,
                 ).encode()
             except (TypeError, ValueError):
                 status, error_code = "failed", "worker_failed"
@@ -4875,6 +4874,7 @@ class AgentTeam:
                 text, parts, settings, setup, tailnet, refs = "", None, None, None, None, None
                 usage = _batch_usage([usage])
                 row["_diagnostics"] = {}
+                row.pop("_partial_batch", None)
                 diagnostics = {"error_code": error_code}
             try:
                 bundle.ledger.record_turn(
@@ -4908,9 +4908,11 @@ class AgentTeam:
             def commit(text=text, parts=parts, settings=settings, setup=setup):
                 current = self._reload(self._path(name), row["id"])
                 reported = (settings or {}).get("dot_reported")
-                partial = current.get("partial_batch")
+                if held := row.get("_held_workspace"):
+                    current["held_workspace"] = held
+                partial = row.get("_partial_batch") or current.get("partial_batch")
                 if partial and partial["turn"] == row["turn"]:
-                    current.pop("partial_batch")
+                    current.pop("partial_batch", None)
                     setup = setup or partial.get("environment_setup")
                     if parts:
                         # Early publication is a delivery contract, even if a later failure
