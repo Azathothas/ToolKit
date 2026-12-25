@@ -90,6 +90,12 @@ CONTAINER_STOP_WAIT_S = 10.0
 # A closed name's record (`<hash>.closed`) keeps a repeated agent_close idempotent across sessions this long.
 CLOSED_NAME_TTL_S = 7 * 86400
 RELEASE_GRACE_S = 5
+# How long agent_wait and agent_list compete for a held registry lock before they read without it.
+REGISTRY_GRACE_S = 1.0
+REGISTRY_BUSY_NOTE = (
+    "Other sessions hold the worker registry. No news was collected. agents shows the last saved state. "
+    "Call agent_wait again, or agent_result for a finished turn."
+)
 RELEASE_WARNING = "Queued managed work will release this container. Unsaved files, processes and memory will be lost."
 
 
@@ -2551,7 +2557,7 @@ class AgentTeam:
         return page
 
     def _live_view(self, row, queued):
-        """A running turn's liveness: idle_s (seconds since the last upstream event; per member in
+        """A running turn's liveness: silent_s (seconds since the last upstream event; per member in
         assignment_status) and any settings_warning the server revealed mid-turn."""
         if row.get("helpers") and row["helpers"] != [row["name"]]:
             states = self._roster_status(row)
@@ -2579,12 +2585,12 @@ class AgentTeam:
                         if getattr(control.handle, "first_event_ms", None) is not None:
                             silent.discard(member)
         if idle:
-            out["idle_s"] = min(idle.values())
+            out["silent_s"] = min(idle.values())
             if silent and silent == idle.keys():
                 out["stream_status"] = "no_events"
             for member, state in (out.get("assignment_status") or {}).items():
                 if member in idle and state.get("status") == "running":
-                    state["idle_s"] = idle[member]
+                    state["silent_s"] = idle[member]
                     if member in silent:
                         state["stream_status"] = "no_events"
         if row.get("settings_warnings"):
@@ -5168,7 +5174,7 @@ class AgentTeam:
                 view["effort_source"] = "requested"
             elif view.get("effort_source") == "mixed":
                 view.pop("effort_source")
-            for field in ("task_preview", "preview", "idle_s", "stream_status"):
+            for field in ("task_preview", "preview", "silent_s", "stream_status"):
                 view.pop(field, None)
             if own.get("context_window") is not None:
                 view["context_window"] = own["context_window"]
@@ -8030,10 +8036,36 @@ class AgentTeam:
             )
 
     def _observe(self, action, args, ctx):
+        try:
+            return self._observe_rows(action, args, ctx)
+        except Timeout:
+            # Records are replaced atomically, so they can be read without the lock. Only a delivery needs it.
+            for _ in range(3):
+                try:
+                    out = self._observe_rows(action, args, ctx, peek=True)
+                    break
+                except RuntimeError:
+                    # Another thread of this server changed its own bookkeeping during the read.
+                    continue
+            else:
+                out = dict(agents=[], next_wait_hint_seconds=2)
+                if action == "wait":
+                    out.update(pending=[], ready=[], unknown=[], closed=[])
+            return dict(out, registry_busy=True, registry_note=REGISTRY_BUSY_NOTE)
+
+    def _registry_stamp(self):
+        """A cheap sign of any registry change, so an idle wait leaves the lock to the writers."""
+        try:
+            with os.scandir(self.root) as entries:
+                return {e.name: e.stat().st_mtime_ns for e in entries if e.name.endswith(".json")}
+        except OSError:
+            return None
+
+    def _observe_rows(self, action, args, ctx, *, peek=False):
         asked = args.get("timeout_s", args.get("timeout", self.max_wait))
         self.check_wait_timeout(asked)
         started = getattr(ctx, "received_at", None)
-        end = (started if isinstance(started, float) else time.monotonic()) + asked
+        end = (started if isinstance(started, float) else time.monotonic()) + (0 if peek else asked)
         verbose = args.get("verbose") is True
         previous = {}
         next_progress = 0.0
@@ -8041,20 +8073,28 @@ class AgentTeam:
         pinned = {}
         names = args.get("names")
         watch = args.get("activity") or "cursor" in args
+        # Zero-time polls and long lock holders both get a bounded turn at the lock.
+        lock_until = max(end, time.monotonic()) + REGISTRY_GRACE_S
+        quiet = None
+        rescan = 0.0
         while True:
             observed = self._changes.sequence
             if ctx.cancel_event.is_set():
                 raise CancelledError
-            # A contended file lock normally polls for five seconds. Bound even a zero-time poll
-            # and leave the inbox unread on failure, so a later wait can still collect the answers.
-            try:
-                guard = self.lock.acquire(timeout=0 if action == "wait" else self.lock.timeout)
-            except Timeout:
-                remaining = end + 0.2 - time.monotonic()
-                if action != "wait" or remaining <= 0:
-                    raise BridgeError("Worker registry busy. Retry shortly.", code="busy") from None
-                ctx.cancel_event.wait(min(0.02, remaining))
+            stamp = None if peek or action != "wait" else self._registry_stamp()
+            if quiet and quiet == (observed, stamp) and time.monotonic() < min(end, rescan):
+                self._changes.wait(observed, max(0, min(0.1, end - time.monotonic())))
                 continue
+            if peek:
+                guard = nullcontext()
+            else:
+                try:
+                    guard = self.lock.acquire(timeout=0)
+                except Timeout:
+                    if time.monotonic() >= lock_until:
+                        raise
+                    ctx.cancel_event.wait(0.01)
+                    continue
             with guard:
                 if ctx.cancel_event.is_set():
                     raise CancelledError
@@ -8189,7 +8229,7 @@ class AgentTeam:
                             "failed_members",
                             "failed_count",
                             "partial",
-                            "idle_s",
+                            "silent_s",
                             "stream_status",
                             "settings_warning",
                             "settings_mismatch",
@@ -8301,6 +8341,9 @@ class AgentTeam:
                         source = dict(r, turns=[*r["turns"], partial]) if partial else r
                         asking[r["name"]] = rescue.questions(source)
                 questions = any(asking[r["name"]].get(h) is t for r, t, _, targets in unread for h in targets)
+                if peek:
+                    # Leave the inbox alone. The roster still shows which answers are ready to read.
+                    unread = []
                 collect = bool(unread) and (not args.get("all") or questions)
                 if (
                     collect
@@ -8311,7 +8354,7 @@ class AgentTeam:
                     coalesce_until = coalesce_until or time.monotonic() + 0.1
                     collect = time.monotonic() >= coalesce_until
                 updates = []
-                if watch:
+                if watch and not peek:
                     for r in selected:
                         stream = self._activity.get(r["name"])
                         if stream and r["owner"] == self.session:
@@ -8454,7 +8497,7 @@ class AgentTeam:
                                 "failed_count",
                                 "partial",
                                 "note",
-                                "idle_s",
+                                "silent_s",
                                 "stream_status",
                                 "settings_warning",
                                 "settings_mismatch",
@@ -8484,12 +8527,12 @@ class AgentTeam:
                                 if agent["status"] in ("running", "queued"):
                                     agent["status"] = own[0]["status"]
                                 agent["phase"] = own[0]["phase"]
-                                if "idle_s" in own[0]:
-                                    agent["idle_s"] = own[0]["idle_s"]
+                                if "silent_s" in own[0]:
+                                    agent["silent_s"] = own[0]["silent_s"]
                                     if own[0].get("stream_status"):
                                         agent["stream_status"] = own[0]["stream_status"]
-                                elif "idle_s" in agent:
-                                    del agent["idle_s"]
+                                elif "silent_s" in agent:
+                                    del agent["silent_s"]
                     if ctx.cancel_event.is_set():
                         raise CancelledError
                     if watch:
@@ -8595,6 +8638,9 @@ class AgentTeam:
                 else:
                     ctx.emit_progress(1, None, " | ".join(messages)[:256])
                 next_progress = time.monotonic() + 1
+            # An unread answer still waits for its siblings. Otherwise nothing happens until a record changes.
+            quiet = None if unread or stamp is None else (observed, stamp)
+            rescan = time.monotonic() + 0.5
             self._changes.wait(observed, max(0, min(0.1, end - time.monotonic())))
 
     def _rows(self, *, scheduling=False):

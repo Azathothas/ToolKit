@@ -1,12 +1,18 @@
 # SPDX-License-Identifier: 0BSD
 """Results, waits and refusals of workers must be true and name the next step."""
 
+import threading
+import time
+
 import pytest
+from filelock import FileLock
 from test_fix20_g2b import call
-from test_fix_f import tool, wait_ready
+from test_fix21_k3 import until
+from test_fix22_g3 import snapshot
+from test_fix_f import finish_batch, tool, wait_ready
 from test_round3_core import dispatcher as dispatcher
 from test_round12_integrity import respond
-from test_worker_plane import done
+from test_worker_plane import done, notif
 
 from dot_bridge.analytics import AnalyticsLedger
 from dot_bridge.errors import BridgeError
@@ -160,3 +166,91 @@ def test_wrong_turn_is_still_an_argument_error(dispatcher):
     page = tool(d, "result", name="job", turn=7)["structuredContent"]
     assert page["error_code"] == "validation_error" and page["available_turns"] == [1]
     assert "latest turn is 1" in page["error"]
+
+
+# --- a busy registry is no news, not a failure ---
+
+
+@pytest.fixture
+def working(dispatcher):
+    """A worker whose stream stays open without a terminal event."""
+    d, bundle = dispatcher
+    bundle.asb.script = lambda thread, turn, text: [
+        notif("itemAgentMessageDelta", threadId=thread, turnId=turn, delta="draft")
+    ]
+
+    def start():
+        call(d, "spawn", name="job", prompt="work")
+        until(lambda: snapshot(d)["phase"] == "working")
+        return d
+
+    yield start
+    # The server drains open turns before it exits.
+    tool(d, "close", name="job", discard_unread=True)
+
+
+@pytest.mark.parametrize("finished", [False, True])
+def test_busy_registry_answers_with_the_last_saved_state(dispatcher, working, finished):
+    if finished:
+        d, bundle = dispatcher
+        bundle.asb.script = respond("answer")
+        call(d, "spawn", name="job", prompt="work")
+        finish_batch(d, "job")
+    else:
+        d = working()
+
+    def locked(action, **options):
+        with FileLock(str(d.team.root / "team.lock"), timeout=5):
+            return tool(d, action, **options)
+
+    for options in (dict(timeout=0), dict(timeout=1), dict(timeout=0, names=["job"])):
+        started = time.monotonic()
+        reply = locked("wait", **options)
+        assert time.monotonic() - started < options["timeout"] + 3
+        page = reply["structuredContent"]
+        assert not reply["isError"] and page["registry_busy"] and page["ready"] == []
+        assert "agent_wait" in page["registry_note"]
+        (agent,) = page["agents"]
+        assert agent["name"] == "job" and agent["status"] == ("completed" if finished else "running")
+        assert bool(page["pending"]) is not finished
+        if finished:
+            assert agent["next_call"]["tool"] == "agent_result"
+    for options in ({}, dict(compact=True), dict(name="job")):
+        reply = locked("list", **options)
+        page = reply["structuredContent"]
+        assert not reply["isError"] and page["registry_busy"] and [a["name"] for a in page["agents"]] == ["job"]
+    assert locked("wait", names=["absent"], timeout=0)["structuredContent"]["error_code"] == "unknown_id"
+    assert "registry_busy" not in call(d, "list")
+    if finished:
+        # The reads without the lock consumed nothing.
+        assert wait_ready(d, ["job"])[0]["text"] == "answer"
+
+
+def test_wait_gets_a_turn_among_many_writers(dispatcher):
+    d, _ = run(dispatcher, "answer")
+    call(d, "send", name="job", message="again")
+    finish_batch(d, "job", 2)
+    stop = threading.Event()
+
+    def hog():
+        while not stop.is_set():
+            with FileLock(str(d.team.root / "team.lock"), timeout=5):
+                time.sleep(0.05)
+            time.sleep(0.02)
+
+    thread = threading.Thread(target=hog)
+    thread.start()
+    try:
+        assert call(d, "wait", names=["job"], timeout=2)["ready"][0]["turn"] == 2
+    finally:
+        stop.set()
+        thread.join()
+
+
+def test_idle_wait_leaves_the_lock_to_others(working, monkeypatch):
+    d = working()
+    scans = []
+    scan = d.team._scan_rows
+    monkeypatch.setattr(d.team, "_scan_rows", lambda **kw: scans.append(1) or scan(**kw))
+    assert not call(d, "wait", timeout=2)["ready"]
+    assert len(scans) <= 8
