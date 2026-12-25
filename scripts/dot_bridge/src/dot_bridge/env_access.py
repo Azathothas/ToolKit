@@ -44,7 +44,7 @@ from .compute_record import LeaseRow, WorkLock, clock_text, holder, reconcile
 from .compute_repeat import momentary, steady
 from .container_lock import ContainerLock, compute_root, draft_mutex, workspace_root
 from .errors import AsbRpcError, AuthError, BridgeError, CloudEnvBusyError, ValidationError
-from .fileio import atomic_replace
+from .fileio import atomic_replace, atomic_write_text
 from .upstream import current_deadline, request_deadline
 from .worker_plane import ACTIVE_STATES, WorkerRegistry, key_hash, short_hash
 
@@ -128,6 +128,8 @@ class Target:
     started: float | None = None
     mode: str | None = None
     service: EnvService | None = field(default=None, repr=False, compare=False)
+    # The name of the configuration whose draft slot the lease holds.
+    configuration: str | None = None
 
     @property
     def label(self) -> str:
@@ -137,6 +139,8 @@ class Target:
         out: dict[str, Any] = {"kind": self.kind, "environment": self.label}
         if self.worker:
             out["worker"] = self.worker
+        if self.configuration:
+            out["configuration"] = self.configuration
         return out
 
 
@@ -1111,6 +1115,8 @@ ENDED_LEASE_BUDGET_S = 150
 REGISTRY_READS = 6
 REGISTRY_READ_WAIT_S = 0.2
 RECOVERY_BUDGET_S = 10
+# A probe of the gateway holds a lease for up to RECOVERY_BUDGET_S. A closing session cannot wait that long.
+STOP_WAIT_S = {"stop": RECOVERY_BUDGET_S + 5, "close": 2}
 FENCE_AFTER_S = 3600
 STOPPED_RETENTION_S = 24 * 3600  # Local reservation policy after a stopped observation.
 DRAFT_SETTLE_S = 180.0
@@ -1464,6 +1470,27 @@ class Environments:
 
         _atomic_write_json(self.path, rows)
 
+    def _stop_request(self, worker):
+        return self.path.parent / (worker + ".stop")
+
+    def _ask_stop(self, worker, owner):
+        """Another operation holds the lease of this owner. Write the stop down for whoever comes next."""
+        row = self.records().get(worker)
+        if not row or row.get("owner") != (_sha(owner, 64) if owner is not None else None):
+            return False
+        if row.get("state") == "running":
+            atomic_write_text(self._stop_request(worker), str(time.time()))
+        return True
+
+    def _leaving(self, worker, row):
+        """Turn a stop that could not be stored into the state of the lease. The caller holds the operation lock."""
+        if row.get("state") != "running" or not self._stop_request(worker).exists():
+            return False
+        row["state"] = "cleanup_pending"
+        row.setdefault("cleanup_since", time.time())
+        self._store(worker, row)
+        return True
+
     def _operation(self, worker, kind=None):
         if not isinstance(worker, str) or not _HANDLE.fullmatch(worker):
             raise BridgeError("Unknown standalone environment.", code="unknown_id")
@@ -1511,8 +1538,13 @@ class Environments:
             if row is None:
                 rows.pop(worker, None)
             else:
+                before = rows.get(worker, {}).get("state")
+                if before in ("cleanup_pending", "unverified_stopped") and row.get("state") == "running":
+                    row["state"] = before  # A lease on its way out never runs again.
                 rows[worker] = row
             self._save(rows)
+            if row is None or row.get("state") != "running":
+                self._stop_request(worker).unlink(missing_ok=True)
             if isinstance(row, LeaseRow):
                 row.rebase()
 
@@ -1520,7 +1552,7 @@ class Environments:
         row = self.record(worker)
         if not row or (owner is not None and row.get("owner") != _sha(owner, 64)):
             raise BridgeError("This handle is unavailable. Start a new environment.", code="cloud_env_expired")
-        if row.get("state") != "running":
+        if row.get("state") != "running" or self._stop_request(worker).exists():
             action = "Call env_status with this worker." if owner else "Run dot_bridge env status --worker HANDLE."
             raise BridgeError(f"This lease is not running. {action}", code="cloud_env_expired")
         if "compute" in row:
@@ -1551,7 +1583,8 @@ class Environments:
                 "Lease changed during attachment. Run dot_bridge env status --worker HANDLE.",
                 code="environment_unverified",
             )
-        return Target("worker", env, worker=worker, started=row["created"], mode=row["mode"])
+        name = (row.get("configuration") or {}).get("name")
+        return Target("worker", env, worker=worker, started=row["created"], mode=row["mode"], configuration=name)
 
     def _create(self, pool, row, save):
         from .cloud_worker_env import ConfigService, _field
@@ -1775,7 +1808,7 @@ class Environments:
                 return False
         return True
 
-    def _claim(self, pool, worker, row, root, candidates, configs=(), own=None):
+    def _claim(self, pool, worker, row, root, candidates, configs=()):
         from .cloud_worker_env import draft_refusal
 
         # Inventory may need a network request. The atomic compute claim below
@@ -1857,7 +1890,7 @@ class Environments:
                 return self._busy_until(config, rows, root, row.get("owner"))
 
             if configs:
-                text = draft_refusal(configs, self.home, retry, until, own)
+                text = draft_refusal(configs, self.home, retry, until)
             else:
                 # A fork or a snapshot build has one slot. A session is not told whose lease holds it.
                 local = row.get("owner") is None and "setup_owner" not in row
@@ -1899,7 +1932,7 @@ class Environments:
 
     def _launch(self, pool, worker, row, root, cancel, config_name=None):
         from .asb import rejected_before_commit
-        from .cloud_worker_env import ConfigService, own_pool
+        from .cloud_worker_env import ConfigService
 
         draft = row["mode"] == "draft"
         rejected = set()
@@ -1907,19 +1940,20 @@ class Environments:
             free_ended(self, row["compute"]["publication"]["config"])
         while True:
             with draft_mutex(root) if draft else nullcontext():
-                configs, candidates, own = [], [None], None
+                configs, candidates = [], [None]
                 if "compute" in row:
                     candidates = [row["compute"]["publication"]["config"]]
                 elif draft:
                     service = ConfigService(self.asb)
                     configs = service.list()
-                    if config_name is None:
-                        own = own_pool(self.home, root.name)
-                    else:
+                    if config_name is not None:
                         configs = [cfg for cfg in configs if cfg.get("name") == config_name]
-                    found = service.draft_candidates(self.home, configs, own, config_name)
+                    found = service.draft_candidates(self.home, configs, config_name)
                     candidates = [c for c in found if c not in rejected]
-                slot = self._claim(pool, worker, row, root, candidates, configs, own)
+                slot = self._claim(pool, worker, row, root, candidates, configs)
+                if configs:
+                    name = next(cfg["name"] for cfg in configs if cfg.get("id") == row["environment_config_id"])
+                    row["configuration"] = {"source": "owned:draft", "fallback": False, "name": name}
             try:
                 if cancel and cancel.is_set():
                     raise BridgeError("Environment startup cancelled.", code="cancelled")
@@ -1948,6 +1982,7 @@ class Environments:
                 self._stop(worker, row)
                 row.update(state="starting", create_intent=False)
                 row.pop("environment_config_id", None)
+                row.pop("configuration", None)
 
     def _hold_owner(self, worker):
         # A dispatcher can deliver and close on different threads. OS exit releases the lock.
@@ -2847,8 +2882,10 @@ class Environments:
             self.release_owner()
 
     def stop(self, worker, *, owner=None, pending_only=False, setup_owner=None, recover=False, session_close=False):
+        lock = self._operation(worker)
+        lock.timeout = STOP_WAIT_S["close" if session_close else "stop"]
         try:
-            with self._operation(worker):
+            with lock:
                 row = self.records().get(worker)
                 if recover and owner is None and not pending_only:
                     if row is None and (released := self.released_status(worker)):
@@ -2869,9 +2906,11 @@ class Environments:
                     row["release_source"] = "mcp-session-close"
                 return {**self._stop(worker, row), **self._setup_error(row)}
         except Timeout as exc:
-            raise BridgeError(
-                "Environment transition in progress. Retry environment status.", code="cleanup_pending"
-            ) from exc
+            if recover or pending_only or not self._ask_stop(worker, owner):
+                text = "Environment transition in progress. Retry environment status."
+            else:
+                text = "Another operation holds this lease. The stop is stored. dot_bridge env gc or a gateway ends it."
+            raise BridgeError(text, code="cleanup_pending") from exc
 
     def _check_lease(self, worker, expected, *, force=False, wait=0):
         """Probe one generation. A running orphan is never stopped by the probe."""
@@ -2885,6 +2924,9 @@ class Environments:
             # its handle. Other leases are probed only as they were sampled.
             if not row or (row != expected and not compute):
                 return False
+            if self._leaving(worker, row):
+                self._stop(worker, row)
+                return True
             if "compute" in row:
                 from .compute_draft import (
                     has_ended,
@@ -3355,7 +3397,7 @@ class Environments:
                         return dict(status="owner_unverified", recovery="Draft reservation changed. List it again.")
                     if not row:
                         continue
-                    if row.get("state") == "running":
+                    if row.get("state") == "running" and not self._leaving(worker, row):
                         if "compute" in row:
                             from .compute_draft import retirement_proof
 
@@ -3725,8 +3767,8 @@ def add_env_commands(envsub, sub_globals):
     start.add_argument(
         "--config-name",
         metavar="NAME",
-        help="With --draft, take exactly this worker configuration. Without it a start takes 'dot-bridge cloud "
-        "worker' or a numbered configuration that this profile made or selected, never another one of the account.",
+        help="With --draft, take exactly this worker configuration. Without it a start takes any free one: "
+        "'dot-bridge cloud worker' or a numbered one.",
     )
     start.add_argument(
         "--allow-adoption",

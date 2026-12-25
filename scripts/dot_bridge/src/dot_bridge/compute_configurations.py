@@ -2,7 +2,7 @@
 """Which of compute's configurations `compute up` uses, and how it adds one.
 
 Every configuration holds one lease. Without --config a start takes the first configuration of this profile that has
-none. Only --add-configuration makes another one, because this program cannot delete it again."""
+none. Only --add-configuration makes another one, because it stays until somebody deletes it."""
 
 import re
 from dataclasses import replace
@@ -27,7 +27,7 @@ from .errors import BridgeError
 ADD_WAIT_S = 2700
 BAKE_S = 1800
 MAX_NUMBER = 9999
-STAYS = "This program cannot delete a configuration: it stays until you delete it in the settings of the service."
+STAYS = "A configuration stays until you delete it with dot_bridge cloudenv delete."
 
 
 def number(name):

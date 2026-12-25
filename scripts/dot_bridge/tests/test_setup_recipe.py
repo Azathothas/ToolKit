@@ -6,6 +6,7 @@ and no command changes the others. So a release has to accept the setups of all 
 """
 
 import io
+import itertools
 import json
 import re
 import shutil
@@ -25,6 +26,7 @@ from test_w3_c import FakeBackend
 from dot_bridge import __version__
 from dot_bridge import cloud_worker_env as cloud
 from dot_bridge import env_access as env
+from dot_bridge.errors import BridgeError
 
 PACKAGE = Path(__file__).resolve().parents[1]
 TAG = "dot-bridge-v"
@@ -101,23 +103,79 @@ def test_each_release_has_its_entry():
     assert not set(published) - set(cloud.RELEASE_FINGERPRINTS)
 
 
+def run_release(folder, ref, code, *args, stdin=""):
+    """Run code with the package of a published release, taken from its commit."""
+    data = subprocess.check_output(
+        ["git", "archive", "--format=tar", ref, "src/dot_bridge", "cloud_worker"], cwd=PACKAGE
+    )
+    with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+        archive.extractall(folder, filter="data")
+    head = """import json,sys
+from pathlib import Path
+sys.path.insert(0, str(Path("src").resolve()))
+from dot_bridge import cloud_worker_env as c
+"""
+    argv = [sys.executable, "-IB", "-c", head + code, *args]
+    return json.loads(subprocess.check_output(argv, cwd=folder, input=stdin, text=True, encoding="utf8"))
+
+
+def setup_of(folder, tag):
+    code = """s=c.build_spec(Path("cloud_worker"))
+print(json.dumps([s.install_script,s.start_skill,s.cwd]))"""
+    return run_release(folder, tag, code)
+
+
 @pytest.mark.parametrize("tag", cloud.RELEASE_FINGERPRINTS)
 def test_published_fingerprint_from_git(tmp_path, tag):
     if tag not in tags():
         pytest.skip("release tag unavailable")
-    data = subprocess.check_output(
-        ["git", "archive", "--format=tar", tag, "src/dot_bridge", "cloud_worker"], cwd=PACKAGE
-    )
-    with tarfile.open(fileobj=io.BytesIO(data)) as archive:
-        archive.extractall(tmp_path, filter="data")
-    code = """import json,sys
-from pathlib import Path
-sys.path.insert(0, str(Path("src").resolve()))
-from dot_bridge import cloud_worker_env as c
-s=c.build_spec(Path("cloud_worker"))
-print(json.dumps([s.install_script,s.start_skill,s.cwd]))"""
-    parts = json.loads(subprocess.check_output([sys.executable, "-IB", "-c", code], cwd=tmp_path))
-    assert cloud.content_fingerprint(*parts) == cloud.RELEASE_FINGERPRINTS[tag]
+    assert cloud.content_fingerprint(*setup_of(tmp_path, tag)) == cloud.RELEASE_FINGERPRINTS[tag]
+
+
+CHOICES = """c.SOURCE_DIR = Path("cloud_worker").resolve()
+out=[]
+for configs in json.load(sys.stdin):
+    try: out.append(c.ConfigService(None).draft_candidates(None, configs))
+    except c.BridgeError as exc: out.append(type(exc).__name__)
+print(json.dumps(out))"""
+
+
+def test_the_release_before_chooses_the_same_slot_from_the_same_list(tmp_path):
+    """0.1.19 and 0.2.0 on one account: the same list, the same order, also of what neither of them takes."""
+    published = tags()
+    before = f"{TAG}0.1.19"
+    ref = before if before in published else "7dca8a8713"
+    if (
+        not {f"{TAG}0.1.5", f"{TAG}0.1.17", f"{TAG}0.1.18"} <= set(published)
+        or subprocess.run(["git", "cat-file", "-e", ref], cwd=PACKAGE, capture_output=True).returncode
+    ):
+        pytest.skip("release history unavailable")
+    setups = {}
+    for release in ("0.1.5", "0.1.17", "0.1.18"):
+        (tmp_path / release).mkdir()
+        script, skill, _ = setup_of(tmp_path / release, TAG + release)
+        setups[release] = {"install_script": script, "start_skill": skill}
+    slots = [
+        [
+            config(cloud.CONFIG_NAME, "main", **setups[main]),
+            config("dot-bridge vm-pool 2", "two", **setups[two]),
+            config("dot-bridge vm-pool 10", "ten", **setups[ten]),
+            config("vm-pool 3", "three", **{**setups["0.1.17"], **odd}),
+        ]
+        for main, two, ten in itertools.product(setups, repeat=3)
+        for odd in ({}, {"draft": {"id": "one"}}, {"start_skill": "mine"}, {"status": "building"}, {"is_owner": False})
+    ]
+    slots += [[], [config(cloud.CONFIG_NAME, "main", draft={"id": "one"}, **setups["0.1.17"])]]
+    old = tmp_path / "before"
+    old.mkdir()
+    theirs = run_release(old, ref, CHOICES, stdin=json.dumps(slots))
+    ours = []
+    for configs in slots:
+        try:
+            ours.append(cloud.ConfigService(None).draft_candidates(None, configs))
+        except BridgeError as exc:
+            ours.append(type(exc).__name__)
+    assert ours == theirs and theirs[0][0] == "asenvcfg_three" and "CloudEnvBusyError" in theirs
 
 
 @pytest.fixture
@@ -132,8 +190,7 @@ def releases(monkeypatch):
 
 @pytest.mark.parametrize("release", ["older", "later"])
 @pytest.mark.parametrize("name", [cloud.CONFIG_NAME, "dot-bridge vm-pool 2"])
-def test_each_released_setup_is_usable(tmp_path, releases, release, name, monkeypatch):
-    monkeypatch.setattr(cloud, "own_pool", lambda *_: {name})  # Made by this profile.
+def test_each_released_setup_is_usable(tmp_path, releases, release, name):
     cfg = config(name, "one", **releases[release])
     asb = Listed(cfg)
     assert cloud.resolve(asb, tmp_path, environ={cloud.ENV_OVERRIDE: name}, use_cache=False).config_id == cfg["id"]

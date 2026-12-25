@@ -1,0 +1,307 @@
+# SPDX-License-Identifier: 0BSD
+"""The worker configurations after they were made: update the setup of the numbered ones, delete one for good.
+
+Each configuration is one draft slot. An update writes the setup of this version and builds a snapshot of it, one
+configuration after the other. A break costs only the running build: the next call finishes it and goes on.
+"""
+
+import json
+import re
+import time
+from dataclasses import replace
+
+import httpx
+from filelock import FileLock, Timeout
+
+from . import __version__
+from .cloud_worker_env import (
+    CONFIG_NAME,
+    OFFLINE_CONFIG_NAME,
+    CloudEnvConfigError,
+    ConfigService,
+    _field,
+    _identity_error,
+    _pending_record,
+    _slot_busy,
+    _snapshot_pending,
+    _some,
+    _update_snapshot,
+    _upgrade_revision,
+    _why_unusable,
+    build_spec,
+    clear_resolution_cache,
+    compute_config_name,
+    configured_uses,
+    name_update_error,
+    numbered_config_name,
+    read_selection,
+    verify,
+)
+from .container_lock import ContainerLock, compute_root, draft_mutex
+from .errors import AsbRpcError, BridgeError, CloudEnvBusyError, ValidationError
+from .upstream import check_status, request_deadline, require_identity
+
+BUILD_SECONDS = "80 to 140 seconds for each"
+UPDATE = "dot_bridge cloudenv pool update"
+NEEDS_CONFIRMATION = 11
+
+
+def _owned(service):
+    """The configurations of this account. One that others shared with it is never listed here."""
+    return [cfg for cfg in service.list() if not _identity_error(cfg)]
+
+
+def _order(name):
+    return int(re.search(r"[0-9]+$", name)[0]) if re.search(r"[0-9]+$", name) else 0, name
+
+
+def _decide(asb, home, cfg, spec):
+    """What an update does with this configuration: (action, reason, revision that the update is bound to)."""
+    pending = _snapshot_pending(home, spec.name)
+    journal = _pending_record(pending)
+    if journal.get("generation"):
+        return "update", "finishes a build that has begun", None
+    if _field(cfg, "draft") is not None:
+        return "skip", "has a draft", None
+    if _slot_busy(asb, home, cfg, cfg["id"]):
+        return "skip", "a lease on this computer holds it. dot_bridge env gc shows and ends an unfinished one", None
+    current = verify(cfg, spec)["ok"]
+    if current and not pending.exists():
+        return "current", "has the setup of this version", None
+    if revision := _upgrade_revision(cfg, spec, rebake=current):
+        return "update", "repeats a build that was stopped" if current else "has an older setup", revision
+    reason = _why_unusable(cfg, spec, None) or "cannot be attributed to a version"
+    return "skip", reason, None
+
+
+def _finish_cleanup(asb, home, backend, idents):
+    """The container of a stopped build can be gone by now. Then its slot is free for the next one."""
+    from .env_access import Environments
+
+    manager = Environments(home, backend, asb)
+    for handle, row in manager.records().items():
+        if row.get("environment_config_id") in idents and row.get("state") == "cleanup_pending":
+            try:
+                manager._recheck("lease", handle, row, force=True)
+            except (BridgeError, Timeout, OSError):
+                continue
+
+
+def update(
+    asb,
+    home,
+    names=(),
+    *,
+    backend=None,
+    dry_run=False,
+    yes=False,
+    ask=None,
+    timeout_s=1800.0,
+    say=lambda text: None,
+):
+    """Give numbered configurations the setup of this version: the named ones, or after a question every one with an
+    older setup and no draft. Returns (report, exit code)."""
+    names = list(dict.fromkeys(names))
+    for name in names:
+        if name == CONFIG_NAME:
+            raise ValidationError(f"{name!r} is the default configuration. Run dot_bridge cloudenv update.")
+        if not numbered_config_name(name):
+            raise ValidationError(f"{name!r} is no numbered configuration such as 'dot-bridge vm-pool 2'.")
+    service = ConfigService(asb)
+    owned = [cfg for cfg in _owned(service) if numbered_config_name(cfg.get("name"))]
+    found = [cfg["name"] for cfg in owned]
+    if missing := [name for name in names if name not in found]:
+        raise CloudEnvConfigError(f"No numbered configuration of yours is named {_some(missing)}.")
+    chosen = sorted((cfg for cfg in owned if not names or cfg["name"] in names), key=lambda cfg: _order(cfg["name"]))
+    if not dry_run:
+        _finish_cleanup(asb, home, backend, {cfg["id"] for cfg in chosen})
+    rows = []
+    for cfg in chosen:
+        spec = replace(build_spec(), name=cfg["name"])
+        if found.count(cfg["name"]) > 1:
+            action, reason = "skip", "another configuration has the same name"
+        else:
+            action, reason, _ = _decide(asb, home, cfg, spec)
+        rows.append({"name": cfg["name"], "action": action, "reason": reason})
+    todo = [row for row in rows if row["action"] == "update"]
+    report = {"dry_run": dry_run, "configurations": rows, "to_update": len(todo)}
+    if todo:
+        report.update(
+            build_time=BUILD_SECONDS,
+            warning=f"Releases before {__version__} cannot use a configuration after its update.",
+        )
+    if dry_run:
+        return report, 0
+    if todo and not (names or yes):
+        if ask is None:
+            return {**report, "status": "needs_confirmation", "next_call": f"{UPDATE} --yes"}, NEEDS_CONFIRMATION
+        listed = ", ".join(repr(row["name"]) for row in todo)
+        if not ask(f"Update {listed}? It takes {BUILD_SECONDS}. {report['warning']}"):
+            return {**report, "status": "declined", "detail": "Nothing was changed."}, 1
+    by_name = {cfg["name"]: cfg["id"] for cfg in chosen}
+    code = 0
+    for index, row in enumerate(todo, 1):
+        name = row["name"]
+        say(f"{index} of {len(todo)}: {name!r}, {BUILD_SECONDS.removesuffix(' for each')}")
+        started = time.monotonic()
+        try:
+            _update_one(asb, home, service, by_name[name], name, row, timeout_s)
+        except KeyboardInterrupt:
+            row.update(action="stopped", reason="The next call finishes this build.")
+            code = 130
+        except CloudEnvBusyError as exc:
+            row.update(action="skip", reason=str(exc))
+        except (BridgeError, Timeout, OSError) as exc:
+            exc = name_update_error(exc, name)
+            row.update(action="failed", reason=str(exc), error_code=getattr(exc, "code", type(exc).__name__))
+            code = 1
+        row["seconds"] = round(time.monotonic() - started, 1)
+        if code:
+            for later in todo[index:]:
+                later.update(action="not started", reason="An earlier configuration did not finish.")
+            break
+    report["updated"] = sum(row["action"] == "updated" for row in rows)
+    if code:
+        again = [json.dumps(name) for name in names] or ["--yes"]
+        report.update(status="stopped" if code == 130 else "failed", next_call=" ".join([UPDATE, *again]))
+    elif names and any(row["action"] == "skip" for row in rows):
+        code = 1
+    return report, code
+
+
+def _update_one(asb, home, service, ident, name, row, timeout_s):
+    spec = replace(build_spec(), name=name)
+    pending = _snapshot_pending(home, name)
+    pending.parent.mkdir(parents=True, exist_ok=True)
+    with (
+        request_deadline(time.monotonic() + timeout_s),
+        FileLock(str(pending.parent / "cloud-config.lock"), timeout=timeout_s),
+    ):
+        # The list can be minutes old by now.
+        cfg = service.read(ident)
+        if _identity_error(cfg, ident) or cfg.get("name") != name:
+            raise CloudEnvConfigError("The configuration changed. Run the update again.")
+        action, reason, revision = _decide(asb, home, cfg, spec)
+        if action != "update":
+            row.update(action=action, reason=reason)
+            return
+        out = _update_snapshot(asb, service, spec, pending, True, timeout_s, False, revision)
+    row.update(action="updated", reason="has the setup of this version")
+    if out.get("cleanup"):
+        row["cleanup"] = out["cleanup"].get("state", "pending")
+
+
+def _in_use(manager, root, home, cfg):
+    """Why this configuration must stay, or None. Reads the records of this computer only."""
+    ident, name = cfg["id"], cfg["name"]
+    if _field(cfg, "draft") is not None:
+        return "has a draft"
+    for handle, row in manager.records().items():
+        if row.get("reservation_released"):
+            continue
+        bound = (row.get("compute") or {}).get("publication") or {}
+        if ident in (row.get("environment_config_id"), row.get("fork_config_id"), bound.get("config")):
+            return f"the lease {handle} uses it"
+    if ContainerLock.compute(root, ident).holder():
+        return "another profile on this computer holds it"
+    if name == CONFIG_NAME and ContainerLock.compute(root).holder():
+        return "a managed container can still run on it"
+    if _pending_record(_snapshot_pending(home, name)).get("generation"):
+        return "a build of it is not finished"
+    if read_selection(home) in (name, ident):
+        return "this profile selected it. Run dot_bridge cloudenv select default first"
+    uses = configured_uses()
+    if name not in (CONFIG_NAME, OFFLINE_CONFIG_NAME) and (use := uses.get(name) or uses.get(ident)):
+        return use.rstrip(".")
+    return None
+
+
+def delete(asb, home, names, *, default=False, dry_run=False, yes=False, ask=None):
+    """Delete configurations of this account for good. All of them or none. Returns (report, exit code)."""
+    from .env_access import Environments
+
+    names = list(dict.fromkeys(names))
+    for name in names:
+        if name == CONFIG_NAME and not default:
+            raise ValidationError(
+                f"{name!r} is the default worker configuration. Add --default-configuration to delete it."
+            )
+        if not (name in (CONFIG_NAME, OFFLINE_CONFIG_NAME) or numbered_config_name(name) or compute_config_name(name)):
+            raise ValidationError(f"{name!r} is no configuration of this program. Nothing was deleted.")
+    service = ConfigService(asb)
+    root = compute_root(home, asb)
+    manager = Environments(home, None, asb)
+    owned = _owned(service)
+    rows, targets = [], []
+    for name in names:
+        same = [cfg for cfg in owned if cfg.get("name") == name]
+        if len(same) != 1:
+            reason = f"{len(same)} configurations of yours have this name" if same else "you own none with this name"
+        else:
+            reason = _in_use(manager, root, home, same[0])
+            targets += same
+        rows.append({"name": name, "action": "keep" if reason else "delete", **({"reason": reason} if reason else {})})
+    report = {"dry_run": dry_run, "configurations": rows, "deleted": 0}
+    if any(row["action"] == "keep" for row in rows):
+        return {**report, "status": "refused", "detail": "Nothing was deleted."}, 1
+    warning = "A deleted configuration cannot be restored. Its snapshot and its draft slot are gone."
+    report["warning"] = warning
+    if dry_run:
+        return report, 0
+    if not yes:
+        question = f"Delete {', '.join(repr(name) for name in names)} for good? {warning}"
+        if ask is None:
+            quoted = " ".join(json.dumps(name) for name in names)
+            extra = " --default-configuration" if CONFIG_NAME in names else ""
+            call = f"dot_bridge cloudenv delete {quoted}{extra} --yes"
+            return {**report, "status": "needs_confirmation", "next_call": call}, NEEDS_CONFIRMATION
+        if not ask(question):
+            return {**report, "status": "declined", "detail": "Nothing was deleted."}, 1
+    # The mutex keeps drafts of this computer away. The service refuses nothing, so read once more right before.
+    with draft_mutex(root):
+        for row, cfg in zip(rows, targets, strict=True):
+            fresh = service.read(cfg["id"])
+            if _identity_error(fresh, cfg["id"]) or fresh.get("name") != row["name"]:
+                reason = "the configuration changed"
+            else:
+                reason = _in_use(manager, root, home, fresh)
+            if reason:
+                row.update(action="keep", reason=reason)
+                return {**report, "status": "stopped"}, 1
+            _delete(asb, service, cfg["id"])
+            _forget(home, row["name"], cfg["id"])
+            row["action"] = "deleted"
+            report["deleted"] += 1
+    return report, 0
+
+
+def _delete(asb, service, ident):
+    """The service answers 204, and 404 once the configuration is gone (measured 2026-12-26)."""
+    method = "DELETE configuration"
+    url = asb.asb_url.rsplit("/grpc", 1)[0] + "/v1/environment-configs/" + ident
+    for attempt in range(2):
+        headers, used = asb._headers(accept="application/json")
+        try:
+            reply = asb._client.request("DELETE", url, headers=headers, timeout=60.0)
+        except httpx.HTTPError as exc:
+            if all(cfg.get("id") != ident for cfg in service.list()):
+                return
+            raise AsbRpcError(
+                f"{method} had no answer ({type(exc).__name__}). It still exists.", method=method
+            ) from exc
+        require_identity(reply)
+        if reply.status_code == 401 and attempt == 0:
+            asb.auth.refresh(previous_access_token=used)
+            continue
+        break
+    check_status(asb.auth, reply)
+    if reply.status_code not in (200, 202, 204, 404):
+        raise AsbRpcError(f"{method} failed (HTTP {reply.status_code}).", method=method, status_code=reply.status_code)
+
+
+def _forget(home, name, ident):
+    """Nothing local may point at a configuration that is gone."""
+    clear_resolution_cache()
+    pending = _snapshot_pending(home, name)
+    if _pending_record(pending).get("config") == ident:
+        pending.unlink(missing_ok=True)

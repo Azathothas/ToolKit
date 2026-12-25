@@ -1368,6 +1368,7 @@ OUTBOUND = [
     ("GET", "codex-cloud-backend.chatgpt.com/v1/environment-configs/{id}/vpn", "cloud_vpn.py"),
     ("POST", "codex-cloud-backend.chatgpt.com/v1/environment-configs/{id}/vpn", "cloud_vpn.py"),
     ("PATCH", "codex-cloud-backend.chatgpt.com/v1/environment-configs/{id}/drafts/{id}", "cloud_vpn.py"),
+    ("DELETE", "codex-cloud-backend.chatgpt.com/v1/environment-configs/{id}", "cloud_slots.py"),
     ("POST", "api.tailscale.com/api/v2/oauth/token", "tailnet_worker.py"),
     ("GET", "api.tailscale.com/api/v2/tailnet/-/acl", "tailnet_worker.py"),
     ("POST", "api.tailscale.com/api/v2/tailnet/-/acl/validate", "tailnet_worker.py"),
@@ -2096,7 +2097,8 @@ of the profile holds is refused with that lease.
 
 Each configuration holds one lease. Without `--config` a start takes the first configuration of the profile without
 one: `dot-bridge compute`, then `dot-bridge compute 2` and so on. If none is free, `--add-configuration` creates one
-more and prepares its image. The bridge cannot delete a configuration, so it never adds one without this option.
+more and prepares its image. A configuration stays until you delete it, so the bridge never adds one without this
+option.
 
 A fault of the moment, such as a server error, a lost connection, WinError 10035 or a partial list of computers, is
 repeated on the same lease. Bridge limits (fixed): 5 tries of one step within about 30 seconds, 3 of the checks. The
@@ -2512,17 +2514,7 @@ Plan for persistent configurations. Stop their machines before removal.
 Contention never adds configurations automatically.
 
 Numbered worker configurations are named 'dot-bridge vm-pool N'. Each adds a draft slot.
-`env start --draft` takes 'dot-bridge cloud worker', or a numbered one that this profile made or selected. The others
-of the account can belong to machines of other people. Only `env start --draft --config-name NAME` takes one of them.
-Provisioning reports tool availability for pip, pytest,
-cmake, node and uv as booleans.
-
-Use expect_input on a spawn or assignment to request a first-turn question. Answer via agent_send.
-For managed questions, spawn workers separately. A managed batch with multiple assignments rejects expect_input.
-Ordinary text never triggers a control action. Workspace execution requires a dynamic tool call.
-
-Use single-link rooted inputs. Verify legacy ownership before adoption. Check registry_incomplete on list and wait:
-it means some worker records could not be read, registry_note counts them, and the files are kept for recovery.
+`env start --draft` takes any free worker configuration, numbered ones included. `--config-name NAME` takes that one.
 The bridge silently skips records without an owner principal and records owned by another principal.
 For check_delivery, inspect the original submission before retrying. Fleet keeps unresolved briefs and reports
 teardown_error when cleanup fails.

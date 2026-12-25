@@ -134,7 +134,7 @@ RENEW_SIGN_IN_HELP = "Renew this profile's sign-in now, while its access token s
 RENEW_SIGN_IN_TEXT = (
     "Renew this profile's sign-in now and show when the access token ended before and ends after it. Running work goes "
     "on. If another program renews the sign-in at the same time, this command waits for it and asks nothing. It shows "
-    "no token. Exit codes: 0 renewed, here or by another program. 1 not renewed, the old token still counts. "
+    "no token. Exit codes: 0 renewed, here or by another program. 1 not renewed. "
     "3 sign in again."
 )
 
@@ -620,7 +620,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         "--add-configuration",
         action="store_true",
         help="If no configuration is free, create one more and prepare its image. Bridge limit (fixed): 30 minutes. "
-        "This program cannot delete a configuration: it stays until you delete it in the settings of the service.",
+        "A configuration stays until you delete it with dot_bridge cloudenv delete.",
     )
     up.add_argument(
         "--net", choices=("passt", "podnet"), help="UML guest network (default: podnet, with automatic passt fallback)."
@@ -1299,7 +1299,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     p_ce = _add(
         "cloudenv",
         "Manage worker configurations, including offline and numbered configurations. Inspect local "
-        "sources in scripts/dot_bridge/cloud_worker/. This CLI never deletes configurations.",
+        "sources in scripts/dot_bridge/cloud_worker/.",
     )
     cesub = p_ce.add_subparsers(dest="cloudenv_verb", required=True)
     cesub.add_parser(
@@ -1308,14 +1308,17 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         help="List every configuration that you own and mark those linked to this profile.",
     )
     pool_warning = (
-        "Create N numbered worker configurations, each with its own draft slot. This CLI never "
-        "deletes configurations. Use cloudenv select default to clear a selection and env stop to "
-        "release a lease."
+        "Create N numbered worker configurations, each with its own draft slot. They stay until you "
+        "delete them with cloudenv delete. Use env stop to release a lease."
     )
-    ce_pool = cesub.add_parser("pool", parents=[sub_globals], help=pool_warning, description=pool_warning)
-    ce_add = ce_pool.add_subparsers(required=True).add_parser(
-        "add", parents=[sub_globals], help=pool_warning, description=pool_warning
+    pool_text = (
+        "Add numbered worker configurations or update their setup. Use cloudenv select default to clear a "
+        "selection and cloudenv delete to remove a configuration."
     )
+    ce_pool = cesub.add_parser("pool", parents=[sub_globals], help=pool_text, description=pool_text).add_subparsers(
+        dest="slots_action", required=True
+    )
+    ce_add = ce_pool.add_parser("add", parents=[sub_globals], help=pool_warning, description=pool_warning)
     ce_add.add_argument("selection", type=int, metavar="N", help="Number of configurations to add.")
 
     def cloud_timeout(raw):
@@ -1328,6 +1331,35 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     ce_timeout.add_argument(
         "--timeout", type=cloud_timeout, default=1800.0, help="Maximum seconds for configuration and publication."
     )
+    ce_renew = ce_pool.add_parser(
+        "update",
+        parents=[sub_globals, ce_timeout],
+        help="Give numbered worker configurations the setup of this version, one after the other. Each one takes 80 "
+        "to 140 seconds. A configuration with a draft or with a setup of an unknown version is left alone. Run it "
+        "again after a break. Earlier releases cannot use an updated configuration.",
+    )
+    ce_renew.add_argument(
+        "names",
+        nargs="*",
+        metavar="NAME",
+        help="Only these. Without a name, every one with an older setup and no draft.",
+    )
+    ce_renew.add_argument("--yes", action="store_true", help="Update without a question.")
+    ce_renew.add_argument("--dry-run", action="store_true", help="Show what the update would do. Change nothing.")
+    ce_delete = cesub.add_parser(
+        "delete",
+        parents=[sub_globals],
+        help="Delete worker configurations that you own for good. One that has a draft, a lease or a selection "
+        "stays, and then none is deleted.",
+    )
+    ce_delete.add_argument("names", nargs="+", metavar="NAME", help="The full name, such as 'dot-bridge vm-pool 2'.")
+    ce_delete.add_argument(
+        "--default-configuration",
+        action="store_true",
+        help="Allow the name of the default worker configuration.",
+    )
+    ce_delete.add_argument("--dry-run", action="store_true", help="Show what would be deleted. Delete nothing.")
+    ce_delete.add_argument("--yes", action="store_true", help="Delete without a question.")
     ce_wait = argparse.ArgumentParser(add_help=False, parents=[ce_timeout])
     ce_wait.add_argument("--no-wait", action="store_true", help="Return before the new version is ready.")
     ce_ids = argparse.ArgumentParser(add_help=False)
@@ -3727,8 +3759,37 @@ def main(argv: list[str] | None = None) -> int:
             if args.command == "tailnet":
                 return _run_tailnet(args, pctx, asb, backend)
             if args.command == "cloudenv":
+                from . import cloud_slots
                 from .cloud_worker_env import cloudenv_command
                 from .compute_guest_bake import requested
+                from .compute_unsaved import terminal_question
+
+                if args.cloudenv_verb == "delete":
+                    payload, code = cloud_slots.delete(
+                        asb,
+                        pctx.codex_home,
+                        args.names,
+                        default=args.default_configuration,
+                        dry_run=args.dry_run,
+                        yes=args.yes,
+                        ask=None if args.as_json else terminal_question(),
+                    )
+                    _emit(payload, as_json=args.as_json)
+                    return code
+                if getattr(args, "slots_action", None) == "update":
+                    payload, code = cloud_slots.update(
+                        asb,
+                        pctx.codex_home,
+                        args.names,
+                        backend=backend,
+                        dry_run=args.dry_run,
+                        yes=args.yes,
+                        ask=None if args.as_json else terminal_question(),
+                        timeout_s=args.timeout,
+                        say=lambda text: print(text, file=sys.stderr, flush=True),
+                    )
+                    _emit(payload, as_json=args.as_json)
+                    return code
 
                 with requested(args):
                     payload, code = cloudenv_command(

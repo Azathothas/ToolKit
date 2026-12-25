@@ -2500,7 +2500,7 @@ dot_bridge compute up dev --ttl 2h --json
 | `[NAME]` | `optional` | `A name for the lease, for example dev. Every compute command takes it, and ssh takes dev.dbr.` |
 | `--config, --config-name CONFIG_NAME` | `optional` | `Exact owned configuration name. Default: the first one of this profile without a lease.` |
 | `--name NAME` | `optional` | `The same as NAME.` |
-| `--add-configuration` | `optional` | `If no configuration is free, create one more and prepare its image. Bridge limit (fixed): 30 minutes. This program cannot delete a configuration: it stays until you delete it in the settings of the service.` |
+| `--add-configuration` | `optional` | `If no configuration is free, create one more and prepare its image. Bridge limit (fixed): 30 minutes. A configuration stays until you delete it with dot_bridge cloudenv delete.` |
 | `--net {passt,podnet}` | `optional` | `UML guest network (default: podnet, with automatic passt fallback).` |
 | `--size SIZE` | `optional` | `Explicit UML allocation such as 4v24g53d.` |
 | `--ram-percent {80,90}` | `optional` | `UML guest RAM share (default: 80).` |
@@ -3088,7 +3088,7 @@ dot_bridge env start
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--draft` | `optional` | `Start a draft instead of a no-turn fork: a container with no thread on your worker configuration (or a numbered worker configuration). Bridge limit: one draft per configuration (draft slot). Stop it with env stop.` |
-| `--config-name NAME` | `optional` | `With --draft, take exactly this worker configuration. Without it a start takes 'dot-bridge cloud worker' or a numbered configuration that this profile made or selected, never another one of the account.` |
+| `--config-name NAME` | `optional` | `With --draft, take exactly this worker configuration. Without it a start takes any free one: 'dot-bridge cloud worker' or a numbered one.` |
 | `--allow-adoption` | `optional` | `Let a local stdio session take ownership with env_start(adopt_worker=HANDLE).` |
 | `--proxy` | `optional` | `Install guest shell proxy and trusted CA settings.` |
 
@@ -3401,7 +3401,7 @@ dot_bridge tailnet scp --worker NAME -- input.txt :/workspace/input.txt
 
 ### cloudenv
 
-`Manage worker configurations, including offline and numbered configurations. Inspect local sources in scripts/dot_bridge/cloud_worker/. This CLI never deletes configurations.`
+`Manage worker configurations, including offline and numbered configurations. Inspect local sources in scripts/dot_bridge/cloud_worker/.`
 
 ```sh
 dot_bridge cloudenv --help
@@ -3417,7 +3417,7 @@ dot_bridge cloudenv list --json
 
 ### cloudenv pool
 
-`Create N numbered worker configurations, each with its own draft slot. This CLI never deletes configurations. Use cloudenv select default to clear a selection and env stop to release a lease.`
+`Add numbered worker configurations or update their setup. Use cloudenv select default to clear a selection and cloudenv delete to remove a configuration.`
 
 ```sh
 dot_bridge cloudenv pool --help
@@ -3425,7 +3425,7 @@ dot_bridge cloudenv pool --help
 
 ### cloudenv pool add
 
-`Create N numbered worker configurations, each with its own draft slot. This CLI never deletes configurations. Use cloudenv select default to clear a selection and env stop to release a lease.`
+`Create N numbered worker configurations, each with its own draft slot. They stay until you delete them with cloudenv delete. Use env stop to release a lease.`
 
 ```sh
 dot_bridge cloudenv pool add 1
@@ -3434,6 +3434,36 @@ dot_bridge cloudenv pool add 1
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `N` | `required` | `Number of configurations to add.` |
+
+### cloudenv pool update
+
+`Give numbered worker configurations the setup of this version, one after the other. Each one takes 80 to 140 seconds. A configuration with a draft or with a setup of an unknown version is left alone. Run it again after a break. Earlier releases cannot use an updated configuration.`
+
+```sh
+dot_bridge cloudenv pool update --dry-run
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `--timeout TIMEOUT` | `optional, default 1800.0` | `Maximum seconds for configuration and publication.` |
+| `[NAME ...]` | `optional` | `Only these. Without a name, every one with an older setup and no draft.` |
+| `--yes` | `optional` | `Update without a question.` |
+| `--dry-run` | `optional` | `Show what the update would do. Change nothing.` |
+
+### cloudenv delete
+
+`Delete worker configurations that you own for good. One that has a draft, a lease or a selection stays, and then none is deleted.`
+
+```sh
+dot_bridge cloudenv delete 'dot-bridge vm-pool 2' --dry-run
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `NAME ...` | `required` | `The full name, such as 'dot-bridge vm-pool 2'.` |
+| `--default-configuration` | `optional` | `Allow the name of the default worker configuration.` |
+| `--dry-run` | `optional` | `Show what would be deleted. Delete nothing.` |
+| `--yes` | `optional` | `Delete without a question.` |
 
 ### cloudenv show
 
@@ -5978,7 +6008,8 @@ of the profile holds is refused with that lease.
 
 Each configuration holds one lease. Without `--config` a start takes the first configuration of the profile without
 one: `dot-bridge compute`, then `dot-bridge compute 2` and so on. If none is free, `--add-configuration` creates one
-more and prepares its image. The bridge cannot delete a configuration, so it never adds one without this option.
+more and prepares its image. A configuration stays until you delete it, so the bridge never adds one without this
+option.
 
 A fault of the moment, such as a server error, a lost connection, WinError 10035 or a partial list of computers, is
 repeated on the same lease. Bridge limits (fixed): 5 tries of one step within about 30 seconds, 3 of the checks. The
@@ -6394,17 +6425,7 @@ Plan for persistent configurations. Stop their machines before removal.
 Contention never adds configurations automatically.
 
 Numbered worker configurations are named 'dot-bridge vm-pool N'. Each adds a draft slot.
-`env start --draft` takes 'dot-bridge cloud worker', or a numbered one that this profile made or selected. The others
-of the account can belong to machines of other people. Only `env start --draft --config-name NAME` takes one of them.
-Provisioning reports tool availability for pip, pytest,
-cmake, node and uv as booleans.
-
-Use expect_input on a spawn or assignment to request a first-turn question. Answer via agent_send.
-For managed questions, spawn workers separately. A managed batch with multiple assignments rejects expect_input.
-Ordinary text never triggers a control action. Workspace execution requires a dynamic tool call.
-
-Use single-link rooted inputs. Verify legacy ownership before adoption. Check registry_incomplete on list and wait:
-it means some worker records could not be read, registry_note counts them, and the files are kept for recovery.
+`env start --draft` takes any free worker configuration, numbered ones included. `--config-name NAME` takes that one.
 The bridge silently skips records without an owner principal and records owned by another principal.
 For check_delivery, inspect the original submission before retrying. Fleet keeps unresolved briefs and reports
 teardown_error when cleanup fails.
@@ -6483,6 +6504,7 @@ worker_lost.
 | `GET` | `codex-cloud-backend.chatgpt.com/v1/environment-configs/{id}/vpn` | `cloud_vpn.py` |
 | `POST` | `codex-cloud-backend.chatgpt.com/v1/environment-configs/{id}/vpn` | `cloud_vpn.py` |
 | `PATCH` | `codex-cloud-backend.chatgpt.com/v1/environment-configs/{id}/drafts/{id}` | `cloud_vpn.py` |
+| `DELETE` | `codex-cloud-backend.chatgpt.com/v1/environment-configs/{id}` | `cloud_slots.py` |
 | `POST` | `api.tailscale.com/api/v2/oauth/token` | `tailnet_worker.py` |
 | `GET` | `api.tailscale.com/api/v2/tailnet/-/acl` | `tailnet_worker.py` |
 | `POST` | `api.tailscale.com/api/v2/tailnet/-/acl/validate` | `tailnet_worker.py` |
@@ -6980,10 +7002,9 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/claude-settings-{digest}.json` | `Setup and client` | `claude` | `Original Claude settings and managed fields` |
 | `D/cloud-config.lock` | `Workers and cloud` | `cloud_worker_env` | `Publication lock` |
 | `D/cloud-cooldown.json` | `Workers and cloud` | `container_lock` | `Wait estimate` |
-| `D/cloud-pool.json` | `Workers and cloud` | `cloud_worker_env` | `Numbered configurations that this profile made` |
 | `D/cloud-readiness.json` | `Workers and cloud` | `capability_cache` | `Last known configuration readiness` |
 | `D/cloud-snapshot.pending` | `Workers and cloud` | `cloud_worker_env` | `Build marker` |
-| `D/cloud-snapshot.{sha16}.pending` | `Workers and cloud` | `cloud_worker_env` | `Build marker of compute's own configuration (one per name; recovered by the timer and env gc)` |
+| `D/cloud-snapshot.{sha16}.pending` | `Workers and cloud` | `cloud_worker_env` | `Build marker of a compute or numbered configuration (one per name; recovered by the timer and env gc)` |
 | `D/cloud_worker_env.json` | `Workers and cloud` | `cloud_worker_env` | `Saved selection` |
 | `D/compute-ssh/connections-off` | `Workers and cloud` | `compute_switch` | `Present while connections are off` |
 | `D/compute-ssh/names.conf` | `Workers and cloud` | `compute_session` | `Lease names for compute ssh-config` |
@@ -7005,6 +7026,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/env/compute-configuration.lock` | `Workers and cloud` | `compute_configurations` | `One added configuration at a time` |
 | `D/env/env-{handle}.lock` | `Workers and cloud` | `env_access` | `Standalone startup and cleanup mutex` |
 | `D/env/env-{handle}.owner` | `Workers and cloud` | `env_access` | `Local stdio lease ownership lock` |
+| `D/env/env-{handle}.stop` | `Workers and cloud` | `env_access` | `A stop that met another operation of the lease` |
 | `D/env/env-{handle}.work` | `Workers and cloud` | `compute_record` | `What the holder of a lease mutex does now` |
 | `D/env/env-{handle}.{state\|rendezvous\|tunnel0-7}.lock` | `Workers and cloud` | `env_access` | `Short lease mutexes for logins` |
 | `D/env/leases.json` | `Workers and cloud` | `env_access` | `Private handles, lifecycle and cleanup confirmations` |

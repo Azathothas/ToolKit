@@ -83,9 +83,12 @@ RELEASE_FINGERPRINTS = {
     "dot-bridge-v0.1.17": "c19e5318c8884ae1",
     "dot-bridge-v0.1.18": "b5cb550aeb6eeb3f",
     "dot-bridge-v0.1.19": "c19e5318c8884ae1",
-    "dot-bridge-v0.2.0": "17349febe7f82e67",
+    "dot-bridge-v0.2.0": "a13ab2fa47e37a98",
 }
-# The preceding compute increments.
+# A new setup cannot be used by the releases before it, so it closes the way back for each configuration that gets it.
+# Name the version that changes the setup on purpose and the reason. Otherwise test_setup_recipe.py refuses the change.
+SETUP_CHANGE = ("0.2.0", "Leased machines need the login service, the relay and the tool manifest in the container.")
+# Setups of the compute line that were never in a release.
 PREVIOUS_COMPUTE_RECIPES = {"0e710a0dc3fe2c79", "5ab53c9723a4f562", "db0e0c3a10a48da0"}
 # Full install-script hash, release fingerprint and executable digest for bound leases.
 # The current manifest verifier accepts the manifests of these releases.
@@ -124,9 +127,6 @@ BOUND_RECIPES = {
     ),
 }
 PREVIOUS_COMPUTE_RECIPES.update(fingerprint for fingerprint, _ in BOUND_RECIPES.values())
-# A new setup cannot be used by the releases before it, so it closes the way back for each configuration that gets it.
-# Name the version that changes the setup on purpose and the reason. Otherwise test_setup_recipe.py refuses the change.
-SETUP_CHANGE = ("0.2.0", "The setup installs the SSH server and the relay of leased machines.")
 POOL_PREFIX = "dot-bridge vm-pool"
 
 
@@ -155,44 +155,14 @@ def require_compute_config(name):
     return name
 
 
-POOL_FILE = "cloud-pool.json"
-
-
-def own_pool(home, account):
-    """The numbered configurations that this profile made or selected. The others of an account can belong to the
-    machines of other people, so nothing takes one of them unless its name is given."""
-    try:
-        made = json.loads((home / ".dot_bridge" / POOL_FILE).read_text(encoding="utf8"))[account]
-        made = {ident for ident in made if isinstance(ident, str)}
-    except (OSError, ValueError, KeyError, TypeError):
-        made = set()
-    try:
-        return made | {read_selection(home)}
-    except (BridgeError, OSError, ValueError):
-        return made
-
-
-def remember_pool(home, account, ident):
-    """The caller holds the draft mutex of the account."""
-    path = home / ".dot_bridge" / POOL_FILE
-    try:
-        record = json.loads(path.read_text(encoding="utf8"))
-    except (OSError, ValueError):
-        record = {}
-    record = record if isinstance(record, dict) else {}
-    made = record.get(account) if isinstance(record.get(account), list) else []
-    path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(path, json.dumps({**record, account: sorted({*made, ident})}))
-
-
-def owns_config(cfg, own):
-    return own is None or cfg.get("name") == CONFIG_NAME or bool({cfg.get("id"), cfg.get("name")} & own)
-
-
 def worker_config_name(name):
     return name == CONFIG_NAME or (
         isinstance(name, str) and re.fullmatch(r"(?:dot-bridge )?vm-pool [1-9][0-9]*", name) is not None
     )
+
+
+def numbered_config_name(name):
+    return worker_config_name(name) and name != CONFIG_NAME
 
 
 CONFIG_DESCRIPTION = (
@@ -727,7 +697,7 @@ def _preparation_wait(seconds):
 def creation_notice(name, *, when="This spawn creates"):
     return (
         f"{when} the private configuration '{name}' on your account. It stays there. "
-        "Only the web page of the service (Codex settings) can delete it."
+        "Only dot_bridge cloudenv delete removes it."
     )
 
 
@@ -862,11 +832,13 @@ class ConfigService:
                 return out
         raise CloudEnvConfigError("Cloud configuration listing was incomplete. Retry the lookup.")
 
-    def draft_candidates(self, home=None, configs=None, own=None, wanted=None):
-        """The private worker configurations with the setup of a release, those with the present setup first: `wanted`
-        alone if it is given, else those that `own` says are of this profile."""
+    def draft_candidates(self, home=None, configs=None, wanted=None):
+        """The private worker configurations with the setup of a release, or `wanted` alone if it is given.
+
+        The present setup comes first, then the one of the release before, so that both releases choose alike."""
         spec = build_spec()
-        candidates, others, unusable = [], [], {}
+        previous = next(reversed(_older_setups(spec)), None)
+        candidates, unusable = [], {}
         occupied = False
         for cfg in self.list() if configs is None else configs:
             name = cfg.get("name")
@@ -876,31 +848,21 @@ class ConfigService:
                 continue
             if reason := _why_unusable(cfg, spec, home):
                 unusable.setdefault(reason, []).append(name)
-                continue
-            taken = _field(cfg, "draft") is not None
-            if not wanted and not owns_config(cfg, own):
-                others += [] if taken else [repr(name)]
-            elif taken:
+            elif _field(cfg, "draft") is not None:
                 occupied = True
             else:
-                older = config_view(cfg)["fingerprint"] != spec.fingerprint
-                candidates.append((older, name != CONFIG_NAME, name, cfg["id"]))
+                rank = {spec.fingerprint: 0, previous: 1}.get(config_view(cfg)["fingerprint"], 2)
+                candidates.append((rank, name != CONFIG_NAME, name, cfg["id"]))
         if candidates:
             return [ident for *_, ident in sorted(candidates)]
-        left = ""
-        if others:
-            left = f" Free, but not made by this profile: {', '.join(sorted(others))}."
-            left += " Only env start --draft --config-name takes one of them."
         if occupied:
             what = (
                 f"The configuration {wanted!r} has a draft." if wanted else "All verified configurations have drafts."
             )
-            raise CloudEnvBusyError(what + left, retry_after=120)
+            raise CloudEnvBusyError(what, retry_after=120)
         if wanted and not unusable:
-            raise CloudEnvConfigError(f"No verified worker configuration of yours is named {wanted!r}.")
-        if others and not unusable:
-            raise CloudEnvConfigError("No worker configuration of this profile." + left)
-        raise CloudEnvConfigError(_none_usable(unusable) + left)
+            raise CloudEnvConfigError(f"No worker configuration of yours is named {wanted!r}.")
+        raise CloudEnvConfigError(_none_usable(unusable))
 
     def find_named(self, name: str = CONFIG_NAME) -> list[dict[str, Any]]:
         """Configs with this exact name that this account owns."""
@@ -1135,7 +1097,7 @@ def config_view(cfg: dict[str, Any], *, show_ids: bool = False) -> dict[str, Any
 def verify(cfg: dict[str, Any], spec: ConfigSpec) -> dict[str, Any]:
     """Every property the bridge relies on, checked on the live config.
 
-    The setup of any release is usable, so content_current does not count for "ok". See _exact."""
+    "ok" needs the setup of this version, as compute up does. For drafts and managed workers see _worker_checks."""
     view = config_view(cfg)
     checks = {
         "id_format": _valid_id(cfg.get("id")),
@@ -1147,19 +1109,36 @@ def verify(cfg: dict[str, Any], spec: ConfigSpec) -> dict[str, Any]:
         "cwd": view["cwd"] == spec.cwd,
         "content_current": view["fingerprint"] == spec.fingerprint,
         "portal_current": cfg.get("portals") == spec.portal_fields().get("portals"),
-        "content_known": view["fingerprint"] in (spec.fingerprint, *RELEASE_FINGERPRINTS.values()),
+        "content_known": view["fingerprint"]
+        in (spec.fingerprint, *RELEASE_FINGERPRINTS.values(), *PREVIOUS_COMPUTE_RECIPES),
         "ready": view["ready"],
     }
-    # The setups of the earlier releases have no portals. A lease needs exactly the present setup.
-    older = checks["content_known"] and not checks["content_current"] and not compute_config_name(cfg.get("name"))
-    ok = all(v for k, v in checks.items() if not (older and k in ("content_current", "portal_current")))
-    return {"ok": ok, "checks": checks, "config": view, "local_fingerprint": spec.fingerprint}
+    return {"ok": all(checks.values()), "checks": checks, "config": view, "local_fingerprint": spec.fingerprint}
 
 
-def _exact(cfg, spec):
-    """For a configuration that this version writes or builds: usable, with the setup of this version."""
+SETUP_CHECKS = ("content_current", "content_known", "portal_current")
+
+
+def _worker_checks(cfg, spec):
+    """What drafts and managed workers need. The setup of each release serves them, also without its portal."""
     report = verify(cfg, spec)
-    return report["ok"] and report["checks"]["content_current"]
+    checks = report["checks"]
+    recipe = report["config"]["fingerprint"]
+    if recipe != spec.fingerprint and recipe in RELEASE_FINGERPRINTS.values():
+        checks.update(content_current=True, portal_current=True)
+    elif recipe in PREVIOUS_COMPUTE_RECIPES and checks["portal_current"]:
+        checks["content_current"] = True
+    return checks
+
+
+def _verify_worker(cfg, spec):
+    """verify, with "ok" for drafts and managed workers. The checks still show an older setup."""
+    return {**verify(cfg, spec), "ok": all(_worker_checks(cfg, spec).values())}
+
+
+def _some(names):
+    more = f" and {len(names) - 5} more" if len(names) > 5 else ""
+    return ", ".join(repr(name) for name in sorted(names)[:5]) + more
 
 
 def _why_unusable(cfg, spec, home):
@@ -1171,7 +1150,7 @@ def _why_unusable(cfg, spec, home):
         except (BridgeError, OSError, TypeError, ValueError):
             call = None
         return "unfinished snapshot, run " + (call or "dot_bridge cloudenv verify")
-    if not (checks["content_current"] and checks["cwd"]):
+    if not (checks["content_known"] and checks["cwd"]):
         return "setup of an unknown version"
     if not checks["ready"]:
         return "not ready"
@@ -1186,8 +1165,7 @@ def _none_usable(unusable):
         return "No worker configuration on this account. Run dot_bridge cloudenv create."
     parts = []
     for reason, names in unusable.items():
-        more = f" and {len(names) - 5} more" if len(names) > 5 else ""
-        parts.append(f"{reason}: {', '.join(repr(name) for name in sorted(names)[:5])}{more}")
+        parts.append(f"{reason}: {_some(names)}")
     text = f"No usable worker configuration ({'; '.join(parts)})."
     if any(", run " in reason for reason in unusable):
         return text
@@ -1196,22 +1174,10 @@ def _none_usable(unusable):
     return text + " Run dot_bridge cloudenv create for a new one."
 
 
-def _worker_checks(cfg, spec):
-    """The checks for ordinary workers and drafts: the setup of any release serves them, so it counts as current."""
-    report = verify(cfg, spec)
-    checks = report["checks"]
-    recipe = report["config"]["fingerprint"]
-    if checks["content_known"] and recipe != spec.fingerprint:
-        checks.update(content_current=True, portal_current=True)
-    elif recipe in PREVIOUS_COMPUTE_RECIPES and checks["portal_current"]:
-        checks.update(content_current=True, content_known=True)
-    return checks
-
-
 _BRIDGE_NAME = re.compile(r"dot-bridge [a-z-]+(?: [a-z-]+)*(?: [1-9][0-9]{0,3})?")
 
 
-def draft_refusal(configs, home, retry, busy_until, own=None):
+def draft_refusal(configs, home, retry, busy_until):
     """Why no draft can start: what to wait for or stop first, then the free bridge configurations not used here.
 
     busy_until(config_id) names what holds a configuration, or None. This never selects a configuration.
@@ -1234,9 +1200,7 @@ def draft_refusal(configs, home, retry, busy_until, own=None):
             reason = "only for compute up"
         elif not worker_config_name(name):
             reason = "this version does not use that name"
-        elif reason is None and not owns_config(cfg, own):
-            reason = "not made by this profile, so only env start --draft --config-name takes it"
-        numbered |= known and name != CONFIG_NAME and worker_config_name(name) and owns_config(cfg, own)
+        numbered |= known and name != CONFIG_NAME and worker_config_name(name)
         held = busy_until(cfg["id"]) or ("until its open draft ends" if _field(cfg, "draft") is not None else None)
         if reason is None:
             busy.append(f"{name!r} ({held or 'refused or released a moment ago'})")
@@ -1253,7 +1217,7 @@ def draft_refusal(configs, home, retry, busy_until, own=None):
         if not numbered:
             text += (
                 " Only if the owner wants one more slot for good: dot_bridge cloudenv pool add 1. "
-                "That configuration is permanent. This program cannot delete it."
+                "That configuration stays until dot_bridge cloudenv delete."
             )
     return text
 
@@ -1499,7 +1463,7 @@ def _resolve_choice(asb: Any, choice: str, origin: str, home: Path) -> Resolutio
     name = cfg.get("name")
     if worker_config_name(name):
         checks = _worker_checks(cfg, build_spec())
-        if not checks["content_current"]:
+        if not checks["content_known"]:
             if cfg.get("draft") is not None:
                 _require_vacant(cfg)
             # cloudenv update changes only the configuration with the default name.
@@ -1514,7 +1478,7 @@ def _resolve_choice(asb: Any, choice: str, origin: str, home: Path) -> Resolutio
                 f"Setup of an unknown version: {name!r}. {action}",
                 details={"next_call": "dot_bridge cloudenv update" if main else call},
             )
-        if not all(value for key, value in checks.items() if key != "content_current"):
+        if not all(checks.values()):
             raise CloudEnvConfigError("The named worker config failed verification. Run `dot_bridge cloudenv verify`.")
     return Resolution(
         str(cfg["id"]),
@@ -1623,6 +1587,10 @@ def name_update_calls(value, name, home=None):
 
     A plain `cloudenv update` republishes the shared worker configuration, which compute never changes. Applied
     to messages, details and argv emitted for a compute publication (strings, lists and dicts, recursively)."""
+    if numbered_config_name(name) and isinstance(value, str):
+        return _UPDATE_CALL.sub(f'dot_bridge cloudenv pool update "{name}"', value)
+    if numbered_config_name(name) and isinstance(value, dict):
+        return {k: name_update_calls(v, name, home) for k, v in value.items()}
     if not compute_config_name(name):
         return value
     if isinstance(value, str):
@@ -1663,7 +1631,7 @@ def name_update_calls(value, name, home=None):
 
 def name_update_error(exc, name, home=None):
     """Rewrite an exception raised by a compute publication in place (message and details)."""
-    if compute_config_name(name) and isinstance(exc, BridgeError):
+    if (compute_config_name(name) or numbered_config_name(name)) and isinstance(exc, BridgeError):
         if isinstance(exc, CloudEnvConfigError):
             exc.config_name, exc.profile_home = name, home
         exc.args = (name_update_calls(str(exc), name, home), *exc.args[1:])
@@ -1672,22 +1640,22 @@ def name_update_error(exc, name, home=None):
 
 
 def compute_journals(home):
-    """compute's scoped publication journals: (name, path, record) for every file whose record names a compute
-    configuration and hashes to that file. Anything else in the directory is ignored."""
+    """The scoped publication journals: (name, path, record) for every file whose record names a compute or a
+    numbered configuration and hashes to that file. Anything else in the directory is ignored."""
     for path in sorted((home / ".dot_bridge").glob("cloud-snapshot.*.pending")):
         try:
             record = _pending_record(path)
         except (OSError, ValueError, BridgeError):
             continue
         name = record.get("name")
-        if compute_config_name(name) and _snapshot_pending(home, name) == path:
+        if (compute_config_name(name) or numbered_config_name(name)) and _snapshot_pending(home, name) == path:
             yield name, path, record
 
 
 def _snapshot_pending(home: Path, name: str | None = None) -> Path:
-    """The publication journal. compute's own configuration keeps its own journal, so an interrupted compute
-    publication never suppresses the shared worker route; everything else keeps the released path."""
-    if name is not None and compute_config_name(name):
+    """The publication journal. compute's own and each numbered configuration keep their own journal, so an
+    interrupted build of one never suppresses the shared worker route; everything else keeps the released path."""
+    if name is not None and (compute_config_name(name) or numbered_config_name(name)):
         return home / ".dot_bridge" / f"cloud-snapshot.{hashlib.sha256(name.encode()).hexdigest()[:16]}.pending"
     return home / ".dot_bridge" / "cloud-snapshot.pending"
 
@@ -1838,7 +1806,7 @@ def ensure_config(
                 _snapshot_result(out, build)
                 out["changed"] = True
             if wait and not offline:
-                out["verify"] = verify(cfg, build_spec())
+                out["verify"] = _verify_worker(cfg, build_spec())
                 if not out["verify"]["ok"]:
                     out.update(
                         status="unverified",
@@ -2071,7 +2039,7 @@ def _finish_approval(service, pending, record, timeout_s, *, lease=None):
     if (
         _identity_error(cfg, config_id)
         or cfg.get("name") != spec.name
-        or not verify(cfg, spec)["ok"]
+        or not (_verify_worker if record["fingerprint"] != spec.fingerprint else verify)(cfg, spec)["ok"]
         or config_view(cfg)["fingerprint"] != record["fingerprint"]
         or version == record["base"]
         or (record.get("base_revision") is not None and revision != record["base_revision"] + 1)
@@ -2333,7 +2301,7 @@ def _upgrade_revision(cfg, spec, *, rebake=False):
             and fingerprint not in (*_older_setups(spec), *PREVIOUS_COMPUTE_RECIPES, spec.fingerprint)
         )
         or (checks["content_current"] and checks["portal_current"] and not rebake)
-        or not all(v for k, v in checks.items() if k not in ("content_current", "content_known", "portal_current"))
+        or not all(v for k, v in checks.items() if k not in SETUP_CHECKS)
     ):
         return None
     values = [
@@ -2628,7 +2596,7 @@ def _create_compute(asb, service, home, spec, wait, timeout_s, show_ids, *, expe
             if pending.exists():
                 raise _PublicationJournalPending("Run dot_bridge cloudenv update.")
             journal.rename(pending)
-        if unfinished or not published or not _exact(cfg, spec):
+        if unfinished or not published or not verify(cfg, spec)["ok"]:
             if (
                 _desired_inbox()
                 and not unfinished
@@ -2686,7 +2654,8 @@ def _create_compute(asb, service, home, spec, wait, timeout_s, show_ids, *, expe
 def bake_recovery(home, name, record):
     from .owned_compute import _display_command
 
-    argv = [launcher_command(), "--codex-home", str(home.resolve()), "cloudenv", "update", "--config-name", name]
+    way = ["pool", "update", name] if numbered_config_name(name) else ["update", "--config-name", name]
+    argv = [launcher_command(), "--codex-home", str(home.resolve()), "cloudenv", *way]
     return dict(
         cause="guest_bake_failed" if record.get("bake_failure") else "publication_pending",
         blocking_cause=record.get("bake_failure") or "Snapshot bake has not published.",
@@ -2745,10 +2714,9 @@ def _publish(service, config_id, spec, pending, timeout_s):
     def checked():
         cfg = service.read(config_id)
         _check_bake_source(_pending_record(pending), cfg, spec)
-        report = verify(cfg, spec)
-        if cfg.get("id") != config_id or cfg.get("name") != spec.name or not report["ok"]:
+        if cfg.get("id") != config_id or cfg.get("name") != spec.name or not all(_worker_checks(cfg, spec).values()):
             raise CloudEnvConfigError("Snapshot identity or content changed. Check cloudenv verify.")
-        if not report["checks"]["content_current"]:
+        if not verify(cfg, spec)["ok"]:
             raise CloudEnvConfigError(
                 "This configuration has the setup of another release. Run dot_bridge cloudenv update.",
                 details={"next_call": "dot_bridge cloudenv update"},
@@ -2864,7 +2832,7 @@ def _cloudenv_command(
 
         if type(value) is not int or value < 1:
             raise ValidationError("pool add requires a positive count.")
-        warning = "Creates configurations that stay until you delete them. This version has no delete command."
+        warning = "Creates configurations that stay until you delete them with dot_bridge cloudenv delete."
         root = compute_root(home, asb)
         created = []
         with draft_mutex(root):
@@ -2876,13 +2844,15 @@ def _cloudenv_command(
                     number += 1
                 name = f"{POOL_PREFIX} {number}"
                 created.append(service.create(replace(spec, name=name)))
-                if isinstance(ident := created[-1].get("id"), str):
-                    remember_pool(home, root.name, ident)
                 names.add(name)
         if wait:
             for cfg in created:
                 ready = service.wait_ready(cfg["id"], timeout_s=timeout_s)
-                if ready.get("id") != cfg["id"] or ready.get("name") != cfg.get("name") or not _exact(ready, spec):
+                if (
+                    ready.get("id") != cfg["id"]
+                    or ready.get("name") != cfg.get("name")
+                    or not verify(ready, spec)["ok"]
+                ):
                     raise CloudEnvConfigError("Pool configuration failed verification.")
         return {"warning": warning, "created": len(created), "verified": wait}, 0
     if verb == "offline":
@@ -2981,7 +2951,7 @@ def _cloudenv_command(
             ) from exc
     if verb == "create":
         cfg, out = ensure_config(asb, home, wait=wait, timeout_s=timeout_s)
-        out.update({"created": config_view(cfg, show_ids=show_ids), "verify": verify(cfg, spec)})
+        out.update({"created": config_view(cfg, show_ids=show_ids), "verify": _verify_worker(cfg, spec)})
         if not out.get("publication_pending") and not out["verify"]["ok"]:
             out.update(
                 status="unverified",
@@ -2997,6 +2967,8 @@ def _cloudenv_command(
         cfg = service.read(config_id)
         report = verify(cfg, spec)
         report["checks"]["id_match"] = cfg.get("id") == config_id and cfg.get("name") == spec.name
+        if config_name is None:
+            report["ok"] = all(_worker_checks(cfg, spec).values())
         report["ok"] = report["ok"] and report["checks"]["id_match"]
         marker, pending_receipt, report["publication_pending"] = publication_journal(home, config_name, config_id)
         # A check like the others, with what to do (GitHub issue 54: ok was false with every check true).
@@ -3098,7 +3070,7 @@ def _cloudenv_command(
                     and pending_receipt.get("fingerprint") == spec.fingerprint
                     and pending_receipt.get("name", spec.name) == spec.name
                     and (pending_receipt.get("generation") or _resume_base(pending_receipt, cfg, spec))
-                    and _exact(cfg, spec)
+                    and verify(cfg, spec)["ok"]
                 ):
                     args += ["update", "--config-name", config_name]
                 else:
@@ -3396,7 +3368,7 @@ def _snapshot_lease(asb, config_id, name=CONFIG_NAME):
                 cfg = service.read(config_id)
                 if _field(cfg, "draft") is not None:
                     raise CloudEnvBusyError("The selected configuration has a draft.", retry_after=120)
-                if cfg.get("id") != config_id or cfg.get("name") != name or not _exact(cfg, build_spec()):
+                if cfg.get("id") != config_id or cfg.get("name") != name or not verify(cfg, build_spec())["ok"]:
                     raise CloudEnvConfigError("Cannot verify the selected snapshot configuration.")
                 _check_bake_source(
                     _pending_record(_snapshot_pending(home, name)), cfg, replace(build_spec(), name=name)
@@ -3518,7 +3490,7 @@ def _build_snapshot(
                 marker.get("config") != config_id
                 or marker.get("fingerprint") != spec.fingerprint
                 or marker.get("generation")
-                or not _exact(before, spec)
+                or not verify(before, spec)["ok"]
             ):
                 raise CloudEnvConfigError("Snapshot content changed. Check dot_bridge cloudenv verify.")
         boot = bootstrap(
@@ -3554,7 +3526,7 @@ def _build_snapshot(
                 revision is None
                 or not base
                 or _identity_error(before, config_id)
-                or not _exact(before, spec)
+                or not verify(before, spec)["ok"]
                 or before.get("name") != spec.name
                 or _identity_error(cfg, config_id)
                 or info.get("id") != draft_id
