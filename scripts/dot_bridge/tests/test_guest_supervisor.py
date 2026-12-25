@@ -362,7 +362,7 @@ user() {{ case "$*" in
   */bin/passt*) exec bash "$W"/router ;;
   */bin/linux*) echo x >> "$W"/lives; [ "$(wc -l < "$W"/lives)" -lt {lives} ] || touch "$R"/stop; {say}
     echo "um: host: a reason"; exit {code} ;; esac; }}
-run; [ ! -e "$R"/off ] || echo "it is off"; cat "$R"/host 2>/dev/null
+run; [ ! -e "$R"/off ] || echo "it is off"; cat "$R"/host 2>/dev/null || true
 """
     done, said = bash(vm, body, timeout=40)
     assert done == 0 and len((vm / "lives").read_text().split()) == lives, said
