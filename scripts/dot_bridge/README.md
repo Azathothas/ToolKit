@@ -5041,8 +5041,8 @@ message under the same deadline.
 
 It preserves intent and nonce with a separate correction ID and no repeat attachments. Keyed requests bind the
 principal, account, target, project, validated uploads and payload. Batch position distinguishes identical calls.
-The private room-replies.json keeps up to 1024 post and ordered reply digests. If proof is missing or mismatched,
-check the room before using a new key after room_send_uncertain. Downloads require identity encoding.
+The private room-replies folder keeps one receipt per key with post and ordered reply digests. If proof is missing or
+mismatched, check the room before using a new key after room_send_uncertain. Downloads require identity encoding.
 
 ## Offline wire checks and credential care
 
@@ -5756,10 +5756,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/replay/*` | `Setup and client` | `replay` | `Private account-scoped worker turn receipts and locks` |
 | `D/room-abandoned.json` | `Sessions and reporting` | `delegate` | `Abandoned turn state` |
 | `D/room-abandoned.lock` | `Sessions and reporting` | `delegate` | `Serializes abandoned turn updates` |
-| `D/room-replies.good.json` | `Sessions and reporting` | `delegate` | `Checksummed room receipt index` |
-| `D/room-replies.json` | `Sessions and reporting` | `delegate` | `Private keyed post and ordered reply digests` |
-| `D/room-replies.lock` | `Sessions and reporting` | `delegate` | `Serializes room receipt index writes` |
-| `D/room-replies/{digest}.json` | `Sessions and reporting` | `delegate` | `Per-key dispatch intent and reply receipt` |
+| `D/room-replies/{digest}.json` | `Sessions and reporting` | `delegate` | `Per-key dispatch intent, post and reply digests, refusal` |
 | `D/room-turn-{digest}.lock` | `Sessions and reporting` | `delegate` | `Per-room admission lock` |
 | `D/room-turn.lock` | `Sessions and reporting` | `delegate` | `Room turn lock` |
 | `D/sessions.json` | `Sessions and reporting` | `sessions` | `Project sessions` |
