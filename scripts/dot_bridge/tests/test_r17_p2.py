@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: 0BSD
+import threading
+import time
 from unittest.mock import Mock
 
 import pytest
@@ -19,7 +21,19 @@ def gateway(tmp_path):
         h.stop()
 
 
-def test_twenty_tools_lost_ack_and_restart(gateway):
+def retried(h, body, headers):
+    """Post as a client does: a 503 about an unknown delivery names the seconds to wait for the same request."""
+    for _ in range(10):
+        response = h.post(PATH, body, headers)
+        if response.status_code != 503 or "delivery outcome unknown" not in response.text:
+            break
+        time.sleep(1)
+    return response
+
+
+@pytest.mark.parametrize("late", [None, "r7", "r9", "r14"])
+def test_twenty_tools_lost_ack_and_restart(gateway, late):
+    """`late`: this call reaches the reader a second after the result before it, as on a busy computer."""
     h = gateway
     cap = fixture("codex_turn_request.json")
     headers, body = cap["headers"], cap["body"]
@@ -29,7 +43,11 @@ def test_twenty_tools_lost_ack_and_restart(gateway):
         n = int(rid[1:])
         if n == 20:
             return [notif("itemAgentMessageDelta", threadId=t, turnId=u, delta="finished"), done(t, u)]
-        return [tool_req(t, u, f"r{n + 1}", "exec", {"input": "text(1)"}, ns="local__functions")]
+        call = tool_req(t, u, f"r{n + 1}", "exec", {"input": "text(1)"}, ns="local__functions")
+        if f"r{n + 1}" != late:
+            return [call]
+        threading.Timer(1, h.asb.feed(t).put, [call]).start()
+        return []
 
     h.asb.on_tool = next_tool
     respond = h.asb.respond_server_request
@@ -55,11 +73,13 @@ def test_twenty_tools_lost_ack_and_restart(gateway):
                 yield from attach(t, **kwargs)
 
             h.asb.attach = replay
-        response = h.post(PATH, body, headers)
+        response = retried(h, body, headers)
         assert response.status_code == 200, response.text[:200]
         result = completed(response)
     assert result["output_text"] == "finished"
-    assert len(h.asb.responses) == 20 and len(h.asb.added) == 1
+    # Each result once, and never a made up failure for a call whose confirmation was lost.
+    assert [(rid, ok) for rid, ok, _ in h.asb.responses] == [(f"r{n}", True) for n in range(1, 21)]
+    assert len(h.asb.added) == 1
     assert not h.asb.interrupts
 
 
