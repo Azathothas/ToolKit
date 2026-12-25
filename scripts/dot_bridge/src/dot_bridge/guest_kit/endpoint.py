@@ -31,13 +31,18 @@ def birth_of(stat_text):
     return stat_text.rsplit(")", 1)[1].split()[19]
 
 
+def every(pins, key):
+    """The current pin, and those before it: a snapshot that was baked earlier, or a guest that runs, still has them."""
+    older = ("PIN_" + key + "_PREVIOUS", "PIN_" + key + "_PACKAGED_V")
+    return {pins["PIN_" + key], *(value for name, value in pins.items() if name.startswith(older))}
+
+
 def router_digests(pins):
-    """The current router, and the previous one of a snapshot baked before the pin moved."""
-    return {pins["PIN_PODNET"], pins.get("PIN_PODNET_PREVIOUS")} - {None}
+    return every(pins, "PODNET")
 
 
 def passt_digests(pins):
-    return {pins["PIN_PASST"], pins.get("PIN_PASST_PREVIOUS")} - {None}
+    return every(pins, "PASST")
 
 
 def router(root, pins, proc=Path("/proc")):
