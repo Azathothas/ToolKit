@@ -435,7 +435,7 @@ def test_setup_wrapper(tmp_path, monkeypatch):
     monkeypatch.setattr(cloud, "_publish", Mock(side_effect=err))
     with pytest.raises(cloud.CloudEnvConfigError) as error:
         cloud.ensure_config(service, tmp_path)
-    assert error.value.details["cause"] == "asb_rpc_error" and "env gc" in str(error.value)
+    assert error.value.details["cause"] == "timeout" and "env gc" in str(error.value)
     assert error.value.details["cleanup"] == err.details["cleanup"]
 
 
@@ -548,7 +548,7 @@ def test_setup_rpc_timeout(tmp_path):
     pending.touch()
     with pytest.raises(cloud.CloudEnvConfigError) as error:
         cloud.ensure_config(service, tmp_path)
-    assert error.value.details["cause"] == "asb_rpc_error"
+    assert error.value.details["cause"] == "timeout"
     assert error.value.details["cleanup"]["state"] == "cleanup_pending"
     assert "env gc" in str(error.value)
 

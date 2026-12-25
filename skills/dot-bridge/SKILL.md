@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close Dot workers or opt-in Codex workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=5a843342276538f2be33cd245b59c035bf44365e637e6d6feaa42dc207cdc61d -->
+<!-- bridge-sha256: PinnedSha256=cea96f1285c076a22284ff12e1b2820a9c1282b6918c4f7ba28d45d24281a925 -->
 
 # dot-bridge
 
@@ -455,7 +455,7 @@ Check `status` on short receipts. Detailed failures give `error_code`. Refusals 
 | `cloud_env_busy` | The requested fork or draft slot is busy or cooling down. Check agent_list and dot_bridge doctor. Close an idle worker with agent_close or follow the recovery advice. Wait retry_after_s seconds before retrying. |
 | `cloud_env_expired` | The lease ended or is unavailable to this caller. Check env status from the owner process. Start a new lease with env start. |
 | `cloud_env_connecting` | The cloud environment is connecting. Wait retry_after_s seconds before retrying. |
-| `cloud_env_config_error` | Run `dot_bridge cloudenv verify`. For stale content run `dot_bridge cloudenv update` (usually 80 to 140 seconds). |
+| `cloud_env_config_error` | Run the command in the message, such as `dot_bridge env gc --recheck ID` for an open lease. Without one, run `dot_bridge cloudenv verify`. |
 | `environment_unverified` | The bridge could not verify the cloud environment's identity or receipt, so it did not use it. Run `dot_bridge cloudenv verify`. Check pending items after `dot_bridge env gc`. |
 | `environment_unsupported` | That environment is not available to workers. Use environment=managed or none. |
 | `network_isolation_unsupported` | The offline config could not be verified. The worker did not start. |
@@ -508,7 +508,7 @@ Check `status` on short receipts. Detailed failures give `error_code`. Refusals 
 ## Version
 
 <!-- agent_spec:begin stamp -->
-Tool spec `dbd6499a6508`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
+Tool spec `f49cc8bb85e9`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
 <!-- agent_spec:end stamp -->
 
 By default, `agent_wait` includes answer pages, which can consume thousands of characters of context. Pass `include_text=false` for a short preview and read the answer with `agent_result`. If a receipt lists `files_incomplete`, use `allow_partial=true` with `extract_files` to recover files that open and close cleanly at the top level. Content inside a malformed or incomplete block is skipped. Execute `repair_call` to request the rest.

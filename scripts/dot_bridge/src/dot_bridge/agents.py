@@ -3731,6 +3731,7 @@ class AgentTeam:
                             offline=bool(row["environment"].get("offline")),
                             deadline=_startup_deadline(one),
                             owner=self.session,
+                            closing=self._shutdown,
                         )
                         selection = None
                         if config.get("fallback"):
@@ -5562,13 +5563,46 @@ class AgentTeam:
                 and any(r["owner"] == holder["session"] and r["name"] == holder["worker"] for r in self._rows())
                 else {}
             ),
+            **(
+                {"creates_configuration": row["creates_configuration"]}
+                if row["turn"] == 1 and row.get("creates_configuration")
+                else {}
+            ),
             **identity,
             **_window_view(row, identity["name"] if identity.get("batch") else None),
             "generation_id": row["id"],
         }
 
+    def _open_setup_leases(self):
+        """The leases of this profile that nobody has settled yet, from the local journal."""
+        from .env_access import Environments
+
+        try:
+            rows = Environments(self.root.parent.parent, None, None).records()
+        except (BridgeError, OSError):
+            return None
+        return {worker for worker, lease in rows.items() if not lease.get("reservation_released")}
+
+    def _setup_container(self, row):
+        """What a failed container setup left behind, or nothing once every lease is settled."""
+        found = {}
+        for t in row.get("turns") or ():
+            members = ((t.get("settings") or {}).get("confirmed") or {}).values()
+            for data in (t.get("diagnostics") or {}, *(m.get("diagnostics") or {} for m in members)):
+                for item in (data, *(data.get("helper_diagnostics") or ())):
+                    if lease := item.get("container_lease"):
+                        found[lease["id"]] = {k: item[k] for k in ("container", "container_lease")}
+        if not found:
+            return {}
+        leases = self._open_setup_leases()
+        return next((view for ident, view in found.items() if leases is None or ident in leases), {})
+
     def _turn_advice(self, row, t, *, verbose=False, compact=False, waited=False):
         data = result_diagnostics(t, verbose=verbose, compact=compact)
+        if lease := data.get("container_lease"):
+            leases = self._open_setup_leases()
+            if leases is not None and lease["id"] not in leases:
+                data.update(container="settled", container_lease=dict(id=lease["id"], state="settled"))
         for field in ("timing", "requested_timeout_ms", "timeout_overrun_ms", "outcome"):
             if field in t:
                 data[field] = t[field]
@@ -9500,8 +9534,6 @@ class AgentTeam:
     def _not_owner(self, row):
         facts = self._facts(row)
         guidance = decisions.guidance(dict(facts, peer=not facts["lost"]))
-        if not facts["lost"]:
-            guidance["retry_after_ms"] = 1000
         return BridgeError(guidance["suggested_action"], code="not_owner", details=guidance)
 
     def _catalog(self, bundle):
@@ -9698,6 +9730,8 @@ class AgentTeam:
             missing.append("fork_sources")
         if not isinstance(quota, dict) or quota.get("error_code") or quota.get("allowed") is None:
             missing.append("codex_quota")
+        from .cloud_worker_env import creation_notice
+
         cloud_state = {}
         for name in ("managed", "offline"):
             value = snapshot["cloud_configs"].get(name)
@@ -9769,6 +9803,11 @@ class AgentTeam:
             "managed_guidance": spec_mod.READINESS_RULE
             + (" Check env_status before env_exec." if self.tool_set == "full" else " Call agent_wait for the answer."),
             "cloud_config_state": cloud_state,
+            **(
+                {"creates_configuration": creation_notice(name, when="The next managed spawn creates")}
+                if (name := snapshot["cloud_configs"].get("creates"))
+                else {}
+            ),
             "result_options": {
                 "last_successful": spec_mod.LAST_SUCCESSFUL_RULE
                 + " Check selected_turn and skipped_turns. Use extract_files=true or export_artifacts=true.",
@@ -10314,7 +10353,7 @@ class AgentTeam:
 
                     # Fail fast on configuration; the join itself runs after the first turn.
                     TailnetConfig.from_env().credentials()
-                selection = None
+                selection = creates_configuration = None
                 substitution = {}
                 per_helper = {}
                 effort_source = "requested" if args.get("effort") else None
@@ -10364,14 +10403,16 @@ class AgentTeam:
                     ]
                     if named_models and (refusals := explicit_refusals(home, named_models, rows)):
                         original_call["model_refusals"] = refusals
-                    if environment["mode"] == "managed" and not environment.get("offline"):
+                    if environment["mode"] == "managed":
                         # A stale snapshot cannot be fixed by waiting for the slot. Verify outside
                         # the registry lock. First-use provisioning still runs at the queue head.
                         pool = self._worker_pool(bundle)
                         if hasattr(pool, "_managed_resolution"):
-                            from .cloud_worker_env import preflight
+                            from .cloud_worker_env import preflight, spawn_notice
 
-                            selection = preflight(pool)
+                            offline = bool(environment.get("offline"))
+                            selection = None if offline else preflight(pool)
+                            creates_configuration = spawn_notice(pool, selection, offline=offline)
                     effort_source = effort_source or (
                         "catalog default"
                         if catalog_default_effort(home, model, catalog)
@@ -10739,6 +10780,8 @@ class AgentTeam:
                     row["environment"] = environment
                 if args.get("tailnet") is True:
                     row["tailnet"] = {"status": "requested"}
+                if creates_configuration:
+                    row["creates_configuration"] = creates_configuration
                 self._own(row, ctx.http_client)
                 return self._start(
                     row, args.get("prompt") or "", bundle, args.get("assignments"), files=files, selection=selection
@@ -11423,6 +11466,7 @@ class AgentTeam:
                     else {}
                 ),
                 **({"container": container} if container else {}),
+                **(self._setup_container(row) if container in (None, "not_provisioned") else {}),
                 **({"tailnet": tailnet} if tailnet else {}),
             }
             if pending_stop:

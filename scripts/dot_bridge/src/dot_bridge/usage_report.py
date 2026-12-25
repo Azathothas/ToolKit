@@ -37,6 +37,7 @@ from .analytics import (
     client_scope,
     failure_summary,
     quota_fields,
+    refusal_count,
 )
 from .credits import workspace_credits, workspace_exhausted, workspace_text
 from .errors import BridgeError, ValidationError, redact_mapping
@@ -535,7 +536,7 @@ class _Metrics:
                 else:
                     self.missing_calls += 1
         self.rows += 1
-        self.refused += status == "refused"
+        self.refused += refusal_count(event or {}) if status == "refused" else 0
         self.known += known
         self.unknown_usage += partial
         if status in _TERMINAL:
@@ -686,7 +687,7 @@ class _Views:
                         status = "rejected"
                 if status:
                     self.coverage["refused"] += 1
-                    self.health["refused"] += status == "refused"
+                    self.health["refused"] += refusal_count(event) if status == "refused" else 0
         turn = (rec.profile, rec.session_key, rec.turn_key) if rec.source == "codex" and rec.turn_key else None
         self.metrics.add(status, sample, partial, known, turn, rec.total, event)
         credit = credit_pool(rec)

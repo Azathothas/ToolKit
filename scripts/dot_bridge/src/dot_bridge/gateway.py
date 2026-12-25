@@ -26,6 +26,7 @@ import math
 import os
 import re
 import secrets
+import signal
 import socket
 import subprocess
 import sys
@@ -34,7 +35,7 @@ import time
 import tomllib
 import urllib.parse
 from collections.abc import Mapping
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import Any
@@ -1064,8 +1065,78 @@ def _process_name(pid: int) -> str | None:
         return None
 
 
-def _occupied(port: int) -> dict[str, Any]:
+def _serve_record(home: Path, port: int) -> Path:
+    return home / ".dot_bridge" / f"serve-{port}.json"
+
+
+@contextmanager
+def serving(home: Path, port: int):
+    """Let `gateway status` recognise this `serve` process on its port. The record holds only the process ID."""
+    path = _serve_record(home, port)
+    atomic_write_text(path, json.dumps({"pid": os.getpid()}))
+    try:
+        yield
+    finally:
+        with suppress(OSError):
+            path.unlink(missing_ok=True)
+
+
+@contextmanager
+def clean_stop():
+    """Ctrl-Break ends `serve` like Ctrl-C: with its cleanup, and within the time of a managed stop."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    stopping = threading.Event()
+
+    def give_up():
+        sys.stderr.write("dot_bridge: cleanup takes too long. The next server of this profile finishes it.\n")
+        sys.stderr.flush()
+        os._exit(1)
+
+    def stop(signum, frame):
+        if not stopping.is_set():
+            stopping.set()
+            # It also covers threads that would keep the process alive after the cleanup.
+            timer = threading.Timer(STOP_TIMEOUT_SECONDS, give_up)
+            timer.daemon = True
+            timer.start()
+        raise KeyboardInterrupt
+
+    names = [getattr(signal, name) for name in ("SIGINT", "SIGBREAK") if hasattr(signal, name)]
+    before = {name: signal.signal(name, stop) for name in names}
+    try:
+        yield
+    finally:
+        for name, handler in before.items():
+            signal.signal(name, handler)
+
+
+def port_note(home: Path, port: int) -> str | None:
+    """What a dry run tells about a port that another server uses now."""
+    if _active(home / ".dot_bridge") or _port_free(port):
+        return None
+    return "The real run needs this port free. " + _occupied(port, home)["message"]
+
+
+def _own_serve(home: Path | None, port: int, pid: int | None) -> bool:
+    """A killed server leaves its record, so the listener itself must be the recorded process."""
+    if home is None or not pid:
+        return False
+    try:
+        return json.loads(_serve_record(home, port).read_text(encoding="utf8"))["pid"] == pid
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def _occupied(port: int, home: Path | None = None) -> dict[str, Any]:
     pid = _listener_pid(port)
+    if _own_serve(home, port, pid):
+        message = (
+            f"This profile's own dot_bridge serve runs on port {port} (PID {pid}). The managed gateway does not run. "
+            "Stop serve with Ctrl-C in its window. Connect a client to serve with install-provider --env-key NAME."
+        )
+        return {"pid": pid, "process": "dot_bridge serve", "port": port, "message": message, "own_serve": True}
     name = _process_name(pid) if pid else None
     owner = f"{name or 'unknown process'} (PID {pid})" if pid else "an unidentified listener or port reservation"
     message = (
@@ -1076,9 +1147,10 @@ def _occupied(port: int) -> dict[str, Any]:
     return {"pid": pid, "process": name, "port": port, "message": message}
 
 
-def _port_in_use(port: int) -> BridgeError:
-    listener = _occupied(port)
-    return BridgeError(listener["message"], code="port_in_use", details={"foreign_listener": listener})
+def _port_in_use(port: int, home: Path | None = None) -> BridgeError:
+    listener = _occupied(port, home)
+    kind = "own_serve" if listener.pop("own_serve", False) else "foreign_listener"
+    return BridgeError(listener["message"], code="port_in_use", details={kind: listener})
 
 
 def provider_listener(home: Path, base: str | None) -> dict[str, Any]:
@@ -1101,14 +1173,19 @@ def provider_listener(home: Path, base: str | None) -> dict[str, Any]:
                     return {}
     except (OSError, BridgeError):
         return {"error": "Cannot verify the saved gateway. Run dot_bridge gateway status before sending requests."}
-    listener = _occupied(port)
+    listener = _occupied(port, home)
+    if listener.get("own_serve"):
+        return {}
     return {"foreign_listener": listener, "error": listener["message"]}
 
 
-def _warn_occupied(out, port):
+def _warn_occupied(out, port, home):
     if not _port_free(port):
-        listener = _occupied(port)
-        out.update(foreign_listener=listener, error=listener["message"], error_code="port_in_use")
+        listener = _occupied(port, home)
+        if listener.pop("own_serve", False):
+            out["own_serve"] = listener
+        else:
+            out.update(foreign_listener=listener, error=listener["message"], error_code="port_in_use")
         out["advisories"].append(listener["message"])
 
 
@@ -1261,8 +1338,18 @@ def _save_settings(root: Path, settings: GatewaySettings) -> bool:
 
 
 @contextmanager
-def provider_port(home: Path, port: int, *, dry_run: bool, max_models: bool | None = None, check_port: bool = False):
-    """Serialize a provider port move with token reads. Caller holds the config lock."""
+def provider_port(
+    home: Path,
+    port: int,
+    *,
+    dry_run: bool,
+    max_models: bool | None = None,
+    check_port: bool = False,
+    busy_ok: bool = False,
+):
+    """Serialize a provider port move with token reads. Caller holds the config lock.
+
+    `busy_ok`: a preview that changes nothing may describe a port that another server uses now."""
     port = _int_setting("port", port, PORT_LIMITS)
     root = home / ".dot_bridge"
     path = root / "gateway-settings.json"
@@ -1281,12 +1368,12 @@ def provider_port(home: Path, port: int, *, dry_run: bool, max_models: bool | No
                 raise BridgeError("Gateway is busy. Retry dot_bridge gateway status shortly.", code="gateway_busy")
             if not proof:
                 if not _port_free(port):
-                    raise _port_in_use(port)
+                    raise _port_in_use(port, home)
                 raise BridgeError(
                     "Gateway identity verification failed. Run dot_bridge gateway status.", code="gateway_unhealthy"
                 )
-        elif not _port_free(port):
-            raise _port_in_use(port)
+        elif not busy_ok and not _port_free(port):
+            raise _port_in_use(port, home)
         if (
             not moving
             and (max_models is None or saved.get("expose_max_models", True) == max_models)
@@ -1810,7 +1897,7 @@ def manage(
                 if expected_owner is None:
                     raise ValidationError("Stop this home's running gateway before changing its port.")
                 if not _port_free(settings.port):
-                    raise _port_in_use(settings.port)
+                    raise _port_in_use(settings.port, home)
                 # The settings must be writable before the observed child is disturbed.
                 path = root / "gateway-settings.json"
                 previous = path.read_text(encoding="utf-8") if path.exists() else None
@@ -1932,12 +2019,12 @@ def manage(
                     )
                     out["advisories"].append(out["error"])
                 elif not proof:
-                    _warn_occupied(out, record["port"])
+                    _warn_occupied(out, record["port"], home)
                 if settings.port != record["port"]:
-                    _warn_occupied(out, settings.port)
+                    _warn_occupied(out, settings.port, home)
                 return out
             if not token_only and (settings.port != record["port"] or not proof) and not _port_free(settings.port):
-                raise _port_in_use(settings.port)
+                raise _port_in_use(settings.port, home)
             # Only the profile's leased child can be replaced. A stale record alone
             # falls through to the ordinary free-port check, never to a PID kill.
             can_repair = token_only and wired and record["port"] == settings.port
@@ -1966,10 +2053,10 @@ def manage(
             if settings.dot_pool:
                 out["dot_pool"] = _pool_status(home, settings.dot_pool)
             out["advisories"] = _advisories(settings, out, home)
-            _warn_occupied(out, settings.port)
+            _warn_occupied(out, settings.port, home)
             return out
         if not _port_free(settings.port):
-            raise _port_in_use(settings.port)
+            raise _port_in_use(settings.port, home)
         if not wired:
             raise ValidationError("Run install-provider --set-default for the same home and loopback port first.")
         try:
@@ -2051,7 +2138,7 @@ def manage(
         path.unlink(missing_ok=True)
         detail = _child_log_tail(log_path)
         if not _port_free(settings.port):
-            raise _port_in_use(settings.port)
+            raise _port_in_use(settings.port, home)
         raise BridgeError(
             "Gateway startup failed. Check the bridge installation and .dot_bridge/gateway-child.log."
             + (f" Last line: {detail}" if detail else ""),

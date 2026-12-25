@@ -249,7 +249,7 @@ In this mode the app normally checks Codex account limits for Send. See [ChatGPT
 | `--provider-id`, `--provider-name` | Table id (default `dot_bridge`) and display name |
 | `--port` | Gateway port (default 18426) |
 | `--provider-base-url` | Override `base_url` (default `http://127.0.0.1:PORT/v1`) |
-| `--env-key` | Variable that holds the gateway token |
+| `--env-key NAME` | Variable that holds the gateway token, for example for `dot_bridge serve`. Without it the local provider uses `dot_bridge gateway token`. |
 | `--bearer-token` | Write `experimental_bearer_token` into `config.toml`. Local testing only. |
 | `--requires-openai-auth` | Signed-in mode. No `usage_url` (Codex refuses one without the provider's own authentication). |
 | `--usage-url`, `--no-usage-url` | Override, or leave out, the own-token `usage_url` |
@@ -676,7 +676,7 @@ See [Gateway checks, refusal handling and recovery](../../skills/dot-bridge-oper
 
 Provider installers fill missing `request_max_retries = 4`, `stream_max_retries = 6` and `stream_idle_timeout_ms = 90000`. Explicit values, including zero retries, survive reinstall. We tested Codex 0.177.4 on loopback with two request retries and one stream retry. HTTP 503 got six tries. HTTP 429 and idle SSE each got two. The 90-second default leaves room for keep-alives and slow tool starts.
 
-For worker Responses retries, keep the same turn ID, distinct client request ID or `Idempotency-Key`, conversation headers, prompt cache key and body. Use a fresh ID for new work. Session IDs alone cannot distinguish repeated questions. A process lock serializes identical keyed retries.
+For worker Responses retries, keep the same turn ID, distinct client request ID or `Idempotency-Key`, conversation headers, prompt cache key and body. Use a fresh ID for new work. Session IDs alone cannot distinguish repeated questions. A repeat of a request that still runs waits and gets the same answer.
 
 Without a retry identity, identical requests start independent work unless an eligible hedged stream is still running in the same explicit conversation.
 Clients that retry automatically should send the same `Idempotency-Key` or the same session and turn IDs from the first call onward.
@@ -963,7 +963,7 @@ Managed assignments queue in order across batches and spawns. Each profile allow
 
 The queue is shared across processes. `agent_list` shows `assignment_status`, `queue_position` and `retry_after_s`. Set `queue_timeout_s` for the managed queue and fork capacity waits. Startup can reach its own deadline first. Check `queue_reason` and `queued_s` in `agent_list`.
 
-A missing cloud configuration builds in the background during `preparing cloud environment`. A failed build reports `cloud_env_config_error`. <!--fact:agents.turn_clock-->The timeout starts at admission or after staging, whichever comes later. It sets an approximate limit on model time. Cancellation and cleanup can take longer.<!--/fact-->
+A missing cloud configuration builds in the background during `preparing cloud environment`. This creates the private configuration `dot-bridge cloud worker`. It outlives the worker, and only the web page of the service can delete it. A failed build reports `cloud_env_config_error`. <!--fact:agents.turn_clock-->The timeout starts at admission or after staging, whichever comes later. It sets an approximate limit on model time. Cancellation and cleanup can take longer.<!--/fact-->
 
 Each managed batch assignment can release its container after the bridge verifies its required outputs. A single worker keeps the container for follow-ups until another job needs the slot or you close it. After release, read saved results with `agent_result` and spawn a fresh worker for more work. Busy managed requests through the provider API can return HTTP 429. The MCP queue also applies to `/mcp` over HTTP.
 
@@ -1880,6 +1880,10 @@ dot_bridge post-install --dry-run
 dot_bridge profiles
 ```
 
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `--show-ids` | `optional` | `Print e-mail addresses in full.` |
+
 ### watch-codex
 
 `Follow codex exec --json files.`
@@ -2600,6 +2604,7 @@ dot_bridge doctor
 | `--claude-config-dir CLAUDE_CONFIG_DIR` | `optional, repeatable` | `Claude Code folder to inspect (repeatable).` |
 | `--claude-desktop-dir CLAUDE_DESKTOP_DIR` | `optional` | `Chat-tab folder opened by Edit Config in Claude Desktop.` |
 | `--all-claude-profiles` | `optional` | `Also inspect ~/.claude and every ~/claude-profiles/*/.claude.` |
+| `--show-ids` | `optional` | `Print the e-mail address and the IDs of the login in full.` |
 | `--docs-only` | `optional` | `Inspect installed documents without login or probes.` |
 | `--live` | `optional` | `Ping the backend and test MCP and gateway instructions with short Dot-credit turns.` |
 | `--probe-worker` | `optional` | `With --live, create one Dot worker, run a marker turn, archive.` |
@@ -3134,7 +3139,7 @@ dot_bridge install-provider --port 18426 --dry-run
 | `--usage-url USAGE_URL` | `optional` | `Override usage_url (own-token mode adds BASE_URL/codex/usage automatically).` |
 | `--no-usage-url` | `optional` | `Do not add usage_url in own-token mode.` |
 | `--catalog-url CATALOG_URL` | `optional` | `Override model_catalog_url (default BASE_URL/codex/models).` |
-| `--env-key ENV_KEY` | `optional, default DOT_BRIDGE_HTTP_TOKEN` | `Environment variable name holding the gateway bearer token.` |
+| `--env-key NAME` | `optional` | `Let the client read the gateway bearer token from the environment variable NAME, for example for dot_bridge serve. The local provider uses dot_bridge gateway token by default.` |
 | `--bearer-token BEARER_TOKEN` | `optional` | `Write experimental_bearer_token directly to config.toml instead of env_key (local testing only).` |
 | `--requires-openai-auth` | `optional` | `Set requires_openai_auth = true on the custom provider.` |
 | `--expose-hidden-models` | `optional` | `Use the query-free /codex/models/all catalog path.` |
@@ -3368,7 +3373,7 @@ dot_bridge acp
 
 ### serve
 
-`Run a gateway in the foreground: a model API at /v1 (Responses, Chat Completions, Anthropic Messages) and an MCP endpoint at /mcp. Spends the credits of its turn route (Dot credits by default).`
+`Run a gateway in the foreground: a model API at /v1 (Responses, Chat Completions, Anthropic Messages) and an MCP endpoint at /mcp. Spends the credits of its turn route (Dot credits by default). Stop it with Ctrl-C or Ctrl-Break. Idle workers stay for the next server of this profile.`
 
 ```sh
 dot_bridge serve --token-file FILE
@@ -5795,6 +5800,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/room-replies/{digest}.json` | `Sessions and reporting` | `delegate` | `Per-key dispatch intent, post and reply digests, refusal` |
 | `D/room-turn-{digest}.lock` | `Sessions and reporting` | `delegate` | `Per-room admission lock` |
 | `D/room-turn.lock` | `Sessions and reporting` | `delegate` | `Room turn lock` |
+| `D/serve-{port}.json` | `Managed gateway, remote plan and logs` | `gateway` | `Process ID of a running serve command` |
 | `D/sessions.json` | `Sessions and reporting` | `sessions` | `Project sessions` |
 | `D/sessions.lock` | `Sessions and reporting` | `sessions` | `Registry lock` |
 | `D/setup-cloud.json` | `Setup and client` | `install_mcp` | `Cloud setup stamp` |
@@ -5968,7 +5974,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `closed` | `agent_spec` | `This MCP session is shutting down.` |
 | `closed_generation` | `agent_spec` | `This worker closed. You cannot reuse a closed worker's key for seven days. This applies to request_key under the same spawn name. Check key_expires_at when present. Call agent_spawn with a fresh request_key.` |
 | `cloud_env_busy` | `agent_spec` | `The requested fork or draft slot is busy or cooling down. Check agent_list and dot_bridge doctor. Close an idle worker with agent_close or follow the recovery advice. Wait retry_after_s seconds before retrying.` |
-| `cloud_env_config_error` | `agent_spec` | `Run dot_bridge cloudenv verify. For stale content run dot_bridge cloudenv update (usually 80 to 140 seconds).` |
+| `cloud_env_config_error` | `agent_spec` | `Run the command in the message, such as dot_bridge env gc --recheck ID for an open lease. Without one, run dot_bridge cloudenv verify.` |
 | `cloud_env_connecting` | `agent_spec` | `The cloud environment is connecting. Wait retry_after_s seconds before retrying.` |
 | `cloud_env_expired` | `agent_spec` | `The lease ended or is unavailable to this caller. Check env status from the owner process. Start a new lease with env start.` |
 | `cloud_env_offline` | `agent_spec errors` | `Inspect the redacted cause and operation status before retrying.` |

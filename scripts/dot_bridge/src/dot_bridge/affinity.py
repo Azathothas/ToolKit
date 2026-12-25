@@ -309,9 +309,11 @@ class Affinity:
         timeout = 30 if deadline is None else max(0, min(30, deadline - time.monotonic()))
         with ExitStack() as held:
             try:
-                held.enter_context(replay.owned(self.root, fingerprint, timeout, suffix=".retry.lock"))
+                # The gateway tries again as long as its client waits.
+                wait = min(timeout, replay.OWNER_WAIT_S)
+                held.enter_context(replay.owned(self.root, fingerprint, wait, suffix=".retry.lock"))
             except Timeout:
-                raise PoolError() from None
+                raise replay.same_request(PoolError()) from None
             with self.transaction() as db:
                 db.execute("DELETE FROM completed WHERE expires <= ?", (time.time(),))
                 row = db.execute(

@@ -27,7 +27,7 @@ from . import network as transport
 from .acp import AcpAdapter, run_acp_stdio
 from .analytics import AnalyticsLedger, QuotaInspector, client_context, discover_unified_models
 from .asb import DEFAULT_APPROVAL_POLICY, DEFAULT_SANDBOX_MODE, AsbClient, _validate_effort
-from .auth import AuthManager, load_auth_file
+from .auth import AuthManager, hide_identity, load_auth_file
 from .backend import DotsBackendClient, dot_display_label
 from .credits import describe as describe_codex_credits
 from .credits import refuse_codex_fallback, require_codex_credits
@@ -349,7 +349,8 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     )
     post.add_argument("--uninstall", action="store_true", help="Detach this command from the selected home.")
     post.add_argument("--force", action="store_true", help="Back up and replace edited managed documents during setup.")
-    _add("profiles", "List discovered cg_profile entries.")
+    p_profiles = _add("profiles", "List discovered cg_profile entries.")
+    p_profiles.add_argument("--show-ids", action="store_true", help="Print e-mail addresses in full.")
 
     watch = _add("watch-codex", "Follow codex exec --json files.")
     watch.add_argument("log_file", type=Path, nargs="+", metavar="FILE")
@@ -760,6 +761,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         action="store_true",
         help="Also inspect ~/.claude and every ~/claude-profiles/*/.claude.",
     )
+    p_doc.add_argument(
+        "--show-ids", action="store_true", help="Print the e-mail address and the IDs of the login in full."
+    )
     p_doc.add_argument("--docs-only", action="store_true", help="Inspect installed documents without login or probes.")
     p_doc.add_argument(
         "--live",
@@ -1097,8 +1101,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     p_iprov.add_argument("--catalog-url", help="Override model_catalog_url (default BASE_URL/codex/models).")
     p_iprov.add_argument(
         "--env-key",
-        default=DEFAULT_MODEL_PROVIDER_ENV_KEY,
-        help="Environment variable name holding the gateway bearer token.",
+        metavar="NAME",
+        help="Let the client read the gateway bearer token from the environment variable NAME, for example for "
+        "dot_bridge serve. The local provider uses dot_bridge gateway token by default.",
     )
     p_iprov.add_argument(
         "--bearer-token",
@@ -1295,7 +1300,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         "serve",
         "Run a gateway in the foreground: a model API at /v1 (Responses, Chat Completions, Anthropic "
         "Messages) and an MCP endpoint at /mcp. Spends the credits of its turn route (Dot credits by "
-        "default).",
+        "default). Stop it with Ctrl-C or Ctrl-Break. Idle workers stay for the next server of this profile.",
     )
     for alias_parser in (p_use, p_serve):
         alias_parser.add_argument(
@@ -1765,6 +1770,10 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
 
     cli_info = codex_cli_version_info()
     desktop_info = codex_desktop_version_info()
+
+    def shown(data):
+        return data if getattr(args, "show_ids", False) else hide_identity(data)
+
     checks: dict[str, Any] = {
         "version": __version__,
         **({"commit": commit} if (commit := build_commit()) else {}),
@@ -1784,7 +1793,7 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
             "codex_desktop_version": desktop_info["version"],
             "iana_timezone": resolve_iana_timezone(),
         },
-        "discovered_profiles": [p.to_dict() for p in pctx.discovered],
+        "discovered_profiles": shown([p.to_dict() for p in pctx.discovered]),
         "codex_binary": find_codex_binary() if cli_info["source"] == "env" else cli_info["path"],
     }
     from .dot_limits import snapshot as dot_snapshot
@@ -1837,7 +1846,7 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
 
     try:
         creds = load_auth_file(pctx.codex_home)
-        checks["auth"] = creds.to_safe_dict()
+        checks["auth"] = shown(creds.to_safe_dict())
         advisories.append(creds.last_refresh_advisory)
         if creds.claims.is_expired():
             issues.append("access_token is expired (run `codex login` or let refresh run)")
@@ -2421,7 +2430,7 @@ def main(argv: list[str] | None = None) -> int:
             profs = [
                 p.to_dict() for p in discover_profiles(args.cg_config, require_config_exists=args.cg_config is not None)
             ]
-            _emit({"profiles": profs}, as_json=args.as_json)
+            _emit({"profiles": profs if args.show_ids else hide_identity(profs)}, as_json=args.as_json)
             return 0
 
         if args.command == "watch-codex":
@@ -2544,7 +2553,8 @@ def main(argv: list[str] | None = None) -> int:
                 name=args.provider_name,
                 base_url=prov_base,
                 model_catalog_url=args.catalog_url,
-                env_key=None if args.bearer_token else args.env_key,
+                env_key=None if args.bearer_token else args.env_key or DEFAULT_MODEL_PROVIDER_ENV_KEY,
+                own_env_key=bool(args.env_key),
                 bearer_token=args.bearer_token,
                 requires_openai_auth=args.requires_openai_auth,
                 expose_hidden_models=args.expose_hidden_models,
@@ -3025,9 +3035,11 @@ def main(argv: list[str] | None = None) -> int:
                 if args.log_file
                 else pctx.codex_home / ".dot_bridge" / "gateway-access.jsonl",
             )
+            from .gateway import clean_stop, serving
             from .idle_refresh import IdleRefresh
 
             with ExitStack() as stack:
+                stack.enter_context(clean_stop())
                 stack.callback(dispatcher.close)
                 server = create_http_server(dispatcher, cfg)
                 stack.callback(server.server_close)
@@ -3048,6 +3060,8 @@ def main(argv: list[str] | None = None) -> int:
                 homes = [m.profile.codex_home for m in pool.config.members] if pool else [pctx.codex_home]
                 stack.callback(monitor(homes, endpoints(args.base_url, args.asb_url, include_scheme=True)))
                 server.prime_local_catalog()
+                if server.gateway_activity is None:
+                    stack.enter_context(serving(pctx.codex_home, server.server_port))
                 sys.stderr.write(f"dot_bridge HTTP gateway listening on http://{cfg.host}:{server.server_port}\n")
                 sys.stderr.flush()
                 try:

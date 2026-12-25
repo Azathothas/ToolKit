@@ -4214,9 +4214,12 @@ class WorkerPool:
                 left = (exc.details.get("cleanup") or {}).get("worker")
                 action = (exc.details.get("cleanup") or {}).get("recovery")
                 raise cloud.CloudEnvConfigError(
-                    f"First-use cloud setup failed ({exc.code}). "
+                    f"First-use cloud setup failed ({cloud.setup_cause(exc)}). The task was not sent. "
                     + (action or ("Run dot_bridge env gc." if left else "Run dot_bridge cloudenv verify.")),
-                    details={"cause": exc.code, **({"cleanup": exc.details["cleanup"]} if left else {})},
+                    details={
+                        "cause": cloud.setup_cause(exc),
+                        **({"cleanup": exc.details["cleanup"]} if left else {}),
+                    },
                 ) from exc
             res = self._managed_resolution()
             if res.config_id == cloud.BASE_CONFIG_ID:

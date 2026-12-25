@@ -1070,9 +1070,11 @@ def claim(home, key, *, expire=True):
             if exc.lock_file.endswith(".owner.lock"):
                 # Live HTTP readers join before reaching this lock. A different process or a
                 # non-stream writer owns the receipt. Never spend the client retry budget here.
-                raise BridgeError(
-                    "Another writer owns the receipt. Check the original result before resubmitting.",
-                    code="conversation_conflict",
+                raise same_request(
+                    BridgeError(
+                        "Another writer owns the receipt. Check the original result before resubmitting.",
+                        code="conversation_conflict",
+                    )
                 ) from None
             busy = BridgeError(
                 "The receipt store is busy. This attempt sent nothing. Retry the same request.", code="server_busy"
@@ -1114,6 +1116,30 @@ def claim(home, key, *, expire=True):
         ):
             receipt.rejected()
         yield receipt
+
+
+def same_request(error):
+    """Mark a refusal: the same request runs now, in this or another process."""
+    error.same_request = True
+    return error
+
+
+def after_same_request(serve, waiting):
+    """Call `serve` again until the same request has ended. `waiting` runs in between and raises to give up."""
+    while True:
+        try:
+            return serve()
+        except BridgeError as exc:
+            if not getattr(exc, "same_request", False):
+                raise
+        waiting()
+
+
+@contextmanager
+def claim_after_same_request(home, key, waiting):
+    """`claim` for a repeat of a request that still runs. It then finds the stored answer."""
+    with ExitStack() as held:
+        yield after_same_request(lambda: held.enter_context(claim(home, key)), waiting)
 
 
 _streams = {}
