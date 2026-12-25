@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=0fe4be845060d7e51bf404074a6d9d0b18ee48014accb69da78f15889c523354 -->
+<!-- bridge-sha256: PinnedSha256=d0d0921fd2927325759ca744e10693234232e016aa43f1d3c1225d0f7493d29d -->
 
 # dot-bridge-cloud
 
@@ -40,6 +40,9 @@ The default provider display name is "Dot Bridge". Monthly estimates use the API
 
 Ask for `agent_spawn(name="review", prompt="Print the hostname", environment="managed")` on the client.
 Use Dot credits. Check the route. Wait for the first turn.
+
+The first container Dot worker creates the private configuration `dot-bridge cloud worker` at the service.
+It stays there. Only the web page of the service can delete it. The receipt says so in `creates_configuration`.
 
 inputs_ready covers file staging only. It can be true before startup when you send no files. Before execution, check agent_list. Wait for exec_ready=true and inputs_ready=true.
 
