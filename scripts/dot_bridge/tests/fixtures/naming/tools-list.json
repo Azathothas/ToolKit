@@ -2814,7 +2814,7 @@
     },
     {
       "name": "agent_result",
-      "description": "Read the answer of a turn, batch or member again, or save its files. A long one has pages. Check eof",
+      "description": "Read the answer of a turn, batch or member again. Save its files. Long answers have pages. Check eof",
       "inputSchema": {
         "type": "object",
         "properties": {

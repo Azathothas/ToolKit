@@ -30,8 +30,11 @@ use the credits of your Dot, not your Codex credits.
    dot_bridge models --workers
    ```
 
-5. Restart Codex and ask it: *Start a Dot worker named hello and let it explain in three sentences what it can do.*
-   The answer takes 10 to 30 seconds and uses Dot credits.
+5. Restart Codex and ask it for a first worker, for example with this text.
+
+   > Start a Dot worker named hello and let it say what it can do.
+
+The answer takes 10 to 30 seconds and uses Dot credits.
 
 For Claude Code, run `dot_bridge install-mcp --target claude-code` after step 3 and restart it.
 
@@ -58,7 +61,9 @@ Use dot-bridge for agent_spawn. Choose dot-bridge-operator for gateways. Choose 
 Before delegation, check tools/list and agent_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. A Dot worker with a container uses its shell.
 <!-- bridge-docs:end index -->
 
-Env access and compute leases run without a model turn. The default gateway requests a separate fork for each conversation. It sends the selected model, effort and context window to the worker. The access log distinguishes model acceptance, explicit configuration updates and reroutes. Effort and context can remain unconfirmed. By default, the client runs tools. A managed worker runs its own tools in a cloud container.
+Env access and compute leases run without a model turn.
+
+The default gateway requests a separate fork for each conversation. It sends the selected model, effort and context window to the worker. The access log distinguishes model acceptance, explicit configuration updates and reroutes. Effort and context can remain unconfirmed. By default, the client runs tools. A managed worker runs its own tools in a cloud container.
 
 Every command accepts `--json`. Checkout launchers can use installed packages if frozen sync fails. PowerShell previews use an isolated path.
 
@@ -773,7 +778,7 @@ On the tested Astra catalog, `tool_mode=code_mode_only` sends the client dispatc
 ## MCP agents
 
 <!-- bridge-docs:begin toolsets -->
-`dot_bridge mcp` defaults to `agents` and serves 8 tools. The `full` set serves 68: the 8 `agent_*` tools, 11 `env_*` tools, 39 `dot_*` tools and 10 `compute_*` tools. Rooted stdio adds `dot_supervise` (69 in all). The HTTP `legacy` set serves 38. The `compute` set serves only the 21 `env_*` and `compute_*` tools, for compute with no Dot worker, with its own server instructions. Run `dot_bridge doctor --probe-mcp --json` for a live count and handshake. It needs the MCP entry of `dot_bridge install-mcp`.
+`dot_bridge mcp` defaults to `agents` and serves 8 tools. The `full` set serves 68: the 8 `agent_*` tools, 11 `env_*` tools, 39 `dot_*` tools and 10 `compute_*` tools. Rooted stdio adds `dot_supervise` (69 in all). The HTTP `legacy` set serves 38. The `compute` set serves only the 21 `env_*` and `compute_*` tools, for compute with no Dot worker, with its own server instructions. Run `dot_bridge doctor --probe-mcp --json` for a live count and handshake, after `dot_bridge install-mcp` made the entry.
 <!-- bridge-docs:end toolsets -->
 
 Rooted stdio also offers `dot_supervise` in the full set. The `dot_*` tools hide personal fields by default. Where offered, `include_personal=true` opts in for one call. Worker answers and file contents can still contain personal text.
@@ -3293,7 +3298,9 @@ dot_bridge workers list
 
 Use `dot_bridge workers probe` to test a fork. Review idle entries with `dot_bridge workers gc --dry-run`. Apply with `dot_bridge workers gc`.
 
-These times count after the owner process ended. A later bridge process does the work. Direct forks expire after an idle hour. Direct forks of unclosed agent workers expire after 24 idle hours. Managed forks expire after 30 minutes. Live owners clear their own idle forks and retain configured spares. Failed archives retry with backoff. Use `dot_bridge workers close KEY` for one worker.
+These times count after the owner process ended. A later bridge process does the work.
+
+Direct forks expire after an idle hour. Direct forks of unclosed agent workers expire after 24 idle hours. Managed forks expire after 30 minutes. Live owners clear their own idle forks and retain configured spares. Failed archives retry with backoff. Use `dot_bridge workers close KEY` for one worker.
 
 ### tailnet
 
@@ -4182,7 +4189,7 @@ Available with `http/agents` (any options), `http/full` (any options), `stdio/ag
 
 ### agent_result
 
-Read the answer of a turn, batch or member again, or save its files. A long one has pages. Check eof
+Read the answer of a turn, batch or member again. Save its files. Long answers have pages. Check eof
 
     === FILE: hello.py ===
     print(1)
@@ -4277,13 +4284,13 @@ Required inputs are `name`.
 Available with `http/agents +credits +files, http/agents +credits +root +files, http/agents +files, http/agents +root +files`, `http/full +credits +files, http/full +credits +root +files, http/full +files, http/full +root +files`, `stdio/agents` (any options), `stdio/full` (any options).
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Read the answer of a turn, batch or member again, or save its files. A long one has pages. Check eof","inputSchema":{"additionalProperties":false,"properties":{"ack":{"description":"Mark as read.","type":"boolean"},"all":{"type":"boolean"},"allow_partial":{"type":"boolean"},"dest":{"description":"Relative folder.","type":"string"},"expected_completion_id":{"type":"string"},"expected_files":{"items":{"type":"string"},"type":"array"},"expected_generation_id":{"description":"Refuse a replaced worker.","type":"string"},"expected_sha256":{"additionalProperties":{"type":"string"},"type":"object"},"export_artifacts":{"description":"Save its files to dest.","type":"boolean"},"extract_files":{"description":"Write its FILE blocks to dest.","type":"boolean"},"inline_artifacts":{"type":"boolean"},"last_completed":{"description":"Latest finished turn.","type":"boolean"},"last_successful":{"type":"boolean"},"limit":{"type":"integer"},"member_turn":{"type":"integer"},"name":{"type":"string"},"offset":{"description":"next_offset of a page.","type":"integer"},"overwrite":{"type":"boolean"},"require_fresh":{"type":"boolean"},"root_index":{"type":"integer"},"save_to":{"description":"New file. With offset or limit only that page.","type":"string"},"snapshot":{"type":"boolean"},"strip_prefix":{"type":"string"},"turn":{"description":"Default: latest.","type":"integer"},"unpublished_only":{"type":"boolean"},"verbose":{"type":"boolean"}},"required":["name"],"type":"object"},"name":"agent_result"}
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Read the answer of a turn, batch or member again. Save its files. Long answers have pages. Check eof","inputSchema":{"additionalProperties":false,"properties":{"ack":{"description":"Mark as read.","type":"boolean"},"all":{"type":"boolean"},"allow_partial":{"type":"boolean"},"dest":{"description":"Relative folder.","type":"string"},"expected_completion_id":{"type":"string"},"expected_files":{"items":{"type":"string"},"type":"array"},"expected_generation_id":{"description":"Refuse a replaced worker.","type":"string"},"expected_sha256":{"additionalProperties":{"type":"string"},"type":"object"},"export_artifacts":{"description":"Save its files to dest.","type":"boolean"},"extract_files":{"description":"Write its FILE blocks to dest.","type":"boolean"},"inline_artifacts":{"type":"boolean"},"last_completed":{"description":"Latest finished turn.","type":"boolean"},"last_successful":{"type":"boolean"},"limit":{"type":"integer"},"member_turn":{"type":"integer"},"name":{"type":"string"},"offset":{"description":"next_offset of a page.","type":"integer"},"overwrite":{"type":"boolean"},"require_fresh":{"type":"boolean"},"root_index":{"type":"integer"},"save_to":{"description":"New file. With offset or limit only that page.","type":"string"},"snapshot":{"type":"boolean"},"strip_prefix":{"type":"string"},"turn":{"description":"Default: latest.","type":"integer"},"unpublished_only":{"type":"boolean"},"verbose":{"type":"boolean"}},"required":["name"],"type":"object"},"name":"agent_result"}
 ```
 
 Available with `http/agents, http/agents +credits, http/agents +credits +root, http/agents +root`, `http/full, http/full +credits, http/full +credits +root, http/full +root`.
 
 ```json
-{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Read the answer of a turn, batch or member again, or save its files. A long one has pages. Check eof. file_output_disabled? extract_files returns the content","inputSchema":{"additionalProperties":false,"properties":{"ack":{"description":"Mark as read.","type":"boolean"},"all":{"type":"boolean"},"allow_partial":{"type":"boolean"},"dest":{"description":"Relative folder.","type":"string"},"expected_completion_id":{"type":"string"},"expected_files":{"items":{"type":"string"},"type":"array"},"expected_generation_id":{"description":"Refuse a replaced worker.","type":"string"},"expected_sha256":{"additionalProperties":{"type":"string"},"type":"object"},"export_artifacts":{"description":"Save its files to dest.","type":"boolean"},"extract_files":{"description":"Write its FILE blocks to dest.","type":"boolean"},"inline_artifacts":{"type":"boolean"},"last_completed":{"description":"Latest finished turn.","type":"boolean"},"last_successful":{"type":"boolean"},"limit":{"type":"integer"},"member_turn":{"type":"integer"},"name":{"type":"string"},"offset":{"description":"next_offset of a page.","type":"integer"},"overwrite":{"type":"boolean"},"require_fresh":{"type":"boolean"},"root_index":{"type":"integer"},"save_to":{"description":"New file. With offset or limit only that page.","type":"string"},"snapshot":{"type":"boolean"},"strip_prefix":{"type":"string"},"turn":{"description":"Default: latest.","type":"integer"},"unpublished_only":{"type":"boolean"},"verbose":{"type":"boolean"}},"required":["name"],"type":"object"},"name":"agent_result"}
+{"annotations":{"destructiveHint":true,"idempotentHint":false,"openWorldHint":true,"readOnlyHint":false},"description":"Read the answer of a turn, batch or member again. Save its files. Long answers have pages. Check eof. file_output_disabled? extract_files returns the content","inputSchema":{"additionalProperties":false,"properties":{"ack":{"description":"Mark as read.","type":"boolean"},"all":{"type":"boolean"},"allow_partial":{"type":"boolean"},"dest":{"description":"Relative folder.","type":"string"},"expected_completion_id":{"type":"string"},"expected_files":{"items":{"type":"string"},"type":"array"},"expected_generation_id":{"description":"Refuse a replaced worker.","type":"string"},"expected_sha256":{"additionalProperties":{"type":"string"},"type":"object"},"export_artifacts":{"description":"Save its files to dest.","type":"boolean"},"extract_files":{"description":"Write its FILE blocks to dest.","type":"boolean"},"inline_artifacts":{"type":"boolean"},"last_completed":{"description":"Latest finished turn.","type":"boolean"},"last_successful":{"type":"boolean"},"limit":{"type":"integer"},"member_turn":{"type":"integer"},"name":{"type":"string"},"offset":{"description":"next_offset of a page.","type":"integer"},"overwrite":{"type":"boolean"},"require_fresh":{"type":"boolean"},"root_index":{"type":"integer"},"save_to":{"description":"New file. With offset or limit only that page.","type":"string"},"snapshot":{"type":"boolean"},"strip_prefix":{"type":"string"},"turn":{"description":"Default: latest.","type":"integer"},"unpublished_only":{"type":"boolean"},"verbose":{"type":"boolean"}},"required":["name"],"type":"object"},"name":"agent_result"}
 ```
 
 ### agent_send
