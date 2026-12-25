@@ -2130,7 +2130,7 @@ try {
             (($w.Code -eq 6) -and ($wd.orphaned -eq $true) -and ($wd.result.exit -eq 6)).ToString()
         }
         finally {
-            if (-not $owner.HasExited) { Stop-StartedTree $owner }
+            Stop-StartedTree $owner
         }
     }
 

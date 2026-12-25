@@ -50,4 +50,63 @@ Describe 'Windows profile test cleanup' {
             if (-not $root.HasExited) { $root.Kill() }
         }
     }
+
+    It 'stops what an exited launcher started' {
+        . (Join-Path $PSScriptRoot '../../common/process-tree.ps1')
+        $psi = [Diagnostics.ProcessStartInfo]::new((Join-Path ([Environment]::SystemDirectory) 'cmd.exe'))
+        $psi.Arguments = '/d /c start "" /b ping.exe -n 30 127.0.0.1 >NUL'
+        $psi.WorkingDirectory = [Environment]::SystemDirectory
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $root = [Diagnostics.Process]::Start($psi)
+        $child = $null
+        try {
+            $root.WaitForExit(5000) | Should Be $true
+            $row = Get-CimInstance Win32_Process -Filter "ParentProcessId=$($root.Id) AND Name='PING.EXE'"
+            $child = Get-PinnedProcess $row.ProcessId $row.CreationDate
+            ($null -ne $child) | Should Be $true
+            Stop-StartedTree $root
+            $child.WaitForExit(3000) | Should Be $true
+        }
+        finally { if ($child -and -not $child.HasExited) { $child.Kill() } }
+    }
+
+    It 'takes a command line for a profile only when its folder is that folder' {
+        . (Join-Path $PSScriptRoot '../../common/process-tree.ps1')
+        $dir = 'C:\run\t-a'
+        foreach ($line in @(
+                'app.exe --user-data-dir=C:\run\t-a'
+                'app.exe --type=gpu --user-data-dir="C:\RUN\t-a\\" --x'
+                'app.exe "--user-data-dir=C:/run/x/../t-a"'
+                'app.exe --user-data-dir C:\run\t-a')) {
+            Test-UserDataDir $line $dir | Should Be $true
+        }
+        foreach ($line in @(
+                'app.exe --user-data-dir=C:\run\t-a2'
+                'app.exe --user-data-dir=C:\run\t-a\sub'
+                'app.exe "--note=--user-data-dir=C:\run\t-a"'
+                'app.exe --user-data-dir=t-a'
+                'app.exe', '', $null)) {
+            Test-UserDataDir $line $dir | Should Be $false
+        }
+        Test-UserDataDir 'app.exe --user-data-dir="C:\a b\c"' 'C:\a b\c' | Should Be $true
+    }
+
+    It 'the profile suites select by the exact folder' {
+        foreach ($tool in 'cg', 'cc', 'ag') {
+            $file = Join-Path $PSScriptRoot "../../${tool}_profile/tests/${tool}_profile.tests.ps1"
+            $ast = [Management.Automation.Language.Parser]::ParseFile($file, [ref]$null, [ref]$null)
+            $def = $ast.Find({ $args[0] -is [Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -eq 'Get-ProfileProcesses' }, $true)
+            . (Join-Path $PSScriptRoot '../../common/process-tree.ps1')
+            . ([scriptblock]::Create($def.Extent.Text))
+            $exe = @{ cg = 'ChatGPT.exe'; cc = 'Claude.exe'; ag = 'Antigravity.exe' }[$tool]
+            function Get-CimInstance {
+                foreach ($n in 1, 2) {
+                    [pscustomobject]@{ ProcessId = $n; ParentProcessId = 0; Name = $exe; CreationDate = [datetime]::Now
+                        CommandLine = "$exe --user-data-dir=C:\run\t-a$(if ($n -eq 2) { '2' })" }
+                }
+            }
+            @(Get-ProfileProcesses 'C:\run\t-a' | ForEach-Object { $_.ProcessId }) -join ',' | Should Be '1'
+        }
+    }
 }

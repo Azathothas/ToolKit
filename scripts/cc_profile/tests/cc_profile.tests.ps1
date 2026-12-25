@@ -169,9 +169,8 @@ function Read-CaseConfig { return ([IO.File]::ReadAllText($script:Ctx.Config) | 
 function Set-CaseConfig($Config) { [IO.File]::WriteAllText($script:Ctx.Config, ($Config | ConvertTo-Json -Depth 10)) }
 
 function Get-ProfileProcesses([string]$UserDataDir) {
-    $needle = '--user-data-dir=' + $UserDataDir
     return @(Get-CimInstance Win32_Process -Filter "Name='Claude.exe'" -Verbose:$false |
-            Where-Object { $_.CommandLine -and $_.CommandLine.Contains($needle) })
+            Where-Object { Test-UserDataDir $_.CommandLine $UserDataDir })
 }
 
 function Get-MainProcess([string]$UserDataDir) {
@@ -1528,7 +1527,7 @@ Add-Case 'live-launch-survives-a-tree-kill-and-ends-with-the-app' -LiveOnly {
         Assert-That (-not @(Get-ProfileProcesses $udd).Count) 'something started the app again'
     }
     finally {
-        if (-not $term.Process.HasExited) { Stop-StartedTree $term.Process }
+        Stop-StartedTree $term.Process
         Stop-ProfileApp $udd
     }
 }
@@ -1551,7 +1550,7 @@ Add-Case 'live-a-kill-on-close-job-that-allows-breakaway-does-not-end-the-app' -
     }
     finally {
         if ($job -ne [IntPtr]::Zero) { [void][CcProfileTestJob]::CloseHandle($job) }
-        if (-not $term.Process.HasExited) { Stop-StartedTree $term.Process }
+        Stop-StartedTree $term.Process
         Stop-ProfileApp $udd
     }
 }
@@ -1570,7 +1569,7 @@ Add-Case 'live-a-job-that-forbids-breakaway-is-reported' -LiveOnly {
     }
     finally {
         if ($job -ne [IntPtr]::Zero) { [void][CcProfileTestJob]::CloseHandle($job) }
-        if (-not $term.Process.HasExited) { Stop-StartedTree $term.Process }
+        Stop-StartedTree $term.Process
         Stop-ProfileApp $udd
     }
 }

@@ -176,7 +176,6 @@ function Set-CaseConfig($Config) { [IO.File]::WriteAllText($script:Ctx.Config, (
 # Returns every ChatGPT.exe process for $UserDataDir plus its descendant tree
 # (codex.exe, codex-code-mode-host.exe, codex-computer-use-swift.exe).
 function Get-ProfileProcesses([string]$UserDataDir) {
-    $needle = '--user-data-dir=' + $UserDataDir
     $all = @(Get-CimInstance Win32_Process -Filter "Name='ChatGPT.exe' OR Name='codex.exe' OR Name='codex-code-mode-host.exe' OR Name='codex-computer-use-swift.exe'" -Verbose:$false)
     $children = @{}
     $byPid = @{}
@@ -186,7 +185,7 @@ function Get-ProfileProcesses([string]$UserDataDir) {
         if (-not $children.ContainsKey($pp)) { $children[$pp] = [Collections.Generic.List[int]]::new() }
         $children[$pp].Add($id)
     }
-    $roots = @($all | Where-Object { $_.Name -ieq 'ChatGPT.exe' -and $_.CommandLine -and $_.CommandLine.Contains($needle) })
+    $roots = @($all | Where-Object { $_.Name -ieq 'ChatGPT.exe' -and (Test-UserDataDir $_.CommandLine $UserDataDir) })
     $seen = [Collections.Generic.HashSet[int]]::new()
     $out = [Collections.Generic.List[object]]::new()
     $q = [Collections.Generic.Queue[int]]::new()
@@ -2190,7 +2189,7 @@ Add-Case 'live-launch-survives-a-tree-kill-and-ends-with-the-app' -LiveOnly {
         Assert-That (-not @(Get-ProfileProcesses $udd).Count) 'something started the app again'
     }
     finally {
-        if (-not $term.Process.HasExited) { Stop-StartedTree $term.Process }
+        Stop-StartedTree $term.Process
         Stop-ProfileApp $udd
     }
 }
@@ -2213,7 +2212,7 @@ Add-Case 'live-a-kill-on-close-job-that-allows-breakaway-does-not-end-the-app' -
     }
     finally {
         if ($job -ne [IntPtr]::Zero) { [void][CgProfileTestJob]::CloseHandle($job) }
-        if (-not $term.Process.HasExited) { Stop-StartedTree $term.Process }
+        Stop-StartedTree $term.Process
         Stop-ProfileApp $udd
     }
 }
@@ -2232,7 +2231,7 @@ Add-Case 'live-a-job-that-forbids-breakaway-is-reported' -LiveOnly {
     }
     finally {
         if ($job -ne [IntPtr]::Zero) { [void][CgProfileTestJob]::CloseHandle($job) }
-        if (-not $term.Process.HasExited) { Stop-StartedTree $term.Process }
+        Stop-StartedTree $term.Process
         Stop-ProfileApp $udd
     }
 }
