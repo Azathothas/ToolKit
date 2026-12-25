@@ -139,6 +139,7 @@ def test_manifest_covers_installer_writes(tmp_path, monkeypatch, as_root):
 
     cloud.guest_manifest(Capture(), "fixture")
     shutil.copyfile(FIXTURES / "root_bake_check.py", tmp_path / "check.py")
+    shutil.copyfile(source / "compute-repair.py", tmp_path / "repair.py")
     shutil.copyfile(FIXTURES / "root_bake_namespace.sh", tmp_path / "namespace.sh")
     # Stream fixtures into a Linux temporary directory. WSL may intentionally have no drive mounts.
     archive_bytes = io.BytesIO()

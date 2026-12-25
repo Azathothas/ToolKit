@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=02eb51c6a08573af2e95cf881c4a047691b5078949318e87c13f187c8b922ac9 -->
+<!-- bridge-sha256: PinnedSha256=49b85da4c0e8d223d834c614a47877ad6fbafc477a2406fdf5f9e392b51d02e8 -->
 
 # dot-bridge-cloud
 
@@ -709,6 +709,19 @@ dot_bridge compute down HANDLE --json
 | --- | --- | --- |
 | `HANDLE` | `required` | `Exact handle from this profile's compute inventory.` |
 | `--tailscale-credential-file FILE` | `optional` | `Local Tailscale credential file (overrides DOT_BRIDGE_TS_CREDENTIAL_FILE).` |
+
+### compute repair
+
+`Compare the bridge's own programs on a lease with their bake and restore them. Works while SSH refuses.`
+
+```sh
+dot_bridge compute repair HANDLE --json
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `HANDLE` | `required` | `Exact handle from this profile's compute inventory.` |
+| `--apply` | `optional` | `Restore the programs. Default: only show them.` |
 
 ### env
 

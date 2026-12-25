@@ -119,12 +119,18 @@ def legacy_guest_relay(member):
 
 
 def lease_manifest(manager, row):
-    member = row["compute"]
-    recipe = prior_recipe(member)
-    if not recipe:
-        return bound_manifest(manager.service, row["environment_id"], member["publication"])
-    options = {"prior_recipe": recipe}
-    return guest_manifest(manager.service, row["environment_id"], expected=member["publication"]["manifest"], **options)
+    return guest_manifest(
+        manager.service,
+        row["environment_id"],
+        expected=row["compute"]["publication"]["manifest"],
+        **manifest_options(row["compute"]),
+    )
+
+
+def manifest_options(member):
+    """The relay pin of the lease's own bake, and whether its guest inputs are attested too."""
+    prior, bound = prior_recipe(member), BOUND_RECIPES.get(member["publication"].get("recipe"))
+    return {"guest": "guest_options" in member, "relay_digest": prior[0] if prior else bound[1] if bound else None}
 
 
 def publication(manager, config_id, cfg):
@@ -321,12 +327,6 @@ def proof(manager, worker, row, *, running=False):
     require(re.fullmatch("[0-9]{1,20}", str(rev)) and int(rev) < 2**64, "Invalid draft revision.")
     local(manager, worker, row, retiring=not running)
     return int(rev), status
-
-
-def bound_manifest(service, env, publication):
-    previous = BOUND_RECIPES.get(publication.get("recipe"))
-    options = {"prior_recipe": (previous[1], False)} if previous else {}
-    return guest_manifest(service, env, expected=publication["manifest"], **options)
 
 
 def access(manager, worker, row, *, refresh_guest=False):

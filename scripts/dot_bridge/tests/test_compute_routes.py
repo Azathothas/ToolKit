@@ -430,9 +430,14 @@ def test_tool_verdicts_follow_the_attested_manifest(monkeypatch):
         admission, "remote", guest_remote({"inventory": json.dumps({"manifest": True, "tools": tools})}, {})
     )
     monkeypatch.setattr(session, "ssh", lambda *a, **k: subprocess.CompletedProcess([], 0, b"[detached]", b""))
+    from dot_bridge import compute_guest
+
+    monkeypatch.setattr(compute_guest, "tool_inventory", lambda *a: {"manifest": True, "tools": tools})
     row = {"compute": {"publication": {"manifest": "1" * 64}, "ssh": {"port": 20480}}}
     checks = admission.guest_checks(None, HANDLE, row, "portal")
-    assert checks["R3"]["ok"] and checks["R6"]["ok"] and checks["R7"]["ok"]
+    # The tools of a direct host belong to its user: replaced ones pass while they run.
+    assert all(checks[key]["ok"] for key in ("R3", "R4", "R5", "R6", "R7"))
+    checks = admission.guest_checks(None, HANDLE, {"compute": {**row["compute"], "guest_options": {}}}, "portal")
     assert not checks["R4"]["ok"] and "rsync" in checks["R4"]["detail"]
     assert not checks["R5"]["ok"] and "codex" in checks["R5"]["detail"]
 

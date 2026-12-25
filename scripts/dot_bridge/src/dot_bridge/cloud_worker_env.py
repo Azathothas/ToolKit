@@ -72,7 +72,7 @@ RELEASE_FINGERPRINTS = {
 RELEASE_WORKER = RELEASE_FINGERPRINTS["dot-bridge-v0.1.6"]
 PREVIOUS_COMPUTE_RECIPES = {"0e710a0dc3fe2c79", "5ab53c9723a4f562", "db0e0c3a10a48da0"}
 # Full install-script hash, release fingerprint and executable digest for bound leases.
-# These releases use the current manifest verifier and system-files inventory.
+# The current manifest verifier accepts the manifests of these releases.
 BOUND_RECIPES = {
     "4e527ee30173d3684e0ba66c27b5846f7e0013b467501a089ba68e5eafa575f0": (
         "8025bc5231d5c5e3",
@@ -97,6 +97,10 @@ BOUND_RECIPES = {
     "439ae5ed642379ac1934184060fc118d07f144b316759f94a4a5a4774e3087ce": (
         "a0baf7ad9107bba3",
         "16d141457243208c1b5fbda008f2c9548a2d97c6ca7114fbfd2e145909a7cc5a",
+    ),
+    "09317250ab8f22848b78d3093a80e179ef73ec1edb11218f32bc52e8d5345430": (
+        "cfea1852d9dc70d3",
+        "ab9b36750607acc1c33fed4d451a2de1446ceb87a0c47b43bb5acd9e489dc875",
     ),
 }
 PREVIOUS_COMPUTE_RECIPES.update(fingerprint for fingerprint, _ in BOUND_RECIPES.values())
@@ -186,7 +190,6 @@ PAYLOAD_FILES: tuple[tuple[str, str, str], ...] = (
     ("relay/go.mod", "go.mod", "644"),
     ("relay/build.sh", "build-relay.sh", "644"),
     ("relay/dbrelay.sha256", "dbrelay.sha256", "644"),
-    ("system-files.py", "system-files.py", "644"),
     ("compute-manifest.py", "compute-manifest.py", "644"),
     ("isolate.sh", "isolate.sh", "644"),
     ("compute-packages.tsv", "compute-packages.tsv", "644"),
@@ -1323,90 +1326,34 @@ def local_summary(spec: ConfigSpec, sources: Sources | None = None) -> dict[str,
     }
 
 
-def guest_manifest(env, environment_id, *, expected=None, prior_recipe=None, relay_digest=None):
-    digest = (
-        prior_recipe[0] if prior_recipe else relay_digest or _read_text(SOURCE_DIR / "relay/dbrelay.sha256").split()[0]
-    )
-    argv = [
+def manifest_argv(mode, *, guest=False, relay_digest=None):
+    """The read-only attestation program. Only a bake writes: the manifest and its copy."""
+    return [
         "/bin/sh",
         "-c",
         'export PATH="$HOME/.local/bin:$PATH"; exec /usr/bin/python3 -I -c "$@"',
         "manifest",
         _read_text(SOURCE_DIR / "compute-manifest.py"),
-        _read_text(SOURCE_DIR / "system-files.py"),
-        "bake" if expected is None else "verify",
-        digest,
+        "guest" if guest else "direct",
+        mode,
+        relay_digest or _read_text(SOURCE_DIR / "relay/dbrelay.sha256").split()[0],
     ]
+
+
+def guest_manifest(env, environment_id, *, expected=None, guest=False, relay_digest=None):
+    argv = manifest_argv("bake" if expected is None else "verify", guest=guest, relay_digest=relay_digest)
     if expected is not None:
         if not _HEX64.fullmatch(expected):
             raise CloudEnvConfigError("Invalid operator manifest digest.")
         argv.append(expected)
-        if prior_recipe and not prior_recipe[1]:
-            argv.append("plain-v1")
-    # Verification runs the same approved program inside a wrapper that does not depend on directory order and
-    # names what changed when it refuses (CMP-38). It is still the one read-only call.
-    run = argv if expected is None else [*argv[:4], MANIFEST_VERIFY, *argv[4:]]
-    result = env.execute(environment_id, run, cwd="/workspace", timeout_ms=180000)
+    result = env.execute(environment_id, argv, cwd="/workspace", timeout_ms=180000)
     actual = result["stdout"].strip()
     if result.get("exit_code") != 0 or not _HEX64.fullmatch(actual) or (expected is not None and actual != expected):
         detail = _manifest_difference(result.get("stderr")) if expected is not None else ""
+        if detail:
+            detail += " Run `dot_bridge compute repair HANDLE` to see what it can restore."
         raise CloudEnvConfigError("Snapshot executable or manifest verification failed." + detail)
     return actual
-
-
-# The bake walks installation trees with os.walk, whose order follows the filesystem's directory listing. A tree
-# reached through a symlinked directory (~/.local/opt/go -> go-1.27.5) is recorded under whichever name came first,
-# and a snapshot restores directories in a different order than the fresh build container listed them. That made
-# the first lease of every newly created configuration fail verification (CMP-38). This wrapper runs the approved
-# program unchanged; only when it reports a mismatch does it compare again with installation-tree entries keyed by
-# their resolved target, bytes, link and mode instead of by the alias they were walked through. Named entries (tool
-# lookups, guest inputs, system files) must still match exactly, as must the manifest's own digest. On a refusal it
-# reports the differing entries by installation directory and field name only, never digests or contents.
-MANIFEST_VERIFY = r"""
-import hashlib,json,sys
-source=sys.argv[1]
-sys.argv=["-c",*sys.argv[2:]]
-scope={"__name__":"compute_manifest"}
-def split(entries):
-    # Installation-tree entries are keyed by their resolved target; named entries keep their names.
-    named,tree={},{}
-    for key,value in entries.items():
-        if key.startswith("/") and isinstance(value,list) and len(value)>=4 and value[2]==key:
-            tree.setdefault(value[0],[]).append([value[1],*value[3:]])
-        else:
-            named[key]=value
-    return named,{k:sorted(v,key=json.dumps) for k,v in tree.items()}
-def refuse(reason,expected,files):
-    groups={}
-    if isinstance(expected,dict) and isinstance(files,dict):
-        for kind,fields,(before_all,after_all) in (
-            ("named",("target","digest","path","link","mode","uid","gid"),(split(expected)[0],split(files)[0])),
-            ("tree",("digest","link","mode","uid","gid"),(split(expected)[1],split(files)[1]))):
-            for key in sorted(set(before_all)|set(after_all)):
-                before,after=before_all.get(key),after_all.get(key)
-                if before==after: continue
-                if before is None: how="new"
-                elif after is None: how="missing"
-                else:
-                    pair=(before[0],after[0]) if kind=="tree" else (before,after)
-                    how=",".join(f for f,x,y in zip(fields,*pair) if x!=y) or "count"
-                where="/".join(key.split("/")[:6]) if key.startswith("/") else key
-                groups[(where,how)]=groups.get((where,how),0)+1
-    found=[f"{w} ({h}, {n} file{'s' if n>1 else ''})" for (w,h),n in sorted(groups.items(),key=lambda i:-i[1])]
-    print("manifest-difference: "+json.dumps({"reason":reason[:160],"entries":found[:4],"count":len(found)}),
-          file=sys.stderr)
-    sys.exit(1)
-try:
-    exec(compile(source,"compute-manifest","exec"),scope)
-except SystemExit as stop:
-    expected,files=scope.get("expected_files"),scope.get("files")
-    if (str(stop.code)!="compute manifest mismatch" or scope.get("mode")!="verify"
-            or not isinstance(expected,dict) or not isinstance(files,dict)):
-        refuse(str(stop.code),expected,files)
-    if split(expected)!=split(files):
-        refuse(str(stop.code),expected,files)
-    print(hashlib.sha256(scope["data"]).hexdigest())
-"""
 
 
 def _manifest_difference(stderr):

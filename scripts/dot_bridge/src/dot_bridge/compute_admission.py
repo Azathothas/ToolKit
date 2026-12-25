@@ -178,8 +178,8 @@ def certify(manager, worker, row, route, wrong, prepare):
     compute_session.transfer_probe(manager, worker, row, route)
 
 
-# R4/R5 in one guest program, run over the certified SSH route: each tool must resolve (in the session's
-# PATH) to the attested binary recorded in the snapshot manifest, run, and (R5) print the manifest version.
+# R4/R5 in one guest program, run over the certified SSH route: each tool must resolve in the session's PATH and
+# run. The user of a direct host may replace a tool, so `attested` (the baked file) and `version` only inform.
 TOOLS = """
 import hashlib,json,os,shutil,subprocess,sys
 from pathlib import Path
@@ -201,8 +201,10 @@ for name in sys.argv[2].split(","):
     real=os.path.realpath(path) if path else None
     run=None
     if path:
-        run=subprocess.run([*isolate,path,flags[name]],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,
-                           timeout=30)
+        try:
+            run=subprocess.run([*isolate,path,flags[name]],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,
+                               errors="replace",timeout=30)
+        except (OSError,subprocess.TimeoutExpired): pass
     first=(run.stdout.strip().splitlines() or [""])[0][:160] if run else ""
     ran=bool(run) and run.returncode==0 and bool(first)
     if name=="nc" and path:
@@ -301,7 +303,9 @@ def guest_checks(manager, worker, row, route, *, observe_check=observe):
         if not inventoried["ok"] or tools.get("manifest") is not True:
             return {"ok": False, "reason": "inventory_unverified"}
         item = tools.get("tools", {}).get(name, {})
-        fields = ("attested", "ran", "version") if name in R5_TOOLS else ("attested", "ran")
+        fields = ("ran",)
+        if "guest_options" in row["compute"]:
+            fields = ("attested", "ran", "version") if name in R5_TOOLS else ("attested", "ran")
         return {**item, "ok": all(item.get(field) is True for field in fields)}
 
     def require_tools(names):

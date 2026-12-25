@@ -57,6 +57,7 @@ sys_step() { # sys_step NAME: a root step with set -e, logged
       apt) apt_packages ;;
       sudo) sudo_rule ;;
       profile-d) profile_d ;;
+      own-programs) own_programs ;;
       link-tools) link_tools ;;
       workspace-files) workspace_files ;;
       *) echo "unknown system step: $n"; exit 1 ;;
@@ -117,6 +118,20 @@ EOF
   chmod 644 /etc/profile.d/dot-bridge-cloud-worker.sh
 }
 
+own_programs() { # root: the attested programs move out of the home, where the account can only read them
+  p=/opt/dot-bridge-cloud-worker
+  install -d -m 755 "$p"
+  for f in share/dot-bridge-cloud-worker/lease-sshd.py share/dot-bridge-cloud-worker/lease-sshd.conf \
+    share/dot-bridge-cloud-worker/isolate.sh share/dot-bridge-cloud-worker/env.sh \
+    share/dot-bridge-cloud-worker/pins.tsv bin/dbrelay bin/rootbox bin/cw-session-start; do
+    mode=644
+    case $f in bin/*) mode=755 ;; esac
+    install -m "$mode" "$CW_HOME/.local/$f" "$p/${f##*/}"
+    ln -sfn "$p/${f##*/}" "$CW_HOME/.local/$f"
+    chown -h "$CW_USER:" "$CW_HOME/.local/$f"
+  done
+}
+
 link_tools() { # non-login shells: the worker's tools on the system PATH as well
   for b in "$CW_HOME"/.local/bin/*; do
     [ -x "$b" ] || continue
@@ -133,7 +148,6 @@ workspace_files() { # root: /workspace can belong to root; give the agent's copi
 if [ "$CW_AS_ROOT" = 1 ]; then
   if getent passwd agent >/dev/null 2>&1; then CW_USER=agent; else CW_USER=$(getent passwd 1000 | cut -d: -f1); fi
   CW_HOME=$(getent passwd "$CW_USER" 2>/dev/null | cut -d: -f6)
-  /usr/bin/python3 -I -B -S "$CW_DIR/system-files.py" before "$CW_DIR/system-before.json" "$CW_HOME" || exit 1
   sys_step apt
   if [ "$step_rc" = 0 ]; then CW_APT=ok; else CW_APT=failed; fi
   if [ -n "$CW_USER" ] && [ -n "$CW_HOME" ]; then
@@ -157,9 +171,9 @@ elif [ "$CW_AS_ROOT" = 1 ]; then
   else
     su -s /bin/sh "$CW_USER" -c "sh \"\$CW_DIR/userland.sh\""
   fi 2>&1 | tail -n 1 | tee -a "$LOG"
+  sys_step own-programs
   sys_step link-tools
   sys_step workspace-files
-  /usr/bin/python3 -I -B -S "$CW_DIR/system-files.py" after "$CW_DIR/system-before.json" "$CW_HOME" || exit 1
   cat "$CW_HOME/.local/state/dot-bridge-cloud-worker/setup.log" >> "$LOG" 2>/dev/null
 else
   sh "$CW_DIR/userland.sh" 2>&1 | tail -n 1 | tee -a "$LOG"

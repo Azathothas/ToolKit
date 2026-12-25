@@ -1,5 +1,7 @@
 """Independent comparison of a root install's persistent writes inside its disposable filesystem."""
 
+import base64
+import gzip
 import hashlib
 import json
 import os
@@ -123,35 +125,64 @@ data = json.loads(marker.read_bytes())["files"]
 for name in ("sshd", "ssh-keygen", "ssh-keyscan"):
     path = Path("/usr/sbin" if name == "sshd" else "/usr/bin") / name
     assert data[name][2] == str(path) and data[name][1] == hashlib.sha256(path.read_bytes()).hexdigest()
-entries = {v[2]: v for v in data.values() if len(v) >= 3}
-missing = assets.keys() - entries.keys()
-assert not missing, "installer outputs missing from manifest: " + str(sorted(missing))
-for name, value in assets.items():
-    if value[0] == "link":
-        assert len(entries[name]) > 3 and entries[name][3] == value[1], f"missing or incorrect link target: {name}"
-    elif value[0] == "file":
-        assert entries[name][1] == value[1], name
-        assert len(entries[name]) > 4 and entries[name][4] == value[2], f"missing or incorrect mode: {name}"
+share = home / ".local/share/dot-bridge-cloud-worker"
+programs = [share / n for n in ("lease-sshd.py", "lease-sshd.conf", "isolate.sh", "env.sh", "pins.tsv")]
+programs += [home / ".local/bin" / n for n in ("dbrelay", "rootbox", "cw-session-start")]
+entries = {v[2]: v for v in data.values()}
+for program in programs:
+    target, digest, _, link, *_ = entries[str(program)]
+    assert digest == hashlib.sha256(program.read_bytes()).hexdigest(), program
+    if as_root:
+        # The login user can read the program and cannot change it.
+        assert target == link == "/opt/dot-bridge-cloud-worker/" + program.name
+        assert user("test", "-w", target).returncode != 0 and user("test", "-r", target).returncode == 0
+    else:
+        assert link is None and target == str(program)
 argv[-2] = "verify"
 argv.append(bake.stdout.strip())
-assert user(*argv).returncode == 0
-print(f"verified {len(assets)} installer outputs")
-if not as_root:
-    raise SystemExit(0)
-original = rule.read_bytes()
-rule.write_bytes(original + b"# changed policy\n")
-assert user(*argv, capture_output=True).returncode != 0
-rule.write_bytes(original)
-rule.chmod(0o444)
-assert user(*argv, capture_output=True).returncode != 0
-rule.chmod(0o440)
-assert user(*argv).returncode == 0
-destination = os.readlink(alias)
-alias.unlink()
-assert user(*argv, capture_output=True).returncode != 0
-# A chain to the original inode must also invalidate the entry.
-relay = Path("/usr/local/bin/second-link")
-relay.symlink_to(destination)
-alias.symlink_to(relay)
-assert user(*argv, capture_output=True).returncode != 0
-print(f"verified {len(assets)} installer outputs, sudo policy and alias refusals")
+
+
+def verified():
+    return user(*argv, capture_output=True).returncode == 0
+
+
+assert verified()
+# Whatever the user installs or edits is not attested, with root as well.
+for path in (".bashrc", ".rustup/toolchains/new/bin/rustc", ".cargo/bin/hexyl", ".local/bin/go"):
+    user("mkdir", "-p", str((home / path).parent), check=True)
+    user("sh", "-c", 'rm -f "$1"; echo mine > "$1"', "_", str(home / path), check=True)
+assert verified()
+if as_root:
+    put("/var/lib/dpkg/status", "another package\n")
+    rule.write_bytes(rule.read_bytes() + b"# the user's policy\n")
+    assert verified()
+    profile = Path("/etc/profile.d/dot-bridge-cloud-worker.sh")
+    original = profile.read_bytes()
+    profile.write_bytes(b"changed\n")
+    assert not verified()
+    profile.write_bytes(original)
+    assert verified()
+relay = home / ".local/bin/dbrelay"
+destination = entries[str(relay)][0]
+relay.unlink()
+relay.symlink_to("/fixture/program")  # the same bytes through another file
+assert not verified()
+relay.unlink()
+if as_root:
+    relay.symlink_to(destination)
+    os.chown(relay, 1000, 1000, follow_symlinks=False)
+    assert verified()
+    # Repair reaches the root-owned directory through sudo and leaves the owner and the link as baked.
+    moved = Path("/opt/dot-bridge-cloud-worker/rootbox")
+    text = moved.read_text()
+    moved.write_text("changed\n")
+    assert not verified()
+    path = str(home / ".local/bin/rootbox")
+    item = {"path": path, "target": str(moved), "link": str(moved), "mode": 0o755, "text": text}
+    item["digest"] = hashlib.sha256(text.encode()).hexdigest()
+    request = gzip.compress(json.dumps({"files": [item], "relay": {}}).encode())
+    repair = ["/usr/bin/python3", "-IB", "/fixture/repair.py", argv[-1], argv[-2], base64.b64encode(request).decode()]
+    done = user(*repair, text=True, capture_output=True)
+    assert done.returncode == 0 and json.loads(done.stdout) == {path: None}, done.stdout + done.stderr
+    assert verified() and moved.stat().st_uid == 0
+print(f"verified {len(programs)} attested programs and the user's freedom beside them")
