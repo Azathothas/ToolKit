@@ -613,6 +613,9 @@ def derive(manager, worker, row):
         out["guest_end"] = member.get("guest_end")
         plan = member.get("guest_allocation") or {}
         out["allocation"] = {key: plan[key] for key in ("cpus", "mem_mib", "disk_bytes") if key in plan} or None
+        if "disk_bytes" in plan:  # The plan is that of the first start, and compute grow can have made it longer.
+            now = (member.get("machine") or {}).get("image_bytes") or 0
+            out["allocation"]["disk_bytes"] = max(plan["disk_bytes"], now)
     if member.get("replaced"):
         out.update(state="replaced", reason="environment_replaced", next_argv=pre + ["down", worker])
         return out

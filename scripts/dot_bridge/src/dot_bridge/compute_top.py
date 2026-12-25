@@ -13,14 +13,13 @@ from . import compute_machine
 from .compute_draft import other_build
 from .compute_lifecycle import expiry_warning, projection, utc
 from .compute_machine import STALE_S, amount, span
-from .errors import BridgeError
 
 SCHEMA = "compute-top/1"
 COLUMNS = (
     *("NAME", "STATE", "CPU", "LOAD", "MEMORY", "DISK", "PROCS", "NET IN/OUT"),
     *("SEEN", "ENDS", "PROFILE"),
 )
-UNREADABLE = (BridgeError, OSError, ValueError, TypeError, LookupError)
+GONE = ("expired", "replaced", "ending")  # Nobody can act on the disk of a machine that ended.
 
 
 def homes(home):
@@ -49,7 +48,9 @@ def machine(home, profile, handle, row, now):
     seen = lease["machine"] or {}
     name = lease["name"] or handle
     age = seen.get("observed_seconds_ago")
-    found = [*timer_findings(lease), *compute_machine.findings(seen, name)]
+    found = timer_findings(lease)
+    if lease["condition"] not in GONE:
+        found += compute_machine.findings(seen, name)
     if other_build(row):
         text = "Another build of dot_bridge looks after this lease. Its values are in the reports of that build."
         found = [{"reason": "other_build", "text": text}]
@@ -103,14 +104,16 @@ def look(home, *, only=False):
         unread = {}
         try:
             rows = Environments(place, None, None).records(errors=unread)
-        except UNREADABLE as exc:
+        except Exception as exc:  # noqa: BLE001
             rows, unread = {}, {"leases": getattr(exc, "code", type(exc).__name__)}
         for handle, row in rows.items():
             if not isinstance(row.get("compute"), dict) or row["compute"].get("class") != "dot_draft":
                 continue
             try:
-                machines.append(machine(place, profile, handle, row, now))
-            except UNREADABLE as exc:
+                one = machine(place, profile, handle, row, now)
+                table({"machines": [one], "errors": {}})  # A damaged value shows here and costs only this lease.
+                machines.append(one)
+            except Exception as exc:  # noqa: BLE001
                 unread["lease " + handle] = getattr(exc, "code", type(exc).__name__)
         errors.update({f"{profile}: {what}": code for what, code in unread.items()})
     machines.sort(key=lambda m: (m["profile"], m["name"] or "~", m["handle"]))

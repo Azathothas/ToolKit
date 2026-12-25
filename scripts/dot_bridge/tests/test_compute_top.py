@@ -367,3 +367,73 @@ def test_the_look_on_linux_has_every_value():
         assert isinstance(seen[0][name], int) and seen[0][name] >= 0, name
     assert 0 < seen[0]["memory_used_bytes"] <= seen[0]["memory_bytes"] and len(seen[0]["load"]) == 2
     assert seen[1]["busy_us"] >= seen[0]["busy_us"] and seen[0]["boot"] == seen[1]["boot"] and seen[0]["grows"] is False
+
+
+@pytest.mark.parametrize(
+    "lie",
+    [
+        {"cpus": 0},
+        {"cpus": -1},
+        {"memory_bytes": 10**400},
+        {"disk_used_bytes": 10**400},
+        {"disk_free_bytes": -5},
+        {"load": [float("nan"), 1.0]},
+        {"load": [float("inf"), 1.0]},
+        {"load": [1.0]},
+        {"memory_largest": ["x", 10**400]},
+    ],
+)
+def test_senseless_values_of_a_machine_are_no_values(machine, monkeypatch, lie):  # noqa: F811
+    """A machine can be in other hands. What it says must not break the reports of its owner, nor its end."""
+    watched(machine.m, monkeypatch, **FULL)
+    machine.visit()
+    earlier(machine.m, 300)
+    watched(machine.m, monkeypatch, **{**FULL, **lie})
+    machine.visit()
+    machine.m.record(HANDLE)
+    lifecycle.projection(machine.m.home, HANDLE, machine.m.record(HANDLE))
+    answer = compute_top.look(machine.m.home)
+    (row,) = answer["machines"]
+    assert not answer["errors"] and row["cpus"] == FULL["cpus"] and row["memory_bytes"] == FULL["memory_bytes"]
+    assert machine.m.record(HANDLE)["compute"]["machine"]["missed"]["count"] == 1
+
+
+@pytest.mark.parametrize("damage", [{"admission": None}, {"alias": 7}, {"shares": {"bob": 7}}, {"machine": {"at": 1}}])
+def test_one_damaged_lease_costs_no_other(live, damage):  # noqa: F811
+    row = facts(live.m)
+    path = live.m.home / ".dot_bridge/env/leases.json"
+    rows = json.loads(path.read_text())
+    other = HANDLE[:-1] + "b"
+    rows[other] = json.loads(json.dumps(row))
+    rows[other]["compute"].update(damage)
+    path.write_text(json.dumps(rows))
+    answer = compute_top.look(live.m.home)
+    assert [one["handle"] for one in answer["machines"]] == [HANDLE] and other in "".join(answer["errors"])
+
+
+@pytest.mark.parametrize("gone", ["expired", "replaced", "ending"])
+def test_a_lease_that_ended_gives_no_advice_about_its_disk(live, gone):  # noqa: F811
+    row = facts(live.m, disk_used_bytes=90 * GB, disk_free_bytes=10 * GB)
+    assert "disk_high" in reasons(live.m)
+    if gone == "expired":
+        row["compute"]["grant"] = time.time() - 3600
+    elif gone == "replaced":
+        row["compute"]["replaced"] = {"at": time.time()}
+    else:
+        row["state"] = "cleanup_pending"
+    live.m._store(HANDLE, row)
+    assert "disk_high" not in reasons(live.m)
+
+
+def test_the_growth_of_the_disk_is_never_that_of_a_moment():
+    """Something else keeps the look at every minute. Files that come and go within a minute are no reason to act."""
+    last, told, windows = {}, 0, []
+    for minute in range(360):
+        used = (60 + 3 * (minute % 7 == 0)) * GB
+        seen = dict(FULL, disk_used_bytes=used, disk_free_bytes=100 * GB - used, at=10**9 + 60 * minute, answer_s=1)
+        compute_machine.compare(seen, last)
+        report = compute_machine.report({"machine": seen}, seen["at"])
+        told += "disk_filling" in [found["reason"] for found in compute_machine.findings(report)]
+        windows.append(seen["at"] - seen["earlier"]["at"] if "earlier" in seen else 0)
+        last = seen
+    assert not told and min(windows[4:]) >= 240 and max(windows) <= compute_machine.TREND_S

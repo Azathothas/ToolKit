@@ -207,6 +207,12 @@ def test_the_first_answer_names_the_disk_and_how_to_grow_it(guest):
     assert "grow" not in compute_admission.ready_line({**out, "allocation": {}, "engine_fallback": old})
 
 
+def test_the_ready_answer_names_the_disk_of_today(guest):
+    row = guest.m.record(HANDLE)
+    row["compute"]["guest_allocation"] = {"disk_bytes": 30 * GB}  # The size of the first start. compute grow gave more.
+    assert compute_admission.derive(guest.m, HANDLE, row)["allocation"]["disk_bytes"] == 53 * GB
+
+
 # --- the programs themselves --------------------------------------------------------------------------------
 
 linux = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="The programs run on Linux")

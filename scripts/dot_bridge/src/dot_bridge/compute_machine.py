@@ -14,7 +14,7 @@ from .compute_host import PROCESS_LIMIT, PROCESS_WARN_PERCENT
 OBSERVE_S = 240
 CLOSE_S = 60  # The pace for a machine that has a finding, so that the next minutes before a limit are seen.
 STALE_S = 900  # An older observation is told as what it is: the past.
-TREND_S = 1200  # The growth of the disk is that of the last 4 to 24 minutes.
+TREND_S = 1200  # The growth of the disk is that of the last 4 to 24 minutes, also at the pace of one minute.
 FULL_SOON_S = 2700
 OBSERVE_TIMEOUT_MS = 20_000
 DISK_WARN_PERCENT = 85
@@ -79,10 +79,18 @@ print(json.dumps(dict(cpus=cpus,memory_bytes=memory,disk_bytes=disk.f_blocks*dis
     memory_used_bytes=used,memory_largest=largest,busy_us=busy,net_in_bytes=net[0],net_out_bytes=net[1],
     boot=(words("/proc/sys/kernel/random/boot_id") or [""])[0],grows=grows)))
 """
+MOST = 2**60  # No machine has more bytes or processes. A larger number would break every report that shows it.
 NUMBERS = ("cpus", "memory_bytes", "disk_bytes", "disk_used_bytes", "disk_free_bytes", "processes", "process_limit")
 # What a look can also have. A report leaves out what it does not know.
 COUNTS = ("memory_used_bytes", "busy_us", "net_in_bytes", "net_out_bytes")
 ROOM = ("host_free_bytes", "image_bytes", "image_used_bytes")
+
+
+def number(value, least=0):
+    """A number that a machine told. It can be in other hands (compute_share), so a senseless answer is none."""
+    if not least <= (found := int(value)) <= MOST:
+        raise ValueError("senseless number")
+    return found
 
 
 def look(manager, row):
@@ -99,18 +107,19 @@ def look(manager, row):
     if reply.get("exit_code") != 0:
         return None
     seen = json.loads(reply["stdout"])
-    facts = {name: int(seen[name]) for name in NUMBERS}
-    if not guest or facts["process_limit"] <= 0:
+    facts = {name: number(seen[name], name == "cpus") for name in NUMBERS}
+    if not guest or not facts["process_limit"]:
         facts["process_limit"] = PROCESS_LIMIT
-    facts.update({name: int(seen[name]) for name in COUNTS if seen.get(name) is not None})
+    facts.update({name: number(seen[name]) for name in COUNTS if seen.get(name) is not None})
     room = reply.get("room") or {}
-    facts.update({name: int(room[name]) for name in ROOM if name in room})
+    facts.update({name: number(room[name]) for name in ROOM if name in room})
     if seen.get("load"):
-        facts["load"] = [round(float(value), 2) for value in seen["load"][:2]]
+        one, five = seen["load"]
+        facts["load"] = [number(100 * value) / 100 for value in (one, five)]
     if seen.get("memory_largest"):
         name, size = seen["memory_largest"]
         # A program can give itself any name, and this one is shown in a terminal.
-        facts["memory_largest"] = [re.sub(r"[^ -~]", "?", str(name)[:40]), int(size)]
+        facts["memory_largest"] = [re.sub(r"[^ -~]", "?", str(name)[:40]), number(size)]
     return {
         **facts,
         "kernel": str(seen["kernel"])[:80],
@@ -137,10 +146,13 @@ def compare(facts, last):
             facts[name] = round(more / passed / whole)
     if "cpu_percent" in facts:
         facts["cpu_percent"] = min(100, facts["cpu_percent"])
-    before = last.get("earlier") or {}
+    before, newer = last.get("earlier") or {}, last.get("newer") or {}
+    seen = {"at": last["at"], "disk_used_bytes": last["disk_used_bytes"]}
     if not 0 <= facts["at"] - before.get("at", 0) <= TREND_S:
-        before = {"at": last["at"], "disk_used_bytes": last["disk_used_bytes"]}
-    facts["earlier"] = before
+        before, newer = newer or seen, {}
+    elif not newer and facts["at"] - before["at"] >= TREND_S / 2:
+        newer = seen  # It takes the place of the older one, so that the time between them never gets short.
+    facts.update(earlier=before, **({"newer": newer} if newer else {}))
 
 
 def observe(manager, worker, row):
@@ -239,7 +251,7 @@ def full_in(facts):
     """Seconds until the disk is full if it goes on as in the last minutes, or None for one that does not grow."""
     before = facts.get("earlier") or {}
     more, passed = facts["disk_used_bytes"] - before.get("disk_used_bytes", 0), facts["at"] - before.get("at", 0)
-    if not before or more <= 0 or passed <= 0:
+    if not before or more <= 0 or passed < OBSERVE_S * 0.8:
         return None
     left = int(facts["disk_free_bytes"] * passed / more)
     return left if left <= 86_400 else None
