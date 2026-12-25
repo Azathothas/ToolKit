@@ -1960,7 +1960,8 @@ Any program can use `dot_bridge compute proxy NAME` as its connection. Its stdin
 nothing else.
 
 It ends with 0, or with the reason as the last line of stderr and one of these codes:
-75, try again soon. 77, the login, the portal or the lease refused, for example a replaced container.
+75, try again soon. Every fault of the network, of names, of a web proxy or of the service ends like this, and a
+connection that is lost later, too. 77, the login, the portal or the lease refused, for example a replaced container.
 78, the name, the profile or this PC is wrong. After 77 and 78 another try fails too, until somebody changes something.
 A connection that is lost later also ends with 75.
 

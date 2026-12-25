@@ -10,6 +10,7 @@ from enum import Enum
 from urllib.error import HTTPError, URLError
 
 import httpx
+from websockets.exceptions import InvalidMessage, ProxyError
 
 from .errors import AsbRpcError, AuthError, BackendError, BridgeError, CloudEnvExpiredError, ObservationConflict
 
@@ -94,6 +95,10 @@ REJECTED_RPC = {
 }
 
 
+# What an event loop of Windows says for: semaphore timeout, network or host unreachable, connection aborted.
+WINDOWS_NETWORK = (121, 1231, 1232, 1236)
+
+
 def definitive_rpc_refusal(exc):
     rpc = str(getattr(exc, "rpc_code", "") or "").upper()
     return rpc in DENIED_RPC or rpc in ABSENT_RPC or rpc in REJECTED_RPC
@@ -163,16 +168,15 @@ def classify_failure(exc, *, scope="proof"):
             subprocess.TimeoutExpired,
             URLError,
             http.client.HTTPException,
+            socket.gaierror,  # A PC without a network says "unknown name", too.
+            InvalidMessage,
+            ProxyError,
         ),
     ):
         return Outcome.TRANSIENT
-    if isinstance(exc, socket.gaierror) and exc.errno == socket.EAI_AGAIN:
-        return Outcome.TRANSIENT
-    if isinstance(exc, OSError) and exc.errno in (
-        errno.ENETUNREACH,
-        errno.EHOSTUNREACH,
-        errno.ENETDOWN,
-        errno.ETIMEDOUT,
+    if isinstance(exc, OSError) and (
+        exc.errno in (errno.ENETUNREACH, errno.EHOSTUNREACH, errno.ENETDOWN, errno.ETIMEDOUT)
+        or getattr(exc, "winerror", None) in WINDOWS_NETWORK
     ):
         return Outcome.TRANSIENT
     if isinstance(exc, (AsbRpcError, BackendError)):

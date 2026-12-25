@@ -10,7 +10,9 @@ import secrets
 import shlex
 import subprocess
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
+
+from websockets.exceptions import InvalidProxy
 
 from . import compute_keys, compute_transport
 from .compute_draft import access, field, local, require
@@ -639,30 +641,50 @@ def http_status(exc):
 # How `compute proxy` and `compute known-host` end, for a client that keeps its connection (README, "Connections").
 RETRY, REFUSED, UNUSABLE = 75, 77, 78
 # Nothing on this PC or in the command can work until somebody changes it. Every other refusal is about the lease.
-LOCAL_REASONS = {"local_io", "invalid_input", "lease_from_other_build", "profile_unavailable", NO_ACTIVE_RECORD}
+LOCAL_REASONS = {
+    *("local_io", "invalid_input", "lease_from_other_build", "profile_unavailable"),
+    *("missing_package", "proxy_unsupported"),
+    NO_ACTIVE_RECORD,
+}
 
 
 def failure(exc):
-    """(reason code, what happened, the exit code) of a connection that did not come about."""
+    """(reason code, what happened, the exit code) of a connection that did not come about.
+
+    REFUSED and UNUSABLE need a proof: the service refused, the lease is gone or another one, or this PC cannot do it.
+    A fault of the network or of the service, and everything unknown, is RETRY."""
     from .compute_admission import LeaseRowChanged
     from .compute_errors import Outcome, classify_failure, stderr_detail
+    from .compute_socket import Unreachable
+    from .errors import AsbRpcError, BackendError
 
-    status = http_status(exc)
+    status, outcome = http_status(exc), classify_failure(exc, scope="portal")
     if status in HTTP_REASONS or (status and not isinstance(exc, BridgeError)):
         code, what = HTTP_REASONS.get(status, ("portal_error", "the portal gave an unexpected answer"))
         what = f"HTTP {status}: {what}."
     elif isinstance(exc, BridgeError) or hasattr(exc, "work"):
         code, what = exc.code, stderr_detail(str(exc))
-    elif isinstance(exc, OSError) and not isinstance(exc, (ConnectionError, TimeoutError)):
+    elif isinstance(exc, ImportError):  # So the web clients say that they need another package for a SOCKS proxy.
+        code, what = "missing_package", stderr_detail(str(exc))
+    elif isinstance(exc, InvalidProxy):  # Its text has the address, which can have a password.
+        code, what = "proxy_unsupported", "the proxy settings of this PC name no usable proxy."
+    elif isinstance(exc, Unreachable):
+        code, what = "service_unreachable", f"{exc}."
+    elif isinstance(exc, OSError) and outcome != Outcome.TRANSIENT:
         code, what = "local_io", f"{type(exc).__name__} on this PC."
     else:
         code, what = "service_unreachable", f"no answer from the service ({type(exc).__name__}). Check the network."
-    transient = (
-        classify_failure(exc, scope="portal") == Outcome.TRANSIENT
+    if (
+        outcome == Outcome.TRANSIENT
         or isinstance(exc, LeaseRowChanged)
-        or code in ("invalid_registry", "lease_busy", "lease_restarted")
-    )
-    return code, what, RETRY if transient else UNUSABLE if code in LOCAL_REASONS else REFUSED
+        # refresh_failed: the sign-in brought no new token. Without a network it brings none either.
+        or code in ("invalid_registry", "lease_busy", "lease_restarted", "refresh_failed")
+    ):
+        return code, what, RETRY
+    if code in LOCAL_REASONS:
+        return code, what, UNUSABLE
+    ours = isinstance(exc, BridgeError) and not isinstance(exc, (AsbRpcError, BackendError)) and status is None
+    return code, what, REFUSED if outcome == Outcome.REFUSED or ours else RETRY
 
 
 def failure_line(verb, exc, home=None, host=None):
@@ -725,7 +747,7 @@ def open_portal(connect_once, deadline):
             if not told and time.monotonic() - started >= 10:
                 told = True
                 status = http_status(exc)
-                reason = f"HTTP {status}" if status else type(exc).__name__
+                reason = f"HTTP {status}" if status else type(exc.__cause__ or exc).__name__
                 print(f"dot_bridge compute proxy: waiting for the owner portal ({reason}).", file=sys.stderr)
         time.sleep(delay)
         delay = min(8, delay * 2)

@@ -1,9 +1,16 @@
 """What a client that keeps its connection can rely on: `compute proxy NAME`, its exit codes and its streams."""
 
+import asyncio
+import importlib.util
 import json
 import os
+import signal
+import socket
+import ssl
+import struct
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,7 +22,7 @@ from conftest import write_auth_json
 from portal_peer import Peer, frame, read_frame
 from test_compute_draft import HANDLE, lease  # noqa: F401
 
-from dot_bridge import cli, compute_dial, compute_draft, compute_maintenance, container_lock, env_access
+from dot_bridge import cli, compute_dial, compute_draft, compute_maintenance, compute_socket, container_lock, env_access
 from dot_bridge import compute_admission as admission
 from dot_bridge import compute_keys as keys
 from dot_bridge import compute_session as session
@@ -184,3 +191,144 @@ def test_the_short_way_leaves_everything_else_to_the_complete_command_line():
         ["compute", "status", "proxy"],
     ):
         assert compute_dial.recognize(argv) is None and compute_dial.quick(argv) is None
+
+
+# --- faults of the network ----------------------------------------------------------------------------------------
+
+
+def closed_port():
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def raw_server(answer):
+    """A server that reads one request and answers with these bytes, or resets the connection."""
+    listener = socket.create_server(("127.0.0.1", 0))
+
+    def serve():
+        while True:
+            try:
+                sock, _ = listener.accept()
+            except OSError:
+                return
+            with sock:
+                sock.recv(65536)
+                if answer is None:
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                else:
+                    sock.sendall(answer)
+
+    threading.Thread(target=serve, daemon=True).start()
+    return listener
+
+
+HTML = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi"
+FAULTS = {
+    "the port is closed": None,
+    "the connection is closed": b"",
+    "the connection is reset": "reset",
+    "half an answer": b"HTTP/1.1 101 Swi",
+    "no HTTP": b"\x00\x01\x02\r\n\r\n",
+    "a login page of the hotel": HTML,
+}
+
+
+def dialed(uri):
+    with pytest.raises(Exception) as fault:
+        compute_socket.PortalSocket(uri, open_timeout=10)
+    return fault.value
+
+
+@pytest.mark.parametrize("fault", FAULTS)
+@pytest.mark.parametrize("proxied", [False, True], ids=["direct", "web proxy"])
+def test_a_fault_of_the_network_is_always_worth_another_try(monkeypatch, fault, proxied):
+    answer = FAULTS[fault]
+    listener = None if answer is None else raw_server(None if answer == "reset" else answer)
+    port = listener.getsockname()[1] if listener else closed_port()
+    try:
+        if proxied:
+            monkeypatch.delenv("NO_PROXY", raising=False)
+            monkeypatch.delenv("no_proxy", raising=False)
+            monkeypatch.setenv("HTTPS_PROXY", f"http://127.0.0.1:{port}")
+            exc = dialed("wss://lease.chatgpt.site/ws")
+        else:
+            exc = dialed(f"ws://127.0.0.1:{port}/ws")
+    finally:
+        if listener:
+            listener.close()
+    code, what, ending = session.failure(exc)
+    assert ending == 75, (type(exc), code, what)
+
+
+@pytest.mark.parametrize("status", [403, 407, 502])
+def test_a_refusal_of_the_web_proxy_is_no_refusal_of_the_lease(monkeypatch, status):
+    listener = raw_server(b"HTTP/1.1 %d No\r\nContent-Length: 0\r\n\r\n" % status)
+    for name in ("NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HTTPS_PROXY", f"http://127.0.0.1:{listener.getsockname()[1]}")
+    try:
+        exc = dialed("wss://lease.chatgpt.site/ws")
+    finally:
+        listener.close()
+    code, what, ending = session.failure(exc)
+    assert (code, ending) == ("service_unreachable", 75) and f"web proxy of this PC answered HTTP {status}" in what
+    assert not admission.AdmissionEvidence.failed({}, exc).invalidates
+
+
+def test_a_socks_proxy_is_named(monkeypatch):
+    for name in ("NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HTTPS_PROXY", "socks5://127.0.0.1:1")
+    if importlib.util.find_spec("python_socks"):
+        pytest.skip("this environment can use one")
+    code, what, ending = session.failure(dialed("wss://lease.chatgpt.site/ws"))
+    assert (code, ending) == ("missing_package", 78) and "SOCKS" in what
+
+
+WINDOWS_UNREACHABLE = OSError(22, "The network location cannot be reached", None, 1231)
+RAW = [
+    socket.gaierror(socket.EAI_NONAME, "unknown name"),
+    ssl.SSLCertVerificationError(1, "self-signed certificate"),
+    OSError("Multiple exceptions: [Errno 111] Connect call failed, [Errno 111] Connect call failed"),
+    OSError(10051, "unreachable"),
+    WINDOWS_UNREACHABLE,
+]
+
+
+@pytest.mark.parametrize(
+    "raw", RAW, ids=["no such name", "certificate", "two addresses", "unreachable", "WinError 1231"]
+)
+def test_what_an_event_loop_raises_for_a_dial_is_a_fault_of_the_network(monkeypatch, raw):
+    async def refuse(*args, **options):
+        raise raw
+
+    monkeypatch.setattr(asyncio.base_events.BaseEventLoop, "create_connection", refuse)
+    code, _, ending = session.failure(dialed("ws://127.0.0.1:9/ws"))
+    assert (code, ending) == ("service_unreachable", 75)
+
+
+@pytest.mark.parametrize(
+    "status, ending", [(200, 75), (302, 75), (400, 75), (401, 77), (403, 77), (404, 77), (410, 77)]
+)
+def test_only_a_refusal_of_the_portal_ends_the_tries(status, ending):
+    assert session.failure(refusal(status))[2] == ending
+
+
+@pytest.mark.parametrize("fault", ["the connection is closed", "the port is closed"])
+def test_a_network_that_is_away_for_five_seconds_does_not_end_the_login(standing, peer, fault):
+    """The whole process with the session that an earlier login kept, as after a change of the Wi-Fi."""
+    home, handle = standing
+
+    def greet(peer, sock):
+        sock.sendall(frame(2, b"SSH-2.0-x") + frame(8, b"\x03\xe8"))
+
+    portal = peer(greet)
+    assert helper(home, "compute", "proxy", handle, peer=portal).returncode == 0
+    back = time.monotonic() + 5
+    portal.away = lambda: time.monotonic() < back
+    if fault == "the port is closed":
+        portal.close()
+        threading.Timer(5, lambda: peer(greet, port=portal.port)).start()
+    done = helper(home, "compute", "proxy", handle, peer=portal)
+    assert (done.returncode, done.stdout, done.stderr) == (0, b"SSH-2.0-x", b"") and time.monotonic() > back

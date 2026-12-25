@@ -13,13 +13,23 @@ from concurrent.futures import CancelledError
 from contextlib import suppress
 
 from websockets.asyncio.client import ClientConnection, connect
-from websockets.exceptions import ConnectionClosed
+from websockets.exceptions import (
+    ConnectionClosed,
+    InvalidHandshake,
+    InvalidProxyStatus,
+    InvalidStatus,
+)
+from websockets.frames import Opcode
 
 PING_S = 20
 SILENCE_S = 60
 LOOK_S = 1
 # Closed without a word about a fault: normal, or a frame without a code.
 DONE = (1000, 1005)
+
+
+class Unreachable(ConnectionError):
+    """The portal was not reached, or what answered was no portal. That says nothing about the lease."""
 
 
 class Heard(ClientConnection):
@@ -45,6 +55,7 @@ class PortalSocket:
         self.receiving = None  # Since when a recv waits. Without one, silence is our own.
         self.silent = False
         self.loop = asyncio.new_event_loop()
+        self.loop.set_exception_handler(lambda loop, context: None)  # stderr has one line, and that is ours.
         self.thread = threading.Thread(target=self.loop.run_forever, daemon=True, name="portal")
         self.thread.start()
         try:
@@ -78,9 +89,17 @@ class PortalSocket:
         await asyncio.gather(*rest, return_exceptions=True)
 
     async def _open(self, uri, options):
-        ws = await Dial(
-            uri, create_connection=Heard, ping_interval=PING_S, ping_timeout=None, happy_eyeballs_delay=0.25, **options
-        )
+        options = dict(ping_interval=PING_S, ping_timeout=None, happy_eyeballs_delay=0.25, **options)
+        try:
+            ws = await Dial(uri, create_connection=Heard, **options)
+        except InvalidStatus:
+            raise  # An answer of the portal.
+        except InvalidProxyStatus as exc:
+            raise Unreachable(f"the web proxy of this PC answered HTTP {exc.response.status_code}") from exc
+        except (OSError, EOFError, InvalidHandshake, ConnectionClosed) as exc:
+            # Names, addresses, TLS, a closed connection or half an answer. The kind differs with the system and the
+            # proxy, and none of them is an answer of the portal.
+            raise Unreachable(f"no answer from the portal ({type(exc).__name__}). Check the network") from exc
         ws.heard = time.monotonic()
         self.watcher = asyncio.create_task(self._watch(ws))
         return ws

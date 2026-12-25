@@ -18,10 +18,11 @@ def frame(opcode, payload):
 class Peer:
     """`session(peer, sock)` plays the machine after the upgrade. `answer(peer, head)` can refuse the upgrade."""
 
-    def __init__(self, session, answer=None, cookie=b"Path=/; Secure; HttpOnly; Max-Age=7200"):
+    def __init__(self, session, answer=None, cookie=b"Path=/; Secure; HttpOnly; Max-Age=7200", port=0):
         self.session, self.answer, self.cookie = session, answer, cookie
         self.logins, self.upgrades, self.stop = 0, [], threading.Event()
-        self.listener = socket.create_server(("127.0.0.1", 0))
+        self.away = lambda: False  # True: whoever asks gets no answer.
+        self.listener = socket.create_server(("127.0.0.1", port))
         self.port = self.listener.getsockname()[1]
         threading.Thread(target=self.accept, daemon=True).start()
 
@@ -39,6 +40,8 @@ class Peer:
                 head = b""
                 while b"\r\n\r\n" not in head:
                     head += sock.recv(1)
+                if self.away():
+                    return
                 if head.startswith(b"POST"):
                     self.logins += 1
                     cookie = b"__Host-portals_native_0=session-%d; %s" % (self.logins, self.cookie)
