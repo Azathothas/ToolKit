@@ -65,15 +65,15 @@ def listening(proc):
             held.add(os.readlink(fd))
         except FileNotFoundError:
             pass
+    port = int(LISTEN.rpartition(":")[2])
     for table in ("tcp", "tcp6"):
-        for line in (proc / "net" / table).read_text().splitlines()[1:]:
-            f = line.split()
-            if (
-                f[3] == "0A"
-                and int(f[1].split(":")[1], 16) == int(LISTEN.rpartition(":")[2])
-                and f"socket:[{f[9]}]" in held
-            ):
-                return True
+        with (proc / "net" / table).open() as lines:
+            next(lines, None)
+            for f in map(str.split, lines):
+                if f[3] != "0A":
+                    break  # The kernel lists what listens first. The rest is long after many short connections.
+                if int(f[1].split(":")[1], 16) == port and f"socket:[{f[9]}]" in held:
+                    return True
     return False
 
 
@@ -217,8 +217,32 @@ def runs(record):
     return bool(record) and birth_of(record.get("pid")) == record.get("birth")
 
 
-def launch(root, argv, facts, env=None):
-    """Start the relay and return once it has the port. The caller holds the lock of the lease."""
+def running_pid(root):
+    """The podportal that answers at the status socket, or None. A hanging one keeps its port and answers nobody."""
+    argv = [str(portal_program()), "status", "--socket", "portal.sock", "--json"]
+    try:
+        done = subprocess.run(argv, cwd=root, env=environment(), capture_output=True, timeout=5)
+        return json.loads(done.stdout)["pid"]
+    except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
+        return None
+
+
+# A flag, the log file or the token is wrong: the same start fails again. 75: the old one hangs, or another program
+# has the port.
+SETTINGS_WRONG, PORT_TAKEN = (64, 73, 78), 75
+READY_S = 20  # The hand-over takes 10 s at the most, and the wait for the port 3 s.
+TRIES = 4
+
+
+class RelayRefused(RuntimeError):
+    """podportal does not take its settings."""
+
+
+def launch(root, argv, facts):
+    """Start podportal and write its record once it answers itself. Returns None, or its exit code.
+
+    The old one is never signalled: it hands the port over, serves its open connections and ends with 0. If the new
+    one ends before it is ready, the old one still serves."""
     with open_log(root, "portal.log") as log:
         child = subprocess.Popen(
             argv,
@@ -227,55 +251,69 @@ def launch(root, argv, facts, env=None):
             stderr=log,
             cwd=root,
             start_new_session=True,
-            env=env or environment(),
+            env=environment(),
         )
-    try:
-        proc = Path("/proc") / str(child.pid)
-        started = birth_of(child.pid)
-        for _ in range(150):
-            if child.poll() is not None:
-                raise RuntimeError(f"portal relay exited before readiness (exit {child.returncode})")
-            if listening(proc):
-                put(root / RECORD, json.dumps(dict(pid=child.pid, birth=started, argv=argv, **facts)).encode())
-                return
-            time.sleep(0.1)
-        raise RuntimeError("portal relay did not bind its listener")
-    except BaseException:
-        if child.poll() is None:
-            child.terminate()
+    started, until = birth_of(child.pid), time.monotonic() + READY_S
+    while child.poll() is None:
+        if running_pid(root) == child.pid:
+            put(root / RECORD, json.dumps(dict(pid=child.pid, birth=started, argv=argv, **facts)).encode())
+            return None
+        if time.monotonic() >= until:
+            child.kill()
             child.wait(timeout=10)
-        raise
+        time.sleep(0.05)
+    return child.returncode
 
 
-def answers(root, record):
-    """Does the recorded podportal answer at its own socket? One that hangs keeps the port and serves nobody."""
-    argv = [str(portal_program()), "status", "--socket", "portal.sock", "--json"]
-    try:
-        done = subprocess.run(argv, cwd=root, env=environment(), capture_output=True, timeout=5)
-        return json.loads(done.stdout)["pid"] == record["pid"]
-    except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
-        return False
+def replace(root, argv, facts):
+    """The same line for the first start, for a new podportal and after a crash. The caller holds the lock."""
+    old = recorded(root)
+    for attempt in range(TRIES):
+        code = launch(root, argv, facts)
+        if code is None:
+            return
+        if code in SETTINGS_WRONG:
+            raise RelayRefused(f"podportal refused its settings (exit {code})")
+        if code == PORT_TAKEN:
+            if old.get("digest") and runs(old) and running_pid(root) != old["pid"]:
+                os.kill(int(old["pid"]), signal.SIGKILL)  # It hangs, so it cannot hand over.
+            else:
+                for relay in dbrelays(root.name):
+                    retire(relay)
+        else:
+            time.sleep(0.2 * (attempt + 1))  # It was killed, or the machine is short of memory.
+    raise RuntimeError(f"podportal did not become ready (exit {code})")
+
+
+def dbrelays(lease, proc=Path("/proc")):
+    """The dbrelay servers of this lease. One on a plain machine has no record."""
+    program, found = Path.home() / ".local/bin/dbrelay", []
+    for entry in proc.iterdir():
+        try:
+            if not entry.name.isdigit() or not (entry / "exe").samefile(program):
+                continue
+            words = (entry / "cmdline").read_bytes().split(b"\0")
+            if words[1:2] == [b"ws-serve"] and lease.encode() in words:
+                found.append({"pid": int(entry.name), "birth": birth_of(entry.name)})
+        except OSError:
+            continue
+    return found
 
 
 def serve(root, origin, verifier, digest, targets):
     """podportal for these targets {name: (port, pid, birth)}. A running one with the same settings goes on."""
     if not re.fullmatch("[a-f0-9]{64}", verifier):
         raise ValueError("invalid portal verifier")
-    argv = portal_argv(root, origin, targets)
+    argv, facts = portal_argv(root, origin, targets), {"verifier": verifier, "digest": digest}
     with alone(root, "portal.lock"):
+        # podportal reads these files, and it needs the digest of the token at its start.
+        put(root / "portal-token.sha256", verifier.encode())
         for target, endpoint in targets.items():
             own(root, target, *endpoint)
-        put(root / "portal-token.sha256", verifier.encode())
-        previous = recorded(root)
-        facts = {"verifier": verifier, "digest": digest}
-        same = previous.get("argv") == argv and all(previous.get(k) == v for k, v in facts.items())
-        alive = runs(previous) and (previous.get("digest") is None or answers(root, previous))
-        if not (same and alive):
-            if alive and previous.get("digest") is None:
-                retire(previous)  # A dbrelay of this lease has the port. It cannot hand it over.
-            elif not alive and runs(previous):
-                os.kill(int(previous["pid"]), signal.SIGKILL)
-            launch(root, argv, facts)
+        now = recorded(root)
+        same = now.get("argv") == argv and all(now.get(key) == value for key, value in facts.items())
+        if not (same and runs(now) and running_pid(root) == now["pid"]):
+            replace(root, argv, facts)
     detach(lambda: keep(root))
 
 
@@ -291,13 +329,17 @@ def retire(record):
 
 
 LOOK_S = 1
-AGAIN_S = 10
+LIVED_S = 10  # A relay that lived shorter is started again later and later,
+WAIT_S = 30  # up to this pause.
+REFUSED_S = 300  # One that does not take its settings needs somebody, but a full disk can also become free again.
 
 
 def keep(root):
-    """One for each lease, for as long as its folder and its relay's record exist."""
+    """One for each lease, for as long as its folder and its relay's record exist.
+
+    It looks only at the podportal of the record. An older one that ended after a hand-over is no death."""
     router = guest_router(root)
-    tried = 0.0
+    begun, short, due = time.monotonic(), 0, 0.0
     with alone(root, "portal-keeper.lock", wait=False) as mine:
         while mine and (record := recorded(root)) and record.get("digest"):
             time.sleep(LOOK_S)
@@ -307,13 +349,28 @@ def keep(root):
                     if birth_of(known["pid"]) != known["start"]:
                         found = router()  # Raises until the new router has the port and is one of ours.
                         own(root, "guest", found["port"], found["pid"], found["birth"])
-                if not runs(record) and time.monotonic() - tried >= AGAIN_S:
-                    tried = time.monotonic()
-                    with alone(root, "portal.lock"):
-                        if recorded(root) == record:  # Nobody else replaced it meanwhile.
-                            launch(root, record["argv"], {k: record[k] for k in ("verifier", "digest")})
-            except (OSError, ValueError, KeyError, RuntimeError):
+            except (OSError, ValueError, KeyError):
+                pass
+            if runs(record):
+                due = 0.0
                 continue
+            now = time.monotonic()
+            if not due:
+                short = short + 1 if now - begun < LIVED_S else 0
+                due = now + (min(WAIT_S, 2 ** (short - 1)) if short else 0)
+            if now < due:
+                continue
+            begun = now
+            due = now + REFUSED_S
+            try:
+                with alone(root, "portal.lock"):
+                    if recorded(root) == record:  # Nobody else replaced it meanwhile.
+                        replace(root, record["argv"], {key: record[key] for key in ("verifier", "digest")})
+                due, begun = 0.0, time.monotonic()
+            except RelayRefused:
+                pass
+            except (OSError, RuntimeError, subprocess.SubprocessError):
+                due = time.monotonic() + WAIT_S
 
 
 def guest_router(root):

@@ -9,6 +9,7 @@ import subprocess
 import sys
 import textwrap
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -31,7 +32,8 @@ verb = words.pop(0)
 def flag(name): return words[words.index(name) + 1]
 def ask(path, word):
     with socket.socket(socket.AF_UNIX) as old:
-        old.connect(path); old.sendall(word); return old.recv(100)
+        old.settimeout(2); old.connect(path); old.sendall(word); return old.recv(100)
+with open(os.path.expanduser("~/starts"), "a") as f: f.write(verb + chr(10))
 if verb == "status":
     print(json.dumps({"pid": int(ask(flag("--socket"), b"status"))})); sys.exit()
 targets = dict(words[i + 1].split("=@", 1) for i, w in enumerate(words) if w == "--target")
@@ -39,8 +41,10 @@ host, port = flag("--listen").rsplit(":", 1)
 path = flag("--status-socket")
 if "--replace" in words and os.path.exists(path):
     try: ask(path, b"replace")  # Its answer is the end of the connection.
-    except ConnectionRefusedError: pass
-listener = socket.create_server((host, int(port)))
+    except OSError: pass
+if len(open(flag("--token-sha256-file")).read()) != 64: sys.exit(78)
+try: listener = socket.create_server((host, int(port)))
+except OSError: sys.exit(75)
 if os.path.exists(path): os.unlink(path)
 status = socket.socket(socket.AF_UNIX); status.bind(path); status.listen()
 def control():
@@ -215,13 +219,8 @@ def test_the_keeper_follows_the_router_and_brings_the_relay_back(machine, router
     (m.root / "router").write_text(json.dumps({"port": 2022, "pid": second.pid, "birth": birth(second.pid)}))
     until(lambda: m.owner("guest")["pid"] == second.pid, 5)
     assert m.record["pid"] == relay
-    for _ in range(2):  # Its second death leaves a child of the keeper behind.
-        dead = m.record["pid"]
-        os.kill(dead, signal.SIGKILL)
-        until(lambda dead=dead: m.record["pid"] != dead, 20)
-        with socket.create_connection(("127.0.0.1", m.port), 5) as probe:
-            assert probe
     m.guest(second.pid)
+    assert m.record["pid"] == relay
 
 
 @LINUX
@@ -237,6 +236,105 @@ def test_a_new_podportal_takes_the_port_over_and_the_old_one_is_not_started_agai
     until(lambda: not alive(old))
     time.sleep(2.5)
     assert m.record["pid"] == new and alive(new)
+
+
+def serves(m):
+    """The recorded relay runs, has the port, and is the only one that serves."""
+    pid = m.record.get("pid")
+    if not pid or not alive(pid):
+        return False
+    try:
+        with socket.create_connection(("127.0.0.1", m.port), 2):
+            return pid
+    except OSError:
+        return False
+
+
+@LINUX
+def test_the_relay_comes_back_after_five_deaths_in_a_row(machine, router):
+    m, sshd = machine(), router()
+    m.plain(sshd.pid)
+    seen = [m.record["pid"]]
+    for _ in range(5):
+        os.kill(seen[-1], signal.SIGKILL)
+        seen.append(until(lambda: (pid := serves(m)) and pid != seen[-1] and pid, 45))
+    assert len(set(seen)) == 6
+    m.plain(sshd.pid)
+    assert m.record["pid"] == seen[-1]
+
+
+def children(m):
+    """Every podportal server that runs in the folder of this lease."""
+    found = []
+    for entry in Path("/proc").iterdir():
+        try:
+            if entry.name.isdigit() and (entry / "cwd").samefile(m.root) and alive(entry.name):
+                words = (entry / "cmdline").read_bytes().split(b"\0")
+                if b"serve" in words[:3] and b"--replace" in words:
+                    found.append(int(entry.name))
+        except OSError:
+            continue
+    return found
+
+
+@LINUX
+@pytest.mark.parametrize("victim", ["the new one", "the old one"])
+def test_a_death_during_a_replacement_leaves_one_relay_that_serves(machine, router, victim):
+    m, sshd = machine(), router()
+    m.plain(sshd.pid)
+    old, program = m.record["pid"], m.home / ".local/bin/podportal"
+    m.digest = m.install("podportal.new", program.read_bytes() + b"\n# another build\n")
+    os.replace(m.home / ".local/bin/podportal.new", program)
+    with ThreadPoolExecutor(1) as pool:
+        call = pool.submit(m.plain, sshd.pid)
+        fresh = until(lambda: [pid for pid in children(m) if pid != old] or call.done())
+        killed = old if victim == "the old one" else fresh[0]
+        try:
+            os.kill(killed, signal.SIGKILL)
+        except ProcessLookupError:
+            assert killed == old, "the old one had handed over and was gone"
+        assert call.result(60) == ""
+    pid = until(lambda: serves(m), 45)
+    assert pid not in (old, killed) and m.record["digest"] == m.digest
+    until(lambda: children(m) == [pid])
+
+
+@LINUX
+def test_refused_settings_are_reported_once_and_the_old_relay_goes_on(machine, router):
+    m, sshd = machine(), router()
+    m.plain(sshd.pid)
+    old = m.record
+    (m.home / "starts").unlink(missing_ok=True)
+    refuses = (
+        '#!/bin/sh\n[ "$1" = status ] || { echo serve >> ~/starts; exit 78; }\n' + f"echo '{{\"pid\": {old['pid']}}}'\n"
+    )
+    digest = m.install("podportal.new", refuses.encode())
+    os.replace(m.home / ".local/bin/podportal.new", m.home / ".local/bin/podportal")
+    argv = ["plain", LEASE, ORIGIN, 20480, sshd.pid, birth(sshd.pid), VERIFIER, "podportal=" + digest]
+    done = subprocess.run(
+        [sys.executable, "-IB", "-c", m.program, *map(str, argv)],
+        env=m.environment, capture_output=True, text=True, timeout=60,
+    )  # fmt: skip
+    assert done.returncode and "refused its settings (exit 78)" in done.stderr
+    assert (m.home / "starts").read_text().split() == ["serve"]
+    assert m.record == old and serves(m) == old["pid"]
+
+
+@LINUX
+def test_a_dbrelay_without_a_record_gives_its_port_to_podportal(machine, router):
+    """On a plain machine nothing noted the dbrelay that an earlier bridge started."""
+    python = Path("/usr/bin/python3").resolve()
+    if not python.is_file():
+        pytest.skip("needs the system's Python")
+    m, sshd = machine(), router()
+    m.install("dbrelay", python.read_bytes())
+    server = f"import socket, time\ns = socket.create_server(('127.0.0.1', {m.port}))\ntime.sleep(300)\n"
+    (m.home / "ws-serve").write_text(server)
+    argv = [str(m.home / ".local/bin/dbrelay"), "ws-serve", "-lease", LEASE]
+    with subprocess.Popen(argv, cwd=m.home, env={"PYTHONHOME": "/usr"}) as relay:
+        until(lambda: socket.socket().connect_ex(("127.0.0.1", m.port)) == 0)
+        assert m.plain(sshd.pid) == "" and relay.wait(10) == -signal.SIGTERM
+    assert serves(m) == m.record["pid"]
 
 
 @LINUX
