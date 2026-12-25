@@ -40,6 +40,7 @@ from .cloud_worker_env import (
 from .container_lock import ContainerLock, compute_root, draft_mutex
 from .errors import AsbRpcError, BridgeError, CloudEnvBusyError, ValidationError
 from .upstream import check_status, request_deadline, require_identity
+from .worker_plane import WorkerRegistry, short_hash
 
 BUILD_SECONDS = "80 to 140 seconds for each"
 UPDATE = "dot_bridge cloudenv pool update"
@@ -139,7 +140,7 @@ def update(
         if not ask(f"Update {listed}? It takes {BUILD_SECONDS}. {report['warning']}"):
             return {**report, "status": "declined", "detail": "Nothing was changed."}, 1
     by_name = {cfg["name"]: cfg["id"] for cfg in chosen}
-    code = 0
+    code = failures = 0
     for index, row in enumerate(todo, 1):
         name = row["name"]
         say(f"{index} of {len(todo)}: {name!r}, {BUILD_SECONDS.removesuffix(' for each')}")
@@ -151,14 +152,16 @@ def update(
             code = 130
         except CloudEnvBusyError as exc:
             row.update(action="skip", reason=str(exc))
-        except (BridgeError, Timeout, OSError) as exc:
+        except (BridgeError, Timeout, OSError, httpx.HTTPError) as exc:
             exc = name_update_error(exc, name)
             row.update(action="failed", reason=str(exc), error_code=getattr(exc, "code", type(exc).__name__))
             code = 1
         row["seconds"] = round(time.monotonic() - started, 1)
-        if code:
+        # One configuration that fails each time must not keep the others from their update.
+        failures = failures + 1 if row["action"] == "failed" else 0
+        if code == 130 or failures == 2:
             for later in todo[index:]:
-                later.update(action="not started", reason="An earlier configuration did not finish.")
+                later.update(action="not started", reason="The run stopped before it.")
             break
     report["updated"] = sum(row["action"] == "updated" for row in rows)
     if code:
@@ -191,6 +194,29 @@ def _update_one(asb, home, service, ident, name, row, timeout_s):
         row["cleanup"] = out["cleanup"].get("state", "pending")
 
 
+def _container_on(manager, root, home, ident):
+    """Whether the managed container of this account can run on this configuration. Unknown counts as yes."""
+    held = ContainerLock.compute(root).holder()
+    if not held:
+        return False
+    if row := manager.records().get(held.get("worker")):
+        used = row.get("fork_config_id")
+        return used is None or used == ident
+    registry = WorkerRegistry(home / ".dot_bridge" / "workers")
+    try:
+        with registry.lock:
+            rows = registry.load(repair=False)
+        used = rows[held.get("worker")]["confirmed"]["environment_config"]["config"]
+    except (BridgeError, Timeout, OSError, KeyError, TypeError):
+        return True  # A worker of another profile, or one that is only starting.
+    return used == short_hash(ident)
+
+
+def _foreign_setup(cfg):
+    """A name alone does not prove that this program made it: the setup can hold changes, or be from a later version."""
+    return cfg["name"] != OFFLINE_CONFIG_NAME and not verify(cfg, build_spec())["checks"]["content_known"]
+
+
 def _in_use(manager, root, home, cfg):
     """Why this configuration must stay, or None. Reads the records of this computer only."""
     ident, name = cfg["id"], cfg["name"]
@@ -204,8 +230,8 @@ def _in_use(manager, root, home, cfg):
             return f"the lease {handle} uses it"
     if ContainerLock.compute(root, ident).holder():
         return "another profile on this computer holds it"
-    if name == CONFIG_NAME and ContainerLock.compute(root).holder():
-        return "a managed container can still run on it"
+    if not compute_config_name(name) and _container_on(manager, root, home, ident):
+        return "a managed container can still run on it. Close that worker first"
     if _pending_record(_snapshot_pending(home, name)).get("generation"):
         return "a build of it is not finished"
     if read_selection(home) in (name, ident):
@@ -232,19 +258,30 @@ def delete(asb, home, names, *, default=False, dry_run=False, yes=False, ask=Non
     root = compute_root(home, asb)
     manager = Environments(home, None, asb)
     owned = _owned(service)
-    rows, targets = [], []
+    rows, targets, foreign = [], [], []
     for name in names:
         same = [cfg for cfg in owned if cfg.get("name") == name]
         if len(same) != 1:
             reason = f"{len(same)} configurations of yours have this name" if same else "you own none with this name"
         else:
             reason = _in_use(manager, root, home, same[0])
+            if not reason and _foreign_setup(same[0]):
+                foreign.append(name)
+                if not dry_run and (yes or ask is None):
+                    reason = (
+                        "its setup is unknown, so it can hold work of somebody. Delete it at a terminal, without --yes"
+                    )
             targets += same
         rows.append({"name": name, "action": "keep" if reason else "delete", **({"reason": reason} if reason else {})})
     report = {"dry_run": dry_run, "configurations": rows, "deleted": 0}
     if any(row["action"] == "keep" for row in rows):
         return {**report, "status": "refused", "detail": "Nothing was deleted."}, 1
     warning = "A deleted configuration cannot be restored. Its snapshot and its draft slot are gone."
+    if foreign:
+        warning = (
+            f"The setup of {_some(foreign)} is unknown: changed by hand, made without this program or from a later "
+            f"version. {warning}"
+        )
     report["warning"] = warning
     if dry_run:
         return report, 0
@@ -268,7 +305,13 @@ def delete(asb, home, names, *, default=False, dry_run=False, yes=False, ask=Non
             if reason:
                 row.update(action="keep", reason=reason)
                 return {**report, "status": "stopped"}, 1
-            _delete(asb, service, cfg["id"])
+            try:
+                _delete(asb, service, cfg["id"])
+            except (BridgeError, httpx.HTTPError, OSError) as exc:
+                if not report["deleted"]:
+                    raise
+                row.update(action="failed", reason=str(exc))
+                return {**report, "status": "stopped"}, 1
             _forget(home, row["name"], cfg["id"])
             row["action"] = "deleted"
             report["deleted"] += 1
@@ -295,6 +338,8 @@ def _delete(asb, service, ident):
             continue
         break
     check_status(asb.auth, reply)
+    if reply.status_code == 404 and any(cfg.get("id") == ident for cfg in service.list()):
+        raise AsbRpcError(f"{method} was refused (HTTP 404). It still exists.", method=method, status_code=404)
     if reply.status_code not in (200, 202, 204, 404):
         raise AsbRpcError(f"{method} failed (HTTP {reply.status_code}).", method=method, status_code=reply.status_code)
 
