@@ -3494,6 +3494,7 @@ def main(argv: list[str] | None = None) -> int:
                     profile_name=pctx.name,
                     allow_codex_credits=args.allow_codex_credits,
                 )
+                mgr.sweeps = not (args.no_wait or args.task in ("status", "wait", "cancel", "list"))
                 mgr.results_root = pctx.codex_home / ".dot_bridge" / "delegations"
                 if args.task in ("status", "wait", "cancel", "list") and not args.no_wait:
                     if args.task == "list" and not args.delegation_id:

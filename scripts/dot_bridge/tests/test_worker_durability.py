@@ -3,6 +3,7 @@
 
 import json
 import sys
+import threading
 import time
 from types import SimpleNamespace
 from unittest.mock import DEFAULT, Mock
@@ -225,6 +226,32 @@ def test_pending_archive_of_an_exited_owner_is_spaced_and_ends(wire_client, dura
     ended = later.status(result["id"])
     assert ended["remote_archive"] == "unconfirmed" and ended["cleanup_final"] and "cleanup_retry_at" not in ended
     assert later.status(result["id"]) == ended and client.archive_thread.call_count == 2
+
+
+@pytest.mark.parametrize("verb", ["list", "status"])
+def test_a_short_command_never_leaves_an_archive_request_behind(clients, wire_client, durable, monkeypatch, verb):
+    """Its exit would cut a request of a background thread. `status` sends the due request itself."""
+    from dot_bridge import cli
+
+    client, _ = wire_client
+    manager, _ = durable
+    monkeypatch.setattr(delegate, "SETTLE_RETRY_S", ())
+    result = unarchived(manager, client)
+    monkeypatch.setattr(delegate, "SETTLE_RETRY_S", (3600,))
+    home = clients.backend.auth.codex_home
+    root = home / ".dot_bridge" / "delegations"
+    root.mkdir(parents=True)
+    root.joinpath(result["id"] + ".json").write_bytes(exited(manager, result["id"]).read_bytes())
+    threads = []
+    client.archive_thread.reset_mock(side_effect=True)
+    client.archive_thread.side_effect = lambda *_: threads.append(threading.current_thread())
+    monkeypatch.setattr(cli, "AsbClient", lambda *_, **__: client)
+    monkeypatch.setattr(cli, "DotsBackendClient", lambda *_, **__: clients.backend)
+    args = ["list"] if verb == "list" else ["status", result["id"]]
+    before = threading.enumerate()
+    assert cli.main(["--codex-home", str(home), "delegate", *args]) == 0
+    assert "dot-bridge-archive-retry" not in [t.name for t in threading.enumerate() if t not in before]
+    assert threads == ([] if verb == "list" else [threading.current_thread()])
 
 
 def test_archive_of_a_live_owner_is_left_to_it(wire_client, durable, monkeypatch):

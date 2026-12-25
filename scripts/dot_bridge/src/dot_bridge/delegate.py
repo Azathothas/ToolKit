@@ -1059,6 +1059,8 @@ class DelegationManager:
         self._records: dict[str, DelegationRecord] = {}
         self._by_key: dict[tuple[str, str], str] = {}
         self._results_root: Path | None = None
+        # A command that ends at once must not start archive requests that its exit cuts.
+        self.sweeps = True
         self._sweeping = False
 
     @property
@@ -1133,7 +1135,7 @@ class DelegationManager:
         """Retry pending archives of exited owners in the background until none is left."""
         root = self._results_root
         with self._lock:
-            if self._sweeping or root is None or not root.is_dir():
+            if not self.sweeps or self._sweeping or root is None or not root.is_dir():
                 return
             self._sweeping = True
 
