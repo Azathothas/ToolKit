@@ -3657,7 +3657,7 @@ def create_http_server(
                 request.account_scope = _account_id(bundle, member)
                 member.verify_account(request.account_scope)
                 request.context_window = window
-                if attempt.failover:
+                if attempt.failover and not request.untrimmed:
                     from .provider_bridge import render_transcript
 
                     # A migration may never rely on a trimmed bootstrap transcript.

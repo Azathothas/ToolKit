@@ -48,6 +48,8 @@ class Intent:
     failover: bool
     keyed: bool = False
     resume_only: bool = False
+    # The request replaces a lost turn. Its history is all that is left, so nobody may trim it, also on a repeat.
+    anew: bool = False
 
 
 @dataclass(frozen=True)

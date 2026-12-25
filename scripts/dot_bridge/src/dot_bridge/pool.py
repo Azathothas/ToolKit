@@ -179,6 +179,7 @@ def _attempt(member: Member, req: ProviderRequest, scope: str, intent: Intent) -
     request.conv_id = intent.binding
     request.conv_source = "header"
     request.meta = {k: v for k, v in request.meta.items() if k in ("agent_name", "request_kind")}
+    request.untrimmed = intent.anew
     if intent.fresh:
         request.previous_response_id = None
         request.turn_id = None
@@ -297,8 +298,8 @@ def _restart_once(dispatch):
             except _Restart as closed:
                 how = closed.how
             if how:
-                turn = held.enter_context(dispatch(self, req, **options, dropped=how == "dropped"))
-                turn.restarted = how == "dropped"
+                turn = held.enter_context(dispatch(self, req, **options, dropped=how != "unsent"))
+                turn.restarted = how != "unsent"
             yield turn
 
     return route
@@ -739,10 +740,9 @@ class DotPool:
                         fresh,
                         failover,
                         bool(identity),
+                        anew=advancing or dropped,
                     )
                     attempt = _attempt(member, req, seed, intent)
-                    if advancing:
-                        attempt.request.full_history = True
                     if route.intent:
                         try:
                             exchange = self._recover(reattach, attempt)

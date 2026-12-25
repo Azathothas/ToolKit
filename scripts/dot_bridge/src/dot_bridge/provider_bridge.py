@@ -657,6 +657,8 @@ class ProviderRequest:
     artifacts: bool = False
     # A pool failover: this member holds none of the history, so a trimmed transcript would lose work.
     full_history: bool = False
+    # A lost turn starts anew: this history is all that is left, so it is sent whole or not at all.
+    untrimmed: bool = False
 
     @property
     def helper(self) -> bool:
@@ -3486,6 +3488,8 @@ class WorkerBridge:
         others = _turn_items(delta)
 
         def bootstrap(reason, window):
+            if req.untrimmed:
+                return render_transcript(turn_items, reason=reason, max_chars=1 << 40)
             text = render_transcript(turn_items, reason=reason, max_chars=bootstrap_chars(window))
             if req.full_history and text != render_transcript(turn_items, reason=reason, max_chars=1 << 31):
                 raise ValidationError("The full history does not fit this member's replay budget.")
