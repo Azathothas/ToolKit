@@ -231,7 +231,8 @@ Repeat with the displayed `--confirm CODE` to remove that list. A change to a ca
 Use `post-install --no-agents-md` or `setup-profile --no-agents-md` to remove the managed block and remember the choice.
 Resolve conflicts separately if you edited the block. The skills remain installed.
 
-After sign-in, `post-install` can offer a recognized cloud update. Review custom changes manually.
+After sign-in, `post-install` can offer a cloud update. The setup of an older release works without it.
+Review custom changes manually.
 For a guarded update use `dot_bridge cloudenv update --if-release REVISION`.
 Use the `upgrade_revision` from `cloudenv verify --json`. Verify again if the configuration changes.
 
@@ -863,7 +864,8 @@ def manual_prose(text):
             "content, run `dot_bridge cloudenv update` once and retry. The update takes the profile lock and"
             " publishes a snapshot using the single container slot.",
             "An unavailable explicit selection blocks admission. The implicit default can fall back to the "
-            "base image. Check `source` and `fallback`. For stale content, run `dot_bridge cloudenv update`."
+            "base image. Check `source` and `fallback`. The setup of any earlier release is usable. For a setup of an "
+            "unknown version, run `dot_bridge cloudenv update`."
             " The snapshot build uses the configuration's draft slot. Verify the snapshot before retrying.",
         ),
         (
@@ -1366,6 +1368,7 @@ OUTBOUND = [
     ("GET", "codex-cloud-backend.chatgpt.com/v1/environment-configs/{id}/vpn", "cloud_vpn.py"),
     ("POST", "codex-cloud-backend.chatgpt.com/v1/environment-configs/{id}/vpn", "cloud_vpn.py"),
     ("PATCH", "codex-cloud-backend.chatgpt.com/v1/environment-configs/{id}/drafts/{id}", "cloud_vpn.py"),
+    ("DELETE", "codex-cloud-backend.chatgpt.com/v1/environment-configs/{id}", "cloud_slots.py"),
     ("POST", "api.tailscale.com/api/v2/oauth/token", "tailnet_worker.py"),
     ("GET", "api.tailscale.com/api/v2/tailnet/-/acl", "tailnet_worker.py"),
     ("POST", "api.tailscale.com/api/v2/tailnet/-/acl/validate", "tailnet_worker.py"),
@@ -2093,7 +2096,8 @@ of the profile holds is refused with that lease.
 
 Each configuration holds one lease. Without `--config` a start takes the first configuration of the profile without
 one: `dot-bridge compute`, then `dot-bridge compute 2` and so on. If none is free, `--add-configuration` creates one
-more and prepares its image. The bridge cannot delete a configuration, so it never adds one without this option.
+more and prepares its image. A configuration stays until you delete it, so the bridge never adds one without this
+option.
 
 A fault of the moment, such as a server error, a lost connection, WinError 10035 or a partial list of computers, is
 repeated on the same lease. Bridge limits (fixed): 5 tries of one step within about 30 seconds, 3 of the checks. The

@@ -976,7 +976,7 @@ FILES = {
         "D/cloud-snapshot.{sha16}.pending",
         "Workers and cloud",
         "cloud_worker_env",
-        "Build marker of compute's own configuration (one per name; recovered by the timer and env gc)",
+        "Build marker of a compute or numbered configuration (one per name; recovered by the timer and env gc)",
     ),
     "D/cloud-snapshot.pending": FileFamily(
         "D/cloud-snapshot.pending", "Workers and cloud", "cloud_worker_env", "Build marker"
@@ -990,6 +990,9 @@ FILES = {
     ),
     "D/env/env-{handle}.lock": FileFamily(
         "D/env/env-{handle}.lock", "Workers and cloud", "env_access", "Standalone startup and cleanup mutex"
+    ),
+    "D/env/env-{handle}.stop": FileFamily(
+        "D/env/env-{handle}.stop", "Workers and cloud", "env_access", "A stop that met another operation of the lease"
     ),
     "D/env/env-{handle}.work": FileFamily(
         "D/env/env-{handle}.work", "Workers and cloud", "compute_record", "What the holder of a lease mutex does now"

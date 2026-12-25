@@ -112,13 +112,13 @@ def test_the_advice_ends_after_it_was_followed(tmp_path):
     before = refused(manager)
     advice = before[before.index("Free, but") :]
     assert advice.index("'dot-bridge compute'") < advice.index(POOL_ADD)
-    assert before.endswith("That configuration is permanent. This program cannot delete it.")
+    assert before.endswith("That configuration stays until dot_bridge cloudenv delete.")
     for _ in range(4):
         text = refused(manager)
         if POOL_ADD in text:
             cloud.cloudenv_command(manager.asb, tmp_path, "pool", value=1)
             second = manager.start(draft=True)["worker"]
-    assert text != before and POOL_ADD not in text and "permanent" not in text
+    assert text != before and POOL_ADD not in text and "stays until" not in text
     assert first in text and second in text and "'dot-bridge vm-pool 2'" in text and "'dot-bridge compute'" in text
     assert len(manager.asb.configs) == 3
 

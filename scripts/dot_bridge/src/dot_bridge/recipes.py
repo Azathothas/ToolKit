@@ -240,6 +240,8 @@ OWNERS = {
             "cloudenv show": "cloudenv show",
             "cloudenv pool": "cloudenv pool --help",
             "cloudenv pool add": "cloudenv pool add 1",
+            "cloudenv pool update": "cloudenv pool update --dry-run",
+            "cloudenv delete": "cloudenv delete 'dot-bridge vm-pool 2' --dry-run",
             "cloudenv create": "cloudenv create",
             "cloudenv update": "cloudenv update",
             "cloudenv build": "cloudenv build",
@@ -369,7 +371,8 @@ Ask for `agent_spawn(name="review", prompt="Print the hostname", environment="ma
 Use Dot credits. Check the route. Wait for the first turn.
 
 The first container Dot worker creates the private configuration `dot-bridge cloud worker` at the service.
-It stays there. Only the web page of the service can delete it. The receipt says so in `creates_configuration`.
+It stays there until you delete it with `dot_bridge cloudenv delete NAME`.
+The receipt says so in `creates_configuration`.
 
 {fact:agents.readiness_rule}
 
@@ -404,6 +407,15 @@ Check Docker storage with `dot_bridge env info --worker HANDLE --docker`.
 
 For direct commands, try `dot_bridge env start --draft`. A draft slot may be free.
 Use `dot_bridge cloudenv pool add 1` only if you want another configuration. It stays until you delete it.
+
+`dot_bridge cloudenv pool update --dry-run` shows which numbered configurations have an older setup.
+Without `--dry-run` it updates them one after the other, 80 to 140 seconds each.
+Press Ctrl+C to stop. Run it again to go on.
+Without a name it takes the configurations that this profile made or selected. `--all` takes every one of the account.
+Releases before this one cannot use an updated configuration.
+
+`dot_bridge cloudenv delete NAME` deletes a configuration for good and asks first.
+One with a draft, a lease or a selection stays. Then the command deletes none.
 
 A worker can keep its container for follow-ups.
 A batch assignment can release its container once the bridge verifies its outputs.

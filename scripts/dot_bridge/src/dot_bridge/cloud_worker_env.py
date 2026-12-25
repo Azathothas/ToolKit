@@ -195,6 +195,10 @@ def worker_config_name(name):
     )
 
 
+def numbered_config_name(name):
+    return worker_config_name(name) and name != CONFIG_NAME
+
+
 CONFIG_DESCRIPTION = (
     "dot_bridge managed-container workers: toolchains, a logged-out tailbridge node the bridge joins with "
     "single-use keys, rootbox, skills. No secrets."
@@ -727,7 +731,7 @@ def _preparation_wait(seconds):
 def creation_notice(name, *, when="This spawn creates"):
     return (
         f"{when} the private configuration '{name}' on your account. It stays there. "
-        "Only the web page of the service (Codex settings) can delete it."
+        "Only dot_bridge cloudenv delete removes it."
     )
 
 
@@ -1254,7 +1258,7 @@ def draft_refusal(configs, home, retry, busy_until, own=None):
         if not numbered:
             text += (
                 " Only if the owner wants one more slot for good: dot_bridge cloudenv pool add 1. "
-                "That configuration is permanent. This program cannot delete it."
+                "That configuration stays until dot_bridge cloudenv delete."
             )
     return text
 
@@ -1624,6 +1628,10 @@ def name_update_calls(value, name, home=None):
 
     A plain `cloudenv update` republishes the shared worker configuration, which compute never changes. Applied
     to messages, details and argv emitted for a compute publication (strings, lists and dicts, recursively)."""
+    if numbered_config_name(name) and isinstance(value, str):
+        return _UPDATE_CALL.sub(f'dot_bridge cloudenv pool update "{name}"', value)
+    if numbered_config_name(name) and isinstance(value, dict):
+        return {k: name_update_calls(v, name, home) for k, v in value.items()}
     if not compute_config_name(name):
         return value
     if isinstance(value, str):
@@ -1664,7 +1672,7 @@ def name_update_calls(value, name, home=None):
 
 def name_update_error(exc, name, home=None):
     """Rewrite an exception raised by a compute publication in place (message and details)."""
-    if compute_config_name(name) and isinstance(exc, BridgeError):
+    if (compute_config_name(name) or numbered_config_name(name)) and isinstance(exc, BridgeError):
         if isinstance(exc, CloudEnvConfigError):
             exc.config_name, exc.profile_home = name, home
         exc.args = (name_update_calls(str(exc), name, home), *exc.args[1:])
@@ -1673,22 +1681,22 @@ def name_update_error(exc, name, home=None):
 
 
 def compute_journals(home):
-    """compute's scoped publication journals: (name, path, record) for every file whose record names a compute
-    configuration and hashes to that file. Anything else in the directory is ignored."""
+    """The scoped publication journals: (name, path, record) for every file whose record names a compute or a
+    numbered configuration and hashes to that file. Anything else in the directory is ignored."""
     for path in sorted((home / ".dot_bridge").glob("cloud-snapshot.*.pending")):
         try:
             record = _pending_record(path)
         except (OSError, ValueError, BridgeError):
             continue
         name = record.get("name")
-        if compute_config_name(name) and _snapshot_pending(home, name) == path:
+        if (compute_config_name(name) or numbered_config_name(name)) and _snapshot_pending(home, name) == path:
             yield name, path, record
 
 
 def _snapshot_pending(home: Path, name: str | None = None) -> Path:
-    """The publication journal. compute's own configuration keeps its own journal, so an interrupted compute
-    publication never suppresses the shared worker route; everything else keeps the released path."""
-    if name is not None and compute_config_name(name):
+    """The publication journal. compute's own and each numbered configuration keep their own journal, so an
+    interrupted build of one never suppresses the shared worker route; everything else keeps the released path."""
+    if name is not None and (compute_config_name(name) or numbered_config_name(name)):
         return home / ".dot_bridge" / f"cloud-snapshot.{hashlib.sha256(name.encode()).hexdigest()[:16]}.pending"
     return home / ".dot_bridge" / "cloud-snapshot.pending"
 
@@ -2687,7 +2695,8 @@ def _create_compute(asb, service, home, spec, wait, timeout_s, show_ids, *, expe
 def bake_recovery(home, name, record):
     from .owned_compute import _display_command
 
-    argv = [launcher_command(), "--codex-home", str(home.resolve()), "cloudenv", "update", "--config-name", name]
+    way = ["pool", "update", name] if numbered_config_name(name) else ["update", "--config-name", name]
+    argv = [launcher_command(), "--codex-home", str(home.resolve()), "cloudenv", *way]
     return dict(
         cause="guest_bake_failed" if record.get("bake_failure") else "publication_pending",
         blocking_cause=record.get("bake_failure") or "Snapshot bake has not published.",
@@ -2864,7 +2873,7 @@ def _cloudenv_command(
 
         if type(value) is not int or value < 1:
             raise ValidationError("pool add requires a positive count.")
-        warning = "Creates configurations that stay until you delete them. This version has no delete command."
+        warning = "Creates configurations that stay until you delete them with dot_bridge cloudenv delete."
         root = compute_root(home, asb)
         created = []
         with draft_mutex(root):

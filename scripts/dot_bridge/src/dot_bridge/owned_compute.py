@@ -232,7 +232,7 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
             name = cfg.get("name") or "(unnamed)"
             selected = recorded and ident == selected_id
             if not use and recorded:
-                use = "The CLI supports deselecting persistent configurations. It has no deletion command."
+                use = "It stays until you delete it. Run dot_bridge cloudenv delete with its name."
             elif not use and unknown:
                 use = "Unknown. A local record is unreadable or a lease does not name its configuration."
             entry(
