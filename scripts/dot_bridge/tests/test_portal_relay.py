@@ -113,8 +113,26 @@ class Machine:
         assert done.returncode == 0, done.stderr
         return done.stdout
 
-    def plain(self, pid):
-        return self.run("plain", LEASE, ORIGIN, 20480, pid, birth(pid), VERIFIER, "podportal=" + self.digest)
+    def plain(self, pid, pin=None, baked=None):
+        words = [*([f"baked={baked}"] if baked else []), "podportal=" + (self.digest if pin is None else pin)]
+        return self.run("plain", LEASE, ORIGIN, 20480, pid, birth(pid), VERIFIER, *words)
+
+    def start(self, pid, pin, baked=None):
+        """The call for a guest, whose folder lies in the home here."""
+        workspace = self.home / "workspace"
+        (workspace / LEASE).mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.root = workspace / LEASE
+        program = self.program.replace('Path("/workspace")', f"Path({str(workspace)!r})")
+        words = [*([f"baked={baked}"] if baked else []), "podportal=" + pin]
+        return self.run(LEASE, ORIGIN, pid, birth(pid), VERIFIER, "--guest-only", *words, program=program)
+
+    def bake(self):
+        """What the bake attested. Returns the digest that the lease of this machine has on the PC."""
+        data = json.dumps({"files": {"podportal": ["/x/podportal", self.digest, "/x/podportal"]}}).encode()
+        folder = self.home / ".local/share/dot-bridge-cloud-worker"
+        folder.mkdir(parents=True)
+        (folder / "compute-manifest.json").write_bytes(data)
+        return hashlib.sha256(data).hexdigest()
 
     def guest(self, pid, digest=None):
         """`serve` for a guest whose kit has a stand-in for the proof of the router."""
@@ -357,6 +375,34 @@ def test_a_machine_baked_without_podportal_says_so(machine, router):
 
 
 @LINUX
+@pytest.mark.parametrize("pin", ["f" * 64, ""], ids=["another podportal", "an open pin"])
+@pytest.mark.parametrize("plane", ["plain", "start"])
+def test_a_later_pin_leaves_a_running_machine_its_own_relay(machine, router, plane, pin):
+    """The bridge on the PC was updated. The machine has the podportal of its bake until it is replaced."""
+    m, listener = machine(), router()
+    baked, call = m.bake(), getattr(m, plane)
+    assert call(listener.pid, m.digest, baked) == ""
+    first = m.record["pid"]
+    assert serves(m) == first
+    after = router()  # A new listener, too: the login has to reach it.
+    assert call(after.pid, pin, baked) == ""
+    target = "lease" if plane == "plain" else "guest"
+    assert m.record["pid"] == first and serves(m) == first and m.owner(target)["pid"] == after.pid
+    os.kill(first, signal.SIGKILL)
+    assert until(lambda: serves(m) not in (None, first) and serves(m)) and m.record["digest"] == m.digest
+
+
+@LINUX
+def test_a_podportal_that_nobody_attested_is_not_started(machine, router):
+    m, listener = machine(), router()
+    baked = m.bake()
+    for name, wrong in (("no manifest", None), ("another manifest", "a" * 64)):
+        assert m.plain(listener.pid, "f" * 64, wrong) == "no-podportal", name
+    m.install("podportal", b"something else")
+    assert m.plain(listener.pid, "f" * 64, baked) == "no-podportal" and m.record == {}
+
+
+@LINUX
 def test_dbrelay_gets_nothing_of_the_platform_either(machine, tmp_path):
     m = machine(podportal=None)
     seen = tmp_path / "environment"
@@ -375,8 +421,10 @@ def test_dbrelay_gets_nothing_of_the_platform_either(machine, tmp_path):
 
 @pytest.mark.parametrize("pin", [None, "e" * 64])
 @pytest.mark.parametrize("baked", [True, False])
-def test_the_pin_alone_decides_which_program_serves_a_plain_machine(monkeypatch, pin, baked):
+@pytest.mark.parametrize("ran", [True, False])
+def test_the_pin_and_the_bake_decide_which_program_serves_a_plain_machine(monkeypatch, pin, baked, ran):
     monkeypatch.setattr(cwe, "portal_pin", lambda: pin)
+    member = {"publication": {"manifest": "d" * 64}, **({"podportal": True} if ran else {})}
     calls = []
 
     def shell(manager, row, argv):
@@ -385,13 +433,13 @@ def test_the_pin_alone_decides_which_program_serves_a_plain_machine(monkeypatch,
 
     monkeypatch.setattr(session, "shell", shell)
     endpoint = [LEASE, ORIGIN, "20480", "7", "99"]
-    started = session.plain_podportal(None, {}, endpoint, TOKEN)
-    assert started is bool(pin and baked)
-    if pin:
-        assert calls[0][4:] == ["plain", *endpoint, VERIFIER, "podportal=" + pin]
-        assert TOKEN not in " ".join(calls[0])
+    started = session.plain_podportal(None, {"compute": member}, endpoint, TOKEN)
+    assert started is bool((pin or ran) and baked)
+    if pin or ran:
+        assert calls[0][4:] == ["plain", *endpoint, VERIFIER, "baked=" + "d" * 64, "podportal=" + (pin or "")]
+        assert TOKEN not in " ".join(calls[0]) and member.get("podportal", False) is (baked or ran)
     else:
-        assert calls == [] and session.relay_pin() == []
+        assert calls == []  # No call is spent on a program that no bake has had yet.
 
 
 def test_the_open_pin_is_the_only_row_that_may_lack_its_digest():

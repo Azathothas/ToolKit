@@ -157,12 +157,28 @@ def portal_program():
     return Path.home() / ".local/bin/podportal"
 
 
-def is_pinned(digest):
+def pinned(digest, manifest=""):
+    """The digest of the podportal here, if the bridge pins it or the bake of this machine attested it. Else "".
+
+    A later release pins another one. This machine then goes on with its own until another machine replaces it."""
     try:
         with portal_program().open("rb") as stream:
-            return bool(digest) and hashlib.file_digest(stream, "sha256").hexdigest() == digest
+            found = hashlib.file_digest(stream, "sha256").hexdigest()
     except OSError:
-        return False  # Baked before podportal was part of a machine.
+        return ""  # Baked before podportal was part of a machine.
+    return found if found in {digest, baked_digest(manifest)} else ""
+
+
+def baked_digest(manifest):
+    """What the manifest with this digest says about podportal."""
+    for folder in (".local/share/dot-bridge-cloud-worker", ".local/state/dot-bridge-cloud-worker"):
+        try:
+            data = (Path.home() / folder / "compute-manifest.json").read_bytes()
+            if manifest and hashlib.sha256(data).hexdigest() == manifest:
+                return json.loads(data)["files"]["podportal"][1]
+        except (OSError, ValueError, KeyError, IndexError, TypeError):
+            continue
+    return None
 
 
 def owner_file(root, target):
@@ -404,26 +420,26 @@ def detach(run):
         os._exit(0)
 
 
-def plain(lease, origin, port, pid, birth, verifier, digest):
+def plain(lease, origin, port, pid, birth, verifier, digest, manifest=""):
     """The relay of a machine without a guest. Its sshd was certified a moment ago."""
     if not re.fullmatch(r"env-[a-f0-9]{32}", lease) or not re.fullmatch(r"https://[a-z0-9-]+\.chatgpt\.site", origin):
         raise ValueError("invalid lease portal")
     root = Path.home() / ".local/state/dot-bridge-cloud-worker/leases" / lease
     if root.stat().st_uid != os.getuid() or root.stat().st_mode & 0o022:
         raise ValueError("unsafe lease root")
-    if not is_pinned(digest):
+    if not (digest := pinned(digest, manifest)):
         return False
     serve(root, origin, verifier, digest, {"lease": (port, pid, birth)})
     return True
 
 
-def start(lease, origin, pid, birth, verifier, *host, digest=""):
+def start(lease, origin, pid, birth, verifier, *host, digest="", manifest=""):
     if not re.fullmatch(r"env-[a-f0-9]{32}", lease) or not re.fullmatch(r"https://[a-z0-9-]+\.chatgpt\.site", origin):
         raise ValueError("invalid guest portal")
     root = Path("/workspace") / lease
     if root.resolve(strict=True) != root or root.stat().st_uid != os.getuid() or root.stat().st_mode & 0o077:
         raise ValueError("unsafe guest lease root")
-    if host and is_pinned(digest):
+    if host and (digest := pinned(digest, manifest)):
         targets = {"guest": (2022, pid, birth)}
         if host != ("--guest-only",):
             targets["host"] = host
@@ -503,10 +519,11 @@ def start(lease, origin, pid, birth, verifier, *host, digest=""):
 if __name__ == "__main__":
     words = sys.argv[1:]
     pin = words.pop().partition("=")[2] if words[-1].startswith("podportal=") else ""
+    bake = words.pop().partition("=")[2] if words[-1].startswith("baked=") else ""
     try:
         if words[0] == "plain":
-            print("" if plain(*words[1:], digest=pin) else "no-podportal", end="")
+            print("" if plain(*words[1:], digest=pin, manifest=bake) else "no-podportal", end="")
         else:
-            start(*words, digest=pin)
+            start(*words, digest=pin, manifest=bake)
     except MissingLegacyCredential:
         print("legacy-first-use")

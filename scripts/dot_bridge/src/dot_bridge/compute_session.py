@@ -447,23 +447,34 @@ def setup_container(manager, worker, row, platform_key, *, host_plane=False):
     manager._store(worker, row)
 
 
-def relay_pin():
-    """The program that serves the portal: podportal with this digest, or dbrelay while its pin is open."""
+def relay_pin(row):
+    """The program that serves the portal: podportal with this digest, or dbrelay while its pin is open. A machine
+    that was baked with another podportal goes on with that one: the manifest of its bake names it."""
     from .cloud_worker_env import portal_pin
 
+    member = row["compute"]
+    manifest = (member.get("publication") or {}).get("manifest")
+    baked = [f"baked={manifest}"] if manifest else []
     digest = portal_pin()
-    return ["podportal=" + digest] if digest else []
+    return [*baked, "podportal=" + (digest or "")] if digest or baked else []
 
 
 def plain_podportal(manager, row, endpoint, token):
-    """Start podportal on a machine without a guest. False: its pin is open, or the machine was baked without it."""
-    if not (pin := relay_pin()):
+    """Start podportal on a machine without a guest. False: the machine was baked without it."""
+    from .cloud_worker_env import portal_pin
+
+    member = row["compute"]
+    if not portal_pin() and not member.get("podportal"):
         return False
+    pin = relay_pin(row)
     from .compute_guest import KIT
 
     program = (KIT / "portal.py").read_text(encoding="utf8")
     verifier = hashlib.sha256(bytes.fromhex(token)).hexdigest()
-    return shell(manager, row, ["python3", "-IB", "-c", program, "plain", *endpoint, verifier, *pin]) == ""
+    served = shell(manager, row, ["python3", "-IB", "-c", program, "plain", *endpoint, verifier, *pin]) == ""
+    if served:
+        member["podportal"] = True  # Also when a later release has no pin for it.
+    return served
 
 
 def start_portal(manager, worker, row):
@@ -504,7 +515,7 @@ def start_portal(manager, worker, row):
             info["birth"],
             hashlib.sha256(bytes.fromhex(token)).hexdigest(),
             *host_options,
-            *relay_pin(),
+            *relay_pin(row),
         ]
         # A relay that hangs is replaced within this call, and that alone takes up to 25 s.
         response = execute(manager, row, argv, 60)
