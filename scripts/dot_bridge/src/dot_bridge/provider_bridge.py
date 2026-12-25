@@ -2582,7 +2582,9 @@ class WorkerBridge:
                 self._drop_turn(st, binding, over=False)
                 return "dropped"
             verified = replay._digest(binding.prefix) in (fence["prefix_digest"], fence["previous_digest"])
-            if extends and verified and not fence["undelivered"] and binding.generation <= fence["generation"]:
+            # An older version closed this receipt without the field. Unknown means that the thread may lack a result.
+            undelivered = fence.get("undelivered", True)
+            if extends and verified and not undelivered and binding.generation <= fence["generation"]:
                 if binding.prefix != hashes[:count]:
                     binding.answer_prefix_start = None
                 binding.prefix = hashes[:count]
