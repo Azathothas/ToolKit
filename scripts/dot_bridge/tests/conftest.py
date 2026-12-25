@@ -131,6 +131,14 @@ def no_real_codex_refresh(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def no_real_tunnel(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A login whose portal fails goes on to the platform route. A test must never find the host's program for it."""
+    from dot_bridge import compute_platform
+
+    monkeypatch.setattr(compute_platform, "codex_candidates", lambda **options: [])
+
+
+@pytest.fixture(autouse=True)
 def no_host_claude_cli(monkeypatch: pytest.MonkeyPatch) -> None:
     """Never find the host's Claude desktop app CLI; a test that needs one passes --claude-cli or a stub."""
     from dot_bridge import hosts

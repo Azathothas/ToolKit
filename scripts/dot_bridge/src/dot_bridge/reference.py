@@ -1998,8 +1998,9 @@ proof.
 The pinned host key is checked on every connection. The portal's session is kept beside the
 keys of the lease for at most an hour, readable by you alone.
 
-Each call starts a fresh OpenSSH process, whose ProxyCommand is `dot_bridge compute proxy HANDLE.dbr`. It opens one
-owner-portal WebSocket with the per-lease token, and the relay accepts at most four connections at once. A new boot
+Each call starts a fresh OpenSSH process, whose ProxyCommand is `dot_bridge compute proxy HANDLE.dbr`. It opens the
+platform route or one owner-portal WebSocket with the per-lease token. The relay behind the portal accepts at most four
+connections at once. A new boot
 with the same lease host key and workspace is a restart: the timer admits the lease again and status shows
 `restarted`. Another host key or workspace marks the lease `replaced`. It is never reconnected, and `next_argv` offers
 `compute down`, which copies the outputs, or says that the new container has none, and frees the configuration.
@@ -2043,18 +2044,44 @@ A silent portal is a lost connection. Bridge limits (fixed): 60 s, and 15 minute
 container that stands still, if the relay does not say by itself that it lives.
 
 Forward ports with `dot_bridge compute ssh HANDLE -L 8080:127.0.0.1:80`, also `-R`, `-D` and `-N`. With the generated
-stanza, stock ssh takes the same options. A guest busy with heavy disk or CPU work can answer its checks late. Status
+stanza, stock ssh does the same on every route: `ssh -N -L 8080:127.0.0.1:80 dev.dbr` opens one port of the lease on
+this PC, `ssh -N -D 1080 dev.dbr` opens a SOCKS port that reaches every port of the lease, and
+`ssh -W 127.0.0.1:80 dev.dbr` connects stdin and stdout with one port.
+
+A guest busy with heavy disk or CPU work can answer its checks late. Status
 then reports `degraded` with the transient reason `cloud_env_busy`. The lease keeps its admission and last proof, and
 the timer checks again after 30 s.
 
 Once the guest answers, the lease is ready again without a resume. Checks use the host key pinned from the guest disk
 at first boot instead of reading the disk image again. For write-heavy work such as test worktrees, prefer the guest's
 tmpfs (`/dev/shm`), which a guest restart clears. A scoped retry uses `dot_bridge compute up --resume HANDLE --json`.
-The portal is the default.
+Routes: `platform`, the portal, `tailnet` for an enrolled guest, and rendezvous by name.
 
 An enrolled guest also offers `--route tailnet` after its node, key, login and transfers pass verification. Automatic
 fallback probes before sending a user command. Use `compute ssh HANDLE --host` for an interactive session on the
 separately pinned container daemon.
+
+The route `platform` is the tunnel of the official client program, `codex tcp-tunnel`. It needs Codex 0.177.0 or later
+on this PC, and neither the portal nor the relay. The platform's SSH server on port 22 of the container only passes
+the connection on to the SSH server of the lease, where the pinned host key and the client key are checked as on every
+route.
+
+`compute ssh` and the stanza of `compute ssh-config` try this route first, because it opens sooner. If it fails, the
+portal follows at once. If it is not open after 3 seconds, the portal starts as well, and the first open one is used.
+A connection that lasts, with `compute proxy NAME`, and a copy over MCP take the portal first, and this route if the
+portal refuses or stays away for about 8 seconds. One line on stderr then names the reason.
+
+After a failure this route is left out for 1 minute, and for twice as long after each further one. Bridge limit
+(fixed): 10 minutes. `--route platform` selects it at any time, and `--route portal` only the portal. Status and ls
+show its last use under `routes`, or null, and warn if a login used it because the portal failed.
+
+Its tunnels never renew the login of the profile. They get the access key alone, in `.dot_bridge/tunnel` of the
+profile, and only the bridge renews. If no other route passes an admission, the checks run over this one. Status then
+says `portal_closed`, logins return to the portal as soon as it opens, and `compute up --resume` checks it again.
+
+`dot_bridge compute connections off` ends all SSH connections of one profile and keeps new ones away until `compute
+connections on`, for example while you sign in again. Other profiles go on, and so does the lease timer. A client that
+keeps its connection gets exit code 75 meanwhile and comes back by itself.
 
 NAME is optional, for a guest and for a plain container: 1 to 63 lowercase letters, digits and hyphens with a letter
 first. Every compute command takes it in place of the handle, and stock ssh takes `dev.dbr`. A name that another lease
@@ -2124,8 +2151,8 @@ work and run `dot_bridge compute repair HANDLE --restart`, which ends every prog
 `up` if it could not measure it, or `off` with a reason. The end of the lease deletes the node, and `tailnet reap`
 finishes what Tailscale did not accept then.
 
-The exec-tunnel route remains reserved. Tailnet requires a verified enrolled guest. The platform's own sshd is never
-used.
+The exec-tunnel route remains reserved. Tailnet requires a verified enrolled guest. No session runs on the platform's
+own SSH server.
 
 A waited create, update or verify of `dot-bridge compute` or `dot-bridge compute N` uses the packaged installer and
 release manifest by default. The bake fetches digest-pinned filesystem tools and the default podnet router. If both
@@ -2434,6 +2461,8 @@ Plan for persistent configurations. Stop their machines before removal.
 Contention never adds configurations automatically.
 
 Numbered worker configurations are named 'dot-bridge vm-pool N'. Each adds a draft slot.
+`env start --draft` takes 'dot-bridge cloud worker', or a numbered one that this profile made or selected. The others
+of the account can belong to machines of other people. Only `env start --draft --config-name NAME` takes one of them.
 Provisioning reports tool availability for pip, pytest,
 cmake, node and uv as booleans.
 

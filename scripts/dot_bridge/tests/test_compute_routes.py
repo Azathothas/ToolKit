@@ -331,7 +331,8 @@ def test_remote_command_is_passed_verbatim_with_pinned_options(tmp_path, monkeyp
     argv = run.call_args.args[0]
     assert argv[-2:] == ["agent@" + HANDLE + ".dbr", "id -un"]  # no '. proxy.sh' prefix
     options = [argv[i + 1] for i, a in enumerate(argv) if a == "-o"]
-    assert any(o.startswith("ProxyCommand=") and o.endswith("compute proxy " + HANDLE + ".dbr") for o in options)
+    proxied = "compute proxy --route portal " + HANDLE + ".dbr"
+    assert any(o.startswith("ProxyCommand=") and o.endswith(proxied) for o in options)
     # The host key comes from the pin file of this lease alone.
     pins = (tmp_path / ".dot_bridge/compute-ssh" / (HANDLE + ".dbr") / "known_hosts").as_posix()
     assert f'UserKnownHostsFile="{pins}"' in options and "HostKeyAlias=" + HANDLE in options
@@ -382,7 +383,8 @@ def test_ssh_config_stanza(tmp_path):
         "IdentityAgent none",
     ):
         assert "    " + line in text
-    assert "compute known-host %n" in text and "compute proxy %n" in text and "/compute-ssh/%n/client" in text
+    assert "compute known-host %n" in text and "/compute-ssh/%n/client" in text
+    assert "compute proxy --route quick %n" in text
 
 
 # --- Major 5: each verdict matches its measurement --------------------------------------------------------
