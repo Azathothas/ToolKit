@@ -22,6 +22,21 @@ func TestTreeHelper(t *testing.T) {
 		return
 	}
 	mode := os.Getenv("WTK_TREE_MODE")
+	if mode == "chain" || mode == "pipes" {
+		// chain: this process, one that exits, and the leaf. pipes: the
+		// leaf holds this process's output and this process exits.
+		next := map[string]string{"chain": "orphan", "pipes": "leaf"}[mode]
+		child := exec.Command(os.Args[0], "-test.run=^TestTreeHelper$")
+		child.Env = append(os.Environ(), "WTK_TREE_MODE="+next)
+		if mode == "pipes" {
+			child.Stdout, child.Stderr = os.Stdout, os.Stderr
+		}
+		if err := child.Start(); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Second)
+		return
+	}
 	if mode == "shim" || mode == "orphan" || mode == "exit" {
 		child := exec.Command(os.Args[0], "-test.run=^TestTreeHelper$")
 		child.Env = append(os.Environ(), "WTK_TREE_MODE=leaf")
@@ -37,6 +52,8 @@ func TestTreeHelper(t *testing.T) {
 			return
 		}
 		if mode == "orphan" {
+			// Long enough to be seen by a caller that records descendants.
+			time.Sleep(400 * time.Millisecond)
 			return
 		}
 	} else {
@@ -150,6 +167,35 @@ func TestJobCloseReapsChildOfExitedShim(t *testing.T) {
 	}
 	if result, err := syscall.WaitForSingleObject(leaf, 3000); err != nil || result != 0 {
 		t.Fatalf("child survived job close: %d %v", result, err)
+	}
+}
+
+func noJob(syscall.Handle) syscall.Handle { return 0 }
+
+// The launcher exits by itself and leaves a leaf, directly or below a process
+// that has exited too, or with the output pipe still open.
+func TestExitedLauncherLeavesNoDescendant(t *testing.T) {
+	for _, mode := range []string{"orphan", "chain", "pipes"} {
+		for name, assign := range map[string]func(syscall.Handle) syscall.Handle{"job": ownJob, "refused": noJob} {
+			t.Run(mode+"/"+name, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+				defer cancel()
+				c, file := treeCommand(t, ctx, mode)
+				out := &boundedBuffer{max: 1 << 16}
+				if mode == "pipes" {
+					c.Stdout, c.Stderr = out, out
+				}
+				done := make(chan error, 1)
+				go func() { done <- runWithJob(c, assign) }()
+				leaf, _, _ := fixtureHandle(t, file)
+				if err := <-done; err != nil && !errors.Is(err, exec.ErrWaitDelay) {
+					t.Fatal(err)
+				}
+				if r, err := syscall.WaitForSingleObject(leaf, 3000); err != nil || r != 0 {
+					t.Fatalf("the leaf outlived its command: %d %v", r, err)
+				}
+			})
+		}
 	}
 }
 

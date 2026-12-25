@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -89,6 +90,8 @@ func runWithJob(c *exec.Cmd, assign func(syscall.Handle) syscall.Handle) error {
 		job = assign(root)
 		if job != 0 {
 			defer syscall.CloseHandle(job)
+		} else {
+			defer recordTree(root, uint32(c.Process.Pid))()
 		}
 		// os/exec closes the initial thread handle. Resume via the process
 		// handle so there is no thread-ID lookup or thread-reuse race.
@@ -118,6 +121,117 @@ func processChildren() map[uint32][]uint32 {
 		children[e.ParentProcessID] = append(children[e.ParentProcessID], e.ProcessID)
 	}
 	return children
+}
+
+type heldProcess struct {
+	handle  syscall.Handle
+	started int64
+}
+
+// ownedTree is a root this package started and everything that descends from
+// it. Windows does not reuse a PID while a handle to its process is open, so a
+// younger process whose parent is a member stays attributable to it after the
+// member has exited. The caller keeps the root's handle.
+type ownedTree struct {
+	root uint32
+	held map[uint32]heldProcess
+}
+
+// grow records the descendants that run now.
+func (t *ownedTree) grow() {
+	// The snapshot shows every child these will ever have.
+	var ended, queue []uint32
+	for pid, p := range t.held {
+		if !liveProcess(p.handle) {
+			ended = append(ended, pid)
+		}
+		queue = append(queue, pid)
+	}
+	children := processChildren()
+	if children == nil {
+		return
+	}
+	for ; len(queue) > 0; queue = queue[1:] {
+		parent := queue[0]
+		for _, id := range children[parent] {
+			if _, known := t.held[id]; known {
+				continue
+			}
+			h, err := syscall.OpenProcess(syscall.SYNCHRONIZE|processQueryLimitedInformation|syscall.PROCESS_TERMINATE, false, id)
+			if err != nil {
+				continue
+			}
+			started, err := processStart(h)
+			if err != nil || !childOf(h, parent, t.held[parent].started) {
+				_ = syscall.CloseHandle(h)
+				continue
+			}
+			t.held[id] = heldProcess{h, started}
+			queue = append(queue, id)
+		}
+	}
+	for _, pid := range ended {
+		if pid != t.root {
+			_ = syscall.CloseHandle(t.held[pid].handle)
+			delete(t.held, pid)
+		}
+	}
+}
+
+// stop ends every member. A member can start another one before its turn
+// comes, so it looks again, a bounded number of times.
+func (t *ownedTree) stop() {
+	for range 5 {
+		t.grow()
+		var live []syscall.Handle
+		for _, p := range t.held {
+			if liveProcess(p.handle) {
+				live = append(live, p.handle)
+				_ = syscall.TerminateProcess(p.handle, 1)
+			}
+		}
+		if len(live) == 0 {
+			break
+		}
+		for _, h := range live {
+			_, _ = syscall.WaitForSingleObject(h, 1000)
+		}
+	}
+	for pid, p := range t.held {
+		if pid != t.root {
+			_ = syscall.CloseHandle(p.handle)
+		}
+	}
+}
+
+// recordTree stands in for a job that Windows refused. It records the
+// descendants while the processes between them and the root still run. The
+// function it returns ends the ones that are left.
+func recordTree(root syscall.Handle, pid uint32) func() {
+	started, err := processStart(root)
+	if err != nil {
+		return func() {}
+	}
+	t := &ownedTree{pid, map[uint32]heldProcess{pid: {root, started}}}
+	quit, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		tick := time.NewTicker(100 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-quit:
+				return
+			case <-tick.C:
+				t.grow()
+			}
+		}
+	}()
+	return func() {
+		close(quit)
+		<-done
+		t.stop()
+	}
 }
 
 func liveProcess(h syscall.Handle) bool {
