@@ -125,6 +125,21 @@ def plan(found, files):
     return rows, writes
 
 
+def settle(rows, failures, found):
+    """What the host reports after the restore decides each row, never the restore alone."""
+    left = {item["path"]: item["how"] for item in found["differences"]}
+    if found["manifest"] != "ok":
+        left["compute-manifest.json"] = found["manifest"]
+    for item in rows:
+        how = left.pop(item["path"], None)
+        if how is None:
+            item["done"] = True
+        elif item["action"]:
+            detail = failures.get(item["path"]) or f"Still differs after the restore: {how}."
+            item.update(difference=how, action=None, detail=redact_text(detail)[:300])
+    rows += [{"path": path, "difference": how, "action": None} for path, how in left.items()]
+
+
 def restore(manager, row, writes, files):
     relay = {name: files[name] for name in RELAY_SOURCES} if any(w["text"] is None for w in writes) else {}
     request = json.dumps({"files": writes, "relay": relay}).encode()
@@ -164,29 +179,25 @@ def repair(manager, handle, *, apply=False):
                 rows.insert(0, {"path": "compute-manifest.json", "difference": found["manifest"], "action": action})
             if apply and any(item["action"] for item in rows):
                 failures = restore(manager, row, writes, files)
-                for item in rows:
-                    if failures.get(item["path"]):
-                        item.update(action=None, detail=redact_text(failures[item["path"]])[:300])
-                    elif item["action"]:
-                        item["done"] = True
+                settle(rows, failures, inspect(manager, row))
         out["programs"] = rows
-        blocked = [item["path"] for item in rows if not item["action"]]
+        blocked = [item["path"] for item in rows if not item["action"] and not item.get("done")]
         again = [*prefix(manager), "repair", worker, "--apply"]
         if not rows:
-            out.update(state="observed", reason="programs_intact")
+            out.update(state="observed", reason="lease_programs_intact")
         elif blocked:
             out.update(
                 state="degraded",
-                reason="repair_incomplete" if apply else "repair_blocked",
+                reason="lease_repair_incomplete" if apply else "lease_repair_blocked",
                 detail="The bridge cannot restore " + ", ".join(blocked) + ". Undo that change on the host, or save "
                 "the outputs with compute checkpoint and replace the host.",
                 next_argv=[*prefix(manager), "checkpoint", worker],
             )
         elif not apply:
-            out.update(state="degraded", reason="repair_available", next_argv=again)
+            out.update(state="degraded", reason="lease_repair_available", next_argv=again)
         else:
             lease_manifest(manager, row)
-            out.update(state="observed", reason="programs_restored")
+            out.update(state="observed", reason="lease_programs_restored")
         if out["state"] == "observed":
             out["next_argv"] = [*prefix(manager), "status", worker]
         return out, int(out["state"] != "observed")

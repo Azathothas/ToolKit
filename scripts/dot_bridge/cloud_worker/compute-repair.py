@@ -81,6 +81,10 @@ def restore(item, sources, pin):
         raise ValueError("The approved installer holds other bytes than the bake recorded.")
     kept = state / "replaced"
     kept.mkdir(exist_ok=True)
+    for parent in path.parents:
+        # A link that leads nowhere, or a file, where the program's directory was.
+        if home in parent.parents and os.path.lexists(parent) and not parent.is_dir():
+            parent.rename(kept / f"{parent.name}.{time.time_ns()}")
     for old in {path, target}:
         if old.is_file():
             shutil.copyfile(old, kept / f"{old.name}.{time.time_ns()}")

@@ -75,6 +75,7 @@ class Host:
         target = self.home / path
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
+        target.chmod(0o755)  # whatever the umask
         return target
 
     def which(self, name, *, path=None):
@@ -154,6 +155,50 @@ def test_a_changed_bridge_program_is_refused_and_named(host, path, change):
     text = str(refusal.value)
     assert "Changed since the bake" in text and Path(path).name in text and "compute repair" in text
     assert ("missing" if change == "removed" else "digest") in text and host.pin not in text
+
+
+def moved(directory, destination):
+    """The user keeps a directory of the home elsewhere and leaves a link."""
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(directory, destination)
+    try:
+        directory.symlink_to(destination, target_is_directory=True)
+    except OSError:
+        pytest.skip("This account may not create links.")
+
+
+@pytest.mark.parametrize("directory", [".local", ".local/bin", SHARE])
+def test_a_linked_directory_keeps_the_host_admitted_and_its_programs_attested(lease, directory):
+    moved(lease.home / directory, lease.home / "dotfiles/moved")
+    assert lease.verify() == lease.manifest
+    changed = ".local/bin/rootbox" if "share" not in directory else f"{SHARE}/isolate.sh"
+    lease.write(changed, b"edited")
+    with pytest.raises(cwe.CloudEnvConfigError, match=Path(changed).name):
+        lease.verify()
+    out, code = lease.repair(apply=True)
+    assert code == 0 and [item["done"] for item in out["programs"]] == [True], out
+    assert (lease.home / directory).is_symlink() and lease.verify() == lease.manifest
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permissions")
+def test_only_wider_permissions_of_a_program_differ(lease):
+    relay = lease.home / ".local/bin/dbrelay"
+    for program in (relay, lease.home / SHARE / "lease-sshd.py"):
+        program.chmod(program.stat().st_mode & ~0o077)
+    assert lease.verify() == lease.manifest
+    relay.chmod(0o666)
+    with pytest.raises(cwe.CloudEnvConfigError, match="mode"):
+        lease.verify()
+    assert lease.repair(apply=True)[1] == 0 and lease.verify() == lease.manifest
+
+
+def test_a_ca_selection_that_is_gone_is_refused(host, monkeypatch):
+    monkeypatch.setenv("SSL_CERT_FILE", str(host.write("system/ca.pem", b"ca")))
+    host.manifest = cwe.guest_manifest(host, "env", relay_digest=host.pin)
+    assert host.verify() == host.manifest
+    monkeypatch.delenv("SSL_CERT_FILE")
+    with pytest.raises(cwe.CloudEnvConfigError, match=r"SSL_CERT_FILE \(unset\)"):
+        host.verify()
 
 
 def earlier_bake(host):
@@ -275,7 +320,11 @@ def test_repair_shows_then_restores_every_kind_of_program(lease):
     lease.write(".local/bin/rootbox", b"edited by the user")
     lease.write(USER_CHANGES["cargo install"], b"mine")
     out, code = lease.repair()
-    assert code == 1 and out["reason"] == "repair_available" and out["next_argv"][-3:] == ["repair", HANDLE, "--apply"]
+    assert (
+        code == 1
+        and out["reason"] == "lease_repair_available"
+        and out["next_argv"][-3:] == ["repair", HANDLE, "--apply"]
+    )
     shown = {Path(item["path"]).name: (item["difference"], item["action"]) for item in out["programs"]}
     assert shown == {
         "dbrelay": ("digest", "build"),
@@ -284,13 +333,34 @@ def test_repair_shows_then_restores_every_kind_of_program(lease):
     }
     assert relay.read_bytes() == b"replaced" and not daemon.exists()  # a look changes nothing
     out, code = lease.repair(apply=True)
-    assert code == 0 and out["reason"] == "programs_restored", out
+    assert code == 0 and out["reason"] == "lease_programs_restored", out
     assert relay.read_bytes() == RELAY and daemon.read_bytes() == original
     assert (lease.home / USER_CHANGES["cargo install"]).read_bytes() == b"mine"
     kept = [p.read_bytes() for p in (lease.home / STATE / "replaced").iterdir()]
     assert sorted(kept) == [b"edited by the user", b"replaced"]
     assert lease.verify() == lease.manifest
-    assert lease.repair()[0]["reason"] == "programs_intact"
+    assert lease.repair()[0]["reason"] == "lease_programs_intact"
+
+
+def test_repair_sets_a_directory_link_that_leads_nowhere_aside(lease):
+    directory = lease.home / ".local/bin"
+    moved(directory, lease.home / "volume/bin")
+    shutil.rmtree(lease.home / "volume")
+    out, code = lease.repair(apply=True)
+    assert code == 0 and len(out["programs"]) == 3, out
+    assert not directory.is_symlink() and lease.verify() == lease.manifest
+    assert any(path.is_symlink() for path in (lease.home / STATE / "replaced").iterdir())
+
+
+def test_repair_never_reports_a_program_done_that_still_differs(lease, monkeypatch):
+    from dot_bridge import compute_host
+
+    rootbox = lease.write(".local/bin/rootbox", b"edited")
+    monkeypatch.setattr(compute_host, "restore", lambda *a: {str(rootbox): None})
+    out, code = lease.repair(apply=True)
+    assert code == 1 and out["reason"] == "lease_repair_incomplete" and "rootbox" in out["detail"]
+    row = out["programs"][0]
+    assert "done" not in row and row["action"] is None and "Still differs" in row["detail"]
 
 
 @pytest.mark.parametrize("damage", ["removed", "changed"])
@@ -300,14 +370,14 @@ def test_repair_restores_a_lost_manifest_from_its_copy(lease, damage):
     with pytest.raises(cwe.CloudEnvConfigError, match="compute manifest"):
         lease.verify()
     out, _ = lease.repair()
-    assert out["reason"] == "repair_available" and out["programs"][0]["action"] == "restore"
+    assert out["reason"] == "lease_repair_available" and out["programs"][0]["action"] == "restore"
     assert lease.repair(apply=True)[1] == 0 and lease.verify() == lease.manifest
 
 
 def test_repair_says_what_it_cannot_restore_and_what_to_do(lease):
     lease.write("system/sshd", b"another daemon")
     out, code = lease.repair(apply=True)
-    assert code == 1 and out["reason"] == "repair_incomplete" and "checkpoint" in out["detail"]
+    assert code == 1 and out["reason"] == "lease_repair_incomplete" and "checkpoint" in out["detail"]
     assert out["programs"] == [{"path": str(lease.home / "system/sshd"), "difference": "digest", "action": None}]
     assert (lease.home / "system/sshd").read_bytes() == b"another daemon"
 

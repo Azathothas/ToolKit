@@ -34,9 +34,9 @@ See [tailnet setup](../README.md#tailnet-opt-in).
 | `AGENTS.md` | Setup tries both workspace guide names before using the worker share. Check `setup.instructions_path` for the actual file. |
 | [cloud-worker-ops](skills/cloud-worker-ops/SKILL.md) | The skill for operating this machine and its tailnet node. |
 | `start-skill.md` | The configuration's start skill. |
-| `compute-manifest.py` | Attests a compute lease: the bridge's own programs, `sshd` with its key tools, the CA files and the two `/etc` entries of a bake with root. Nothing else in the home is compared: it belongs to the user. |
+| `compute-manifest.py` | Attests a compute lease: the bridge's own programs, `sshd` with its key tools, the CA files and the two `/etc` entries of a bake with root. Nothing else in the home is compared: it belongs to the user, who may also move a directory and leave a link. |
 | `compute-repair.py` | Runs on the host for `dot_bridge compute repair HANDLE --apply`. Not part of the installer. |
-| `lease-sshd.py`, `lease-sshd.conf` | The lease's SSH daemon on loopback. Its parent process reaps what sessions and detached jobs leave behind. TCP forwards work and listen on loopback. Agent and X11 forwarding are off. |
+| `lease-sshd.py`, `lease-sshd.conf` | The lease's SSH daemon on loopback. Its parent process `dbr-reaper` reaps what sessions and detached jobs leave behind. TCP forwards work and listen on loopback. Agent and X11 forwarding are off. |
 
 The rendering embeds each payload file as one `cw_file NAME MODE SHA256 BASE64` line. The script
 decodes it and checks the SHA-256 before it continues. The rootless SSH groups helper comes from

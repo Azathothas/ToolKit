@@ -58,6 +58,7 @@ programs = {
 # Written only by a bake that had root.
 etc = (Path("/etc/profile.d/dot-bridge-cloud-worker.sh"), Path("/etc/apt/apt.conf.d/90dot-bridge-ca"))
 FIELDS = ("target", "digest", "path", "link", "mode", "uid", "gid")
+CA_FILES = ("SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS")
 
 
 def entry(path):
@@ -83,9 +84,11 @@ def attested(plane, expected):
         files[name] = entry(Path(executable)) if executable else None
     files.update({name: entry(path) for name, path in programs.items()})
     files.update({str(path): entry(path) for path in etc})
-    # The platform selects its CA files through the environment. Bind the selection and the bytes.
+    # The platform selects its CA files through the environment. Bind the selection and the bytes, so a selection
+    # of the bake that is gone now differs as well.
+    files.update({key: None for key in expected if key in CA_FILES or key.startswith("SSL_CERT_DIR:")})
     files["system-ca"] = entry(Path("/etc/ssl/certs/ca-certificates.crt"))
-    for key in ("SSL_CERT_FILE", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "GIT_SSL_CAINFO", "NODE_EXTRA_CA_CERTS"):
+    for key in CA_FILES:
         if value := os.environ.get(key):
             files[key] = entry(Path(value))
     for value in filter(None, os.environ.get("SSL_CERT_DIR", "").split(os.pathsep)):
@@ -111,16 +114,31 @@ def unlinked(path):
     return found if found and found[0] == str(path) else None
 
 
+def changed(key, before, now):
+    """The fields that differ. A bridge program is its bytes, its own link, its owner and its permissions.
+
+    Where the directories of the home lead, the group, and permissions that the user took from others do not count."""
+    fields = [field for field, x, y in zip(FIELDS, before, now, strict=False) if x != y]
+    if key in programs:
+        narrower = now[4] | (before[4] & 0o077) == before[4]
+        fields = [f for f in fields if f not in ("target", "gid") and not (f == "mode" and narrower)]
+    return fields
+
+
 def differences(files, expected):
     found = []
     for key, now in files.items():
         before = expected.get(key)
         # An earlier bake recorded a dangling link in a CA directory without a digest.
         before = before if before and before[1] else None
-        if before != now:
-            how = "new" if before is None else "missing" if now is None else ""
-            how = how or ",".join(f for f, x, y in zip(FIELDS, before, now, strict=False) if x != y)
-            path = ((before or now)[2:3] or [key])[0]
+        if before and now:
+            how = ",".join(changed(key, before, now))
+        else:
+            how = "missing" if before else "new" if now else ""
+        path = ((before or now or [])[2:3] or [key])[0]
+        if how == "missing" and key in CA_FILES and not os.environ.get(key):
+            how, path = "unset", key
+        if how:
             found.append({"key": key, "path": path, "how": how, "expected": before})
     return found
 
