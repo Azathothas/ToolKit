@@ -14,6 +14,7 @@ nothing inherited from the folder (Users, CodexSandboxUsers) can read the file.
 
 from __future__ import annotations
 
+import errno
 import os
 import tempfile
 import time
@@ -23,13 +24,19 @@ from pathlib import Path
 # About 3 s. State files are written under locks such as team.lock, where other sessions wait at most 5 s.
 REPLACE_ATTEMPTS = 11
 REPLACE_BACKOFF_SECONDS = 0.05
+# 0.75 s for a read. One call can read many records under team.lock, and a replacement takes milliseconds.
+READ_ATTEMPTS = 6
 # ERROR_ACCESS_DENIED (a pending delete or an open handle), ERROR_SHARING_VIOLATION,
 # ERROR_LOCK_VIOLATION: all transient while another process holds the file.
 _TRANSIENT_WINERRORS = frozenset({5, 32, 33})
 
 
 def _transient(exc: OSError) -> bool:
-    return os.name == "nt" and getattr(exc, "winerror", None) in _TRANSIENT_WINERRORS
+    if os.name != "nt":
+        return False
+    # open() goes through the C runtime, which reports each of these as EACCES without the Windows code.
+    code = getattr(exc, "winerror", None)
+    return code in _TRANSIENT_WINERRORS or (code is None and exc.errno == errno.EACCES)
 
 
 def retry_sharing_violation(operation: Callable[[], None], *, attempts: int = REPLACE_ATTEMPTS) -> None:
@@ -47,7 +54,7 @@ def retry_sharing_violation(operation: Callable[[], None], *, attempts: int = RE
 def read_shared(path: Path) -> str:
     """The text of a file that another process may replace at this moment."""
     read: list[str] = []
-    retry_sharing_violation(lambda: read.append(path.read_text(encoding="utf-8")))
+    retry_sharing_violation(lambda: read.append(path.read_text(encoding="utf-8")), attempts=READ_ATTEMPTS)
     return read[0]
 
 

@@ -2047,12 +2047,13 @@ def _archive_history(row, name, outcome, settled=None):
 def open_worker_keys(directory) -> set[str] | None:
     """Registry keys of the direct workers whose agent record is still open for agent_send. None when a
     record cannot be read, so that a caller keeps every worker."""
+    from .fileio import read_shared
     from .worker_plane import key_hash
 
     keys = set()
     for path in directory.glob("*.json"):
         try:
-            row = json.loads(path.read_text(encoding="utf-8"))
+            row = json.loads(read_shared(path))
             if (
                 row.get("backend") != "dots"
                 or (row.get("environment") or {}).get("mode") == "managed"
