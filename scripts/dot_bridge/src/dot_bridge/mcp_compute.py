@@ -475,6 +475,8 @@ def _listing(report, code, *, verbose, http, owned, scope_stdio=False):
             ],
             "error_count": len(report.get("errors") or {}),
         }
+        if report.get("sign_in"):
+            out["detail"] = GATEWAY_SIGN_IN_TEXT["reauth_required"]
         from .slot_holders import visible_holder
 
         occupied = []

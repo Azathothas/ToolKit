@@ -18,7 +18,7 @@ import pytest
 from conftest import make_test_jwt, write_auth_json
 from test_compute_draft import HANDLE, lease  # noqa: F401
 
-from dot_bridge import auth, cli, http_server
+from dot_bridge import auth, cli, diagnostic_state, http_server
 from dot_bridge import compute_lifecycle as lifecycle
 from dot_bridge import compute_machine as machine
 from dot_bridge import compute_maintenance as maintenance
@@ -423,3 +423,113 @@ def test_the_entry_point_hands_over_the_words_of_another_program(monkeypatch):
     (argv, env), (plain, plain_env) = calls
     assert argv[-2:] == ["run", "demo"] and json.loads(env["CG_PROFILE_RUN"]) == ["codex", "-x:1", "--json", ""]
     assert plain[-2:] == ["check", "--json"] and "CG_PROFILE_RUN" not in plain_env
+
+
+# --- a refusal that is over, or never was -------------------------------------------------------------------------
+
+
+def second_program_renews(home, service, calls):
+    def renew(argv, **kw):
+        calls.append(argv[0])
+        if argv[0] == "one":
+            raise AuthError("No answer.", code="refresh_timeout")
+        write_auth_json(home, access_token=make_test_jwt(exp=int(time.time()) + 9000))
+        service.answer = TAKEN
+        return ANSWERED
+
+    return renew
+
+
+def test_a_refusal_that_the_service_did_not_repeat_is_over(run, home, service, renewals, monkeypatch):
+    """Days later the same key expires in the normal way. It gets the whole renewal and is not called revoked."""
+    run("computers")
+    monkeypatch.setattr(auth, "REVOKED_RECHECK_SECONDS", 0.0)
+    service.answer = TAKEN
+    run("models", code=0)  # The service takes the key again.
+    monkeypatch.setattr(diagnostic_state, "INTERVAL", 0)  # Later than the time to repeat the refusal.
+    assert revoked_sign_in(home, asking=True) is None
+    old = auth.load_auth_file(home).claims.exp
+    monkeypatch.setattr(auth.JwtClaims, "is_expired", lambda self, **kw: self.exp == old)
+    renewals.clear()
+    monkeypatch.setattr(auth, "run_app_server_rpc", second_program_renews(home, service, renewals))
+    assert "revoked" not in run("models", code=0) and renewals == ["one", "wait", "two"]
+
+
+def test_a_key_that_another_program_renews_during_the_try_is_used(run, home, service, renewals, monkeypatch):
+    def meanwhile(argv, **kw):
+        write_auth_json(home, access_token=make_test_jwt(exp=int(time.time()) + 9000))
+        service.answer = TAKEN
+        raise AuthError("No answer.", code="refresh_timeout")
+
+    monkeypatch.setattr(auth, "run_app_server_rpc", meanwhile)
+    # The first part of this report decides. `models` would go on with its second source and hide it.
+    assert SENTENCE not in run("quota", code=0) and revoked_sign_in(home) is None
+
+
+def test_a_second_refusal_counts_only_for_the_key_on_the_disk(run, home, service, renewals, monkeypatch):
+    def newer(offset):
+        return write_auth_json(home, access_token=make_test_jwt(exp=int(time.time()) + offset))
+
+    def answer(request):
+        if len(service.seen) == 2:  # The renewed key is refused, and somebody signs in at this moment.
+            newer(9500)
+        return TAKEN if len(service.seen) > 2 else REVOKED
+
+    service.answer = answer
+    monkeypatch.setattr(auth, "run_app_server_rpc", lambda argv, **kw: newer(9000) and ANSWERED)
+    assert SENTENCE not in run("quota", code=0) and revoked_sign_in(home) is None
+
+
+@pytest.mark.parametrize("body", [{"error": {"code": "token_expired"}}, {"message": "no"}, "<html></html>"])
+def test_a_refusal_without_a_revocation_costs_one_ladder_for_the_whole_report(body, run, service, renewals):
+    service.answer = (401, body, {})
+    assert "revoked" not in run("quota", code=0)
+    assert renewals == ["one", "wait", "two"]
+
+
+def test_without_a_connection_the_second_service_is_asked_once(home, service, renewals, capsys):
+    """And once more for its own part of the report. Before, five times for the first of the two."""
+    closed = Service()
+    closed.server_close()
+    service.answer = (503, {}, {})
+    urls = ["--base-url", closed.flags[1], "--asb-url", service.flags[3]]
+    assert cli.main(["--codex-home", str(home), *urls, "quota", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["fault_code"] == "upstream_unreachable" and len(service.seen) == 2
+
+
+# --- what a client of the gateway reads ---------------------------------------------------------------------------
+
+
+def private(home):
+    return ("codex login", "cg_profile", "CODEX_HOME", home.parent.name, str(home))
+
+
+@pytest.mark.parametrize("fault", ["revoked", "expired"])
+def test_compute_tools_over_a_gateway_name_no_path_and_no_profile(fault, home, service, renewals):
+    if fault == "expired":
+        write_auth_json(home, exp=int(time.time()) - 10)
+    dispatcher = McpDispatcher(
+        resolve_profile(codex_home=home), base_url=service.flags[1], asb_url=service.flags[3], tool_set="compute"
+    )
+    try:
+        for name, arguments in (("compute_up", {"plain": True}), ("compute_list", {})):
+            packet = {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": name, "arguments": arguments},
+            }
+            scope = json.dumps(["client", "session"])
+            got = dispatcher.handle_message(packet, http_client=("client", "1"), scope=scope)["result"]
+            text = json.dumps(got)
+            assert not [word for word in private(home) if json.dumps(word)[1:-1] in text], text
+            if name == "compute_up" or fault == "revoked":
+                assert "Ask the person who runs it" in text, text
+    finally:
+        dispatcher.close()
+
+
+@pytest.mark.parametrize("code", ["reauth_required", "auth_error", "refresh_failed", "refresh_unavailable"])
+def test_a_failed_worker_turn_names_no_path_and_no_profile(code):
+    text, fields = http_server._worker_failure(None, code, "Sign in again: $env:CODEX_HOME = 'C:/x'; codex login", {})
+    assert "Ask the person who runs it" in text and "CODEX_HOME" not in text and fields == {"retryable": False}

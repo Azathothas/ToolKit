@@ -621,6 +621,8 @@ def recover_unauthorized(auth: Any, code: str | None, used_token: str, *, refres
     expired key until a renewal fails. A 401 without a code can also come from a proxy, so it never says revoked."""
     if code in TERMINAL_OAUTH_ERROR_CODES:
         if refreshed:
+            if auth.newer_key(used_token):
+                return  # Another program renewed the key or signed in meanwhile.
             raise auth.refused(code, used_token)
         auth.refresh(previous_access_token=used_token, refresh_reason=code)
         return
@@ -1184,6 +1186,9 @@ class AuthManager:
         self._pin.check(creds)
         self._report("ok", strategy, binary_source, attempts)
         return creds
+
+    def newer_key(self, used_token: str) -> bool:
+        return self._published_successor(used_token) is not None
 
     def refused(self, code: str, used_token: str) -> SignInRevoked:
         """The service refused a key that was renewed a moment ago. Put that on record, as `refresh` does."""

@@ -2307,6 +2307,8 @@ class QuotaInspector:
             done.set()
 
     def _fetch_preflight(self, now: float) -> dict[str, Any]:
+        from .upstream import ask_once
+
         allowed: bool | None = None
         limit_reached: bool | None = None
         primary_used_pct: float | None = None
@@ -2358,7 +2360,9 @@ class QuotaInspector:
                 raise  # Every other source of the quota has the same key.
             exhausted = workspace_exhausted(exc)
             try:
-                raw = self.asb.read_account_rate_limits()
+                # Without a connection to the first service, one look at the second is enough.
+                with ask_once(bool(network.failure(exc))):
+                    raw = self.asb.read_account_rate_limits()
                 # Admission uses the original envelope. The by-ID view is diagnostic only.
                 asb_rl = quota_fields(raw) or {}
                 diagnostic = _asb_quota_fields(raw) or {}
