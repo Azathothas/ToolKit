@@ -11,11 +11,11 @@ import sqlite3
 import threading
 import time
 from collections.abc import Iterator
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
-from filelock import FileLock, Timeout
+from filelock import Timeout
 
 from . import replay
 from .errors import BridgeError
@@ -166,6 +166,8 @@ class Affinity:
                 CREATE INDEX IF NOT EXISTS completed_expiry ON completed(expires);
                 CREATE TABLE IF NOT EXISTS health(account TEXT PRIMARY KEY, data TEXT);
             """)
+        for suffix in (".lock", ".retry.lock"):
+            replay.remove_abandoned(root, suffix=suffix)
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
@@ -276,12 +278,11 @@ class Affinity:
                 yield conv
             return
         timeout = 30 if deadline is None else max(0, min(30, deadline - time.monotonic()))
-        mutex = FileLock(self.root / (fingerprint[:3] + ".retry.lock"), mode=0o600)
-        try:
-            mutex.acquire(timeout=timeout)
-        except Timeout:
-            raise PoolError() from None
-        try:
+        with ExitStack() as held:
+            try:
+                held.enter_context(replay.owned(self.root, fingerprint, timeout, suffix=".retry.lock"))
+            except Timeout:
+                raise PoolError() from None
             with self.transaction() as db:
                 db.execute("DELETE FROM completed WHERE expires <= ?", (time.time(),))
                 row = db.execute(
@@ -295,8 +296,6 @@ class Affinity:
             else:
                 with self._conversation(scope=scope, deadline=deadline, **aliases) as conv:
                     yield conv
-        finally:
-            mutex.release()
 
     @contextmanager
     def _conversation(
@@ -315,13 +314,11 @@ class Affinity:
         args = scope, explicit, previous, prefixes, fallback, outputs
         key = self._resolve(*args)
         timeout = 30 if deadline is None else max(0, min(30, deadline - time.monotonic()))
-        # Fixed stripes bound lock files even for anonymous one-shot conversation ids.
-        mutex = FileLock(self.root / (digest(scope, key)[:3] + ".lock"), mode=0o600)
-        try:
-            mutex.acquire(timeout=timeout)
-        except Timeout:
-            raise PoolError() from None
-        try:
+        with ExitStack() as held:
+            try:
+                held.enter_context(replay.owned(self.root, digest(scope, key), timeout))
+            except Timeout:
+                raise PoolError() from None
             if self._resolve(*args) != key:
                 raise PoolError("pool_replay_required")
             with self.transaction() as db:
@@ -343,8 +340,6 @@ class Affinity:
             else:
                 generation, route, response, prefix = 0, Route(revision), "", ""
             yield Conversation(self, scope, key, generation, route, response, prefix)
-        finally:
-            mutex.release()
 
     def clear_quarantine(self, account: str) -> None:
         # Retain the last admission evidence, including any independent quota hold.

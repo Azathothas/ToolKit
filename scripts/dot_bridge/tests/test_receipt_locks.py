@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: 0BSD
-"""One writer per receipt, without a wait for unrelated work."""
+"""One writer per receipt and per pooled conversation, without a wait for unrelated work."""
 
 import os
 import random
@@ -13,7 +13,7 @@ import pytest
 from filelock import FileLock
 from provider_harness import CATALOG, Harness
 
-from dot_bridge import replay
+from dot_bridge import affinity, replay
 from dot_bridge.errors import BridgeError
 
 A, B, C = "abc" + "1" * 61, "abc" + "2" * 61, "abd" + "3" * 61
@@ -294,3 +294,42 @@ def test_short_key_does_not_meet_its_own_guard(tmp_path):
     with first, replay.owned(tmp_path, "abcd"), pytest.raises(OSError), second:
         pytest.fail("two owners")
     assert list(tmp_path.glob("*.owner*")) == []
+
+
+@pytest.mark.parametrize("by", ["conversation", "request"])
+def test_pooled_conversations_never_wait_for_unrelated_work(tmp_path, by):
+    store = affinity.Affinity(tmp_path)
+
+    def lock(n, wait):
+        name, request = (n, None) if by == "conversation" else (f"{n:064x}", f"abc{n:061x}")
+        return store.lock(
+            scope="s",
+            fingerprint=request,
+            revision="r",
+            explicit=str(name),
+            previous="",
+            prefixes=[],
+            outputs=[],
+            fallback="",
+            deadline=time.monotonic() + wait,
+        )
+
+    first, second = 1, 2
+    if by == "conversation":
+        seen = {}
+        for second in range(100000):
+            if (first := seen.setdefault(affinity.digest("s", str(second))[:3], second)) != second:
+                break
+    with lock(first, 5):
+        with lock(second, 1) as conversation:
+            assert conversation.key == str(second if by == "conversation" else f"{second:064x}")
+        with pytest.raises(affinity.PoolError), lock(first, 0.3):
+            pytest.fail("two owners")
+    assert list(tmp_path.glob("*.owner*")) == []
+
+
+def test_pool_start_removes_files_of_killed_owners(tmp_path):
+    names = [A + ".owner.lock", B + ".owner.retry.lock"]
+    for name in names:
+        (tmp_path / name).touch()
+    assert repeat(lambda: affinity.Affinity(tmp_path), lambda: not any((tmp_path / name).exists() for name in names))
