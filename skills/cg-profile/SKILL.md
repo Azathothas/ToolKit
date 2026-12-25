@@ -2,7 +2,7 @@
 name: cg-profile
 description: "Create and isolate Windows ChatGPT profiles, select a backend, set up MCP, install launchers, recover settings and verify shortcuts."
 ---
-<!-- bridge-sha256: PinnedSha256=ff009674108e5dbd90687c66d6f30ee0fdebd81def013aca960d422b158eff9b -->
+<!-- bridge-sha256: PinnedSha256=cabc5241473f55e1315aa7814280b65bdf656257cebcc304820b266d1097f71e -->
 
 # cg-profile
 

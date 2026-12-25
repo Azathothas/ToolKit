@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close Dot workers or opt-in Codex workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=de1e47e2d31640656d41efcfff872ee43f29de611f59ef2f36f4756853e3e5e6 -->
+<!-- bridge-sha256: PinnedSha256=41ce554556bd6d26f5dc84ab16c95cac630a63293c877a21ae82b99b8fba2da3 -->
 
 # dot-bridge
 

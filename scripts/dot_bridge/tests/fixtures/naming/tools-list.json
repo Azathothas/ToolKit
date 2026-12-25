@@ -399,7 +399,7 @@
     },
     {
       "name": "dot_start_thread",
-      "description": "Start a new Codex thread attached to a Dot.",
+      "description": "Start a new thread owned by a Dot.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -466,7 +466,7 @@
     },
     {
       "name": "dot_computer_action",
-      "description": "Connect, replace, or disconnect a computer environment on a Dot.",
+      "description": "Connect, replace or disconnect one of a Dot's computers.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -728,7 +728,7 @@
     },
     {
       "name": "dot_plugins",
-      "description": "List plugins installed for the account.",
+      "description": "List installed plugins visible to this profile's sign-in.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -832,8 +832,7 @@
             "minLength": 1
           },
           "ephemeral": {
-            "type": "boolean",
-            "const": true
+            "type": "boolean"
           },
           "queue_timeout": {
             "type": "number",
@@ -1445,7 +1444,7 @@
     },
     {
       "name": "dot_quota",
-      "description": "Inspect unified Plane 2 rate limits, credits, and observed Plane 1 hidden Dot quota signals.",
+      "description": "Show reported Codex credit windows from backend-api usage, ASB or response headers, and locally observed Dot worker and room signals for this profile. Member or workspace scope is not measured.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -1628,7 +1627,7 @@
     },
     {
       "name": "env_start",
-      "description": "Start a managed lease without a model turn. Stdio drafts end at session close.",
+      "description": "Start a lease without a model turn (fork, or draft=true). Container quota usage is unmeasured. Pass its handle as worker to env_* calls and env_stop. Stdio drafts end at session close.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -1659,7 +1658,8 @@
         "properties": {
           "worker": {
             "type": "string",
-            "pattern": "^env-[a-f0-9]{32}$"
+            "pattern": "^env-[a-f0-9]{32}$",
+            "description": "Lease handle from env_start."
           }
         },
         "required": [
@@ -1682,7 +1682,7 @@
         "properties": {
           "worker": {
             "type": "string",
-            "description": "An env_start handle, managed agent name, worker key or key-hash prefix."
+            "description": "Lease handle from env_start or a container Dot worker's name, key or key-hash prefix."
           },
           "target": {
             "type": "string",
@@ -1690,7 +1690,7 @@
               "dot-workspace",
               "pc"
             ],
-            "description": "dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only; exec, read and write on the PC through the cloud relay would bypass the desktop guard and the Plane 3 recorder, so they are refused."
+            "description": "dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only. exec, read and write through the relay are refused: they would bypass the desktop guard and the Plane 3 recorder."
           },
           "argv": {
             "type": "array",
@@ -1736,7 +1736,7 @@
         "properties": {
           "worker": {
             "type": "string",
-            "description": "An env_start handle, managed agent name, worker key or key-hash prefix."
+            "description": "Lease handle from env_start or a container Dot worker's name, key or key-hash prefix."
           },
           "target": {
             "type": "string",
@@ -1744,7 +1744,7 @@
               "dot-workspace",
               "pc"
             ],
-            "description": "dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only; exec, read and write on the PC through the cloud relay would bypass the desktop guard and the Plane 3 recorder, so they are refused."
+            "description": "dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only. exec, read and write through the relay are refused: they would bypass the desktop guard and the Plane 3 recorder."
           },
           "path": {
             "type": "string"
@@ -1776,7 +1776,7 @@
         "properties": {
           "worker": {
             "type": "string",
-            "description": "An env_start handle, managed agent name, worker key or key-hash prefix."
+            "description": "Lease handle from env_start or a container Dot worker's name, key or key-hash prefix."
           },
           "target": {
             "type": "string",
@@ -1784,7 +1784,7 @@
               "dot-workspace",
               "pc"
             ],
-            "description": "dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only; exec, read and write on the PC through the cloud relay would bypass the desktop guard and the Plane 3 recorder, so they are refused."
+            "description": "dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only. exec, read and write through the relay are refused: they would bypass the desktop guard and the Plane 3 recorder."
           },
           "path": {
             "type": "string"
@@ -1816,7 +1816,7 @@
         "properties": {
           "worker": {
             "type": "string",
-            "description": "An env_start handle, managed agent name, worker key or key-hash prefix."
+            "description": "Lease handle from env_start or a container Dot worker's name, key or key-hash prefix."
           },
           "target": {
             "type": "string",
@@ -1824,7 +1824,7 @@
               "dot-workspace",
               "pc"
             ],
-            "description": "dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only; exec, read and write on the PC through the cloud relay would bypass the desktop guard and the Plane 3 recorder, so they are refused."
+            "description": "dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only. exec, read and write through the relay are refused: they would bypass the desktop guard and the Plane 3 recorder."
           }
         },
         "additionalProperties": false
@@ -1844,7 +1844,7 @@
         "properties": {
           "worker": {
             "type": "string",
-            "description": "An env_start handle, managed agent name, worker key or key-hash prefix."
+            "description": "Lease handle from env_start or a container Dot worker's name, key or key-hash prefix."
           },
           "target": {
             "type": "string",
@@ -1852,7 +1852,7 @@
               "dot-workspace",
               "pc"
             ],
-            "description": "dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only; exec, read and write on the PC through the cloud relay would bypass the desktop guard and the Plane 3 recorder, so they are refused."
+            "description": "dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only. exec, read and write through the relay are refused: they would bypass the desktop guard and the Plane 3 recorder."
           },
           "path": {
             "type": "string"
@@ -1878,7 +1878,7 @@
         "properties": {
           "worker": {
             "type": "string",
-            "description": "An env_start handle, managed agent name, worker key or key-hash prefix."
+            "description": "Lease handle from env_start or a container Dot worker's name, key or key-hash prefix."
           },
           "target": {
             "type": "string",
@@ -1886,7 +1886,7 @@
               "dot-workspace",
               "pc"
             ],
-            "description": "dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only; exec, read and write on the PC through the cloud relay would bypass the desktop guard and the Plane 3 recorder, so they are refused."
+            "description": "dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only. exec, read and write through the relay are refused: they would bypass the desktop guard and the Plane 3 recorder."
           },
           "local": {
             "type": "string",
@@ -1917,7 +1917,7 @@
         "properties": {
           "worker": {
             "type": "string",
-            "description": "An env_start handle, managed agent name, worker key or key-hash prefix."
+            "description": "Lease handle from env_start or a container Dot worker's name, key or key-hash prefix."
           },
           "target": {
             "type": "string",
@@ -1925,7 +1925,7 @@
               "dot-workspace",
               "pc"
             ],
-            "description": "dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only; exec, read and write on the PC through the cloud relay would bypass the desktop guard and the Plane 3 recorder, so they are refused."
+            "description": "dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only. exec, read and write through the relay are refused: they would bypass the desktop guard and the Plane 3 recorder."
           },
           "remote": {
             "type": "string"
@@ -1959,7 +1959,7 @@
         "properties": {
           "worker": {
             "type": "string",
-            "description": "An env_start handle, managed agent name, worker key or key-hash prefix."
+            "description": "Lease handle from env_start or a container Dot worker's name, key or key-hash prefix."
           },
           "target": {
             "type": "string",
@@ -1967,7 +1967,7 @@
               "dot-workspace",
               "pc"
             ],
-            "description": "dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only; exec, read and write on the PC through the cloud relay would bypass the desktop guard and the Plane 3 recorder, so they are refused."
+            "description": "dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only. exec, read and write through the relay are refused: they would bypass the desktop guard and the Plane 3 recorder."
           },
           "docker": {
             "type": "boolean"
@@ -2399,7 +2399,7 @@
     },
     {
       "name": "dot_delegate_list",
-      "description": "List recent one-shot background jobs in this profile.",
+      "description": "List this profile's recent background or saved delegations.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2424,7 +2424,7 @@
     },
     {
       "name": "agent_spawn",
-      "description": "Start name+prompt or assignments (<first assignment>-batch). Dot credits. 4 assignments per spawn, 8 running, 2 forking (fork_capacity). Lost reply? Reuse request_key.",
+      "description": "Start name+prompt/assignments: <first assignment>-batch. Dot credits; opt-in Codex workers. 4/spawn, 8 running/session, 2 forking/profile. Lost reply? Reuse request_key",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2603,7 +2603,7 @@
             "type": "number",
             "minimum": 1,
             "maximum": 1800,
-            "description": "admission seconds"
+            "description": "Post-admission model seconds"
           },
           "environment": {
             "enum": [
@@ -2633,7 +2633,7 @@
     },
     {
       "name": "agent_send",
-      "description": "Send batch turn. Optional request_key.",
+      "description": "Send a batch turn [request_key]",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2725,7 +2725,7 @@
             "type": "number",
             "minimum": 1,
             "maximum": 1800,
-            "description": "admission seconds"
+            "description": "Post-admission model seconds"
           }
         },
         "required": [
@@ -2743,7 +2743,7 @@
     },
     {
       "name": "agent_list",
-      "description": "List workers and unread turns.",
+      "description": "List workers & unread turns",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2777,7 +2777,7 @@
     },
     {
       "name": "agent_wait",
-      "description": "Collect pending text pages. UTF-8 total_bytes.",
+      "description": "Read pending text pages. UTF-8 total_bytes",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2831,7 +2831,7 @@
     },
     {
       "name": "agent_result",
-      "description": "Read batch turn/member_turn. last_completed=finished last_successful all ack=delivery. Save full_answer/page_only. Check eof/hashes.",
+      "description": "Read batch/member turn. last_completed=finished last_successful all ack=delivery. Save full_answer/page_only. eof/hashes",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2943,7 +2943,7 @@
     },
     {
       "name": "agent_adopt",
-      "description": "Take ownership of an orphan.",
+      "description": "Take ownership of an orphan",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2969,7 +2969,7 @@
     },
     {
       "name": "agent_close",
-      "description": "Close and archive by name.",
+      "description": "Close by name to archive",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -3010,7 +3010,7 @@
     },
     {
       "name": "agent_capabilities",
-      "description": "Check models and roots. refresh=true.",
+      "description": "List roots & models (refresh=true)",
       "inputSchema": {
         "type": "object",
         "properties": {

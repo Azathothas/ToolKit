@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=0ca99bf1eb17d05d5dcfde7ce11b8bd3b5d6db75c7ded650d98a378b610f5b8a -->
+<!-- bridge-sha256: PinnedSha256=e13972e0dfa17203bb8fe9dbe34e41a8eff91030f5227804a0d60968e55ec222 -->
 
 # dot-bridge-operator
 
@@ -2349,7 +2349,7 @@ It removes other bridge variables before setting the managed instance. The child
 | `DOT_BRIDGE_CLOUD_ENV_CONFIG_OFFLINE` | `cloud_worker_env` | `Owned offline selection by name or ID` | `False` |
 | `DOT_BRIDGE_CODEX_BIN` | `runtime_env, gateway, headless` | `Codex executable override. Use a native Linux binary for Local Work.` | `False` |
 | `DOT_BRIDGE_CODEX_CLI_VERSION` | `runtime_env, contract, gateway` | `CLI version override` | `False` |
-| `DOT_BRIDGE_CODEX_DESKTOP_VERSION` | `runtime_env, gateway` | `Desktop version override` | `False` |
+| `DOT_BRIDGE_CODEX_DESKTOP_VERSION` | `runtime_env, gateway` | `ASB client version override` | `False` |
 | `DOT_BRIDGE_COMPUTE_TICKET` | `compute proxy, compute known-host` | `Scoped one-caller ticket that compute up and compute ssh pass to their own OpenSSH process` | `True` |
 | `DOT_BRIDGE_CONTEXT_WINDOW` | `asb, analytics, gateway` | `Context size or default, otherwise model maximum where supported` | `False` |
 | `DOT_BRIDGE_CYGPATH` | `msys_paths, dot_bridge` | `MSYS helper path passed by launcher` | `False` |

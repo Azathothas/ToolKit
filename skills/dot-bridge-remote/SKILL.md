@@ -2,7 +2,7 @@
 name: dot-bridge-remote
 description: "Install, update or distribute the bridge. Connect Codex or Claude Code, wire a provider or remote HTTP MCP tunnel and verify client copies."
 ---
-<!-- bridge-sha256: PinnedSha256=02319ece7b771f078a7ee07908a69a875c1848893829ee7409cee0aa1705b433 -->
+<!-- bridge-sha256: PinnedSha256=d7e6a2a1ade0f4396ff23a49f72d1e99c3637e712b54fa06de651b0f985a74bc -->
 
 # dot-bridge-remote
 
@@ -255,7 +255,7 @@ dot_bridge install-mcp --dry-run
 | `--scope {user,project,local}` | `optional, default user` | `Local scope requires the Claude CLI. Use --claude-cli PATH if needed.` |
 | `--claude-cli CLAUDE_CLI` | `optional` | `Claude CLI to run for claude-code (default: PATH, then the Claude desktop app's bundled CLI).` |
 | `--tool-set {agents,full,compute}` | `optional` | `Keep an existing Claude tool set by default. New entries use agents. compute pins the env_* and compute_* tools only, for compute without a Dot worker.` |
-| `--default-effort DEFAULT_EFFORT` | `optional` | `Default reasoning effort for delegated workers.` |
+| `--default-effort DEFAULT_EFFORT` | `optional` | `Default reasoning effort for workers started with agent_spawn.` |
 | `--required, --no-required` | `optional` | `Codex exec and remote use need required = true (default) to wait for MCP startup. Otherwise: startup still pending; omitted from this turn.` |
 | `--all-profiles` | `optional` | `all profiles` |
 | `--uninstall` | `optional` | `uninstall` |
