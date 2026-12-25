@@ -3048,7 +3048,7 @@ dot_bridge env start
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--draft` | `optional` | `Start a draft instead of a no-turn fork: a container with no thread on your worker configuration (or a numbered worker configuration). Bridge limit: one draft per configuration (draft slot). Stop it with env stop.` |
-| `--config-name NAME` | `optional` | `With --draft, take exactly this worker configuration. Without it a start takes 'dot-bridge cloud worker' or a numbered configuration that this profile made or selected, never another one of the account.` |
+| `--config-name NAME` | `optional` | `With --draft, take exactly this worker configuration. Without it a start takes any free one: 'dot-bridge cloud worker' or a numbered one.` |
 | `--allow-adoption` | `optional` | `Let a local stdio session take ownership with env_start(adopt_worker=HANDLE).` |
 | `--proxy` | `optional` | `Install guest shell proxy and trusted CA settings.` |
 
@@ -3406,8 +3406,8 @@ dot_bridge cloudenv pool update --dry-run
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--timeout TIMEOUT` | `optional, default 1800.0` | `Maximum seconds for configuration and publication.` |
-| `[NAME ...]` | `optional` | `Only these. Without a name, those that this profile made or selected.` |
-| `--all` | `optional` | `Every numbered configuration that you own, also those of other profiles and computers.` |
+| `[NAME ...]` | `optional` | `Only these. Without a name, every one with an older setup and no draft.` |
+| `--yes` | `optional` | `Update without a question.` |
 | `--dry-run` | `optional` | `Show what the update would do. Change nothing.` |
 
 ### cloudenv delete
@@ -6382,17 +6382,7 @@ Plan for persistent configurations. Stop their machines before removal.
 Contention never adds configurations automatically.
 
 Numbered worker configurations are named 'dot-bridge vm-pool N'. Each adds a draft slot.
-`env start --draft` takes 'dot-bridge cloud worker', or a numbered one that this profile made or selected. The others
-of the account can belong to machines of other people. Only `env start --draft --config-name NAME` takes one of them.
-Provisioning reports tool availability for pip, pytest,
-cmake, node and uv as booleans.
-
-Use expect_input on a spawn or assignment to request a first-turn question. Answer via agent_send.
-For managed questions, spawn workers separately. A managed batch with multiple assignments rejects expect_input.
-Ordinary text never triggers a control action. Workspace execution requires a dynamic tool call.
-
-Use single-link rooted inputs. Verify legacy ownership before adoption. Check registry_incomplete on list and wait:
-it means some worker records could not be read, registry_note counts them, and the files are kept for recovery.
+`env start --draft` takes any free worker configuration, numbered ones included. `--config-name NAME` takes that one.
 The bridge silently skips records without an owner principal and records owned by another principal.
 For check_delivery, inspect the original submission before retrying. Fleet keeps unresolved briefs and reports
 teardown_error when cleanup fails.
@@ -6967,7 +6957,6 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/claude-settings-{digest}.json` | `Setup and client` | `claude` | `Original Claude settings and managed fields` |
 | `D/cloud-config.lock` | `Workers and cloud` | `cloud_worker_env` | `Publication lock` |
 | `D/cloud-cooldown.json` | `Workers and cloud` | `container_lock` | `Wait estimate` |
-| `D/cloud-pool.json` | `Workers and cloud` | `cloud_worker_env` | `Numbered configurations that this profile made` |
 | `D/cloud-readiness.json` | `Workers and cloud` | `capability_cache` | `Last known configuration readiness` |
 | `D/cloud-snapshot.pending` | `Workers and cloud` | `cloud_worker_env` | `Build marker` |
 | `D/cloud-snapshot.{sha16}.pending` | `Workers and cloud` | `cloud_worker_env` | `Build marker of a compute or numbered configuration (one per name; recovered by the timer and env gc)` |
