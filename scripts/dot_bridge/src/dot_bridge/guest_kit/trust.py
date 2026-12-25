@@ -141,6 +141,44 @@ def install(path, data):
     return True
 
 
+# The guest's link ends at the router outside. When the router starts again, the kernel's driver only says that the
+# other end is gone, and stays without a network until the link goes down and up. Nothing is done while it is there.
+LINK_PROGRAM = b"""#!/bin/bash
+link=eth0 gate=192.168.127.1
+exec 3< <(exec dmesg --follow-new --notime)
+while :; do
+  : 2>/dev/null > "/dev/udp/$gate/9"  # Something has to be sent before the driver notices.
+  while read -r -t 5 line <&3; do
+    case $line in *"$link: sendmmsg err=-32"*) ;; *) continue ;; esac
+    ip link set "$link" down
+    until ip link set "$link" up; do sleep 1; done
+    while read -r -t 1 line <&3; do :; done  # Said about the old end.
+  done
+  [ $? -gt 128 ] || exit 1  # Not the time limit: dmesg ended.
+done
+"""
+LINK_UNIT = b"""[Unit]
+Description=Connect the network link again after the router outside was started again
+[Service]
+ExecStart=/bin/bash /usr/local/lib/dot-bridge-link
+Restart=always
+RestartSec=5
+[Install]
+WantedBy=multi-user.target
+"""
+
+
+def follow_router(engine):
+    """Installed once, or when it changed. After that it belongs to the guest's user, who may disable it."""
+    if engine == "qemu":
+        return
+    program = install(Path("/usr/local/lib/dot-bridge-link"), LINK_PROGRAM)
+    if install(Path("/etc/systemd/system/dot-bridge-link.service"), LINK_UNIT) or program:
+        subprocess.run(["systemctl", "daemon-reload"], check=False)
+        subprocess.run(["systemctl", "enable", "dot-bridge-link.service"], check=False)
+        subprocess.run(["systemctl", "restart", "dot-bridge-link.service"], check=False)
+
+
 def disk_for(engine):
     return {"qemu": "vda", "inproc": "ubda", "smp": "ubda", "one": "ubda"}.get(engine)
 
@@ -183,6 +221,7 @@ def main():
     if changed or first:
         subprocess.run(["/usr/sbin/sshd", "-t"], check=first)
         subprocess.run(["systemctl", "reload", "ssh"], check=first)
+    follow_router(engine)
     bundle = Path(BUNDLE)
     if digests(target) != {fingerprint} or fingerprint not in digests(bundle):
         pem = anchor(sys.stdin.buffer.read(), fingerprint)

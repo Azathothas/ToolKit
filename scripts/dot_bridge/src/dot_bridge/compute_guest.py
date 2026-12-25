@@ -375,7 +375,18 @@ def direct(manager, row, argv, **kwargs):
     return reply
 
 
-def seen(manager, worker, row, action="ident", *options):
+def router_only(listener, observed):
+    """Only the router started again, under the same life of the guest. `seen` compared its name, machine and host key,
+    and the kit proved the program, the mount and the listener of the new router."""
+    return bool(listener.get("life")) and all(listener.get(k) == observed.get(k) for k in ("life", "port"))
+
+
+def follow(member, observed):
+    """The listener of the same guest behind its new router. Nothing else about the lease changed."""
+    member["ssh"] = {**member["ssh"], **{k: observed[k] for k in ("pid", "birth")}}
+
+
+def seen(manager, worker, row, action="ident", *options, **environment):
     from .compute_session import Replaced
 
     data = control(manager, worker, row, action, *options)
@@ -449,7 +460,7 @@ def setup(manager, worker, row, platform_key):
         "Guest identity changed during admission.",
     )
     compute_keys.pin(manager.home, worker, worker, data["host_key"])
-    listener = {k: data[k] for k in ("port", "pid", "birth", "boot_id", "host_key")}
+    listener = {k: data[k] for k in ("port", "pid", "birth", "boot_id", "host_key", "life") if k in data}
     listener["client_pin"] = compute_keys.fingerprint(compute_keys.identity(manager.home, worker))
     previous = member.get("ssh") or {}
     if all(previous.get(k) == v for k, v in listener.items()) and "origin" in previous:

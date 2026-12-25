@@ -195,7 +195,8 @@ def identity(manager, row, worker=None):
         observed = compute_guest.seen(manager, worker, row)
         expected = row["compute"].get("ssh") or {}
         require(
-            all(expected.get(k, observed[k]) == observed[k] for k in ("pid", "birth", "port")),
+            all(expected.get(k, observed[k]) == observed[k] for k in ("pid", "birth", "port"))
+            or compute_guest.router_only(expected, observed),
             "Guest router restarted. Resume admission to certify its new listener.",
         )
         return observed

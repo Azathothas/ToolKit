@@ -1,6 +1,7 @@
 """Manage one UML guest inside a lease-confined mount and PID namespace."""
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -948,6 +949,9 @@ def main(*, receipt=False):
             import endpoint
 
             result.update(endpoint.router(root, verify.read_pins()))
+            # Which life of the guest this is: the installer notes its start. A new router alone does not change it.
+            with contextlib.suppress(OSError):
+                result["life"] = (root / "vm/life").read_text().strip()
             if not receipt:
                 import base64
                 import hashlib

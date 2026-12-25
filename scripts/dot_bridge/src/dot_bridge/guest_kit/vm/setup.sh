@@ -314,7 +314,7 @@ watch() {                                                           # in the bac
 }
 
 answers() { timeout 12 bash -c "exec 3<>/dev/tcp/$loopback/$(conf ssh_port) && read -r -n 4 -t 10 -u 3 b && [ \"\$b\" = SSH- ]" 2>/dev/null; }      # the banner of sshd: the network program takes the connection for a dead machine, too
-SILENT=120 FIRST=300 DISK=600 LOOK=5                                  # seconds: without a sign of life; before the first one; for a machine that waits for the disk; between two looks
+SILENT=120 FIRST=300 DISK=600 LOOK=5 JOIN=60                          # seconds: without a sign of life; before the first one; for a machine that waits for the disk; between two looks; for a guest to find its new network program
 # What the host threads of the machine do, and how its lives end. `disk`: does one of them wait for the disk of the runtime? `record FILE WHY`: what every
 # one of them does, and what the console and the network program said last. `end WHY EXIT|lost BEGUN EVIDENCE`: one line in ends.jsonl. All of it is bounded.
 lives() {
@@ -378,7 +378,8 @@ guard() {                                                           # PID: stays
   finish() { echo "$1" > "$R"/why; echo "$(date -u +%FT%TZ) $1: it is started again"; lives record "$W/ends/$(date -u +%Y%m%dT%H%M%SZ).txt" "$1" || true; kill -"$2" "$p" 2>/dev/null || true; }
   while sleep "$LOOK" && [ -d "/proc/$p" ]; do
     if grep -qa "Kernel panic - not syncing" "$R"/console; then sleep "$LOOK"; finish "the guest kernel panicked" KILL; return 0; fi
-    if [ ! -d "/proc/$net" ] && [ ! -e "$R"/stop ]; then              # nothing comes back without it: the kernel powers off in order on a TERM
+    if [ ! -d "/proc/$net" ] && [ ! -e "$R"/stop ]; then              # without it the kernel powers off in order on a TERM
+      if rejoin "$p"; then net=$(cat "$R"/passt.pid); continue; fi; [ ! -e "$R"/stop ] || return 0
       finish "the network program ended" TERM; for _ in $(seq 60); do [ -d "/proc/$p" ] || return 0; sleep 1; done; kill -KILL "$p" 2>/dev/null || true; return 0
     fi
     if last=$(stat -c %Y "$W"/seed/rw/alive 2>/dev/null); then limit=$SILENT; else last=$begun limit=$FIRST; fi
@@ -415,21 +416,35 @@ decoys() {                                                          # dot-bridge
 guarded() { [ "$(pgrep -cf '^dot-bridge-guest-decoy')" = 2 ]; }
 decoy_start() { pkill -f "^bash $CMD _decoys " 2>/dev/null || true; setsid nohup "$CMD" _decoys "$1" >> "$LOG" 2>&1 < /dev/null 9>&- & }
 
-machine() {                                                         # one life of it; its end in $R/end
-  rm -f "$R"/end "$R"/net.sock "$R"/passt.pid "$R"/linux.pid "$R"/why "$R"/router "$R"/podnet-ready.json "$R"/podnet-wait; : > "$R"/console; own "$R"/console
-  local e t rc=0 how=(--seqpacket); e=$(engine); [ "$e" != qemu ] || how=()
+network() {                                                         # starts the network program and waits until it serves. Only the supervisor calls it: two of them delete each other's socket
+  local t rc=0 how=(--seqpacket); [ "$(engine)" != qemu ] || how=()
+  rm -f "$R"/net.sock "$R"/passt.pid "$R"/router "$R"/podnet-ready.json "$R"/podnet-wait
   # shellcheck disable=SC2046
   ( user "$W"/bin/passt -f -s "$R"/net.sock "${how[@]}" --no-namespaces --fence -4 -a "$guest_prefix.2" -n "$netmask" -g "$guest_prefix.1" --no-map-gw --no-dhcp \
       --dns-forward "$guest_prefix.1" -m "$(conf mtu)" -t "$loopback/$(conf ssh_port):22" -u 41641 $(conf forward) -q ) > "$R"/network.log 2>&1 &
   echo $! > "$R"/passt.pid; t=$SECONDS
   # podnet.py makes podnet-wait when its router tells in podnet-ready.json that every network and port is up. A start without that takes away podnet-trial.
   until [ -S "$R"/net.sock ] && { [ ! -e "$R"/podnet-wait ] || [ -s "$R"/podnet-ready.json ]; }; do
-    if [ -e "$R"/stop ]; then kill -KILL "$(cat "$R"/passt.pid)" 2>/dev/null || true; wait "$(cat "$R"/passt.pid)" 2>/dev/null || true; return 0; fi      # stop() ends only a program of bin/passt, and podnet is another one
+    if [ -e "$R"/stop ]; then kill -KILL "$(cat "$R"/passt.pid)" 2>/dev/null || true; wait "$(cat "$R"/passt.pid)" 2>/dev/null || true; return 1; fi      # stop() ends only a program of bin/passt, and podnet is another one
     if [ ! -d "/proc/$(cat "$R"/passt.pid)" ] || [ $((SECONDS - t)) -ge 75 ]; then
       kill -KILL "$(cat "$R"/passt.pid)" 2>/dev/null || true; wait "$(cat "$R"/passt.pid)" 2>/dev/null || rc=$?
       echo "the network program did not start (exit $rc): $(grep -av '^[[:space:]]*$' "$R"/network.log | tail -n 1 | scrub_console | cut -c1-300)" | tee "$R"/why > "$R"/router; cat "$R"/router; return 1
     fi; sleep 0.05
   done; rm -f "$R"/podnet-trial
+}
+rejoin() {                                                          # PID: the network program ended under a guest that runs. It is started alone, and the guest connects its link again (trust.py)
+  [ "$(engine)" != qemu ] && [ $((SECONDS - ${rejoined:--600})) -ge 60 ] || return 1      # one that dies again at once, or a guest that cannot follow: as before, both start again
+  rejoined=$SECONDS; echo "$(date -u +%FT%TZ) the network program ended: it is started again, and the guest goes on"
+  lives record "$W/ends/$(date -u +%Y%m%dT%H%M%SZ).txt" "the network program ended" || true
+  network || return 1
+  until answers; do [ -d "/proc/$1" ] && [ ! -e "$R"/stop ] && [ $((SECONDS - rejoined)) -lt "$JOIN" ] || return 1; sleep "$LOOK"; done
+  echo "$(date -u +%FT%TZ) the guest has its network again after $((SECONDS - rejoined)) s"
+}
+
+machine() {                                                         # one life of it; its end in $R/end
+  rm -f "$R"/end "$R"/linux.pid "$R"/why; : > "$R"/console; own "$R"/console
+  local e rc=0; e=$(engine)
+  network || { rc=$?; [ -e "$R"/stop ] && return 0; return $rc; }
   cd "$R"
   local a=50 c d
   # shellcheck disable=SC2046,SC2054,SC2206  # words of the kernel's command line; QEMU's options have commas
@@ -450,8 +465,9 @@ machine() {                                                         # one life o
   rc=0; wait "$p" || rc=$?
   if [ -s "$R"/why ]; then wait $w 2>/dev/null || true
   elif [ ! -e "$R"/stop ] && [ ! -s "$W"/seed/rw/end ]; then lives record "$W/ends/$(date -u +%Y%m%dT%H%M%SZ).txt" "an unexpected end, exit $rc" || true; fi      # before what is left of it is ended
-  kill $w 2>/dev/null || true; pkill -KILL -u "$U" -f "^$W/bin/linux " 2>/dev/null || true
-  kill "$(cat "$R"/passt.pid)" 2>/dev/null || true; wait "$(cat "$R"/passt.pid)" 2>/dev/null || true      # these only: watch() never ends
+  kill $w 2>/dev/null || true; wait $w 2>/dev/null || true; pkill -KILL -u "$U" -f "^$W/bin/linux " 2>/dev/null || true
+  p=$(cat "$R"/passt.pid); kill "$p" 2>/dev/null || true; wait "$p" 2>/dev/null || true      # these only: watch() never ends
+  for _ in $(seq 50); do [ -d "/proc/$p" ] || break; sleep 0.1; done      # one that guard() started is no child of this shell. The next life needs its port
   return $rc
 }
 ended() { local f; f=$(find "$W"/ends -name '*.txt' -newer "$W"/life 2>/dev/null | sort | tail -n 1) || true; lives end "$1" "$2" "$3" "$f" || true; rm -f "$W"/life; }
@@ -493,6 +509,8 @@ stop() {                                                            # as the pow
     sleep 0.5
   done
   local p; for p in linux passt; do ! alive $p >/dev/null || kill -KILL "$(alive $p)" 2>/dev/null || true; done
+  # podnet is not a program of bin/, and without its supervisor nothing else ends it. Its environment names this machine.
+  ! p=$(cat "$R"/passt.pid 2>/dev/null) || ! tr '\0' '\n' 2>/dev/null < "/proc/$p/environ" | grep -qxF "DOT_BRIDGE_GUEST_HOME=$W" || kill -KILL "$p" 2>/dev/null || true
   pkill -KILL -u "$U" -f "^$W/bin/linux " 2>/dev/null || true
   for _ in $(seq 40); do [ -n "$(super)" ] || break; sleep 0.25; done
   ! p=$(super) || kill -KILL "$p" 2>/dev/null || true

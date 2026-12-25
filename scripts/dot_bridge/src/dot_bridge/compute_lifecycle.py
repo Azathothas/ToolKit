@@ -654,6 +654,9 @@ def maintain(manager, worker, row, *, now=None):
                     with long_work():  # A guest that is down boots in this call.
                         observed = compute_guest.seen(manager, worker, row, "up")
                     listener = member.get("ssh") or {}
+                    if not member.get("guest_repair_pending") and compute_guest.router_only(listener, observed):
+                        compute_guest.follow(member, observed)
+                        listener = member["ssh"]
                     if member.get("guest_repair_pending") or any(
                         observed.get(k) != listener.get(k) for k in ("pid", "birth", "port")
                     ):

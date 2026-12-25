@@ -2029,6 +2029,9 @@ router starts without it. Set DOT_BRIDGE_GUEST_PODNET_VIA=warp before a first bo
 public certificates. Behind a TLS-intercepting proxy, podnet carries WARP through its relay. A state directory of
 its own keeps the WARP device across guest restarts. When the WARP route fails to start or loses egress, the guest
 moves to `via: out`, then to passt. Startup or egress failure of `via: out` selects passt automatically.
+When the router ends, its supervisor starts it again alone. A small service in the guest, dot-bridge-link, connects
+the network link to it, and programs in the guest go on. Connections through the router end. If the guest has no
+network after 60 s, or the router ends again within 60 s, the guest and the router both start again.
 The guest-up reply lists each skipped route and its cause under `fallback`. Use `--net passt` to select passt directly
 or `--plain` for the container.
 The default persistent enrollment requires a configured OAuth file and a confirmed tagged node before READY.

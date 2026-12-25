@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -18,7 +19,7 @@ pytestmark = pytest.mark.skipif(
 )
 # What runs in place of the two programs. `sleep` is copied to bin/linux, so /proc/PID/exe names the guest's kernel.
 STANDINS = """
-SILENT=2 FIRST=3 DISK=8 LOOK=0.2
+SILENT=2 FIRST=3 DISK=8 LOOK=0.2 JOIN=2
 decoy_start() { :; }
 gssh() { false; }
 answers() { [ -e "$W"/answers ]; }
@@ -141,6 +142,59 @@ def test_a_dead_network_program_ends_the_life_in_order(vm):
     body = '\n(sleep 2; kill "$(cat "$R"/passt.pid)") &\nmachine || rc=$?; echo "rc $rc"; cat "$R"/why\n'
     code, said = bash(vm, body, timeout=25)
     assert code == 0 and "rc 143" in said and "the network program ended" in said, said
+
+
+def test_a_new_router_alone_brings_the_guest_back(vm):
+    """The router dies under a guest that runs. Only the supervisor starts it again, once, and the guest goes on."""
+    (vm / "answers").touch()
+    (vm / "router").write_text('echo $$ >> "$DOT_BRIDGE_GUEST_HOME"/run/routers\n' + ROUTER)
+    body = """
+touch "$W"/seed/rw/alive; (while sleep 0.5; do touch "$W"/seed/rw/alive; done) &
+(sleep 2; kill -KILL "$(cat "$R"/passt.pid)"; sleep 3
+ cat "$R"/linux.pid > "$W"/still; ls -d /proc/$(cat "$R"/passt.pid) > "$W"/router-runs
+ sleep 1; touch "$R"/stop; kill -KILL "$(cat "$R"/linux.pid)") &
+machine || true
+for p in $(cat "$R"/routers); do [ ! -d /proc/$p ] || echo "left $p"; done
+"""
+    code, said = bash(vm, body, timeout=30)
+    assert code == 0 and "it is started again, and the guest goes on" in said and "has its network again" in said, said
+    assert len((vm / "run/routers").read_text().split()) == 2 and "left" not in said
+    assert (vm / "still").read_text().strip() and (vm / "router-runs").read_text().strip()
+    assert not (vm / "ends.jsonl").exists()
+
+
+def test_a_router_that_dies_again_at_once_ends_the_guest_in_order(vm):
+    (vm / "answers").touch()
+    body = """
+(sleep 2; kill -KILL "$(cat "$R"/passt.pid)"; sleep 3; kill -KILL "$(cat "$R"/passt.pid)") &
+machine || rc=$?; echo "rc $rc"; cat "$R"/why
+"""
+    code, said = bash(vm, body, timeout=30)
+    assert code == 0 and "rc 143" in said and said.rstrip().endswith("the network program ended"), said
+
+
+def test_stop_ends_the_kernel_and_the_router_of_a_killed_supervisor(vm):
+    standins = STANDINS.replace("gssh() { false; }", 'gssh() { kill -KILL "$(cat "$W"/run/linux.pid)"; }')
+    body = """
+answers() { true; }; watch() { :; }; enough() { :; }
+run & s=$!
+until [ -s "$R"/linux.pid ]; do sleep 0.1; done; sleep 0.5
+all="$(cat "$R"/linux.pid) $(cat "$R"/passt.pid)"
+kill -KILL $s
+stop; sleep 0.5
+for p in $all; do [ ! -d /proc/$p ] || echo "left $p"; done
+"""
+    code, said = bash(vm, body, timeout=60, standins=standins)
+    assert code == 0 and "stopped" in said and "left" not in said, said
+
+
+def test_the_kernel_gets_the_arguments_of_the_kit(vm):
+    """uml_patch=0 until the pinned kernel is repaired: from the kit through the installer's settings to the kernel."""
+    (vm / "conf").write_text((vm / "conf").read_text().replace("extra=", "extra=" + guest_up.KERNEL_ARGUMENTS))
+    standins = STANDINS.replace('exec "$W"/bin/linux 300', 'echo "$@" > "$W"/kernel; exec "$W"/bin/linux 300')
+    code, said = bash(vm, "\nmachine || true\n", timeout=25, standins=standins)
+    assert code == 0, said
+    assert guest_up.KERNEL_ARGUMENTS in (vm / "kernel").read_text().split()
 
 
 def test_a_router_that_does_not_start_is_named_and_is_no_fault_of_the_kernel(vm):
@@ -271,9 +325,64 @@ def test_last_end_tolerates_a_missing_or_damaged_record(tmp_path):
 NEEDED = ("zstd", "setpriv", "ssh-keygen", "pgrep")
 
 
+# Ends every process of one test folder: by its program, its folder or the machine that its environment names. It runs
+# in a session of its own and waits for the end of its stdin, so it also works when the test run itself is killed.
+SWEEP = """
+import os, signal, sys, time
+home = sys.argv[1]
+sys.stdin.read()
+def ours(pid):
+    proc = f"/proc/{pid}/"
+    try:
+        places = [os.readlink(proc + name) for name in ("exe", "cwd")]
+        named = open(proc + "environ", "rb").read().split(bytes(1))
+    except OSError:
+        return False
+    return any(place.startswith(home + "/") for place in places) or os.fsencode("DOT_BRIDGE_GUEST_HOME=" + home) in [
+        entry[: len(home) + 22] for entry in named]
+for _ in range(20):
+    found = [int(p) for p in os.listdir("/proc") if p.isdigit() and int(p) != os.getpid() and ours(p)]
+    if not found: break
+    for pid in found:
+        try: os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError: pass
+    time.sleep(0.1)
+"""
+
+
+@pytest.fixture
+def swept(tmp_path):
+    argv = [sys.executable, "-c", SWEEP, str(tmp_path)]
+    sweeper = subprocess.Popen(argv, stdin=subprocess.PIPE, cwd="/", start_new_session=True)
+    yield tmp_path
+    sweeper.stdin.close()
+    sweeper.wait(timeout=20)
+
+
+def test_the_sweep_ends_the_programs_of_a_killed_test_run(tmp_path):
+    (tmp_path / "bin").mkdir()
+    shutil.copy(shutil.which("sleep"), tmp_path / "bin/linux")
+    run = f"""
+import subprocess, sys
+sweeper = [sys.executable, "-c", {SWEEP!r}, {str(tmp_path)!r}]
+subprocess.Popen(sweeper, stdin=subprocess.PIPE, cwd="/", start_new_session=True)
+kernel = subprocess.Popen([{str(tmp_path / "bin/linux")!r}, "300"], cwd="/", start_new_session=True)
+print(kernel.pid, flush=True)
+import time; time.sleep(300)
+"""
+    with subprocess.Popen([sys.executable, "-c", run], stdout=subprocess.PIPE, text=True, cwd="/") as cut:
+        kernel = int(cut.stdout.readline())
+        cut.kill()
+    until = time.monotonic() + 10
+    while os.path.exists(f"/proc/{kernel}") and " Z " not in Path(f"/proc/{kernel}/stat").read_text():
+        assert time.monotonic() < until, "the machine outlives the test run"
+        time.sleep(0.1)
+
+
 @pytest.mark.skipif(not all(map(shutil.which, NEEDED)), reason="needs " + ", ".join(NEEDED))
-def test_the_installer_starts_restarts_and_stops_a_machine(tmp_path):
+def test_the_installer_starts_restarts_and_stops_a_machine(swept):
     """The whole installer. The guest's kernel is a copy of bash: its first word, `mem=...`, is a script in run/."""
+    tmp_path = swept
     import hashlib
 
     kit, tools = tmp_path / "kit", tmp_path / "tools"
