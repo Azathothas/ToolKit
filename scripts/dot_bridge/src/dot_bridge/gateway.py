@@ -1512,7 +1512,13 @@ def _recorded_start(root: Path, record: dict[str, Any]) -> float | None:
         started = proc.create_time()
         args = proc.cmdline()
         if args[1:8] == [
-            "-P", "-m", "dot_bridge.gateway", "--codex-home", str(root.parent), "--instance", record["instance"]
+            "-P",
+            "-m",
+            "dot_bridge.gateway",
+            "--codex-home",
+            str(root.parent),
+            "--instance",
+            record["instance"],
         ]:
             return started
     except (OSError, psutil.Error):
