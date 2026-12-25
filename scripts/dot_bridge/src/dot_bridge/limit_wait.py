@@ -154,10 +154,11 @@ class LimitWaits:
                 self._probe(homes[home])
                 states[home] = dot_limits.member_evidence(home)
         # A test that ended without evidence leaves the account due. The first request then decides.
+        # An account without a login has an empty state. It takes no request.
         ready = {
             home
             for home, state in states.items()
-            if usable(state) or state.get("probe_due") and self._tested.get(home) == state["retry_after"]
+            if state and (usable(state) or state.get("probe_due") and self._tested.get(home) == state["retry_after"])
         }
         due = [s["retry_after"] for home, s in states.items() if home not in ready and s.get("retry_after")]
         now = time.monotonic()

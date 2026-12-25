@@ -655,10 +655,15 @@ def test_pool_waits_only_when_all_accounts_are_limited(h, clock, monkeypatch, tm
 
 def test_signed_out_pool_member_does_not_end_the_wait_of_the_others(h, clock, monkeypatch, tmp_path):
     from dot_bridge.errors import AuthError
+    from dot_bridge.pool import DotPool
 
     limited, served = pooled(h, monkeypatch, tmp_path)
     limited["b"] = True
     (tmp_path / "a" / "auth.json").unlink()
+    signed_out = h.dispatcher._get_clients(Mock(codex_home=tmp_path / "a"))
+    signed_out.backend.list_dots.side_effect = AuthError("signed out")
+    dispatch, calls = DotPool.dispatch, []
+    monkeypatch.setattr(DotPool, "dispatch", lambda *a, **k: calls.append(1) or dispatch(*a, **k))
     build = h.config["worker_pool_factory"]
 
     def factory(ctx, bundle):
@@ -674,9 +679,13 @@ def test_signed_out_pool_member_does_not_end_the_wait_of_the_others(h, clock, mo
     with clients(h) as pool:
         reply = pool.submit(h.post, PATH, CAP["body"], person(2))
         held(h, reply)
+        # The signed-out member is no reason to try the request again.
+        time.sleep(1)
+        assert len(calls) == 2 and waits(h)["waiting"] == 1
         limited["b"] = False
         clock.return_value = START + 620
         assert completed(reply.result(15))["output_text"] == "DONE"
+    assert len(calls) == 3
     assert [s for s in served if s[1] == "turn"][-1] == ("b", "turn", False) and {s[0] for s in served} == {"b"}
 
 
