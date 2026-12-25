@@ -1892,7 +1892,7 @@ def launch(manager, args):
             if kept is not None:
                 request["keep"] = kept
             if group is not None:
-                request["group"] = group
+                request["group"] = {"name": group, "since": time.time(), "by": getattr(args, "group_by", None)}
             network = request.get("guest_options", {}).get("net")
             if asked(manager.home, getattr(args, "direct_tailnet", False), network):
                 request["direct_tailnet"] = True

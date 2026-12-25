@@ -47,8 +47,9 @@ spec,top=json.load(sys.stdin),Path.home()/".local/state/dot-bridge-group"
 top.mkdir(parents=True,exist_ok=True)
 top.chmod(0o700)
 for name,text in spec.pop("programs").items():
-    (top/(name+".new")).write_text(text)
-    os.replace(top/(name+".new"),top/name)
+    new=top/f"{name}.{os.getpid()}"  # Two lists can come at the same time.
+    new.write_text(text)
+    os.replace(new,top/name)
 sys.path.append(str(top))
 import group_door
 group_door.main("apply",spec)
@@ -235,21 +236,21 @@ def checked(said):
     return keys, pair, why
 
 
-def heard(manager, worker, said, name, **told):
-    """Store what a machine said about itself. If it has left meanwhile, a late list must not bring it back."""
+def heard(manager, worker, said, name, number=None, **told):
+    """Store what a machine said about itself. If it has left meanwhile, a late list must not bring it back. If it got a
+    later list meanwhile, `told` is not what it has."""
     keys, pair, why = checked(json.loads(said))
-    data = json.dumps(pair).encode()
-    with compute_keys.directory(manager.home, worker) as folder, folder.stage(PAIR, data, overwrite=True) as staged:
-        staged[0]()
-    left = []
+    data, left = json.dumps(pair).encode(), []
 
     def store(member):
         note = member.get("group") or {}
         if note.get("name") != name or note.get("leaving"):
             left.append(worker)
             return
+        with compute_keys.directory(manager.home, worker) as folder, folder.stage(PAIR, data, overwrite=True) as staged:
+            staged[0]()
         facts = {**keys, "pair": pair["name"], "expires": pair["expires"], "why": why, "at": time.time()}
-        note.update(facts, failed=None, **told)
+        note.update(facts, failed=None, **(told if note.get("revision") == number else {}))
 
     row = edit(manager, worker, store)
     if left:
@@ -274,9 +275,13 @@ def sync(manager, worker):
     note, label = row["compute"]["group"], label_of(worker, row)
     spec, crew = list_for(manager.home, label, note, crew)
     said = send(manager, worker, row, spec)
-    require("older" not in json.loads(said), "The lease has a newer list already.")
+    if "older" in json.loads(said):  # Fine if another command or timer brought a later list in the meantime.
+        row = manager.record(worker)
+        later = (row["compute"].get("group") or {}).get("revision", 0) > spec["revision"]
+        require(later, "The lease has a newer list already.")
+        return row
     others = sorted(set(crew) - {label})
-    return heard(manager, worker, said, note["name"], told=digest(crew), others=others)
+    return heard(manager, worker, said, note["name"], spec["revision"], told=digest(crew), others=others)
 
 
 def look(manager, worker):
@@ -396,6 +401,7 @@ def alone(member):
 
 def enter(manager, worker, name):
     """The entry in the record of a lease that runs."""
+    foreign = []
 
     def store(member):
         alone(member)
@@ -406,9 +412,16 @@ def enter(manager, worker, name):
                 code="lease_group_other",
             )
         free_label(manager.home, name, label_of(worker, {"compute": member}), worker)
+        if old.get("by") and any(note["since"] < old["since"] for note in strangers(manager.home, name, old["by"])):
+            member.pop("group")
+            foreign.append(name)
+            return
         member["group"] = {"since": time.time(), **old, "name": name, "leaving": False, "failed": None}
 
-    return edit(manager, worker, store)
+    row = edit(manager, worker, store)
+    if foreign:
+        raise not_yours(name)
+    return row
 
 
 def free_label(home, name, label, worker=None):
@@ -511,16 +524,34 @@ def arrive(manager, worker, name, say, out):
     out.update(group=view(manager.record(worker)["compute"]), advice=[*(out.get("advice") or ()), detail])
 
 
-def only_own(manager, name, handles):
-    """An agent's session must not come to the machines of another session by the name of their group."""
-    if any(
-        one["place"] != manager.home or one["worker"] not in handles for one in members(manager.home, name)[0].values()
-    ):
-        raise BridgeError(
-            f"The group {name} has leases that this session does not manage. Choose another name, or let the user "
-            f"run dot_bridge compute group NAME --join {name}.",
-            code="lease_group_foreign",
-        )
+def strangers(home, name, by, handles=()):
+    """The entries of leases in this group, or on their way into it, that another session started. Without `handles`
+    only those that a session asked for: what the user does meanwhile is the user's decision."""
+    return [
+        note
+        for place, worker, row in leases(home)[0]
+        if (note := row["compute"].get("group") or {}).get("name") == name
+        and note.get("by") != by
+        and (handles != () or note.get("by"))
+        and not (place == home and worker in handles)
+        and row.get("state") in ("starting", "running")
+        and not grant_ended(row)
+    ]
+
+
+def not_yours(name):
+    return BridgeError(
+        f"The group {name} has leases that this session does not manage. Choose another name, or let the user "
+        f"run dot_bridge compute group NAME --join {name}.",
+        code="lease_group_foreign",
+    )
+
+
+def only_own(manager, name, handles, by):
+    """An agent's session must not come to the machines of another session by the name of their group. Two that start
+    at the same time see each other when they join (`enter`), and the first one has the name."""
+    if strangers(manager.home, name, by, handles):
+        raise not_yours(name)
 
 
 def listing(home):

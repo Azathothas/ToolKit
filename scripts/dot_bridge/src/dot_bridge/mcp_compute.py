@@ -18,6 +18,7 @@ the name it gave is resolved once, checked, and the action receives that canonic
 explicit field list at every level: no profile paths, command lines, audit rows or errors of other sessions.
 """
 
+import hashlib
 import json
 import shlex
 
@@ -591,7 +592,8 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
         if group := args.get("group"):
             from .compute_group import only_own
 
-            only_own(m, group, visible_leases(dispatcher, ctx))
+            by = hashlib.sha256((http_owner(dispatcher, ctx) or dispatcher._stdio_owner).encode()).hexdigest()[:16]
+            only_own(m, group, visible_leases(dispatcher, ctx), by)
         tailnet = {"persistent": True, "ephemeral": False}.get(args.get("tailnet"))
         report, code = compute_calls.up(
             m,
@@ -609,6 +611,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
             output=args.get("outputs"),
             route=args.get("route"),
             group=group,
+            group_by=by if group else None,
         )
         if report.get("reason") in ("compute_slot_held", "compute_name_taken"):
             scope_slot_refusal(dispatcher, ctx, m, report)

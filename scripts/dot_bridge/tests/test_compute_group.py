@@ -345,7 +345,7 @@ def test_a_new_lease_asks_for_its_group_and_a_taken_name_costs_no_machine(owner,
     (owner.m.home / "config.toml").write_text('[dot_bridge.compute]\ngroup = "blue"\n')
     compute_calls.up(manager, plain=True, name="new")
     compute_calls.up(manager, plain=True, name="new", group="none")
-    assert [asked.get("group") for asked in manager.requests] == ["team", None, "blue", None]
+    assert [asked.get("group", {}).get("name") for asked in manager.requests] == ["team", None, "blue", None]
     owner.member("new")
     out, code = compute_calls.up(manager, plain=True, name="new", group="team")
     assert code == 1 and out["reason"] == "lease_group_name_taken" and len(manager.requests) == 4
@@ -366,16 +366,54 @@ def test_up_takes_a_lease_into_the_group_and_a_failure_costs_no_lease(owner):
 
 def test_a_session_comes_to_no_machine_of_another_one(owner):
     owner.run("group", "dev", "--join", "blue")
-    compute_group.only_own(owner.m, "blue", {HANDLE})
-    compute_group.only_own(owner.m, "new", set())
+    compute_group.only_own(owner.m, "blue", {HANDLE}, "me")
+    compute_group.only_own(owner.m, "new", set(), "me")
     with pytest.raises(BridgeError) as refused:
-        compute_group.only_own(owner.m, "blue", {OTHER})
+        compute_group.only_own(owner.m, "blue", {OTHER}, "me")
     assert refused.value.code == "lease_group_foreign"
     owner.member()
     with pytest.raises(BridgeError):
-        compute_group.only_own(owner.m, "team", {HANDLE})
+        compute_group.only_own(owner.m, "team", {HANDLE}, "me")
     report = lifecycle.projection(owner.m.home, HANDLE, owner.m.record(HANDLE))
     assert mcp_compute.compact(report, 0, http=True)["group"] == {"name": "blue", "state": "ready"}
+
+
+def test_two_sessions_that_start_at_the_same_time_do_not_come_into_one_group(owner):
+    """The machine of the other session is on its way: it has no key yet, so it is in no list."""
+    row = owner.member()
+    row["compute"]["group"] = {"name": "team", "since": time.time(), "by": "somebody"}
+    for state in ("starting", "running"):
+        row["state"] = state
+        with pytest.raises(BridgeError):
+            compute_group.only_own(owner.m, "team", set(), "me")
+        compute_group.only_own(owner.m, "team", set(), "somebody")
+    # Both looked before either was in a record. The first one has the name.
+    for later, code in ((1, 1), (-1, 0)):
+        mine = owner.m.record(HANDLE)
+        mine["compute"]["group"] = {"name": "team", "since": time.time() + later, "by": "me"}
+        owner.m._store(HANDLE, mine)
+        row["compute"]["group"]["since"] = time.time()
+        out, found = owner.run("group", "dev", "--join", "team")
+        assert found == code and (owner.note() is None) == bool(code), out
+        assert not code or out["reason"] == "lease_group_foreign"
+
+
+def test_a_later_list_of_another_command_is_no_failure(owner, monkeypatch):
+    owner.run("group", "dev", "--join", "team")
+    owner.member()
+
+    def later(*args):
+        row = owner.m.record(HANDLE)
+        row["compute"]["group"]["revision"] += 1
+        owner.m._store(HANDLE, row)
+        return json.dumps({"older": 9})
+
+    monkeypatch.setattr(compute_group, "send", later)
+    compute_group.attempt(compute_group.sync, owner.m, HANDLE)
+    assert not owner.note()["failed"]
+    monkeypatch.setattr(compute_group, "send", lambda *args: json.dumps({"older": 9}))
+    with pytest.raises(BridgeError):
+        compute_group.attempt(compute_group.sync, owner.m, HANDLE)
 
 
 def test_the_list_of_the_owner(owner):
