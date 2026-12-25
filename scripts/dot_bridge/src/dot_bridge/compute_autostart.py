@@ -2,9 +2,10 @@
 """The lease timer comes back after a sign-in and after a crash, without a command.
 
 The user's scheduler runs a check at every sign-in and every five minutes (user_scheduler, as for the gateway). The
-check starts the timer if it is missing. The first `compute up` in a terminal registers it and says so first. It is
-removed with the last lease. A user who turned it off is never asked again and never finds it back."""
+check starts the timer if it is missing. The first `compute up` on the command line registers it and says so first. It
+is removed with the last lease. A user who turned it off is never asked again and never finds it back."""
 
+import json
 import os
 import subprocess
 import sys
@@ -18,6 +19,7 @@ from .errors import BridgeError, ValidationError
 from .install_mcp import launcher_command
 
 ON, OFF, NONE = "registered", "off", "not_registered"
+OUTDATED = "outdated"  # Registered by another installation, whose check does nothing here. compute up repairs it.
 LOCK_WAIT_S = 60
 FAILURES = (BridgeError, OSError, ValueError, Timeout)
 
@@ -47,7 +49,14 @@ def state(home):
     """For the reports, from the files of this PC. `compute autostart status` asks the scheduler itself."""
     if mark(home).exists():
         return OFF
-    return ON if receipt(home).exists() else NONE
+    try:
+        saved = json.loads(receipt(home).read_bytes())
+    except FileNotFoundError:
+        return NONE
+    except (OSError, ValueError):
+        return OUTDATED
+    # The check trusts only the command that registered it. Another installation has to register itself.
+    return ON if saved.get("launcher") == str(autostart.installed_command().absolute()) else OUTDATED
 
 
 def leases(home):
@@ -177,7 +186,10 @@ def command(home, action, *, dry_run=False, say=lambda text: None):
     out.update(
         action=action, dry_run=dry_run, autostart=state(home), leases=len(leases(home)), timer_running=alive(home)
     )
-    if out["registered"] or out["autostart"] == OFF:
+    if out["autostart"] == OUTDATED:
+        out["detail"] = "Another installation registered it, so its check does nothing. The next compute up repairs it."
+        out["next"] = hint(home, "enable")
+    elif out["registered"] or out["autostart"] == OFF:
         out["next"] = hint(home, "enable" if out["autostart"] == OFF else "disable")
     elif out["leases"]:
         out["next"] = hint(home, "enable")

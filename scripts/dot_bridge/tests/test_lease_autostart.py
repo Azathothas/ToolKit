@@ -142,6 +142,18 @@ def test_one_command_removes_it_and_one_shows_it(desk, capsys):
     assert out["autostart"] == "not_registered" and "next compute up" in out["detail"] and not desk.entries
 
 
+def test_a_moved_installation_is_told_and_repaired(desk, monkeypatch, capsys):
+    compute_autostart.register(desk.home, desk.say)
+    moved = desk.launcher.with_name("moved.exe")
+    moved.touch()
+    monkeypatch.setattr(autostart, "installed_command", lambda: moved)
+    assert compute_autostart.state(desk.home) == "outdated"
+    assert desk.main("status") == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["autostart"] == "outdated" and "compute up repairs it" in out["detail"] and out["next"]
+    assert compute_autostart.register(desk.home, desk.say) == "registered" == compute_autostart.state(desk.home)
+
+
 def test_the_check_of_the_scheduler_starts_a_missing_timer(desk, monkeypatch, capsys):
     compute_autostart.register(desk.home, desk.say)
     monkeypatch.setattr(maintenance, "spawn", Mock(return_value=object()))

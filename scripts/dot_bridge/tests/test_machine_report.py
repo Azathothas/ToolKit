@@ -11,7 +11,7 @@ from test_compute_draft import HANDLE, lease  # noqa: F401
 from test_lease_locks import live  # noqa: F401
 from test_lease_repair import machine  # noqa: F401
 
-from dot_bridge import cli, compute_guest, mcp_compute, owned_compute
+from dot_bridge import cli, compute_checkpoint, compute_guest, mcp_compute, owned_compute
 from dot_bridge import compute_lifecycle as lifecycle
 from dot_bridge import compute_session as session
 from dot_bridge.errors import BridgeError
@@ -134,6 +134,43 @@ def test_a_dead_relay_of_a_plain_machine_starts_again_without_a_command(machine,
     assert started.call_count == 1 and machine.compute()["machine"]["cpus"] == 8
 
 
+def test_a_relay_that_does_not_start_costs_neither_copies_nor_the_timer(machine, monkeypatch):  # noqa: F811
+    broken = Mock(side_effect=BridgeError("The relay did not start.", code="compute_portal_unavailable"))
+    monkeypatch.setattr(session, "start_portal", broken)
+    copied = Mock(side_effect=lambda *a, **k: {"verified_at": time.time(), "files": 1})
+    monkeypatch.setattr(compute_checkpoint, "copy_outputs", copied)
+    watched(machine.m, monkeypatch, portal=False)
+    row = machine.m.record(HANDLE)
+    row["compute"]["checkpoint"] = {"verified_at": time.time() - 600, "files": 1}  # the next copy is due
+    machine.m._store(HANDLE, row)
+    assert not machine.visit() and copied.called
+    assert broken.call_count == 1 and machine.compute()["machine"]["cpus"] == 8
+    out = listing(machine.m)[1]["compute"]
+    assert "The relay did not start" in out["machine"]["relay_failed"] and "logins fail" in out["warning"]
+    row = machine.m.record(HANDLE)
+    row["compute"]["machine"]["at"] -= 70  # tried again after a minute, not at every visit
+    machine.m._store(HANDLE, row)
+    broken.side_effect = None
+    machine.visit()
+    assert broken.call_count == 2 and "relay_failed" not in machine.compute()["machine"]
+
+
+def test_ls_tells_an_ended_grant_and_the_age_of_the_look(machine, monkeypatch, capsys):  # noqa: F811
+    watched(machine.m, monkeypatch, disk_used_bytes=95 * GB, disk_free_bytes=5 * GB)
+    machine.visit()
+    row = machine.m.record(HANDLE)
+    row["compute"].update(alias="dev", grant=time.time() - 7200)
+    row["compute"]["machine"]["at"] -= 7200
+    row["compute"]["timer"] = {**(row["compute"].get("timer") or {}), "last_tick": time.time() - 7200}
+    machine.m._store(HANDLE, row)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True, raising=False)
+    cli.main(["--codex-home", str(machine.m.home), "compute", "ls", "--offline"])
+    out = capsys.readouterr().out
+    line = out.splitlines()[1]
+    assert line.split()[:2] == ["dev", "expired"] and "2h00m ago" in line and "ended 20" in line, out
+    assert "in 0m" not in line and "was 95 percent full 2h00m ago" in out and "has not looked at it for 2h" in out, out
+
+
 def test_a_restart_is_told_in_one_sentence_with_its_time(machine, monkeypatch):  # noqa: F811
     watched(machine.m, monkeypatch)
     machine.restart("boot-2")
@@ -166,7 +203,7 @@ def test_ls_is_a_table_for_a_person_and_json_for_a_program(machine, monkeypatch,
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True, raising=False)
     cli.main(argv)
     lines = capsys.readouterr().out.splitlines()
-    assert lines[0].split() == ["NAME", "STATE", "SIZE", "DISK", "PROCS", "AGE", "ENDS", "KERNEL", "PROFILE"]
+    assert lines[0].split() == ["NAME", "STATE", "SIZE", "DISK", "PROCS", "SEEN", "AGE", "ENDS", "KERNEL", "PROFILE"]
     assert lines[1].split()[:5] == ["dev", "running", "8v32g100d", "95%", "0%"] and "kept until turned off" in lines[1]
     assert "6.12.8" in lines[1] and any(line.startswith("dev: The disk is 95 percent full") for line in lines)
     cli.main([*argv, "--json"])

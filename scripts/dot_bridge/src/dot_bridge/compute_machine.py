@@ -6,9 +6,12 @@ import re
 import sys
 import time
 
+from .compute_draft import grant_ended, reply_lost
 from .compute_host import PROCESS_LIMIT, PROCESS_WARN_PERCENT
 
 OBSERVE_S = 240
+RELAY_RETRY_S = 60
+STALE_S = 900  # An older observation is told as what it is: the past.
 OBSERVE_TIMEOUT_MS = 20_000
 DISK_WARN_PERCENT = 90
 # One program for a plain machine and for a guest. The process limit of a guest is that of its own kernel. `portal`
@@ -65,8 +68,9 @@ def observe(manager, worker, row):
     from .compute_maintenance import time_for_repair
 
     member = row["compute"]
-    age = time.time() - (member.get("machine") or {}).get("at", 0)
-    if member.get("guest_stopped") or 0 <= age < OBSERVE_S or not time_for_repair():
+    last = member.get("machine") or {}
+    pause = RELAY_RETRY_S if last.get("relay_failed") else OBSERVE_S
+    if member.get("guest_stopped") or 0 <= time.time() - last.get("at", 0) < pause or not time_for_repair():
         return
     try:
         facts = look(manager, row)
@@ -75,13 +79,17 @@ def observe(manager, worker, row):
     if facts is None:
         return
     if not facts.pop("portal") and "guest_options" not in member and (member.get("ssh") or {}).get("origin"):
-        # The relay behind the owner portal ended by itself. A guest has a supervisor for it. If this fails, the next
-        # visit looks again.
+        # The relay behind the owner portal ended by itself. A guest has a supervisor for it. A relay that does not
+        # start costs the logins, never the copies of the outputs or the renewal: it is noted and tried again.
         from .compute_record import step
+        from .compute_repeat import cause_text
         from .compute_session import start_portal
 
         step("starting the relay of the portal again")
-        start_portal(manager, worker, row)
+        try:
+            start_portal(manager, worker, row)
+        except FAILURES as exc:
+            facts["relay_failed"] = cause_text(exc)
     local(manager, worker, row)
     member["machine"] = facts
     manager._store(worker, row)
@@ -111,6 +119,7 @@ def report(member, now):
         "kernel": facts["kernel"],
         "observed_at": utc(facts["at"]),
         "observed_seconds_ago": max(0, int(now - facts["at"])),
+        **({"relay_failed": facts["relay_failed"]} if facts.get("relay_failed") else {}),
     }
 
 
@@ -122,8 +131,16 @@ def warnings(seen):
     if not seen:
         return []
     found = []
+    old = seen["observed_seconds_ago"] > STALE_S
+    if seen.get("relay_failed"):
+        found.append(
+            f"The relay of the portal does not start, so logins fail: {seen['relay_failed']}. The lease timer tries it "
+            "again. compute up --resume checks the lease now."
+        )
     if (seen["disk_used_percent"] or 0) > DISK_WARN_PERCENT:
-        found.append(f"The disk is {seen['disk_used_percent']} percent full. Delete files or save them elsewhere.")
+        when = f"was {seen['disk_used_percent']} percent full {span(seen['observed_seconds_ago'])} ago"
+        disk = when if old else f"is {seen['disk_used_percent']} percent full"
+        found.append(f"The disk {disk}. Delete files or save them elsewhere.")
     if (seen["process_percent"] or 0) >= PROCESS_WARN_PERCENT:
         found.append(
             f"{seen['processes']} of about {seen['process_limit']} processes exist. At the limit the machine starts no "
@@ -160,10 +177,14 @@ def restarts(member):
 def condition(row):
     """One word for the state of a lease, from the stored record."""
     member = row["compute"]
+    if reply_lost(row):
+        return "unconfirmed"
     if row.get("state") != "running":
         return "ending" if row.get("state") == "cleanup_pending" else str(row.get("state") or "unverified")
     if member.get("replaced"):
         return "replaced"
+    if grant_ended(row, 0):
+        return "expired"
     if member.get("stopped_since"):
         return "stopped"
     if member.get("restart") or member.get("guest_repair_pending"):
@@ -175,7 +196,7 @@ def condition(row):
 
 # --- compute ls in a terminal -------------------------------------------------------------------------------
 
-COLUMNS = ("NAME", "STATE", "SIZE", "DISK", "PROCS", "AGE", "ENDS", "KERNEL", "PROFILE")
+COLUMNS = ("NAME", "STATE", "SIZE", "DISK", "PROCS", "SEEN", "AGE", "ENDS", "KERNEL", "PROFILE")
 
 
 def span(seconds):
@@ -194,7 +215,9 @@ def lease_row(row):
         return dash if seen.get(key) is None else f"{seen[key]}%"
 
     ends = dash if lease.get("remaining_seconds") is None else "in " + span(lease["remaining_seconds"])
-    if lease.get("kept_until"):
+    if lease.get("condition") == "expired":
+        ends = "ended " + str(lease.get("service_expires_at"))
+    elif lease.get("kept_until"):
         ends = "kept until " + lease["kept_until"].removeprefix("until ")
     return (
         lease.get("name") or row["name"],
@@ -202,11 +225,21 @@ def lease_row(row):
         seen.get("size") or dash,
         share("disk_used_percent"),
         share("process_percent"),
+        dash if seen.get("observed_seconds_ago") is None else span(seen["observed_seconds_ago"]) + " ago",
         dash if lease.get("age_seconds") is None else span(lease["age_seconds"]),
         ends,
         seen.get("kernel") or dash,
         row.get("profile") or dash,
     )
+
+
+def silent_timer(lease):
+    """A lease that nobody looks after: its facts are old and nothing renews it."""
+    tick = (lease.get("timer") or {}).get("last_tick", 0)
+    if lease.get("condition") not in ("running", "expired", "repairing") or time.time() - tick <= STALE_S:
+        return None
+    since = f"for {span(time.time() - tick)}" if tick else "yet"
+    return f"The lease timer has not looked at it {since}. Any compute up, keep or extend command starts the timer."
 
 
 def table(report):
@@ -220,7 +253,8 @@ def table(report):
         for row in leases:
             lease = row["compute"]
             name = lease.get("name") or row["name"]
-            for text in ((lease.get("restarted") or {}).get("detail"), lease.get("warning"), row.get("reason")):
+            restarted = (lease.get("restarted") or {}).get("detail")
+            for text in (restarted, lease.get("warning"), silent_timer(lease), row.get("reason")):
                 if text:
                     lines.append(f"{name}: {text}")
     else:
