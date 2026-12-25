@@ -544,7 +544,15 @@ After a restart of the machine it reports `interrupted`. Its files stay and `age
 
 One supervisor process keeps the tunnels of all machines. Run `dot_bridge gateway autostart enable` once,
 so that the tunnels come back after sign-in. The gateway runs 16 model turns at once unless you raise `--worker-max`.
+The PC also lets 10 model requests of one machine run at once and 200 start in a minute. More of them wait.
+
 Use `dot_bridge machine remove build1` to revoke the machine's token.
+A copy of this profile cannot use the machines of the first one. Register them anew there with `machine add`.
+
+Machines are for the owner of this profile. Other people reach them only through a shared HTTP server with
+`--enable-destructive-tools`. Their workers run as the same Linux user and can read each other's files.
+Nothing counts the use of each person. Revoking a person's key does not stop a job that already runs.
+So give that access only to people who may have a shell on your machines.
 """
 GUIDES["dot-bridge-operator"] += """
 ## Fleet sessions

@@ -303,7 +303,9 @@ def test_check_reads_the_ssh_server_and_logind_settings(tmp_path, monkeypatch):
     facts = dict(client_alive_interval="0", ends_user_processes=True)
     advice = " ".join(machines._advice(facts))
     assert "ClientAliveInterval 15" in advice and "ClientAliveCountMax 2" in advice and "enable-linger" in advice
-    assert not machines._advice(dict(client_alive_interval="15", ends_user_processes=False))
+    [limits] = machines._advice(dict(client_alive_interval="15", ends_user_processes=False))
+    assert f"{machine_supervisor.MAX_REQUESTS} model requests" in limits
+    assert f"{machine_supervisor.MAX_PER_MINUTE} start in a minute" in limits
 
 
 @linux

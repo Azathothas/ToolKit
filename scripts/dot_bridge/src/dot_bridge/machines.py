@@ -546,7 +546,12 @@ def _problems(name, facts, tunnel, behind=0):
 
 
 def _advice(facts, machines=1, turns=16):
-    out = []
+    from .machine_supervisor import MAX_PER_MINUTE, MAX_REQUESTS
+
+    out = [
+        f"This PC lets {MAX_REQUESTS} model requests of a machine run at once and {MAX_PER_MINUTE} start in a minute. "
+        "More of them wait."
+    ]
     if machines > turns:
         out.append(
             f"The gateway runs {turns} model turns at once and {machines} machines are registered. More turns wait "
@@ -607,6 +612,12 @@ def listing(home):
         tunnel = state.get("tunnels", {}).get(name, dict(state="off" if not state else "starting"))
         shown = {key: row[key] for key in ("host", "ssh_config", "lease", "dir") if row.get(key)}
         rows.append(dict(shown, name=name, tunnel=tunnel, workers=running_on(home, name)))
+    mine = load(home)
+    for name, row in sorted(_read_list(home)["machines"].items()):
+        if name not in mine:
+            rows.append(
+                dict(name=name, host=row.get("host"), tunnel=dict(state="refused"), problem=_foreign(name, row))
+            )
     return dict(machines=rows, supervisor=bool(state))
 
 
@@ -626,12 +637,6 @@ def remove(home, name, *, force=False):
     _change(home, lambda rows, _: rows.pop(name, None))
     return dict(removed=name, token="revoked", files="Worker files stay on the machine.")
 
-    mine = load(home)
-    for name, row in sorted(_read_list(home)["machines"].items()):
-        if name not in mine:
-            rows.append(
-                dict(name=name, host=row.get("host"), tunnel=dict(state="refused"), problem=_foreign(name, row))
-            )
 
 def _text(report):
     lines = [f"{report['name']}: {'ready' if report['ready'] else 'not ready'}"]
