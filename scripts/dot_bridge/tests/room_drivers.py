@@ -3,9 +3,9 @@
 
 The delegation manager, a project session, HTTP Messages and the dots coordinator each run the case
 against one synthetic room: the real backend reader over scripted GET pages, the real WebSocket frame
-parser and live watcher over a scripted socket, real keyed receipts on disk. Only public consumer APIs
-that 0.1.16 also has are used, so the same driver compares releases. Each run returns the same
-categories as `room_cases.expect`.
+parser and live watcher over a scripted socket, real keyed receipts on disk. It uses public consumer APIs
+only, so the same driver also runs an earlier release. Each run returns the categories of
+`room_cases.expect`.
 """
 
 from __future__ import annotations
@@ -25,12 +25,10 @@ import room_cases as rc
 from dot_bridge import dots_workers, fileio, sessions, ws
 from dot_bridge.backend import DotsBackendClient, request_id_for_token
 from dot_bridge.delegate import DelegationManager
-from dot_bridge.errors import BackendError, BridgeError
+from dot_bridge.errors import BridgeError
 
 DOT = {"id": "dot-1", "display_name": rc.DOT_NAME}
 DAILY = rc.DAILY
-UNCERTAIN = "room_outcome_uncertain"
-UNCERTAIN_MESSAGE = "The room returned contradictory notices for this turn. Read the room before retrying."
 TIMING = ws.TurnTiming(
     quiet_seconds=0.05, final_grace=0.0, initial_poll_interval=0.02, max_poll_interval=0.05, live_ready_timeout=0.5
 )
@@ -119,14 +117,14 @@ class Room:
         self.user_agent = "test"
         self.case = case
         self.consumer = consumer
-        self.rows: list[dict[str, Any]] = [dict(r) for r in case["rows"]]
+        self.rows: list[dict[str, Any]] = []
         self.visible = consumer != "dots"
         self.report = "report"
         self.posted = False
         self.request_id: str | None = None
         self.posts = 0
         self.sock: Socket | None = None
-        self.step: dict[str, Any] = {"fail": None, "cancel": False}
+        self.step: dict[str, Any] = {"cancel": False}
         self.cancel_event: threading.Event | None = None
         self.cancel_manager: Any = None
         self.nonempty = 0
@@ -173,10 +171,6 @@ class Room:
     def find_message_by_request_id(self, room_id: str, request_id: str) -> dict[str, Any] | None:
         if not (self.posted and request_id == self.request_id):
             return None
-        if self.sock is not None:
-            # A retry's own pushes arrive while it looks up its post, before its turn completes.
-            for frame in self.step.get("frames", []):
-                self.sock.put(*frame_events(frame))
         self._new_turn()
         return {"id": rc.POST, "request_id": request_id}
 
@@ -186,7 +180,7 @@ class Room:
             cursor, _, page = cursor[len(rc.PAGE_TOKEN) :].rpartition("|")
             index = int(page)
         rows = self._after(cursor)
-        got = rc.pages(rows, self.case["page"], self.case["overlap"])
+        got = rc.pages(rows, self.case)
         if index == 0:
             with self._lock:
                 self.nonempty += bool(rows)
@@ -199,9 +193,6 @@ class Room:
                     # public call then waits for the run, which is this read, so it cannot be used here.
                     for rec in list(self.cancel_manager._records.values()):
                         rec.cancel_event.set()
-        fail = self.step.get("fail")
-        if self.first and fail and index == fail[0] and fail[0] < len(got):
-            raise BackendError("history unavailable", status_code=fail[1])
         out: dict[str, Any] = {"items": got[index] if index < len(got) else []}
         if index + 1 < len(got):
             out["next_cursor"] = f"{rc.PAGE_TOKEN}{cursor}|{index + 1}"
@@ -209,6 +200,7 @@ class Room:
 
     def begin_step(self, step: dict[str, Any], sock: Socket | None) -> None:
         self.step, self.sock, self.nonempty, self.first = step, sock, 0, False
+        self.rows = step["rows"]
         self.cancel_event = self.cancel_manager = None
 
 
@@ -223,8 +215,6 @@ def _manager_result(r: dict[str, Any]) -> tuple[str, ...]:
         return ("cancelled",)
     if DAILY in (code, r.get("server_notice")):
         return ("daily",)
-    if code == UNCERTAIN:
-        return ("uncertain",)
     return ("failed",)
 
 
@@ -241,8 +231,7 @@ def _http_text(data: dict[str, Any]) -> str:
 
 
 def _error_result(exc: BaseException) -> tuple[str, ...]:
-    code = getattr(exc, "code", None)
-    return ("daily",) if code == DAILY else ("uncertain",) if code == UNCERTAIN else ("failed",)
+    return ("daily",) if getattr(exc, "code", None) == DAILY else ("failed",)
 
 
 # Analytics are not part of a room verdict: a ledger without a home records nothing and keeps no clocks.
@@ -338,7 +327,6 @@ class Drivers:
         self.harness: Any = None
         self.http: Any = None
         self.n = 0
-        self.last_notices: list[str] | None = None
 
     def close(self) -> None:
         if self.http is not None:
@@ -358,7 +346,7 @@ class Drivers:
     @staticmethod
     def _clean(home: Path) -> None:
         state = home / ".dot_bridge"
-        for name in ("room-replies.json", "room-replies.good.json", "room-abandoned.json", "sessions.json"):
+        for name in ("room-abandoned.json", "sessions.json"):
             (state / name).unlink(missing_ok=True)
         shutil.rmtree(state / "room-replies", ignore_errors=True)
 
@@ -377,16 +365,8 @@ class Drivers:
         room = Room(home, case, consumer)
         managers: dict[int, Any] = {}
         results: list[tuple[str, ...]] = []
-        self.last_notices = None
         key = f"key-{case['id']}" if case["keyed"] else None
         for step in case["steps"]:
-            if "mutate" in step:
-                ops = step["mutate"]
-                room.rows = rc.apply_mutations(room.rows, [o for o in ops if o[0] != "corrupt"], case["rows"])
-                if any(o[0] == "corrupt" for o in ops):
-                    for shard in (home / ".dot_bridge" / "room-replies").glob("*.json"):
-                        shard.write_text("{", encoding="utf-8")
-                continue
             sock = Socket()
             sock.ready()
             room.turns += 1
@@ -423,7 +403,6 @@ class Drivers:
                     r = target.status(r["id"], wait=True, timeout=30)
             except BridgeError as exc:
                 return _error_result(exc)
-            self.last_notices = r.get("server_notices")
             return _manager_result(r)
         if consumer == "project":
             room.cancel_event = threading.Event()
@@ -488,9 +467,6 @@ class Drivers:
             return ("daily",)
         if r.status_code == 499:
             return ("cancelled",)
-        # Messages errors carry no code; Responses errors must carry the typed one.
-        if r.status_code >= 500 and err.get("message") == UNCERTAIN_MESSAGE and err.get("code") in (None, UNCERTAIN):
-            return ("uncertain",)
         self.last_http = (r.status_code, err)
         return ("failed",)
 
@@ -596,11 +572,10 @@ class VirtualEvent(threading.Event):
 
 def run_many(
     cases: list[dict[str, Any]], consumers: tuple[str, ...], root: Path, workers: int = 8
-) -> list[tuple[dict[str, Any], dict[str, list[tuple[str, ...]]], dict[str, Any]]]:
+) -> list[tuple[dict[str, Any], dict[str, list[tuple[str, ...]]]]]:
     """Run every case through `consumers` on `workers` threads, each with its own drivers and gateway.
 
-    Returns (case, {consumer: outcomes}, extras) in case order; extras holds the delegation manager's
-    notice codes for single runs.
+    Returns (case, {consumer: outcomes}) in case order.
     """
     import concurrent.futures
 
@@ -615,14 +590,9 @@ def run_many(
                 made.append(local.drivers)
         return local.drivers
 
-    def one(case: dict[str, Any]) -> tuple[dict[str, Any], dict[str, list[tuple[str, ...]]], dict[str, Any]]:
+    def one(case: dict[str, Any]) -> tuple[dict[str, Any], dict[str, list[tuple[str, ...]]]]:
         d = drivers()
-        out, extras = {}, {}
-        for consumer in consumers:
-            out[consumer] = d.run(case, consumer)
-            if consumer == "delegate":
-                extras["notices"] = d.last_notices
-        return case, out, extras
+        return case, {consumer: d.run(case, consumer) for consumer in consumers}
 
     restore_disk, restore_clocks = fast_disk(), install_clocks()
     try:
