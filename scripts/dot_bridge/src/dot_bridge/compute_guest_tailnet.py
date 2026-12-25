@@ -84,6 +84,17 @@ def workers(manager, member):
     return tw.TailnetWorkers(manager.home, manager.asb, config, backend=manager.backend)
 
 
+def asked(manager, member):
+    """The guest is to join a tailnet, or did. Without that its router opens no WARP session."""
+    if member["guest_options"].get("persistent") or member.get("guest_node"):
+        return True
+    try:
+        workers(manager, member).require_api()  # An optional enrollment happens when the credential is there.
+        return True
+    except tw.TailnetUnavailable:
+        return False
+
+
 def enroll(manager, worker, row, route):
     member = row["compute"]
     persistent = member["guest_options"].get("persistent", False)

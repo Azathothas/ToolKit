@@ -634,6 +634,28 @@ def egress_failure(network, exc):
     raise exc
 
 
+ROUTER_AGAIN_S = 240
+
+
+def restart_router(clock=time.monotonic, sleep=time.sleep):
+    """End the router. Only the installer's supervisor starts it again, with a new route file. The guest goes on."""
+    import signal
+
+    pid = VM / "run/passt.pid"
+    before = pid.read_text()
+    os.kill(int(before), signal.SIGTERM)
+    until = clock() + ROUTER_AGAIN_S
+    while True:
+        sleep(1)
+        try:
+            if pid.read_text() != before:
+                return identity()
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            pass
+        if clock() >= until:
+            raise RuntimeError("guest router did not come back")
+
+
 def supervisor():
     # bwrap terminates all remaining processes in its private PID namespace when this command exits.
     if os.getpid() > 2 or Path.cwd() != LEASE or Path("/kit") != HERE:
@@ -665,6 +687,8 @@ def supervisor():
                             reply = check_guest(active, settings)
                         else:
                             reply = {"state": "idle"}
+                    elif action == "router":
+                        reply = check_guest(active, settings, restart_router())
                     elif action in ("status", "ident"):
                         reply = identity()
                         if active == "passt":
@@ -997,8 +1021,18 @@ def chain(config, failed=None):
     return networks
 
 
+def newly_asked(root, action):
+    """The bridge says at each start whether this guest was asked to join a tailnet (podnet.ASKED)."""
+    answer = os.environ.get("DOT_BRIDGE_GUEST_TAILNET")
+    if action != "up" or answer not in ("yes", "no"):
+        return False
+    (root / "vm").mkdir(mode=0o700, exist_ok=True)
+    return podnet.ask_tailnet(root / "vm", answer)
+
+
 def lifecycle(root, args):
     action = args.action
+    join = newly_asked(root, action)
     failed = None
     failures = []
     try:
@@ -1013,7 +1047,8 @@ def lifecycle(root, args):
                 check_settings(json.loads(saved.read_bytes()), args)
             result = call(root, "check")
             if result.get("state") != "idle":
-                return result
+                # Its router runs without a WARP session until now.
+                return call(root, "router") if join and result.get("route") == "out" else result
             call(root, "kill")
     except GuestStopped:
         if action != "up":

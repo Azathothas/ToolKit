@@ -1,12 +1,13 @@
 """PODNET1/PODNET2 (#154): podnet via WARP as an opt-in UML route, with `out` and passt kept as its fallbacks."""
 
 import json
+import os
 from pathlib import PurePosixPath
 from types import SimpleNamespace
 
 import pytest
 
-from dot_bridge.guest_kit import guest_up, podnet
+from dot_bridge.guest_kit import guest_up, podnet, verify
 
 RUN = PurePosixPath("/workspace/lease/vm/run")
 ARGV = [
@@ -35,14 +36,85 @@ def test_warp_route_declares_both_networks_and_a_per_vm_state_dir(posix_paths):
     assert "  - wire: unix-eth:/workspace/lease/vm/run/net.sock" in text.splitlines()
 
 
-def test_out_route_is_unchanged_and_has_no_state(posix_paths):
-    config = podnet.route(ARGV, RUN)
+def test_out_route_has_one_network_and_the_state_folder_of_its_guest(posix_paths):
+    config = podnet.route(ARGV, RUN, state=RUN / "podnet-state")
     assert config["networks"] == {"out": "process"}
-    assert "state_dir" not in config
+    assert config["state_dir"] == str(RUN / "podnet-state")
     assert config["guests"][0]["via"] == "out"
 
 
-@pytest.mark.parametrize("via,state", [("warp", None), ("out", RUN / "s"), ("tor", None), ("relay", RUN / "s")])
+COMMON = """    name: vm
+    net: 192.168.127.0/24
+    via: out
+    mtu: 65520
+    dns: fake
+    egress: open
+    publish:
+      - 127.0.0.1:2022=192.168.127.2:22
+      - udp:127.0.0.1:41641=192.168.127.2:41641
+    tcp_buffer: 1048576
+"""
+HEAD, WIRE = (
+    "state_dir: RUN/podnet-state\n",
+    "control: unix:RUN/podnet-route.ctl\nguests:\n  - wire: unix-eth:RUN/net.sock\n",
+)
+NOW = HEAD + "networks:\n  out: process\n" + WIRE + COMMON
+NOW_ASKED = HEAD + "networks:\n  out: process\n  warp: warp\n" + WIRE + COMMON + "    rules: RUN/route.rules\n"
+NEXT = NOW + "    user_rules: VM/user.rules\n"
+NEXT_ASKED = (
+    HEAD
+    + "networks:\n  out: process\n  warp: warp\noptional:\n  warp: out\n"
+    + WIRE
+    + COMMON
+    + "    tailscale: warp\n    user_rules: VM/user.rules\n"
+)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX files")
+@pytest.mark.parametrize("asked", [b"yes", b"no", None])
+@pytest.mark.parametrize("build", ["now", "next"])
+def test_the_pin_decides_between_the_two_route_files(tmp_path, build, asked):
+    """`now` is the pin of today, `next` any build after it. Without a wish for a tailnet neither opens WARP."""
+    pins = verify.read_pins()
+    digest = pins["PIN_PODNET"] if build == "now" else "9c" * 32
+    if podnet.is_layered(pins["PIN_PODNET"]):
+        digest = min(podnet.TRIAL_BUILDS) if build == "now" else pins["PIN_PODNET"]
+    vm, run = tmp_path / "vm", tmp_path / "vm/run"
+    run.mkdir(parents=True, mode=0o700)
+    vm.chmod(0o700)
+    if asked:
+        (vm / podnet.ASKED).write_bytes(asked)
+    argv = [str(run / "net.sock") if word == str(RUN / "net.sock") else word for word in ARGV]
+    expected = {("now", False): NOW, ("now", True): NOW_ASKED, ("next", False): NEXT, ("next", True): NEXT_ASKED}
+    text = expected[build, asked != b"no"].replace("RUN", str(run)).replace("VM", str(vm))
+    options = podnet.prepare(run, argv, "out", layered=podnet.is_layered(digest))
+    assert (run / "podnet-route.yml").read_text() == text
+    assert options[:2] == ["route", "--config"] and "--ready-file" in options
+    assert (run / "podnet-state").stat().st_mode & 0o777 == 0o700
+    # Today a start with WARP can fail, and the next one leaves it out. The next build needs no second start.
+    podnet.prepare(run, argv, "out", layered=podnet.is_layered(digest))
+    again = (run / "podnet-route.yml").read_text()
+    assert again == (NOW.replace("RUN", str(run)) if (build, asked != b"no") == ("now", True) else text)
+    if build == "next":
+        (vm / "user.rules").write_text("host:example.org=reject\n")
+        podnet.prepare(run, argv, "out", layered=True)
+        assert (vm / "user.rules").read_text() == "host:example.org=reject\n"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX files")
+def test_a_guest_that_was_asked_once_stays_asked(tmp_path):
+    assert podnet.tailnet_asked(tmp_path) is True  # A guest from before this file.
+    assert podnet.ask_tailnet(tmp_path, "yes") is False
+    other = tmp_path / "other"
+    other.mkdir()
+    assert podnet.ask_tailnet(other, "no") is False and podnet.tailnet_asked(other) is False
+    assert podnet.ask_tailnet(other, "no") is False
+    assert podnet.ask_tailnet(other, "yes") is True  # Joined later: the router has to start again.
+    assert podnet.ask_tailnet(other, "yes") is False and podnet.ask_tailnet(other, "no") is False
+    assert podnet.tailnet_asked(other) is True
+
+
+@pytest.mark.parametrize("via,state", [("warp", None), ("out", None), ("tor", RUN / "s"), ("relay", RUN / "s")])
 def test_route_refuses_unknown_or_stateless_combinations(posix_paths, via, state):
     with pytest.raises(ValueError, match="invalid podnet route"):
         podnet.route(ARGV, RUN, via, state)

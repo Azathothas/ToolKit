@@ -138,7 +138,7 @@ def test_how_the_last_life_ended_reaches_status(lease, monkeypatch):  # noqa: F8
     )  # fmt: skip
     monkeypatch.setattr(guest, "prepare", lambda *a: "c" * 64)
     monkeypatch.setattr(guest, "reserve_allocation", Mock())
-    monkeypatch.setattr(guest, "seen", lambda *a: dict(seen))
+    monkeypatch.setattr(guest, "seen", lambda *a, **k: dict(seen))
     for name in ("pin", "fingerprint", "identity"):
         monkeypatch.setattr(guest.compute_keys, name, lambda *a: "fixture")
     guest.setup(lease.m, HANDLE, row, "platform")

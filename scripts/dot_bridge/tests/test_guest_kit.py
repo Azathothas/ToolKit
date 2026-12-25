@@ -48,7 +48,7 @@ def test_podnet_only_publishes_guest_ssh(tmp_path):
         "--dns-forward",
         "192.168.127.1",
     ]
-    spec = podnet.route(args, tmp_path)
+    spec = podnet.route(args, tmp_path, state=tmp_path / "state")
     assert spec["guests"][0]["wire"] == f"unix-eth:{tmp_path / 'net.sock'}"
     assert json.loads(json.dumps(spec))["guests"][0]["publish"] == [
         "127.0.0.1:2022=192.168.127.2:22",
@@ -56,7 +56,7 @@ def test_podnet_only_publishes_guest_ssh(tmp_path):
     ]
     args[4] = "0.0.0.0/2022:22"
     with pytest.raises(ValueError):
-        podnet.route(args, tmp_path)
+        podnet.route(args, tmp_path, state=tmp_path / "state")
 
 
 def test_podnet_route_file_is_block_yaml(tmp_path):
@@ -79,14 +79,16 @@ def test_podnet_route_file_is_block_yaml(tmp_path):
         "--dns-forward",
         "192.168.127.1",
     ]
-    spec = podnet.route(args, tmp_path)
+    spec = podnet.route(args, tmp_path, state=tmp_path / "state")
     run = "/workspace/env-0/vm/run"  # the guest's real, POSIX run directory
+    spec["state_dir"] = f"{run}/podnet-state"
     spec["control"] = f"unix:{run}/podnet-route.ctl"
     spec["guests"][0]["wire"] = f"unix-eth:{run}/net.sock"
     lines = podnet.block_yaml(spec).splitlines()
     assert not any(c in "".join(lines) for c in "{}[]\"'")
-    assert lines[:4] == ["networks:", "  out: process", f"control: unix:{run}/podnet-route.ctl", "guests:"]
-    assert lines[4] == f"  - wire: unix-eth:{run}/net.sock"
+    assert lines[:2] == [f"state_dir: {run}/podnet-state", "networks:"]
+    assert lines[2:5] == ["  out: process", f"control: unix:{run}/podnet-route.ctl", "guests:"]
+    assert lines[5] == f"  - wire: unix-eth:{run}/net.sock"
     assert "    publish:" in lines and "      - 127.0.0.1:2022=192.168.127.2:22" in lines
     assert "    tcp_buffer: 1048576" in lines and "    mtu: 65520" in lines
     for bad in ({"k": "a b"}, {"k": "x: y"}, {"k": True}, {"k": None}, {"k #": "v"}, {"k": "C:\\x"}):

@@ -2021,10 +2021,12 @@ on first boot. The container needs Linux cgroup v2, taskset, Python 3.11+, OpenS
 The namespace gives the installer its own PID table and maps temporary files into the lease.
 
 UML defaults to podnet `unix-eth:` with v0.4.0-beta.29 (`b59eb445`) and `via: out`, the host proxy with the guest CA.
-A snapshot baked with the previous build `952bd393` still works. Under `via: out` only Tailscale's names and
-connections to bare addresses go through a WARP session, because the proxy refuses them. Stock tailscaled then works
-in the guest, and a configured control relay is used only where that fails. If the session does not come up, the
-router starts without it. Set DOT_BRIDGE_GUEST_PODNET_VIA=warp before a first boot to select
+A snapshot baked with the previous build `952bd393` still works. Under `via: out` a guest that is to join a tailnet
+gets a WARP session for Tailscale's names and for connections to bare addresses, because the proxy refuses them. Stock
+tailscaled then works in the guest, and a configured control relay is used only where that fails. If the session does
+not come up, the router starts without it. A guest that was not asked to join, with `--ephemeral-tailnet` and no
+credentials, opens no WARP session and registers no device. To join later, configure the credentials and run
+`compute up --resume HANDLE`: its router starts again with the session, and the guest goes on. Set DOT_BRIDGE_GUEST_PODNET_VIA=warp before a first boot to select
 `via: warp`: guest TCP, UDP and DNS then travel end to end inside WARP, so guest tools and stock tailscaled see
 public certificates. Behind a TLS-intercepting proxy, podnet carries WARP through its relay. A state directory of
 its own keeps the WARP device across guest restarts. When the WARP route fails to start or loses egress, the guest

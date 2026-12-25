@@ -249,14 +249,16 @@ runpy.run_path(str(root/"guest_up.py"))["main"](receipt=True)
 """
 
 
-def control(manager, worker, row, action, *options):
+def control(manager, worker, row, action, *options, **environment):
     require(
         handle_of(worker) == worker and action in {"up", "stop", "restart", "kill", "ident", "status"},
         "Invalid guest operation.",
     )
     local(manager, worker, row)
     argv = ["python3", "-IB", "-c", VERIFY, worker, json.dumps(known_digests(row["compute"])), action, *options]
-    data = json.loads(execute(manager, row, argv, 2100 if action in {"up", "restart"} else 180))
+    # A kit of an earlier build ignores a variable that it does not know. An unknown option would refuse the guest.
+    extra = {"environment": environment} if environment else {}
+    data = json.loads(execute(manager, row, argv, 2100 if action in {"up", "restart"} else 180, **extra))
     require(isinstance(data, dict), "Invalid guest kit response.")
     local(manager, worker, row)
     if data.get("error") == "guest_capacity_changed":
@@ -389,7 +391,7 @@ def follow(member, observed):
 def seen(manager, worker, row, action="ident", *options, **environment):
     from .compute_session import Replaced
 
-    data = control(manager, worker, row, action, *options)
+    data = control(manager, worker, row, action, *options, **environment)
     observed = {k: data[k] for k in ("host_key", "machine_id", "name")}
     fingerprint = compute_keys.fingerprint(observed["host_key"])
     require(
@@ -452,7 +454,10 @@ def setup(manager, worker, row, platform_key):
     opts = ["--net", cfg["net"], "--ram-percent", str(cfg["ram_percent"]), "--ca-sha256", cert, *route_option()]
     if cfg.get("size"):
         opts += ["--size", cfg["size"]]
-    data = seen(manager, worker, row, "up", *opts)
+    from .compute_guest_tailnet import asked
+
+    wish = "yes" if asked(manager, member) else "no"
+    data = seen(manager, worker, row, "up", *opts, DOT_BRIDGE_GUEST_TAILNET=wish)
     require(data["host_fingerprint"] != platform_key, "Guest host key matches the container.")
     check = seen(manager, worker, row)
     require(

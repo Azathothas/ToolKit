@@ -84,10 +84,44 @@ cidr:0.0.0.0/0=warp
 """
 READY, WAIT, TRIAL = "podnet-ready.json", "podnet-wait", "podnet-trial"
 START_S = 60
+# The builds before `optional:`, `tailscale:` and `user_rules:`. Any other pin (PIN_PODNET in pins.env, podnet= in
+# vm/kit.pin) gets the route file with these keys, and TRIAL and TAILSCALE_RULES are not used any more. When these
+# builds are gone from pins.env, delete them here, and with them everything that `layered` leaves out.
+TRIAL_BUILDS = {
+    "b59eb44580ea0c25a90fcf71c5a8eded7b8f8dccc6fd37da2bfc83773736b874",
+    "952bd393d39aa1374fc5a04d021533cd9451b5f4373fe949e77c82d4ec933cd6",
+}
+USER_RULES = b"""# Your own rules of this guest's network, one in each line. They come before the rules of the bridge.
+# A change counts within seconds. Example, for Cloudflare Mesh inside the guest: cidr:162.159.192.0/20=out
+"""
+# Whether the guest was asked to join a tailnet. Only then does its router open a WARP session.
+ASKED = "tailnet-asked"
 
 
-def route(argv, run, via="out", state=None, *, tailscale=False, previous=False):
-    """The route file. `previous` leaves out what the build before the current pin does not know."""
+def is_layered(digest):
+    """Does this build know the route file with `optional:`, `tailscale:` and `user_rules:`?"""
+    return digest not in TRIAL_BUILDS
+
+
+def tailnet_asked(folder):
+    """A guest of the time before this file existed keeps its way for Tailscale."""
+    try:
+        return (folder / ASKED).read_bytes() != b"no"
+    except FileNotFoundError:
+        return True
+
+
+def ask_tailnet(folder, answer):
+    """Note the wish. A guest that was asked once stays asked. True: the router has to start again for it."""
+    before = tailnet_asked(folder)
+    if not (folder / ASKED).exists() or (answer == "yes" and not before):
+        atomic_data(folder, ASKED, answer.encode())
+    return tailnet_asked(folder) and not before
+
+
+def route(argv, run, via="out", state=None, *, tailscale=False, previous=False, layered=False):
+    """The route file. `previous` leaves out what the build before the current pin does not know; `layered` uses what
+    only the builds after TRIAL_BUILDS know. The state folder of this guest is kept on its disk."""
     parser = argparse.ArgumentParser(allow_abbrev=False)
     for option in ("-f", "--seqpacket", "--no-namespaces", "--fence", "-4", "--no-map-gw", "--no-dhcp", "-q"):
         parser.add_argument(option, action="store_true")
@@ -108,7 +142,7 @@ def route(argv, run, via="out", state=None, *, tailscale=False, previous=False):
     mtu = int(args.m)
     if not 576 <= mtu <= 65535:
         raise ValueError("invalid guest MTU")
-    if via not in VIAS or (via == "warp" or tailscale) != (state is not None) or tailscale and via != "out":
+    if via not in VIAS or state is None or tailscale and via != "out":
         raise ValueError("invalid podnet route")
     guest = dict(
         wire=f"unix-eth:{args.s}",
@@ -125,21 +159,26 @@ def route(argv, run, via="out", state=None, *, tailscale=False, previous=False):
         guest["publish"].append(f"udp:127.0.0.1:41641={args.a}:41641")
     if mtu > 9000:
         guest["tcp_buffer"] = 1048576
-    networks = {"out": "process"}
-    if state is None:
-        return dict(networks=networks, control=f"unix:{run}/podnet-route.ctl", guests=[guest])
+    networks, extra = {"out": "process"}, {}
     if tailscale:
         networks["warp"] = "warp"
-        guest["rules"] = f"{run}/route.rules"
-    else:
-        # Four sessions: several flows together get faster, one flow stays on one session.
+        if layered:
+            guest["tailscale"] = "warp"
+            extra["optional"] = {"warp": "out"}  # The router is ready at once. WARP joins later, and may fail.
+        else:
+            guest["rules"] = f"{run}/route.rules"
+    elif via == "warp":
+        # Four sessions: several flows together get faster, one flow stays on one session. `out` stays declared, so
+        # it remains available.
         networks = {"warp": "warp" if previous else "warp:lanes=4", **networks}
-    # Both networks stay declared, so `out` remains available. The per-VM state directory keeps the WARP
-    # device (warp.json) and the middlebox leg record across restarts: no new registration and no repeated
-    # direct probes.
+    if layered:
+        guest["user_rules"] = str(run.parent / "user.rules")
+    # The state folder keeps the WARP device (warp.json) and the middlebox leg record across restarts: no new
+    # registration and no repeated direct probes. Newer builds keep the names of the fake addresses there too.
     return dict(
         state_dir=str(state),
         networks=networks,
+        **extra,
         control=f"unix:{run}/podnet-route.ctl",
         guests=[guest],
     )
@@ -187,27 +226,30 @@ def accepted(pins):
     return {pins["PIN_PODNET"], pins.get("PIN_PODNET_PREVIOUS")} - {None}
 
 
-def prepare(run, argv, via, *, previous=False, waits=True):
+def prepare(run, argv, via, *, previous=False, waits=True, layered=False):
     """Write the route file of this start and return the router's arguments. `waits`: the installer waits for READY.
 
     A router with a WARP session that does not come up ends, and the guest would have no network. TRIAL marks a start
     with the way for Tailscale; the installer removes it once the router is ready. A marker that is still there means
-    that such a start failed, so this one leaves that way out and the next one tries it again."""
+    that such a start failed, so this one leaves that way out and the next one tries it again. A `layered` build needs
+    none of this: its WARP session is optional."""
     waits = waits and not previous
     trial = run / TRIAL
-    tailscale = via == "out" and waits and not trial.exists()
-    if tailscale:
+    tailscale = via == "out" and waits and (layered or not trial.exists()) and tailnet_asked(run.parent)
+    if layered:
+        trial.unlink(missing_ok=True)
+        if not (run.parent / "user.rules").exists():
+            atomic_data(run.parent, "user.rules", USER_RULES)
+    elif tailscale:
         atomic_data(run, "route.rules", TAILSCALE_RULES.encode())
         atomic_data(run, TRIAL, b"")
     else:
         trial.unlink(missing_ok=True)
-    state = None
-    if via == "warp" or tailscale:
-        state = run / "podnet-state"
-        state.mkdir(mode=0o700, exist_ok=True)
-        private_directory(state)
+    state = run / "podnet-state"
+    state.mkdir(mode=0o700, exist_ok=True)
+    private_directory(state)
     cfg = run / "podnet-route.yml"
-    spec = route(argv, run, via, state, tailscale=tailscale, previous=previous)
+    spec = route(argv, run, via, state, tailscale=tailscale, previous=previous, layered=layered)
     atomic_data(run, cfg.name, block_yaml(spec).encode())
     if not waits:
         return ["route", "--config", str(cfg)]
@@ -248,6 +290,7 @@ def main():
             previous=digest != pins["PIN_PODNET"],
             # The installer of an older snapshot starts the guest a few seconds after the router, ready or not.
             waits=READY in (vm / "dot-bridge-guest").read_text(encoding="utf8"),
+            layered=is_layered(digest),
         )
         os.execve(
             stream.fileno(),
