@@ -347,8 +347,9 @@ def test_a_guest_reaches_the_tailnet_over_the_direct_road(tmp_path, monkeypatch,
     (vm / podnet.ASKED).write_bytes(asked)
     argv = [str(run / "net.sock") if a == str(RUN / "net.sock") else a for a in ARGV]
     door = socket.create_server(("127.0.0.1", 0))
-    look, node = podnet.road, f"http://127.0.0.1:{door.getsockname()[1]}"
-    monkeypatch.setattr(podnet, "road", lambda folder: look(folder, door.getsockname(), tries=1))
+    address = door.getsockname()
+    look, node = podnet.road, f"http://127.0.0.1:{address[1]}"
+    monkeypatch.setattr(podnet, "road", lambda folder: look(folder, address, tries=1))
 
     def config():
         podnet.prepare(run, argv, "out", layered=layered)
