@@ -54,7 +54,11 @@ PREVIOUS_KIT = {
         "871e73cbcbd1a8a9f468f8ff8ded1ab1b75b36b56d287e49fc4992c18e05d380",
         "5c44db60e58cfc3789460c015c7e43c9e70b204076b01fd3251a4ec3f375f43a",
     ),
-    "pins.env": ("96ed0c6f9e5355d4c74ede4e26dbd521fe7355e0588853e6d8fab1877f7b2fd0",),
+    "pins.env": (
+        "96ed0c6f9e5355d4c74ede4e26dbd521fe7355e0588853e6d8fab1877f7b2fd0",
+        # The same file with only the router pin set to v0.4.0-beta.29, on machines that were moved by hand.
+        "730407ef2d3453a59fdd226c2592369b5207db895298128270943d555f401781",
+    ),
     "release_cache.py": ("2567f4e5b4d89ea6adccc16dee431435c921bc05279fcf818d12a8b2a2be4cad",),
     "tls_drill.sh": (
         "5009d941b4941c3b108e50539a916702a59c6d22b4c3b6887667fa5183f9eb1f",

@@ -343,6 +343,8 @@ def test_both_pins_are_accepted_and_nothing_else():
     assert podnet.accepted(pins) == verify.accepted(pins, "PODNET") == both == endpoint.router_digests(pins)
     known = guest.known_digests({})
     assert "96ed0c6f9e5355d4c74ede4e26dbd521fe7355e0588853e6d8fab1877f7b2fd0" in known["pins.env"]
+    # The same file with only the router pin moved by hand to beta.29, on machines that run now.
+    assert "730407ef2d3453a59fdd226c2592369b5207db895298128270943d555f401781" in known["pins.env"]
     assert known.keys() == guest.payload().keys()
 
 
