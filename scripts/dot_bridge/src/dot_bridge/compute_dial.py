@@ -39,7 +39,7 @@ def recognize(argv):
     parser.add_argument("command", nargs="?")
     parser.add_argument("action", nargs="?")
     parser.add_argument("handle", nargs="?")
-    parser.add_argument("--route", choices=("auto", "portal", "platform"))
+    parser.add_argument("--route", choices=("auto", "quick", "portal", "platform"))
     add_profile_arguments(parser)
     try:
         args, extra = parser.parse_known_args(argv)

@@ -8,24 +8,31 @@ The login inside is the one of every other route, with the pinned host key and t
 platform's server is only a part of the way: it asks for no key, gets none, and its own key is not checked. The user
 of the machine can copy that key, so a pin would prove nothing.
 
-The platform can change all this without notice. So it is the last route that `auto` tries, a failure pauses it for
+The platform can change all this without notice. So the portal is always beside it, a failure pauses this route for
 longer and longer, and no failure here says anything about the lease.
+
+One login or command takes this route first, because it opens sooner (`quick`). A connection that lasts, and a copy,
+take the portal first (`instead`).
 """
 
+import contextvars
 import os
+import queue
+import random
 import re
 import signal
 import subprocess
 import sys
 import threading
 import time
-from contextlib import ExitStack, suppress
+from contextlib import ExitStack, contextmanager, suppress
 
+from filelock import Timeout
 from websockets.exceptions import ConnectionClosedError
 
 from . import compute_keys, compute_transport
 from .compute_draft import local, require, state
-from .compute_errors import stderr_detail
+from .compute_errors import reason_of, stderr_detail
 from .errors import AuthError, BridgeError
 from .runtime_env import (
     _owned_windows_child,
@@ -37,14 +44,18 @@ from .runtime_env import (
 
 ROUTE = "platform"
 OLDEST = (0, 177, 0)  # 0.167 does not know --environment-id.
-# Never `auto`, which one version is reported to hang with on Windows (#190). The portal is a WebSocket too, so the
-# second one is for a network that lets none through.
-TRANSPORTS = ("websocket", "connect")
+# MEASURED 2026-12-25: in about 700 logins this one never hung. `connect` and `auto` did, 4 times in about 500.
+TRANSPORT = "websocket"
 OPEN_S = 20
 END_S = 3
-# The portal gets this long before `auto` tries this route. A short fault is over by then.
+# It opens in about 3 s (MEASURED). Later than this the portal starts as well, and the first one that is open wins.
+QUICK_S = 3
+# Where the portal is first, it gets this long before this route is tried. A short fault is over by then.
 AFTER_PORTAL_S = 8
 PAUSE_S, LONGEST_PAUSE_S = 60, 3600
+# The platform's server drops some logins when more than 10 are unfinished (MEASURED). We cannot change that.
+OPENINGS = 8
+NOTED_S = 60
 # OpenSSH on Windows tells its children with this which kind of handles they got. `compute proxy` is such a child. An
 # OpenSSH that it starts takes the note for its own handles, and then never answers.
 HANDLE_NOTE = "_POSIX_FD_STATE"
@@ -81,13 +92,13 @@ def program_argv(home):
     return None
 
 
-def server_argv(program, row, transport):
+def server_argv(program, row):
     from .compute_session import proxy_command
 
     name = row["environment_id"]
     plain = isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9][\w.:-]{0,199}", name, re.ASCII)
     require(plain, "Invalid environment id.")  # It becomes part of a command that a shell reads.
-    tunnel = [*program, "tcp-tunnel", "--environment-id", name, "--port", "22", "--transport", transport]
+    tunnel = [*program, "tcp-tunnel", "--environment-id", name, "--port", "22", "--transport", TRANSPORT]
     argv = [compute_keys.binary("ssh"), "-F", "none", "-T"]
     for option in (
         "ProxyCommand=" + proxy_command(tunnel),
@@ -97,9 +108,9 @@ def server_argv(program, row, transport):
         *("KbdInteractiveAuthentication=no", "IdentityAgent=none", "IdentitiesOnly=yes", "BatchMode=yes"),
         *("ForwardAgent=no", "ForwardX11=no", "ControlMaster=no", "ControlPath=none", "LogLevel=ERROR"),
         f"ConnectTimeout={OPEN_S}",
-        # A dead network ends the connection after two minutes. A guest that stands still does not: the container
-        # answers these, and it goes on.
-        *("ServerAliveInterval=20", "ServerAliveCountMax=6"),
+        # The service cuts a tunnel after 300 s without a byte (MEASURED), and these are bytes. A dead network ends
+        # the connection after two minutes. A guest that stands still does not: the container answers.
+        *("ServerAliveInterval=15", "ServerAliveCountMax=8"),
     ):
         argv += ["-o", option]
     return [*argv, "-W", f"127.0.0.1:{compute_transport.port_number(row)}", "agent@machine"]
@@ -111,7 +122,7 @@ class Stream:
     It is open once that server has spoken: SSH servers speak first. Until then nothing of the client is read, so the
     caller can still take another way."""
 
-    def __init__(self, argv, env, limit):
+    def __init__(self, argv, env, limit, started=lambda stream: None):
         windows = os.name == "nt"
         # Suspended (0x4) until it is owned: the program that it starts must not outlive it, whoever ends first.
         apart = {"creationflags": subprocess.CREATE_NO_WINDOW | 0x4} if windows else {"start_new_session": True}
@@ -122,11 +133,12 @@ class Stream:
             self.family.enter_context(_owned_windows_child(self.proc))
         self.listener = threading.Thread(target=self._listen, daemon=True)
         self.listener.start()
-        timer = threading.Timer(limit, self._expire)
+        timer = threading.Timer(limit, self.abandon)
         timer.daemon = True
         timer.start()
         self.first = b""
         try:
+            started(self)
             while len(self.first) < 4 and (part := self.proc.stdout.read1(compute_transport.CHUNK)):
                 self.first += part
         except BaseException:
@@ -144,20 +156,20 @@ class Stream:
             while part := self.proc.stderr.read1(4096):
                 self.said = (self.said + part)[-4096:]
 
-    def _expire(self):
+    def abandon(self):
         self.late = True
         self._kill()
 
     def _unopened(self, limit):
         found = re.findall(rb"rejected with status:? (\d{3})\b", self.said)
         status = int(found[-1]) if found else None
-        if status in (401, 403):
+        if status in (400, 401, 403):
             return BridgeError(
-                f"HTTP {status}: the platform's tunnel refused this account.",
+                f"HTTP {status}: the platform's tunnel refused this account or does not know this machine.",
                 code="environment_unverified",
                 details={"reason": "platform_refused"},
             )
-        if status:  # Also 404, which it says while a machine starts again.
+        if status:  # 404 also while a machine starts again, 503 also after its end. The proof of the lease decides.
             return unreachable(f"HTTP {status}: the platform's tunnel does not reach the machine now.")
         if self.late:
             return unreachable(f"No answer over the platform's tunnel in {limit:.0f} s.")
@@ -213,10 +225,32 @@ class Stream:
                 pipe.close()
 
 
-def connect(manager, worker, row, deadline):
-    """An open Stream to the lease's SSH server, or why there is none. A failure starts or doubles the pause."""
-    from .compute_session import failure
+@contextmanager
+def opening(manager, worker, wait_until):
+    """One of a few places for unfinished logins to one machine. A login that finds none takes the portal."""
+    while True:
+        for n in random.sample(range(OPENINGS), OPENINGS):
+            lock = manager._lease_lock(worker, f"tunnel{n}")
+            try:
+                lock.acquire(timeout=0)
+            except Timeout:
+                continue
+            try:
+                yield
+            finally:
+                lock.release()
+            return
+        if time.monotonic() >= wait_until:
+            raise BridgeError(
+                "Too many logins to this machine start at the same time over the platform's tunnel.",
+                code="upstream_unavailable",
+                details={"reason": "platform_crowded"},
+            )
+        time.sleep(0.1)
 
+
+def connect(manager, worker, row, deadline, wait_until=0, started=lambda stream: None):
+    """An open Stream to the lease's SSH server, or why there is none. `started` gets it before it is open."""
     program = program_argv(manager.home)
     if program is None:
         raise BridgeError(
@@ -225,24 +259,38 @@ def connect(manager, worker, row, deadline):
             details={"reason": "tunnel_program_missing"},
         )
     manager.asb.auth.read()  # Renews a login that ended, so the program does not use the refresh token beside us.
+    with opening(manager, worker, wait_until):
+        limit = max(1, min(OPEN_S, deadline - time.monotonic()))
+        return Stream(server_argv(program, row), environment(manager.home), limit, started)
+
+
+def dialed(manager, worker, row, deadline):
+    """`connect`, and its result is kept: a failure starts or doubles the pause, a success ends it."""
     try:
-        for transport in TRANSPORTS:
-            try:
-                limit = max(1, min(OPEN_S, deadline - time.monotonic()))
-                stream = Stream(server_argv(program, row, transport), environment(manager.home), limit)
-                break
-            except BridgeError as exc:
-                if transport == TRANSPORTS[-1] or getattr(exc, "code", None) != "upstream_unavailable":
-                    raise
+        stream = connect(manager, worker, row, deadline, wait_until=time.monotonic() + OPEN_S)
     except Exception as exc:
-        note(manager, worker, failure(exc)[0])
+        failed(manager, worker, exc)
         raise
-    note(manager, worker)
+    worked(manager, worker, row)
     return stream
 
 
-def note(manager, worker, reason=None):
-    """How this route was last, for `auto`, status and ls. `reason` names a failure."""
+def failed(manager, worker, exc):
+    from .compute_session import failure
+
+    reason = reason_of(exc)
+    if reason not in ("tunnel_program_missing", "platform_crowded"):  # Neither is a fault of this route.
+        note(manager, worker, failure(exc)[0], for_long=reason == "platform_refused")
+
+
+def worked(manager, worker, row):
+    before = row["compute"].get("platform") or {}
+    if not before.get("ok") or not 0 <= time.time() - before["at"] < NOTED_S:
+        note(manager, worker)
+
+
+def note(manager, worker, reason=None, for_long=False):
+    """How this route was last, for the next login, status and ls. `reason` names a failure."""
     try:
         with state(manager, worker, 2):
             row = manager.record(worker)
@@ -252,7 +300,7 @@ def note(manager, worker, reason=None):
             now, fails = time.time(), before.get("fails", 0) + (not paused(row["compute"]))
             seen = {"ok": True, "at": now, "reason": "connected"}
             if reason:
-                pause = min(LONGEST_PAUSE_S, PAUSE_S * 2 ** min(fails - 1, 10))
+                pause = LONGEST_PAUSE_S if for_long else min(LONGEST_PAUSE_S, PAUSE_S * 2 ** min(fails - 1, 10))
                 seen = {"ok": False, "at": now, "reason": reason, "fails": fails, "paused_until": now + pause}
             row["compute"]["platform"] = seen
             manager._store(worker, row)
@@ -264,6 +312,72 @@ def paused(member):
     return time.time() < (member.get("platform") or {}).get("paused_until", 0)
 
 
+class Superseded(Exception):
+    """The other route is open already."""
+
+
+def quick(manager, worker, row, deadline, over_portal):
+    """For one login or command: this route first. The portal starts as soon as this one failed, or as well if it is
+    not open after QUICK_S. The first open one wins. `over_portal(check)` calls `check` before each of its tries."""
+    if paused(row["compute"]):
+        return over_portal(lambda: None)
+    results, lock, winner, opening_now = queue.SimpleQueue(), threading.Lock(), [], []
+
+    def check(stream=None):
+        with lock:
+            if winner:
+                raise Superseded
+            opening_now.extend([stream] if stream else [])
+
+    def enter(name, opener):
+        def run():
+            try:
+                found = opener()
+            except Exception as exc:  # noqa: BLE001 - raised in the thread of the caller, or not needed any more
+                results.put((name, exc))
+                return
+            with lock:
+                if not winner:
+                    winner.append(name)
+                    results.put((name, found))
+                    return
+            found.close()
+            found.stop()
+
+        threading.Thread(target=contextvars.copy_context().run, args=(run,), daemon=True).start()
+
+    def result(seconds=float("inf")):
+        until = time.monotonic() + seconds
+        while time.monotonic() < until:
+            with suppress(queue.Empty):
+                return results.get(timeout=min(0.2, seconds))  # Short, so that Ctrl-C is heard on Windows.
+        return None, None
+
+    enter(ROUTE, lambda: connect(manager, worker, row, deadline, started=check))
+    name, found = result(QUICK_S)
+    if isinstance(found, Exception):
+        failed(manager, worker, found)
+        return over_portal(lambda: None)
+    faults = {}
+    if name is None:
+        enter("portal", lambda: over_portal(check))
+        while isinstance((answer := result())[1], Exception):
+            faults.update([answer])
+            if answer[0] == ROUTE:
+                failed(manager, worker, answer[1])
+            if len(faults) == 2:
+                raise faults["portal"]
+        name, found = answer
+    if name == ROUTE:
+        worked(manager, worker, row)
+        return found
+    for stream in opening_now:  # OpenSSH has not read our side yet, so it would outlive a short command.
+        stream.abandon()
+    if ROUTE not in faults:  # Else each login of a network that swallows the tunnel waited QUICK_S again.
+        note(manager, worker, "platform_slow")
+    return found
+
+
 def instead(manager, worker, row, deadline, exc):
     """`auto`, after the portal failed with `exc`: an open Stream, or `exc` again."""
     from .compute_session import failure
@@ -271,7 +385,7 @@ def instead(manager, worker, row, deadline, exc):
     if paused((manager.record(worker) or row)["compute"]):
         raise exc
     try:
-        stream = connect(manager, worker, row, deadline)
+        stream = dialed(manager, worker, row, deadline)
     except Exception as second:
         code, what, _ = failure(second)
         if code != "tunnel_program_missing":  # Then this PC has no such route.
@@ -280,16 +394,6 @@ def instead(manager, worker, row, deadline, exc):
     why = failure(exc)[0]
     print(f"dot_bridge compute proxy: the portal failed ({why}). Using the platform route.", file=sys.stderr)
     return stream
-
-
-def after_portal(manager, worker, row):
-    """`auto` on an enrolled guest whose portal does not answer: the tailnet if it does, else this route."""
-    from .compute_session import ssh
-
-    with suppress(Exception):
-        if ssh(manager, worker, row, "tailnet", ["true"], timeout=OPEN_S, capture_output=True).returncode == 0:
-            return "tailnet"
-    return "tailnet" if paused(row["compute"]) or program_argv(manager.home) is None else ROUTE
 
 
 def shown_routes(member):

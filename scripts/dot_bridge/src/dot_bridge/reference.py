@@ -1992,8 +1992,9 @@ proof.
 The pinned host key is checked on every connection. The portal's session is kept beside the
 keys of the lease for at most an hour, readable by you alone.
 
-Each call starts a fresh OpenSSH process, whose ProxyCommand is `dot_bridge compute proxy HANDLE.dbr`. It opens one
-owner-portal WebSocket with the per-lease token, and the relay accepts at most four connections at once. A new boot
+Each call starts a fresh OpenSSH process, whose ProxyCommand is `dot_bridge compute proxy HANDLE.dbr`. It opens the
+platform route or one owner-portal WebSocket with the per-lease token. The relay behind the portal accepts at most four
+connections at once. A new boot
 with the same lease host key and workspace is a restart: the timer admits the lease again and status shows
 `restarted`. Another host key or workspace marks the lease `replaced`. It is never reconnected, and `next_argv` offers
 `compute down`, which copies the outputs, or says that the new container has none, and frees the configuration.
@@ -2048,16 +2049,16 @@ the timer checks again after 30 s.
 Once the guest answers, the lease is ready again without a resume. Checks use the host key pinned from the guest disk
 at first boot instead of reading the disk image again. For write-heavy work such as test worktrees, prefer the guest's
 tmpfs (`/dev/shm`), which a guest restart clears. A scoped retry uses `dot_bridge compute up --resume HANDLE --json`.
-The portal is the default.
+Routes: `platform`, the portal, `tailnet` for an enrolled guest, and rendezvous by name.
 
 An enrolled guest also offers `--route tailnet` after its node, key, login and transfers pass verification. Automatic
 fallback probes before sending a user command. Use `compute ssh HANDLE --host` for an interactive session on the
 separately pinned container daemon.
 
-The last route is `platform`: the tunnel of the official client program, `codex tcp-tunnel`. It needs Codex 0.177.0 or
-later on this PC, and neither the portal nor the relay. The platform's SSH server on port 22 of the container only
-passes the connection on to the SSH server of the lease, where the pinned host key and the client key are checked as
-on every route.
+The route `platform` is the tunnel of the official client program, `codex tcp-tunnel`. It needs Codex 0.177.0 or later
+on this PC, and neither the portal nor the relay. The platform's SSH server on port 22 of the container only passes
+the connection on to the SSH server of the lease, where the pinned host key and the client key are checked as on every
+route.
 
 `compute ssh` and the stanza of `compute ssh-config` try this route first, because it opens sooner. If it fails, the
 portal follows at once. If it is not open after 3 seconds, the portal starts as well, and the first open one is used.
@@ -2344,6 +2345,8 @@ Plan for persistent configurations. Stop their machines before removal.
 Contention never adds configurations automatically.
 
 Numbered worker configurations are named 'dot-bridge vm-pool N'. Each adds a draft slot.
+`env start --draft` takes 'dot-bridge cloud worker', or a numbered one that this profile made or selected. The others
+of the account can belong to machines of other people. Only `env start --draft --config-name NAME` takes one of them.
 Provisioning reports tool availability for pip, pytest,
 cmake, node and uv as booleans.
 
@@ -2353,8 +2356,6 @@ Ordinary text never triggers a control action. Workspace execution requires a dy
 
 Use single-link rooted inputs. Verify legacy ownership before adoption. Check registry_incomplete on list and wait:
 it means some worker records could not be read, registry_note counts them, and the files are kept for recovery.
-`env start --draft` takes 'dot-bridge cloud worker', or a numbered one that this profile made or selected. The others
-of the account can belong to machines of other people. Only `env start --draft --config-name NAME` takes one of them.
 The bridge silently skips records without an owner principal and records owned by another principal.
 For check_delivery, inspect the original submission before retrying. Fleet keeps unresolved briefs and reports
 teardown_error when cleanup fails.

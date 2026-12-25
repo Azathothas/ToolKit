@@ -32,7 +32,7 @@ WHERE = {
     "compute_keys.py": "directory read_pins fingerprint",
     "compute_lifecycle.py": "grant_deadline timestamp",
     "compute_machine.py": "observe listener_ended",
-    "compute_platform.py": "server_argv _unopened connect instead",
+    "compute_platform.py": "server_argv _unopened opening connect dialed quick instead",
     "compute_portal.py": "host_key_pin session_cookie",
     "compute_switch.py": "refuse",
     "compute_session.py": "handle_of resolve_handle guest_aliases shell read_identity identity same_machine origin "
@@ -103,7 +103,7 @@ NEEDS_SOMEBODY = {
         Invalid portal SSH public key encoding.
         Invalid owner portal origin.
         Missing portal bearer.""",
-    "platform_refused": "HTTP {}: the platform's tunnel refused this account.",
+    "platform_refused": "HTTP {}: the platform's tunnel refused this account or does not know this machine.",
     "environment_unverified": """
         Invalid environment id.
         Portal SSH host key changed.

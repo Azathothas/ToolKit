@@ -205,7 +205,7 @@ def _connect(manager, lease, argv, route, capture):
     from .compute_session import resolve_handle
 
     for attempt in range(LEASE_BUSY_ATTEMPTS):
-        args = _args(lease, route, remote_command=list(argv))
+        args = _args(lease, route, remote_command=list(argv), copies=bool(capture.source or capture.sink))
         args.capture = capture
         report, code = connect(manager, args)
         completed = getattr(args, "completed", None)

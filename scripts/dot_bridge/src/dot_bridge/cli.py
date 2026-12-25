@@ -684,7 +684,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
             "--route",
             choices=(*routes, "platform", "rendezvous"),
             default="auto",
-            help="Select an SSH route. auto takes the portal, then the tailnet, then the platform's own tunnel.",
+            help="Select an SSH route. auto takes the platform's own tunnel or the portal, then the tailnet.",
         )
     proxy = compute_actions.add_parser(
         "proxy",
@@ -694,9 +694,10 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     proxy.add_argument("--host", action="store_true", help="Select the certified container listener.")
     proxy.add_argument(
         "--route",
-        choices=("auto", "portal", "platform", "rendezvous"),
+        choices=("auto", "quick", "portal", "platform", "rendezvous"),
         default="auto",
-        help="auto uses the portal, and the platform's own tunnel if the portal fails.",
+        help="auto, for a connection that lasts: the portal, then the platform's own tunnel. quick, for one login or "
+        "command: the platform's own tunnel, then the portal.",
     )
     proxy.add_argument("handle", help=f"{lease_help} HANDLE.dbr and NAME.dbr work too.")
     known = compute_actions.add_parser(
@@ -767,7 +768,6 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     )
     repair_parser.add_argument("handle", help=lease_help)
     repair_parser.add_argument("--apply", action="store_true", help="Restore the programs. Default: only show them.")
-    autostart_parser = compute_actions.add_parser(
     connections_parser = compute_actions.add_parser(
         "connections",
         parents=[sub_globals],
@@ -776,6 +776,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         "connection then comes back by itself. Other profiles go on, and the lease timer too.",
     )
     connections_parser.add_argument("connections_action", choices=("off", "on", "status"))
+    autostart_parser = compute_actions.add_parser(
         "autostart",
         parents=[sub_globals],
         help="Show, turn off or turn on the start of the lease timer after a sign-in or a crash.",
@@ -3393,12 +3394,12 @@ def main(argv: list[str] | None = None) -> int:
         ):
             return _run_tailnet(args, pctx, None)
 
-        if args.command == "compute" and args.compute_action == "autostart":
         if args.command == "compute" and args.compute_action == "connections":
             from .compute_switch import command as switch_connections
 
             _emit(switch_connections(pctx.codex_home, args.connections_action), as_json=args.as_json)
             return 0
+        if args.command == "compute" and args.compute_action == "autostart":
             from .compute_autostart import command as autostart_command
 
             def tell(text):

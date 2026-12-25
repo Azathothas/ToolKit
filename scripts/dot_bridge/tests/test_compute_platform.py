@@ -3,7 +3,9 @@
 import os
 import subprocess
 import sys
+import threading
 import time
+from contextlib import nullcontext, suppress
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -13,6 +15,7 @@ from test_compute_draft import HANDLE, lease  # noqa: F401
 
 from dot_bridge import cli, compute_dial
 from dot_bridge import compute_admission as admission
+from dot_bridge import compute_calls as calls
 from dot_bridge import compute_keys as keys
 from dot_bridge import compute_lifecycle as lifecycle
 from dot_bridge import compute_platform as platform
@@ -145,13 +148,18 @@ def test_by_name_the_portal_is_not_touched(lease, tunnel):  # noqa: F811
 
 @pytest.mark.parametrize(
     "status, code, word",
-    [(b"401", 77, "platform_refused"), (b"404", 75, "platform_unreachable"), (b"503", 75, "platform_unreachable")],
+    [
+        (b"400", 77, "platform_refused"),
+        (b"401", 77, "platform_refused"),
+        (b"404", 75, "platform_unreachable"),
+        (b"503", 75, "platform_unreachable"),
+    ],
 )
 def test_a_failure_of_this_way_says_nothing_about_the_lease(lease, tunnel, capsys, status, code, word):  # noqa: F811
-    """404 is also what the tunnel says while a machine starts again."""
+    """404 also comes while a machine starts again, and 503 also after its end."""
     before = proven(lease, 5)["compute"]
     said = SimpleNamespace(said=b"Error: WebSocket upgrade rejected with status " + status, late=False)
-    tunnel.connect.side_effect = lambda *a: (_ for _ in ()).throw(platform.Stream._unopened(said, 20))
+    tunnel.connect.side_effect = lambda *a, **k: (_ for _ in ()).throw(platform.Stream._unopened(said, 20))
     assert session.run_proxy(tunnel.m, HANDLE, "platform") == code
     last = capsys.readouterr().err.splitlines()[-1]
     assert last.startswith(f"dot_bridge compute proxy: {word}: HTTP {status.decode()}: ")
@@ -182,8 +190,8 @@ def dialer(lease, monkeypatch):  # noqa: F811
     """The real `connect` with a stand-in for the stream. `fault` is what each start ends with."""
     seen = SimpleNamespace(m=lease.m, starts=[], fault=platform.unreachable("No answer."), now=time.time())
 
-    def stream(argv, env, limit):
-        seen.starts.append(next(word for word in argv if word.startswith("ProxyCommand=")).rsplit(" ", 1)[1])
+    def stream(argv, env, limit, started):
+        seen.starts.append(limit)
         if seen.fault:
             raise seen.fault
         return OPENED
@@ -207,7 +215,7 @@ def test_a_failure_pauses_this_way_and_each_further_one_doubles_the_pause(dialer
     pauses = []
     for _ in range(9):
         dialer.instead()
-        assert dialer.starts == ["websocket", "connect"]  # Each transport by its name, never `auto`.
+        assert len(dialer.starts) == 1
         dialer.starts.clear()
         note = dialer.member()["platform"]
         pauses.append(round(note["paused_until"] - dialer.now))
@@ -221,7 +229,7 @@ def test_a_failure_pauses_this_way_and_each_further_one_doubles_the_pause(dialer
 def test_a_success_ends_the_pause(dialer):
     dialer.instead()
     dialer.fault = None
-    assert platform.connect(dialer.m, HANDLE, dialer.row, time.monotonic() + 100) is OPENED  # By its name it is tried.
+    assert platform.dialed(dialer.m, HANDLE, dialer.row, time.monotonic() + 100) is OPENED  # By its name it is tried.
     assert dialer.member()["platform"] == {"ok": True, "at": dialer.now, "reason": "connected"}
     assert platform.instead(dialer.m, HANDLE, dialer.row, time.monotonic() + 100, AWAY) is OPENED
 
@@ -230,14 +238,179 @@ def test_tries_within_one_pause_count_once(dialer):
     """A login by the name of the route repeats for a minute."""
     for _ in range(5):
         with pytest.raises(BridgeError):
-            platform.connect(dialer.m, HANDLE, dialer.row, time.monotonic() + 100)
+            platform.dialed(dialer.m, HANDLE, dialer.row, time.monotonic() + 100)
     assert dialer.member()["platform"]["fails"] == 1
 
 
-def test_a_refused_account_is_not_asked_twice(dialer):
+def test_a_refused_account_is_asked_again_only_after_the_longest_pause(dialer):
     dialer.fault = BridgeError("No.", code="environment_unverified", details={"reason": "platform_refused"})
     dialer.instead()
-    assert dialer.starts == ["websocket"] and dialer.member()["platform"]["reason"] == "platform_refused"
+    note = dialer.member()["platform"]
+    assert note["reason"] == "platform_refused" and round(note["paused_until"] - dialer.now) == 3600
+
+
+def test_a_success_is_written_down_once_a_minute(dialer, monkeypatch):
+    """40 logins at the same moment would wait for each other here."""
+    dialer.fault = None
+    stored = Mock(side_effect=dialer.m._store)
+    monkeypatch.setattr(dialer.m, "_store", stored)
+    for later in (0, 1, 30, 70):
+        row = dialer.m.record(HANDLE)
+        dialer.now += later
+        platform.dialed(dialer.m, HANDLE, row, time.monotonic() + 100)
+    assert stored.call_count == 2
+
+
+# --- one login or command: this route first --------------------------------------------------------------------------
+
+
+class Opened:
+    """An open connection of one of the two routes."""
+
+    def __init__(self, name):
+        self.name, self.ended = name, threading.Event()
+
+    def close(self):
+        pass
+
+    def stop(self):
+        self.ended.set()
+
+
+class Way:
+    """A route that opens, or fails with `fault`, after `seconds`."""
+
+    def __init__(self, name, seconds=0.0, fault=None):
+        self.seconds, self.fault, self.opened, self.calls = seconds, fault, Opened(name), 0
+        self.abandon = Mock()
+
+    def __call__(self, *args, started=lambda stream: None, **options):
+        self.calls += 1
+        started(self)
+        time.sleep(self.seconds)
+        if self.fault:
+            raise self.fault
+        return self.opened
+
+
+@pytest.fixture
+def race(lease, dialed, monkeypatch):  # noqa: F811
+    """`compute proxy --route quick` with two stand-ins and real time, at a third of the real limit."""
+    proven(lease, 5)
+    seen = SimpleNamespace(m=lease.m, pumped=[], live=dialed.live)
+
+    def run(tunnel, portal):
+        seen.tunnel, seen.portal = tunnel, portal
+        monkeypatch.setattr(platform, "connect", tunnel)
+        monkeypatch.setattr(transport, "portal_socket", portal)
+        begun = time.monotonic()
+        code = session.run_proxy(lease.m, HANDLE, "quick")
+        seen.took = time.monotonic() - begun
+        return code
+
+    monkeypatch.setattr(platform, "QUICK_S", 1.0)
+    monkeypatch.setattr(session.time, "sleep", time_sleep)
+    monkeypatch.setattr(transport, "pump", lambda ws, *stdio: seen.pumped.append(ws.name))
+    seen.run, seen.note = run, lambda: lease.m.record(HANDLE)["compute"].get("platform")
+    return seen
+
+
+time_sleep = time.sleep
+
+
+def test_a_single_login_takes_this_route_and_leaves_the_portal_alone(race):
+    assert race.run(Way("tunnel"), Way("portal")) == 0
+    assert race.pumped == ["tunnel"] and race.portal.calls == 0 and race.note()["ok"] is True
+
+
+@pytest.mark.parametrize(
+    "reason", ["platform_unreachable", "platform_refused", "tunnel_program_missing", "platform_crowded"]
+)
+def test_a_tunnel_that_fails_at_once_costs_no_time(race, reason):
+    code = (
+        "upstream_unavailable" if reason in ("platform_unreachable", "platform_crowded") else "environment_unverified"
+    )
+    fault = BridgeError("No.", code=code, details={"reason": reason})
+    assert race.run(Way("tunnel", fault=fault), Way("portal")) == 0
+    assert race.pumped == ["portal"] and race.took < 1.0
+    # A PC without the program and many logins at once say nothing about the route.
+    assert (race.note() or {}).get("reason") == (
+        reason if reason.startswith("platform_u") or "refused" in reason else None
+    )
+
+
+def test_a_slow_tunnel_loses_against_the_portal_and_is_left_out_for_a_while(race):
+    assert race.run(Way("tunnel", 3.0), Way("portal")) == 0
+    assert race.pumped == ["portal"] and 1.0 <= race.took < 2.9
+    assert race.note()["reason"] == "platform_slow" and race.note()["paused_until"] > time.time()
+    assert race.tunnel.abandon.call_count == 1 and race.tunnel.opened.ended.wait(9)
+    assert race.run(Way("tunnel"), Way("portal")) == 0
+    assert race.tunnel.calls == 0 and race.took < 1.0
+
+
+def test_the_first_open_route_wins_also_when_both_are_on_their_way(race):
+    assert race.run(Way("tunnel", 1.8), Way("portal", 4.0)) == 0
+    assert race.pumped == ["tunnel"] and race.portal.calls == 1 and race.took < 4.0
+    assert race.note()["ok"] is True and race.portal.opened.ended.wait(9)
+
+
+def test_a_portal_that_is_down_does_not_end_a_login_whose_tunnel_is_slow(race, capsys):
+    assert race.run(Way("tunnel", 2.0), Way("portal", fault=refusal(404))) == 0
+    assert race.pumped == ["tunnel"] and capsys.readouterr().err == ""
+
+
+def test_the_tries_of_the_portal_end_when_the_tunnel_is_open(race):
+    assert race.run(Way("tunnel", 2.0), Way("portal", fault=AWAY)) == 0
+    calls = race.portal.calls
+    time_sleep(2.5)
+    assert race.portal.calls == calls
+
+
+def test_when_both_fail_the_portal_says_why(race, capsys):
+    fault = platform.unreachable("HTTP 503: no.")
+    assert race.run(Way("tunnel", 1.5, fault), Way("portal", fault=refusal(404))) == 77
+    assert "compute proxy: portal_missing: " in capsys.readouterr().err.splitlines()[-1]
+    assert race.pumped == [] and race.note()["reason"] == "platform_unreachable"
+
+
+def test_nothing_is_dialed_before_the_lease_is_proven(race):
+    row = race.m.record(HANDLE)
+    row["compute"].pop("proof")
+    race.m._store(HANDLE, row)
+    race.live.side_effect = session.Replaced(
+        "Replaced.", code="environment_replaced", details={"reason": "replaced", "changed": ["host_key"]}
+    )
+    assert race.run(Way("tunnel"), Way("portal")) == 77 and race.tunnel.calls == race.portal.calls == 0
+
+
+def test_only_some_logins_open_a_tunnel_at_the_same_time(dialer, monkeypatch):
+    """The platform's server drops logins when more than 10 are unfinished."""
+    inside, most, lock, results = [0], [0], threading.Lock(), []
+
+    def stream(argv, env, limit, started):
+        with lock:
+            inside[0] += 1
+            most[0] = max(most[0], inside[0])
+        time.sleep(0.5)
+        with lock:
+            inside[0] -= 1
+        return OPENED
+
+    def login():
+        try:
+            results.append(platform.connect(dialer.m, HANDLE, dialer.row, time.monotonic() + 100))
+        except BridgeError as exc:
+            results.append(exc.details["reason"])
+
+    monkeypatch.setattr(platform, "Stream", stream)
+    threads = [threading.Thread(target=login) for _ in range(30)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert most[0] <= platform.OPENINGS < 10
+    assert results.count(OPENED) >= platform.OPENINGS and set(map(str, results)) == {str(OPENED), "platform_crowded"}
+    assert "platform" not in dialer.member()
 
 
 # --- the program and its command -------------------------------------------------------------------------------------
@@ -247,11 +420,12 @@ def test_the_command_has_no_secret_and_the_program_only_this_login(lease, monkey
     monkeypatch.setenv(session.TICKET_ENV, "ticket")
     monkeypatch.setenv("CODEX_HOME", "C:/another/profile")
     row = proven(lease, 5)
-    argv = platform.server_argv(["client"], row, "websocket")
+    argv = platform.server_argv(["client"], row)
     options = [argv[i + 1] for i, word in enumerate(argv) if word == "-o"]
     assert "ProxyCommand=client tcp-tunnel --environment-id env-id --port 22 --transport websocket" in options
     assert {"ForwardAgent=no", "IdentityAgent=none", "PubkeyAuthentication=no"} <= set(options) and "-i" not in argv
     assert argv[-3:] == ["-W", "127.0.0.1:20480", "agent@machine"]
+    assert "ServerAliveInterval=15" in options  # The service cuts a tunnel after 300 s without a byte.
     with keys.directory(lease.m.home, HANDLE) as folder:
         assert session.portal_token(folder) not in str(argv)
     env = platform.environment(lease.m.home)
@@ -261,7 +435,7 @@ def test_the_command_has_no_secret_and_the_program_only_this_login(lease, monkey
 @pytest.mark.parametrize("name", ["env & calc", "env;id", "--help", "env\nid", "", None])
 def test_only_a_plain_environment_id_gets_into_a_command(lease, name):  # noqa: F811
     with pytest.raises(BridgeError, match="Invalid environment id"):
-        platform.server_argv(["client"], {**proven(lease, 5), "environment_id": name}, "websocket")
+        platform.server_argv(["client"], {**proven(lease, 5), "environment_id": name})
 
 
 def test_openssh_gets_no_note_about_the_handles_of_its_parent(tmp_path, monkeypatch):
@@ -401,22 +575,38 @@ def arguments(route="auto", **more):
 @pytest.fixture
 def client(lease, tunnel, monkeypatch):  # noqa: F811
     """`compute ssh` with a counted OpenSSH: `ran` has the route and the ProxyCommand of each call."""
-    tunnel.ran, tunnel.codes = [], {}
+    tunnel.ran, tunnel.codes = [], []
 
     def ssh(manager, worker, row, route, command, **kwargs):
         argv, _ = session.ssh_invocation(manager, worker, row, route, command)
         proxy = next((word for word in argv if word.startswith("ProxyCommand=")), None)
         tunnel.ran.append((route, proxy and proxy.split(" compute proxy ")[1]))
-        return subprocess.CompletedProcess(argv, tunnel.codes.get(route, 0), b"", b"Connection refused")
+        return subprocess.CompletedProcess(argv, tunnel.codes.pop(0) if tunnel.codes else 0, b"", b"Connection refused")
 
     monkeypatch.setattr(session, "ssh", ssh)
     proven(lease, 5)
     return tunnel
 
 
-def test_compute_ssh_lets_the_login_itself_go_on(client):
+def test_compute_ssh_lets_the_login_itself_choose(client):
     assert admission.connect(client.m, arguments()) == (None, 0)
-    assert client.ran == [("auto", HANDLE + ".dbr")]
+    assert client.ran == [("quick", f"--route quick {HANDLE}.dbr")]
+
+
+@pytest.mark.parametrize("copies", [False, True])
+def test_a_copy_keeps_the_portal_first(client, monkeypatch, tmp_path, copies):
+    ran = []
+    monkeypatch.setattr(calls, "ensure_for_leases", lambda manager: None)
+    monkeypatch.setattr(
+        calls.Capture,
+        "__call__",
+        lambda self, argv, env: ran.append(argv) or SimpleNamespace(returncode=9, stdout=b"", stderr=b""),
+    )
+    (tmp_path / "file").write_bytes(b"x")
+    with suppress(BridgeError, AttributeError):
+        calls.push(client.m, HANDLE, str(tmp_path / "file"), "x") if copies else calls.run(client.m, HANDLE, ["true"])
+    command = next(word for word in ran[0] if word.startswith("ProxyCommand="))
+    assert command.endswith(f" compute proxy {'' if copies else '--route quick '}{HANDLE}.dbr")
 
 
 @pytest.mark.parametrize("route", ["portal", "platform"])
@@ -433,7 +623,7 @@ def test_the_command_that_status_shows_keeps_the_automatic_change(client):
     assert admission.derive(client.m, HANDLE, row)["ssh_argv"][-2:] == ["--route", "portal"]
 
 
-@pytest.mark.parametrize("route", ["auto", "platform"])
+@pytest.mark.parametrize("route", ["auto", "quick", "platform"])
 def test_openssh_waits_for_the_reason_of_its_proxy(client, route):
     argv, _ = session.ssh_invocation(client.m, HANDLE, client.m.record(HANDLE), route, ["true"])
     limit = next(int(word.split("=")[1]) for word in argv if word.startswith("ConnectTimeout="))
@@ -446,20 +636,17 @@ def test_the_report_names_the_route(client):
     assert out["ssh_argv"][-2:] == ["--route", "platform"] == out["next_argv"][-2:]
 
 
-@pytest.mark.parametrize(
-    "tailnet, program, ends", [(0, ["x"], "tailnet"), (255, ["x"], "platform"), (255, None, "tailnet")]
-)
-def test_the_tailnet_comes_before_the_platform(client, monkeypatch, tailnet, program, ends):
+@pytest.mark.parametrize("answers, ends", [(0, "quick"), (255, "tailnet")])
+def test_the_tailnet_comes_after_both(client, monkeypatch, answers, ends):
     row = client.m.record(HANDLE)
     row["compute"]["routes"]["tailnet"] = {"ok": True}
     row["compute"]["guest_node"] = {"node_sha": "x"}
     client.m._store(HANDLE, row)
     monkeypatch.setattr("dot_bridge.compute_guest_tailnet.ssh_target", lambda *a: "node")
-    monkeypatch.setattr(admission, "authority_check", lambda *a, **k: __import__("contextlib").nullcontext())
-    monkeypatch.setattr(platform, "program_argv", lambda home: program)
-    client.codes.update(portal=255, tailnet=tailnet)
+    monkeypatch.setattr(admission, "authority_check", lambda *a, **k: nullcontext())
+    client.codes.append(answers)
     admission.connect(client.m, arguments())
-    assert [route for route, _ in client.ran] == ["portal", "tailnet", ends]
+    assert [route for route, _ in client.ran] == ["quick", ends]
 
 
 def test_status_and_ls_show_this_way_like_the_others(dialer):
@@ -474,7 +661,7 @@ def test_status_and_ls_show_this_way_like_the_others(dialer):
     dialer.instead()
     assert shown() == {**dialer.member()["platform"], "ok": False, "reason": "platform_unreachable"}
     dialer.fault = None
-    platform.connect(dialer.m, HANDLE, dialer.row, time.monotonic() + 100)
+    platform.dialed(dialer.m, HANDLE, dialer.row, time.monotonic() + 100)
     assert shown()["ok"] is True
 
 
@@ -498,7 +685,8 @@ def test_the_command_line_and_the_stanza_name_the_way(tmp_path):
     assert compute_dial.recognize(["compute", "known-host", "dev", "--route", "platform"]) is None
     assert " compute proxy --route platform %n" in session.ssh_config(tmp_path, "platform")
     assert " compute proxy --route portal %n" in session.ssh_config(tmp_path, "portal")
-    assert " compute proxy %n" in session.ssh_config(tmp_path)
+    assert " compute proxy --route quick %n" in session.ssh_config(tmp_path)
+    assert compute_dial.recognize([*plain, "--route", "quick"]).route == "quick"
 
 
 def test_the_guard_of_the_tests_refuses_a_real_program():

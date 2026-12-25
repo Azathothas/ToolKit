@@ -383,7 +383,8 @@ def test_ssh_config_stanza(tmp_path):
         "IdentityAgent none",
     ):
         assert "    " + line in text
-    assert "compute known-host %n" in text and "compute proxy %n" in text and "/compute-ssh/%n/client" in text
+    assert "compute known-host %n" in text and "/compute-ssh/%n/client" in text
+    assert "compute proxy --route quick %n" in text
 
 
 # --- Major 5: each verdict matches its measurement --------------------------------------------------------

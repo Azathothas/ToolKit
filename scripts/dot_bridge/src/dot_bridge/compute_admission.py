@@ -2136,7 +2136,7 @@ def connect(manager, args, *, attempt=0):
                 try:
                     with authority_check(manager, worker, row, locked=False):
                         probe = compute_session.ssh(
-                            manager, worker, row, chosen, ["true"], timeout=20, capture_output=True
+                            manager, worker, row, "quick", ["true"], timeout=20, capture_output=True
                         )
                         if probe.returncode == 255 and any(
                             text in probe.stderr.lower()
@@ -2147,9 +2147,10 @@ def connect(manager, args, *, attempt=0):
                 except FAILURES as exc:
                     if not unavailable(exc):
                         raise
-                    chosen = compute_platform.after_portal(manager, worker, row)
+                    chosen = "tailnet"
             if args.route == "auto" and chosen == "portal":
-                chosen = "auto"  # The login itself goes on to the platform route if the portal does not answer.
+                # The login itself chooses between the portal and the platform route. A copy prefers the portal.
+                chosen = "auto" if getattr(args, "copies", False) else "quick"
             return attach_or_run(manager, worker, member, grant, chosen, args)
     except FAILURES as exc:
         reason = getattr(exc, "code", type(exc).__name__)

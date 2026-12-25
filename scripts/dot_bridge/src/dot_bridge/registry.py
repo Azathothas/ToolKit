@@ -990,8 +990,8 @@ FILES = {
     "D/env/env-{handle}.work": FileFamily(
         "D/env/env-{handle}.work", "Workers and cloud", "compute_record", "What the holder of a lease mutex does now"
     ),
-    "D/env/env-{handle}.{state|rendezvous}.lock": FileFamily(
-        "D/env/env-{handle}.{state|rendezvous}.lock",
+    "D/env/env-{handle}.{state|rendezvous|tunnel0-7}.lock": FileFamily(
+        "D/env/env-{handle}.{state|rendezvous|tunnel0-7}.lock",
         "Workers and cloud",
         "env_access",
         "Short lease mutexes for logins",

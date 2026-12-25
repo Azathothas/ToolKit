@@ -3,6 +3,7 @@
 The first server has the settings of the platform's own one: port 22 of the machine, no key asked. The second one has
 the shipped settings of a lease and the lease's keys. Only the tunnel between this PC and the first is a stand-in."""
 
+import contextlib
 import getpass
 import json
 import os
@@ -18,7 +19,7 @@ from types import SimpleNamespace
 from urllib.request import ProxyHandler, build_opener
 
 import pytest
-from portal_peer import Peer
+from portal_peer import Peer, frame, read_frame
 from test_compute_proxy_contract import closed_port, helper_argv, standing  # noqa: F401
 
 from dot_bridge import compute_keys as keys
@@ -199,6 +200,45 @@ def test_a_killed_login_leaves_nothing_behind(lab):
     with subprocess.Popen(program, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as client:
         assert client.stdout.readline().startswith(b"SSH-2.0-")
         client.kill()
+
+
+# --- one login or command: both routes ------------------------------------------------------------------------------
+
+
+def working_portal(lab):
+    """The portal and the relay behind it, in front of the lease's own server."""
+
+    def relay(peer, sock):
+        with socket.create_connection(("127.0.0.1", lab.ports["lease"])) as server:
+
+            def down():
+                with contextlib.suppress(OSError):
+                    while data := server.recv(65536):
+                        sock.sendall(frame(2, data))
+                    sock.sendall(frame(8, b"\x03\xe8"))
+
+            threading.Thread(target=down, daemon=True).start()
+            with contextlib.suppress(OSError):
+                while (one := read_frame(sock))[0] != 8:
+                    if one[0] in (0, 2):
+                        server.sendall(one[1])
+
+    return Peer(relay)
+
+
+@pytest.mark.parametrize("tunnel, portals", [("works", 0), ("404", 1), ("silent", 1)])
+def test_a_single_login_works_whatever_the_tunnel_does(lab, monkeypatch, tunnel, portals):
+    if tunnel != "works":
+        monkeypatch.setenv("STANDIN_SAYS", tunnel)
+    portal = working_portal(lab)
+    try:
+        begun = time.monotonic()
+        done = login(lab, "id -un", port=portal.port, route=("--route", "quick"))
+        took = time.monotonic() - begun
+    finally:
+        portal.close()
+    assert (done.returncode, done.stdout, done.stderr) == (0, b"agent\n", b"") and len(portal.upgrades) == portals
+    assert len(lab.tunnels()) == 1 and (tunnel != "silent" or 3 <= took < 18), took
 
 
 # --- forwards, as the documents show them ---------------------------------------------------------------------------
