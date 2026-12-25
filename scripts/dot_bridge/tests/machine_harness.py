@@ -327,7 +327,11 @@ class Farm:
         return f"COUNT {self.folder / (name + '.runs')}\n"
 
     def up(self, name="m1"):
-        return until(lambda: self.supervisor.value.states.get(name, {}).get("state") == "up")
+        """A call reads the state from the file, which the supervisor writes a moment after the tunnel is up."""
+        from dot_bridge import machines
+
+        path = self.home / ".dot_bridge" / "machines" / "supervisor.json"
+        return until(lambda: machines.read_json(path).get("tunnels", {}).get(name, {}).get("state") == "up")
 
     def away(self, name="m1"):
         """No connection works any more, neither the standing one nor a new one."""
