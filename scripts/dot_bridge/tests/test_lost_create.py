@@ -137,6 +137,17 @@ def start_of(request):
     monkeypatch = request.getfixturevalue("monkeypatch")
     gone_after_discard(lost, monkeypatch)
 
+    real = lost.service._call.side_effect
+
+    def call(name, request, **options):
+        if name == "DISCARD_ONBOARDING":
+            lost.lease.cfg.pop("draft")
+        elif name == "READ_ONBOARDING" and "draft" not in lost.lease.cfg:
+            raise AsbRpcError("gone", rpc_code="NOT_FOUND", status_code=404)
+        return real(name, request, **options)
+
+    lost.service._call.side_effect = call
+
     def later(seconds):
         row = lost.m.record(HANDLE)
         for key in ("create_at", "created", "create_ended_at"):
@@ -164,6 +175,7 @@ OTHER_PC = {
     "a new file": dict(changed=1),
     "its lease, then a restart by the platform": dict(older=1, age=35_700.0),
     "restarted, and its programs are gone": dict(age=20_000.0),
+    "restarted within ten minutes": dict(age=35_410.0),
     "older than the request": dict(age=40_000.0),
     "just started": dict(age=60.0),
     "no answer": BridgeError("offline", code="cloud_env_offline"),
@@ -199,6 +211,89 @@ def test_the_machine_of_another_pc_is_never_ended(start_of, state):
     start_of.config.pop("draft")  # the other PC ended it
     start_of.visit()
     assert start_of.m.record(start_of.worker) is None and not start_of.discarded()
+
+
+def ended_before_the_look(start_of, phase, grant=None):
+    """No command runs in the container any more: the service answers 409, or that it does not know it."""
+
+    def status(env, **options):
+        if phase == "absent" and "draft" in start_of.config:
+            raise AsbRpcError("gone", rpc_code="NOT_FOUND", status_code=404)
+        return {"phase": phase if "draft" in start_of.config and phase != "absent" else "deleted"}
+
+    real = start_of.m.asb.unary
+
+    def unary(method, request=None, **options):
+        if not method.endswith("ReadEnvironmentSpec"):
+            return real(method, request, **options)
+        if grant is None:
+            raise AsbRpcError("not running", status_code=409)
+        return {"spec": {"leaseExpiresAt": {"seconds": str(int(grant))}}}
+
+    start_of.m.asb.unary = unary
+    start_of.m.service.status = status
+    start_of.m.service.execute = Mock(side_effect=BridgeError("offline", code="cloud_env_offline"))
+
+
+@pytest.mark.parametrize("guest", [False, True], ids=["plain", "guest"])
+@pytest.mark.parametrize("phase", ["stopped", "deleted"])
+def test_a_container_that_ended_before_the_look_is_settled_at_once(start_of, phase, guest):
+    """The reply was lost, the laptop slept past the grant, and the configuration still shows the draft."""
+    row = start_of.m.record(start_of.worker)
+    if guest and "compute" in row:
+        row["compute"]["guest_options"] = {}
+        start_of.m._store(start_of.worker, row)
+    start_of.made(row["create_at"] + 1 - 36_000)
+    start_of.later(36_000)
+    ended_before_the_look(start_of, phase, grant=time.time() - 14_400)
+    start_of.visit()
+    assert start_of.m.record(start_of.worker) is None and not start_of.m.service.execute.called
+    assert start_of.discarded() == int(phase == "stopped" or "compute" not in row)
+
+
+@pytest.mark.parametrize("phase", ["stopped", "deleted"])
+def test_an_ended_container_of_another_time_only_frees_the_start(start_of, phase):
+    start_of.made(start_of.m.record(start_of.worker)["create_at"] - 50_000)
+    start_of.later(36_000)
+    ended_before_the_look(start_of, phase, grant=time.time() - 14_400)
+    start_of.visit()
+    assert start_of.m.record(start_of.worker) is None and not start_of.discarded()
+
+
+@pytest.mark.parametrize(
+    "phase,grant,bound", [("stopped", 7200, 7200), ("stopped", None, 21_600), ("absent", None, 900)]
+)
+def test_a_stopped_container_is_left_alone_until_it_cannot_come_back(start_of, monkeypatch, phase, grant, bound):
+    """The platform can start a stopped container again with all its files. The wait has an end that the user reads."""
+    start_of.made(start_of.m.record(start_of.worker)["create_at"] + 1 - 3600)
+    start_of.later(3600)
+    now = time.time()
+    ended_before_the_look(start_of, phase, grant and now + grant)
+    clock = [now]
+    monkeypatch.setattr(time, "time", lambda: clock[0])
+    for passed in (0, 600, bound - 30):
+        clock[0] = now + passed
+        start_of.visit()
+        left = start_of.m.record(start_of.worker)
+        assert left and not start_of.discarded() and abs(left["create_look"]["due"] - now - bound) < 2, passed
+    text = env_access.cleanup_report(left, start_of.worker)["recovery"]
+    assert "left alone" in text and lifecycle.clock_text(left["create_look"]["due"]) in text
+    assert "start with another name" in text
+    clock[0] = now + bound + 5
+    start_of.visit()
+    assert start_of.m.record(start_of.worker) is None and start_of.discarded() == int(phase == "stopped")
+
+
+def test_a_container_that_came_back_is_looked_into_again(start_of):
+    start_of.made(start_of.m.record(start_of.worker)["create_at"] + 1 - 3600)
+    start_of.later(3600)
+    ended_before_the_look(start_of, "stopped", time.time() + 7200)
+    start_of.visit()
+    start_of.m.service.status = lambda env, **options: {"phase": "running"}
+    asked = inside(start_of.m, late=1)
+    start_of.visit()
+    left = start_of.m.record(start_of.worker)
+    assert asked.called and left["create_look"]["found"] == "in_use" and not start_of.discarded()
 
 
 def test_the_user_reads_what_was_found_and_what_to_do(lost):

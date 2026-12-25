@@ -2269,24 +2269,22 @@ class Environments:
         candidate = self._draft_identity(cfg, row)
         if not candidate or candidate["environment_id"] in known:
             return False
-        from .found_container import OTHER, OURS, UNPROVEN, UNUSED, examine
+        from .found_container import ENDED, GONE, MINE, OTHER, OURS, UNPROVEN, examine, take_over
 
         found = examine(self, worker, row, candidate["environment_id"]) if candidate["environment_id"] else None
-        if found == OTHER:
-            return True  # A configuration holds one container, and it is not ours.
-        if found not in (OURS, UNUSED):
+        if found in (OTHER, GONE):
+            # Nothing that the configuration shows is ours. A second container of this start would end by itself.
+            return True
+        if found not in MINE:
             return False
-        if found == UNUSED and not self._made_by_this_request(cfg, row, candidate, started):
+        if found != OURS and not self._made_by_this_request(cfg, row, candidate, started):
+            if found == ENDED:
+                return True
             row["create_look"]["found"] = UNPROVEN
             self._store(worker, row)
             return False
-        row["observed_draft"] = candidate
         # Use the normal revision-checked discard and verified stop path. Keep this evidence on retry.
-        row.update(draft_id=candidate["draft_id"], environment_id=candidate["environment_id"])
-        if "compute" in row:
-            # The reply that was lost, in the same write. Its lease was never used, so it is only ended.
-            row["compute"]["response"] = {key: candidate[key] for key in ("draft_id", "environment_id")}
-            row["state"] = "cleanup_pending"
+        take_over(row, candidate)
         self._store(worker, row)
         return False
 
