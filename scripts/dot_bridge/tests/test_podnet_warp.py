@@ -78,7 +78,7 @@ def test_the_pin_decides_between_the_two_route_files(tmp_path, build, asked):
     pins = verify.read_pins()
     digest = pins["PIN_PODNET"] if build == "now" else "9c" * 32
     if podnet.is_layered(pins["PIN_PODNET"]):
-        digest = min(podnet.TRIAL_BUILDS) if build == "now" else pins["PIN_PODNET"]
+        digest = podnet.TRIAL_BUILDS[0] if build == "now" else pins["PIN_PODNET"]
     vm, run = tmp_path / "vm", tmp_path / "vm/run"
     run.mkdir(parents=True, mode=0o700)
     vm.chmod(0o700)

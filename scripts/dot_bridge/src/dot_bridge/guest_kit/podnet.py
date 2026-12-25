@@ -87,10 +87,7 @@ START_S = 60
 # The builds before `optional:`, `tailscale:` and `user_rules:`. Any other pin (PIN_PODNET in pins.env, podnet= in
 # vm/kit.pin) gets the route file with these keys, and TRIAL and TAILSCALE_RULES are not used any more. When these
 # builds are gone from pins.env, delete them here, and with them everything that `layered` leaves out.
-TRIAL_BUILDS = {
-    "b59eb44580ea0c25a90fcf71c5a8eded7b8f8dccc6fd37da2bfc83773736b874",
-    "952bd393d39aa1374fc5a04d021533cd9451b5f4373fe949e77c82d4ec933cd6",
-}
+TRIAL_BUILDS = ("b59eb44580ea", "952bd393d39a")  # The first digits. The whole digest is checked against pins.env.
 USER_RULES = b"""# Your own rules of this guest's network, one in each line. They come before the rules of the bridge.
 # A change counts within seconds. Example, for Cloudflare Mesh inside the guest: cidr:162.159.192.0/20=out
 """
@@ -100,7 +97,7 @@ ASKED = "tailnet-asked"
 
 def is_layered(digest):
     """Does this build know the route file with `optional:`, `tailscale:` and `user_rules:`?"""
-    return digest not in TRIAL_BUILDS
+    return not digest.startswith(TRIAL_BUILDS)
 
 
 def tailnet_asked(folder):
