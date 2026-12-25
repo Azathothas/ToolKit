@@ -12,7 +12,7 @@ import threading
 import time
 from collections.abc import Iterator
 from contextlib import ExitStack, closing, contextmanager
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, fields, replace
 from pathlib import Path
 
 from filelock import Timeout
@@ -67,6 +67,20 @@ class Route:
     open_since: float = 0
 
 
+# 0.1.17 cannot read a row with a field that it does not know. Such a field is stored only when it says something.
+_LATER_FIELDS = {"anew", "open_since"}
+
+
+def _dump(record: Intent | Route | Health) -> str:
+    return json.dumps(asdict(record, dict_factory=lambda row: {k: v for k, v in row if v or k not in _LATER_FIELDS}))
+
+
+def _load(cls, data: dict):
+    """Ignore the fields of a later version, so that a user can go back to this one."""
+    known = {field.name for field in fields(cls)}
+    return cls(**{key: value for key, value in data.items() if key in known})
+
+
 @dataclass
 class Conversation:
     store: Affinity
@@ -91,7 +105,7 @@ class Conversation:
         response = self.response if response is None else response
         prefix = self.prefix if prefix is None else prefix
         ttl = 1800 if route.environment != "none" else 86400
-        values = (json.dumps(asdict(route)), response, prefix, time.time() + ttl, self.scope, self.key)
+        values = (_dump(route), response, prefix, time.time() + ttl, self.scope, self.key)
         key = self.key
         with self.store.transaction() as db:
             if not self.generation:
@@ -112,7 +126,7 @@ class Conversation:
                 historical = replace(completed, resume_only=resume_only)
                 db.execute(
                     "INSERT INTO completed VALUES (?,?,?,?)",
-                    (self.scope, completed.fingerprint, json.dumps(asdict(historical)), time.time() + replay.TTL),
+                    (self.scope, completed.fingerprint, _dump(historical), time.time() + replay.TTL),
                 )
             if detach:
                 # A bare one-shot request has no stable conversation id. Its fingerprint
@@ -205,7 +219,7 @@ class Affinity:
     def health(self, account: str) -> Health:
         with self.transaction() as db:
             row = db.execute("SELECT data FROM health WHERE account=?", (account,)).fetchone()
-            return Health(**json.loads(row[0])) if row else Health()
+            return _load(Health, json.loads(row[0])) if row else Health()
 
     def note(
         self,
@@ -219,7 +233,7 @@ class Affinity:
         """Only a completed canary may thaw repeated quota refusals. Auth needs an operator."""
         with self.transaction() as db:
             row = db.execute("SELECT data FROM health WHERE account=?", (account,)).fetchone()
-            old = Health(**json.loads(row[0])) if row else Health()
+            old = _load(Health, json.loads(row[0])) if row else Health()
             now = time.time()
             if code in ("auth_error", "reauth_required"):
                 new = replace(old, quarantined=True)
@@ -239,7 +253,7 @@ class Affinity:
                 if code == "dot_worker_limit":
                     until = min(until, now + 3600)
                 new = Health(old.success, until, limits, old.failures + 1)
-            db.execute("INSERT OR REPLACE INTO health VALUES (?,?)", (account, json.dumps(asdict(new))))
+            db.execute("INSERT OR REPLACE INTO health VALUES (?,?)", (account, _dump(new)))
 
     def _resolve(
         self,
@@ -322,7 +336,7 @@ class Affinity:
                     "SELECT intent FROM completed WHERE scope=? AND fingerprint=?", (scope, fingerprint)
                 ).fetchone()
             if row:
-                intent = Intent(**json.loads(row[0]))
+                intent = _load(Intent, json.loads(row[0]))
                 if not intent.keyed or intent.fingerprint != fingerprint:
                     raise PoolError("pool_uncertain")
                 yield intent
@@ -363,9 +377,9 @@ class Affinity:
                 generation, raw, response, prefix = row
                 data = json.loads(raw)
                 if data["intent"]:
-                    data["intent"] = Intent(**data["intent"])
+                    data["intent"] = _load(Intent, data["intent"])
                 data["pending"] = tuple(data["pending"])
-                route = Route(**data)
+                route = _load(Route, data)
                 # The caller settles an open turn first, also one of an earlier pool configuration.
                 if route.revision != revision and not route.intent:
                     if previous or not explicit or (route.pending and not whole) or route.environment != "none":
@@ -386,5 +400,5 @@ class Affinity:
         with self.transaction() as db:
             row = db.execute("SELECT data FROM health WHERE account=?", (account,)).fetchone()
             if row:
-                state = replace(Health(**json.loads(row[0])), quarantined=False)
-                db.execute("UPDATE health SET data=? WHERE account=?", (json.dumps(asdict(state)), account))
+                state = replace(_load(Health, json.loads(row[0])), quarantined=False)
+                db.execute("UPDATE health SET data=? WHERE account=?", (_dump(state), account))

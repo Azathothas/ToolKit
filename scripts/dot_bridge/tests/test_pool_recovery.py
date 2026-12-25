@@ -12,7 +12,7 @@ import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from unittest.mock import Mock
 
 import httpx
@@ -1109,6 +1109,89 @@ def test_people_never_share_a_conversation(h):
     for row in h.asb.added:
         threads.setdefault(row["thread"], set()).update(re.findall(r"task-1-(\d+)", row["text"]))
     assert all(tasks == {"11"} or tasks <= {"1", "2"} for tasks in threads.values()) and len(threads) >= 2
+
+
+# --- the way back to an earlier version, and forward again ---
+
+
+@dataclass(frozen=True)
+class EarlierIntent:
+    """Intent of 0.1.17. The next two are also copies. That version passes every stored field to them."""
+
+    account: str
+    binding: str
+    fingerprint: str
+    receipt_key: str
+    fresh: bool
+    failover: bool
+    keyed: bool = False
+    resume_only: bool = False
+
+
+@dataclass(frozen=True)
+class EarlierRoute:
+    revision: str
+    account: str = ""
+    binding: str = ""
+    environment: str = "none"
+    pending: tuple[str, ...] = ()
+    intent: EarlierIntent | None = None
+    replayable: bool = False
+    refused: bool = False
+
+
+@dataclass(frozen=True)
+class EarlierHealth:
+    success: float = 0
+    until: float = 0
+    limits: int = 0
+    failures: int = 0
+    quarantined: bool = False
+
+
+def stored(h, table, column):
+    with closing(sqlite3.connect(h.pool_config.root / "affinity.sqlite3")) as db:
+        return [json.loads(raw) for (raw,) in db.execute(f"SELECT {column} FROM {table}")]
+
+
+def test_earlier_version_reads_the_conversations_of_this_one(h):
+    """A user can go back to 0.1.17 with finished, paused and running conversations."""
+    assert Client(h, 1).say().work() == "finished after 1"
+    paused = Client(h, 2).say()
+    assert paused.take(paused.send())
+    # A new message that replaces a lost turn, and its answer.
+    lost = Client(h, 3).say()
+    lose_delivery(lost)
+    assert lost.work() == "finished after 1" and lost.say().work() == "finished after 1"
+    h.service.silent = True
+    running = Client(h, 4).say()
+    running.patience = 0.5
+    assert running.post() is None
+    h.server.state.dot_pool._store.note(h.members[0].account, code="dot_worker_limit")
+
+    rows = stored(h, "routes", "data")
+    routes = [EarlierRoute(**{**r, "intent": r["intent"] and EarlierIntent(**r["intent"])}) for r in rows]
+    assert len(routes) == 4 and sum(bool(r.pending) for r in routes) == 1
+    assert sum(r.intent is not None for r in routes) == 1
+    for row in stored(h, "completed", "intent"):
+        EarlierIntent(**row)
+    assert [EarlierHealth(**row).limits for row in stored(h, "health", "data") if row["limits"]] == [1]
+
+
+def test_this_version_ignores_the_fields_of_a_later_one(h):
+    finished, paused = Client(h, 1).say(), Client(h, 2).say()
+    assert finished.work() == "finished after 1" and paused.take(paused.send())
+    h.stop()
+    with closing(sqlite3.connect(h.pool_config.root / "affinity.sqlite3")) as db, db:
+        for table, column in (("routes", "data"), ("completed", "intent"), ("health", "data")):
+            for key, raw in db.execute(f"SELECT rowid, {column} FROM {table}").fetchall():
+                row = json.loads(raw) | {"of_a_later_version": 1}
+                if row.get("intent"):
+                    row["intent"] |= {"of_a_later_version": 1}
+                db.execute(f"UPDATE {table} SET {column}=? WHERE rowid=?", (json.dumps(row), key))
+    h.start()
+    assert paused.work() == "finished after 1" and finished.say().work() == "finished after 1"
+    assert not paused.failures and not finished.failures
 
 
 # --- acceptance ---
