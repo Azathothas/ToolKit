@@ -612,8 +612,9 @@ def test_refused_attach_still_ends_an_unfinished_turn(tmp_path, fast, kind):
     broken_reads(service)
     driver = started(service, tmp_path)
     assert driver.wait(5) == "failed" and driver.error_code == codes[kind]
-    with pytest.raises(type(refusal(kind))):
+    with pytest.raises(type(refusal(kind))) as refused:
         AsbClient.run_turn(service, "work", thread_id=THREAD, timeout=10)
+    assert refused.value.submission == "started"
 
 
 @pytest.mark.parametrize("kind", ["limit", "missing", "auth"])

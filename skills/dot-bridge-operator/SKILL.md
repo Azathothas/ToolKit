@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=e8a98f3a7569899dbfaaaf0f28cffd32208fab89551c1cc420b438ab9aefbfb4 -->
+<!-- bridge-sha256: PinnedSha256=65759b4333c8c29b0e76f40787ba1b0fc480ca58930d40bb69360b2c84a6e952 -->
 
 # dot-bridge-operator
 
@@ -195,7 +195,8 @@ Check `reset_at`, `reset_source` and `reset_precision`.
 A probe becomes eligible at that time or after one hour.
 Eligible pool requests can move to another member.
 
-Without a clock, the delay starts at 10 minutes. A refusal after the due time doubles it. The longest delay is 60 minutes.
+Without a clock, the delay starts at 10 minutes.
+A refusal after the due time doubles it. The longest delay is 60 minutes.
 A refusal before the due time does not move that time.
 Check `retry_after` and `probe_due`. Homes with the same account and user share one probe.
 
@@ -1248,7 +1249,7 @@ dot_bridge delegate review
 | `--approval-policy APPROVAL_POLICY` | `optional, default ASK_FOR_APPROVAL_STRING_ON_REQUEST` | `approval policy` |
 | `--allow-danger-sandbox` | `optional` | `allow danger sandbox` |
 
-Use `dot_delegate_list` for `wait=false` room jobs. Server exit or history pruning removes them. Only saved background subagent jobs survive a restart. If such a job still shows `remote_archive=unconfirmed`, `delegate status ID`, a later `delegate` turn or a server with `--tool-set full` retries the archive for a day. `cleanup_retry_at` shows the next attempt.
+Use `dot_delegate_list` for `wait=false` room jobs. Server exit or history pruning removes them. Only saved background subagent jobs survive a restart. The bridge retries an archive with `remote_archive=unconfirmed` for a day. `delegate status ID`, a later `delegate` turn or a server with `--tool-set full` starts the retry. `cleanup_retry_at` shows the next attempt.
 
 The CLI window minimum applies to `delegate`. Dot workers need at least 56000 tokens in `agent_spawn`.
 

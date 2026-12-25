@@ -2166,7 +2166,9 @@ def run_usage(
                 window = summary[slot]
                 quota["windows"].append(
                     dict(
-                        name=name, used_percent=window["used_percent"], reset_at=window["resets_at"],
+                        name=name,
+                        used_percent=window["used_percent"],
+                        reset_at=window["resets_at"],
                         source=window["source"],
                     )
                 )

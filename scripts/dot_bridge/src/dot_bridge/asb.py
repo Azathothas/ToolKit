@@ -2703,6 +2703,8 @@ class AsbClient:
                         if refused and (recovered is None or recovered[0] == "running"):
                             # A refused Attach ends the wait, except for a turn that is known to have ended.
                             if unreadable is None or recovered:
+                                # The turn can still run, so no other plane may take its prompt.
+                                payload.submission = "started"
                                 raise payload
                             last_replay = threading.Event()
                             last_replay.set()

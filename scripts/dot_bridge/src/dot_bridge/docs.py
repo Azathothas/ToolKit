@@ -421,8 +421,8 @@ def cli_text(spec, owner=None):
             out.append(
                 "Use `dot_delegate_list` for `wait=false` room jobs. Server exit or history pruning removes them. "
                 "Only saved background subagent jobs survive a restart. "
-                "If such a job still shows `remote_archive=unconfirmed`, `delegate status ID`, a later `delegate` turn "
-                "or a server with `--tool-set full` retries the archive for a day. "
+                "The bridge retries an archive with `remote_archive=unconfirmed` for a day. "
+                "`delegate status ID`, a later `delegate` turn or a server with `--tool-set full` starts the retry. "
                 "`cleanup_retry_at` shows the next attempt.\n\n"
                 "The CLI window minimum applies to `delegate`. "
                 f"Dot workers need at least {agent_spec.DOTS_CONTEXT_WINDOW_MIN} tokens in `agent_spawn`.\n\n"
@@ -1069,7 +1069,10 @@ def skills(spec):
             guide.strip(),
         ]
         if name == "cg-profile":
-            parts.append("See the [profile command reference](https://github.com/Azathothas/ToolKit/blob/main/scripts/cg_profile/README.md#profile-reference) for command descriptions.")
+            parts.append(
+                "See the [profile command reference](https://github.com/Azathothas/ToolKit/blob/main/scripts/"
+                "cg_profile/README.md#profile-reference) for command descriptions."
+            )
             parts.append(profile_text(spec.profile, skill=True))
         elif name == "dot-bridge":
             parts.extend([mcp_text(spec, name), cli_text(spec, name)])

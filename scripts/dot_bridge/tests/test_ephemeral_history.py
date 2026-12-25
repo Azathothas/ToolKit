@@ -256,6 +256,7 @@ def test_worker_history_loss_yields_no_answer(clients, wire_client):
 @pytest.mark.parametrize("confirmed", [False, True])
 def test_dead_owner_archive_claim(clients, wire_client, tmp_path, first, confirmed):
     import os
+
     from dot_bridge.delegate import DelegationRecord
 
     client, _ = wire_client

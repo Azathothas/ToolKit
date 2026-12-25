@@ -181,7 +181,8 @@ Check `reset_at`, `reset_source` and `reset_precision`.
 A probe becomes eligible at that time or after one hour.
 Eligible pool requests can move to another member.
 
-Without a clock, the delay starts at 10 minutes. A refusal after the due time doubles it. The longest delay is 60 minutes.
+Without a clock, the delay starts at 10 minutes.
+A refusal after the due time doubles it. The longest delay is 60 minutes.
 A refusal before the due time does not move that time.
 Check `retry_after` and `probe_due`. Homes with the same account and user share one probe.
 
@@ -972,9 +973,21 @@ def manual_prose(text):
             "Each assignment contributes its own usage and duration. Overall totals count the batch once. "
             "Rows without assignment measurements retain their batch groups.",
         ),
-        ("### Provider for native clients", "### Claude Code on Dot credits\n\nRun `dot_bridge use --help` for credential conflicts. See [Claude Code setup and recovery](../../skills/dot-bridge-remote/SKILL.md#claude-code-on-dot-credits)."),
-        ("`usage` reads token counts locally.", "### Reading the usage report\n\nSee [Usage reports and billing evidence](../../skills/dot-bridge-operator/SKILL.md#reading-the-usage-report)."),
-        ("### Recovery and limits", "### Gateway checks and streaming\n\nSee [Gateway checks, refusal handling and recovery](../../skills/dot-bridge-operator/SKILL.md#gateway-checks-and-streaming)."),
+        (
+            "### Provider for native clients",
+            "### Claude Code on Dot credits\n\nRun `dot_bridge use --help` for credential conflicts. See [Claude "
+            "Code setup and recovery](../../skills/dot-bridge-remote/SKILL.md#claude-code-on-dot-credits).",
+        ),
+        (
+            "`usage` reads token counts locally.",
+            "### Reading the usage report\n\nSee [Usage reports and billing "
+            "evidence](../../skills/dot-bridge-operator/SKILL.md#reading-the-usage-report).",
+        ),
+        (
+            "### Recovery and limits",
+            "### Gateway checks and streaming\n\nSee [Gateway checks, refusal handling and "
+            "recovery](../../skills/dot-bridge-operator/SKILL.md#gateway-checks-and-streaming).",
+        ),
         ("### Cloud worker environment (dot-bridge cloud worker)", MANAGED_PACKAGES),
     ):
         # Refresh the whole guide up to its fixed boundary, including older generated prose.

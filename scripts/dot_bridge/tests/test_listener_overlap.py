@@ -11,7 +11,6 @@ from dot_bridge import listener
 from dot_bridge.errors import BridgeError
 from dot_bridge.http_server import GatewayServer
 
-
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows TCP listener table")
 
 # A separate process gives the socket its own lifetime and a verifiable owner.

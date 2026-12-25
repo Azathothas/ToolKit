@@ -1217,7 +1217,9 @@ Delegation has a depth limit of 1 and 8 active slots by default (`DOT_BRIDGE_MAX
 
 Room projects share the selected Dot room. A project label prefixes the prompt. Anyone with room access can see that work.
 
-Only persistent subagent projects reuse separate threads. Ephemeral runs skip session storage. A second call to a busy project returns `busy`. A stale remote thread is recreated on `ThreadNotFoundError`. A subagent quota failure stays fail-closed unless you pass `--fallback-plane room`. There is no failover to another profile.
+Only persistent subagent projects reuse separate threads. Ephemeral runs skip session storage. A second call to a busy project returns `busy`. A stale remote thread is recreated on `ThreadNotFoundError`.
+
+A subagent quota failure stays fail-closed unless you pass `--fallback-plane room`. A turn that can still run never moves to the room. There is no failover to another profile.
 
 Use an existing project subdirectory under an absolute workspace root. Disable cross-profile access and fallback. Set `ephemeral=true` on each fanout item.
 
@@ -2559,7 +2561,7 @@ dot_bridge delegate review
 | `--approval-policy APPROVAL_POLICY` | `optional, default ASK_FOR_APPROVAL_STRING_ON_REQUEST` | `approval policy` |
 | `--allow-danger-sandbox` | `optional` | `allow danger sandbox` |
 
-Use `dot_delegate_list` for `wait=false` room jobs. Server exit or history pruning removes them. Only saved background subagent jobs survive a restart. If such a job still shows `remote_archive=unconfirmed`, `delegate status ID`, a later `delegate` turn or a server with `--tool-set full` retries the archive for a day. `cleanup_retry_at` shows the next attempt.
+Use `dot_delegate_list` for `wait=false` room jobs. Server exit or history pruning removes them. Only saved background subagent jobs survive a restart. The bridge retries an archive with `remote_archive=unconfirmed` for a day. `delegate status ID`, a later `delegate` turn or a server with `--tool-set full` starts the retry. `cleanup_retry_at` shows the next attempt.
 
 The CLI window minimum applies to `delegate`. Dot workers need at least 56000 tokens in `agent_spawn`.
 

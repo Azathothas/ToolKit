@@ -563,7 +563,10 @@ class ExecWsProxy:
             with checked_bind(sock, address):
                 sock.bind(address)
             server: Server = await ws_async_serve(
-                self._handle_client, sock=sock, process_request=self._process_request, **_WS_TRANSPORT_OPTS,
+                self._handle_client,
+                sock=sock,
+                process_request=self._process_request,
+                **_WS_TRANSPORT_OPTS,
             )
         except BaseException:
             sock.close()

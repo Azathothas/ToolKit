@@ -730,6 +730,7 @@ class ProjectSessionManager:
                         **workspace_kwargs,
                     )
             except UsageLimitExceededError as exc:
+                to_room = fallback_plane == "room" and getattr(exc, "submission", None) != "started"
                 self.quota.invalidate()
                 self._record_turn(
                     profile=self.profile_name,
@@ -739,14 +740,14 @@ class ProjectSessionManager:
                     model=effective_model,
                     effort=effective_effort,
                     service_tier=effective_tier,
-                    status="refused" if fallback_plane == "room" else "failed",
-                    response_id=None if fallback_plane == "room" else response_id,
+                    status="refused" if to_room else "failed",
+                    response_id=None if to_room else response_id,
                     error_code=(
                         exc.code if exc.code == "out_of_workspace_credits" else exc.codex_error_info or exc.code
                     ),
                     wall_ms=int((time.monotonic() - started) * 1000),
                 )
-                if fallback_plane == "room":
+                if to_room:
                     check_dot_tier(effective_tier)
                     return self._run_room_turn(
                         room_accounting=room_accounting,

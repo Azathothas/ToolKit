@@ -515,7 +515,8 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         report.add_argument(
             "--align",
             choices=("fixed", "quota"),
-            help="End at --until or now, or align each member's report to Codex credit resets and Dot worker recoveries.",
+            help="End at --until or now, or align each member's report to Codex credit resets "
+            "and Dot worker recoveries.",
         )
         report.add_argument("--payer", choices=("dot", "codex", "claude"), help="Filter by estimated payer.")
         report.add_argument("--notes", action="store_true", help="Expand data notes, ledger limits and quota details.")
@@ -1306,7 +1307,12 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         default=[],
         help="Allow this exact diagnostic label in access logs. Other unknown models retain only a SHA-256 prefix.",
     )
-    from .gateway import DEFAULT_LIMIT_WAIT, add_confirm_wait_argument, add_idle_refresh_argument, add_limit_wait_argument
+    from .gateway import (
+        DEFAULT_LIMIT_WAIT,
+        add_confirm_wait_argument,
+        add_idle_refresh_argument,
+        add_limit_wait_argument,
+    )
 
     add_idle_refresh_argument(p_serve)
     add_confirm_wait_argument(p_serve, managed=False)

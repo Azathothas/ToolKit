@@ -2130,7 +2130,8 @@ def add_workspace_history(summary, home):
             latest = stamp
     if latest:
         summary["workspace_credits"]["last_refusal"] = {
-            "code": "out_of_workspace_credits", "observed_at": latest.isoformat(),
+            "code": "out_of_workspace_credits",
+            "observed_at": latest.isoformat(),
         }
 
 
@@ -2377,8 +2378,11 @@ class QuotaInspector:
         except BridgeError as exc:
             component_error(out, "asb_rate_limits_error", exc)
         state = workspace_credits(
-            out["preflight"], out.get("wham_usage"), out.get("wham_usage_error"),
-            out.get("asb_rate_limits"), out.get("asb_rate_limits_error"),
+            out["preflight"],
+            out.get("wham_usage"),
+            out.get("wham_usage_error"),
+            out.get("asb_rate_limits"),
+            out.get("asb_rate_limits_error"),
         )
         if workspace_exhausted(state):
             out["preflight"]["workspace_credits"] = state
