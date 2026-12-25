@@ -77,7 +77,9 @@ def test_compute_publication_errors_and_reports_name_compute(tmp_path, monkeypat
     assert command("update") in str(caught.value)
     assert command("update") in caught.value.details["cleanup"]["recovery"]
     assert caught.value.details["cleanup"]["next_call"] == command("update")
-    assert command("update") in caught.value.recovery and command("verify") in caught.value.recovery
+    # The message names the update command, and the general advice points there.
+    assert caught.value.recovery.startswith("Run the command in the message")
+    assert command("verify") in caught.value.recovery
     argv = [launcher_command(), "--codex-home", "x", "cloudenv", "update", "--if-release", "d"]
     monkeypatch.setattr(
         cwe, "_create_compute", Mock(return_value={"next_call": "dot_bridge cloudenv update", "next_argv": argv})

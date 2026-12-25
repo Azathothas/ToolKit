@@ -16,7 +16,7 @@ Beside it in the archive: `linux`, `passt`, and the kernel's `linux.modules.buil
 `/sbin/init`; each share is a full path without a link in it. `vec=0` at the network device stays until the next release (podos T-234). The
 older kernels of `alt.pin` do not know shares by name, and an image of version 1 knows only its own words. There the line is
 `root=/dev/ubda rw rootflags=noinit_itable,barrier=0 hostfs=DIR dot-bridge-guest.seed=/seed`, with the sysctl words that follow.
-`hostfs_owner=1000` (kernels from 8g on) shows everything under DIR as agent's, and `sysctl.net.ipv4.ip_forward=1` is set before Docker starts, so that
+`hostfs_owner=1000` (kernels from 8g on) shows everything under `DIR` as agent's, and `sysctl.net.ipv4.ip_forward=1` is set before Docker starts, so that
 Docker leaves the forwarding of others (Incus, LXD, libvirt) alone: the image must not turn it off. There is no initramfs and no module to load. The label of the file system is `dot-bridge-guest` (only the image's own /etc/fstab uses it).
 fstab has to keep `discard` (deleted files give their room back) and `barrier=0` (why: settings.sh) for `/`.
 
@@ -83,9 +83,11 @@ makes the machine's own host keys (`ssh-keygen -A`) and machine id (systemd).
 
 Pass `--root DIR` and `--state-dir DIR` before the command, or set
 `DOT_BRIDGE_GUEST_ROOT` and `DOT_BRIDGE_GUEST_STATE_DIR`. Each parent gets a
-`dot-bridge-guest` subdirectory. Use the same directories for subsequent
+`dot-bridge-guest` subdirectory. Use the same directories for the next
 commands. Host paths passed to the kernel must be canonical absolute paths
-without whitespace. The default system installation uses the system data and
+without whitespace.
+
+The default system installation uses the system data and
 runtime directories. An unprivileged installation uses the current user's home.
 `DOT_BRIDGE_GUEST_CONTENT` selects the optional host content directory.
 `DOT_BRIDGE_GUEST_EPHEMERAL=1` enables the disposable-host disk and memory
