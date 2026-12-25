@@ -99,6 +99,11 @@ def run_workspace_turn(client, prompt, *, dynamic_tools, tool_handler, **kwargs)
         token = _command_remaining.set(command_remaining)
         try:
             return tool_handler(name, args)
+        except OSError as exc:
+            if exc.filename is None:
+                raise
+            # run_turn sends this text to the model. The file name in it is an absolute host path.
+            raise OSError(exc.strerror) from exc
         finally:
             _command_remaining.reset(token)
 
