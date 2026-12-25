@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=2783c0190832d3d66cfddaa0062c7296dc51d665c456b1b59bd8fdc694756e2c -->
+<!-- bridge-sha256: PinnedSha256=d60fdf5e05fbe08937dde049a0f84c2cff9765ac3fa9ef6c0d3d0fe0cde9aef0 -->
 
 # dot-bridge-operator
 
@@ -279,7 +279,8 @@ Repeat with the displayed `--confirm CODE` to remove that list. A change to a ca
 Use `post-install --no-agents-md` or `setup-profile --no-agents-md` to remove the managed block and remember the choice.
 Resolve conflicts separately if you edited the block. The skills remain installed.
 
-After sign-in, `post-install` can offer a recognized cloud update. Review custom changes manually.
+After sign-in, `post-install` can offer a cloud update. The setup of an older release works without it.
+Review custom changes manually.
 For a guarded update use `dot_bridge cloudenv update --if-release REVISION`.
 Use the `upgrade_revision` from `cloudenv verify --json`. Verify again if the configuration changes.
 

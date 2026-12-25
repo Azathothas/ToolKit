@@ -16,7 +16,7 @@ your replies. It cannot see this machine: report the commands you ran and their 
   GitHub releases) work, slowly.
 - The command runner ends each command's session 1-2 minutes after the command returns. A process
   that must outlive a command needs `setsid` (`setsid -f CMD > LOG 2>&1 < /dev/null`).
-- Bridge limit: one container fork per workspace for the bridge host's OS user. Each owned configuration has a separate draft slot.
+- Profiles share one managed fork per account. Each owned configuration has a separate draft slot.
   A batch releases each container after its assignment. An idle worker can yield its container to queued work.
   Save requested outputs before release. Local files disappear with the container.
 

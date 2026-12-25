@@ -415,14 +415,14 @@ def post_install(
 
 
 def _offer_cloud_update(plan: dict, home: Path, *, yes: bool, as_json: bool) -> int:
-    """Only offer an upgrade when content is the sole failed check on our published configuration."""
+    """Offer an update of a working configuration with the setup of an older release. Name other changes."""
     command = [sys.executable, "-I", "-m", "dot_bridge", "--codex-home", str(home), "cloudenv"]
     try:
         check = subprocess.run([*command, "verify", "--json"], capture_output=True, timeout=90)
-        if check.returncode != 1:
+        if check.returncode not in (0, 1):
             return 0
         report = json.loads(check.stdout)
-        if report.get("next_call") != "dot_bridge cloudenv update":
+        if report.get("upgrade_available") is not True and report.get("next_call") != "dot_bridge cloudenv update":
             return 0
     except (subprocess.SubprocessError, OSError, ValueError, TypeError, AttributeError):
         return 0  # Optional remote check. Keep the local installation usable.
@@ -444,16 +444,15 @@ def _offer_cloud_update(plan: dict, home: Path, *, yes: bool, as_json: bool) -> 
         if not as_json:
             print(detail)
         return 0
-    detail = f"Older cloud worker configuration. Run `{hint}` (usually 80 to 140 seconds)."
+    detail = (
+        "The cloud worker configuration works. Its setup is from an older release. "
+        f"Optional: run `{hint}` (usually 80 to 140 seconds)."
+    )
     offer = plan["cloud_update"] = {"status": "offered", "command": hint, "detail": detail}
     if not as_json:
         print(detail)
-    if not yes:
-        decision = _decision("Update it now?", as_json)
-        if decision is None:
-            return NEEDS_CONFIRMATION
-        if not decision:
-            return 0
+    if not yes and not _decision("Update it now?", as_json):
+        return 0
     try:
         result = subprocess.run(
             [*command, "update", "--if-release", revision, "--json"], capture_output=True, timeout=1900

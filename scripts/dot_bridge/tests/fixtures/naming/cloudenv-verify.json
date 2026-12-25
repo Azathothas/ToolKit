@@ -13,6 +13,7 @@
     "cwd": true,
     "content_current": true,
     "portal_current": true,
+    "content_known": true,
     "ready": true,
     "id_match": true,
     "snapshot_published": true

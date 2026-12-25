@@ -482,7 +482,7 @@ def test_recover_interruption_after_saving_response(lease, monkeypatch):
 def test_stale_named_offer_cannot_update_replacement(lease, monkeypatch):
     target = "worker '$(name)"
     cfg = {**lease.cfg, "name": target, "start_skill": "old", "portals": {"ssh": True}}
-    monkeypatch.setitem(cloud.RELEASE_FINGERPRINTS, "fixture", cloud.config_view(cfg)["fingerprint"])
+    monkeypatch.setitem(cloud.RELEASE_FINGERPRINTS, "dot-bridge-v0.1.6", cloud.config_view(cfg)["fingerprint"])
     asb = Mock()
     service = cloud.ConfigService(asb)
     monkeypatch.setattr(cloud, "ConfigService", lambda _: service)
@@ -495,8 +495,9 @@ def test_stale_named_offer_cannot_update_replacement(lease, monkeypatch):
     # The released unnamed guarded update still refuses a stale offer.
     monkeypatch.setattr(service, "named_id", lambda name: cfg["id"])
     cfg["name"] = cloud.CONFIG_NAME
+    monkeypatch.setattr(cloud, "resolve", lambda *a, **kw: cloud.Resolution(cfg["id"], "/workspace", "default"))
     report, code = cloud.cloudenv_command(asb, lease.m.home, "verify")
-    assert code == 1 and report["upgrade_revision"]
+    assert code == 0 and report["upgrade_revision"]  # It works, and the update is optional.
     cfg["version_revision"] = "11"
     with pytest.raises(BridgeError, match="offered configuration changed"):
         cloud.cloudenv_command(asb, lease.m.home, "update", expected_upgrade=report["upgrade_revision"])
@@ -721,7 +722,10 @@ print(json.dumps([spec.install_script,spec.start_skill]))"""
     pool = {**cfg, "id": "asenvcfg_pool", "name": "dot-bridge vm-pool 2"}
     service.list = lambda: [cfg, pool]
     assert service.draft_candidates() == [cfg["id"], pool["id"]]
-    assert not cloud.verify(cfg, cloud.build_spec())["ok"]
+    report = cloud.verify(cfg, cloud.build_spec())
+    assert report["ok"] and not report["checks"]["content_current"]
+    # The same setup in the configuration for leases serves no lease.
+    assert not cloud.verify({**cfg, "name": cloud.COMPUTE_CONFIG_NAME}, cloud.build_spec())["ok"]
     pool["is_owner"] = False
     assert service.draft_candidates() == [cfg["id"]]
 
@@ -867,7 +871,8 @@ def test_journal_binds_approved_update_result(lease, monkeypatch):
     monkeypatch.setattr(cloud, "ConfigService", lambda _: svc)
     marker = cloud._snapshot_pending(f.m.home)
     f.cfg["start_skill"] = "prior"
-    monkeypatch.setitem(cloud.RELEASE_FINGERPRINTS, "test", cloud.config_view(f.cfg)["fingerprint"])
+    monkeypatch.setitem(cloud.RELEASE_FINGERPRINTS, "dot-bridge-v0.1.6", cloud.config_view(f.cfg)["fingerprint"])
+    monkeypatch.setattr(cloud, "resolve", lambda *a, **kw: cloud.Resolution(f.cfg["id"], "/workspace", "default"))
     offer = cloud.cloudenv_command(f.m.asb, f.m.home, "verify")[0]["upgrade_revision"]
 
     def update(ident, spec, *, before_write, expected_upgrade):

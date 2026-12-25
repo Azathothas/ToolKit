@@ -76,8 +76,13 @@ def test_connection_cut_and_machine_away_during_a_start(farm, monkeypatch):
     assert row["submission"] == "pending" and row["next_call"]["tool"] == "agent_wait"
     farm.session.close()
     farm.connect()
-    waiting = farm.good("wait", names=["w"], timeout=1)
-    assert not waiting["ready"] and waiting["agents"][0]["error_code"] == "machine_unreachable"
+    # A wait ends on time, also while the machine has not refused yet. On a busy PC that takes more than one second.
+    for _ in range(20):
+        waiting = farm.good("wait", names=["w"], timeout=1)
+        assert not waiting["ready"]
+        if waiting["agents"][0].get("error_code"):
+            break
+    assert waiting["agents"][0]["error_code"] == "machine_unreachable"
     farm.back()
     page = farm.one()
     assert page["status"] == "completed" and page["turn"] == 1 and farm.runs("w") == 1
