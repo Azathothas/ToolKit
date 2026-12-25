@@ -2104,7 +2104,8 @@ the same rules of your policy decide what it reaches.
 - **curl and git over https:** `dbr-dial run curl https://box.tail1234.ts.net/`. The proxy is for this one command and
   for the tailnet only.
 - **Any program in a guest:** as usual, because the guest's router knows the way. It has no fallback of its own, so use
-  `dbr-dial run` where you need one.
+  `dbr-dial run` where you need one. If you start the `tailscaled` service of the guest's image yourself, these
+  addresses go through that one and not over the direct way.
 
 **The price: the whole internet of the lease depends on that node.** If the node is lost, git, pip and everything else
 get HTTP 503, and the service still calls the container running. The key of the node works once, so a restart by the
