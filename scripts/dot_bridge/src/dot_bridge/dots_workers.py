@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 import math
@@ -14,6 +15,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
+import httpx
 from filelock import FileLock
 
 from . import agent_spec as spec
@@ -363,6 +365,12 @@ def validate_dots(
     return model, effort, window, per
 
 
+def fresh_fork(row: dict, name: str) -> bool:
+    """Whether a refused turn may move to a new fork: the thread holds no history and no container."""
+    mode = (row.get("environment") or {}).get("mode")
+    return mode != "managed" and not (row.get("workers") or {}).get(name)
+
+
 def _refused_without_output(handle) -> bool:
     """Whether the service closed this turn for its model before the model did anything.
 
@@ -374,6 +382,7 @@ def _refused_without_output(handle) -> bool:
         handle.status == "failed"
         and handle.error_code == "model_unavailable"
         and isinstance(getattr(handle, "upstream_error", None), ModelUnavailableError)
+        and not handle.upstream_error.foreign
         and getattr(handle, "first_output_ms", 0) is None
         and not handle.partial_text
         and not getattr(handle, "usage", None)
@@ -381,6 +390,26 @@ def _refused_without_output(handle) -> bool:
         and not signals.get("recovery")
         and not signals.get("recovered")
     )
+
+
+# How long the service gets to end a refused turn before the next submission on the same thread.
+SETTLE_S = 10.0
+
+
+def _settled(session, turn_id, stop) -> bool:
+    """Whether the service lists the refused turn as ended. A message that arrives earlier can join that turn."""
+    end = time.monotonic() + SETTLE_S
+    while turn_id and not stop.is_set():
+        try:
+            with request_deadline(end):
+                found = session.pool.asb._try_recover_completed_turn(session.thread_id, turn_id, propagate_error=True)
+        except (BridgeError, OSError, httpx.TransportError):
+            found = None
+        if found and found[0] == "failed":
+            return True
+        if (found and found[0] != "running") or time.monotonic() >= end or stop.wait(0.5):
+            return False
+    return False
 
 
 def helper_settings(row: dict, name: str) -> dict:
@@ -759,7 +788,7 @@ def _receipt(row, name, startup, code=None, exc=None):
         worker=worker_label(name),
         correlation_id=secrets.token_hex(12),
         request_kind=row.get("_kind", "spawn" if row["turn"] == 1 else "send"),
-        attempts=startup.peak_attempts,
+        attempts=startup.peak_attempts + startup.refused_submissions,
         submission=startup.submission,
         **startup.timings,
     )
@@ -779,7 +808,8 @@ def _receipt(row, name, startup, code=None, exc=None):
             retryable=False,
         )
     if code:
-        data.update(diagnosis(startup.cause or exc, startup.stage, code, attempts=startup.attempts))
+        attempts = startup.attempts + startup.refused_submissions
+        data.update(diagnosis(startup.cause or exc, startup.stage, code, attempts=attempts))
         if delivery := getattr(startup.cause or exc, "details", {}).get("instructions"):
             data["instructions"] = delivery
         archive = getattr(exc, "details", {}).get("remote_archive", startup.archive)
@@ -1191,6 +1221,8 @@ def run_dot_workers(
             if env_mode == "managed" and getattr(files, "outputs", ()):
                 startup.capture_owner = row["name"]
 
+    # The end of the acquisition window of a member that needed a second fork.
+    renewed: dict[str, float] = {}
     # Monotonic marks per member: acquire, acquired, drive, admitted, end (the latency breakdown).
     marks: dict[str, dict[str, float]] = {name: {} for name in helpers}
     turn_start = row.get("_queued_at", started_acquire)
@@ -1407,7 +1439,7 @@ def run_dot_workers(
         startup = startups[name]
         stop = startup.stop
         # A late acquisition still publishes the binding above so cleanup can find it.
-        if marks[name]["acquired"] >= acquire_deadline:
+        if marks[name]["acquired"] >= renewed.get(name, acquire_deadline):
             raise BridgeError("Acquisition timed out before admission. Check agent_result.", code="turn_timeout")
         startup.deadline = spawn_deadline
         startup.turn_timeout_s = _turn_seconds(row)
@@ -1662,6 +1694,33 @@ def run_dot_workers(
             info["write_access_lost"] = True
         return info
 
+    def renew(name: str) -> None:
+        """A fork of its own for the second model. On the first thread the service can still be ending the
+        refused turn, and then it reports the second one as refused too."""
+        first = startups[name]
+        renewed[name] = min(spawn_deadline, time.monotonic() + ACQUIRE_TIMEOUT_S)
+        startups[name] = dataclasses.replace(
+            first,
+            deadline=renewed[name],
+            stage="acquire",
+            attempts=1,
+            turn_created=False,
+            cause=None,
+            admitted_at=None,
+            turn_deadline=None,
+            queue_timeout_s=None,
+        )
+        row.get("_fork_tickets", {}).pop(name, None)
+        sessions[name] = acquire(name)
+        if checkpoint:
+            checkpoint(name, "prepared", sessions[name].thread_id, None)
+        progress(
+            "waiting for Dot workers",
+            None,
+            route=sessions[name].route,
+            bindings={name: sessions[name].binding()},
+        )
+
     def drive_timed(name: str) -> None:
         cancel_upload = threading.Event()
         started_at = _utc_now_iso()
@@ -1677,14 +1736,22 @@ def run_dot_workers(
                         control.bind(None)  # Waits for a steer in flight. A later one queues as a message.
                     if (control and control.delivered) or uploads.get(name, {}).get("error_code"):
                         break
+                    if not fresh_fork(row, name) and not _settled(
+                        sessions[name], getattr(active_handles[name], "turn_id", None), startups[name].stop
+                    ):
+                        break
                 alternative = substitute(name, per[name]["model"], refusal=refusal, ended=ended) if substitute else None
                 if refusal is not None and not alternative:
                     break
                 if alternative:
                     per[name] = alternative
-                    sessions[name].requested.update(alternative)
                     fresh.pop(name, None)
                     startups[name].cause = None
+                    if ended or refusal is not None:
+                        startups[name].refused_submissions += 1
+                    if ended and fresh_fork(row, name):
+                        renew(name)
+                    sessions[name].requested.update(alternative)
                     if refusal is not None:
                         startups[name].admitted_at = None
                         startups[name].turn_created = False

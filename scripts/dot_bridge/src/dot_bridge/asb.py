@@ -145,6 +145,8 @@ class WorkerStartup:
     staging_s: float = 0
     inputs_ready: Callable[[float], None] | None = None
     turn_deadline: str | None = None
+    # Submissions that the service refused for their model before this one.
+    refused_submissions: int = 0
 
     @property
     def submission(self) -> str:
@@ -735,12 +737,15 @@ def _unwrap_asb_error(
             and codex_error_info == "CODEX_ERROR_INFO_STRING_OTHER"
             and err_obj.get("additionalDetails") == "Original Codex error code: modelNotFound"
         ):
-            return ModelUnavailableError(
+            refusal = ModelUnavailableError(
                 "Dot refused the requested model. Choose a different model.",
                 method=method,
                 rpc_code=rpc_code,
                 codex_error_info=codex_error_info,
             )
+            named = re.search(r"'([a-z0-9][a-z0-9._-]{0,63})' model\b", str(err_obj.get("message") or ""))
+            refusal.named = named[1] if named else None
+            return refusal
         msg = err_obj.get("message") or parsed.get("message") or err_obj.get("detail")
         if isinstance(msg, str) and msg.strip():
             stripped = msg.strip()
@@ -3075,8 +3080,10 @@ def _check_receipt(reply, message_id, thread_id):
             raise BridgeError("Mismatched admission receipt.", code="instructions_unconfirmed")
 
 
-def _submit_turn(client, thread_id, text, *, client_user_message_id=None, **fields):
-    """Pin an ambiguous admission before consuming any buffered Attach events."""
+def _submit_turn(client, thread_id, text, *, client_user_message_id=None, known_turns=(), **fields):
+    """Pin an ambiguous admission before consuming any buffered Attach events.
+
+    `known_turns` are earlier turns of the thread. A reply that names one of them does not name this turn."""
     message_id = client_user_message_id or str(uuid.uuid4())
     try:
         reply = client.add_user_message(thread_id, text, client_user_message_id=message_id, **fields) or {}
@@ -3092,6 +3099,7 @@ def _submit_turn(client, thread_id, text, *, client_user_message_id=None, **fiel
             return reply, turn, False
         if (
             turn
+            and turn not in known_turns
             and outcome != "queued"
             and not any(reply.get(k) is not None for k in ("queuedSubmission", "queued_submission"))
         ):
@@ -3125,7 +3133,7 @@ def _submit_turn(client, thread_id, text, *, client_user_message_id=None, **fiel
         reply = {}
     # Never use a candidate id from a contradictory receipt, even to interrupt it.
     result = replay.lookup_message(client, thread_id, message_id)
-    if result.outcome == "admitted" and result.turn_id:
+    if result.outcome == "admitted" and result.turn_id and result.turn_id not in known_turns:
         return reply, result.turn_id, True
     incomplete = result.outcome == "incomplete"
     raise BridgeError(
@@ -3387,6 +3395,15 @@ MODEL_OUTPUT_DELTAS: frozenset[str] = frozenset({"itemAgentMessageDelta", "itemR
 COMPACTION_NOTIFICATIONS: frozenset[str] = frozenset({"threadCompacted", "contextCompacted", "thread/compacted"})
 # A request whose input falls below this share of the previous one followed a compaction.
 COMPACTION_DROP_RATIO = 0.6
+
+
+def _reports_failure(key: str, body: dict[str, Any]) -> bool:
+    """Whether a notification ends a turn as failed."""
+    handler = NOTIFICATION_HANDLERS.get(key)
+    turn = body.get("turn") if isinstance(body.get("turn"), dict) else body
+    return (handler == "error" and body.get("willRetry") is not True) or (
+        handler == "turn_completed" and turn_status_class(turn.get("status")) == "failed"
+    )
 
 
 def _is_model_output(family: str, key: str, body: dict[str, Any]) -> bool:
@@ -3862,6 +3879,7 @@ class AsbTurnDriver:
                     self.thread_id,
                     text,
                     client_user_message_id=message_id,
+                    known_turns=self._pre_existing_turns,
                     model=model,
                     effort=effort,
                     service_tier=service_tier,
@@ -4229,7 +4247,6 @@ class AsbTurnDriver:
 
                 key = getattr(self, "limit_scope", None)
                 model = getattr(self, "requested_model", None)
-                model_health.observe(self.drift_home, key, model, accepted=False)
                 self.upstream_error = model_health.refusal(self.drift_home, key, model, self.upstream_error)
                 message = str(self.upstream_error)
             self._status = status
@@ -4705,6 +4722,12 @@ class AsbTurnDriver:
             self.turn_id = turn_id
             if self._checkpoint:
                 self._checkpoint("admitted", self.thread_id, turn_id)
+        if self.turn_id and not turn_id and _reports_failure(key, body):
+            # A stream replays earlier turns of its thread. An error counts only for the turn that it names,
+            # so ListTurns decides, which knows this turn by its ID.
+            self.signals["unscoped_errors"] = self.signals.get("unscoped_errors", 0) + 1
+            self._recover(probe=True)
+            return
         self.events_count += 1
         self._running_at = None
         self._missing_checks = 0

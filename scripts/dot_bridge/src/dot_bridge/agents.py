@@ -49,6 +49,7 @@ from .dots_workers import (
     catalog_default_effort,
     catalog_window,
     fork_doubts,
+    fresh_fork,
     helper_settings,
     managed_retry_allowed,
     read_call,
@@ -4779,6 +4780,9 @@ class AgentTeam:
                 generation = current.setdefault("generation_substitutions", per_member.copy())
                 generation[helper] = per_member[helper] = receipt
                 if ended:
+                    if fresh_fork(row, helper):
+                        # The next submission gets its own fork. The refused one is archived before it.
+                        (current.get("workers") or {}).pop(helper, None)
                     for key in ("turn_id", "admitted_at", "confirmed"):
                         evidence.pop(key, None)
                     current.get("settings_warnings", {}).pop(helper, None)

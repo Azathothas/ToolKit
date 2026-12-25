@@ -1494,6 +1494,8 @@ class WorkerSession:
         with self._lock:
             if self._turn is not None and self._turn.status not in TERMINAL_TURN_STATES:
                 raise BridgeError("A turn is already running on this worker.", code="busy")
+            if self._turn is not None and self._turn.turn_id:
+                driver._pre_existing_turns.add(self._turn.turn_id)
             if self.pool._released(self):
                 raise BridgeError("Worker was released.", code="worker_released")
             fields = self._turn_fields(client_policy, handle=handle, override=developer_instructions)
@@ -1560,11 +1562,11 @@ class WorkerSession:
                     details=exc.details,
                 ) from exc
             raise
-        except ModelUnavailableError:
+        except ModelUnavailableError as exc:
             from . import model_health
 
             if self.route != ROUTE_CODEX_PREWARM:
-                model_health.observe(self.pool.home, driver.limit_scope, model, accepted=False)
+                model_health.observe_refusal(self.pool.home, driver.limit_scope, model, exc)
             raise
         except ThreadNotFoundError:
             self.pool._record(self, status="lost")

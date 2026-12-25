@@ -532,8 +532,27 @@ class AsbRpcError(BridgeError):
 
 
 class ModelUnavailableError(AsbRpcError):
+    """The service refused the model of a turn.
+
+    `asked` is the model that the turn asked for, `named` the one in the text of the service. A turn can
+    end for the model of an earlier turn on its thread, and that tells nothing about the model asked for.
+    """
+
     code = "model_unavailable"
     retryable = False
+    asked: str | None = None
+    named: str | None = None
+
+    @property
+    def foreign(self) -> bool:
+        return bool(self.asked and self.named and self.named != self.asked)
+
+    @property
+    def reason(self) -> str:
+        """Typed facts and model names only, so that a log can keep it."""
+        model = self.named or self.asked
+        text = f"modelNotFound: the service refused {model}" if model else "modelNotFound"
+        return text + (f", the turn asked for {self.asked}" if self.foreign else "")
 
 
 class ThreadNotFoundError(AsbRpcError):

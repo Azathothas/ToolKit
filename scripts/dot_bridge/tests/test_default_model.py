@@ -37,6 +37,8 @@ def account(d, bundle, home, *refused, before=()):
         states.append(turn)
         if bundle.asb.added[-1]["model"] in refused:
             events = [make(thread, turn) for make in before]
+            ended = dict(id=turn, status="TURN_STATUS_FAILED", error=ERROR)
+            bundle.asb.listed_turns.setdefault(thread, []).insert(0, ended)
             return [*events, notif("error", threadId=thread, turnId=turn, willRetry=False, error=ERROR)]
         return [notif("itemAgentMessageDelta", threadId=thread, turnId=turn, delta="ok"), done(thread, turn)]
 
@@ -335,6 +337,7 @@ def test_a_managed_job_with_files_succeeds_after_the_fallback(tmp_path, managed,
                     time.sleep(0.02)
                 time.sleep(0.2)
             if first:
+                asb.listed_turns[thread] = [dict(id=turn, status="TURN_STATUS_FAILED", error=ERROR)]
                 asb.feed(thread).put(notif("error", threadId=thread, turnId=turn, willRetry=False, error=ERROR))
                 return
             asb.feed(thread).put(notif("itemAgentMessageDelta", threadId=thread, turnId=turn, delta="ok"))

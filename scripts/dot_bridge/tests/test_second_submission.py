@@ -1,0 +1,195 @@
+# SPDX-License-Identifier: 0BSD
+"""The submission after a refused model: an error counts only for the turn that it belongs to.
+
+The live service refused the default model, and then reported the second turn on the same thread as refused
+too, 0.2 to 1.8 s after its admission. The events of that run were not saved, so the stand-in plays each
+service behaviour that fits the times: a replayed error without a turn ID, a reply that names the refused
+turn while the service still ends it, and a second turn that the service runs with the first model.
+"""
+
+import threading
+import time
+from unittest.mock import Mock
+
+import pytest
+from conftest import write_auth_json
+from provider_harness import WORKER_CATALOG as CATALOG
+from test_fix20_g2b import call
+from test_fix_f import finish_batch, server, tool
+from test_qa_blind_fixes import make_bundle
+from test_worker_plane import FakeAsb, done, notif
+
+from dot_bridge import dots_workers, model_health
+from dot_bridge.agent_spec import DEFAULT_MODEL
+from dot_bridge.analytics import AnalyticsLedger
+
+SECOND = "gpt-6.4-astra"
+ROWS = [dict(CATALOG[0], slug=slug) for slug in (DEFAULT_MODEL, SECOND, "gpt-6.2-sol")]
+BEHAVIOURS = ["unscoped_replay", "old_turn_in_reply", "first_model_again", "scoped_replay"]
+
+
+def error_for(model):
+    return {
+        "codexErrorInfo": {"string": "CODEX_ERROR_INFO_STRING_OTHER"},
+        "additionalDetails": "Original Codex error code: modelNotFound",
+        "message": f"The '{model}' model is not supported when using Codex with a ChatGPT account.",
+    }
+
+
+class Service:
+    """Refuses models by turn error, and keeps a thread busy with the refused turn for `closing` seconds."""
+
+    def __init__(self, asb, behaviour, *, delay, closing=0.6, refused=(DEFAULT_MODEL,)):
+        self.asb, self.behaviour, self.delay, self.closing = asb, behaviour, delay, closing
+        self.refused = set(refused)
+        self.ended = {}
+        self.first = {}
+        asb.add_user_message = self.add
+
+    def later(self, seconds, thread, *events):
+        def put():
+            for event in events:
+                self.asb.feed(thread).put(event)
+
+        if seconds:
+            timer = threading.Timer(seconds, put)
+            timer.daemon = True
+            timer.start()
+        else:
+            put()
+
+    def failed(self, thread, turn, model, scoped=True):
+        ids = {"turnId": turn} if scoped else {}
+        return notif("error", threadId=thread, willRetry=False, error=error_for(model), **ids)
+
+    def closed(self, thread, turn, model):
+        end = dict(id=turn, status="TURN_STATUS_FAILED", error=error_for(model))
+        self.asb.listed_turns.setdefault(thread, []).insert(0, end)
+        self.ended[thread] = time.monotonic()
+        return notif("turnCompleted", threadId=thread, turn=end)
+
+    def add(self, thread, text, **kw):
+        self.asb.turn_seq += 1
+        turn, model = f"turn-{self.asb.turn_seq}", kw["model"]
+        self.asb.added.append({"thread": thread, "text": text, "turn": turn, **kw})
+        busy = thread in self.first and thread not in self.ended
+        if model in self.refused:
+            self.first[thread] = turn, model
+            self.later(0, thread, self.failed(thread, turn, model))
+            timer = threading.Timer(self.closing, lambda: self.later(0, thread, self.closed(thread, turn, model)))
+            timer.daemon = True
+            timer.start()
+        elif busy and self.behaviour == "old_turn_in_reply":
+            turn, _ = self.first[thread]
+        elif busy and self.behaviour == "first_model_again":
+            self.later(self.delay, thread, self.failed(thread, turn, self.first[thread][1]))
+        else:
+            if thread in self.first and "replay" in self.behaviour:
+                old, stale = self.first[thread]
+                self.later(self.delay, thread, self.failed(thread, old, stale, scoped="unscoped" not in self.behaviour))
+            text_event = notif("itemAgentMessageDelta", threadId=thread, turnId=turn, delta="ok")
+            self.later(self.delay + 0.1, thread, text_event, done(thread, turn))
+        started = "ADD_USER_MESSAGE_RESPONSE_ADMISSION_OUTCOME_STARTED"
+        return {"turn": {"id": turn}, "admissionOutcome": started}
+
+
+@pytest.fixture
+def team(tmp_path, monkeypatch):
+    monkeypatch.setenv("DOT_BRIDGE_WORKER_SPARES", "0")
+    bundle = make_bundle(FakeAsb())
+    bundle.backend.get_wham_models = Mock(return_value={"models": ROWS})
+    d = server(tmp_path, bundle, result_root=tmp_path)
+    home = d.team.root.parent.parent
+    write_auth_json(home)
+    bundle.ledger = AnalyticsLedger(home)
+    yield d, bundle.asb, home
+    d.close()
+
+
+def models(asb):
+    return [turn["model"] for turn in asb.added]
+
+
+def refused(home):
+    return set(model_health.refused_models(home))
+
+
+@pytest.mark.parametrize("delay", [0, 0.3], ids=["with_the_reply", "later"])
+@pytest.mark.parametrize("behaviour", BEHAVIOURS)
+def test_the_second_model_answers_after_the_refusal_of_the_default(team, behaviour, delay):
+    d, asb, home = team
+    Service(asb, behaviour, delay=delay)
+    call(d, "spawn", name="job", prompt="work")
+    finish_batch(d, "job")
+    result = tool(d, "result", name="job", turn=1, verbose=True)["structuredContent"]
+    assert (result["status"], result["text"]) == ("completed", "ok"), result
+    assert (result["requested_model"], result["effective_model"]) == (DEFAULT_MODEL, SECOND)
+    assert models(asb) == [DEFAULT_MODEL, SECOND]
+    assert refused(home) == {DEFAULT_MODEL}
+    # The second model has a fork of its own, and the refused one is archived.
+    first, second = (turn["thread"] for turn in asb.added)
+    assert first != second and asb.archived == [first]
+    assert result["attempts"] == 2
+    closed = call(d, "close", name="job", discard_unread=True)
+    assert closed["remote_archive"] == "confirmed" and asb.archived == [first, second]
+
+
+@pytest.mark.parametrize("behaviour", BEHAVIOURS[:3])
+def test_each_worker_of_a_batch_gets_its_own_second_fork(team, behaviour):
+    d, asb, home = team
+    Service(asb, behaviour, delay=0.2)
+    call(d, "spawn", name="team", assignments=[dict(name=n, prompt=n) for n in ("one", "two")])
+    finish_batch(d, "team")
+    for name in ("one", "two"):
+        assert call(d, "result", name=name, turn=1)["effective_model"] == SECOND
+    # A member that starts after the first refusal takes the second model at once, on its unused fork.
+    threads = [{t["thread"] for t in asb.added if t["model"] == model} for model in (DEFAULT_MODEL, SECOND)]
+    assert len(threads[1]) == 2 and not threads[0] & threads[1] and refused(home) == {DEFAULT_MODEL}
+    call(d, "close", name="team", discard_unread=True)
+    assert sorted(asb.archived) == sorted({turn["thread"] for turn in asb.added})
+
+
+@pytest.mark.parametrize("behaviour", BEHAVIOURS)
+def test_a_follow_up_keeps_its_thread_and_waits_for_the_end_of_the_refused_turn(team, behaviour):
+    d, asb, home = team
+    service = Service(asb, behaviour, delay=0.2, refused=())
+    call(d, "spawn", name="job", prompt="work")
+    finish_batch(d, "job")
+    service.refused = {DEFAULT_MODEL}
+    call(d, "send", name="job", message="again")
+    finish_batch(d, "job", 2)
+    result = tool(d, "result", name="job", turn=2)["structuredContent"]
+    assert (result["status"], result["effective_model"]) == ("completed", SECOND), result
+    assert models(asb) == [DEFAULT_MODEL, DEFAULT_MODEL, SECOND]
+    assert len({turn["thread"] for turn in asb.added}) == 1 and refused(home) == {DEFAULT_MODEL}
+
+
+def test_a_follow_up_ends_with_the_refusal_while_the_turn_stays_open(team, monkeypatch):
+    d, asb, home = team
+    monkeypatch.setattr(dots_workers, "SETTLE_S", 0.5)
+    service = Service(asb, "old_turn_in_reply", delay=0, closing=30, refused=())
+    call(d, "spawn", name="job", prompt="work")
+    finish_batch(d, "job")
+    service.refused = {DEFAULT_MODEL}
+    call(d, "send", name="job", message="again")
+    finish_batch(d, "job", 2)
+    result = tool(d, "result", name="job", turn=2)["structuredContent"]
+    assert result["error_code"] == "model_unavailable" and models(asb) == [DEFAULT_MODEL, DEFAULT_MODEL]
+
+
+def test_a_refusal_for_another_model_is_never_stored(team):
+    d, asb, home = team
+    asb.script = lambda thread, turn, text: [
+        notif("error", threadId=thread, turnId=turn, willRetry=False, error=error_for(DEFAULT_MODEL))
+    ]
+    call(d, "spawn", name="job", prompt="work", model=SECOND)
+    finish_batch(d, "job")
+    result = tool(d, "result", name="job", turn=1, verbose=True)["structuredContent"]
+    assert result["error_code"] == "model_unavailable" and refused(home) == set()
+    assert DEFAULT_MODEL in result["error"] and SECOND in result["error"] and "Send the work again" in result["error"]
+    asb.script = lambda thread, turn, text: [
+        notif("error", threadId=thread, turnId=turn, willRetry=False, error=error_for(SECOND))
+    ]
+    call(d, "spawn", name="own", prompt="work", model=SECOND)
+    finish_batch(d, "own")
+    assert refused(home) == {SECOND}
