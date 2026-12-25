@@ -1876,7 +1876,6 @@ Use an installed OpenSSH client for the SSH steps.
    - Run `ssh -F ./compute.conf dev.dbr uname -a` to use the file directly.
      For `ssh NAME.dbr`, add its `Include` near the top of your SSH configuration.
      Check your alias with `ssh -G dev.dbr`, then connect with `ssh dev.dbr`.
-     With two profiles use `ssh -F` with one file for each, because the first `Host *.dbr` decides.
    - The bridge keeps the names of later leases up to date. Keep the bridge route available if stock SSH fails.
      Install job tools in a separate work directory. Leave the verified snapshot and its executables intact.
 4. Read `expires_at` in `dot_bridge compute status HANDLE --json`. Checkpoint declared outputs regularly with
@@ -1939,6 +1938,8 @@ lease as HANDLE.dbr without a known_hosts file. They get the same decision as `c
 the first full admission or after the proof is dropped. Each connection's ProxyCommand makes a live proof,
 and its KnownHostsCommand accepts that proof for 60 s. While the service cannot be reached, a proof up to
 300 s old is used, but only if it matches this lease, portal, host key and boot.
+Two profiles in one SSH configuration do not work, because its first `Host *.dbr` takes every name. Give each profile
+its own file and use `ssh -F FILE`.
 Logins, status, extend and keep never wait for a repair, a checkpoint or a timer visit of the lease. A command that
 must wait, such as `compute down`, names the holder and since when. `compute up --resume` joins a running repair and
 shows its steps. On an admitted lease it returns at once. A failed `compute proxy`, `known-host` or `ssh` prints one
