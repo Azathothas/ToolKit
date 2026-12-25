@@ -74,7 +74,20 @@ def save_settings(directory, proxy, via="out"):
     atomic_data(directory, "podnet-net.env", json.dumps({**proxy_settings(proxy), "via": via}).encode())
 
 
-def route(argv, run, via="out", state=None):
+# The platform's proxy refuses what tailscaled needs, so under `out` its names go through a WARP session. tailscaled
+# calls DERP servers and peers by address, not by name, so every real address goes that way too. The guest's DNS gives
+# each name an address of 198.18.0.0/15, so everything that programs reach by name keeps the way of `out` (#153).
+TAILSCALE_RULES = """domain:tailscale.com=warp
+domain:.tailscale.com=warp
+cidr:198.18.0.0/15=out
+cidr:0.0.0.0/0=warp
+"""
+READY, WAIT, TRIAL = "podnet-ready.json", "podnet-wait", "podnet-trial"
+START_S = 60
+
+
+def route(argv, run, via="out", state=None, *, tailscale=False, previous=False):
+    """The route file. `previous` leaves out what the build before the current pin does not know."""
     parser = argparse.ArgumentParser(allow_abbrev=False)
     for option in ("-f", "--seqpacket", "--no-namespaces", "--fence", "-4", "--no-map-gw", "--no-dhcp", "-q"):
         parser.add_argument(option, action="store_true")
@@ -95,7 +108,7 @@ def route(argv, run, via="out", state=None):
     mtu = int(args.m)
     if not 576 <= mtu <= 65535:
         raise ValueError("invalid guest MTU")
-    if via not in VIAS or (via == "warp") != (state is not None):
+    if via not in VIAS or (via == "warp" or tailscale) != (state is not None) or tailscale and via != "out":
         raise ValueError("invalid podnet route")
     guest = dict(
         wire=f"unix-eth:{args.s}",
@@ -107,16 +120,26 @@ def route(argv, run, via="out", state=None):
         egress="open",
         publish=[f"127.0.0.1:2022={args.a}:22"],
     )
+    if not previous:
+        # Direct paths of a tailscaled in the guest. Only this container reaches the port.
+        guest["publish"].append(f"udp:127.0.0.1:41641={args.a}:41641")
     if mtu > 9000:
         guest["tcp_buffer"] = 1048576
-    if via == "out":
-        return dict(networks={"out": "process"}, control=f"unix:{run}/podnet-route.ctl", guests=[guest])
+    networks = {"out": "process"}
+    if state is None:
+        return dict(networks=networks, control=f"unix:{run}/podnet-route.ctl", guests=[guest])
+    if tailscale:
+        networks["warp"] = "warp"
+        guest["rules"] = f"{run}/route.rules"
+    else:
+        # Four sessions: several flows together get faster, one flow stays on one session.
+        networks = {"warp": "warp" if previous else "warp:lanes=4", **networks}
     # Both networks stay declared, so `out` remains available. The per-VM state directory keeps the WARP
     # device (warp.json) and the middlebox leg record across restarts: no new registration and no repeated
     # direct probes.
     return dict(
         state_dir=str(state),
-        networks={"warp": "warp", "out": "process"},
+        networks=networks,
         control=f"unix:{run}/podnet-route.ctl",
         guests=[guest],
     )
@@ -159,6 +182,39 @@ def _scalar(value):
     return text
 
 
+def accepted(pins):
+    """The router builds a lease may run: the current pin, and the previous one of a snapshot baked before it."""
+    return {pins["PIN_PODNET"], pins.get("PIN_PODNET_PREVIOUS")} - {None}
+
+
+def prepare(run, argv, via, *, previous=False, waits=True):
+    """Write the route file of this start and return the router's arguments. `waits`: the installer waits for READY.
+
+    A router with a WARP session that does not come up ends, and the guest would have no network. TRIAL marks a start
+    with the way for Tailscale; the installer removes it once the router is ready. A marker that is still there means
+    that such a start failed, so this one leaves that way out and the next one tries it again."""
+    waits = waits and not previous
+    trial = run / TRIAL
+    tailscale = via == "out" and waits and not trial.exists()
+    if tailscale:
+        atomic_data(run, "route.rules", TAILSCALE_RULES.encode())
+        atomic_data(run, TRIAL, b"")
+    else:
+        trial.unlink(missing_ok=True)
+    state = None
+    if via == "warp" or tailscale:
+        state = run / "podnet-state"
+        state.mkdir(mode=0o700, exist_ok=True)
+        private_directory(state)
+    cfg = run / "podnet-route.yml"
+    spec = route(argv, run, via, state, tailscale=tailscale, previous=previous)
+    atomic_data(run, cfg.name, block_yaml(spec).encode())
+    if not waits:
+        return ["route", "--config", str(cfg)]
+    atomic_data(run, WAIT, b"")
+    return ["route", "--config", str(cfg), "--ready-file", str(run / READY), "--start-timeout", str(START_S)]
+
+
 def main():
     import sys
 
@@ -175,14 +231,6 @@ def main():
         raise ValueError("unsafe podnet settings")
     saved = json.loads(settings.read_bytes())
     proxy = proxy_settings(saved["https_proxy"])["https_proxy"]
-    via = saved.get("via", "out")
-    state = None
-    if via == "warp":
-        state = run / "podnet-state"
-        state.mkdir(mode=0o700, exist_ok=True)
-        private_directory(state)
-    cfg = run / "podnet-route.yml"
-    atomic_data(run, cfg.name, block_yaml(route(sys.argv[1:], run, via, state)).encode())
     binary = vm.parent / "in" / "podnet"
     pins = dict(
         line.split("=", 1)
@@ -190,11 +238,20 @@ def main():
         if line and not line.startswith("#")
     )
     with binary.open("rb") as stream:
-        if hashlib.file_digest(stream, "sha256").hexdigest() != pins["PIN_PODNET"]:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        if digest not in accepted(pins):
             raise ValueError("podnet digest changed")
+        options = prepare(
+            run,
+            sys.argv[1:],
+            saved.get("via", "out"),
+            previous=digest != pins["PIN_PODNET"],
+            # The installer of an older snapshot starts the guest a few seconds after the router, ready or not.
+            waits=READY in (vm / "dot-bridge-guest").read_text(encoding="utf8"),
+        )
         os.execve(
             stream.fileno(),
-            [str(binary), "route", "--config", str(cfg)],
+            [str(binary), *options],
             {**os.environ, "HTTPS_PROXY": proxy, "https_proxy": proxy},
         )
 

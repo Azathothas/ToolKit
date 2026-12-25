@@ -218,6 +218,7 @@ def test_managed_files_repaired_and_linked_logs_refused(tmp_path):
 def test_missing_passt_forward_is_recreated_before_trust(tmp_path, monkeypatch):
     monkeypatch.setattr(guest_up, "INBOX", tmp_path)
     monkeypatch.setattr(guest_up, "identity", lambda: {"name": NAME})
+    monkeypatch.setattr(guest_up, "record_router", lambda: None)
     monkeypatch.setattr(guest_up, "ssh", Mock(return_value=SimpleNamespace(stdout="")))
     started = Mock()
     monkeypatch.setattr(guest_up, "start_forward", started)
@@ -419,10 +420,8 @@ def test_passt_forward_retires_only_lease_control_master(monkeypatch, tmp_path):
     assert str(tmp_path / "proxy-ssh.sock") in open_forward.call_args.args
 
 
-@pytest.mark.parametrize(
-    "damaged,ready", [(None, True), ("git", False), ("node", True), ("absent", True), ("full", True)]
-)
-def test_stock_guest_readiness_and_ssh_use_measured_release_tools(lease, monkeypatch, damaged, ready):
+@pytest.mark.parametrize("damaged", [None, "git", "node", "absent", "full"])
+def test_stock_guest_readiness_and_ssh_use_measured_release_tools(lease, monkeypatch, capsys, damaged):
     from test_compute_routes import admitted_row, args_for
 
     from dot_bridge import compute_admission as admission
@@ -448,10 +447,10 @@ def test_stock_guest_readiness_and_ssh_use_measured_release_tools(lease, monkeyp
     monkeypatch.setattr(session, "ssh", lambda *a, **kw: SimpleNamespace(returncode=0, stdout=b"detached", stderr=b""))
 
     def remote(manager, worker, row, route, argv, **kwargs):
-        if argv[0] == "python3":
+        if argv[:2] == ["/usr/bin/python3", "-IB"]:
             return json.dumps(actual)
         if argv[:2] == ["sh", "-s"]:
-            clients = list(admission.BASE_TLS_CLIENTS)
+            clients = ["certificate", *admission.BASE_TLS_CLIENTS]
             if damaged == "full":
                 clients += ["node", "uv"]
             return "\n".join("compute-tls-ok " + client for client in clients)
@@ -469,25 +468,24 @@ def test_stock_guest_readiness_and_ssh_use_measured_release_tools(lease, monkeyp
     lease.m._store(HANDLE, row)
     committed = admission.commit(lease.m, HANDLE, lease.m.record(HANDLE))
     report = admission.derive(lease.m, HANDLE, committed)
-    assert (report["state"] == "ready") == ready, report.get("causes")
-    assert bool(report["ssh_argv"]) == ready
+    # The guest's programs are its user's: another git, or no node, says nothing about the lease (#156).
+    assert report["state"] == "ready", report.get("causes")
     ssh = Mock(return_value=SimpleNamespace(returncode=0))
     monkeypatch.setattr(session, "ssh", ssh)
     connected, status = admission.connect(lease.m, args_for(command=["hostname"]))
-    assert (status == 0) == ready
-    if ready:
-        assert connected is None and ssh.call_args.args[-1] == ["hostname"]
-    else:
-        ssh.assert_not_called()
-    if damaged in ("absent", "full", "node"):
-        assert committed["compute"]["tool_checks"] == report["tool_checks"]
-        assert all(v["ok"] for v in report["core_checks"].values())
-        assert all(report["tool_checks"][n]["ok"] == (damaged == "full") for n in admission.R5_TOOLS)
-        agent, status = admission.connect(lease.m, args_for(command=["codex"]))
-        if damaged == "full":
-            assert status == 0 and ssh.call_args.args[-1] == ["codex"]
-        else:
-            assert status == 1 and "Install codex" in agent["detail"]
+    assert (connected, status) == (None, 0) and ssh.call_args.args[-1] == ["hostname"]
+    tools = report["tool_checks"]
+    assert committed["compute"]["tool_checks"] == tools and report["advice"] == []
+    assert all(v["ok"] for v in report["core_checks"].values())
+    assert tools["git"]["ok"] and tools["git"]["attested"] == (damaged != "git")
+    assert tools["node"]["ok"] == (damaged != "absent") and tools["codex"]["ok"] == (damaged == "full")
+    # A program that was not there at the admission may be there now: the guest says so itself.
+    absent = 127 if damaged == "absent" else 0
+    ssh.side_effect = lambda *a, **kw: SimpleNamespace(returncode=absent if a[-1] == ["codex"] else 0)
+    connected, status = admission.connect(lease.m, args_for(command=["codex"]))
+    assert connected is None and status == absent
+    assert ssh.call_args.args[-1] == ["codex"]
+    assert ("codex is not in the guest" in capsys.readouterr().err) == (damaged == "absent")
     if damaged == "absent":
         workers = Mock()
         devices = {"owned"}
@@ -512,8 +510,6 @@ def test_stock_guest_readiness_and_ssh_use_measured_release_tools(lease, monkeyp
         released, code = life.command(lease.m, "down", HANDLE)
         assert code == 0 and released["state"] == "released", released.get("detail")
         assert not devices and lease.m.record(HANDLE) is None
-    if damaged == "git":
-        assert damaged in report["detail"] and report["error_class"] == "definitive_refusal"
     assert report["engine_fallback"] == {"preferred": "inproc", "selected": "smp"}
 
 

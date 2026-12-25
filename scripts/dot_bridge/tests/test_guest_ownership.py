@@ -1,0 +1,672 @@
+"""The guest belongs to its user (#156), and its network and Tailscale start for a known reason (#153, #164, PNT-1)."""
+
+import base64
+import hashlib
+import json
+import os
+import shutil
+import ssl
+import subprocess
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from types import SimpleNamespace as NS
+from unittest.mock import Mock
+
+import pytest
+from test_compute_draft import HANDLE, lease  # noqa: F401
+from test_compute_routes import admitted_row, args_for
+from test_podnet_warp import ARGV, RUN
+
+from dot_bridge import compute_admission as admission
+from dot_bridge import compute_guest as guest
+from dot_bridge import compute_guest_tailnet as node
+from dot_bridge import compute_session as session
+from dot_bridge.errors import BridgeError
+from dot_bridge.guest_kit import endpoint, guest_up, podnet, stage, trust, verify
+
+posix = pytest.mark.skipif(os.name == "nt", reason="needs POSIX owners, modes, links and sockets")
+run_program = subprocess.run  # Some tests below replace it.
+NODE = {"device_ref": "owned", "node_sha": node.tw.sha("owned"), "tag": "tag:test"}
+
+
+# --- admission: identity and an SSH answer (#156) ----------------------------------------------------------
+
+
+def certified(f, monkeypatch, *, remote, enroll=None):
+    """One certification and commit of an enrolled guest whose identity and SSH routes are proven."""
+    row = admitted_row(f, guest_options={"persistent": True}, guest_node=dict(NODE), guest_net="podnet")
+    monkeypatch.setattr(guest, "execute", lambda *a: "{}")
+    monkeypatch.setattr(admission, "remote", remote)
+    monkeypatch.setattr(admission, "clock_check", lambda sample: None)
+    monkeypatch.setattr(admission, "proof", Mock())
+    monkeypatch.setattr(admission, "certify", Mock())
+    monkeypatch.setattr(node, "enroll", enroll or Mock())
+    monkeypatch.setattr(admission.subprocess, "run", Mock())
+    row["compute"]["admission"] = "certifying"
+    f.m._store(HANDLE, row)
+    admission.certification(f.m, HANDLE, row)
+    row["compute"]["timer"]["last_tick"] = admission.time.time()
+    monkeypatch.setattr(admission, "live_proof", Mock(return_value=({"boot_id": "boot-1"}, row["compute"]["grant"])))
+    f.m._store(HANDLE, row)
+    return admission.derive(f.m, HANDLE, admission.commit(f.m, HANDLE, f.m.record(HANDLE)))
+
+
+def nothing_works(manager, worker, row, route, argv, check=True, **kwargs):
+    if argv == ["sh", "-c", "command -v tmux || true"] or not check:
+        return ""
+    raise BridgeError("SSH command failed (exit 127). not found", code="environment_unverified")
+
+
+def test_a_guest_whose_user_removed_every_tool_stays_ready(lease, monkeypatch):  # noqa: F811
+    report = certified(lease, monkeypatch, remote=nothing_works)
+    assert report["state"] == "ready", report.get("causes")
+    assert report["ssh_argv"] and set(report["core_checks"]) == {"R1", "R2", "R8", "guest_tailnet"}
+    advice = {line.partition(":")[0]: line for line in report["advice"]}
+    assert set(advice) == {"attach", "tools", "network", "sudo", "tls"}
+    assert "apt-get install tmux" in advice["attach"] and "ssh works" in advice["attach"]
+    assert admission.ready_line({**report, "route_chosen": "portal"}).count("\nnote: ") == 5
+
+
+def test_no_ssh_answer_still_refuses(lease, monkeypatch):  # noqa: F811
+    def remote(*args, **kwargs):
+        raise AssertionError("no route is certified")
+
+    monkeypatch.setattr(admission, "guest_checks", remote)
+    row = admitted_row(lease, guest_options={"persistent": True}, guest_node=dict(NODE), admission="certifying")
+    monkeypatch.setattr(admission, "proof", Mock())
+    monkeypatch.setattr(admission.subprocess, "run", Mock())
+    monkeypatch.setattr(admission, "certify", Mock(side_effect=ConnectionError("no answer")))
+    admission.certification(lease.m, HANDLE, row)
+    lease.m._store(HANDLE, row)
+    report = admission.derive(lease.m, HANDLE, admission.commit(lease.m, HANDLE, lease.m.record(HANDLE)))
+    assert report["state"] == "degraded" and report["ssh_argv"] is None
+
+
+@pytest.mark.parametrize("definitive", [False, True])
+def test_after_a_restart_a_node_that_is_not_back_does_not_lock_the_portal(lease, monkeypatch, definitive):  # noqa: F811
+    """#160: the lease stayed locked for 19 and 92 minutes although SSH over the portal had passed."""
+    code = "environment_unverified" if definitive else "upstream_unavailable"
+    failed = BridgeError("node", code=code, details={"reason": "guest_node_offline"})
+    report = certified(lease, monkeypatch, remote=nothing_works, enroll=Mock(side_effect=failed))
+    assert report["state"] == "degraded" and bool(report["ssh_argv"]) is not definitive
+    assert report["causes"][0]["check"] == "guest_tailnet"
+
+
+def test_attach_says_what_is_missing_and_opens_the_session_that_a_restart_ended(lease, monkeypatch):  # noqa: F811
+    certified(lease, monkeypatch, remote=nothing_works)
+    ssh = Mock(return_value=NS(returncode=0))
+    monkeypatch.setattr(session, "ssh", ssh)
+    admission.connect(lease.m, args_for("attach", command=[]))
+    program = ssh.call_args.args[-1]
+    assert program[:2] == ["sh", "-c"] and "new-session -d -s main" in program[2]
+    if os.name == "posix":
+        said = run_program(["/bin/sh", *program[1:]], env={"PATH": "/nowhere"}, capture_output=True, text=True)
+        assert said.returncode == 127 and "sudo apt-get install tmux" in said.stderr
+
+
+def test_the_guest_directory_is_made_without_tmux(lease, monkeypatch):  # noqa: F811
+    row = admitted_row(lease, guest_options={"persistent": True})
+    monkeypatch.setattr(admission.compute_lifecycle, "grant_deadline", lambda *a: row["compute"]["grant"])
+    monkeypatch.setattr(session, "setup", Mock())
+    monkeypatch.setattr(admission, "certification", Mock(return_value=True))
+    direct = Mock(return_value={"exit_code": 0})
+    monkeypatch.setattr(guest, "direct", direct)
+    assert admission.admit(lease.m, HANDLE, row)
+    program = direct.call_args.args[2][2]
+    if os.name == "posix":
+        done = subprocess.run(
+            ["/bin/bash", "-c", f"test() {{ :; }}; sync() {{ :; }}; tmux() {{ false; }}; mkdir() {{ :; }}; {program}"],
+            capture_output=True,
+        )
+        assert done.returncode == 0
+
+
+def test_how_the_last_life_ended_reaches_status(lease, monkeypatch):  # noqa: F811
+    row = admitted_row(lease, guest_options={"net": "podnet", "ram_percent": 80})
+    end = {
+        "at": "2026-12-25T01:02:03Z",
+        "lived_s": 90,
+        "cause": "the guest kernel ended itself: it lost a host thread",
+        "console": "um: peer 10.1.2.3 gone: the guest ends",
+        "evidence": "20261225T010203Z.txt",
+    }
+    seen = dict(
+        name="g", host_key="ssh-ed25519 x", machine_id="a" * 32, boot_id="a" * 32, port=2022, pid=7, birth="1",
+        host_fingerprint="guest", network="podnet", engine="inproc", guest_end={**end, "extra": "x" * 9000},
+    )  # fmt: skip
+    monkeypatch.setattr(guest, "prepare", lambda *a: "c" * 64)
+    monkeypatch.setattr(guest, "reserve_allocation", Mock())
+    monkeypatch.setattr(guest, "seen", lambda *a: dict(seen))
+    for name in ("pin", "fingerprint", "identity"):
+        monkeypatch.setattr(guest.compute_keys, name, lambda *a: "fixture")
+    guest.setup(lease.m, HANDLE, row, "platform")
+    shown = admission.derive(lease.m, HANDLE, lease.m.record(HANDLE))["guest_end"]
+    assert shown == {**end, "console": "um: peer [redacted] gone: the guest ends"}
+    assert guest.guest_end({"at": 1}) is None and guest.guest_end(None) is None
+
+
+def test_the_hostname_and_the_login_keys_are_the_users(tmp_path, monkeypatch):
+    key = "ssh-ed25519 " + "A" * 68
+    (tmp_path / "known_hosts").write_bytes(b"[127.0.0.1]:2022 " + key.encode() + b"\n")
+    (tmp_path / "allocation.json").write_text('{"name": "allocated"}')
+    monkeypatch.setattr(guest_up, "LEASE", tmp_path)
+    monkeypatch.setattr(guest_up, "ssh", lambda *a, **kw: NS(stdout="b" * 32 + "\n"))
+    assert guest_up.identity() == {"host_key": key, "machine_id": "b" * 32, "name": "allocated"}
+
+
+@pytest.mark.parametrize("curl", [True, False])
+def test_a_guest_without_python_is_not_refused(tmp_path, monkeypatch, capsys, curl):
+    commands = []
+
+    def ssh(command, **kwargs):
+        commands.append(command)
+        if command.startswith("/usr/bin/python3 -I") or (not curl and "exec curl" in command):
+            raise subprocess.CalledProcessError(127, "ssh", stderr=b"not found")
+
+    monkeypatch.setitem(sys.modules, "trust", trust)
+    monkeypatch.setattr(guest_up, "ssh", ssh)
+    monkeypatch.setattr(guest_up, "INBOX", tmp_path)
+    monkeypatch.setattr(guest_up, "VM", tmp_path)
+    monkeypatch.setattr(guest_up, "guest_engine", lambda: "inproc")
+    monkeypatch.setattr(guest_up, "record_router", lambda: None)
+    monkeypatch.setattr(guest_up, "start_forward", lambda: None)
+    line = "ssh-ed25519 " + base64.b64encode(b"key").decode()
+    for name in ("proxy-ca.pem", "authorized_keys", "key.pub"):
+        (tmp_path / name).write_text(line)
+    monkeypatch.setattr(guest_up, "ssh", lambda c, **kw: NS(stdout="x") if c.startswith("ss ") else ssh(c, **kw))
+    assert guest_up.check_guest("passt", {"ca_sha256": "c" * 64}, observed={"name": "g"})["network"] == "passt"
+    said = capsys.readouterr().err
+    assert "python3 is missing" in said and ("HTTPS was not checked" in said) is not curl
+    assert "exec curl" in commands[-1] and commands[-1].endswith("https://pypi.org/simple/pip/")
+
+
+@pytest.mark.parametrize("code,ends", [(127, False), (1, True)])
+def test_only_a_failed_probe_takes_a_guest_off_its_router(monkeypatch, code, ends):
+    """`up`, which the lease timer uses, kills the guest on PodnetUnavailable and starts it on passt."""
+    monkeypatch.setitem(sys.modules, "trust", trust)
+    monkeypatch.setitem(guest_up.PERIODIC, "on", True)
+    monkeypatch.setattr(guest_up, "ssh", Mock(side_effect=subprocess.CalledProcessError(code, "ssh", stderr=b"")))
+    if ends:
+        with pytest.raises(guest_up.PodnetUnavailable):
+            guest_up.egress("podnet")
+    else:
+        guest_up.egress("podnet")
+
+
+@pytest.mark.parametrize("status,code", [(200, 0), (503, 1), (None, 1)])
+def test_the_https_probe_needs_only_python(status, code):
+    class Reply(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            self.send_response(status)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Reply)
+    url = f"http://127.0.0.1:{server.server_port}/"
+    if status:
+        threading.Thread(target=server.handle_request, daemon=True).start()
+    else:
+        server.server_close()
+    env = {k: v for k, v in os.environ.items() if "proxy" not in k.lower()}
+    done = subprocess.run([sys.executable, "-I", "-c", trust.HTTPS_PROBE, url], env=env, capture_output=True)
+    server.server_close()
+    assert done.returncode == code
+
+
+# --- the certificate first, then tailscaled (#153) ---------------------------------------------------------
+
+
+@pytest.fixture
+def machine(tmp_path, monkeypatch):
+    """trust.main() on a tree of its own. `run` records the programs."""
+    ran = []
+    pem = Path(trust.__file__).with_name("isrg-root-x1.crt").read_bytes()
+    digest = hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem.decode("ascii"))).hexdigest()
+
+    def root(path):
+        return Path(path) if Path(path).is_relative_to(tmp_path) else tmp_path / str(path).lstrip("/")
+
+    state = NS(ran=ran, root=root, digest=digest, unit="ActiveState=active\nActiveEnterTimestampMonotonic=1\n")
+
+    def run(argv, **kwargs):
+        ran.append(argv)
+        if argv[0] == "update-ca-certificates":
+            root(trust.BUNDLE).parent.mkdir(parents=True, exist_ok=True)
+            root(trust.BUNDLE).write_bytes(pem)
+        if argv[:2] == ["/usr/sbin/sshd", "-t"] and state.__dict__.get("sshd_broken") and kwargs["check"]:
+            raise subprocess.CalledProcessError(1, argv)
+        return NS(stdout=state.unit if argv[:3] == ["systemctl", "show", "tailscaled"] else "", returncode=0)
+
+    def check():
+        ran.clear()
+        monkeypatch.setattr(trust.sys, "argv", ["trust", digest, "podnet", "inproc", key_digest])
+        monkeypatch.setattr(trust.sys, "stdin", NS(buffer=NS(read=lambda: pem)))
+        trust.main()
+        return ran
+
+    (root("/sys/block") / "ubda").mkdir(parents=True)
+    key = b"key"
+    key_digest = hashlib.sha256(key).hexdigest()
+    for home in ("/root", "/home/agent"):
+        (root(home) / ".ssh").mkdir(parents=True)
+        (root(home) / ".ssh/authorized_keys").write_text("ssh-ed25519 " + base64.b64encode(key).decode() + "\n")
+    monkeypatch.setattr(trust, "Path", root)
+    monkeypatch.setattr(trust.subprocess, "run", run)
+    monkeypatch.setattr(trust, "anchor", lambda data, fingerprint: pem)
+    monkeypatch.setattr(trust.os, "getuid", lambda: 0, raising=False)
+    state.check = check
+    return state
+
+
+RESTART = ["systemctl", "restart", "tailscaled"]
+
+
+@posix
+def test_tailscaled_starts_again_once_the_certificate_is_there(machine):
+    ran = machine.check()
+    assert ran.index(["update-ca-certificates"]) < ran.index(RESTART)
+    # Now it is younger than the certificate: a check must not take the user's connections down.
+    started = trust.boot_seconds("CLOCK_MONOTONIC") + 60
+    machine.unit = f"ActiveState=active\nActiveEnterTimestampMonotonic={int(started * 1e6)}\n"
+    ran = machine.check()
+    assert RESTART not in ran and ["update-ca-certificates"] not in ran
+    machine.unit = "ActiveState=inactive\nActiveEnterTimestampMonotonic=0\n"
+    assert RESTART not in machine.check()
+
+
+@posix
+def test_later_checks_leave_the_users_keys_and_ssh_server_alone(machine):
+    keys = machine.root("/home/agent/.ssh/authorized_keys")
+    ours = keys.read_text()
+    keys.write_text(ours + "ssh-rsa AAAA user\n")
+    with pytest.raises(ValueError, match="login key"):
+        machine.check()  # The first setup: only the bridge has touched this machine.
+    keys.write_text(ours)
+    machine.check()
+    keys.write_text(ours + "ssh-rsa AAAA user\n")
+    machine.sshd_broken = True
+    assert ["systemctl", "reload", "ssh"] not in machine.check()
+    assert keys.read_text().endswith("user\n")
+
+
+@posix
+def test_the_tls_drill_names_missing_and_failing_clients_and_never_stops(tmp_path):
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    for name in ("mktemp", "rm", "sha256sum"):
+        (tools / name).symlink_to(shutil.which(name))
+    (tools / "curl").write_text("#!/bin/sh\nexit 0\n")
+    (tools / "curl").chmod(0o755)
+    text = (Path(trust.__file__).with_name("tls_drill.sh")).read_text()
+    text = text.replace("/sys/block/ubda", str(tmp_path)).replace(
+        "https://pypi.org/simple", "http://127.0.0.1:9/simple"
+    )
+    done = subprocess.run(
+        ["/bin/sh", "-s", "--", "inproc", "0" * 64],
+        input=text,
+        env={"PATH": str(tools)},
+        capture_output=True,
+        text=True,
+    )
+    said = dict(reversed(line.split()) for line in done.stdout.splitlines() if line.startswith("compute-tls-"))
+    assert done.returncode == 0, done.stderr
+    assert said["curl"] == "compute-tls-ok" and said["requests"] == "compute-tls-failed"
+    assert {n for n, v in said.items() if v == "compute-tls-missing"} == {"certificate", "node", "uv", "docker"}
+
+
+# --- the router ----------------------------------------------------------------------------------------------
+
+
+@posix
+def test_a_failed_start_with_the_way_for_tailscale_is_followed_by_one_without(tmp_path):
+    argv = [str(tmp_path / "net.sock") if word == str(RUN / "net.sock") else word for word in ARGV]
+    route, rules = tmp_path / "podnet-route.yml", tmp_path / "route.rules"
+    options = podnet.prepare(tmp_path, argv, "out")
+    assert options[3:] == ["--ready-file", str(tmp_path / "podnet-ready.json"), "--start-timeout", "60"]
+    lines = route.read_text().splitlines()
+    assert "    via: out" in lines and f"    rules: {rules}" in lines and "  warp: warp" in lines
+    assert rules.read_text() == (
+        "domain:tailscale.com=warp\ndomain:.tailscale.com=warp\ncidr:198.18.0.0/15=out\ncidr:0.0.0.0/0=warp\n"
+    )
+    assert (tmp_path / "podnet-wait").exists()
+    # The installer did not take the marker away, so that router never became ready.
+    podnet.prepare(tmp_path, argv, "out")
+    assert "warp" not in route.read_text() and "rules" not in route.read_text()
+    podnet.prepare(tmp_path, argv, "out")
+    assert "rules" in route.read_text()
+    podnet.prepare(tmp_path, argv, "warp")
+    assert "  warp: warp:lanes=4" in route.read_text().splitlines() and "rules" not in route.read_text()
+
+
+@posix
+@pytest.mark.parametrize("old", [{"previous": True}, {"waits": False}])
+def test_the_previous_router_and_installer_get_only_what_they_know(tmp_path, old):
+    argv = [str(tmp_path / "net.sock") if word == str(RUN / "net.sock") else word for word in ARGV]
+    assert podnet.prepare(tmp_path, argv, "out", **old) == ["route", "--config", str(tmp_path / "podnet-route.yml")]
+    text = (tmp_path / "podnet-route.yml").read_text()
+    assert "warp" not in text and ("udp:" in text) is ("waits" in old)
+    assert not (tmp_path / "podnet-wait").exists()
+
+
+def test_both_pins_are_accepted_and_nothing_else():
+    pins = verify.read_pins()
+    both = {pins["PIN_PODNET"], pins["PIN_PODNET_PREVIOUS"]}
+    assert podnet.accepted(pins) == verify.accepted(pins, "PODNET") == both == endpoint.router_digests(pins)
+    known = guest.known_digests({})
+    assert "96ed0c6f9e5355d4c74ede4e26dbd521fe7355e0588853e6d8fab1877f7b2fd0" in known["pins.env"]
+    # The same file with only the router pin moved by hand to beta.29, on machines that run now.
+    assert "730407ef2d3453a59fdd226c2592369b5207db895298128270943d555f401781" in known["pins.env"]
+    assert known.keys() == guest.payload().keys()
+
+
+@pytest.fixture
+def container(tmp_path, monkeypatch):
+    """stage.py on a workspace of its own, with a snapshot that was baked with the previous router."""
+    workspace = tmp_path / "w"
+    baked = workspace / "compute-guest-in"
+    baked.mkdir(parents=True, mode=0o755)
+    sha = lambda data: hashlib.sha256(data).hexdigest()  # noqa: E731
+    pins = {"PODNET": sha(b"new"), "PODNET_PREVIOUS": sha(b"old")}
+    for name in ("setup.sh", "kit.pin", "resize2fs", "debugfs", "e2fsck"):
+        (baked / name).write_bytes(name.encode())
+        pins[name.upper().replace(".", "_")] = sha(name.encode())
+    (baked / "podnet").write_bytes(b"old")
+    (baked / "proxy-ca.pem").write_bytes(b"pem")
+    (baked / "proxy-ca.sha256").write_text("c" * 64)
+    real = os.open
+    monkeypatch.setattr(stage.os, "open", lambda p, *a, **kw: real(workspace if p == "/workspace" else p, *a, **kw))
+    text = "".join(f"PIN_{k}={v}\n" for k, v in pins.items()).encode()
+    kit = {"pins.env": text, "guest_up.py": b"newer"}
+    known = {"pins.env": [sha(text), sha(b"earlier pins")], "guest_up.py": [sha(b"newer"), sha(b"earlier")]}
+
+    def run():
+        payload = {name: base64.b64encode(data).decode() for name, data in kit.items()}
+        assert stage.stage(HANDLE, "ssh-ed25519 " + "A" * 68, payload, "podnet", known) == "c" * 64
+        return workspace / HANDLE
+
+    return run
+
+
+@posix
+def test_a_snapshot_with_the_previous_router_still_starts_and_a_moved_lease_keeps_the_new_one(container):
+    root = container()
+    assert (root / "in/podnet").read_bytes() == b"old"
+    (root / "in/podnet").write_bytes(b"new")
+    container()
+    assert (root / "in/podnet").read_bytes() == b"new"
+
+
+@posix
+@pytest.mark.parametrize("known", [True, False])
+def test_a_running_guest_keeps_the_kit_that_started_it(container, known):
+    import socket
+
+    root = container()
+    (root / "kit/guest_up.py").write_bytes(b"earlier" if known else b"unknown")
+    (root / "kit/pins.env").write_bytes(b"earlier pins")
+    cwd = os.getcwd()
+    with socket.socket(socket.AF_UNIX) as listener:
+        os.chdir(root)
+        try:
+            listener.bind("guest.sock")
+        finally:
+            os.chdir(cwd)
+        listener.listen(1)
+        container()
+        # A kit that this bridge does not know is replaced: its lease could not be used any more otherwise.
+        assert (root / "kit/guest_up.py").read_bytes() == (b"earlier" if known else b"newer")
+    container()
+    assert (root / "kit/guest_up.py").read_bytes() == b"newer"
+
+
+# --- our own relay is only the fallback (#153) -----------------------------------------------------------------
+
+
+def enrolled(monkeypatch, *, probe=b"direct\n", record=None, states=("Running",), relay="https://relay.example"):
+    service = Mock()
+    service.config = NS(
+        tag="tag:test", tailbridge_url="https://fixture.invalid/x", tailbridge_sha256="d" * 64, control_relay=relay,
+        derp_ws_stock=True, fallback=None, key_expiry_s=300,
+    )  # fmt: skip
+    service.require_api.return_value.tagged_devices.return_value = []
+    service.require_api.return_value.mint_key.return_value = ("id", "fixture-key")
+    service._confirm_owned.return_value = True
+    monkeypatch.setattr(node, "workers", lambda *a: service)
+    monkeypatch.setattr(node, "local", lambda *a, **kw: None)
+    monkeypatch.setattr(node, "NODE_WAIT_S", 0, raising=False)
+    states, log = list(states), []
+
+    def ssh(manager, worker, row, route, argv, **kwargs):
+        text = " ".join(argv)
+        if "derpmap" in text:
+            log.append("probe")
+            return NS(returncode=0, stdout=probe)
+        if "NATIVE=stock:" in text:
+            log.append("install " + (argv[8] or "direct"))
+            return NS(returncode=0, stdout=b"NATIVE=stock:1,ids:1")
+        if "cloud stop" in text and "NATIVE" not in text:
+            log.append("restart")
+            return NS(returncode=0, stdout=b"")
+        if node.HANDOFF in argv:
+            return NS(returncode=0, stdout=(argv[5] + " " + argv[4]).encode())
+        if "status --json" in text:
+            state = states.pop(0) if len(states) > 1 else states[0]
+            data = {"BackendState": state, "Self": {"ID": "owned", "Tags": ["tag:test"]}}
+            return NS(returncode=0, stdout=json.dumps(data).encode())
+        if argv[0] == "python3":
+            return NS(returncode=0, stdout=json.dumps({"environment.sh": "e" * 64}).encode())
+        return NS(returncode=0, stdout=b"")
+
+    monkeypatch.setattr(session, "ssh", ssh)
+    row = {"compute": {"uml_identity": {"name": "guest"}, "guest_options": {"persistent": True}}}
+    if record is not None:
+        row["compute"]["guest_node"] = {
+            **NODE, "managed": {"environment.sh": "e" * 64}, "native_ids": True, "stock": False, **record
+        }  # fmt: skip
+    join = node.enroll  # certified() puts another one in its place.
+    return lambda: join(Mock(), HANDLE, row, "portal"), log, row["compute"]
+
+
+@pytest.mark.parametrize("probe,used", [(b"direct\n", "direct"), (b"relayed\n", "https://relay.example")])
+def test_the_relay_is_used_only_where_tailscale_does_not_work_without_it(monkeypatch, probe, used):
+    enroll, log, member = enrolled(monkeypatch, probe=probe)
+    assert enroll() == "joined"
+    assert log == ["probe", "install " + used]
+    assert member["guest_node"]["relayed"] is (used != "direct")
+
+
+def test_without_a_relay_nothing_is_probed(monkeypatch):
+    enroll, log, _ = enrolled(monkeypatch, relay=None)
+    assert enroll() == "joined" and log == ["install direct"]
+
+
+def test_a_node_that_is_stuck_after_a_restart_is_started_again(monkeypatch):
+    """#160: NoState for 85 minutes, until somebody restarted that one service."""
+    enroll, log, _ = enrolled(monkeypatch, record={}, states=("NoState", "Running"))
+    assert enroll() == "joined" and log == ["restart"]
+
+
+def test_a_node_whose_own_way_is_gone_moves_to_the_relay(monkeypatch):
+    enroll, log, member = enrolled(
+        monkeypatch, probe=b"relayed\n", record={"relayed": False}, states=("NoState", "NoState", "Running")
+    )
+    assert enroll() == "joined"
+    assert log == ["restart", "probe", "install https://relay.example"] and member["guest_node"]["relayed"] is True
+
+
+@pytest.mark.parametrize(
+    "code,said,cause",
+    [
+        (3, b"REASON=missing_curl\n", "needs curl in the guest: sudo apt-get install curl"),
+        (3, b"REASON=control_unreachable_000\n", "control_unreachable_000"),
+        (4, b"PRIMARY_FAILED=download\nSTEP=download\n", "(download)"),
+        (5, b"STEP=install\nLOG=x\n", "(install)"),
+    ],
+    ids=["curl_removed", "no_control_plane", "download", "install"],
+)
+def test_a_failed_move_to_the_relay_does_not_lock_the_portal(lease, monkeypatch, code, said, cause):  # noqa: F811
+    """The same lock as #160, on the way to the relay. A curl that the user removed is enough to fail the move."""
+    enroll, _, member = enrolled(monkeypatch, probe=b"relayed\n", record={"relayed": False}, states=("NoState",))
+    answers = session.ssh
+
+    def ssh(manager, worker, row, route, argv, **kwargs):
+        if "NATIVE=stock:" in " ".join(argv):
+            return NS(returncode=code, stdout=said)
+        return answers(manager, worker, row, route, argv, **kwargs)
+
+    monkeypatch.setattr(session, "ssh", ssh)
+    report = certified(lease, monkeypatch, remote=nothing_works, enroll=lambda *a: enroll())
+    found = report["causes"][0]
+    assert report["ssh_argv"] and report["admission"] == "admitted", found
+    assert found["check"] == "guest_tailnet" and found["error_class"] == "transient" and cause in found["detail"]
+    assert member["guest_node"]["relayed"] is False
+
+
+def test_an_offline_node_names_its_state_and_closes_only_its_route(monkeypatch):
+    enroll, log, _ = enrolled(monkeypatch, record={}, states=("NoState",))
+    verdict = admission.observe(enroll)
+    assert verdict["error_class"] == "transient" and verdict["reason"] == "guest_node_offline"
+    assert "NoState" in verdict["detail"] and log == ["restart"]
+
+
+def test_enrollment_names_the_missing_program(monkeypatch):
+    enroll, _, _ = enrolled(monkeypatch, relay=None)
+    answers = session.ssh
+
+    def ssh(manager, worker, row, route, argv, **kwargs):
+        if "NATIVE=stock:" in " ".join(argv):
+            return NS(returncode=3, stdout=b"HOME_DIR=x\nREASON=missing_curl\n")
+        return answers(manager, worker, row, route, argv, **kwargs)
+
+    monkeypatch.setattr(session, "ssh", ssh)
+    with pytest.raises(BridgeError, match="needs curl in the guest: sudo apt-get install curl"):
+        enroll()
+
+
+def test_the_direct_probe_reads_only_the_upgrade(monkeypatch, capsys):
+    import http.client
+
+    seen = {}
+
+    class Connection:
+        def __init__(self, host, **kwargs):
+            self.host = host
+
+        def request(self, method, path, headers):
+            self.path = path
+
+        def getresponse(self):
+            if self.path == "/derpmap/default":
+                nodes = {str(i): {"Nodes": [{"HostName": f"derp{i}"}]} for i in (1, 2)}
+                return NS(read=lambda n: json.dumps({"Regions": nodes}).encode())
+            if self.host == "derp1":
+                raise ConnectionResetError
+            return NS(status=seen["status"])
+
+    monkeypatch.setattr(http.client, "HTTPSConnection", Connection)
+    for status, answer in ((101, "direct"), (403, "relayed"), (426, "relayed")):
+        seen["status"] = status
+        exec(node.DERP_PROBE, {})
+        assert capsys.readouterr().out.strip() == answer
+
+
+# --- passt proves its listener (PNT-1) ---------------------------------------------------------------------------
+
+PASST = b"pinned passt"
+
+
+def _stat(pid, comm, ppid, birth):
+    return f"{pid} ({comm}) S {ppid} " + " ".join(["0"] * 17) + f" {birth} 0 0\n"
+
+
+def _proc(tmp_path, *, listeners=(("tcp", "0100007F", "777"),), passt_birth="4242", ns_pid=7, depth=2):
+    """A /proc where passt (PID 100) is non-dumpable: it has stat and status but no root, exe or fd links."""
+    proc = tmp_path / "proc"
+    net = proc / "net"
+    net.mkdir(parents=True)
+    header = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+    rows = {"tcp": [], "tcp6": []}
+    for table, address, inode in listeners:
+        rows[table].append(f"   0: {address}:07E6 {'0' * len(address)}:0000 0A 0:0 00:0 0 1000 0 {inode}\n")
+    for table in ("tcp", "tcp6"):
+        (net / table).write_text(header + "".join(rows[table]))
+    leased = tmp_path / "parent-root/workspace/lease"
+    (leased / "vm/bin").mkdir(parents=True)
+    (leased / "vm/run").mkdir(parents=True)
+    (leased / "vm/bin/passt").write_bytes(PASST)
+    uid = os.getuid()
+    parent = proc / "50"
+    parent.mkdir()
+    (parent / "root").symlink_to(tmp_path / "parent-root")
+    (parent / "stat").write_text(_stat(50, "bash", 1, "4000"))
+    (parent / "status").write_text(f"Name:\tbash\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\nNSpid:\t50\t3\n")
+    passt = proc / "100"
+    passt.mkdir()
+    (passt / "stat").write_text(_stat(100, "passt", 50, passt_birth))
+    ns = "\t".join(["100", *(["9"] * (depth - 2)), str(ns_pid)])
+    (passt / "status").write_text(f"Name:\tpasst\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\nNSpid:\t{ns}\n")
+    return proc, leased
+
+
+def _record(leased):
+    path = leased / "vm/run/passt-spawn.json"
+    path.write_text(json.dumps({"pid": 7, "birth": "4242", "listeners": ["777"]}))
+    path.chmod(0o600)
+
+
+PINS = {"PIN_PODNET": "0" * 64, "PIN_PASST": hashlib.sha256(PASST).hexdigest()}
+
+
+@posix
+@pytest.mark.parametrize(
+    "case",
+    [None, "no_record", "foreign_beside", "foreign_instead", "birth", "ns_pid", "deeper", "binary", "other_lease"],
+)
+def test_the_spawned_passt_owns_its_listener_and_no_other_process_does(tmp_path, case):
+    listeners = (("tcp", "0100007F", "777"),)
+    if case == "foreign_beside":
+        listeners += (("tcp6", "00000000000000000000000001000000", "888"),)
+    if case == "foreign_instead":
+        listeners = (("tcp", "0100007F", "999"),)
+    proc, leased = _proc(
+        tmp_path,
+        listeners=listeners,
+        passt_birth="1" if case == "birth" else "4242",
+        ns_pid=8 if case == "ns_pid" else 7,
+        depth=3 if case == "deeper" else 2,
+    )
+    if case != "no_record":
+        _record(leased)
+    if case == "binary":
+        (leased / "vm/bin/passt").write_bytes(b"another build")
+    if case == "other_lease":
+        (tmp_path / "other-root/workspace/lease").mkdir(parents=True)
+        (proc / "50/root").unlink()
+        (proc / "50/root").symlink_to(tmp_path / "other-root")
+    if case is None:
+        assert endpoint.router(leased, PINS, proc) == {"pid": 100, "birth": "4242", "port": 2022}
+        return
+    with pytest.raises(ValueError, match="does not own the loopback listener|executable changed"):
+        endpoint.router(leased, PINS, proc)
+
+
+@posix
+def test_the_supervisor_records_the_spawned_passt(tmp_path, monkeypatch):
+    proc, leased = _proc(tmp_path)
+    monkeypatch.setitem(sys.modules, "endpoint", endpoint)
+    monkeypatch.setattr(guest_up, "VM", leased / "vm")
+    # Inside the guest namespace passt has the PID that the installer recorded.
+    (proc / "7").symlink_to(proc / "100")
+    (leased / "vm/run/passt.pid").write_text("7\n")
+    (leased / "vm/run").chmod(0o755)
+    assert guest_up.record_router(proc) == {"pid": 7, "birth": "4242", "listeners": ["777"]}
+    (proc / "7").unlink()  # Outside that namespace the process has only its other PID.
+    assert endpoint.router(leased, PINS, proc)["pid"] == 100
+    (proc / "7").symlink_to(proc / "100")
+    (proc / "100/stat").write_text(_stat(100, "sleep", 50, "4242"))
+    with pytest.raises(ValueError, match="not the spawned passt"):
+        guest_up.record_router(proc)

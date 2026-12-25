@@ -28,7 +28,7 @@ fi
         echo "file=$name $digest $asset"
     done
     if [[ -f alt.pin ]]; then
-        sed -nE '/^(alt=|podnet=|(# )?podnet-alt=)/p' alt.pin
+        sed -nE '/^(alt=|podnet(-previous)?(-alt)?=)/p' alt.pin
     fi
 } > "$manifest"
 chmod 644 "$manifest"

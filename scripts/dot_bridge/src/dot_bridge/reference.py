@@ -1976,13 +1976,14 @@ Supply proxy-ca.pem and proxy-ca.sha256 together to select a different trust anc
 The filesystem tools are optional overrides. DIR can also supply pinned podnet, setup.sh and kit.pin.
 A CA or inventory change requires a new publication. The bake verifies the inputs and caches the pinned
 kernel, image and alternate engines. The packaged inventory identifies the stock disk by SHA-256.
-R4 verifies git, jq, curl, python3, tmux, rsync and nc against that disk and runs each one.
-Guest READY requires those seven tools, the base TLS clients and the core lease checks.
-Status reports core_checks and individual tool_checks. Node, codex, claude, uv, gh and rg are optional.
-For direct SSH commands using those tools, install the executable in the guest image and supply
-guest-tools.json with the base and installed tools' sha256 and first version line under `version`. The bridge supplies
-a fresh lease public key. The bake copies bubblewrap or extracts it from the distribution's verified package, then
-probes unprivileged namespaces.
+A guest belongs to its user: install, upgrade or remove any program in it. Guest READY needs its host key and
+system identity, an SSH login and the profile timer, and the tailnet node when the lease was created with one.
+Everything else is reported and never refuses: `advice` in status has one line for each part that does not work as
+delivered, and tool_checks has each program, with `attested` for the one from the image. Attach needs tmux in the
+guest and says so when it is missing. A guest-tools.json in the inbox replaces the packaged list of image programs.
+`guest_end` in status says when and why the guest last ended, for example a kernel fault or no sign of life.
+The bridge supplies a fresh lease public key. The bake copies bubblewrap or extracts it from the distribution's
+verified package, then probes unprivileged namespaces.
 
 On the PC, use `dot_bridge compute guest-up HANDLE ident` to inspect or manage an existing UML
 lease. After a restart, `compute up --resume HANDLE` certifies its new listener and the same guest
@@ -2000,8 +2001,11 @@ pinned podnet executable. Supply the expected certificate fingerprint with `--ca
 on first boot. The container needs Linux cgroup v2, taskset, Python 3.11+, OpenSSH and bubblewrap.
 The namespace gives the installer its own PID table and maps temporary files into the lease.
 
-UML defaults to podnet `unix-eth:` with build `952bd393` and `via: out`, the host proxy with the guest CA.
-The previous pin `a12dee32` remains listed. Set DOT_BRIDGE_GUEST_PODNET_VIA=warp before a first boot to select
+UML defaults to podnet `unix-eth:` with v0.4.0-beta.29 (`b59eb445`) and `via: out`, the host proxy with the guest CA.
+A snapshot baked with the previous build `952bd393` still works. Under `via: out` only Tailscale's names and
+connections to bare addresses go through a WARP session, because the proxy refuses them. Stock tailscaled then works
+in the guest, and a configured control relay is used only where that fails. If the session does not come up, the
+router starts without it. Set DOT_BRIDGE_GUEST_PODNET_VIA=warp before a first boot to select
 `via: warp`: guest TCP, UDP and DNS then travel end to end inside WARP, so guest tools and stock tailscaled see
 public certificates. Behind a TLS-intercepting proxy, podnet carries WARP through its relay. A state directory of
 its own keeps the WARP device across guest restarts. When the WARP route fails to start or loses egress, the guest

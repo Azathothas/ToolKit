@@ -102,11 +102,14 @@ HTTP_FIELDS = (
     "detail",
     "warning",
     "error_class",
+    "guest_end",
+    "advice",
 )
 HTTP_NESTED = {
     "timer": ("last_tick", "next_due", "live"),
     "checkpoint": ("sha256", "bytes", "files", "copied_at"),
     "retirement": ("phase", "lease_absent"),
+    "guest_end": ("at", "lived_s", "cause", "console", "evidence"),
 }
 HTTP_ROW_FIELDS = ("kind", "name", "state", "mode")
 HTTP_HISTORY_FIELDS = (

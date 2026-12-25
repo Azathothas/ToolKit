@@ -628,6 +628,8 @@ def test_http_history_and_inventory_show_only_the_session(lease, monkeypatch, tm
             "next_argv": ["dot_bridge", "--codex-home", str(f.m.home), "compute", "ls"],
             "checkpoint": {"path": str(f.m.home / "x.zip"), "sha256": "0" * 64},
             "worker": {"pid": 1},
+            "advice": ["attach: Attach needs tmux"],
+            "guest_end": {"at": "2026-12-25T01:02:03Z", "cause": "the guest rebooted", "path": str(f.m.home)},
         }
         report = {
             "status": "partial",
@@ -653,6 +655,8 @@ def test_http_history_and_inventory_show_only_the_session(lease, monkeypatch, tm
         status, _ = call(d, "compute_status", http=True, scope=scope("s1"), lease=HANDLE, verbose=True)
         assert set(status) - {"next", "exit_code"} <= set(mcp_compute.HTTP_FIELDS)
         assert str(f.m.home) not in json.dumps(status) and status["checkpoint"] == {"sha256": "0" * 64}
+        assert status["advice"] == nested["advice"]
+        assert status["guest_end"] == {"at": "2026-12-25T01:02:03Z", "cause": "the guest rebooted"}
     finally:
         d.close()
 
@@ -929,10 +933,10 @@ def stock_guest_lease(f, monkeypatch, *, damaged=None):
         actual[damaged]["sha256"] = "0" * 64
 
     def remote(manager, worker, row, route, argv, **kwargs):
-        if argv[0] == "python3":
+        if argv[:2] == ["/usr/bin/python3", "-IB"]:
             return json.dumps(actual)
         if argv[:2] == ["sh", "-s"]:
-            return "\n".join("compute-tls-ok " + client for client in admission.BASE_TLS_CLIENTS)
+            return "\n".join("compute-tls-ok " + client for client in ("certificate", *admission.BASE_TLS_CLIENTS))
         return "nonce"
 
     monkeypatch.setattr(guest_mod, "execute", lambda *a: json.dumps(declared))
@@ -988,10 +992,9 @@ def test_stock_guest_core_and_tool_checks_reach_mcp_like_the_cli(lease, monkeypa
 
         ran, failed = call(d, "compute_exec", lease=HANDLE, argv=["hostname"])
         assert not failed and ran["exit_code"] == 0 and guest.calls[-1] == ["hostname"]
-        calls = len(guest.calls)
-        refused, failed = call(d, "compute_exec", lease=HANDLE, argv=["codex"])
-        assert failed and "Install codex" in refused["error"] and "guest-tools.json" in refused["error"]
-        assert len(guest.calls) == calls
+        # The check of the admission does not stop a program: the user may have installed it since.
+        call(d, "compute_exec", lease=HANDLE, argv=["codex"])
+        assert guest.calls[-1] == ["codex"]
     finally:
         d.close()
 
@@ -1003,20 +1006,18 @@ def test_stock_guest_core_and_tool_checks_reach_mcp_like_the_cli(lease, monkeypa
     assert up["core_checks"] == core and up["tool_checks"] == tools and "error" not in up
 
 
-def test_stock_guest_core_failure_is_reported_through_mcp(lease, monkeypatch):  # noqa: F811
+def test_a_changed_guest_program_is_reported_and_does_not_refuse_through_mcp(lease, monkeypatch):  # noqa: F811
     f = lease
     stock_guest_lease(f, monkeypatch, damaged="git")
     d = server(f.m.home)
     try:
-        status, failed = call(d, "compute_status", lease=HANDLE)
-        assert not failed and status["state"] == "degraded" and status["exit_code"] == 1
-        assert status["core_checks"]["R4"] is False and status["tool_checks"]["git"] is False
-        refused, failed = call(d, "compute_exec", lease=HANDLE, argv=["hostname"])
-        assert failed
+        status, failed = call(d, "compute_status", lease=HANDLE, verbose=True)
+        assert not failed and status["state"] == "ready" and status["exit_code"] == 0
+        assert status["tool_checks"]["git"]["ok"] is True and status["tool_checks"]["git"]["attested"] is False
+        ran, failed = call(d, "compute_exec", lease=HANDLE, argv=["hostname"])
+        assert not failed and ran["exit_code"] == 0
     finally:
         d.close()
-    over_http = mcp_compute.compact(compute_lifecycle.command(f.m, "status", HANDLE)[0], 1, http=True)
-    assert over_http["core_checks"]["R4"] is False and over_http["tool_checks"]["git"] is False
 
 
 def test_session_close_leaves_a_local_release_receipt(tmp_path):

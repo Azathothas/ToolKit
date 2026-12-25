@@ -56,7 +56,36 @@ def put(fd, name, stream, digest, mode):
             pass
 
 
-def stage(handle, public, payload, net):
+def held(fd, name):
+    """The digest of a regular file in this directory, or None."""
+    try:
+        file = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+    except FileNotFoundError:
+        return None
+    with os.fdopen(file, "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            return None
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def supervised(lease):
+    """True while a guest supervisor of this lease listens. It read this lease's kit and router when it started."""
+    import socket
+
+    with socket.socket(socket.AF_UNIX) as probe:
+        probe.settimeout(5)
+        try:
+            # The descriptor keeps the path short and bound to the checked directory.
+            probe.connect(f"/proc/self/fd/{lease}/guest.sock")
+        except BlockingIOError:
+            return True  # Its queue is full: it works on another request.
+        except (FileNotFoundError, ConnectionRefusedError):
+            return False
+        return True
+
+
+def stage(handle, public, payload, net, known=None):
+    """`known`: the digests that the bridge accepts for each kit file of a running guest."""
     import io
     from contextlib import ExitStack, closing
 
@@ -85,8 +114,11 @@ def stage(handle, public, payload, net):
                 raise ValueError("invalid baked artifact")
             return closing(f)
 
+        # A running guest keeps the kit and the inputs it started with, if the bridge still knows them: its supervisor
+        # reads both again at each check, and a newer half would fail it. The next start takes the new ones.
+        running = known is not None and all(held(kit, n) in known[n] for n in payload) and supervised(lease)
         pins = {}
-        for name, encoded in payload.items():
+        for name, encoded in () if running else payload.items():
             if not re.fullmatch("[a-z][a-z0-9_.-]{0,40}", name):
                 raise ValueError("invalid guest kit filename")
             data = base64.b64decode(encoded, validate=True)
@@ -104,11 +136,13 @@ def stage(handle, public, payload, net):
         }
         if net == "podnet":
             files["podnet"] = "PODNET"
-        for name, key in files.items():
+        for name, key in () if running else files.items():
+            if name == "podnet" and held(inbox, name) == pins["PIN_PODNET"]:
+                continue  # The lease already has the current router, whatever its snapshot was baked with.
             try:
                 with source(name) as stream:
                     digest = pins["PIN_" + key]
-                    if key in {"SETUP_SH", "KIT_PIN"}:
+                    if key in {"SETUP_SH", "KIT_PIN", "PODNET"}:
                         accepted = {digest, pins.get("PIN_" + key + "_PREVIOUS")}
                         accepted.update(v for k, v in pins.items() if k.startswith("PIN_" + key + "_PACKAGED_"))
                         actual = hashlib.file_digest(stream, "sha256").hexdigest()
@@ -135,4 +169,4 @@ def stage(handle, public, payload, net):
 
 
 if __name__ == "__main__":
-    print(stage(sys.argv[1], sys.argv[2], json.loads(sys.argv[3]), sys.argv[4]))
+    print(stage(sys.argv[1], sys.argv[2], json.loads(sys.argv[3]), sys.argv[4], json.loads(sys.argv[5])))

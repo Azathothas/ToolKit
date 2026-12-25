@@ -1,0 +1,347 @@
+"""The guest's supervisor (vm/setup.sh) with stand-ins for its kernel and its network program (#179, #160)."""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+
+from dot_bridge.guest_kit import guest_up
+
+SETUP = Path(guest_up.__file__).with_name("vm") / "setup.sh"
+pytestmark = pytest.mark.skipif(
+    os.name != "posix" or not shutil.which("bash") or not os.path.isdir("/proc/self/task"), reason="Linux processes"
+)
+# What runs in place of the two programs. `sleep` is copied to bin/linux, so /proc/PID/exe names the guest's kernel.
+STANDINS = """
+SILENT=2 FIRST=3 DISK=8 LOOK=0.2
+decoy_start() { :; }
+gssh() { false; }
+answers() { [ -e "$W"/answers ]; }
+user() {
+  case "$*" in
+    */bin/passt*) exec bash "$W"/router ;;
+    */bin/linux*) exec "$W"/bin/linux 300 ;;
+  esac
+}
+"""
+ROUTER = """cd "$DOT_BRIDGE_GUEST_HOME/run" && python3 -c 'import socket; socket.socket(1).bind("net.sock")'
+exec sleep 300
+"""
+
+
+@pytest.fixture
+def vm(tmp_path):
+    home = tmp_path / "vm"
+    for name in ("bin", "run", "seed/rw"):
+        (home / name).mkdir(parents=True)
+    shutil.copy(shutil.which("sleep"), home / "bin/linux")
+    (home / "bin/passt").write_text("#!/bin/sh\n")
+    (home / "conf").write_text("name=g\nmem=1G\ncpus=1\nssh_port=2022\nmtu=1500\nextra=\nspare=1\nforward=\n")
+    (home / "router").write_text(ROUTER)
+    return home
+
+
+def bash(home, body, *, timeout=40, standins=STANDINS):
+    """Run a few lines of shell with the functions of the shipped script."""
+    source = SETUP.read_text(encoding="utf8")
+    program = home.parent / "program.sh"
+    program.write_text(source[: source.index("\ncase ${1:-} in\n")] + standins + body)
+    env = {**os.environ, "DOT_BRIDGE_GUEST_HOME": str(home), "DOT_BRIDGE_GUEST_CONTENT": str(home.parent / "none")}
+    with (home.parent / "out").open("w+") as out:
+        proc = subprocess.Popen(
+            ["bash", str(program)], cwd=home, env=env, stdout=out, stderr=out, start_new_session=True
+        )
+        try:
+            code = proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            code = "timeout"
+        finally:
+            subprocess.run(["pkill", "-KILL", "-s", str(proc.pid)], check=False)
+            proc.wait()
+        out.seek(0)
+        return code, out.read()
+
+
+def ends(home):
+    return [json.loads(line) for line in (home / "ends.jsonl").read_text().splitlines()]
+
+
+@pytest.mark.parametrize("before", [False, True])
+def test_the_seed_lies_inside_the_shared_folder_without_bind_mounts(vm, before):
+    """hostfs of Linux 7.4 follows no link that leaves the share, and a container may refuse bind mounts."""
+    if before:
+        (vm / "seed/hostname").write_text("kept")
+    code, said = bash(vm, "\nmount() { return 1; }\nshare\n")
+    assert code == 0, said
+    root = {"R": vm / "run", "W": vm}[re.search(r'"hostfs=\$(\w)/share"', SETUP.read_text())[1]] / "share"
+    seed = (root / "seed").resolve()
+    assert seed.is_relative_to(root.resolve()) and (seed / "rw").is_dir()
+    assert not os.path.isabs(os.readlink(vm / "seed")) and (vm / "seed").samefile(seed)
+    if before:
+        assert (seed / "hostname").read_text() == "kept"
+    assert bash(vm, "\nmount() { return 1; }\nshare\nshare\n")[0] == 0
+
+
+def test_a_guest_without_a_first_sign_is_ended_and_its_threads_are_kept(vm):
+    code, said = bash(vm, '\nmachine || rc=$?; echo "rc ${rc:-0}"; cat "$R"/why\n', timeout=25)
+    assert code == 0, said
+    assert "rc 137" in said and re.search(r"no sign of life for \d+ s and no answer of its SSH server", said)
+    record = next((vm / "ends").glob("*.txt")).read_text()
+    assert re.search(r"^\d+/task/\d+ S \d+ \S+ ", record, re.M), record
+    assert "== console" in record and "Writeback=" in record
+
+
+def test_ssh_is_the_second_sign_of_life(vm):
+    (vm / "answers").touch()
+    body = """
+(sleep 7; touch "$W"/still; rm "$W"/answers) &
+machine || true; [ -e "$W"/still ] && echo "it went on"
+"""
+    code, said = bash(vm, body, timeout=30)
+    assert code == 0 and "it went on" in said, said
+    assert said.count("but its SSH server answers") == 1
+
+
+def test_a_guest_that_waits_for_the_disk_gets_more_time(vm):
+    body = """
+eval "$(declare -f lives | sed '1s/lives/real_lives/')"
+lives() { [ "$1" = disk ] || real_lives "$@"; }
+s=$SECONDS; machine || true; echo "lived $((SECONDS - s))"
+"""
+    code, said = bash(vm, body, timeout=40)
+    assert code == 0, said
+    assert int(re.search(r"lived (\d+)", said)[1]) >= 8
+    assert said.count("waits for the disk of the runtime") == 1 and len(list((vm / "ends").glob("*.txt"))) == 2
+
+
+def test_a_thread_held_in_the_kernel_counts_as_waiting_for_the_disk(vm):
+    """A parent of vfork is in state D until its child ends, as a guest CPU is while the host writes its data."""
+    python = Path("/usr/bin/python3").resolve()
+    if not python.is_file():
+        pytest.skip("needs the system's Python")
+    idle = bash(vm, '\n"$W"/bin/linux 300 & sleep 0.5; lives disk && echo waits || echo free\n')
+    (vm / "bin/linux").unlink()
+    shutil.copy(python, vm / "bin/linux")
+    held = "import ctypes,time; ctypes.CDLL(None).syscall(58); time.sleep(300)"
+    body = f"""
+PYTHONHOME=/usr "$W"/bin/linux -c '{held}' &
+for _ in $(seq 40); do lives disk && {{ echo waits; break; }}; sleep 0.25; done
+"""
+    assert "waits" in bash(vm, body)[1]
+    if "waits" in idle[1]:
+        pytest.skip("this host writes much data now")
+
+
+def test_a_dead_network_program_ends_the_life_in_order(vm):
+    body = '\n(sleep 2; kill "$(cat "$R"/passt.pid)") &\nmachine || rc=$?; echo "rc $rc"; cat "$R"/why\n'
+    code, said = bash(vm, body, timeout=25)
+    assert code == 0 and "rc 143" in said and "the network program ended" in said, said
+
+
+def test_a_router_that_does_not_start_is_named_and_is_no_fault_of_the_kernel(vm):
+    (vm / "router").write_text("echo 'podnet: route start failed: stage=network' >&2; exit 69\n")
+    code, said = bash(vm, '\nmachine || rc=$?; echo "rc $rc"; cat "$R"/router\n', timeout=20)
+    assert code == 0 and "rc 1" in said, said
+    assert "did not start (exit 69): podnet: route start failed: stage=network" in said
+    assert not (vm / "run/linux.pid").exists()
+
+
+def test_a_stop_during_the_start_of_the_router_ends_the_router(vm):
+    (vm / "router").write_text("exec sleep 300\n")
+    body = """
+(sleep 1; touch "$R"/stop) &
+machine && echo "life over"
+[ -d "/proc/$(cat "$R"/passt.pid)" ] && echo left || echo gone
+[ -e "$R"/router ] || echo "no fault"
+"""
+    code, said = bash(vm, body, timeout=15)
+    assert code == 0 and "life over\ngone\nno fault" in said, (code, said)
+    assert not (vm / "run/linux.pid").exists()
+
+
+@pytest.mark.parametrize("trial", [False, True])
+def test_a_start_ends_at_a_dead_router_unless_another_way_is_left(vm, trial):
+    """The other kernels do not help a router: trying them all cost 7 minutes before the next network ran."""
+    (vm / "supervisor").write_text(f"echo dead > run/router; {'touch run/podnet-trial;' if trial else ''} sleep 30")
+    body = """
+CMD=$W/supervisor; chmod +x "$CMD"; share() { :; }; cd "$W"
+gssh() { [ $SECONDS -ge 4 ]; }
+start && echo up || echo "gave up after $SECONDS"
+"""
+    (vm / "supervisor").write_text("#!/bin/bash\n" + (vm / "supervisor").read_text())
+    code, said = bash(vm, body, timeout=25)
+    assert code == 0, said
+    assert ("up after" in said) if trial else re.search(r"gave up after [0-3]$", said, re.M), said
+
+
+def test_the_guest_starts_only_after_the_router_is_ready(vm):
+    (vm / "router").write_text(
+        "touch run/podnet-wait run/podnet-trial\n"
+        + ROUTER.replace("exec", "sleep 2; echo {} > podnet-ready.json\nexec")
+    )
+    body = """
+(sleep 1.5; [ -e "$R"/linux.pid ] && echo early || echo waited) &
+(sleep 4; kill -KILL "$(cat "$R"/linux.pid)") &
+machine || true; [ -e "$R"/podnet-trial ] || echo "trial over"
+"""
+    code, said = bash(vm, body, timeout=25)
+    assert code == 0 and "waited" in said and "trial over" in said, said
+
+
+@pytest.mark.parametrize("reply,alive", [(b"SSH-2.0-OpenSSH_9.6\r\n", True), (b"", False)])
+def test_an_answer_is_the_banner_of_sshd(vm, reply, alive):
+    """The network program accepts the connection for a dead guest too, and closes it."""
+    import socket
+    import threading
+
+    with socket.create_server(("127.0.0.1", 0)) as server:
+
+        def serve():
+            conn, _ = server.accept()
+            conn.sendall(reply)
+            conn.close()
+
+        threading.Thread(target=serve, daemon=True).start()
+        conf = (vm / "conf").read_text().replace("2022", str(server.getsockname()[1]))
+        (vm / "conf").write_text(conf)
+        code, said = bash(vm, "\nif answers; then echo alive; else echo dead; fi\n", standins="")
+    assert code == 0 and ("alive" in said) is alive, said
+
+
+@pytest.mark.parametrize(
+    "life,cause",
+    [
+        ('echo "um: the host has ended process 26 (no memory left?): the guest ends"; exit 1', "lost a host thread"),
+        ('echo poweroff > "$W"/seed/rw/end; exit 0', "powered itself off"),
+        ("kill -SEGV $BASHPID", "ended by signal 11"),
+    ],
+)
+def test_each_end_of_a_life_has_a_time_and_a_cause(vm, life, cause):
+    body = f"""
+room() {{ :; }}; short() {{ :; }}; enough() {{ :; }}; ulimit -c 0
+user() {{ case "$*" in */bin/passt*) exec bash "$W"/router ;; */bin/linux*) sleep 1; {life} ;; esac; }}
+(sleep 5; touch "$R"/stop) &
+run
+"""
+    code, said = bash(vm, body, timeout=30)
+    assert code == 0, said
+    first = ends(vm)[0]
+    assert cause in first["cause"] and re.fullmatch(r"[\d-]{10}T[\d:]{8}Z", first["at"]), first
+    seen = guest_up.last_end(vm.parent)
+    assert set(seen) == {"at", "lived_s", "cause", "console", "evidence"}
+    if "host thread" in cause:
+        assert first["console"].startswith("um: ") and (vm / "ends" / first["evidence"]).is_file()
+
+
+def test_a_supervisor_that_was_ended_from_outside_is_noted_by_the_next_one(vm):
+    (vm / "life").write_text("1000\n")
+    (vm / "run/console").write_text("last words\n")
+    (vm / "run/linux.pid").write_text("1\n")
+    code, said = bash(vm, '\nroom() { :; }; short() { :; }\ntouch "$R"/stop\nrun\n', timeout=20)
+    assert code == 0, said
+    assert ends(vm)[0]["exit"] is None and "container" in ends(vm)[0]["cause"]
+    assert ends(vm)[0]["console"] == "last words" and not (vm / "life").exists()
+
+
+def test_the_records_stay_bounded(vm):
+    (vm / "run/console").write_text("x" * 5000 + "\n")
+    body = """
+echo $EPOCHSECONDS > "$W"/life
+for i in $(seq 25); do lives end "" 1 "$(cat "$W"/life)" "" >/dev/null; done
+for i in $(seq 10 25); do lives record "$W/ends/$i.txt" fixture; done
+"""
+    code, said = bash(vm, body)
+    assert code == 0, said
+    assert len(ends(vm)) == 20 and len(ends(vm)[0]["console"]) == 300
+    assert sorted(p.name for p in (vm / "ends").iterdir()) == [f"{i}.txt" for i in range(16, 26)]
+
+
+def test_last_end_tolerates_a_missing_or_damaged_record(tmp_path):
+    assert guest_up.last_end(tmp_path) is None
+    (tmp_path / "vm").mkdir()
+    (tmp_path / "vm/ends.jsonl").write_text('{"at": 1}\nnot json\n')
+    assert guest_up.last_end(tmp_path) is None
+
+
+NEEDED = ("zstd", "setpriv", "ssh-keygen", "pgrep")
+
+
+@pytest.mark.skipif(not all(map(shutil.which, NEEDED)), reason="needs " + ", ".join(NEEDED))
+def test_the_installer_starts_restarts_and_stops_a_machine(tmp_path):
+    """The whole installer. The guest's kernel is a copy of bash: its first word, `mem=...`, is a script in run/."""
+    import hashlib
+
+    kit, tools = tmp_path / "kit", tmp_path / "tools"
+    kit.mkdir()
+    tools.mkdir()
+    home = tmp_path / "root/dot-bridge-guest"
+    shutil.copy(shutil.which("bash"), kit / "linux")
+    (kit / "passt").write_text("#!/bin/bash\n" + ROUTER.replace("DOT_BRIDGE_GUEST_HOME", "VM_HOME"))
+    (tmp_path / "disk").write_bytes(b"not a file system" * 1000)
+    for name in ("e2fsck", "resize2fs", "debugfs"):
+        (tools / name).write_text("#!/bin/sh\nexit 0\n")
+        (tools / name).chmod(0o755)
+    subprocess.run(["zstd", "-q", str(tmp_path / "disk"), "-o", str(kit / "root.ext4.zst")], check=True)
+    sums = [f"{hashlib.sha256(p.read_bytes()).hexdigest()} {p.name}\n" for p in sorted(kit.iterdir())]
+    (kit / "SHA256SUMS").write_text("".join(sums))
+    (home / "run").mkdir(parents=True)
+    (home / "run/mem=512M").write_text(
+        f"S={home}/share/seed/rw; echo guest console; [ -d $S ] || exit 9\n"
+        "while sleep 0.2; do echo $EPOCHSECONDS > $S/alive; [ ! -e off ] || { echo poweroff > $S/end; exit 0; }; done\n"
+    )
+    # In place of the guest's SSH server: it answers while the guest writes its sign of life.
+    (tools / "ssh").write_text(
+        f"#!/bin/bash\n[ -s {home}/seed/rw/alive ] || exit 255\n"
+        f'case "$*" in *poweroff*) touch {home}/run/off ;; esac\nexit 0\n'
+    )
+    (tools / "ssh").chmod(0o755)
+    env = {
+        **os.environ,
+        "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}",
+        "VM_HOME": str(home),
+        "DOT_BRIDGE_GUEST_HOME": str(home),
+        "DOT_BRIDGE_GUEST_CONTENT": str(tmp_path / "none"),
+        "VM_SPARE": "1",
+    }
+    installed = home / "dot-bridge-guest"
+
+    def call(program, *args):
+        with (tmp_path / "said").open("w+") as said:
+            done = subprocess.run(
+                ["bash", str(program), *args], env=env, stdin=subprocess.DEVNULL, stdout=said, stderr=said, timeout=120
+            )
+            said.seek(0)
+            return done.returncode, said.read()
+
+    try:
+        options = ["--name", "g", "--mem", "512M", "--disk", "1G", "--engine", "inproc", "--ssh-port", "2099"]
+        code, said = call(SETUP, "up", "--kit", str(kit), *options)
+        assert code == 0 and "\nchanged g: " in said, said
+        assert os.readlink(home / "seed") == "share/seed" and (home / "seed/authorized_keys").is_file()
+        first = (home / "run/linux.pid").read_text()
+        os.kill(int(first), 9)
+
+        def again():
+            """The next life runs. Its PID file is gone until its router is ready."""
+            try:
+                return (home / "ends.jsonl").exists() and (home / "run/linux.pid").read_text() not in ("", first)
+            except FileNotFoundError:
+                return False
+
+        until = time.monotonic() + 40
+        while not again():
+            assert time.monotonic() < until, (home / "log").read_text() if (home / "log").exists() else "no new life"
+            time.sleep(0.2)
+        assert "signal 9" in ends(home)[0]["cause"] and ends(home)[0]["console"] == "guest console"
+        time.sleep(1)
+        code, said = call(installed, "stop")
+        assert code == 0 and "stopped on request" in ends(home)[-1]["cause"], said
+        assert not (home / "life").exists()
+    finally:
+        code, said = call(SETUP, "down")
+    assert code == 0 and not home.exists(), said

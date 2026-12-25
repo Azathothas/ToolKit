@@ -20,7 +20,8 @@ def read_pins():
 
 def accepted(pins, key):
     values = {pins["PIN_" + key]}
-    if key in {"SETUP_SH", "KIT_PIN"} and "PIN_" + key + "_PREVIOUS" in pins:
+    # A snapshot baked before the current pin holds the previous router.
+    if key in {"SETUP_SH", "KIT_PIN", "PODNET"} and "PIN_" + key + "_PREVIOUS" in pins:
         values.add(pins["PIN_" + key + "_PREVIOUS"])
     if key in {"SETUP_SH", "KIT_PIN"}:
         values.update(value for name, value in pins.items() if name.startswith("PIN_" + key + "_PACKAGED_"))

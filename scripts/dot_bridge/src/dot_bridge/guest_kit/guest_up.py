@@ -266,13 +266,15 @@ def identity():
     if key is None:
         key = disk_host_key()
         ssh_client.pin(LEASE, key)
-    reply = ssh("cat /etc/machine-id && hostname", capture_output=True, text=True, timeout=60).stdout.split()
-    if len(reply) != 2 or not re.fullmatch("[0-9a-f]{32}", reply[0]):
+    machine = ssh("cat /etc/machine-id", capture_output=True, text=True, timeout=60).stdout.strip()
+    if not re.fullmatch("[0-9a-f]{32}", machine):
         raise ValueError("invalid guest machine identity")
-    machine, name = reply
-    if name != json.loads((LEASE / "allocation.json").read_bytes())["name"]:
-        raise ValueError("guest hostname changed")
-    return {"host_key": key.decode(), "machine_id": machine, "name": name}
+    # The host key and the machine id are the identity. The hostname is the user's: `name` is the allocated one.
+    return {
+        "host_key": key.decode(),
+        "machine_id": machine,
+        "name": json.loads((LEASE / "allocation.json").read_bytes())["name"],
+    }
 
 
 def measured_cpus(allocation):
@@ -304,6 +306,14 @@ def guest_engine():
     if engine not in {"inproc", "smp", "one", "qemu"}:
         raise ValueError("unrecognized guest engine")
     return engine
+
+
+def router_message():
+    """Why the installer could not start the network program; empty when that was not the fault."""
+    try:
+        return ": " + scrubbed((VM / "run/router").read_text(), 200)
+    except (OSError, UnicodeError):
+        return ""
 
 
 def boot(network, config):
@@ -365,7 +375,9 @@ def boot(network, config):
             run_installer(cmd, log)
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
             if network in ROUTES:
-                raise PodnetUnavailable(f"guest did not start with podnet via {ROUTES[network]}") from exc
+                raise PodnetUnavailable(
+                    f"guest did not start with podnet via {ROUTES[network]}{router_message()}"
+                ) from exc
             raise
     if network == "passt":
         step("guest identity")
@@ -476,8 +488,28 @@ def start_forward():
     )
 
 
+def record_router(proc=Path("/proc")):
+    """Record the passt process that this guest's installer started, for the listener proof (endpoint.py, PNT-1).
+
+    The installer wrote passt's PID in this namespace. This adds its start time and the listeners on the guest SSH
+    port while passt serves the guest."""
+    import endpoint
+
+    run_dir = VM / "run"
+    spawned = int((run_dir / "passt.pid").read_text())
+    text = (proc / str(spawned) / "stat").read_text()
+    if not text[text.index("(") + 1 : text.rindex(")")].startswith("passt"):
+        raise ValueError("guest router is not the spawned passt")
+    found = endpoint.listeners(proc / "net")
+    record = {"pid": spawned, "birth": endpoint.birth_of(text), "listeners": sorted(s[8:-1] for s in found)}
+    podnet.atomic_data(run_dir, Path(endpoint.SPAWN_RECORD).name, json.dumps(record).encode())
+    return record
+
+
 def check_guest(network, config, observed=None):
     step(f"router ({network})")
+    if network == "passt":
+        record_router()
     if network in ROUTES:
         router_pid = VM / "run/passt.pid"
         try:
@@ -524,17 +556,21 @@ def check_guest(network, config, observed=None):
         if len(fields) < 2 or fields[0] != "ssh-ed25519":
             raise ValueError("invalid guest login key")
         allowed.append(hashlib.sha256(base64.b64decode(fields[1], validate=True)).hexdigest())
-    ssh(
+    argv = ["/usr/bin/python3", "-I", "-c", program, config["ca_sha256"], "passt" if network == "passt" else "podnet"]
+    try:
         # The CA stays installed on every route, so a fallback to `out` or passt is ready at once.
-        shlex.join(
-            ["python3", "-I", "-c", program, config["ca_sha256"], "passt" if network == "passt" else "podnet", engine]
-            + allowed
-        ),
-        input=cert,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
-        timeout=120,
-    )
+        ssh(
+            shlex.join([*argv, engine, *allowed]),
+            input=cert,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            timeout=120,
+        )
+    except subprocess.CalledProcessError as exc:
+        if exc.returncode != 127:
+            raise
+        # The user removed it. The guest and its SSH server still work, and its certificates stay as they are.
+        print("guest-up: /usr/bin/python3 is missing in the guest: its settings were not checked", file=sys.stderr)
     # Under heavy writeback a sync can take minutes; in a periodic check that is a busy guest, not a failure.
     ssh("sync", timeout=120 if PERIODIC["on"] else 30)
     step(f"guest HTTPS egress ({network})")
@@ -544,16 +580,31 @@ def check_guest(network, config, observed=None):
     return {**observed, "network": network, "engine": engine}
 
 
+# The guest's packages are its user's: take the program that is there.
+FETCH = (
+    'if [ -x /usr/bin/python3 ]; then exec /usr/bin/python3 -I -c "$1" "$2"; fi; '
+    'exec curl -fsSL --max-time 20 -o /dev/null "$2"'
+)
+
+
 def egress(network):
     """Verified HTTPS from inside the guest."""
+    import shlex
+
+    import trust
+
     try:
         ssh(
-            "curl -fsSL --max-time 20 -o /dev/null https://pypi.org/simple/pip/",
+            shlex.join(["sh", "-c", FETCH, "_", trust.HTTPS_PROBE, "https://pypi.org/simple/pip/"]),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
             timeout=30,
         )
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+        if isinstance(exc, subprocess.CalledProcessError) and exc.returncode == 127:
+            # The user removed both programs. That says nothing about the router, and no other network can do better.
+            print("guest-up: python3 and curl are missing in the guest: its HTTPS was not checked", file=sys.stderr)
+            return
         egress_failure(network, exc)
 
 
@@ -600,6 +651,8 @@ def supervisor():
                             reply = {"state": "idle"}
                     elif action in ("status", "ident"):
                         reply = identity()
+                        if active == "passt":
+                            record_router()
                     elif action == "stop":
                         ssh("sync", timeout=30)
                         ssh("systemctl --no-block poweroff", timeout=30)
@@ -630,6 +683,23 @@ def supervisor():
                     pass
                 if action in ("stop", "kill") and "error" not in reply:
                     return
+
+
+def last_end(root):
+    """How the last life of this guest ended, from the installer's own bounded record; None when there is none."""
+    try:
+        with (root / "vm/ends.jsonl").open("rb") as stream:
+            stream.seek(max(0, os.fstat(stream.fileno()).st_size - 8192))
+            row = json.loads(stream.read().splitlines()[-1])
+        return {
+            "at": scrubbed(row["at"], 20),
+            "lived_s": int(row["lived_s"]),
+            "cause": scrubbed(row["cause"], 300),
+            "console": scrubbed(row["console"], 300),
+            "evidence": scrubbed(row["evidence"], 60),
+        }
+    except (OSError, ValueError, LookupError, TypeError):
+        return None
 
 
 SUPERVISOR_QUEUE_S = 60
@@ -857,6 +927,8 @@ def main(*, receipt=False):
     with os.fdopen(os.open(root / "guest.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "r+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         result = answer(root, args, receipt=receipt)
+        if (end := last_end(root)) is not None:
+            result["guest_end"] = end
         if "host_key" in result:
             import endpoint
 

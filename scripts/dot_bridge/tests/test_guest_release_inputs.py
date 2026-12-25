@@ -70,7 +70,8 @@ def test_router_outage_keeps_verified_release_cache(tmp_path, monkeypatch):
         base + "/passt": digest,
     }
     assert not (tmp_path / "podnet").exists()
-    assert len([url for url in seen if not url.startswith(base)]) == 2
+    # Both places of the current router, then both places of the previous one.
+    assert [url for url in seen if not url.startswith(base)] == list(release_cache.ROUTER_SOURCES.values())
 
 
 def test_tampered_bubblewrap_does_not_run(tmp_path, monkeypatch):

@@ -141,12 +141,12 @@ def test_cmp40_identity_uses_the_first_boot_pin_instead_of_rereading_the_busy_di
 
     def ssh(*cmd, **kwargs):
         calls.append(cmd)
-        return NS(stdout=MACHINE + "\nguest-1\n")
+        return NS(stdout=MACHINE + "\n")
 
     monkeypatch.setattr(guest_up, "ssh", ssh)
     seen = guest_up.identity()
     assert seen == {"host_key": "ssh-ed25519 " + "A" * 68, "machine_id": MACHINE, "name": "guest-1"}
-    assert len(calls) == 1  # one bounded connection for machine id and host name
+    assert len(calls) == 1  # one bounded connection
 
 
 def test_cmp40_identity_reads_the_disk_only_before_the_first_pin(tmp_path, monkeypatch):
@@ -162,7 +162,7 @@ def test_cmp40_identity_reads_the_disk_only_before_the_first_pin(tmp_path, monke
         "pin",
         lambda d, k: pins.append(k) or (d / "known_hosts").write_bytes(b"[127.0.0.1]:2022 " + k + b"\n"),
     )
-    monkeypatch.setattr(guest_up, "ssh", lambda *c, **k: NS(stdout=MACHINE + " guest-1"))
+    monkeypatch.setattr(guest_up, "ssh", lambda *c, **k: NS(stdout=MACHINE + "\n"))
     assert guest_up.identity()["host_key"] == key.decode()
     assert pins == [key]
     (tmp_path / "known_hosts").write_bytes(b"[127.0.0.1]:2022 ssh-rsa AAAA\n")

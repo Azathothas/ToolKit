@@ -36,12 +36,20 @@ def releases(manifest):
     return entries
 
 
-PODNET_URL = (
+PODNET_URL = "https://github.com/PodUtils/podnet/releases/download/v0.4.0-beta.29/podnet-x86_64-unknown-linux-musl"
+PODNET_ALTERNATE = "https://api.github.com/repos/PodUtils/podnet/releases/assets/930898312"
+# The previous router stays a pinned source: the bake takes it only when both places of the current one fail.
+PODNET_PREVIOUS_URL = (
     "https://github.com/Azathothas/ToolKit/releases/download/dbr-guest-deps-20261219/podnet-x86_64-unknown-linux-musl"
 )
-
-
-PODNET_ALTERNATE = "https://api.github.com/repos/Azathothas/ToolKit/releases/assets/904398448"
+PODNET_PREVIOUS_ALTERNATE = "https://api.github.com/repos/Azathothas/ToolKit/releases/assets/904398448"
+# Manifest line, and the one address it may name, in the order in which the bake tries them.
+ROUTER_SOURCES = {
+    "podnet": PODNET_URL,
+    "podnet-alt": PODNET_ALTERNATE,
+    "podnet-previous": PODNET_PREVIOUS_URL,
+    "podnet-previous-alt": PODNET_PREVIOUS_ALTERNATE,
+}
 
 
 class ReleaseUnavailable(ValueError):
@@ -56,7 +64,7 @@ def download(url, destination):
             "--silent",
             "--show-error",
             "--location",
-            *(["--header", "Accept: application/octet-stream"] if url == PODNET_ALTERNATE else []),
+            *(["--header", "Accept: application/octet-stream"] if url.startswith("https://api.github.com/") else []),
             "--proto",
             "=https",
             "--proto-redir",
@@ -86,38 +94,43 @@ def fetch_release(url, destination, alternate=None):
     raise ReleaseUnavailable(f"Could not fetch {asset} ({failure}). Check access to the pinned release and retry.")
 
 
-def bake_router(directory, manifest):
-    rows = [line[len("podnet=") :].split() for line in manifest.splitlines() if line.startswith("podnet=")]
-    if not rows:
-        return  # Earlier manifests supply the optional router through the inbox.
-    if len(rows) != 1 or len(rows[0]) != 2:
+def router_sources(manifest):
+    """(digest, address) of each pinned router source in the manifest, in the order to try them."""
+    lines = [line.partition("=") for line in manifest.splitlines() if line.startswith("podnet")]
+    found = {name: value.split() for name, _, value in lines}
+    if len(found) != len(lines) or found.keys() - ROUTER_SOURCES.keys():
         raise ValueError("invalid podnet manifest entry")
-    digest, primary = rows[0]
-    if primary != PODNET_URL or not re.fullmatch("[a-f0-9]{64}", digest):
-        raise ValueError("invalid podnet release")
-    alternates = [line[len("podnet-alt=") :] for line in manifest.splitlines() if line.startswith("podnet-alt=")]
-    if len(alternates) > 1 or any(
-        not re.fullmatch(r"https://github\.com/PodUtils/podos/releases/download/[\w.-]+/[\w.-]+", url)
-        for url in alternates
-        if url and url != PODNET_ALTERNATE
-    ):
-        raise ValueError("invalid alternate podnet release")
+    sources, digest = [], None
+    for name, address in ROUTER_SOURCES.items():
+        if name not in found:
+            if not name.endswith("-alt"):
+                digest = None
+            continue
+        fields = found[name]
+        if not name.endswith("-alt"):
+            if len(fields) != 2 or not re.fullmatch("[a-f0-9]{64}", fields[0]):
+                raise ValueError("invalid podnet manifest entry")
+            digest = fields.pop(0)
+        if digest is None or fields != [address]:
+            raise ValueError("invalid podnet release")
+        sources.append((digest, address))
+    return sources
+
+
+def bake_router(directory, manifest):
+    sources = router_sources(manifest)
+    if not sources:
+        return  # Earlier manifests supply the optional router through the inbox.
     target = directory / "podnet"
-
-    def matches(path):
-        with path.open("rb") as stream:
-            return hashlib.file_digest(stream, "sha256").hexdigest() == digest
-
     if target.exists():
-        if not matches(target):
+        if binary_digest(target) not in {digest for digest, _ in sources}:
             raise ValueError("podnet verification failed")
     else:
         partial = directory / "podnet.part"
-        detail = "podnet verification failed"
-        for url in (primary, *filter(None, alternates)):
+        for digest, url in sources:
             try:
                 fetch_release(url, partial)
-                if matches(partial):
+                if binary_digest(partial) == digest:
                     partial.replace(target)
                     break
                 detail = "podnet verification failed"

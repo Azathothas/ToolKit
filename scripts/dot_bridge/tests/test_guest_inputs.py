@@ -12,8 +12,8 @@ from dot_bridge.guest_kit import guest_up, trust, verify
 def test_each_tool_requires_matching_local_digest(tmp_path):
     pins = verify.read_pins()
     assert len({pins["PIN_E2FSCK"], pins["PIN_RESIZE2FS"], pins["PIN_DEBUGFS"]}) == 3
-    assert pins["PIN_PODNET"].startswith("952bd393")
-    assert pins["PIN_PODNET_PREVIOUS"].startswith("a12dee32")
+    assert pins["PIN_PODNET"].startswith("b59eb445")
+    assert pins["PIN_PODNET_PREVIOUS"].startswith("952bd393")
     data = tmp_path / "debugfs"
     data.write_bytes(b"pinned")
     data.chmod(0o600)

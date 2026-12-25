@@ -40,7 +40,7 @@ def test_router_bake(tmp_path, monkeypatch):
 
 
 def test_alternate_router(tmp_path, monkeypatch):
-    alternate = "https://github.com/PodUtils/podos/releases/download/example/podnet"
+    alternate = release_cache.PODNET_ALTERNATE
     digest = hashlib.sha256(b"alternate").hexdigest()
     manifest = f"podnet={digest} {release_cache.PODNET_URL}\npodnet-alt={alternate}"
     calls = []
@@ -52,7 +52,7 @@ def test_alternate_router(tmp_path, monkeypatch):
         target.write_bytes(b"alternate")
 
     monkeypatch.setattr(release_cache, "download", fetch)
-    with pytest.raises(ValueError, match="alternate"):
+    with pytest.raises(ValueError, match="invalid podnet release"):
         release_cache.bake_router(tmp_path, manifest.replace("PodUtils", "another"))
     release_cache.bake_router(tmp_path, manifest)
     assert calls == [release_cache.PODNET_URL, alternate]
