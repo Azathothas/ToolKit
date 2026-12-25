@@ -5852,6 +5852,7 @@ affect admission. The bridge attests only its own programs, sshd and the CA file
 connections are refused with its path. `dot_bridge compute repair HANDLE` shows what differs and `--apply`
 restores it from the installer of that lease. It works while SSH refuses and keeps a replaced file.
 Status of a direct host counts its processes and warns from 60 percent of the limit of about 32,000.
+It reports `reaped: false` when nothing on the host reaps ended sessions.
 For port forwarding, use the stanza of `dot_bridge compute ssh-config` with
 `ssh -o ClearAllForwardings=no -L 8080:127.0.0.1:8080 HANDLE.dbr`. `-R` works the same way. Forwards listen on loopback.
 
