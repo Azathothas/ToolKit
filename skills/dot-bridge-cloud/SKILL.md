@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=7afcb93bb74b5607b855e56636e74b2869d3342027d8a79473471e34c6bc130f -->
+<!-- bridge-sha256: PinnedSha256=fae6ad0ccd7d744e7df6826f05fe50ddaba5f4bb2b4cc7f69f32b74bdfd93eea -->
 
 # dot-bridge-cloud
 
@@ -1431,6 +1431,7 @@ Check availability for `data_base64, path, target, text, worker`.
 | --- | --- |
 | `tailbridge` | `PinnedRef=b91b50123aabc66d5d3cee8f389f3b93fb571560` |
 | `tailbridge-fallback` | `PinnedRef=c8deb01374efc59e34ea66dbe5e7d4c2468f494e` |
+| `podportal` | `-` |
 | `go` | `1.27.5` |
 | `rustup` | `1.29.3` |
 | `rust` | `1.100.1` |
