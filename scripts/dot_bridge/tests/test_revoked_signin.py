@@ -37,7 +37,8 @@ REVOKED = (401, {"error": {"message": "Encountered invalidated oauth token", "co
 TAKEN = (200, {"models": [], "data": []}, {})
 CLIENT_TOKEN = "gateway-token-of-a-colleague"
 SENTENCE = "The sign-in of demo was revoked. Sign in again: "
-COMMAND = "codex login"
+# On Windows the profile tool signs in, with the old key in place until the end. It does not run elsewhere.
+COMMAND = "cg_profile login demo" if os.name == "nt" else "codex login"
 
 
 class Service(ThreadingHTTPServer):
@@ -390,6 +391,14 @@ def test_an_expired_key_that_nobody_can_renew_costs_one_wait_and_is_not_called_r
     write_auth_json(home, exp=int(time.time()) + 7200)
     service.answer = TAKEN
     run("models", code=0)
+
+
+def test_a_home_that_the_profile_tool_does_not_manage_gets_the_plain_command(tmp_path, home, monkeypatch):
+    other = tmp_path / "elsewhere"
+    said = str(SignInRevoked(other, "token_revoked"))
+    assert said.startswith("The sign-in of this profile was revoked.") and "codex login" in said and "elsewhere" in said
+    monkeypatch.setenv("CG_PROFILES_CONFIG", str(tmp_path / "missing.json"))
+    assert "codex login" in str(SignInRevoked(home, "token_revoked"))
 
 
 def test_the_quota_repeats_its_requests_only_once_for_the_whole_report(run, service, renewals, monkeypatch):
