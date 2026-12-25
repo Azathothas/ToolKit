@@ -1371,11 +1371,11 @@ def recover_without_turns(client, thread_id: str, turn_id: str, images: Generate
     return ("running", "", None, None) if state == "running" else None
 
 
-def _uncertain_limit(exc: BaseException) -> BaseException:
+def _uncertain_limit(exc: BaseException | None) -> BaseException | None:
     """A limit inside an UNKNOWN answer does not prove that a submitted turn was refused.
 
     Callers send the work again after a limit, so a reader of a submitted turn drops that type."""
-    if type(exc) is not UsageLimitExceededError or not _ambiguous_response(exc.status_code, exc.rpc_code):
+    if not isinstance(exc, UsageLimitExceededError) or not _ambiguous_response(exc.status_code, exc.rpc_code):
         return exc
     return AsbRpcError(
         str(exc),
@@ -1446,7 +1446,7 @@ def _recovery_delay(remaining, interval=_REOPEN_S):
 
 def _retry_history(exc, failures):
     # A transient transport failure supplies no evidence against the draft.
-    cause = exc.__cause__ or exc
+    cause = _uncertain_limit(exc.__cause__ or exc)
     return failures < replay.MAX_CHECKS or isinstance(cause, OSError) or transient_rpc(cause)
 
 
@@ -2675,20 +2675,22 @@ class AsbClient:
 
                 if kind == "error":
                     payload = _uncertain_limit(payload)
-                if (
+                refused = (
                     kind == "error"
                     and not transient_rpc(payload)
                     and not (
                         type(payload) is AsbRpcError and _ambiguous_response(payload.status_code, payload.rpc_code)
                     )
-                ):
+                )
+                if refused and not (expected_turn_id and (not ephemeral or thread_id)):
                     raise payload
                 if kind in ("error", "eof", "probe"):
                     blind = False
                     if expected_turn_id and (not ephemeral or thread_id):
                         try:
                             with request_deadline(deadline, cancel=cancel_event):
-                                recovered = recover(reader_ended=kind != "probe")
+                                # A refusal can end the turn here, so it always reads first.
+                                recovered = recover(reader_ended=kind != "probe" and not refused)
                         except BridgeError as exc:
                             history_failures += 1
                             if exc.code != "stream_lost":
@@ -2699,6 +2701,12 @@ class AsbClient:
                                 raise AnswerUnreadableError(exc) from exc
                             unreadable = exc
                             recovered = None
+                        if refused and (recovered is None or recovered[0] == "running"):
+                            # A refused Attach ends the wait, except for a turn that is known to have ended.
+                            if unreadable is None or recovered:
+                                raise payload
+                            last_replay = threading.Event()
+                            last_replay.set()
                         if recovered and recovered[0] == "running":
                             unreadable = last_replay = None
                         if recovered and recovered[0] != "running":
@@ -4386,22 +4394,20 @@ class AsbTurnDriver:
         self.signals.setdefault("recovery", {"checks": 0, "last": "Attach ended"})
         # A replacement that fails at once adds nothing to the reading that preceded it.
         checked = self._blind > 0 and self._clock() - self._last_probe_at < 1
-        final = isinstance(
+        # A limit inside an UNKNOWN answer is no refusal. It takes the path of any other UNKNOWN answer.
+        exc = _uncertain_limit(exc)
+        refused = isinstance(
             exc, (UsageLimitExceededError, ThreadNotFoundError, AuthError, UpstreamForbidden, AsbInvalidArgumentError)
         )
-        if isinstance(exc, UsageLimitExceededError) and self.turn_id:
+        if refused and self.turn_id:
             # The refused read says nothing about a turn that already ended.
             if self._recover():
                 return
-            # An UNKNOWN answer is no proof against a turn that still runs or is known to have ended.
             checked = True
-            if _ambiguous_response(exc.status_code, exc.rpc_code):
-                final = not self._pinned_running and self._finished_at is None
-                if self._finished_at is not None:
-                    # This limit can last for hours. The replay had its turn.
-                    self._last_replay = threading.Event()
-                    self._last_replay.set()
-        if final:
+            if self._finished_at is not None:
+                self._replay_spent()
+                refused = False
+        if refused:
             self.upstream_error = exc
             code, message = classify_turn_error(exc)
             self._finish(TURN_FAILED, code=code, message=message)
@@ -4477,6 +4483,11 @@ class AsbTurnDriver:
             return
         time.sleep(delay)
         self._reattach()
+
+    def _replay_spent(self):
+        """The turn has ended, and its replay was refused. ListItems keeps its bounded time."""
+        self._last_replay = threading.Event()
+        self._last_replay.set()
 
     def _defer_lost_reader(self) -> bool:
         # Avoid a hot reconnect loop. The next pinned check can reopen a dead attachment.
@@ -4555,7 +4566,7 @@ class AsbTurnDriver:
                 self._finish(TURN_FAILED, code=exc.code, message=str(exc))
                 return True
             # A status-less completion can fail on the first confirmation request.
-            self.upstream_error = exc
+            self.upstream_error = _uncertain_limit(exc)
             return False
         if recovered is None:
             if report:
@@ -4944,6 +4955,9 @@ class AsbTurnDriver:
         self._finish(TURN_FAILED, code=code, message=message)
 
     def _on_thread_gone(self, body: dict[str, Any]) -> None:
+        if self._finished_at is not None:
+            self._replay_spent()
+            return
         self._finish(TURN_FAILED, code="thread_not_found", message="The worker thread was archived or closed.")
 
     def _refuse_tool_call(self, request_id: str, raw_name: str, exc: ToolNotAdvertisedError) -> None:
