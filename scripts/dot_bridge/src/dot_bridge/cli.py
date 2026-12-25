@@ -768,6 +768,14 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     repair_parser.add_argument("handle", help=lease_help)
     repair_parser.add_argument("--apply", action="store_true", help="Restore the programs. Default: only show them.")
     autostart_parser = compute_actions.add_parser(
+    connections_parser = compute_actions.add_parser(
+        "connections",
+        parents=[sub_globals],
+        help="Switch the SSH connections to all leases of this profile off or on, for example for a new sign-in.",
+        description="off ends the open ones and keeps new ones away until you say on. A client that keeps its "
+        "connection then comes back by itself. Other profiles go on, and the lease timer too.",
+    )
+    connections_parser.add_argument("connections_action", choices=("off", "on", "status"))
         "autostart",
         parents=[sub_globals],
         help="Show, turn off or turn on the start of the lease timer after a sign-in or a crash.",
@@ -3386,6 +3394,11 @@ def main(argv: list[str] | None = None) -> int:
             return _run_tailnet(args, pctx, None)
 
         if args.command == "compute" and args.compute_action == "autostart":
+        if args.command == "compute" and args.compute_action == "connections":
+            from .compute_switch import command as switch_connections
+
+            _emit(switch_connections(pctx.codex_home, args.connections_action), as_json=args.as_json)
+            return 0
             from .compute_autostart import command as autostart_command
 
             def tell(text):

@@ -34,6 +34,7 @@ WHERE = {
     "compute_machine.py": "observe listener_ended",
     "compute_platform.py": "server_argv _unopened connect instead",
     "compute_portal.py": "host_key_pin session_cookie",
+    "compute_switch.py": "refuse",
     "compute_session.py": "handle_of resolve_handle guest_aliases shell read_identity identity same_machine origin "
     "portal_token proxy dial known_host",
     "env_access.py": "_verified_computers",
@@ -63,6 +64,8 @@ PASSES = {
         Expected one lease HTTP portal.""",
     "inventory_ambiguous": "Computer inventory is ambiguous. *",
     "platform_key_unreadable": "Invalid portal SSH host key.",
+    "connections_off": "The connections of this profile are switched off. *",
+    "platform_crowded": "Too many logins to this machine start at the same time over the platform's tunnel.",
     "unreadable_answer": """
         Malformed draft receipt.
         Conflicting draft receipt aliases.

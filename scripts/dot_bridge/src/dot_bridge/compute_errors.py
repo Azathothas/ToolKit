@@ -71,6 +71,7 @@ PASSING = frozenset(
     {
         "admission_running",
         "check_unfinished",
+        "connections_off",
         "container_stopped",
         "guest_unavailable",
         "inventory_ambiguous",

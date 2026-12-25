@@ -14,7 +14,7 @@ from pathlib import Path
 
 from filelock import Timeout
 
-from . import compute_autostart, compute_machine
+from . import compute_autostart, compute_machine, compute_switch
 from .compute_draft import (
     check_row,
     create_unconfirmed,
@@ -883,6 +883,8 @@ def projection(home, worker, row):
     out.update(machine=compute_machine.report(member, now), restarted=compute_machine.restarts(member))
     out["autostart"] = compute_autostart.state(home)
     out["routes"] = shown_routes(member)
+    if compute_switch.is_off(home):
+        out["warning"] = " ".join(filter(None, (out.get("warning"), compute_switch.TEXT)))
     if found := compute_machine.warnings(out["machine"]):
         out["warning"] = " ".join(filter(None, (out.get("warning"), *found)))
     if work := holder(home / ".dot_bridge" / "env" / (worker + ".lock")):

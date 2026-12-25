@@ -972,12 +972,15 @@ def proxy(manager, host, route="auto", *, host_plane=False):
     from .registry import process as bridge_env
     from .upstream import request_deadline
 
+    from . import compute_switch
     deadline = time.monotonic() + SETUP_SECONDS
     with request_deadline(deadline):
         worker, row = authorize(manager, host, purpose="host-proxy" if host_plane else "proxy")
 
     # A ticketed proxy runs under a foreground command which already watches the lease.
     caller_ticket = bridge_env.get(TICKET_ENV)
+    if not bridge_env.get(TICKET_ENV):
+        compute_switch.refuse(manager.home)
     warnings = nullcontext()
     if not caller_ticket and "ttl_seconds" in row["compute"]:
         warnings = warn_during_command(manager, worker)
@@ -999,12 +1002,16 @@ def proxy(manager, host, route="auto", *, host_plane=False):
     require(route in ("auto", "portal", compute_platform.ROUTE), "Unknown proxy transport.")
     # A pass that certifies one route, or copies over it, never gets another one.
     scoped = (ticket_entry(row["compute"], caller_ticket) or {}).get("kind") not in (None, "session")
-    if route == "auto" and not host_plane and not scoped:
-        instead = functools.partial(compute_platform.instead, manager, worker, row, deadline)
-    info = row["compute"].get("ssh") or {}
-    if by_portal and not isinstance(info.get("origin"), str):
-        raise not_admitted(manager, worker, row["compute"], "Lease portal is not started.")
-    if by_portal:
+    if host_plane or scoped and route != compute_platform.ROUTE:
+        route = "portal"
+    if not scoped:
+        compute_switch.refuse(manager.home)
+
+    def over_portal(check=lambda: None, instead=None):
+        info = row["compute"].get("ssh") or {}
+        if not isinstance(info.get("origin"), str):
+            raise not_admitted(manager, worker, row["compute"], "Lease portal is not started.")
+        require(not host_plane or row["compute"].get("host_ssh"), "Container plane has no certified listener.")
         with compute_keys.directory(manager.home, worker) as directory:
             token = portal_token(directory)
     try:
@@ -1037,7 +1044,7 @@ def proxy(manager, host, route="auto", *, host_plane=False):
                 with suppress(LeaseRowChanged):  # Somebody else saw something newer. This refusal still says why.
                     evidence.commit_read(manager, worker, row)
         raise
-    with warnings:
+    with warnings, nullcontext() if scoped else compute_switch.Watch(manager.home, ws) as watch:
         lost = compute_transport.pump(ws, *compute_transport.stdio())
     if not lost:
         return 0
@@ -1049,6 +1056,7 @@ def proxy(manager, host, route="auto", *, host_plane=False):
 
 def known_host(manager, host):
     """Body of `compute known-host HOST` (KnownHostsCommand): the pinned lease key, or nothing."""
+    lost = getattr(watch, "lost", None) or lost
     from .compute_admission import authorize
 
     worker, row = authorize(manager, host, purpose="known-host")
