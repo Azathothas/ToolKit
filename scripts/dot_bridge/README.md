@@ -2949,7 +2949,7 @@ dot_bridge cloudenv --help
 
 ### cloudenv list
 
-`List configurations linked to this profile.`
+`List every configuration that you own and mark those linked to this profile.`
 
 ```sh
 dot_bridge cloudenv list --json
