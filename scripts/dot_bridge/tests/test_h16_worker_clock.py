@@ -47,6 +47,38 @@ def test_worker_clock_uses_utc(tmp_path, monkeypatch):
     assert limits.health(tmp_path)["reset_at"] == fields["reset_at"]
 
 
+@pytest.mark.parametrize(
+    ("text", "reset"),
+    [
+        ("Try again at 7:17 AM.", "2026-12-19T07:17"),
+        ("Try again at Dec 20th, 2026 3:36 AM.", "2026-12-20T03:36"),
+        ("Try again at Dec 20, 2026 3:36 PM", "2026-12-20T15:36"),
+        ("Try again at December 20th, 2026, 3:36 AM.", "2026-12-20T03:36"),
+        ("Try again at Jan 2, 2027 11:05 PM.", "2027-01-02T23:05"),
+        ("Try again at Dec 19th, 2026 6:00 AM.", "2026-12-19T06:00"),
+        # Over, impossible or unknown: no time is better than a wrong one.
+        ("Try again at Dec 18th, 2026 3:36 AM.", None),
+        ("Try again at Feb 30th, 2027 3:36 AM.", None),
+        ("Try again at Dez 20th, 2026 3:36 AM.", None),
+        ("Try again at Dec 20th, 2026.", None),
+        ("Try again at the end of the day.", None),
+    ],
+)
+def test_named_day(tmp_path, monkeypatch, text, reset):
+    monkeypatch.setattr(limits, "time", Mock(time=Mock(return_value=OBSERVED)))
+    error = worker_error(tmp_path, "ListTurns", "You've hit the preview limit. " + text, None)
+    limits.remember_worker(tmp_path, error, turn="refused")
+    data = limits.health(tmp_path)
+    if not reset:
+        assert not data.get("reset_at") and "gave no reset time" in limits.refusal_text(data)
+        return
+    assert limits.retry_fields(error)["reset_at"] == data["reset_at"] == reset + ":00+00:00"
+    # The clock names no zone, so the account is tested again within the hour.
+    assert error.retry_after == min(3600, datetime.fromisoformat(data["reset_at"]).timestamp() - OBSERVED)
+    day = "" if "2026" not in text and "2027" not in text else reset[:10] + " "
+    assert f"is read as {day}{reset[11:]} UTC" in limits.refusal_text(data)
+
+
 @pytest.mark.parametrize("delay", [0, 37, 900, 4260])
 @pytest.mark.parametrize("method", ["AddUserMessage", "ListTurns"])
 def test_worker_explicit_retry_after(tmp_path, method, delay):
