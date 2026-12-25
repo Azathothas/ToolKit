@@ -1261,14 +1261,35 @@ function Get-VerifiedProcess($Spec) {
     catch { return }
 }
 
-function Wait-ProcessesExit([int[]]$Ids, [int]$Seconds) {
+# True when the recorded process has ended, also when its PID belongs to another one now.
+# One that cannot be verified counts as still running.
+function Test-ProcessGone($Spec) {
+    $pr = $null
+    try {
+        $pr = [Diagnostics.Process]::GetProcessById($Spec.Pid)
+        if ($pr.HasExited) { return $true }
+        if (-not $Spec.Started) { return $false }
+        return [math]::Abs(($pr.StartTime.ToUniversalTime() - $Spec.Started.ToUniversalTime()).Ticks) -ge 10
+    }
+    catch [ArgumentException] { return $true }
+    catch { return $false }
+    finally { if ($pr) { $pr.Dispose() } }
+}
+
+function Wait-ProcessesExit([object[]]$Specs, [int]$Seconds) {
     $deadline = [DateTime]::UtcNow.AddSeconds($Seconds)
     do {
-        $alive = @($Ids | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue })
-        if (-not $alive.Count) { return $true }
+        if (-not @($Specs | Where-Object { -not (Test-ProcessGone $_) }).Count) { return $true }
         Start-Sleep -Milliseconds 300
     } while ([DateTime]::UtcNow -lt $deadline)
     return $false
+}
+
+# Ends the recorded process. One that runs but is not provably the recorded one is left alone.
+function Stop-RecordedProcess($Spec) {
+    $pr = Get-VerifiedProcess $Spec
+    if ($pr) { try { $pr.Kill() } catch [InvalidOperationException] { $null = $_ } }
+    elseif (-not (Test-ProcessGone $Spec)) { Write-Warn "Skipped pid $($Spec.Pid): its start time could not be verified." }
 }
 
 # CloseMainWindow first. The app usually goes to the tray on a close, so a stop
@@ -1282,15 +1303,17 @@ function Stop-ProfileInstances {
         $pr = Get-VerifiedProcess $instance
         if ($pr) { [void]$pr.CloseMainWindow() }
     }
-    if (Wait-ProcessesExit $ids 15) { Write-Ok "Closed '$($View.Name)'."; return }
+    if (Wait-ProcessesExit $Instances 15) { Write-Ok "Closed '$($View.Name)'."; return }
     if (-not $Force) {
         throw "'$($View.Name)' is still running (it probably went to the tray). Quit it from the tray icon, or add -Force to terminate it."
     }
     foreach ($instance in $Instances) {
-        $pr = Get-VerifiedProcess $instance
-        if ($pr) { try { $pr.Kill() } catch [InvalidOperationException] { $null = $_ } }
+        Stop-RecordedProcess $instance
     }
-    if (-not (Wait-ProcessesExit $ids 10)) { throw "Could not stop pid $($ids -join ', ')." }
+    if (-not (Wait-ProcessesExit $Instances 10)) {
+        $left = @($Instances | Where-Object { -not (Test-ProcessGone $_) } | ForEach-Object { $_.Pid })
+        throw "Could not stop pid $($left -join ', ')."
+    }
     Write-Warn "Terminated '$($View.Name)'."
 }
 

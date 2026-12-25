@@ -1655,6 +1655,30 @@ Add-Case 'an-unread-console-is-reported-not-passed' {
     Assert-That ($r.Out -match 'UNKNOWN=1' -and $r.Out -match 'MISSING=1') "an unread console passed as fine: $(Format-Snip $r.Out)"
 }
 
+# The PID of a process that ended can belong to another one within seconds.
+Add-Case 'a-stop-ends-its-wait-when-the-recorded-process-is-gone' {
+    $r = Invoke-Unit {
+        $psi = [Diagnostics.ProcessStartInfo]::new((Join-Path ([Environment]::SystemDirectory) 'PING.EXE'), '-n 60 127.0.0.1')
+        $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true
+        $other = [Diagnostics.Process]::Start($psi)
+        try {
+            $view = Get-ProfileView (Read-Config).Config 'default'
+            $inst = [pscustomobject]@{ Pid = $other.Id; Started = $other.StartTime.AddSeconds(-5); LanguageServerPids = @(); LanguageServers = @() }
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            Stop-ProfileInstances $view @($inst) -Confirm:$false
+            "FAST=$($clock.Elapsed.TotalSeconds -lt 8)"
+            "SPARED=$(-not $other.HasExited)"
+            "SAME=$(Test-ProcessGone ([pscustomobject]@{ Pid = $other.Id; Started = $other.StartTime }))"
+            "UNVERIFIED=$(Test-ProcessGone ([pscustomobject]@{ Pid = $other.Id; Started = $null }))"
+        }
+        finally { if (-not $other.HasExited) { $other.Kill() } }
+    }
+    Assert-Exit $r 0
+    Assert-That ($r.Out -match 'FAST=True') "the stop waited for another process: $(Format-Snip $r.Out)"
+    Assert-That ($r.Out -match 'SPARED=True') "the stop ended another process: $(Format-Snip $r.Out)"
+    Assert-That ($r.Out -match 'SAME=False' -and $r.Out -match 'UNVERIFIED=False') "a live process passed as gone: $(Format-Snip $r.Out)"
+}
+
 Add-Case 'live-launch-survives-a-tree-kill-and-isolates-gemini-and-keyring' -LiveOnly {
     Assert-Exit (Run 'add' 't-live') 0
     $udd = Join-Path $script:Ctx.Root 't-live'
