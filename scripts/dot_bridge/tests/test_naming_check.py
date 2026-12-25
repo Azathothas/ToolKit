@@ -1083,6 +1083,27 @@ def test_scope_rule_is_strict_on_released_and_frozen_on_compute_lines():
     assert "frozen" in REG["checker"]["enforce_levels"] and "dot_computer" in REG["checker"]["error_prefixes"]
 
 
+@pytest.mark.parametrize(
+    "schema, lost",
+    [
+        ({"turn": {"type": "integer"}, "path": {}, "mode": {"enum": ["a"]}}, []),
+        # The input itself, its type, its choices and its description are what a client reads.
+        ({"path": {}, "mode": {"enum": ["a"]}}, ["turn"]),
+        ({"turn": {"minimum": 1}, "path": {}, "mode": {"enum": ["a"]}}, ["turn.type"]),
+        ({"turn": {"type": "integer"}, "path": {}, "mode": {}}, ["mode"]),
+    ],
+)
+def test_a_dropped_limit_of_an_input_is_no_lost_field(schema, lost):
+    def listing(properties):
+        return {"tools": [{"name": "one", "inputSchema": {"type": "object", "properties": properties}}]}
+
+    old = {"turn": {"type": "integer", "minimum": 1}, "path": {"type": "string"}, "mode": {"enum": ["a"]}}
+    missing = C.missing_fixture_fields(listing(old), listing(schema), REG)
+    assert {path.split(".properties.")[1] for path in missing} >= set(lost) and bool(missing) == bool(lost)
+    # The same loss outside an input schema is a lost field.
+    assert C.missing_fixture_fields({"turn": {"minimum": 1}}, {"turn": {}}, REG)
+
+
 def test_released_fixture_keys_follow_applied_renames(tree):
     filename = "scripts/dot_bridge/tests/fixtures/naming/sample.json"
     write(tree, filename, '{"rows": [{"fallback_plane": "example"}]}')
