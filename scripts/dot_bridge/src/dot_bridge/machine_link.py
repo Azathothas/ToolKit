@@ -9,12 +9,16 @@ machine_supervisor.
 Keep the imports small: every session loads this module.
 """
 
+import contextlib
+import functools
 import hashlib
 import json
 import math
 import os
 import re
+import socket
 import subprocess
+import sys
 from pathlib import Path
 
 # exec() on the machine: python3 reads the program and its request from standard input. No quoting, nothing in `ps`.
@@ -59,6 +63,44 @@ def message(request):
     """The bytes for BOOT: the program and one request line."""
     text = program()
     return b"%d\n" % len(text) + text + json.dumps(request).encode() + b"\n"
+
+
+@functools.cache
+def _computer():
+    """A name of this computer that a copy of files does not take along. The host name is the last resort."""
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        if os.name == "nt":
+            import winreg
+
+            path, rights = r"SOFTWARE\Microsoft\Cryptography", winreg.KEY_READ | winreg.KEY_WOW64_64KEY
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path, 0, rights) as key:
+                found = str(winreg.QueryValueEx(key, "MachineGuid")[0])
+        elif sys.platform == "darwin":
+            argv = ["/usr/sbin/ioreg", "-rd1", "-c", "IOPlatformExpertDevice"]
+            said = subprocess.run(argv, capture_output=True, text=True, timeout=10).stdout
+            found = "".join(re.findall('"IOPlatformUUID" = "([^"]+)"', said))
+        else:
+            # A fresh image can hold the word "uninitialized", which is the same everywhere.
+            found = "".join(re.findall("^[0-9a-f]{32}$", Path("/etc/machine-id").read_text(errors="replace"), re.M))
+        if found:
+            return found
+    return socket.gethostname()
+
+
+def owner_mark(home):
+    """This profile folder on this computer. Every registration carries it.
+
+    Somebody can copy a profile, and then two PCs hold the same folder and token of a machine. Without this mark both
+    would open a tunnel into that folder, and the requests of one would reach the gateway of the other.
+    """
+    place = os.path.normcase(os.path.realpath(home))
+    return hashlib.sha256(f"{_computer()}\n{place}".encode()).hexdigest()[:16]
+
+
+def ours(rows, home):
+    """The registrations that this PC made for this profile."""
+    mark = owner_mark(home) if rows else None  # Most profiles have no machine and need no look at the computer.
+    return {name: row for name, row in rows.items() if row.get("owner") == mark}
 
 
 def _base(row):

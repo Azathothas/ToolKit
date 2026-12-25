@@ -494,8 +494,8 @@ class MachineWorkers:
     def _text(kind, row):
         go_on = f"Its files are in {row['workdir']} on {row['machine']}. Continue with agent_send."
         return {
-            "lost": f"The files of this worker are gone from {row['machine']}. The machine was probably replaced. "
-            "Call agent_close, then agent_spawn.",
+            "lost": f"The files of this worker are gone from {row['machine']}. The machine was probably replaced "
+            "or registered anew. Call agent_close, then agent_spawn.",
             "interrupted": "The machine restarted or something killed the job before it finished. " + go_on,
             "cancelled": "The turn was stopped on request. " + go_on,
             "dropped": "The machine restarted or the worker was stopped before this message started. Nothing ran for "
@@ -1012,7 +1012,7 @@ class MachineWorkers:
         except BridgeError as exc:
             # A machine that the user has removed has no token any more: whatever is left there cannot go on.
             if exc.code == "machine_unknown":
-                receipt["note"] = "The machine is not registered any more, so nothing there was stopped."
+                receipt["note"] = "The machine is not registered here, so nothing there was stopped."
             elif _active(row):
                 raise
             else:

@@ -25,6 +25,8 @@ from .machine_link import (
     accept,
     config_conflicts,
     message,
+    ours,
+    owner_mark,
     parse_line,
     program_id,
     read_json,
@@ -36,6 +38,7 @@ NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 HOST = re.compile(r"(?:[\w][\w.-]*@)?[A-Za-z0-9][A-Za-z0-9.:_-]*")
 CALL_S = 120
 MIN_FREE_MB = 1024
+DEFAULT_DIR = "~/.dot_bridge/machine"
 CLIENT_VERSION = "0.177.4"
 _RELEASE = f"https://github.com/openai/codex/releases/download/rust-v{CLIENT_VERSION}/"
 # Digests as published with the release.
@@ -119,22 +122,42 @@ def _read_list(home):
 
 
 def load(home):
-    return _read_list(home)["machines"]
+    """The machines that this PC registered for this profile. A copied list can hold others."""
+    return ours(_read_list(home)["machines"], home)
 
 
 def _change(home, change):
     """Change the list under its lock. `change` gets the machines and the id of this PC and profile."""
     with _lock(home):
         data = _read_list(home)
-        # Random and stored once: the paths of two PCs can be equal, and both can use the same machine.
-        data.setdefault("id", secrets.token_hex(8))
+        # Random and stored once: the paths of two PCs can be equal, and both can use the same machine. A copy of the
+        # profile gets an id of its own, so it never shares a folder on a machine with the first one.
+        if data.get("owner") != (mark := owner_mark(home)):
+            data.update(id=secrets.token_hex(8), owner=mark)
         result = change(data["machines"], data["id"])
         atomic_write_text(folder(home) / "machines.json", json.dumps(data, indent=1), private=True)
         return result
 
 
+def _foreign(name, row):
+    """Why this PC does not use the registration, with the one command that makes a new one."""
+    base = str(row.get("dir", "")).rpartition("/")[0]
+    host = row.get("host")
+    options = dict(host=host if host != name else None, ssh_config=row.get("ssh_config"), client=row.get("client"))
+    if row.get("lease"):
+        options = dict(lease=row["lease"], client=row.get("client"))
+    options["dir"] = base if base != DEFAULT_DIR else None
+    given = [f'--{key.replace("_", "-")} "{value}"' for key, value in options.items() if value]
+    return (
+        f"Another PC or another copy of this profile registered machine {name}, and only that one uses it. "
+        f"Run dot_bridge machine add {' '.join([name, *given])} to register it anew for this one."
+    )
+
+
 def machine(home, name):
     row = load(home).get(name)
+    if row is None and (other := _read_list(home)["machines"].get(name)):
+        raise BridgeError(_foreign(name, other), code="machine_unknown", details=dict(retryable=False))
     if row is None:
         raise BridgeError(
             f"No machine is registered as {name!r}. Run dot_bridge machine add {name} on the PC.",
@@ -451,10 +474,10 @@ def add(home, name, *, host=None, ssh_config=None, lease=None, directory=None, c
 
     def store(rows, identity):
         # Two PCs, two profiles and two names for one host keep apart: each has its token, tunnel and workers.
-        row["dir"] = f"{(directory or '~/.dot_bridge/machine').rstrip('/')}/{identity}-{name}"
+        row.update(dir=f"{(directory or DEFAULT_DIR).rstrip('/')}/{identity}-{name}", owner=owner_mark(home))
         if other := next((known for known in rows if known != name and known.lower() == name.lower()), None):
             raise ValidationError(f"Machine {other} is registered already, and the names differ only in case.")
-        old = rows.get(name)
+        old = ours(rows, home).get(name)
         if old and any(old.get(key) != row[key] for key in ("host", "ssh_config", "dir")):
             raise ValidationError(f"Machine {name} is registered with another address. Remove it first.")
         rows[name] = dict(row, token_sha256=old.get("token_sha256")) if old else row
@@ -579,8 +602,11 @@ def listing(home):
 def remove(home, name, *, force=False):
     from .machine_workers import running_on
 
-    machine(home, name)
-    if (busy := running_on(home, name)) and not force:
+    rows = _read_list(home)["machines"]
+    if name not in rows:
+        machine(home, name)
+    # A registration of another PC runs nothing for this one, whatever its copied records say.
+    if name in ours(rows, home) and (busy := running_on(home, name)) and not force:
         raise BridgeError(
             f"Workers run on {name}: {', '.join(busy)}. Close them with agent_close, or repeat with --force.",
             code="machine_busy",
@@ -589,6 +615,12 @@ def remove(home, name, *, force=False):
     _change(home, lambda rows, _: rows.pop(name, None))
     return dict(removed=name, token="revoked", files="Worker files stay on the machine.")
 
+    mine = load(home)
+    for name, row in sorted(_read_list(home)["machines"].items()):
+        if name not in mine:
+            rows.append(
+                dict(name=name, host=row.get("host"), tunnel=dict(state="refused"), problem=_foreign(name, row))
+            )
 
 def _text(report):
     lines = [f"{report['name']}: {'ready' if report['ready'] else 'not ready'}"]

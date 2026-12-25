@@ -231,7 +231,7 @@ ERROR_CODES: dict[str, str] = {
     "network_isolation_unsupported": "The offline config could not be verified. The worker did not start.",
     "input_upload_failed": "The input files could not be written into the container. Close and spawn again.",
     # workers on registered Linux machines
-    "machine_unknown": "No machine has that name. Run dot_bridge machine list or machine add on the PC.",
+    "machine_unknown": "This PC registered no machine with that name. Run dot_bridge machine list or machine add.",
     "machine_unreachable": "The machine does not answer over SSH. Its running work goes on. "
     "Call agent_wait again or run dot_bridge machine check NAME.",
     "machine_client_missing": "The coding client or its companion codex-code-mode-host is missing on the machine. "

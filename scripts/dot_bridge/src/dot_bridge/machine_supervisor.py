@@ -42,6 +42,7 @@ from .machine_link import (
     NO_WINDOW,
     config_conflicts,
     message,
+    ours,
     outcome_path,
     parse_line,
     program_id,
@@ -301,8 +302,8 @@ class Supervisor:
             return
         if self.stamp != (stamp := (info.st_mtime_ns, info.st_size)):
             try:
-                rows = json.loads(path.read_text(encoding="utf8"))["machines"]
-            except (OSError, ValueError, KeyError):
+                rows = ours(json.loads(path.read_text(encoding="utf8"))["machines"], self.home)
+            except (OSError, ValueError, KeyError, AttributeError):
                 return  # Keep the last good list. The next look reads it again.
             self.machines, self.stamp = rows, stamp
 
