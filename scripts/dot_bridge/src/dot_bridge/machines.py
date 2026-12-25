@@ -292,7 +292,8 @@ def ensure_supervisor(home, *, replace=False):
             (root / f"supervisor.stop-{state['instance']}").touch()
         if _running(root) and not _await(lambda: not _running(root), 20):
             raise BridgeError("The old machine supervisor does not end. Retry shortly.", code="busy")
-        prepare_tls(root / "tls")
+        # A supervisor can run for weeks, so it never starts with a certificate that ends soon.
+        prepare_tls(root / "tls", days=60)
         instance = secrets.token_hex(8)
         argv = [sys.executable, "-P", "-m", "dot_bridge.machine_supervisor", str(home), instance, version]
         with open(root / "supervisor-start.log", "wb") as out:

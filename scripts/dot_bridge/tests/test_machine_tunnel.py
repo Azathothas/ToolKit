@@ -170,6 +170,17 @@ def test_a_compute_lease_as_a_machine(place):
         machines.add(place.home, "other", lease="unknown-name")
 
 
+def test_certificate_is_renewed_long_before_its_end(tmp_path):
+    from dot_bridge.remote_mcp import prepare_tls
+
+    prepare_tls(tmp_path)
+    first = (tmp_path / "ca.pem").read_bytes()
+    prepare_tls(tmp_path, days=60)
+    assert (tmp_path / "ca.pem").read_bytes() == first
+    prepare_tls(tmp_path, days=366)
+    assert (tmp_path / "ca.pem").read_bytes() != first
+
+
 def test_git_bash_paths_of_the_machine_commands():
     """Git Bash rewrites /workspace to a folder of its own installation before the program sees it."""
     from dot_bridge import msys_paths

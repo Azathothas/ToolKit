@@ -137,8 +137,10 @@ def _prepare_tls(directory: Path):
     _atomic_write_text(directory / "relay.py", inspect.getsource(_relay) + "\n_relay()\n", mode=0o600)
 
 
-def prepare_tls(directory: Path):
-    """One private issuer per folder. Its key is not kept, so renewal makes a new trust anchor."""
+def prepare_tls(directory: Path, *, days: int = 1):
+    """One private issuer per folder. Its key is not kept, so renewal makes a new trust anchor.
+
+    Files that end within `days` are replaced."""
     openssl = _openssl()
     _ensure_private_dir(directory)
     with FileLock(directory / "prepare.lock", timeout=10):
@@ -149,7 +151,7 @@ def prepare_tls(directory: Path):
             if (
                 not all((directory / name).is_file() for name in names)
                 or subprocess.run(
-                    [openssl, "x509", "-checkend", "86400", "-noout", "-in", str(directory / "server.pem")],
+                    [openssl, "x509", "-checkend", str(days * 86400), "-noout", "-in", str(directory / "server.pem")],
                     capture_output=True,
                     timeout=10,
                 ).returncode
