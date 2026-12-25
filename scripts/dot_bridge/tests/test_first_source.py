@@ -31,7 +31,8 @@ def test_a_missing_first_source_is_explained(tmp_path, monkeypatch, capsys):
         pool = d.team._worker_pool(bundle)
         with pytest.raises(BridgeError) as refusal:
             pool.acquire("probe", model=MODEL, effort="low", context_window=None, tools=[], developer_instructions=None)
-        assert str(refusal.value) == FIRST_SOURCE
+        # The seed that failed is tried again later, and the message says when.
+        assert str(refusal.value).startswith(FIRST_SOURCE) and "starts a new seed worker in" in str(refusal.value)
     finally:
         d.close()
     status = source_discovery(home, None)
