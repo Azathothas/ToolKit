@@ -345,7 +345,8 @@ def validate_dots(
 def _refused_without_output(handle) -> bool:
     """Whether the service closed this turn for its model before the model did anything.
 
-    Typed facts only. A turn read back from history can lack events, so it never qualifies.
+    Typed facts only. A turn read back from history can lack events, so it never qualifies,
+    whether the event stream had ended ("recovery") or was still open ("recovered").
     """
     signals = getattr(handle, "signals", None) or {}
     return (
@@ -357,6 +358,7 @@ def _refused_without_output(handle) -> bool:
         and not getattr(handle, "usage", None)
         and not signals.get("environmentActivity")
         and not signals.get("recovery")
+        and not signals.get("recovered")
     )
 
 
@@ -1346,13 +1348,15 @@ def run_dot_workers(
             raise BridgeError("Acquisition timed out before admission. Check agent_result.", code="turn_timeout")
         startup.deadline = spawn_deadline
         startup.turn_timeout_s = _turn_seconds(row)
-        if files and env_mode == "managed" and not known.get(name):
+        # A second submission after a model refusal keeps the thread, its container and the upload of the first.
+        startup.staging_s = 0
+        if files and env_mode == "managed" and not known.get(name) and name not in uploads:
             from .input_staging import TOTAL_S
 
             startup.staging_s = TOTAL_S
         _check_submission(spawn_deadline, stop)
         startup.phase("start")
-        if files and env_mode == "managed" and known.get(name):
+        if files and env_mode == "managed" and known.get(name) and name not in uploads:
             # The container exists after the first turn: the files land before the turn starts.
             upload(name, stop, spawn_deadline)
             if uploads[name].get("error_code"):
@@ -1404,16 +1408,17 @@ def run_dot_workers(
         startup.phase("run")
         if activity:
             activity(name, "status", "running")
-        if startup.staging_s:
-            # The first turn creates the container; the worker waits for the ready marker.
-            uploader = threading.Thread(
-                target=upload,
-                args=(name, cancel_upload, started + startup.staging_s),
-                name="dot-upload-" + name,
-                daemon=True,
-            )
-            uploader.start()
-            uploaders.append(uploader)
+        if startup.staging_s and name not in uploads:
+            if not uploaders:
+                # The first turn creates the container; the worker waits for the ready marker.
+                uploader = threading.Thread(
+                    target=upload,
+                    args=(name, cancel_upload, started + startup.staging_s),
+                    name="dot-upload-" + name,
+                    daemon=True,
+                )
+                uploader.start()
+                uploaders.append(uploader)
         elif env_mode == "managed":
             model_clock(name, started)
         steered_at_boundary = False
@@ -1602,8 +1607,14 @@ def run_dot_workers(
         try:
             substitute = row.get("_substitute")
             refusal = None
+            control = row.get("_controls", {}).get(name)
             while True:
                 ended = outcomes.get(name, {}).get("refused_without_output", False)
+                if ended:
+                    if control:
+                        control.bind(None)  # Waits for a steer in flight. A later one queues as a message.
+                    if (control and control.delivered) or uploads.get(name, {}).get("error_code"):
+                        break
                 alternative = substitute(name, per[name]["model"], refusal=refusal, ended=ended) if substitute else None
                 if refusal is not None and not alternative:
                     break
@@ -1615,17 +1626,11 @@ def run_dot_workers(
                     if refusal is not None:
                         startups[name].admitted_at = None
                         startups[name].turn_created = False
-                        uploads.pop(name, None)
                 drive(name, cancel_upload, uploaders)
                 refused = outcomes[name].get("refused_before_execution") or outcomes[name].get("refused_without_output")
                 if not refused or startups[name].stop.is_set():
                     break
                 refusal = startups[name].cause
-                cancel_upload.set()
-                for uploader in uploaders:
-                    uploader.join()
-                uploaders.clear()
-                cancel_upload = threading.Event()
         except Exception as exc:
             startups[name].cause = exc
             outcomes[name] = {"status": "failed", "error_code": getattr(exc, "code", "worker_failed"), "text": ""}

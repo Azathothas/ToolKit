@@ -159,18 +159,19 @@ def _default_health(row, now, model, rows, key, on_refusal=False):
         result["catalog_alternatives"] = [m for m in catalog if m != model and "since" not in history.get(m, {})]
     effective = model
     if accepted:
-        same = {m for m in catalog if m != model and model_class(m) == model_class(model)}
+        same = [m for m in catalog if m != model and model_class(m) == model_class(model)]
         alt = max(accepted, key=lambda m: (m in same, history[m]["at"]))
         result["accepted_alternative"] = alt
-        # An untried model of the same class precedes an accepted model of another class.
-        if "since" in last and (alt in same or same <= history.keys()):
-            effective = alt
+        if "since" in last:
+            # The order of alternatives(): an untried model of the class precedes an accepted one of another class.
+            untried = [m for m in same if m not in history]
+            effective = untried[0] if untried and alt not in same else alt
             result["clear_ref"] = _clear_ref(key, model, last["at"])
     result.update(
         effective_model=effective,
         effective_reason="model_unavailable" if effective != model else "configured_default",
         selection_observed_at=datetime.fromtimestamp(last["at"], UTC).isoformat() if last else None,
-        reprobe_after_s=max(0, int(min(last["at"], history[effective]["at"]) + DEFAULT_REPROBE_S - now))
+        reprobe_after_s=max(0, int(min(last["at"], history.get(effective, last)["at"]) + DEFAULT_REPROBE_S - now))
         if effective != model
         else 0,
     )
