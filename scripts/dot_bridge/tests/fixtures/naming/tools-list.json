@@ -2006,13 +2006,13 @@
     },
     {
       "name": "compute_up",
-      "description": "Create a compute lease: a draft on a compute configuration with a guest (plain=true for none), then verify SSH routes and admission. No model turn. compute_down removes it. resume re-verifies a lease.",
+      "description": "Create a lease: a draft on a compute configuration with a guest (plain=true for none), then verify SSH routes and admission. No model turn. compute_down removes it. resume re-verifies one.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "config": {
             "type": "string",
-            "description": "Owned compute configuration name."
+            "description": "Owned configuration name."
           },
           "name": {
             "type": "string",
@@ -2115,7 +2115,7 @@
     },
     {
       "name": "compute_status",
-      "description": "Live proof, routes, checks, deadline and next step of one lease.",
+      "description": "Live proof, routes, checks, deadline and next step of a lease.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2142,7 +2142,7 @@
     },
     {
       "name": "compute_exec",
-      "description": "Run argv in an admitted lease over SSH (compute ssh). Returns exit_code, stdout and stderr (capped).",
+      "description": "Run argv in a ready lease over SSH. Returns exit_code, stdout and stderr (capped).",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2325,7 +2325,7 @@
     },
     {
       "name": "compute_down",
-      "description": "Checkpoint a lease, delete its draft, guest node and record, and verify they are gone.",
+      "description": "Checkpoint a lease, then delete and verify its draft, guest node and record.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2352,7 +2352,7 @@
     },
     {
       "name": "compute_checkpoint",
-      "description": "Copy a lease's declared outputs to the profile as a sha256-verified ZIP.",
+      "description": "Copy the declared outputs to the profile as a verified ZIP.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2379,7 +2379,7 @@
     },
     {
       "name": "compute_reap",
-      "description": "Reconcile pending cleanup for one lease (every pending lease on stdio without lease).",
+      "description": "Finish pending cleanup of one lease (on stdio without lease: of all).",
       "inputSchema": {
         "type": "object",
         "properties": {
