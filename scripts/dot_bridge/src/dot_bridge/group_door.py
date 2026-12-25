@@ -36,12 +36,13 @@ import share_door as door  # noqa: E402
 TOP = Path.home() / ".local/state/dot-bridge-group"
 PODNET, SOCKET, UNIT = TOP / "podnet", TOP / "door.sock", "dot-bridge-group.service"
 SYSTEMD = Path("/run/systemd/system")
-CONFIG_LINES = b"Match all\nInclude dot-bridge-group.conf\n"
+CONFIG_LINE = b"Include dot-bridge-group.conf\n"
 LEAD_S = 3600  # A pair with less time than this is replaced at a look.
 READY_S = 20
 CONNECTIONS = 32
 UNREACHED = 69  # EX_UNAVAILABLE, also of podnet: no session was opened, and nothing of ssh was read.
 TRY_S = 12  # So long can the other machine be away for a moment, for example because its door starts again.
+CLOSE_S = 10  # So long can podnet take to end its session after ssh has ended.
 RESTRICTED = "AllowTcpForwarding no\nAllowStreamLocalForwarding no\n"  # The first word about a thing counts.
 SERVICE = """[Unit]
 Description=The door of this machine for the other machines of its group
@@ -241,25 +242,28 @@ def key(name):
 
 
 def ssh_config(text):
-    """At the end of the user's own file: there what the user set before counts first. Without a text: take it out."""
+    """At the start of the user's own file, so that no `Host *` there takes the user or the pinned host key from a
+    machine of the group. A name that the user's file has already stays the user's. Without a text: take it out."""
     folder = Path.home() / ".ssh"
     folder.mkdir(mode=0o700, exist_ok=True)
     config, own = folder / "config", folder / "dot-bridge-group.conf"
     old = config.read_bytes() if config.exists() else b""
+    users = old.replace(CONFIG_LINE, b"")
     if text is None:
         door.clear(own)
-        if CONFIG_LINES in old:
-            config.write_bytes(old.replace(CONFIG_LINES, b""))
-        return
-    door.write(own, text)
-    if CONFIG_LINES not in old:
-        with config.open("ab") as file:
-            file.write(b"\n" * (old[-1:] not in (b"", b"\n")) + CONFIG_LINES)
+    else:
+        lines = re.findall(r"^\s*Host[\s=]+(.*)", users.decode(errors="replace"), re.M | re.I)
+        taken = {name.strip('"') for line in lines for name in line.split()}
+        parts = re.split(r"^(?=# machine )", text, flags=re.M)
+        door.write(own, "".join(part for part in parts if taken.isdisjoint(part.split()[2:3])))
+    new = users if text is None else CONFIG_LINE + users
+    if new != old:
+        config.write_bytes(new)
 
 
 def apply(spec):
     with alone():
-        if (known := door.revision(TOP / "revision")) > spec["revision"]:
+        if 0 < (known := door.revision(TOP / "revision")) - spec["revision"] <= door.AHEAD:
             return {"older": known}
         proxy = {k: v for k, v in os.environ.items() if door.PASSED.fullmatch(k) and k.upper() != "PATH"}
         door.write(TOP / "proxy", json.dumps(proxy))
@@ -339,8 +343,14 @@ def dial(name):
         return UNREACHED
     child = None
 
-    def stop(*_):
+    def stop(number, _):
+        """ssh has ended, and podnet sees that on its stdin. A session that is cut before podnet has ended it keeps its
+        place at the other machine for 10 minutes, and after 40 of them nobody comes in there."""
+        os.close(2)  # Who reads the output of ssh waits for its end.
         if child is not None:
+            if number != signal.SIGTERM:
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    child.wait(CLOSE_S)
             child.terminate()
         os._exit(1)
 
@@ -348,7 +358,8 @@ def dial(name):
         signal.signal(number, stop)
     while True:
         began = time.monotonic()
-        child = subprocess.Popen(way_in(pair, TOP / "tokens" / name), env=environment(), stderr=subprocess.PIPE)
+        argv = way_in(pair, TOP / "tokens" / name)  # A Ctrl-C of the terminal must not cut it either.
+        child = subprocess.Popen(argv, env=environment(), stderr=subprocess.PIPE, process_group=0)
         said = child.stderr.read().decode(errors="replace")
         code, now = child.wait(), time.monotonic()
         if code != UNREACHED or now - began > 2 or now > until:
@@ -364,6 +375,8 @@ def dial(name):
             f"needs no relay. Run there: scp -3 {own}.dbr:FILE {name}.dbr:FILE",
             file=sys.stderr,
         )
+    elif now - began < 2:  # podnet says nothing about it.
+        print(f"{name} closed the connection. It takes 16 at a time. Try it again when one has ended.", file=sys.stderr)
     return code
 
 

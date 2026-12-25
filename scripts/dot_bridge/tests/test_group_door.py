@@ -64,7 +64,8 @@ elif verb == "connect":
     try: s.connect(str(relay / words[0]))
     except OSError: print("podnet: node offline", file=sys.stderr); sys.exit(69)
     threading.Thread(target=lambda: (carry(lambda n: os.read(0, n), s.sendall), s.shutdown(1)), daemon=True).start()
-    carry(s.recv, lambda data: os.write(1, data))
+    carry(s.recv, lambda data: os.write(1, data)); time.sleep(0.3)
+    with (relay / "ended").open("a") as f: f.write("x")
 """
 
 
@@ -190,7 +191,7 @@ def test_machines_reach_each_other_by_name_and_with_files(team):
     done = team.ssh("a", None, str(big), f"b:{team.top}/copy", program="scp")
     assert done.returncode == 0 and (team.top / "copy").read_bytes() == big.read_bytes(), done.stderr
     config = (team.top / "a/.ssh/config").read_bytes()  # Several lists came, and the user's part is untouched.
-    assert config == OWN_CONFIG + b"\nMatch all\nInclude dot-bridge-group.conf\n"
+    assert config == b"Include dot-bridge-group.conf\n" + OWN_CONFIG
     assert "tty" in team.ssh("a", "b", "echo a tty: $SSH_TTY", options=["-tt"]).stdout
 
 
@@ -242,9 +243,36 @@ def test_a_machine_that_leaves_opens_nothing_any_more_and_its_sessions_end(team)
     compute_group.edit(team.manager, worker, lambda member: member["group"].update(leaving=True))
     compute_group.depart(team.manager, worker)
     assert not alive(door) and not team.folder("b").exists()
-    assert (team.top / "b/.ssh/config").read_bytes() == OWN_CONFIG + b"\n" and "group" not in team.rows[worker][
-        "compute"
-    ]
+    assert (team.top / "b/.ssh/config").read_bytes() == OWN_CONFIG and "group" not in team.rows[worker]["compute"]
+
+
+def test_each_connection_is_ended_and_not_cut(team):
+    """A session that is cut keeps a place at the other machine for 10 minutes, and that has 40."""
+    team.join("a")
+    team.join("b")
+    for _ in range(5):
+        assert team.ssh("a", "b", "true").returncode == 0
+    ended = team.top / "the-relay/ended"
+    assert until(lambda: ended.exists() and len(ended.read_text()) == 5)
+
+
+def test_a_machine_that_wrote_a_number_from_the_future_gets_the_next_list(team):
+    worker = team.join("a")
+    for number in ("9" * 18, "9" * 4000, "x"):
+        (team.folder("a") / "revision").write_text(number)
+        compute_group.sync(team.manager, worker)
+        assert (team.folder("a") / "revision").read_text() != number
+
+
+@pytest.mark.parametrize("own", ["Host *\n  User me\n", 'host = other "b"\n  HostName 192.0.2.7\n'])
+def test_the_settings_of_the_user_and_the_names_of_the_group_do_not_mix(team, own):
+    worker = team.join("a")
+    team.join("b")
+    (team.top / "a/.ssh/config").write_text(own)
+    compute_group.sync(team.manager, worker)
+    assert (team.top / "a/.ssh/config").read_text() == "Include dot-bridge-group.conf\n" + own
+    text = (team.top / "a/.ssh/dot-bridge-group.conf").read_text()
+    assert ("Host b\n" in text) == ("*" in own) and "Host a\n" in text
 
 
 def test_a_restart_keeps_names_and_keys_and_the_door_comes_back(team):
