@@ -454,7 +454,8 @@ def cli_text(spec, owner=None):
             out.append(
                 "Use `dot_bridge workers probe` to test a fork. Review "
                 "idle entries with `dot_bridge workers gc --dry-run`. Apply with `dot_bridge workers gc`.\n\n"
-                "Direct forks expire after an idle hour. Managed forks expire after 30 minutes. "
+                "Direct forks expire after an idle hour. A direct fork of an agent worker that is not closed is "
+                "kept for 24 idle hours. Managed forks expire after 30 minutes. "
                 "Live owners clear their own idle forks and retain configured spares. "
                 "Failed archives retry with backoff. "
                 "Use `dot_bridge workers close KEY` for one worker."

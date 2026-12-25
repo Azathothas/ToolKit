@@ -1876,6 +1876,31 @@ def _archive_history(row, name, outcome, settled=None):
     return combine([outcome, *evidence]) or outcome
 
 
+def open_worker_keys(directory) -> set[str] | None:
+    """Registry keys of the direct workers whose agent record is still open for agent_send. None when a
+    record cannot be read, so that a caller keeps every worker."""
+    from .worker_plane import key_hash
+
+    keys = set()
+    for path in directory.glob("*.json"):
+        try:
+            row = json.loads(path.read_text(encoding="utf-8"))
+            if (
+                row.get("backend") != "dots"
+                or (row.get("environment") or {}).get("mode") == "managed"
+                or row.get("closing")
+                or row["status"] in ("cleanup_pending", "archiving")
+            ):
+                continue
+            gone = {*row.get("released_names", ()), *row.get("closing_members", ())}
+            keys.update(key_hash(worker_key(row, name)) for name in row["helpers"] if name not in gone)
+        except FileNotFoundError:
+            continue  # Closed since the listing.
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return None
+    return keys
+
+
 def fork_doubts(root, row) -> dict:
     """agent_list's view of a row's uncertain Forks that settled without an archive (ambiguous or unknown),
     read from the profile's fork ledger in `root`. Empty for rows without uncertain Forks."""

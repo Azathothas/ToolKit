@@ -204,6 +204,8 @@ HARD_CAP_FACTOR = 2
 # Janitor: rows of dead owners unused this long are archived; a managed row sooner (it holds the
 # account's managed fork slot). At most JANITOR_MAX_ARCHIVES archive RPCs per pass.
 JANITOR_IDLE_S = 3600.0
+# agent_send must still find its worker. While the agent record is open, a direct fork is kept this long.
+OPEN_WORKER_IDLE_S = 86400.0
 JANITOR_MANAGED_IDLE_S = 1800.0
 JANITOR_INTERVAL_S = 600.0
 JANITOR_MAX_ARCHIVES = 8
@@ -2549,7 +2551,12 @@ class WorkerPool:
         try:
             # reconcile also prunes archived rows past retention, so a long-lived registry stays small.
             pruned = self.reconcile()["pruned"]
-            out = self.gc(older_than_s=JANITOR_IDLE_S, managed_older_than_s=JANITOR_MANAGED_IDLE_S, limit=limit)
+            out = self.gc(
+                older_than_s=JANITOR_IDLE_S,
+                managed_older_than_s=JANITOR_MANAGED_IDLE_S,
+                limit=limit,
+                open_older_than_s=OPEN_WORKER_IDLE_S,
+            )
             if pruned:
                 out["pruned"] = pruned
         except Exception as exc:  # noqa: BLE001 - the janitor must outlive one failed pass
@@ -5734,9 +5741,11 @@ class WorkerPool:
         managed_older_than_s: float | None = None,
         limit: int | None = None,
         dry_run: bool = False,
+        open_older_than_s: float | None = None,
     ) -> dict[str, Any]:
         """Archive idle forks unused for `older_than_s` (managed: `managed_older_than_s`) whose owner is
         gone; retry failed archives. At most `limit` archive RPCs (the rest wait for the next pass).
+        With `open_older_than_s`, a direct fork of an open agent record is kept that long instead.
 
         Ages come from stored UTC stamps. A stamp in the future (the clock stepped back, or another
         host's clock) never ages a row: it is kept and counted as `clock_skew`."""
@@ -5760,6 +5769,11 @@ class WorkerPool:
                 would_recheck=[],
             )
         budget = limit
+        opened: set[str] | None = set()
+        if open_older_than_s is not None:
+            from .dots_workers import open_worker_keys
+
+            opened = open_worker_keys(self.root.parent / "agents")
         for khash, row in rows.items():
             status = row.get("status")
             if status == "archived" and row.get("compute_owner") and not row.get("compute_released"):
@@ -5791,6 +5805,8 @@ class WorkerPool:
             age = now - last
             managed = (row.get("environment") or {}).get("mode") == "managed"
             threshold = managed_older_than_s if managed and managed_older_than_s is not None else older_than_s
+            if not managed and open_older_than_s is not None and (opened is None or khash in opened):
+                threshold = max(threshold, open_older_than_s)
             owner_alive = self._owner_alive(row.get("owner")) and row.get("owner") != self.owner
             # A spare is useless to anyone but its owner, so a dead owner's spare is archived at once.
             orphan_spare = status == "spare" and not self._owner_alive(row.get("owner"))
@@ -6171,6 +6187,7 @@ def workers_command(
     if action == "gc":
         receipt = pool.gc(
             older_than_s=JANITOR_IDLE_S if older_than_s is None else older_than_s,
+            open_older_than_s=OPEN_WORKER_IDLE_S if older_than_s is None else None,
             managed_older_than_s=JANITOR_MANAGED_IDLE_S if older_than_s is None else older_than_s,
             dry_run=dry_run,
         )

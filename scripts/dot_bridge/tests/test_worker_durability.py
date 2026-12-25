@@ -368,3 +368,49 @@ def test_uncertain_fork_age_is_visible(fakes):
     assert 119 <= fork_doubts(pool.root, row)["unarchived_fork_age_s"] <= 130
     pool.forks.defer([ref], "owner", "w", "generation")
     assert 119 <= pool.forks.cleanup_view("owner")[0]["age_s"] <= 131
+
+
+# --- an open worker stays available for agent_send ---
+
+
+@pytest.mark.parametrize("restart", [False, True])
+def test_idle_open_worker_keeps_its_history(workers, monkeypatch, restart):
+    d, upstream, _ = workers
+    tool(d, "spawn", name="helper", prompt="first")
+    assert wait_ready(d, ["helper"])[0]["status"] == "completed"
+    pool = d.team._pool
+    clock, monotonic = pool.clock, pool.monotonic
+
+    def pass_after(hours):
+        monkeypatch.setattr(pool, "clock", lambda: clock() + hours * 3600)
+        monkeypatch.setattr(pool, "monotonic", lambda: monotonic() + hours * 3600)
+        return pool.janitor_pass()
+
+    if restart:
+        # An owner exit leaves the row without an owner. The record can still be adopted.
+        for session in list(pool._sessions.values()):
+            pool._record(session, status="idle", detach=True)
+        pool._sessions.clear()
+    pass_after(2)
+    assert not upstream.archived
+    tool(d, "send", name="helper", message="second")
+    page = wait_ready(d, ["helper"])[0]
+    assert page["status"] == "completed", page
+    assert [a["thread"] for a in upstream.added] == ["fork-1", "fork-1"]
+    pass_after(30)
+    assert upstream.archived == ["fork-1"]
+
+
+def test_closed_and_unreadable_records_do_not_keep_forks_for_good(workers, tmp_path, monkeypatch):
+    from dot_bridge.dots_workers import open_worker_keys
+
+    d, _, _ = workers
+    tool(d, "spawn", name="helper", prompt="first")
+    wait_ready(d, ["helper"])
+    assert len(open_worker_keys(d.team.root)) == 1
+    with d.team.lock:
+        row = d.team._load(d.team._path("helper"))
+        d.team._save(dict(row, closing=True))
+    assert open_worker_keys(d.team.root) == set()
+    (d.team.root / "broken.json").write_text("{", encoding="utf-8")
+    assert open_worker_keys(d.team.root) is None
