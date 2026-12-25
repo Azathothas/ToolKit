@@ -2,7 +2,12 @@
 
 Managed workers can use this private cloud configuration. The base image has no bridge setup.
 `src/dot_bridge/cloud_worker_env.py` renders the sources. Run `dot_bridge cloudenv show` to inspect the selection.
-Run `dot_bridge cloudenv update` after source changes. Check the published snapshot with `dot_bridge cloudenv verify`.
+Check the published snapshot with `dot_bridge cloudenv verify`.
+
+⛔ Do not correct a word in `install.sh`, `start-skill.md` or an embedded file for its own sake.
+These files are the setup. A changed word makes a new setup that no earlier release can use.
+`tests/test_setup_recipe.py` refuses the change until `SETUP_CHANGE` names the version and the reason.
+Each release can use the setups of all releases before it.
 
 ## What the configuration holds
 
@@ -188,7 +193,9 @@ dot_bridge cloudenv show --start-skill                # print the start skill lo
 dot_bridge cloudenv create                            # once; waits for a ready version, then builds
 dot_bridge cloudenv update                            # draft the sources, approve, build the snapshot
 dot_bridge cloudenv build                             # rebuild the snapshot of the current version
-dot_bridge cloudenv verify                            # live vs sources; exit 1 on drift
+dot_bridge cloudenv verify                            # exit 1 if the live configuration is not usable
+dot_bridge cloudenv pool update --dry-run             # the numbered configurations with an older setup
+dot_bridge cloudenv delete NAME                       # for good; asks first
 dot_bridge cloudenv select NAME                       # also accepts an ID, base or default
 dot_bridge cloudenv offline show                      # use create to prepare it for network=false
 ```

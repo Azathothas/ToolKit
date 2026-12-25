@@ -7,7 +7,7 @@ import random
 import threading
 from typing import TYPE_CHECKING
 
-from .auth import AuthManager, _IdleAttempt, _IdleWatch, load_auth_file
+from .auth import AuthManager, _IdleAttempt, _IdleWatch, load_auth_file, revoked_sign_in
 from .errors import BridgeError, ValidationError
 
 if TYPE_CHECKING:
@@ -93,7 +93,7 @@ class IdleRefresh:
         try:
             observed = load_auth_file(self._auth.codex_home)
             age = observed.refresh_age_seconds(self._auth._clock())
-            if age is None:
+            if age is None or revoked_sign_in(self._auth.codex_home, asking=True) or self._auth.unanswered(observed):
                 return _DAY
             if age < self._interval:
                 return min(_DAY, self._interval - age)

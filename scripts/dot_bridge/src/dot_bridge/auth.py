@@ -19,6 +19,7 @@ import json
 import math
 import os
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -33,7 +34,14 @@ from filelock import FileLock
 from filelock import Timeout as FileLockTimeout
 
 from . import __version__
-from .errors import AuthError, BackendError
+from .diagnostic_state import (
+    OPEN_RENEWAL_NAME,
+    REFRESH_REPORT_NAME,
+    auth_stamp,
+    load_refresh_report,
+    revoked_sign_in,
+)
+from .errors import AuthError, BackendError, SignInRevoked
 from .fileio import atomic_write_text
 from .runtime_env import (
     CodexCandidate,
@@ -71,14 +79,20 @@ TERMINAL_OAUTH_ERROR_CODES: frozenset[str] = frozenset(
 
 def _extract_oauth_error_code(resp: httpx.Response) -> str | None:
     """Parse bounded (<=32 KiB) OAuth JSON error code without exposing body text."""
+    return error_code(resp.content[:MAX_OAUTH_ERROR_BODY_BYTES])
+
+
+def error_code(raw: bytes | str) -> str | None:
+    """The typed reason in the JSON error body of a sign-in or service refusal. None: the body names no reason."""
     try:
-        raw = resp.content[:MAX_OAUTH_ERROR_BODY_BYTES]
-        data = json.loads(raw.decode("utf-8", errors="replace"))
-    except (ValueError, UnicodeDecodeError):
+        data = json.loads(raw if isinstance(raw, str) else raw.decode("utf-8", errors="replace"))
+    except (ValueError, RecursionError):
         return None
     if not isinstance(data, dict):
         return None
     err = data.get("error")
+    if not err and isinstance(data.get("detail"), dict):
+        err = data["detail"]
     if isinstance(err, dict):
         code = err.get("code") or err.get("type")
         if isinstance(code, str) and code.strip():
@@ -478,15 +492,18 @@ _FLIGHTS: dict[str, _Flight] = {}
 _IDLE_WATCHES: dict[str, set[_IdleWatch]] = {}
 _COOLDOWN_UNTIL: dict[str, float] = {}
 _COOLDOWN_REVISION: dict[str, bytes] = {}
+_EARLY_NEXT: dict[str, float] = {}
+_EXPIRED_FAILURES: dict[str, tuple[tuple[bytes, str | None, bool], float, AuthError]] = {}
 FLIGHT_WAIT_SECONDS = 120.0
 PROACTIVE_REFRESH_SECONDS = EXPIRY_SKEW_SECONDS
 FAILED_REFRESH_COOLDOWN_SECONDS = 60.0
+# A renewal of an expired key that failed answers for the same key this long. A report of several calls waits once.
+EXPIRED_REFRESH_COOLDOWN_SECONDS = 20.0
 # A cold MSIX codex.exe under Defender can take well over 20 s to answer.
 APP_SERVER_TIMEOUT_SECONDS = 60.0
 # How long an expired token waits for a running ChatGPT Desktop to rotate auth.json itself.
 DESKTOP_ROTATION_WAIT_SECONDS = 20.0
 DESKTOP_ROTATION_POLL_SECONDS = 0.5
-REFRESH_REPORT_NAME = "refresh-last.json"
 # A refresh key is good for one renewal. If the official program ends while its request is under way, the new key is
 # lost, and the next try sends a used one, which can end the whole sign-in. So the program gets the time that its own
 # request can take. With a key that has run out it renews before it answers `initialize`, and once more when asked.
@@ -496,10 +513,39 @@ RENEWAL_LIMIT_SECONDS = 120.0
 # The steps of one renewal go on this long. No caller waits longer than FLIGHT_WAIT_SECONDS for them.
 LADDER_SECONDS = 200.0
 STARTER_SECONDS = 30.0
-OPEN_RENEWAL_NAME = "refresh-open.json"
+# Every official program of a profile renews in the last five minutes of a key, and all of them at once. So the bridge
+# renews on the last day of the key, or in the last quarter of a shorter one: alone, under its lock, and beside the
+# caller, who uses the key that still counts.
+EARLY_REFRESH_SECONDS = 86400.0
+EARLY_REFRESH_SHARE = 0.25
+# A try that brought no new key is repeated after this time, by whichever process comes first.
+EARLY_AGAIN_SECONDS = 3600.0
+# A key has run out or is refused. An official program of the profile often notices that through the same message, and
+# it renews without a lock. So it goes first, and the bridge takes its key.
+HEAD_START_SECONDS = 3.0
+# A key that the service refuses so soon after it was issued is refused for another reason.
+FRESH_KEY_SECONDS = 600.0
+# One process looks at the record of the last try at most this often.
+EARLY_LOOK_SECONDS = 60.0
+# These renew a key that still counts. Nothing is urgent: one program, no wait for others, no direct request.
+CALM_REASONS = frozenset({"early", "asked_for"})
+# The program ended or was ended before it said what became of the refresh key.
+LOST_OUTCOMES = frozenset({"refresh_timeout", "refresh_app_server_exited"})
+# The official program waits 45 s for the service. Then it answers, but does not say that the service was silent.
+SILENT_SERVICE_SECONDS = 40.0
+# A key that the service named as revoked: how long a caller waits for the one try to renew it, which goes on beside
+# the answer, and how long the refusal answers for the same auth.json before the service is asked again.
+REVOKED_WAIT_SECONDS = 10.0
+REVOKED_RECHECK_SECONDS = 300.0
+NO_REASON_401 = "HTTP 401 without a reason from the service. A proxy can answer like this."
 JSONRPC_METHOD_NOT_FOUND = -32601
 # A rotated token issued more than this far from the local clock says the clock is off.
 IAT_SKEW_MIN_SECONDS = 60.0
+
+
+def key_mark(creds: AuthCredentials) -> str:
+    """Tells one key from another without showing it."""
+    return hashlib.sha256(creds.access_token.encode()).hexdigest()[:32]
 
 
 def _born(pid: int) -> float | None:
@@ -673,6 +719,11 @@ def run_app_server_rpc(
             terminate_process_tree(pid, started=born)  # No request can be under way any more.
 
 
+def _program_mark(candidate: CodexCandidate) -> str:
+    """Tells programs of one source apart without their paths in the report."""
+    return hashlib.sha256(candidate.path.encode("utf-8", "surrogatepass")).hexdigest()[:8]
+
+
 def _account_reply_outcome(replies: dict[Any, dict[str, Any]]) -> str:
     """ok | not_signed_in | refresh_protocol_changed | refresh_rpc_error, from the replies to ids 1 and 2."""
     for rid in (1, 2):
@@ -689,21 +740,29 @@ def _account_reply_outcome(replies: dict[Any, dict[str, Any]]) -> str:
     return "ok" if result.get("account") is not None else "not_signed_in"
 
 
-def _auth_stamp(codex_home: Path) -> tuple[int, int] | None:
-    try:
-        st = (codex_home / "auth.json").stat()
-    except OSError:
-        return None
-    return (st.st_mtime_ns, st.st_size)
+def recover_unauthorized(auth: Any, code: str | None, used_token: str, *, refreshed: bool) -> None:
+    """The one rule for HTTP 401 of the service, with the typed `code` of its body. Returns to repeat once.
 
-
-def load_refresh_report(codex_home: Path) -> dict[str, Any] | None:
-    """The last refresh outcome this home recorded (no secrets), or None."""
+    A code that names the key as revoked gets one try to renew it, then SignInRevoked. Any other 401 is an
+    expired key until a renewal fails. A 401 without a code can also come from a proxy, so it never says revoked."""
+    if code in TERMINAL_OAUTH_ERROR_CODES:
+        if refreshed:
+            if auth.newer_key(used_token):
+                return  # Another program renewed the key or signed in meanwhile.
+            raise auth.refused(code, used_token)
+        auth.renew_revoked(code, used_token)
+        return
+    if code and not re.fullmatch(r"[a-z0-9_]{1,64}", code):
+        code = None
+    said = f"The service answered HTTP 401 ({code})." if code else NO_REASON_401
+    if refreshed:
+        raise AuthError(f"{said} A renewed key did not help. Run `dot_bridge doctor --live`.")
     try:
-        data = json.loads((codex_home / ".dot_bridge" / REFRESH_REPORT_NAME).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return data if isinstance(data, dict) else None
+        auth.refresh(previous_access_token=used_token)
+    except AuthError as exc:
+        if exc.code == "refresh_failed" and not code:
+            raise AuthError(f"{NO_REASON_401} {exc}", code=exc.code, details=exc.details) from exc
+        raise
 
 
 class AuthManager:
@@ -740,10 +799,12 @@ class AuthManager:
         monotonic: Callable[[], float] | None = None,
         app_server_timeout: float | None = None,
         desktop_wait_seconds: float | None = None,
+        in_own_process: bool = False,
     ) -> None:
         self._pin = AccountPin()
         self.codex_home = codex_home
         self.allow_direct_refresh = allow_direct_refresh
+        self.in_own_process = in_own_process  # The process of renewal.py. It does not start another one.
         self.codex_bin = codex_bin
         self.oauth_url = oauth_url
         self._http_client = http_client
@@ -763,18 +824,26 @@ class AuthManager:
         """The server's idea of now, as far as it was measured; the local clock otherwise."""
         return self._clock() + server_clock_offset()
 
-    def _open_renewal(self) -> dict[str, Any]:
-        """The last program that was asked to renew a key: PID, start and the time since the start of the system."""
+    def _renewal_record(self) -> dict[str, Any]:
         try:
             data = json.loads((self.codex_home / ".dot_bridge" / OPEN_RENEWAL_NAME).read_text(encoding="utf-8"))
         except (OSError, ValueError, RecursionError):
             return {}
-        good = isinstance(data, dict) and isinstance(data.get("pid"), int) and data["pid"] > 0
+        return data if isinstance(data, dict) else {}
+
+    def _open_renewal(self) -> dict[str, Any]:
+        """The last program that was asked to renew a key: PID, start and the time since the start of the system."""
+        data = self._renewal_record()
+        good = isinstance(data.get("pid"), int) and data["pid"] > 0
         return data if good and all(isinstance(data.get(k), (int, float)) for k in ("born", "asked")) else {}
 
-    def _note_renewal(self, pid: int = 0) -> None:
+    def _note_renewal(self, pid: int = 0, key: str | None = None) -> None:
         """Lets other processes wait for the program after the end of this one. PID 0: before its start."""
-        record = {"pid": pid, "born": pid and _born(pid), "asked": time.monotonic()}
+        record = {"pid": pid, "born": pid and _born(pid), "asked": time.monotonic(), "asked_at": time.time()}
+        old = self._renewal_record()
+        record.update({name: old[name] for name in ("early", "key") if name in old})
+        if key:
+            record["key"] = key
         try:
             atomic_write_text(self.codex_home / ".dot_bridge" / OPEN_RENEWAL_NAME, json.dumps(record) + "\n")
         except OSError as exc:
@@ -785,6 +854,27 @@ class AuthManager:
                     code="refresh_failed",
                     details={"disk": True},
                 ) from exc
+
+    def unanswered(self, creds: AuthCredentials) -> bool:
+        """The last request to renew this key got no answer, so its refresh key is perhaps used up.
+
+        A second request could end a sign-in that is still good. So nothing that can wait sends one."""
+        record, report = self._renewal_record(), load_refresh_report(self.codex_home) or {}
+        if not record and (self.codex_home / ".dot_bridge" / OPEN_RENEWAL_NAME).exists():
+            return True  # Nobody can read it, so nobody knows.
+        asked = record.get("asked_at")
+        if record.get("key") != key_mark(creds) or not isinstance(asked, (int, float)):
+            return False
+        if report.get("caller_ended"):
+            return True  # Another program wrote auth.json since, but this is still the key of the request.
+        at, attempts = _refresh_timestamp(report.get("at")), report.get("attempts")
+        # The report has whole seconds.
+        if at is None or not 0 <= at - int(asked) < SILENT_SERVICE_SECONDS or not isinstance(attempts, list):
+            return True
+        lost = [
+            a for a in attempts if isinstance(a, dict) and (a.get("unanswered") or a.get("outcome") in LOST_OUTCOMES)
+        ]
+        return bool(lost) or not attempts
 
     def _wait_for_open_renewal(self, idle: _IdleAttempt | None) -> bool:
         """A program that another process started can still have the only copy of the new key. Wait for its end."""
@@ -797,6 +887,100 @@ class AuthManager:
             self._remaining()
             time.sleep(0.2)
         return True
+
+    def _renew_beside(self, creds: AuthCredentials) -> None:
+        """Start an early renewal if one is due. The caller does not wait, not even for the start."""
+        claims, left = creds.claims, (creds.claims.exp or 0) - self._now()
+        if not claims.iat or not claims.exp or claims.iat >= claims.exp or self.codex_bin == "":
+            return
+        if not creds.refresh_token:
+            return  # The login of a tunnel, for example. Whoever made it renews it.
+        if left > min(EARLY_REFRESH_SECONDS, (claims.exp - claims.iat) * EARLY_REFRESH_SHARE):
+            return
+        with _FLIGHTS_LOCK:
+            if self._key in _FLIGHTS or self._monotonic() < _EARLY_NEXT.get(self._key, -math.inf):
+                return
+            _EARLY_NEXT[self._key] = self._monotonic() + EARLY_LOOK_SECONDS
+        try:
+            # The end of this process waits for the start, a tenth of a second at most, and not for the renewal. Only
+            # where that end would end the renewal too, it waits for both.
+            threading.Thread(target=self._start_early, args=(creds, left), name="bridge-early", daemon=False).start()
+        except RuntimeError:
+            pass  # The key still counts, and the next use of it tries again.
+
+    def _start_early(self, creds: AuthCredentials, left: float) -> None:
+        from . import renewal
+
+        try:
+            # The last five minutes belong to the official programs, if there are any.
+            if left <= EXPIRY_SKEW_SECONDS and renewal.official_program_runs():
+                return
+            if (ends := renewal.ends_with_us()) and not renewal.runs_long():
+                return  # A command, and the end of its container would cut off the renewal.
+            if not self._claim_early(creds):
+                return
+            pid = renewal.start(self.codex_home, key_mark(creds), "early", codex_bin=self.codex_bin, wait=False)
+            until = time.monotonic() + RENEWAL_LIMIT_SECONDS
+            while ends and pid and _born(pid) is not None and time.monotonic() < until:
+                time.sleep(0.2)
+        except Exception:  # noqa: BLE001 - nobody waits for this, and the key still counts
+            return
+
+    def _claim_early(self, creds: AuthCredentials) -> bool:
+        """Of many processes the first one renews. A key that nobody can renew is tried once an hour.
+
+        After a try without an answer the key that still counts stays in use until its end."""
+        try:
+            with FileLock(str(self.codex_home / "dot_bridge_refresh.lock"), timeout=0):
+                record = self._renewal_record()
+                last = record.get("early")
+                if isinstance(last, (int, float)) and 0 <= time.time() - last < EARLY_AGAIN_SECONDS:
+                    return False
+                if self.unanswered(creds):
+                    return False
+                atomic_write_text(
+                    self.codex_home / ".dot_bridge" / OPEN_RENEWAL_NAME,
+                    # Without the time of a request, because this one is none yet.
+                    json.dumps({k: v for k, v in record.items() if k != "asked_at"} | {"early": time.time()}) + "\n",
+                )
+                return True
+        except (FileLockTimeout, OSError):
+            return False  # Another one renews right now, or nothing can be written here.
+
+    def _refresh_outside(self, previous_access_token: str | None, refresh_reason: str) -> AuthCredentials | None:
+        """The renewal in a process that no job of ours can end. None: there is no such way, so it runs in here."""
+        from . import renewal
+
+        current = self._pin.check(load_auth_file(self.codex_home))
+        if previous_access_token and current.access_token != previous_access_token:
+            return None  # Another program was faster. The steps in here find that out without a second process.
+        before, last = auth_stamp(self.codex_home), load_refresh_report(self.codex_home)
+        pid = renewal.start(
+            self.codex_home,
+            key_mark(current),
+            refresh_reason,
+            codex_bin=self.codex_bin,
+            direct=self.allow_direct_refresh,
+        )
+        born = pid and _born(pid)
+        if not pid:
+            return None
+        while True:
+            runs = born is not None and _born(pid) == born
+            if (found := self._rotated(previous_access_token, before)) is not None:
+                self.last_refresh = load_refresh_report(self.codex_home)
+                return self._pin.check(found)
+            if not runs:
+                break
+            self._remaining()
+            time.sleep(0.2)
+        self.last_refresh = load_refresh_report(self.codex_home)
+        if self.last_refresh != last and (mark := revoked_sign_in(self.codex_home)):
+            raise SignInRevoked(self.codex_home, mark["code"])
+        attempts = (self.last_refresh or {}).get("attempts")
+        if self.last_refresh == last or not isinstance(attempts, list) or not attempts:
+            return None  # It ended before it asked anything. The steps in here find the reason.
+        raise self._not_renewed(attempts)
 
     @contextmanager
     def _watch_idle(self, stop: threading.Event):
@@ -834,11 +1018,26 @@ class AuthManager:
         creds = self._pin.check(load_auth_file(self.codex_home), bind=not refresh_if_expired)
         if not refresh_if_expired:
             return creds
+        if mark := revoked_sign_in(self.codex_home):
+            checked = _refresh_timestamp(mark.get("checked_at"))
+            if checked is not None and 0 <= time.time() - checked < REVOKED_RECHECK_SECONDS:
+                raise SignInRevoked(self.codex_home, mark["code"])
+            # Ask the service again. Nobody says "revoked" until it repeats the refusal.
+            self._save_report(
+                {**(load_refresh_report(self.codex_home) or {}), "revoked": {**mark, "asking": time.time()}}
+            )
         now = self._now()
+        expired = creds.claims.is_expired(now=now, skew_seconds=0.0)
+        if creds.claims.iat and not expired:
+            self._renew_beside(creds)
+            return creds
+        # A key that does not say when it was issued: renewed in its last five minutes, while the caller waits.
         if not creds.claims.is_expired(now=now, skew_seconds=self.proactive_window):
             return creds
         self._pin.check(creds)
-        if creds.claims.is_expired(now=now, skew_seconds=0.0):
+        if expired:
+            if mark:
+                return self.renew_revoked(mark["code"], creds.access_token, "proactive_expiry")
             return self.refresh(previous_access_token=creds.access_token, refresh_reason="proactive_expiry")
         with _FLIGHTS_LOCK:
             if self._cooling(creds):
@@ -883,6 +1082,31 @@ class AuthManager:
         unless that result is the very token this caller was refused with.
         """
         self._note_use()
+        # The same key and the same means to renew it. Another manager can have a program or a right that this lacks.
+        key = (
+            (hashlib.sha256(previous_access_token.encode()).digest(), self.codex_bin, self.allow_direct_refresh)
+            if previous_access_token
+            else None
+        )
+        with _FLIGHTS_LOCK:
+            failed = _EXPIRED_FAILURES.get(self._key)
+        if (
+            failed
+            and failed[0] == key
+            and self._monotonic() < failed[1]
+            and self._published_successor(previous_access_token) is None
+        ):
+            raise failed[2]
+        try:
+            return self._refresh_shared(previous_access_token, refresh_reason)
+        except AuthError as exc:
+            if key and exc.code == "refresh_failed" and refresh_reason != "forced":
+                until = self._monotonic() + EXPIRED_REFRESH_COOLDOWN_SECONDS
+                with _FLIGHTS_LOCK:
+                    _EXPIRED_FAILURES[self._key] = (key, until, exc)
+            raise
+
+    def _refresh_shared(self, previous_access_token, refresh_reason) -> AuthCredentials:
         deadline = current_deadline()
         for _ in range(2):
             if deadline is not None and deadline <= time.monotonic():
@@ -986,7 +1210,12 @@ class AuthManager:
                 _COOLDOWN_REVISION.pop(self._key, None)
             return flight.result
         except BaseException as exc:
-            if isinstance(exc, AuthError) and exc.code == "reauth_required":
+            # A refusal by the service itself is on record (revoked_sign_in). Idle maintenance goes on after a sign-in.
+            if (
+                isinstance(exc, AuthError)
+                and exc.code == "reauth_required"
+                and refresh_reason not in TERMINAL_OAUTH_ERROR_CODES
+            ):
                 with _FLIGHTS_LOCK:
                     for watch in _IDLE_WATCHES.get(self._key, ()):
                         watch.stop.set()
@@ -1022,6 +1251,11 @@ class AuthManager:
         """
         if not idle:
             self.codex_home.mkdir(parents=True, exist_ok=True)
+        if not idle and not self.in_own_process:
+            from . import renewal
+
+            if renewal.held_by_job() and (found := self._refresh_outside(previous_access_token, refresh_reason)):
+                return found
         coord_lock = self.codex_home / "dot_bridge_refresh.lock"
         try:
             with FileLock(str(coord_lock), timeout=0 if idle else self._remaining()):
@@ -1052,11 +1286,44 @@ class AuthManager:
         candidates, unavailable = self._codex_candidates()
         # A program that did not answer the last time goes last. Otherwise it could keep the others away for days.
         last = (load_refresh_report(self.codex_home) or {}).get("attempts")
-        silent = [a.get("binary_source") for a in last if a.get("unanswered")] if isinstance(last, list) else []
-        candidates = sorted(candidates, key=lambda candidate: candidate.source in silent)
+        silent = [a.get("unanswered") for a in last if isinstance(a, dict)] if isinstance(last, list) else []
+        candidates = sorted(candidates, key=lambda candidate: _program_mark(candidate) in silent)
         expired = current.claims.is_expired(now=self._now(), skew_seconds=0.0)
-        urgent = refresh_reason != "proactive_expiry" or expired
+        urgent = expired or refresh_reason not in ("proactive_expiry", *CALM_REASONS)
+        calm = refresh_reason in CALM_REASONS and not expired
         unanswered = False
+        if refresh_reason == "unauthorized_recovery" and previous_access_token and not expired:
+            age = current.refresh_age_seconds(self._clock())
+            if age is not None and age < FRESH_KEY_SECONDS:
+                raise AuthError(
+                    f"The service refuses a key that is only {age:.0f} s old, so another renewal does not help. "
+                    "Run `dot_bridge doctor --live`."
+                )
+        if refresh_reason in TERMINAL_OAUTH_ERROR_CODES and current.access_token == previous_access_token:
+            revoked = refresh_reason
+        else:
+            revoked = (revoked_sign_in(self.codex_home, asking=True) or {}).get("code")
+        if revoked:
+            # One program, no wait for the desktop app: a renewal of a revoked key is unlikely.
+            urgent = False
+        if calm and self.unanswered(current):
+            from .model_cli import login_command
+
+            raise AuthError(
+                "The last request to renew this token got no answer, so its refresh token is perhaps used up. A second "
+                "request could end the sign-in. Use the access token until it ends, or sign in again: "
+                f"{login_command(self.codex_home)}",
+                code="refresh_failed",
+            )
+        if revoked or calm:
+            candidates = candidates[:1]
+        if urgent and not idle:
+            from . import renewal
+
+            if renewal.official_program_runs():
+                first = self._wait_for_external_rotation(previous_access_token, attempts, seconds=HEAD_START_SECONDS)
+                if first is not None:
+                    return self._succeeded(first, "desktop_rotation", None, attempts)
         for index, candidate in enumerate(candidates):
             self._remaining()
             if index == 1 and urgent:
@@ -1070,7 +1337,7 @@ class AuthManager:
             refreshed = self._try_app_server(candidate, previous_access_token, attempts)
             if refreshed is not None:
                 return self._succeeded(refreshed, "app_server", candidate.source, attempts)
-            unanswered = attempts[-1].get("unanswered", False) and not expired
+            unanswered = bool(attempts[-1].get("unanswered")) and not expired
             if unanswered:
                 break  # The refresh key is perhaps used up, so no second program asks at once.
         self._remaining()
@@ -1084,8 +1351,12 @@ class AuthManager:
             return None
         # Direct OAuth requires explicit opt-in even if `codex` is absent, preventing
         # accidental consumption of Codex CLI's rotating refresh_token.
-        if unanswered or not self.allow_direct_refresh:
-            self._report("failed", None, None, attempts)
+        if unanswered or calm or not self.allow_direct_refresh:
+            if revoked and previous_access_token and (found := self._rotated(previous_access_token, None)):
+                return self._succeeded(found, "already_rotated", None, attempts)
+            self._report("failed", None, None, attempts, revoked=(revoked, current) if revoked else None)
+            if revoked:
+                raise SignInRevoked(self.codex_home, revoked)
             if not candidates:
                 raise AuthError(
                     "ChatGPT token needs a refresh and no codex binary is available "
@@ -1095,20 +1366,7 @@ class AuthManager:
                     code="refresh_unavailable",
                     details={"attempts": attempts},
                 )
-            outcomes = {a["outcome"] for a in attempts if a["strategy"] == "app_server"}
-            if outcomes == {"not_signed_in"}:
-                raise AuthError(
-                    "codex app-server reports no signed-in account for this home. Run `codex login`.",
-                    code="reauth_required",
-                    details={"attempts": attempts},
-                )
-            summary = ", ".join(f"{a['strategy']}[{a.get('binary_source') or '-'}]={a['outcome']}" for a in attempts)
-            raise AuthError(
-                f"ChatGPT token refresh did not rotate auth.json ({summary}). "
-                "Run `codex login` or pass --allow-direct-refresh to permit direct OAuth refresh.",
-                code="refresh_failed",
-                details={"attempts": attempts},
-            )
+            raise self._not_renewed(attempts)
 
         auth_lock = self.codex_home / "auth.lock"
         with FileLock(str(auth_lock), timeout=0 if idle else self._remaining()):
@@ -1136,10 +1394,32 @@ class AuthManager:
                         "The rotated refresh credential could not be saved. You may need to sign in again."
                     )
                 attempts.append(attempt)
-                self._report("failed", None, None, attempts)
-                raise
+                if revoked and isinstance(exc, AuthError) and not isinstance(exc, SignInRevoked):
+                    exc = SignInRevoked(self.codex_home, revoked)
+                refusal = (exc.reason, latest) if isinstance(exc, SignInRevoked) else None
+                self._report("failed", None, None, attempts, revoked=refusal)
+                raise exc
             attempts.append({"strategy": "direct_oauth", "outcome": "rotated"})
             return self._succeeded(refreshed, "direct_oauth", None, attempts)
+
+    def _not_renewed(self, attempts: list[dict[str, Any]]) -> AuthError:
+        from .model_cli import login_command
+
+        if {a["outcome"] for a in attempts if a["strategy"] == "app_server"} == {"not_signed_in"}:
+            # It says the same when the service refuses the refresh key for good.
+            return AuthError(
+                "codex app-server reports no signed-in account for this home. Sign in again: "
+                f"{login_command(self.codex_home)}",
+                code="reauth_required",
+                details={"attempts": attempts},
+            )
+        summary = ", ".join(f"{a['strategy']}[{a.get('binary_source') or '-'}]={a['outcome']}" for a in attempts)
+        return AuthError(
+            f"ChatGPT token refresh did not rotate auth.json ({summary}). If the network works, sign in again: "
+            f"{login_command(self.codex_home)} (or pass --allow-direct-refresh to permit direct OAuth refresh).",
+            code="refresh_failed",
+            details={"attempts": attempts},
+        )
 
     def _codex_candidates(self) -> tuple[list[CodexCandidate], str | None]:
         """Binaries for the app-server steps, explicit first. An empty `codex_bin` disables them."""
@@ -1154,20 +1434,23 @@ class AuthManager:
         return refresh_order(found), None
 
     def _try_app_server(
-        self, candidate: CodexCandidate, previous_access_token: str | None, attempts: list[dict[str, Any]]
+        self,
+        candidate: CodexCandidate,
+        previous_access_token: str | None,
+        attempts: list[dict[str, Any]],
     ) -> AuthCredentials | None:
         attempt: dict[str, Any] = {"strategy": "app_server", "binary_source": candidate.source}
         env = codex_child_env()
         env["CODEX_HOME"] = str(self.codex_home)
-        before = _auth_stamp(self.codex_home)
+        before, key = auth_stamp(self.codex_home), key_mark(load_auth_file(self.codex_home))
 
         def opened(pid: int, in_job: bool = False) -> None:
-            if in_job:
+            if in_job and not self.in_own_process:  # The service that started renewal.py has a job of its own.
                 attempt["in_job"] = True
-            self._note_renewal(pid)
+            self._note_renewal(pid, key)
 
         try:
-            self._note_renewal()
+            self._note_renewal(key=key)
             replies = run_app_server_rpc(
                 [candidate.path, "app-server"],
                 env=env,
@@ -1192,7 +1475,7 @@ class AuthManager:
                 raise
             outcome = exc.code
             if exc.details.get("unanswered"):
-                attempt["unanswered"] = True
+                attempt["unanswered"] = _program_mark(candidate)
         # The disk decides. The program can store a new key and still answer with an error, or not at all.
         rotated = self._rotated(previous_access_token, before)
         outcome = "rotated" if rotated is not None else "not_rotated" if outcome == "ok" else outcome
@@ -1214,7 +1497,7 @@ class AuthManager:
         if previous_access_token is not None:
             if updated.access_token == previous_access_token:
                 return None
-        elif _auth_stamp(self.codex_home) == before:
+        elif auth_stamp(self.codex_home) == before:
             return None
         if not updated.claims.is_expired(now=self._now(), skew_seconds=0.0):
             return updated
@@ -1226,13 +1509,20 @@ class AuthManager:
         return None
 
     def _wait_for_external_rotation(
-        self, previous_access_token: str | None, attempts: list[dict[str, Any]], *, idle: _IdleAttempt | None = None
+        self,
+        previous_access_token: str | None,
+        attempts: list[dict[str, Any]],
+        *,
+        idle: _IdleAttempt | None = None,
+        seconds: float | None = None,
     ) -> AuthCredentials | None:
-        """ChatGPT Desktop refreshes the shared auth.json on its own; give it a bounded chance."""
+        """ChatGPT Desktop refreshes the shared auth.json on its own; give it a bounded chance.
+
+        `seconds`: the head start before our first try. It is no step of the ladder, so it is not reported."""
         if self.desktop_wait_seconds <= 0:
             return None
-        before = _auth_stamp(self.codex_home)
-        wait = self._remaining(self.desktop_wait_seconds)
+        before = auth_stamp(self.codex_home)
+        wait = min(self._remaining(self.desktop_wait_seconds), math.inf if seconds is None else seconds)
         deadline = time.monotonic() + wait
         while time.monotonic() < deadline:
             delay = min(DESKTOP_ROTATION_POLL_SECONDS, max(0.0, deadline - time.monotonic()))
@@ -1241,14 +1531,15 @@ class AuthManager:
                     return None
             else:
                 time.sleep(delay)
-            if _auth_stamp(self.codex_home) == before:
+            if auth_stamp(self.codex_home) == before:
                 continue
             rotated = self._rotated(previous_access_token, before)
             if rotated is not None:
                 attempts.append({"strategy": "desktop_rotation", "outcome": "rotated"})
                 return rotated
-            before = _auth_stamp(self.codex_home)
-        attempts.append({"strategy": "desktop_rotation", "outcome": "not_rotated", "waited_s": wait})
+            before = auth_stamp(self.codex_home)
+        if seconds is None:
+            attempts.append({"strategy": "desktop_rotation", "outcome": "not_rotated", "waited_s": wait})
         return None
 
     def _succeeded(
@@ -1258,10 +1549,57 @@ class AuthManager:
         self._report("ok", strategy, binary_source, attempts)
         return creds
 
+    def renew_revoked(self, code: str, used_token: str, refresh_reason: str | None = None) -> AuthCredentials:
+        """The service named this key as revoked, so a new one is unlikely. The caller waits a moment for it only.
+
+        The program is not ended. If it stores a new key later, that key ends the record of the refusal."""
+        outer = current_deadline()
+        try:
+            with request_deadline(time.monotonic() + REVOKED_WAIT_SECONDS):
+                return self.refresh(previous_access_token=used_token, refresh_reason=refresh_reason or code)
+        except BackendError as exc:
+            if exc.status_code != 504 or (outer is not None and outer <= time.monotonic()):
+                raise
+            raise self.refused(code, used_token) from exc
+
+    def newer_key(self, used_token: str) -> bool:
+        return self._published_successor(used_token) is not None
+
+    def refused(self, code: str, used_token: str) -> SignInRevoked:
+        """The service refused a key that was renewed a moment ago. Put that on record, as `refresh` does."""
+        creds = load_auth_file(self.codex_home)
+        if creds.access_token == used_token:
+            self._report("failed", None, None, [], revoked=(code, creds))
+        return SignInRevoked(self.codex_home, code)
+
+    def _revoked_mark(self, revoked: tuple[str, AuthCredentials] | None, now: str) -> dict[str, Any] | None:
+        """What `revoked_sign_in` reads. A later failure of another kind keeps the refusal of the same auth.json."""
+        old = revoked_sign_in(self.codex_home, asking=True)
+        if revoked is None:
+            return old
+        code, creds = revoked
+        # The stamp comes first: a sign-in at this moment gets no mark, or one that its own write ends.
+        stamp = auth_stamp(self.codex_home)
+        try:
+            here = load_auth_file(self.codex_home)
+        except AuthError:
+            return None
+        if stamp is None or (here.access_token, here.refresh_token) != (creds.access_token, creds.refresh_token):
+            return None
+        since = old["since"] if old and isinstance(old.get("since"), str) else now
+        return {"code": code, "since": since, "checked_at": now, "auth_stamp": list(stamp)}
+
     def _report(
-        self, status: str, strategy: str | None, binary_source: str | None, attempts: list[dict[str, Any]]
+        self,
+        status: str,
+        strategy: str | None,
+        binary_source: str | None,
+        attempts: list[dict[str, Any]],
+        *,
+        revoked: tuple[str, AuthCredentials] | None = None,
     ) -> None:
         """Record the outcome for doctor and gateway status. No token or account data."""
+        now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         report = {
             "status": status,
             "strategy": strategy,
@@ -1269,14 +1607,19 @@ class AuthManager:
             "fallback_used": (bool(strategy) and strategy not in ("app_server", "already_rotated"))
             or any(a["outcome"] != "rotated" for a in attempts),
             "attempts": attempts,
-            "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "at": now,
             "clock": clock_skew_report(),
         }
+        if status == "failed" and (mark := self._revoked_mark(revoked, now)):
+            report["revoked"] = mark
         if attempts and attempts[-1]["strategy"] == "direct_oauth":
             report["refresh_token_rotated"] = self._refresh_token_rotated
             if warning := attempts[-1].get("warning"):
                 report["warning"] = warning
         self.last_refresh = report
+        self._save_report(report)
+
+    def _save_report(self, report: dict[str, Any]) -> None:
         try:
             atomic_write_text(
                 self.codex_home / ".dot_bridge" / REFRESH_REPORT_NAME, json.dumps(report, indent=2) + "\n"
@@ -1299,6 +1642,8 @@ class AuthManager:
         raw = _RefreshDocument(current)
         target_dict = raw.get("tokens") if isinstance(raw.get("tokens"), dict) else raw
         _check_rotation_owner(current, target_dict, {})
+        if refresh_reason in TERMINAL_OAUTH_ERROR_CODES:
+            refresh_reason = "unauthorized_recovery"
         reason = (
             refresh_reason if refresh_reason in ("proactive_expiry", "unauthorized_recovery", "forced") else "forced"
         )
@@ -1340,11 +1685,7 @@ class AuthManager:
             check_status(self, resp)
             err_code = _extract_oauth_error_code(resp)
             if resp.status_code in (400, 401) and err_code in TERMINAL_OAUTH_ERROR_CODES:
-                raise AuthError(
-                    f"OAuth token refresh rejected ({err_code}; HTTP {resp.status_code}). "
-                    "Run `codex login` for this profile.",
-                    code="reauth_required",
-                )
+                raise SignInRevoked(self.codex_home, err_code)
             if resp.status_code == 429 or resp.status_code >= 500:
                 retry_hdr = resp.headers.get("Retry-After")
                 retry_secs: float | None = None

@@ -45,6 +45,10 @@ ENVIRONMENT = {
     "BRIDGE_PROFILE_SCRIPT": Environment("acceptance", "Internal acceptance probe", False),
     "CG_PROFILES_CONFIG": Environment("profiles, PS", "Registry override", False),
     "CG_PROFILE_BRIDGE": Environment("distribution", "Pin the bridge launcher for the profile shim", False),
+    "DOT_BRIDGE_RENEWAL_COMMAND": Environment(
+        "renewal", "Set by the bridge for one call that starts a renewal outside a Windows job", False
+    ),
+    "CG_PROFILE_RUN": Environment("distribution", "Carry the command of cg_profile run to the profile manager", False),
     "CG_PROFILE_PROBE_PIDS": Environment("PS", "Internal console probe", False),
     "CG_PROFILE_PROBE_SOURCE": Environment("PS", "Internal console probe", False),
     "ANTHROPIC_BASE_URL": Environment("claude", "Child loopback gateway", False),
@@ -962,9 +966,6 @@ FILES = {
     "D/cloud_worker_env.json": FileFamily(
         "D/cloud_worker_env.json", "Workers and cloud", "cloud_worker_env", "Saved selection"
     ),
-    "D/cloud-pool.json": FileFamily(
-        "D/cloud-pool.json", "Workers and cloud", "cloud_worker_env", "Numbered configurations that this profile made"
-    ),
     "D/cloud-readiness.json": FileFamily(
         "D/cloud-readiness.json", "Workers and cloud", "capability_cache", "Last known configuration readiness"
     ),
@@ -972,7 +973,7 @@ FILES = {
         "D/cloud-snapshot.{sha16}.pending",
         "Workers and cloud",
         "cloud_worker_env",
-        "Build marker of compute's own configuration (one per name; recovered by the timer and env gc)",
+        "Build marker of a compute or numbered configuration (one per name; recovered by the timer and env gc)",
     ),
     "D/cloud-snapshot.pending": FileFamily(
         "D/cloud-snapshot.pending", "Workers and cloud", "cloud_worker_env", "Build marker"
@@ -986,6 +987,9 @@ FILES = {
     ),
     "D/env/env-{handle}.lock": FileFamily(
         "D/env/env-{handle}.lock", "Workers and cloud", "env_access", "Standalone startup and cleanup mutex"
+    ),
+    "D/env/env-{handle}.stop": FileFamily(
+        "D/env/env-{handle}.stop", "Workers and cloud", "env_access", "A stop that met another operation of the lease"
     ),
     "D/env/env-{handle}.work": FileFamily(
         "D/env/env-{handle}.work", "Workers and cloud", "compute_record", "What the holder of a lease mutex does now"
@@ -1304,6 +1308,12 @@ FILES = {
         "Install",
         "post_install",
         "Serialize private Windows CLI replacement and removal",
+    ),
+    "%LOCALAPPDATA%/DotBridge/renewal-start-open": FileFamily(
+        "%LOCALAPPDATA%/DotBridge/renewal-start-open",
+        "Setup and client",
+        "renewal",
+        "Last start of a renewal by Windows that brought no process",
     ),
     "{data-home}/dot-bridge/tools/codex.lock": FileFamily(
         "{data-home}/dot-bridge/tools/codex.lock",

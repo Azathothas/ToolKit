@@ -123,7 +123,7 @@ dot_bridge needs Codex CLI 0.177.4 or newer. Check with `codex --version`. Packa
 
 Setup downloads Codex CLI 0.177.4 from GitHub (`openai/codex`). It verifies the SHA-256 digest. Windows uses `%LOCALAPPDATA%/DotBridge/tools/codex.exe`. Unix uses `~/.local/share/dot-bridge/tools/codex` by default. If you set `XDG_DATA_HOME`, Unix uses `$XDG_DATA_HOME/dot-bridge/tools/codex`.
 
-`dot_bridge post-install --dry-run` exits 11 when local CLI setup would ask. It skips the signed-in cloud check. `dot_bridge doctor` reports the selected binary's path and version. When a newer binary replaces the private copy, setup reports the unused copy. Run `dot_bridge post-install --yes` to remove it. This also accepts an offered cloud worker update. To decide separately, run `dot_bridge post-install` interactively.
+`dot_bridge post-install --dry-run` exits 11 when local CLI setup would ask. It skips the signed-in cloud check. `dot_bridge doctor` reports the selected binary's path and version. When a newer binary replaces the private copy, setup reports the unused copy. Run `dot_bridge post-install --yes` to remove it. It leaves the cloud worker configuration alone. To decide separately, run `dot_bridge post-install` interactively.
 <!-- bridge-docs:end requirements -->
 
 ```sh
@@ -430,23 +430,54 @@ One refresh runs at a time for each `CODEX_HOME`. Concurrent 401 responses with 
 | 3 | The same handshake with every other discovered codex binary. Not while the access token still counts and step 1 got no answer. |
 | 4 | Direct OAuth refresh behind `auth.lock`. Only with `--allow-direct-refresh`. |
 
-A failed proactive refresh returns the still-valid token and backs off for 60 seconds. An expired token always raises. Errors are `reauth_required`, `refresh_unavailable`, `refresh_failed` and `refresh_busy`. The coordination lock is `dot_bridge_refresh.lock`.
+A failed early refresh changes nothing for the caller, because the token still works. An expired token always raises. For 20 seconds the same expired token gets the same answer without another ladder. Errors are `reauth_required`, `refresh_unavailable`, `refresh_failed` and `refresh_busy`. The coordination lock is `dot_bridge_refresh.lock`.
+
+### Revoked sign-in
+
+The service can answer HTTP 401 with a code that names the key as revoked, such as `token_revoked`. Then the bridge makes one try with one codex binary and does not wait for ChatGPT Desktop. A command waits 10 seconds for it (Bridge limit, fixed). The try goes on beside it, and a new key that comes later ends the refusal. If the key stays the same, every command answers `The sign-in of PROFILE was revoked. Sign in again: COMMAND` with the code `reauth_required`.
+
+`refresh-last.json` records the refusal for the `auth.json` that is on the disk. `status` and `doctor` read it without a network call. Other commands answer from it for 300 seconds and then ask the service again. A new sign-in writes `auth.json` and ends the record at once.
+
+| Fault | What the bridge says |
+| --- | --- |
+| The service names the key as revoked or refused | The sentence above |
+| The key expired, or the clock of this PC is wrong | Nothing. The refresh ladder repairs it. If the ladder fails, the error names each step and does not say revoked. |
+| HTTP 401 without a code | `HTTP 401 without a reason from the service. A proxy can answer like this.` |
+| HTTP 403 | The code of the refusal, such as `forbidden` |
+| No connection | `Could not reach ChatGPT` |
+
+A client of the gateway gets HTTP 401 with the state and the advice to ask the person who runs the gateway. It gets no command and no path of that computer.
 
 ### One renewal per refresh token
 
-A refresh token is good for one renewal. A service can end the whole sign-in when a used one comes again. So the bridge does not cut off a renewal that has begun.
+A refresh token is good for one renewal. A service can end the whole sign-in when a used one comes again. So the bridge does not cut off a renewal that has begun, and it renews early and alone.
 
+- **Early.** The bridge renews on the last day of an access token, or in the last quarter of a shorter one. A command that uses the profile starts this and does not wait for it. It uses the token that still works. A try without a new token is repeated after one hour at the earliest.
+- **No answer.** If the last request for a token got no answer, its refresh token is perhaps used up. Then the bridge does not renew it early again, and `renew-sign-in` asks nothing. The access token stays in use until it ends.
+- **Containers and services.** On Linux the end of a container or of a systemd service ends every program in it. There only a process that has run for 60 seconds renews early, and its end waits for the renewal. Shorter commands leave the token alone until it ends.
+- **The last 5 minutes.** All codex programs renew then, without a lock for the request. The bridge starts nothing in that time if one of them runs.
+- **After expiry or HTTP 401.** If a codex program or ChatGPT Desktop runs, the bridge gives it 3 seconds and then reads `auth.json` before it asks. A token younger than 10 minutes that gets HTTP 401 is refused for another reason. The error says so.
 - The codex program runs outside the process tree of the bridge. A command can end before it. The program then stores the new token by itself.
+- On Windows, a job of the app that started the bridge can hold every program. Then a service of Windows starts the renewal outside that job. It gets the same environment, such as proxy settings. If such a start brings no process, no profile of that user tries it again for 24 hours.
 - The file `$CODEX_HOME/.dot_bridge/refresh-open.json` names the process of that program. It holds no token. Every other bridge process waits for the program and then reads `auth.json`.
 - The program has 60 seconds to start and 60 seconds to answer. Then the bridge ends it.
+
+Run `dot_bridge renew-sign-in --profile NAME` to renew one profile on purpose, for example before a long unattended run. The answer names the time at which each of the two access tokens ends. If another program renews at the same time, it waits and asks nothing. Do not sign in to that profile while it runs.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Renewed, by this command or by another program |
+| 1 | Not renewed. The message has the reason and says when the old token ends or ended. |
+| 3 | Sign in again. The message has the command and says when the old token ends if it still works. A profile without a sign-in gets this code too. |
 
 Sign in to each `CODEX_HOME` separately. Never copy or link one `auth.json` into two homes. Each home renews by itself, so the second one sends a used refresh token.
 
 Known limits:
 
-- On Windows, an app can start the bridge inside a job that the codex program cannot leave. If that job ends during a renewal, the new token can be lost. The field `in_job` in `refresh-last.json` says that the program ran inside a job. Not every job ends its programs.
-- A stopped service and a stopped container also end the codex program.
-- Codex CLI, ChatGPT Desktop and the bridge can renew at the same moment. They share no lock for the request, so the same refresh token can go out twice. Start several codex programs of one home one after the other.
+- Some companies forbid a start by that service of Windows. Then the renewal runs inside the job. If the job ends during it, the new token can be lost. The field `in_job` in `refresh-last.json` says that the program ran inside a job. Not every job ends its programs.
+- A service or container that is stopped in the middle of a renewal also ends the codex program. So does a logout on a Linux system that ends the processes of the user.
+- Several codex programs that start at the same moment can renew at the same moment. They share no lock for the request, so the same refresh token can go out twice. Start them one after the other. The bridge cannot prevent that.
+- If no command uses the profile on the last day of a token, nobody renews it early.
 - `--allow-direct-refresh` asks inside the bridge process. If that process ends before the answer, the new token is lost.
 - dot_bridge 0.1.17 and older do not read `refresh-open.json`. Update every copy that uses the same home.
 
@@ -669,7 +700,7 @@ Worker and subagent requests use each model's advertised `max_context_window`, w
 
 | Route | Behavior |
 | --- | --- |
-| `GET /readyz` | Authenticated local readiness. Usable or refreshable credentials return 200. Unavailable or expired credentials without refresh return 503 with reasons. The response includes refresh status, cache age and worker source count. It includes drift counters, credit policy and cached network timings. The check performs no network probe or refresh. |
+| `GET /readyz` | Authenticated local readiness. Usable or refreshable credentials return 200. Unavailable or revoked credentials, and expired ones without refresh, return 503 with reasons. The response includes refresh status, cache age and worker source count. It includes drift counters, credit policy and cached network timings. The check performs no network probe or refresh. |
 | `GET /healthz` | Unauthenticated liveness. Returns `{"status": "ok"}`. |
 | `POST /mcp` | Streamable-HTTP MCP JSON-RPC, sharing the stdio dispatcher |
 | `DELETE /mcp` | Send `Mcp-Session-Id` with the same principal. Success returns 202. An unknown or expired session returns 404. |
@@ -1511,7 +1542,8 @@ When a backend renames an endpoint, RPC or field, override it without a code cha
 | `edge_blocked` | HTTP 503 with retry guidance. Check egress, VPN and client version. `doctor` flags the last upstream edge block. |
 | `forbidden` | HTTP 403. Check workspace permissions and Dot sharing. |
 | `account_restricted` | HTTP 403. Check plan, region and account eligibility. |
-| `reauth_required`, `refresh_failed` | Run `codex login` |
+| `reauth_required` | The sign-in was revoked. The message or `dot_bridge doctor` has the command. |
+| `refresh_failed` | The key could not be renewed. Check the network, then sign in again. |
 | `not_owner` | Another session owns this worker. After it exits, call `agent_adopt`. |
 | `unknown_id` | No worker or resource matches. Check `agent_list` or the resource list. |
 | `name_in_use` | A worker already uses that name. Choose another name for `agent_spawn`. |
@@ -1934,6 +1966,14 @@ dot_bridge replay resolve REF
 | `REF` | `required` | `Redacted reference from dot_bridge replay status.` |
 | `--confirm-not-admitted` | `optional` | `Require verified non-admission. This flag cannot override uncertain evidence.` |
 
+### renew-sign-in
+
+`Renew this profile's sign-in now, while its access token still works.`
+
+```sh
+dot_bridge renew-sign-in --profile demo
+```
+
 ### update
 
 `Install a verified bridge release and refresh profile setup.`
@@ -1959,7 +1999,7 @@ dot_bridge post-install --dry-run
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--yes` | `optional` | `Accept the private Codex CLI install or cleanup, and an offered worker configuration update (80 to 140 seconds).` |
+| `--yes` | `optional` | `Accept the private Codex CLI install or cleanup. The cloud worker configuration stays as it is.` |
 | `--dry-run` | `optional` | `Preview local setup only. Exit 11 if CLI installation needs confirmation.` |
 | `--uninstall` | `optional` | `Detach this command from the selected home.` |
 | `--force` | `optional` | `Back up and replace edited managed documents during setup.` |
@@ -2460,7 +2500,7 @@ dot_bridge compute up dev --ttl 2h --json
 | `[NAME]` | `optional` | `A name for the lease, for example dev. Every compute command takes it, and ssh takes dev.dbr.` |
 | `--config, --config-name CONFIG_NAME` | `optional` | `Exact owned configuration name. Default: the first one of this profile without a lease.` |
 | `--name NAME` | `optional` | `The same as NAME.` |
-| `--add-configuration` | `optional` | `If no configuration is free, create one more and prepare its image. Bridge limit (fixed): 30 minutes. This program cannot delete a configuration: it stays until you delete it in the settings of the service.` |
+| `--add-configuration` | `optional` | `If no configuration is free, create one more and prepare its image. Bridge limit (fixed): 30 minutes. A configuration stays until you delete it with dot_bridge cloudenv delete.` |
 | `--net {passt,podnet}` | `optional` | `UML guest network (default: podnet, with automatic passt fallback).` |
 | `--size SIZE` | `optional` | `Explicit UML allocation such as 4v24g53d.` |
 | `--ram-percent {80,90}` | `optional` | `UML guest RAM share (default: 80).` |
@@ -3048,7 +3088,7 @@ dot_bridge env start
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--draft` | `optional` | `Start a draft instead of a no-turn fork: a container with no thread on your worker configuration (or a numbered worker configuration). Bridge limit: one draft per configuration (draft slot). Stop it with env stop.` |
-| `--config-name NAME` | `optional` | `With --draft, take exactly this worker configuration. Without it a start takes 'dot-bridge cloud worker' or a numbered configuration that this profile made or selected, never another one of the account.` |
+| `--config-name NAME` | `optional` | `With --draft, take exactly this worker configuration. Without it a start takes any free one: 'dot-bridge cloud worker' or a numbered one.` |
 | `--allow-adoption` | `optional` | `Let a local stdio session take ownership with env_start(adopt_worker=HANDLE).` |
 | `--proxy` | `optional` | `Install guest shell proxy and trusted CA settings.` |
 
@@ -3361,7 +3401,7 @@ dot_bridge tailnet scp --worker NAME -- input.txt :/workspace/input.txt
 
 ### cloudenv
 
-`Manage worker configurations, including offline and numbered configurations. Inspect local sources in scripts/dot_bridge/cloud_worker/. This CLI never deletes configurations.`
+`Manage worker configurations, including offline and numbered configurations. Inspect local sources in scripts/dot_bridge/cloud_worker/.`
 
 ```sh
 dot_bridge cloudenv --help
@@ -3377,7 +3417,7 @@ dot_bridge cloudenv list --json
 
 ### cloudenv pool
 
-`Create N numbered worker configurations, each with its own draft slot. This CLI never deletes configurations. Use cloudenv select default to clear a selection and env stop to release a lease.`
+`Add numbered worker configurations or update their setup. Use cloudenv select default to clear a selection and cloudenv delete to remove a configuration.`
 
 ```sh
 dot_bridge cloudenv pool --help
@@ -3385,7 +3425,7 @@ dot_bridge cloudenv pool --help
 
 ### cloudenv pool add
 
-`Create N numbered worker configurations, each with its own draft slot. This CLI never deletes configurations. Use cloudenv select default to clear a selection and env stop to release a lease.`
+`Create N numbered worker configurations, each with its own draft slot. They stay until you delete them with cloudenv delete. Use env stop to release a lease.`
 
 ```sh
 dot_bridge cloudenv pool add 1
@@ -3394,6 +3434,36 @@ dot_bridge cloudenv pool add 1
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `N` | `required` | `Number of configurations to add.` |
+
+### cloudenv pool update
+
+`Give numbered worker configurations the setup of this version, one after the other. Each one takes 80 to 140 seconds. A configuration with a draft or with a setup of an unknown version is left alone. Run it again after a break. Earlier releases cannot use an updated configuration.`
+
+```sh
+dot_bridge cloudenv pool update --dry-run
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `--timeout TIMEOUT` | `optional, default 1800.0` | `Maximum seconds for configuration and publication.` |
+| `[NAME ...]` | `optional` | `Only these. Without a name, every one with an older setup and no draft.` |
+| `--yes` | `optional` | `Update without a question.` |
+| `--dry-run` | `optional` | `Show what the update would do. Change nothing.` |
+
+### cloudenv delete
+
+`Delete worker configurations that you own for good. One that has a draft, a lease or a selection stays, and then none is deleted.`
+
+```sh
+dot_bridge cloudenv delete 'dot-bridge vm-pool 2' --dry-run
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `NAME ...` | `required` | `The full name, such as 'dot-bridge vm-pool 2'.` |
+| `--default-configuration` | `optional` | `Allow the name of the default worker configuration.` |
+| `--dry-run` | `optional` | `Show what would be deleted. Delete nothing.` |
+| `--yes` | `optional` | `Delete without a question.` |
 
 ### cloudenv show
 
@@ -5942,7 +6012,8 @@ of the profile holds is refused with that lease.
 
 Each configuration holds one lease. Without `--config` a start takes the first configuration of the profile without
 one: `dot-bridge compute`, then `dot-bridge compute 2` and so on. If none is free, `--add-configuration` creates one
-more and prepares its image. The bridge cannot delete a configuration, so it never adds one without this option.
+more and prepares its image. A configuration stays until you delete it, so the bridge never adds one without this
+option.
 
 A fault of the moment, such as a server error, a lost connection, WinError 10035 or a partial list of computers, is
 repeated on the same lease. Bridge limits (fixed): 5 tries of one step within about 30 seconds, 3 of the checks. The
@@ -6071,9 +6142,10 @@ podnet carries WARP through its relay. A state directory of its own keeps the WA
 the WARP route fails to start or loses egress, the guest moves to `via: out`, then to passt. Startup or egress failure
 of `via: out` selects passt automatically.
 
-When the router ends, its supervisor starts it again alone. A small service in the guest, dot-bridge-link, connects
-the network link to it, and programs in the guest go on. Connections through the router end. If the guest has no
-network after 60 s, or the router ends again within 60 s, the guest and the router both start again.
+When the router ends, its supervisor starts it again alone. The guest connects its network link to it by itself, and
+programs in the guest go on. Connections through the router end. If the guest has no network after 60 s, or the router
+ends again within 60 s, the guest and the router both start again. In a guest with an older kernel a small service,
+dot-bridge-link, connects the link.
 
 The guest-up reply lists each skipped route and its cause under `fallback`. Use `--net passt` to select passt
 directly or `--plain` for the container. The default persistent enrollment requires a configured OAuth file and a
@@ -6245,6 +6317,9 @@ check in the user's scheduler: a scheduled task on Windows, a systemd user timer
 runs at each sign-in and every 5 minutes, opens no window and needs no administrator. The end of the last lease removes
 it. After a move of the installation status says `outdated`, and the next `compute up` registers it again.
 
+If the sign-in was revoked, the timer asks again every 5 minutes. It goes on at once after a new sign-in, without a
+command. Until then `compute ls` and `compute status` say since when it waits.
+
 `dot_bridge compute autostart status` shows the registration. `compute autostart disable` and
 `compute up --no-autostart` turn it off for good for the profile, and `compute autostart enable` allows it again. MCP
 tools never register it.
@@ -6355,17 +6430,7 @@ Plan for persistent configurations. Stop their machines before removal.
 Contention never adds configurations automatically.
 
 Numbered worker configurations are named 'dot-bridge vm-pool N'. Each adds a draft slot.
-`env start --draft` takes 'dot-bridge cloud worker', or a numbered one that this profile made or selected. The others
-of the account can belong to machines of other people. Only `env start --draft --config-name NAME` takes one of them.
-Provisioning reports tool availability for pip, pytest,
-cmake, node and uv as booleans.
-
-Use expect_input on a spawn or assignment to request a first-turn question. Answer via agent_send.
-For managed questions, spawn workers separately. A managed batch with multiple assignments rejects expect_input.
-Ordinary text never triggers a control action. Workspace execution requires a dynamic tool call.
-
-Use single-link rooted inputs. Verify legacy ownership before adoption. Check registry_incomplete on list and wait:
-it means some worker records could not be read, registry_note counts them, and the files are kept for recovery.
+`env start --draft` takes any free worker configuration, numbered ones included. `--config-name NAME` takes that one.
 The bridge silently skips records without an owner principal and records owned by another principal.
 For check_delivery, inspect the original submission before retrying. Fleet keeps unresolved briefs and reports
 teardown_error when cleanup fails.
@@ -6444,6 +6509,7 @@ worker_lost.
 | `GET` | `codex-cloud-backend.chatgpt.com/v1/environment-configs/{id}/vpn` | `cloud_vpn.py` |
 | `POST` | `codex-cloud-backend.chatgpt.com/v1/environment-configs/{id}/vpn` | `cloud_vpn.py` |
 | `PATCH` | `codex-cloud-backend.chatgpt.com/v1/environment-configs/{id}/drafts/{id}` | `cloud_vpn.py` |
+| `DELETE` | `codex-cloud-backend.chatgpt.com/v1/environment-configs/{id}` | `cloud_slots.py` |
 | `POST` | `api.tailscale.com/api/v2/oauth/token` | `tailnet_worker.py` |
 | `GET` | `api.tailscale.com/api/v2/tailnet/-/acl` | `tailnet_worker.py` |
 | `POST` | `api.tailscale.com/api/v2/tailnet/-/acl/validate` | `tailnet_worker.py` |
@@ -6714,6 +6780,7 @@ It removes other bridge variables before setting the managed instance. The child
 | `CG_PROFILE_BRIDGE` | `distribution` | `Pin the bridge launcher for the profile shim` | `False` |
 | `CG_PROFILE_PROBE_PIDS` | `PS` | `Internal console probe` | `False` |
 | `CG_PROFILE_PROBE_SOURCE` | `PS` | `Internal console probe` | `False` |
+| `CG_PROFILE_RUN` | `distribution` | `Carry the command of cg_profile run to the profile manager` | `False` |
 | `CLAUDE_CODE_OAUTH_TOKEN` | `claude` | `Remove competing child credentials` | `True` |
 | `CLAUDE_CODE_SUBAGENT_MODEL` | `claude` | `Detect competing subagent models` | `False` |
 | `CLAUDE_CODE_USE_BEDROCK` | `claude` | `Detect competing Bedrock routing` | `False` |
@@ -6802,6 +6869,7 @@ It removes other bridge variables before setting the managed instance. The child
 | `DOT_BRIDGE_PODMAN_IMAGE` | `workspace_exec` | `Image, localhost/dot-python:1` | `False` |
 | `DOT_BRIDGE_PODMAN_PYTHONPATH` | `workspace_exec` | `Sandbox Python path, /work/src` | `False` |
 | `DOT_BRIDGE_PRICING_BASIS` | `usage_sources` | `Bridge pricing: per-call (default), cumulative (legacy report), or base (legacy app rate basis only)` | `False` |
+| `DOT_BRIDGE_RENEWAL_COMMAND` | `renewal` | `Set by the bridge for one call that starts a renewal outside a Windows job` | `False` |
 | `DOT_BRIDGE_ROOM_BACKGROUND_LOCK_TIMEOUT` | `delegate` | `Room lock, 2 s, clamp 0..30` | `False` |
 | `DOT_BRIDGE_ROOM_PREPARE` | `backend` | `Opt-in prepare request` | `False` |
 | `DOT_BRIDGE_ROOM_QUIET_SECONDS` | `delegate, ws` | `Quiet period, 6 s, clamp 0..120` | `False` |
@@ -6897,6 +6965,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `$PROFILE.CurrentUserAllHosts` | `Profile` | `PS` | `Managed alias and argument completion` |
 | `%LOCALAPPDATA%/Claude*/*/claude-code/*/*/claude.exe` | `Setup and client` | `hosts` | `Claude desktop app's bundled CLI, read-only; install-mcp runs the newest when claude is not on PATH` |
 | `%LOCALAPPDATA%/DotBridge/installs/*/` | `Install` | `upgrade_install` | `Verified Windows bootstrap generations, transaction owner and launcher rollback plan` |
+| `%LOCALAPPDATA%/DotBridge/renewal-start-open` | `Setup and client` | `renewal` | `Last start of a renewal by Windows that brought no process` |
 | `%LOCALAPPDATA%/DotBridge/tools/codex.exe` | `Install` | `runtime_env` | `Private Windows CLI` |
 | `%LOCALAPPDATA%/DotBridge/tools/codex.exe.lock` | `Install` | `post_install` | `Serialize private Windows CLI replacement and removal` |
 | `%LOCALAPPDATA%/Packages/OpenAI.Codex_*/LocalCache/Local/Codex/Logs/????/??/??/*.log` | `Profile` | `acceptance log_review` | `ChatGPT Desktop logs` |
@@ -6939,10 +7008,9 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/claude-settings-{digest}.json` | `Setup and client` | `claude` | `Original Claude settings and managed fields` |
 | `D/cloud-config.lock` | `Workers and cloud` | `cloud_worker_env` | `Publication lock` |
 | `D/cloud-cooldown.json` | `Workers and cloud` | `container_lock` | `Wait estimate` |
-| `D/cloud-pool.json` | `Workers and cloud` | `cloud_worker_env` | `Numbered configurations that this profile made` |
 | `D/cloud-readiness.json` | `Workers and cloud` | `capability_cache` | `Last known configuration readiness` |
 | `D/cloud-snapshot.pending` | `Workers and cloud` | `cloud_worker_env` | `Build marker` |
-| `D/cloud-snapshot.{sha16}.pending` | `Workers and cloud` | `cloud_worker_env` | `Build marker of compute's own configuration (one per name; recovered by the timer and env gc)` |
+| `D/cloud-snapshot.{sha16}.pending` | `Workers and cloud` | `cloud_worker_env` | `Build marker of a compute or numbered configuration (one per name; recovered by the timer and env gc)` |
 | `D/cloud_worker_env.json` | `Workers and cloud` | `cloud_worker_env` | `Saved selection` |
 | `D/compute-ssh/connections-off` | `Workers and cloud` | `compute_switch` | `Present while connections are off` |
 | `D/compute-ssh/names.conf` | `Workers and cloud` | `compute_session` | `Lease names for compute ssh-config` |
@@ -6965,6 +7033,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/env/compute-spare.{json\|lock\|sock}` | `Workers and cloud` | `compute_spare` | `Door and lock of the helper that opens connections ahead` |
 | `D/env/env-{handle}.lock` | `Workers and cloud` | `env_access` | `Standalone startup and cleanup mutex` |
 | `D/env/env-{handle}.owner` | `Workers and cloud` | `env_access` | `Local stdio lease ownership lock` |
+| `D/env/env-{handle}.stop` | `Workers and cloud` | `env_access` | `A stop that met another operation of the lease` |
 | `D/env/env-{handle}.work` | `Workers and cloud` | `compute_record` | `What the holder of a lease mutex does now` |
 | `D/env/env-{handle}.{state\|rendezvous\|tunnel0-7}.lock` | `Workers and cloud` | `env_access` | `Short lease mutexes for logins` |
 | `D/env/leases.json` | `Workers and cloud` | `env_access` | `Private handles, lifecycle and cleanup confirmations` |
@@ -7337,7 +7406,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `purged` | `worker_plane` | `Inspect the redacted cause and operation status before retrying.` |
 | `queue_timeout` | `agent_spec` | `The queue wait expired before admission. Follow next_call. Check agent_list for queue position.` |
 | `rate_limit_exceeded` | `http_server` | `Check pending work and retry only after the indicated delay.` |
-| `reauth_required` | `agent_spec` | `The sign-in expired. Run dot_bridge doctor and sign in again.` |
+| `reauth_required` | `agent_spec` | `The sign-in was revoked. Run dot_bridge doctor on this profile's computer for the command.` |
 | `recovering` | `agent_spec` | `Observe recovery with the generation-pinned wait call, then check permitted actions.` |
 | `refresh_app_server_exited` | `auth` | `Inspect the redacted cause and operation status before retrying.` |
 | `refresh_busy` | `auth` | `Check pending work and retry only after the indicated delay.` |

@@ -94,7 +94,7 @@ def source_discovery(home: Path, live: dict[str, Any] | None) -> dict[str, Any]:
 def readiness(home: Path, *, catalog_age: int | None, dot_limited: bool, codex_credits: bool) -> dict[str, Any]:
     """Cheap local observations only. A cold cache or an unseeded worker is normal."""
     from .asb import drift_counters
-    from .auth import load_auth_file, load_refresh_report
+    from .auth import load_auth_file, load_refresh_report, revoked_sign_in
     from .ws import room_drift_counters
 
     reasons = []
@@ -102,12 +102,14 @@ def readiness(home: Path, *, catalog_age: int | None, dot_limited: bool, codex_c
         creds = load_auth_file(home)
         expired = creds.claims.is_expired(skew_seconds=0)
         auth = "valid" if not expired else "refreshable" if creds.refresh_token else "expired"
+        if revoked_sign_in(home):
+            auth = "revoked"
     except (BridgeError, ValueError, OSError):
         auth = "unavailable"
     from .network_health import last_sample
 
     sample = last_sample(home)
-    if auth in ("expired", "unavailable"):
+    if auth in ("expired", "revoked", "unavailable"):
         reasons.append("auth_" + auth)
     if dot_limited:
         reasons.append("dot_limited")

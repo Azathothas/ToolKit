@@ -445,7 +445,12 @@ def lease_row(row):
 
 def silent_timer(lease):
     """A lease that nobody looks after: its facts are old and nothing renews it."""
-    tick = (lease.get("timer") or {}).get("last_tick", 0)
+    timer = lease.get("timer") or {}
+    tick = timer.get("last_tick", 0)
+    from .compute_maintenance import problem_text
+
+    if (timer.get("failed") or {}).get("since") and (problem := problem_text(timer)):
+        return f"The lease timer is {problem}"
     if lease.get("condition") not in ("running", "expired", "repairing") or time.time() - tick <= STALE_S:
         return None
     since = f"for {span(time.time() - tick)}" if tick else "yet"
@@ -477,7 +482,9 @@ def table(report):
                     lines.append(f"{name}: {text}")
     else:
         lines = ["No compute lease. dot_bridge compute up NAME starts one."]
-    lines += [f"Could not read {source}: {code}" for source, code in report["errors"].items()]
+    # The command itself says once that the sign-in was revoked, in place of a line for each source.
+    codes = {source: code for source, code in report["errors"].items() if code != "reauth_required"}
+    lines += [f"Could not read {source}: {code}" for source, code in codes.items()]
     others = len(report["resources"]) - len(leases)
     if others:
         lines.append(f"{others} other entries (environments, slots, configurations, workers): compute ls --json")

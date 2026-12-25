@@ -172,6 +172,18 @@ def check_status(auth, response) -> None:
 
 
 retry_owner = ContextVar("worker_retry_owner", default=False)
+
+
+@contextmanager
+def ask_once(when=True):
+    """No repetitions inside, because the caller repeats, or already did."""
+    marker = retry_owner.set(bool(when) or retry_owner.get())
+    try:
+        yield
+    finally:
+        retry_owner.reset(marker)
+
+
 _deadline: ContextVar[float | None] = ContextVar("upstream_deadline", default=None)
 _cancel = ContextVar("upstream_cancel", default=None)
 

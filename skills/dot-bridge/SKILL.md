@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close Dot workers or opt-in Codex workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=3f11bcae0d3f599ba71dea2da3a1a3efd5248eb7aa72f880575b3b134ed9e8ea -->
+<!-- bridge-sha256: PinnedSha256=b54bc5a98195329dd9909835bd32161f6a52d4df0b2de30eef1883226844b483 -->
 
 # dot-bridge
 
@@ -356,7 +356,7 @@ agent_list()
 | Machine | Check `cw-session-start --status` on the named worker. The base runs as `agent` without sudo. Use `uv` or install packages in a virtual environment. |
 | Configuration | The operator's cloud worker provides `cw-session-start`, `rootbox`, `/workspace/AGENTS.md` and skills in `~/.agents/skills`. Check `settings.confirmed.*.environment_config`. Check `source` and `fallback`. An unavailable explicit selection blocks admission. |
 | Direct commands | If the fork is busy, try `dot_bridge env start --draft` on the operator host. Check the returned handle and stop it with `dot_bridge env stop --worker HANDLE`. |
-| First turn | Allow 50 to 201 s for provisioning. Stale content can block admission. Run `dot_bridge cloudenv update`. Run `dot_bridge cloudenv verify` before retrying. |
+| First turn | Allow 50 to 201 s for provisioning. A setup of an unknown version blocks admission. Run `dot_bridge cloudenv update`. Run `dot_bridge cloudenv verify` before retrying. |
 | Writes | With `allow_writes=false`, the whole file system stays read-only, including `/workspace`, `/tmp` and `~`. Use `allow_writes=true` for builds. Check `environment_config.thread_sandbox` for `workspace_write` or a refusal. |
 | Lost writes | If `/workspace` becomes read-only, the worker ends with `WRITE_ACCESS_LOST`. Check `write_access_lost`. Close the worker. Spawn again. |
 | Network | On by default through the proxy. `network=false` uses the offline configuration with networking disabled and a blank installer by default. Overrides can add setup and skills. The server creates it on first use and refuses to run if verification fails. The bridge verifies the disabled network policy at fork time. Check the guest environment for inherited variables. Keep credentials private. File transfers use the platform control service. The bridge does not independently measure egress on each run. `connecting` means the container is still starting. |
@@ -496,7 +496,7 @@ Check `status` on short receipts. Detailed failures give `error_code`. Refusals 
 | `context_window_too_small` | That context_window leaves no room above the worker's preamble. Use at least 56000. |
 | `cancelled` | The turn stopped before completion. Call agent_list to check for pending work. |
 | `auth_error` | Authentication failed. Run `dot_bridge doctor` and sign in again. |
-| `reauth_required` | The sign-in expired. Run `dot_bridge doctor` and sign in again. |
+| `reauth_required` | The sign-in was revoked. Run `dot_bridge doctor` on this profile's computer for the command. |
 | `instructions_not_delivered` | The bridge could not encode developer instructions. Check the message wire map. |
 | `instructions_unconfirmed` | Developer instruction delivery is unconfirmed. For submission=unknown, follow next_call once. Do not resend unconfirmed work. For a started turn, call agent_wait. After rejection, check request_key_reusable before retrying. |
 | `update_config_unavailable` | The server refused the worker configuration (UpdateConfig). Retry; report it if it repeats. |
@@ -523,7 +523,7 @@ Check `status` on short receipts. Detailed failures give `error_code`. Refusals 
 ## Version
 
 <!-- agent_spec:begin stamp -->
-Tool spec `9f563d0a7dbb`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
+Tool spec `9aff29bb9b22`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
 <!-- agent_spec:end stamp -->
 
 By default, `agent_wait` includes answer pages, which can consume thousands of characters of context. Pass `include_text=false` for a short preview and read the answer with `agent_result`. If a receipt lists `files_incomplete`, use `allow_partial=true` with `extract_files` to recover files that open and close cleanly at the top level. Content inside a malformed or incomplete block is skipped. Execute `repair_call` to request the rest.

@@ -2,7 +2,7 @@
 name: dot-bridge-remote
 description: "Install, update or distribute the bridge. Connect Codex or Claude Code, wire a provider or remote HTTP MCP tunnel and verify client copies."
 ---
-<!-- bridge-sha256: PinnedSha256=9455cdcd62d5ec433bc5428e89639f1242c332b839ec258a7ef8079c2f7e4417 -->
+<!-- bridge-sha256: PinnedSha256=45ca02f2c14738baa5a7b321a10dae3c7b71c6dacbed582b01cb21dd397b69fc -->
 
 # dot-bridge-remote
 
@@ -205,7 +205,7 @@ dot_bridge post-install --dry-run
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--yes` | `optional` | `Accept the private Codex CLI install or cleanup, and an offered worker configuration update (80 to 140 seconds).` |
+| `--yes` | `optional` | `Accept the private Codex CLI install or cleanup. The cloud worker configuration stays as it is.` |
 | `--dry-run` | `optional` | `Preview local setup only. Exit 11 if CLI installation needs confirmation.` |
 | `--uninstall` | `optional` | `Detach this command from the selected home.` |
 | `--force` | `optional` | `Back up and replace edited managed documents during setup.` |

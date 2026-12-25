@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=a2f00f9d0ac1a609a66982904aad3938bdc0fc7a86bdef40ef1e700b9c22aa03 -->
+<!-- bridge-sha256: PinnedSha256=3b3141014467b7518eb84afd6919ad70d753869a593b82721a7405bc14b0128f -->
 
 # dot-bridge-operator
 
@@ -149,6 +149,10 @@ Check x-dot-bridge-hedged and analytics grouped by account, pool, surface or cli
 
 Set --idle-refresh-days only on authorized homes. Use --no-idle-refresh to disable it.
 
+The bridge renews a sign-in on the last day of its access token, beside the command that uses the profile.
+To renew one profile earlier, run `dot_bridge renew-sign-in --profile demo`. Running work goes on.
+It shows the end of the old access token and of the new one. After exit code 3, sign in again.
+
 Use `dot_bridge doctor --wire-test --json` to test installed clients offline.
 Run `dot_bridge serve --force-plane echo --port 0 --token-file FILE` with dedicated local credentials.
 Expect route echo and billing none. Never register an executable fixture action.
@@ -275,7 +279,8 @@ Repeat with the displayed `--confirm CODE` to remove that list. A change to a ca
 Use `post-install --no-agents-md` or `setup-profile --no-agents-md` to remove the managed block and remember the choice.
 Resolve conflicts separately if you edited the block. The skills remain installed.
 
-After sign-in, `post-install` can offer a recognized cloud update. Review custom changes manually.
+After sign-in, `post-install` can offer a cloud update. The setup of an older release works without it.
+Review custom changes manually.
 For a guarded update use `dot_bridge cloudenv update --if-release REVISION`.
 Use the `upgrade_revision` from `cloudenv verify --json`. Verify again if the configuration changes.
 
@@ -709,6 +714,14 @@ dot_bridge replay resolve REF
 | --- | --- | --- |
 | `REF` | `required` | `Redacted reference from dot_bridge replay status.` |
 | `--confirm-not-admitted` | `optional` | `Require verified non-admission. This flag cannot override uncertain evidence.` |
+
+### renew-sign-in
+
+`Renew this profile's sign-in now, while its access token still works.`
+
+```sh
+dot_bridge renew-sign-in --profile demo
+```
 
 ### profiles
 
@@ -2139,6 +2152,7 @@ An unsupported path returns 404. Reinitialize an expired MCP session. Honor retr
 | `GET` | `codex-cloud-backend.chatgpt.com/v1/environment-configs/{id}/vpn` | `cloud_vpn.py` |
 | `POST` | `codex-cloud-backend.chatgpt.com/v1/environment-configs/{id}/vpn` | `cloud_vpn.py` |
 | `PATCH` | `codex-cloud-backend.chatgpt.com/v1/environment-configs/{id}/drafts/{id}` | `cloud_vpn.py` |
+| `DELETE` | `codex-cloud-backend.chatgpt.com/v1/environment-configs/{id}` | `cloud_slots.py` |
 | `POST` | `api.tailscale.com/api/v2/oauth/token` | `tailnet_worker.py` |
 | `GET` | `api.tailscale.com/api/v2/tailnet/-/acl` | `tailnet_worker.py` |
 | `POST` | `api.tailscale.com/api/v2/tailnet/-/acl/validate` | `tailnet_worker.py` |
@@ -2407,6 +2421,7 @@ It removes other bridge variables before setting the managed instance. The child
 | `CG_PROFILE_BRIDGE` | `distribution` | `Pin the bridge launcher for the profile shim` | `False` |
 | `CG_PROFILE_PROBE_PIDS` | `PS` | `Internal console probe` | `False` |
 | `CG_PROFILE_PROBE_SOURCE` | `PS` | `Internal console probe` | `False` |
+| `CG_PROFILE_RUN` | `distribution` | `Carry the command of cg_profile run to the profile manager` | `False` |
 | `CLAUDE_CODE_OAUTH_TOKEN` | `claude` | `Remove competing child credentials` | `True` |
 | `CLAUDE_CODE_SUBAGENT_MODEL` | `claude` | `Detect competing subagent models` | `False` |
 | `CLAUDE_CODE_USE_BEDROCK` | `claude` | `Detect competing Bedrock routing` | `False` |
@@ -2495,6 +2510,7 @@ It removes other bridge variables before setting the managed instance. The child
 | `DOT_BRIDGE_PODMAN_IMAGE` | `workspace_exec` | `Image, localhost/dot-python:1` | `False` |
 | `DOT_BRIDGE_PODMAN_PYTHONPATH` | `workspace_exec` | `Sandbox Python path, /work/src` | `False` |
 | `DOT_BRIDGE_PRICING_BASIS` | `usage_sources` | `Bridge pricing: per-call (default), cumulative (legacy report), or base (legacy app rate basis only)` | `False` |
+| `DOT_BRIDGE_RENEWAL_COMMAND` | `renewal` | `Set by the bridge for one call that starts a renewal outside a Windows job` | `False` |
 | `DOT_BRIDGE_ROOM_BACKGROUND_LOCK_TIMEOUT` | `delegate` | `Room lock, 2 s, clamp 0..30` | `False` |
 | `DOT_BRIDGE_ROOM_PREPARE` | `backend` | `Opt-in prepare request` | `False` |
 | `DOT_BRIDGE_ROOM_QUIET_SECONDS` | `delegate, ws` | `Quiet period, 6 s, clamp 0..120` | `False` |
@@ -2590,6 +2606,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `$PROFILE.CurrentUserAllHosts` | `Profile` | `PS` | `Managed alias and argument completion` |
 | `%LOCALAPPDATA%/Claude*/*/claude-code/*/*/claude.exe` | `Setup and client` | `hosts` | `Claude desktop app's bundled CLI, read-only; install-mcp runs the newest when claude is not on PATH` |
 | `%LOCALAPPDATA%/DotBridge/installs/*/` | `Install` | `upgrade_install` | `Verified Windows bootstrap generations, transaction owner and launcher rollback plan` |
+| `%LOCALAPPDATA%/DotBridge/renewal-start-open` | `Setup and client` | `renewal` | `Last start of a renewal by Windows that brought no process` |
 | `%LOCALAPPDATA%/DotBridge/tools/codex.exe` | `Install` | `runtime_env` | `Private Windows CLI` |
 | `%LOCALAPPDATA%/DotBridge/tools/codex.exe.lock` | `Install` | `post_install` | `Serialize private Windows CLI replacement and removal` |
 | `%LOCALAPPDATA%/Packages/OpenAI.Codex_*/LocalCache/Local/Codex/Logs/????/??/??/*.log` | `Profile` | `acceptance log_review` | `ChatGPT Desktop logs` |
@@ -2632,10 +2649,9 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/claude-settings-{digest}.json` | `Setup and client` | `claude` | `Original Claude settings and managed fields` |
 | `D/cloud-config.lock` | `Workers and cloud` | `cloud_worker_env` | `Publication lock` |
 | `D/cloud-cooldown.json` | `Workers and cloud` | `container_lock` | `Wait estimate` |
-| `D/cloud-pool.json` | `Workers and cloud` | `cloud_worker_env` | `Numbered configurations that this profile made` |
 | `D/cloud-readiness.json` | `Workers and cloud` | `capability_cache` | `Last known configuration readiness` |
 | `D/cloud-snapshot.pending` | `Workers and cloud` | `cloud_worker_env` | `Build marker` |
-| `D/cloud-snapshot.{sha16}.pending` | `Workers and cloud` | `cloud_worker_env` | `Build marker of compute's own configuration (one per name; recovered by the timer and env gc)` |
+| `D/cloud-snapshot.{sha16}.pending` | `Workers and cloud` | `cloud_worker_env` | `Build marker of a compute or numbered configuration (one per name; recovered by the timer and env gc)` |
 | `D/cloud_worker_env.json` | `Workers and cloud` | `cloud_worker_env` | `Saved selection` |
 | `D/compute-ssh/connections-off` | `Workers and cloud` | `compute_switch` | `Present while connections are off` |
 | `D/compute-ssh/names.conf` | `Workers and cloud` | `compute_session` | `Lease names for compute ssh-config` |
@@ -2658,6 +2674,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/env/compute-spare.{json\|lock\|sock}` | `Workers and cloud` | `compute_spare` | `Door and lock of the helper that opens connections ahead` |
 | `D/env/env-{handle}.lock` | `Workers and cloud` | `env_access` | `Standalone startup and cleanup mutex` |
 | `D/env/env-{handle}.owner` | `Workers and cloud` | `env_access` | `Local stdio lease ownership lock` |
+| `D/env/env-{handle}.stop` | `Workers and cloud` | `env_access` | `A stop that met another operation of the lease` |
 | `D/env/env-{handle}.work` | `Workers and cloud` | `compute_record` | `What the holder of a lease mutex does now` |
 | `D/env/env-{handle}.{state\|rendezvous\|tunnel0-7}.lock` | `Workers and cloud` | `env_access` | `Short lease mutexes for logins` |
 | `D/env/leases.json` | `Workers and cloud` | `env_access` | `Private handles, lifecycle and cleanup confirmations` |
@@ -3030,7 +3047,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `purged` | `worker_plane` | `Inspect the redacted cause and operation status before retrying.` |
 | `queue_timeout` | `agent_spec` | `The queue wait expired before admission. Follow next_call. Check agent_list for queue position.` |
 | `rate_limit_exceeded` | `http_server` | `Check pending work and retry only after the indicated delay.` |
-| `reauth_required` | `agent_spec` | `The sign-in expired. Run dot_bridge doctor and sign in again.` |
+| `reauth_required` | `agent_spec` | `The sign-in was revoked. Run dot_bridge doctor on this profile's computer for the command.` |
 | `recovering` | `agent_spec` | `Observe recovery with the generation-pinned wait call, then check permitted actions.` |
 | `refresh_app_server_exited` | `auth` | `Inspect the redacted cause and operation status before retrying.` |
 | `refresh_busy` | `auth` | `Check pending work and retry only after the indicated delay.` |

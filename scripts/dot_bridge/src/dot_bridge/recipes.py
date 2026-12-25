@@ -83,6 +83,7 @@ OWNERS = {
             "backups": "backups list",
             "backups list": "backups list",
             "backups prune": "backups prune --dry-run",
+            "renew-sign-in": "renew-sign-in --profile demo",
             "delegate": "delegate review",
             "profiles": "profiles",
             "watch-codex": "watch-codex events.jsonl --once",
@@ -241,6 +242,8 @@ OWNERS = {
             "cloudenv show": "cloudenv show",
             "cloudenv pool": "cloudenv pool --help",
             "cloudenv pool add": "cloudenv pool add 1",
+            "cloudenv pool update": "cloudenv pool update --dry-run",
+            "cloudenv delete": "cloudenv delete 'dot-bridge vm-pool 2' --dry-run",
             "cloudenv create": "cloudenv create",
             "cloudenv update": "cloudenv update",
             "cloudenv build": "cloudenv build",
@@ -370,7 +373,8 @@ Ask for `agent_spawn(name="review", prompt="Print the hostname", environment="ma
 Use Dot credits. Check the route. Wait for the first turn.
 
 The first container Dot worker creates the private configuration `dot-bridge cloud worker` at the service.
-It stays there. Only the web page of the service can delete it. The receipt says so in `creates_configuration`.
+It stays there until you delete it with `dot_bridge cloudenv delete NAME`.
+The receipt says so in `creates_configuration`.
 
 {fact:agents.readiness_rule}
 
@@ -405,6 +409,16 @@ Check Docker storage with `dot_bridge env info --worker HANDLE --docker`.
 
 For direct commands, try `dot_bridge env start --draft`. A draft slot may be free.
 Use `dot_bridge cloudenv pool add 1` only if you want another configuration. It stays until you delete it.
+
+`dot_bridge cloudenv pool update --dry-run` shows which numbered configurations have an older setup.
+Without `--dry-run` it updates them one after the other, 80 to 140 seconds each.
+Press Ctrl+C to stop. Run it again to go on.
+
+Without a name it takes every numbered one with an older setup and no draft. It names them and asks first.
+Releases before this one cannot use an updated configuration.
+
+`dot_bridge cloudenv delete NAME` deletes a configuration for good and asks first.
+One with a draft, a lease or a selection stays. Then the command deletes none.
 
 A worker can keep its container for follow-ups.
 A batch assignment can release its container once the bridge verifies its outputs.
@@ -526,6 +540,9 @@ Create an isolated profile with `cg_profile add demo`. Preview `cg_profile launc
 The preview masks argument and environment values. Launch, sign in and run `cg_profile setup demo`.
 Verify paths and running instances. Shared homes share account state.
 
+Without the desktop app, sign in with `cg_profile login demo`.
+Start programs with `cg_profile run demo -- codex --version`.
+Run `cg_profile check` on a schedule. After exit code 3, run the command in the message.
 
 Check `cg_profile backend demo status` before a switch. Dot mode uses the managed gateway.
 The codex selection uses Codex credits. A switch can restart the desktop app.
@@ -619,6 +636,10 @@ Keep the dot_bridge provider. Resend complete history only when requested for mi
 Check x-dot-bridge-hedged and analytics grouped by account, pool, surface or client.
 
 Set --idle-refresh-days only on authorized homes. Use --no-idle-refresh to disable it.
+
+The bridge renews a sign-in on the last day of its access token, beside the command that uses the profile.
+To renew one profile earlier, run `dot_bridge renew-sign-in --profile demo`. Running work goes on.
+It shows the end of the old access token and of the new one. After exit code 3, sign in again.
 
 Use `dot_bridge doctor --wire-test --json` to test installed clients offline.
 Run `dot_bridge serve --force-plane echo --port 0 --token-file FILE` with dedicated local credentials.

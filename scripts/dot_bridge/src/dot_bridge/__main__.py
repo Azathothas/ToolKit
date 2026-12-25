@@ -7,6 +7,7 @@ in model output ends the process with UnicodeEncodeError.
 SPDX-License-Identifier: 0BSD
 """
 
+import json
 import os
 import sys
 
@@ -41,9 +42,14 @@ def cg_profile() -> int:
     from .distribution import resource
     from .install_mcp import launcher_command
 
-    command = ["pwsh", "-NoProfile", "-File", str(resource("cg_profile.ps1")), *sys.argv[1:]]
+    args, extra = sys.argv[1:], {"CG_PROFILE_BRIDGE": launcher_command()}
+    if "--" in args:
+        # pwsh -File refuses "--" and reads the dashes behind it as its own parameters.
+        at = args.index("--")
+        args, extra["CG_PROFILE_RUN"] = args[:at], json.dumps(args[at + 1 :])
+    command = ["pwsh", "-NoProfile", "-File", str(resource("cg_profile.ps1")), *args]
     try:
-        return subprocess.call(command, env=dict(bridge_env.copy(), CG_PROFILE_BRIDGE=launcher_command()))
+        return subprocess.call(command, env=dict(bridge_env.copy(), **extra))
     except FileNotFoundError:
         print("Install PowerShell 7.5+ and put pwsh on PATH.", file=sys.stderr)
         return 2

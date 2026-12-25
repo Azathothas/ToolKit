@@ -29,6 +29,7 @@ UPLOAD = 256 << 10  # So much without an answer is an upload to a machine that s
 LOOK_S = 1
 # Closed without a word about a fault: normal, or a frame without a code.
 DONE = (1000, 1005)
+FINISH_S = 1  # So soon after the other side ssh ends too, if it was at its end.
 
 
 class Unreachable(ConnectionError):
@@ -186,7 +187,9 @@ class PortalSocket:
         received = self.ws.protocol.close_rcvd
         if received is None:
             return "the connection to the portal broke"
-        return None if received.code in DONE else f"the portal ended the connection ({int(received.code)})"
+        if received.code in DONE:  # Also what the relay says to a client that it takes for dead.
+            return "the lease ended the connection before ssh did"
+        return f"the portal ended the connection ({int(received.code)})"
 
 
 def pump(ws, source, sink, chunk):
@@ -213,7 +216,7 @@ def pump(ws, source, sink, chunk):
             sink.write(data)
             sink.flush()
     except ConnectionClosed:
-        lost = None if finished.is_set() else ws.lost
+        lost = None if finished.wait(FINISH_S) else ws.lost
     except (OSError, ValueError):
         pass  # The SSH client is gone.
     finally:

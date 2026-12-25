@@ -158,7 +158,7 @@ def road(folder, address=NODE, tries=5):
 
 
 def route(argv, run, via="out", state=None, *, tailscale=False, previous=False, layered=False, closed=(), node=None):
-    """The route file. `previous` leaves out what the build before the current pin does not know; `layered` uses what
+    """The route file. `previous` leaves out what the first build, 952bd393, does not know; `layered` uses what
     only the builds after TRIAL_BUILDS know. The state folder of this guest is kept on its disk. `closed`: addresses
     that route.rules closes. `node`: the direct road into the tailnet."""
     parser = argparse.ArgumentParser(allow_abbrev=False)
@@ -263,8 +263,9 @@ def _scalar(value):
 
 
 def accepted(pins):
-    """The router builds a lease may run: the current pin, and the previous one of a snapshot baked before it."""
-    return {pins["PIN_PODNET"], pins.get("PIN_PODNET_PREVIOUS")} - {None}
+    """The router builds a lease may run: the current pin, and those before it for a snapshot that was baked earlier."""
+    older = ("PIN_PODNET_PREVIOUS", "PIN_PODNET_PACKAGED_V")
+    return {pins["PIN_PODNET"], *(value for name, value in pins.items() if name.startswith(older))}
 
 
 def prepare(run, argv, via, *, previous=False, waits=True, layered=False):
@@ -336,7 +337,7 @@ def main():
             run,
             sys.argv[1:],
             saved.get("via", "out"),
-            previous=digest != pins["PIN_PODNET"],
+            previous=digest.startswith(TRIAL_BUILDS[1]),
             # The installer of an older snapshot starts the guest a few seconds after the router, ready or not.
             waits=READY in (vm / "dot-bridge-guest").read_text(encoding="utf8"),
             layered=is_layered(digest),

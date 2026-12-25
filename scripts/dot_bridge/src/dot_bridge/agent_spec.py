@@ -270,7 +270,7 @@ ERROR_CODES: dict[str, str] = {
     "cancelled": "The turn stopped before completion. Call agent_list to check for pending work.",
     # service
     "auth_error": "Authentication failed. Run `dot_bridge doctor` and sign in again.",
-    "reauth_required": "The sign-in expired. Run `dot_bridge doctor` and sign in again.",
+    "reauth_required": "The sign-in was revoked. Run `dot_bridge doctor` on this profile's computer for the command.",
     "instructions_not_delivered": "The bridge could not encode developer instructions. Check the message wire map.",
     "instructions_unconfirmed": "Developer instruction delivery is unconfirmed. " + ADMISSION_CHECK,
     "update_config_unavailable": "The server refused the worker configuration (UpdateConfig). Retry; report "

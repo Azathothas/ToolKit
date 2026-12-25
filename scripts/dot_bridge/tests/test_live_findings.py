@@ -215,7 +215,7 @@ def test_managed_spawn_names_the_configuration_that_it_creates(first_use):
         ],
     ):
         assert f"creates the private configuration '{cloud.CONFIG_NAME}' on your account" in text
-        assert "stays" in text and "Only the web page" in text and "delete" in text
+        assert "stays" in text and "dot_bridge cloudenv delete" in text
     wait_ready(d, ["box"])
     assert bundle.service.names().count("CreateConfig") == 1
     # The configuration exists now.

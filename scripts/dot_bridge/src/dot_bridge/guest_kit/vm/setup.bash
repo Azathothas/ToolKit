@@ -53,6 +53,9 @@ give_keys() { local p; p=$(image_prefix); if [ -n "$p" ]; then gssh "$p-firstboo
 tailnet_unit() { local p; p=$(image_prefix); echo "${p:-podos-vm}-tailnet"; }
 # Linux 7.4 shares single directories (hostfs.NAME=DIR) and has most of our words as its defaults. The kernels of alt.pin are older.
 named_shares() { [ "$(engine)" != qemu ] && "$W"/bin/linux --help 2>/dev/null | grep -F 'hostfs.<name>=' >/dev/null; }
+# The kernels up to vm-20261225-dac5838 (mark b10c63f1) can panic while the network program takes no packets for half a second. vec=0 keeps
+# them from it, and costs speed (podos T-234).
+fragile_link() { ! named_shares || grep -qF '#1.b10c63f1' "$W"/bin/linux; }
 loopback=$(getent ahostsv4 localhost | awk 'NR==1 {print $1}')
 [[ $loopback == 127.* ]] || { echo "failed missing IPv4 loopback"; exit 1; }
 export loopback
@@ -449,13 +452,13 @@ network() {                                                         # starts the
     fi; sleep 0.05
   done; rm -f "$R"/podnet-trial
 }
-rejoin() {                                                          # PID: the network program ended under a guest that runs. It is started alone, and the guest connects its link again (trust.py)
+rejoin() {                                                          # PID: the network program ended under a guest that runs. It is started alone, and the guest connects its link again: the kernel itself, or an older one with trust.py
   [ "$(engine)" != qemu ] && { [ $((SECONDS - ${rejoined:--600})) -ge 60 ] || [ -e "$R"/router-asked ]; } || return 1      # one that dies again at once, or a guest that cannot follow: as before, both start again
   rm -f "$R"/router-asked                                           # guest_up.py ended it to give it other settings
   rejoined=$SECONDS; echo "$(date -u +%FT%TZ) the network program ended: it is started again, and the guest goes on"
   lives record "$W/ends/$(date -u +%Y%m%dT%H%M%SZ).txt" "the network program ended" || true
   network || return 1
-  ( umask 022; echo "$(date +%s) $(cat "$R"/passt.pid)" > "$W"/seed/router.new ); mv "$W"/seed/router.new "$W"/seed/router      # the guest looks at it each second
+  ( umask 022; echo "$(date +%s) $(cat "$R"/passt.pid)" > "$W"/seed/router.new ); mv "$W"/seed/router.new "$W"/seed/router      # a guest with an older kernel looks at it each second
   until answers; do [ -d "/proc/$1" ] && [ ! -e "$R"/stop ] && [ $((SECONDS - rejoined)) -lt "$JOIN" ] || return 1; sleep "$LOOK"; done
   echo "$(date -u +%FT%TZ) the guest has its network again after $((SECONDS - rejoined)) s"
 }
@@ -482,10 +485,8 @@ machine() {                                                         # one life o
       [ -n "$old" ] || words=("rootflags=barrier=$(barrier)")       # the rest is what this kernel and an image of version 2 do by themselves
       for d in seed content drive; do [ ! -d "$W"/share/$d ] || words+=("hostfs.$d=$(realpath "$W"/share/$d)"); done      # a share is a full path without a link in it
     else words+=("hostfs=$W/share"); tunables=GLIBC_TUNABLES=glibc.pthread.rseq=0; fi
-    # vec=0: in every kernel up to vm-20261225 the guest can panic while the network program takes no packets for half a second (podos T-234).
-    # Leave it out with the next vm release, announced for 2026-12-26.
     ( echo $a > /proc/$BASHPID/oom_score_adj || true; cores; user env -i PATH=/usr/bin:/bin TMPDIR="$R"/mem HOME="$R" $tunables "$W"/bin/linux "mem=$(conf mem)" "seccomp=$(if [ "$e" = one ]; then echo off; else echo on; fi)" "ncpus=$(if [ "$e" = one ]; then echo 1; else conf cpus; fi)" "ubd0=$W/root.ext4" rw \
-      "uml_dir=$R" umid=uml con0=null,fd:1 con=null "vec0:transport=bess,dst=$R/net.sock,mac=5a:94:ef:e4:0c:ee,mtu=$(conf mtu),vec=0" hostfs_owner=1000 um.oom_score_adj=100 "${words[@]}" $(tasks | sed s/^/sysctl.kernel.threads-max=/) $(conf extra) ) > >(scrub_console >> "$R"/console) 2>&1 < /dev/null &
+      "uml_dir=$R" umid=uml con0=null,fd:1 con=null "vec0:transport=bess,dst=$R/net.sock,mac=5a:94:ef:e4:0c:ee,mtu=$(conf mtu)$(! fragile_link || echo ,vec=0)" hostfs_owner=1000 um.oom_score_adj=100 "${words[@]}" $(tasks | sed s/^/sysctl.kernel.threads-max=/) $(conf extra) ) > >(scrub_console >> "$R"/console) 2>&1 < /dev/null &
   fi
   echo $! > "$R"/linux.pid
   local p; p=$(cat "$R"/linux.pid)

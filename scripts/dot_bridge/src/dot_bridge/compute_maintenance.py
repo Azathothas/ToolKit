@@ -17,6 +17,7 @@ from filelock import FileLock, Timeout
 
 from .auth import AuthManager
 from .compute_record import clock_text, describe
+from .diagnostic_state import auth_stamp, revoked_sign_in
 from .env_access import RECHECK_S, Environments
 from .errors import BridgeError
 from .upstream import current_deadline, own_deadline, request_deadline
@@ -129,6 +130,7 @@ class Visits:
     def __init__(self, manager):
         self.manager = manager
         self.threads, self.started, self.due, self.failures = {}, {}, {}, {}
+        self.signed_out = {}  # Leases that wait for a new sign-in: the auth.json that the service refused.
 
     def leases(self):
         from .compute_draft import other_build
@@ -143,6 +145,10 @@ class Visits:
         """Start every visit that is due. False: no lease is left."""
         leases = self.leases()
         now = time.time()
+        for worker, refused in tuple(self.signed_out.items()):
+            if auth_stamp(self.manager().home) != refused:
+                del self.signed_out[worker]
+                self.due.pop(worker, None)
         for worker, row in leases.items():
             thread = self.threads.get(worker)
             if thread is not None and thread.is_alive():
@@ -163,7 +169,7 @@ class Visits:
             self.threads[worker].start()
         for worker in set(self.threads) - set(leases):
             if not self.threads[worker].is_alive():
-                for record in (self.threads, self.started, self.due, self.failures):
+                for record in (self.threads, self.started, self.due, self.failures, self.signed_out):
                     record.pop(worker, None)
         return bool(leases) or any(t.is_alive() for t in self.threads.values())
 
@@ -173,6 +179,7 @@ class Visits:
 
         manager = self.manager()
         failed, waiting = None, False
+        sign_in = auth_stamp(manager.home)
         try:
             try:
                 with request_deadline(time.monotonic() + RENEW_BUDGET_S):
@@ -194,6 +201,15 @@ class Visits:
             self.failures.pop(worker, None)
             self.due.pop(worker, None)
             return
+        if failed["reason"] == "reauth_required":
+            if mark := revoked_sign_in(manager.home, asking=True):
+                failed["since"] = mark.get("since")
+            note(manager, worker, failed=failed)
+            # Only a new sign-in helps, and `look` sees it at once. The long pause is for a refusal that ends by itself.
+            self.failures[worker] = 1
+            self.signed_out[worker] = sign_in
+            self.due[worker] = time.time() + BACKOFF_S
+            return
         note(manager, worker, failed=failed)
         if waiting:
             # The outputs are copied as soon as the container is back. That wait has its own end (has_ended).
@@ -209,8 +225,11 @@ class Visits:
     def reason(exc):
         from .compute_errors import stderr_detail
 
-        text = stderr_detail(str(exc))[:200] if isinstance(exc, BridgeError) else type(exc).__name__
-        return dict(at=time.time(), reason=getattr(exc, "code", type(exc).__name__), detail=text)
+        code = getattr(exc, "code", type(exc).__name__)
+        # The command at the end of a sign-in message has the path of the profile.
+        limit = 400 if code == "reauth_required" else 200
+        text = stderr_detail(str(exc))[:limit] if isinstance(exc, BridgeError) else type(exc).__name__
+        return dict(at=time.time(), reason=code, detail=text)
 
 
 def problem_text(timer):
@@ -222,6 +241,8 @@ def problem_text(timer):
     last = max(entries, key=lambda e: e["at"])
     if last.get("holder"):
         return f"skipped at {clock_text(last['at'])}, busy with: {last['holder']}"
+    if last.get("since"):
+        return f"signed out since {last['since']}, goes on by itself after a new sign-in: {last.get('detail')}"
     return f"failed at {clock_text(last['at'])}: {last.get('detail') or last.get('reason')}"
 
 

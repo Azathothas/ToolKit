@@ -17,7 +17,6 @@ from dot_bridge import compute_guest as guest
 from dot_bridge import compute_guest_tailnet as tailnet
 from dot_bridge import compute_lifecycle as lifecycle
 from dot_bridge import compute_session as session
-from dot_bridge.errors import BridgeError
 from dot_bridge.guest_kit import guest_up, trust
 
 LINUX = pytest.mark.skipif(not sys.platform.startswith("linux") or not shutil.which("bash"), reason="Linux shell")
@@ -83,9 +82,34 @@ def test_the_guest_connects_its_link_again_once_for_each_new_router(link):
     assert link.calls.read_text().count("down") == 2 and link.running.poll() is None
 
 
+OLD, NEW = ("7.3.7-podos", "#1-e426d0d6 SMP"), ("7.4.0-podos", "#1.646fc802 SMP")
+
+
+@pytest.mark.parametrize(
+    "release, version, alone",
+    [(*OLD, False), ("7.4.0-podos", "#1.b10c63f1 SMP", False), (*NEW, True), ("7.10.2-podos", "#1", True)],
+)
+def test_the_kernel_says_whether_it_connects_its_link_by_itself(release, version, alone):
+    assert trust.rejoins(release, version) is alone
+
+
+@pytest.mark.parametrize("there", [True, False])
+def test_a_guest_with_the_repaired_kernel_needs_no_program_for_its_link(monkeypatch, tmp_path, there):
+    ran, real = [], trust.Path
+    monkeypatch.setattr(trust.os, "uname", lambda: SimpleNamespace(release=NEW[0], version=NEW[1]), raising=False)
+    monkeypatch.setattr(trust, "install", lambda *a: pytest.fail("installed"))
+    monkeypatch.setattr(trust.subprocess, "run", lambda argv, **kw: ran.append(argv[1]))
+    monkeypatch.setattr(trust, "Path", lambda path: real(tmp_path / real(path).name))
+    for name in ("dot-bridge-link", "dot-bridge-link.service") if there else ():
+        (tmp_path / name).write_text("of the kernel before")
+    trust.follow_router("inproc")
+    assert ran == (["disable", "daemon-reload"] if there else []) and not list(tmp_path.iterdir())
+
+
 @pytest.mark.parametrize("engine, changed", [("inproc", True), ("inproc", False), ("qemu", True)])
 def test_the_link_program_is_enabled_once_and_then_belongs_to_the_user(monkeypatch, engine, changed):
     ran, written = [], {}
+    monkeypatch.setattr(trust.os, "uname", lambda: SimpleNamespace(release=OLD[0], version=OLD[1]), raising=False)
     monkeypatch.setattr(trust, "install", lambda path, data: written.update({path.name: data}) or changed)
     monkeypatch.setattr(trust.subprocess, "run", lambda argv, **kw: ran.append(argv[1]))
     trust.follow_router(engine)

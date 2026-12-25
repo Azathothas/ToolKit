@@ -352,10 +352,11 @@ def test_the_previous_router_and_installer_get_only_what_they_know(tmp_path, old
     assert not (tmp_path / "podnet-wait").exists()
 
 
-def test_both_pins_are_accepted_and_nothing_else():
+def test_every_router_pin_is_accepted_and_nothing_else():
     pins = verify.read_pins()
-    both = {pins["PIN_PODNET"], pins["PIN_PODNET_PREVIOUS"]}
-    assert podnet.accepted(pins) == verify.accepted(pins, "PODNET") == both == endpoint.router_digests(pins)
+    every = {value for name, value in pins.items() if name.startswith("PIN_PODNET")}
+    assert podnet.accepted(pins) == verify.accepted(pins, "PODNET") == every == endpoint.router_digests(pins)
+    assert every >= {pins["PIN_PODNET"], pins["PIN_PODNET_PREVIOUS"]}
     known = guest.known_digests({})
     assert "96ed0c6f9e5355d4c74ede4e26dbd521fe7355e0588853e6d8fab1877f7b2fd0" in known["pins.env"]  # PinnedSha256
     # The same file with only the router pin moved by hand to beta.29, on machines that run now.

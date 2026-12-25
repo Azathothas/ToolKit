@@ -330,12 +330,12 @@ def router_message():
 
 
 def kernel_arguments():
-    """Words for a kernel that is older than the pin: a container that was baked before still starts its guest with it.
+    """Words for a kernel that is older than every pin: a container that was baked before still starts its guest.
     That kernel patches system calls in the programs of the guest, and damages static musl programs after a signal
     handler returned (PodUtils/podnet#1029)."""
     words = (line.split() for line in (INBOX / "kit.pin").read_text().splitlines())
     kernel = next((row[1] for row in words if row[:1] == ["file=linux"]), None)
-    return "" if kernel == verify.read_pins()["PIN_LINUX"] else "uml_patch=0"
+    return "" if kernel in verify.accepted(verify.read_pins(), "LINUX") else "uml_patch=0"
 
 
 def seed_ca(config):

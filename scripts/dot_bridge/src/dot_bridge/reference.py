@@ -1,9 +1,19 @@
 # SPDX-License-Identifier: 0BSD
 """Reviewed integration points outside argparse and MCP."""
 
+import re
+from pathlib import Path
+
 from . import wire
 from .agent_spec import DEFAULT_MODEL
 from .result_files import CAPTURE_MULTI_KIB, CAPTURE_SINGLE_KIB
+
+# The router of a guest, as the pins of the kit name it: the build, its release, and the build before it.
+PODNET = re.search(
+    r"^podnet=(\w{8}).*/download/([^/]+)/.*^podnet-previous=(\w{8})",
+    (Path(__file__).with_name("guest_kit") / "vm/kit.pin").read_text(encoding="utf-8"),
+    re.M | re.S,
+).groups()
 
 MUTATION_POLICY = (
     "The full set lists `env_start` and `env_stop` even when the server blocks mutations. "
@@ -231,7 +241,8 @@ Repeat with the displayed `--confirm CODE` to remove that list. A change to a ca
 Use `post-install --no-agents-md` or `setup-profile --no-agents-md` to remove the managed block and remember the choice.
 Resolve conflicts separately if you edited the block. The skills remain installed.
 
-After sign-in, `post-install` can offer a recognized cloud update. Review custom changes manually.
+After sign-in, `post-install` can offer a cloud update. The setup of an older release works without it.
+Review custom changes manually.
 For a guarded update use `dot_bridge cloudenv update --if-release REVISION`.
 Use the `upgrade_revision` from `cloudenv verify --json`. Verify again if the configuration changes.
 
@@ -863,7 +874,8 @@ def manual_prose(text):
             "content, run `dot_bridge cloudenv update` once and retry. The update takes the profile lock and"
             " publishes a snapshot using the single container slot.",
             "An unavailable explicit selection blocks admission. The implicit default can fall back to the "
-            "base image. Check `source` and `fallback`. For stale content, run `dot_bridge cloudenv update`."
+            "base image. Check `source` and `fallback`. The setup of any earlier release is usable. For a setup of an "
+            "unknown version, run `dot_bridge cloudenv update`."
             " The snapshot build uses the configuration's draft slot. Verify the snapshot before retrying.",
         ),
         (
@@ -1366,6 +1378,7 @@ OUTBOUND = [
     ("GET", "codex-cloud-backend.chatgpt.com/v1/environment-configs/{id}/vpn", "cloud_vpn.py"),
     ("POST", "codex-cloud-backend.chatgpt.com/v1/environment-configs/{id}/vpn", "cloud_vpn.py"),
     ("PATCH", "codex-cloud-backend.chatgpt.com/v1/environment-configs/{id}/drafts/{id}", "cloud_vpn.py"),
+    ("DELETE", "codex-cloud-backend.chatgpt.com/v1/environment-configs/{id}", "cloud_slots.py"),
     ("POST", "api.tailscale.com/api/v2/oauth/token", "tailnet_worker.py"),
     ("GET", "api.tailscale.com/api/v2/tailnet/-/acl", "tailnet_worker.py"),
     ("POST", "api.tailscale.com/api/v2/tailnet/-/acl/validate", "tailnet_worker.py"),
@@ -2098,7 +2111,8 @@ of the profile holds is refused with that lease.
 
 Each configuration holds one lease. Without `--config` a start takes the first configuration of the profile without
 one: `dot-bridge compute`, then `dot-bridge compute 2` and so on. If none is free, `--add-configuration` creates one
-more and prepares its image. The bridge cannot delete a configuration, so it never adds one without this option.
+more and prepares its image. A configuration stays until you delete it, so the bridge never adds one without this
+option.
 
 A fault of the moment, such as a server error, a lost connection, WinError 10035 or a partial list of computers, is
 repeated on the same lease. Bridge limits (fixed): 5 tries of one step within about 30 seconds, 3 of the checks. The
@@ -2208,8 +2222,8 @@ certificate fingerprint with `--ca-sha256 HEX` on first boot.
 The container needs Linux cgroup v2, taskset, Python 3.11+, OpenSSH and bubblewrap. The namespace gives the
 installer its own PID table and maps temporary files into the lease.
 
-UML defaults to podnet `unix-eth:` with v0.4.0-beta.29 (`b59eb445`) and `via: out`, the host proxy with the guest CA.
-A snapshot baked with the previous build `952bd393` still works.
+UML defaults to podnet `unix-eth:` with PODNET_TAG (`PODNET_BUILD`) and `via: out`, the host proxy with the guest CA.
+A snapshot baked with the previous build `PODNET_BEFORE` still works.
 
 Under `via: out` a guest that is to join a tailnet
 gets a WARP session for Tailscale's names and for connections to bare addresses, because the proxy refuses them. Stock
@@ -2227,9 +2241,10 @@ podnet carries WARP through its relay. A state directory of its own keeps the WA
 the WARP route fails to start or loses egress, the guest moves to `via: out`, then to passt. Startup or egress failure
 of `via: out` selects passt automatically.
 
-When the router ends, its supervisor starts it again alone. A small service in the guest, dot-bridge-link, connects
-the network link to it, and programs in the guest go on. Connections through the router end. If the guest has no
-network after 60 s, or the router ends again within 60 s, the guest and the router both start again.
+When the router ends, its supervisor starts it again alone. The guest connects its network link to it by itself, and
+programs in the guest go on. Connections through the router end. If the guest has no network after 60 s, or the router
+ends again within 60 s, the guest and the router both start again. In a guest with an older kernel a small service,
+dot-bridge-link, connects the link.
 
 The guest-up reply lists each skipped route and its cause under `fallback`. Use `--net passt` to select passt
 directly or `--plain` for the container. The default persistent enrollment requires a configured OAuth file and a
@@ -2401,6 +2416,9 @@ check in the user's scheduler: a scheduled task on Windows, a systemd user timer
 runs at each sign-in and every 5 minutes, opens no window and needs no administrator. The end of the last lease removes
 it. After a move of the installation status says `outdated`, and the next `compute up` registers it again.
 
+If the sign-in was revoked, the timer asks again every 5 minutes. It goes on at once after a new sign-in, without a
+command. Until then `compute ls` and `compute status` say since when it waits.
+
 `dot_bridge compute autostart status` shows the registration. `compute autostart disable` and
 `compute up --no-autostart` turn it off for good for the profile, and `compute autostart enable` allows it again. MCP
 tools never register it.
@@ -2466,7 +2484,9 @@ For a background job in the guest use `setsid sh job.sh </dev/null >job.log 2>&1
 
 Always run `dot_bridge env stop --worker HANDLE` in cleanup and verify termination. Retry cleanup_pending.
 
-"""
+""".replace("PODNET_TAG", PODNET[1])
+    .replace("PODNET_BUILD", PODNET[0])
+    .replace("PODNET_BEFORE", PODNET[2])
     + MUTATION_POLICY
     + """
 
@@ -2511,17 +2531,7 @@ Plan for persistent configurations. Stop their machines before removal.
 Contention never adds configurations automatically.
 
 Numbered worker configurations are named 'dot-bridge vm-pool N'. Each adds a draft slot.
-`env start --draft` takes 'dot-bridge cloud worker', or a numbered one that this profile made or selected. The others
-of the account can belong to machines of other people. Only `env start --draft --config-name NAME` takes one of them.
-Provisioning reports tool availability for pip, pytest,
-cmake, node and uv as booleans.
-
-Use expect_input on a spawn or assignment to request a first-turn question. Answer via agent_send.
-For managed questions, spawn workers separately. A managed batch with multiple assignments rejects expect_input.
-Ordinary text never triggers a control action. Workspace execution requires a dynamic tool call.
-
-Use single-link rooted inputs. Verify legacy ownership before adoption. Check registry_incomplete on list and wait:
-it means some worker records could not be read, registry_note counts them, and the files are kept for recovery.
+`env start --draft` takes any free worker configuration, numbered ones included. `--config-name NAME` takes that one.
 The bridge silently skips records without an owner principal and records owned by another principal.
 For check_delivery, inspect the original submission before retrying. Fleet keeps unresolved briefs and reports
 teardown_error when cleanup fails.

@@ -209,10 +209,14 @@ KERNEL_LINE = STANDINS.replace('exec "$W"/bin/linux 300', 'printf "%s\\n" "$@" >
 
 
 @pytest.mark.parametrize("disk", ["", "colab"], ids=["a new disk", "a disk of before"])
-@pytest.mark.parametrize("kernel", ["7.4", "older"])
+@pytest.mark.parametrize("kernel", ["7.4", "7.4 of dac5838", "older"])
 def test_the_kernel_gets_the_words_that_it_and_the_disk_know(vm, kernel, disk):
     """A machine keeps its disk when its kernel moves on, and the kernels for a refusing host are older ones."""
     (vm / "conf").write_text((vm / "conf").read_text().replace("extra=", "extra=uml_patch=0"))
+    if kernel != "7.4":
+        with (vm / "bin/linux").open("a") as file:
+            file.write("# " + ("#1.b10c63f1" if "of" in kernel else "") + "\n")
+    fragile, kernel = kernel != "7.4", kernel[:3] if kernel != "older" else kernel
     body = f"""
 named_shares() {{ {"true" if kernel == "7.4" else "false"}; }}; image_prefix() {{ {f"echo {disk}" if disk else ":"}; }}
 mkdir -p "$W"/share/drive "$W"/share/content; seeded; machine || true
@@ -224,7 +228,7 @@ mkdir -p "$W"/share/drive "$W"/share/content; seeded; machine || true
     named = {f"hostfs.{name}={share}/{name}" for name in ("seed", "content", "drive")}
     before = {"root=/dev/ubda", "sysctl.net.ipv4.ip_forward=1", "sysctl.vm.dirty_bytes=209715200"}
     assert "uml_patch=0" in words and not any(w.startswith("shmem_enabled") for w in words)
-    assert next(w for w in words if w.startswith("vec0:")).endswith(",vec=0")
+    assert next(w for w in words if w.startswith("vec0:")).endswith(",vec=0") is fragile
     assert named <= set(words) if kernel == "7.4" else f"hostfs={vm}/share" in words and not named & set(words)
     assert ("GLIBC_TUNABLES=glibc.pthread.rseq=0" in words) is (kernel == "older")
     assert before <= set(words) if disk or kernel == "older" else not before & set(words)

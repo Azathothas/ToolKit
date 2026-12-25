@@ -42,8 +42,8 @@ def renew(before=0.0):
     body = json.dumps({"key": doc["tokens"]["refresh_token"], "who": sys.argv[1]}).encode()
     try:
         new = json.loads(urllib.request.urlopen(urllib.request.Request(url, body), timeout=45).read())
-    except urllib.error.HTTPError:
-        return
+    except urllib.error.HTTPError as exc:
+        return "refused" if exc.code == 401 else "down"
     with FileLock(str(home / "auth.lock")):
         doc["tokens"].update(new)
         doc["last_refresh"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -61,10 +61,12 @@ else:
         if message.get("id") == 1:
             print(json.dumps({"id": 1, "result": {}}), flush=True)
         if message.get("id") == 2:
-            renew()
-            bad = os.environ.get("TEST_BAD_ANSWER")
+            said = renew()
+            # Measured with the official program: no account after a refusal, an error if the service is down.
+            bad = os.environ.get("TEST_BAD_ANSWER") or said == "down"
+            account = None if said == "refused" else {"type": "x"}
             print(json.dumps({"id": 2, "error": {"code": 1}} if bad else
-                             {"id": 2, "result": {"account": {"type": "x"}}}), flush=True)
+                             {"id": 2, "result": {"account": account}}), flush=True)
 """
 
 CALLER = """
@@ -75,9 +77,17 @@ sys.path.insert(0, src)
 from dot_bridge import auth
 from dot_bridge.runtime_env import CodexCandidate
 from dot_bridge.upstream import request_deadline
-real = auth.run_app_server_rpc
-auth.run_app_server_rpc = lambda argv, **kw: real([sys.executable, program, "app-server"], **kw)
-auth.codex_candidates = lambda *a: [CodexCandidate(name, "path") for name in ("one", "two")]
+from dot_bridge import renewal
+if cfg.get("early_look") is not None:
+    auth.EARLY_LOOK_SECONDS = cfg["early_look"]
+renewal.ends_with_us = lambda: bool(cfg.get("container"))
+renewal.SERVER_SECONDS = cfg.get("server_seconds", renewal.SERVER_SECONDS)
+if not cfg.get("own_process"):  # Then nothing here is replaced: another process has to find the program.
+    real = auth.run_app_server_rpc
+    auth.run_app_server_rpc = lambda argv, **kw: real([sys.executable, program, "app-server"], **kw)
+    auth.codex_candidates = lambda *a: [CodexCandidate(name, "path") for name in ("one", "two")]
+    renewal.held_by_job = lambda: False
+    renewal.official_program_runs = lambda: bool(cfg.get("official"))
 if cfg.get("gateway"):
     from dot_bridge.http_server import HttpGatewayConfig, create_http_server, parse_token_specs
     from dot_bridge.mcp_stdio import McpDispatcher
@@ -88,14 +98,22 @@ if cfg.get("gateway"):
     server = create_http_server(tools, HttpGatewayConfig(port=0, principals=people))
     print(server.server_address[1], flush=True)
     server.serve_forever()
-manager = auth.AuthManager(home, app_server_timeout=cfg.get("limit", 30), desktop_wait_seconds=cfg.get("wait", 0.1))
+manager = auth.AuthManager(
+    home,
+    codex_bin=cfg.get("bin"),
+    app_server_timeout=cfg.get("limit", 30),
+    desktop_wait_seconds=cfg.get("wait", 0.1),
+)
 time.sleep(max(0, cfg.get("at", 0) - time.time()))
 for _ in range(cfg.get("times", 1)):
+    began = time.monotonic()
     try:
         with request_deadline(time.monotonic() + cfg.get("budget", 100)):
             used = auth.load_auth_file(home).access_token
             got = manager.refresh(previous_access_token=used) if cfg.get("refused") else manager.read()
         print("ok", got.refresh_token, flush=True)
+        if cfg.get("report_time"):
+            print(f"{time.monotonic() - began:.2f}", flush=True)
     except Exception as exc:
         print(getattr(exc, "code", type(exc).__name__), flush=True)
 """
@@ -108,6 +126,7 @@ class Tokens(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", 0), Answer)
         self.url = f"http://127.0.0.1:{self.server_port}"
         self.lock, self.n, self.used, self.reused, self.delay = threading.Lock(), 0, set(), None, 0.0
+        self.down = False
 
 
 class Answer(BaseHTTPRequestHandler):
@@ -116,6 +135,8 @@ class Answer(BaseHTTPRequestHandler):
         server = self.server
         if "key" not in body:
             return self.say(200, {"models": [], "data": []})
+        if server.down:
+            return self.say(503, {})
         with server.lock:
             if server.reused or body["key"] in server.used:
                 server.reused = server.reused or (body["key"], body["who"])
@@ -153,6 +174,17 @@ class Case:
         (root / "caller.py").write_text(CALLER)
         self.env = {**os.environ, "TEST_TOKENS": tokens.url, "CODEX_HOME": str(self.home)}
         self.env["CG_PROFILES_CONFIG"] = str(root / "none.json")
+        if os.name == "nt":
+            self.env["LOCALAPPDATA"] = str(root / "local")
+        # Should a real program ever start here, it reaches only this service, and no proxy lets it out.
+        self.env["CODEX_REFRESH_TOKEN_URL_OVERRIDE"] = tokens.url
+        for name in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"):
+            self.env[name] = "http://127.0.0.1:9"
+        self.env["NO_PROXY"] = "127.0.0.1"
+        self.bin = root / ("codex.cmd" if os.name == "nt" else "codex")
+        shell = '@"{}" "{}" %*\n' if os.name == "nt" else '#!/bin/sh\nexec "{}" "{}" "$@"\n'
+        self.bin.write_text(shell.format(sys.executable, root / "program.py"))
+        self.bin.chmod(0o700)
 
     def key(self, left):
         """A key that was issued days ago and has `left` seconds to go."""
@@ -185,6 +217,7 @@ class Case:
         )
 
     def app(self, at):
+        """The official app. It acts at a given time."""
         return self.start("program.py", "the-app", str(at))
 
     def stored(self):
@@ -204,8 +237,53 @@ def aged(iat, exp):
     return ".".join((head, base64.urlsafe_b64encode(json.dumps(claims).encode()).rstrip(b"=").decode(), end))
 
 
+class closing_job:
+    """A Windows job that no program can leave and that ends all of them when it closes."""
+
+    def __init__(self):
+        import ctypes
+        from ctypes import wintypes
+
+        class Limits(ctypes.Structure):
+            _fields_ = [
+                ("times", ctypes.c_int64 * 2),
+                ("flags", wintypes.DWORD),
+                ("sizes", ctypes.c_size_t * 2),
+                ("processes", wintypes.DWORD),
+                ("affinity", ctypes.c_size_t),
+                ("classes", wintypes.DWORD * 2),
+                ("counters", ctypes.c_uint64 * 6),
+                ("memory", ctypes.c_size_t * 4),
+            ]
+
+        self.kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        self.kernel.CreateJobObjectW.restype = ctypes.c_void_p
+        self.handle = ctypes.c_void_p(self.kernel.CreateJobObjectW(None, None))
+        limits = Limits(flags=0x2000)
+        done = self.kernel.SetInformationJobObject(self.handle, 9, ctypes.byref(limits), ctypes.sizeof(limits))
+        assert done, ctypes.get_last_error()
+
+    def take(self, suspended):
+        import ctypes
+
+        process = ctypes.c_void_p(int(suspended._handle))
+        assert self.kernel.AssignProcessToJobObject(self.handle, process), ctypes.get_last_error()
+        ctypes.WinDLL("ntdll").NtResumeProcess(process)
+
+    def close(self):
+        self.kernel.CloseHandle(self.handle)
+
+
 def words(*children):
     return [child.communicate(timeout=60)[0].split("\n")[:-1] for child in children]
+
+
+def settle(case, renewals, seconds=25):
+    """An early renewal runs beside everything. Wait for its key."""
+    end = time.monotonic() + seconds
+    while time.monotonic() < end and not (case.tokens.n >= renewals and case.stored() == f"rt_{renewals}"):
+        time.sleep(0.1)
+    time.sleep(1)
 
 
 @pytest.fixture
@@ -228,10 +306,10 @@ def test_a_slow_answer_is_waited_for_and_no_second_program_asks(case):
 
 
 def test_the_budget_of_a_caller_ends_its_wait_and_not_the_renewal(case):
-    case.key(-10).tokens.delay = 7.0
+    case.key(-10).tokens.delay = 14.0
     first = case.caller(budget=1.5)
     started = time.monotonic()
-    assert first.stdout.readline().strip() != "ok rt_1" and time.monotonic() - started < 6
+    assert first.stdout.readline().strip() != "ok rt_1" and time.monotonic() - started < 13
     # The next process waits for the open renewal and takes its result.
     assert words(case.caller()) == [["ok rt_1"]]
     case.used_once(1)
@@ -257,6 +335,21 @@ def test_the_end_of_the_whole_process_tree_does_not_lose_the_new_key(case):
             pass
     assert words(case.caller()) == [["ok rt_1"]]
     case.used_once(1)
+
+
+def test_a_renewal_without_a_caller_is_in_the_report(case):
+    case.key(-10).tokens.delay = 2.0
+    first = case.caller()
+    while not case.tokens.n and first.poll() is None:
+        time.sleep(0.05)
+    first.kill()
+    first.wait(10)
+    settle(case, 1)
+    report = auth.load_refresh_report(case.home)
+    assert (report["status"], report["strategy"], report["caller_ended"]) == ("ok", "app_server", True)
+    # A later renewal of another kind has its own report.
+    AuthManager(case.home)._report("failed", None, None, [])
+    assert "caller_ended" not in auth.load_refresh_report(case.home)
 
 
 def test_a_program_that_stores_the_key_and_answers_with_an_error_is_not_asked_again(case):
@@ -334,6 +427,7 @@ def test_a_key_that_still_counts_goes_to_one_program_only_and_the_silent_one_is_
         AuthManager(case.home, desktop_wait_seconds=0).refresh(previous_access_token=used)
     assert [name for name, _ in started] == ["one"]
     # A program that always hangs must not keep the user signed out until the key has run out.
+    monkeypatch.setattr(auth, "_EXPIRED_FAILURES", {})  # The same failure answers for 20 s.
     AuthManager(case.home, desktop_wait_seconds=0).refresh(previous_access_token=used)
     assert [name for name, _ in started] == ["one", "two"]
     case.used_once(1)
@@ -459,8 +553,3 @@ def test_a_damaged_record_blocks_nobody(case, text):
     (case.home / ".dot_bridge").mkdir(parents=True)
     (case.home / ".dot_bridge" / auth.OPEN_RENEWAL_NAME).write_text(text)
     assert AuthManager(case.home)._wait_for_open_renewal(None)
-
-
-def test_a_good_key_is_never_touched(case):
-    assert words(case.key(DAYS // 2).caller()) == [["ok rt_0"]]
-    assert case.tokens.n == 0

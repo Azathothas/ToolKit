@@ -1,0 +1,448 @@
+# SPDX-License-Identifier: 0BSD
+"""Numbered configurations: update their setup, delete them, name one for a draft. A stop is never lost (issue 192)."""
+
+import json
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from test_config_listing import FOREIGN, config
+from test_config_listing import isolate as isolate
+from test_draft_slot_refusal import Listed
+from test_fix22_g7 import Snapshot
+from test_fix22_g7 import snapshot as one_snapshot  # noqa: F401
+from test_fix34_h3b import invoke
+from test_fix34_h3b import services as services
+from test_setup_recipe import releases as releases
+from test_w3_c import FakeBackend
+
+from dot_bridge import cloud_slots as slots
+from dot_bridge import cloud_worker_env as cloud
+from dot_bridge import env_access as env
+from dot_bridge.container_lock import ContainerLock, compute_root
+from dot_bridge.errors import AsbRpcError, BridgeError, ValidationError
+
+POOL = "dot-bridge vm-pool"
+
+
+class Service(Snapshot):
+    """The service with several configurations. Each request goes to the one that it names."""
+
+    asb_url = "https://service.invalid/grpc"
+
+    def __init__(self, home, *configs):
+        super().__init__(home)
+        self.configs = [dict(cfg, version_revision=1) for cfg in configs]
+        self.addressed = None
+        self.gone = set()
+        self.fail = {}
+        self.deleted, self.answers = [], []
+        self._client = SimpleNamespace(request=self.rest)
+        self.auth.refresh = lambda **kw: None
+
+    def unary(self, method, request=None, **kw):
+        name = method.split("/")[-1]
+        self.addressed = (request or {}).get("environment_config_id") or self.addressed
+        if name == "ReadConfig":
+            self.calls.append((name, request))
+            return {"config": next(cfg for cfg in self.configs if cfg["id"] == self.addressed)}
+        if name == "ListConfigs":
+            return super().unary(method, request, **kw)
+        if failure := self.fail.pop((name, self.addressed), None):
+            raise failure
+        if name == "ReadEnvironmentStatuses":
+            self.phase = "deleted" if any(f'"{one}"' in json.dumps(request) for one in self.gone) else "running"
+        order = self.configs
+        target = next(cfg for cfg in order if cfg["id"] == self.addressed)
+        kept = {key: target[key] for key in ("id", "name")}
+        self.configs = [target, *(cfg for cfg in order if cfg is not target)]
+        try:
+            return super().unary(method, request, **kw)
+        finally:
+            target.update(kept)
+            self.configs = order
+
+    def _headers(self, accept):
+        return {}, "token"
+
+    def rest(self, verb, url, **kw):
+        self.deleted.append((verb, url.removeprefix("https://service.invalid")))
+        answer = self.answers.pop(0) if self.answers else 204
+        ident = url.rsplit("/", 1)[1]
+        if answer in (204, "lost", "gone"):
+            self.configs = [cfg for cfg in self.configs if cfg["id"] != ident]
+        if answer == "gone":
+            answer = 404
+        if isinstance(answer, str):
+            raise httpx.ReadError("gone")
+        return httpx.Response(answer, request=httpx.Request(verb, url))
+
+
+@pytest.fixture
+def make(one_snapshot, monkeypatch):  # noqa: F811
+    home = one_snapshot.home
+    cloud._snapshot_pending(home).unlink()
+
+    def build(*configs):
+        return home, Service(home, *configs)
+
+    return build
+
+
+def actions(report):
+    return {row["name"]: row["action"] for row in report["configurations"]}
+
+
+def setups(asb):
+    present = cloud.build_spec().fingerprint
+    return {cfg["name"]: cloud.config_view(cfg)["fingerprint"] == present for cfg in asb.configs if cfg["is_owner"]}
+
+
+def builds(asb):
+    return asb.names().count("BeginOnboardingDraftApproval")
+
+
+@pytest.fixture
+def pool(make, releases):
+    old = releases["older"]
+    return make(
+        config(cloud.CONFIG_NAME, "main", **old),
+        config(f"{POOL} 2", "two", **old),
+        config(f"{POOL} 3", "three", draft={"id": "somebody"}, **old),
+        config(f"{POOL} 4", "four"),
+        config(f"{POOL} 5", "five", start_skill="my own"),
+        config(f"{POOL} 6", "six", **old),
+        config(f"{POOL} 7", "seven", is_owner=False, **old),
+        config("dot-bridge compute 2", "compute2", **old),
+        FOREIGN,
+    )
+
+
+PLAN = {
+    f"{POOL} 2": "update",
+    f"{POOL} 3": "skip",
+    f"{POOL} 4": "current",
+    f"{POOL} 5": "skip",
+    f"{POOL} 6": "update",
+}
+
+
+def test_dry_run_names_each_step_and_changes_nothing(pool):
+    home, asb = pool
+    report, code = slots.update(asb, home, dry_run=True)
+    assert code == 0 and report["to_update"] == 2 and "80 to 140 seconds" in report["build_time"]
+    assert actions(report) == PLAN and "cannot use" in report["warning"]
+    assert [row["reason"] for row in report["configurations"]][:4] == [
+        "has an older setup",
+        "has a draft",
+        "has the setup of this version",
+        "setup of an unknown version",
+    ]
+    assert set(asb.names()) == {"ListConfigs"}
+
+
+def test_without_a_name_the_question_names_every_one(pool):
+    home, asb = pool
+    asked = []
+    report, code = slots.update(asb, home, ask=lambda text: asked.append(text) or False)
+    assert code == 1 and report["status"] == "declined" and actions(report) == PLAN
+    (question,) = asked
+    assert f"'{POOL} 2', '{POOL} 6'?" in question and f"{POOL} 3" not in question
+    assert "80 to 140 seconds" in question and "cannot use" in question
+    # Nobody can answer.
+    report, code = slots.update(asb, home)
+    assert code == 11 and report["next_call"] == f"{slots.UPDATE} --yes" and set(asb.names()) == {"ListConfigs"}
+
+
+def test_all_updates_one_after_the_other_and_only_what_it_may(pool):
+    home, asb = pool
+    said = []
+    report, code = slots.update(asb, home, ask=lambda text: True, say=said.append)
+    assert code == 0 and report["updated"] == 2 and builds(asb) == 2
+    assert [text.split(":")[0] for text in said] == ["1 of 2", "2 of 2"]
+    assert actions(report) == {name: action.replace("update", "updated") for name, action in PLAN.items()}
+    done = {name for name, present in setups(asb).items() if present}
+    assert done == {f"{POOL} 2", f"{POOL} 4", f"{POOL} 6"}
+    # Nothing is left to do, so nothing is asked.
+    assert slots.update(asb, home)[0]["to_update"] == 0 and builds(asb) == 2
+
+
+def test_a_name_updates_exactly_that_one(pool):
+    home, asb = pool
+    report, code = slots.update(asb, home, [f"{POOL} 6"])
+    assert code == 0 and actions(report) == {f"{POOL} 6": "updated"}
+    report, code = slots.update(asb, home, [f"{POOL} 3"])
+    assert code == 1 and actions(report) == {f"{POOL} 3": "skip"} and builds(asb) == 1
+
+
+@pytest.mark.parametrize("name", [cloud.CONFIG_NAME, "dot-bridge compute 2", "my own"])
+def test_other_names_are_refused_before_any_request(pool, name):
+    home, asb = pool
+    with pytest.raises(ValidationError):
+        slots.update(asb, home, [name])
+    assert not asb.names()
+
+
+def test_a_shared_configuration_is_not_found(pool):
+    home, asb = pool
+    with pytest.raises(cloud.CloudEnvConfigError, match="of yours is named"):
+        slots.update(asb, home, [f"{POOL} 7"])
+
+
+def test_an_unconfirmed_container_is_left_to_the_cleanup(pool):
+    home, asb = pool
+    asb.fail["CreateOnboardingDraft", "asenvcfg_two"] = KeyboardInterrupt()
+    assert slots.update(asb, home, yes=True)[1] == 130
+    report, code = slots.update(asb, home, [f"{POOL} 2"])
+    assert code == 1 and "env gc" in report["configurations"][0]["reason"] and builds(asb) == 0
+
+
+@pytest.mark.parametrize("step", ["ApproveConfigDraft", "ReadOnboardingDraft", "ReadEnvironmentOperation"])
+def test_a_break_costs_one_build_and_the_next_call_goes_on(pool, step):
+    home, asb = pool
+    asb.fail[step, "asenvcfg_two"] = KeyboardInterrupt()
+    report, code = slots.update(asb, home, yes=True)
+    assert code == 130 and report["status"] == "stopped" and report["next_call"] == f"{slots.UPDATE} --yes"
+    assert actions(report)[f"{POOL} 2"] == "stopped" and actions(report)[f"{POOL} 6"] == "not started"
+    # The default configuration and the managed workers on it are not held up.
+    assert cloud.resolve(asb, home, use_cache=False).name == cloud.CONFIG_NAME
+    next(cfg for cfg in asb.configs if cfg["id"] == "asenvcfg_two").pop("draft", None)
+    asb.gone = {f"env{n}" for n in range(1, asb.count + 1)}
+    report, code = slots.update(asb, home, yes=True)
+    assert code == 0, report
+    assert report["updated"] == 2, report["configurations"]
+    assert all(setups(asb)[f"{POOL} {n}"] for n in (2, 6))
+    assert not list((home / ".dot_bridge").glob("cloud-snapshot.*"))
+
+
+@pytest.mark.parametrize("fault", [AsbRpcError("broken", status_code=500), httpx.ConnectError("refused")])
+def test_one_that_fails_each_time_keeps_no_other_from_its_update(pool, fault):
+    home, asb = pool
+    asb.fail["UpdateConfigDraft", "asenvcfg_two"] = fault
+    report, code = slots.update(asb, home, yes=True)
+    assert code == 1 and actions(report)[f"{POOL} 2"] == "failed" and actions(report)[f"{POOL} 6"] == "updated"
+    assert report["status"] == "failed" and "cloudenv update" not in json.dumps(report)
+
+
+def test_two_faults_in_a_row_end_the_run(make, releases):
+    home, asb = make(*[config(f"{POOL} {n}", f"p{n}", **releases["older"]) for n in (2, 3, 4)])
+    for n in (2, 3):
+        asb.fail["UpdateConfigDraft", f"asenvcfg_p{n}"] = AsbRpcError("broken", status_code=500)
+    report, code = slots.update(asb, home, yes=True)
+    assert code == 1 and list(actions(report).values()) == ["failed", "failed", "not started"]
+
+
+def test_a_draft_that_appears_meanwhile_is_left_alone(pool, monkeypatch):
+    home, asb = pool
+    listed = slots._owned
+
+    def then_a_draft(service):
+        out = listed(service)
+        out = [dict(cfg) for cfg in out]
+        next(cfg for cfg in asb.configs if cfg["id"] == "asenvcfg_two")["draft"] = {"id": "new"}
+        return out
+
+    monkeypatch.setattr(slots, "_owned", then_a_draft)
+    report, code = slots.update(asb, home, [f"{POOL} 2"])
+    assert code == 1 and actions(report)[f"{POOL} 2"] == "skip" and "UpdateConfigDraft" not in asb.names()
+
+
+def test_delete_asks_and_then_deletes(pool):
+    home, asb = pool
+    asked = []
+    report, code = slots.delete(asb, home, [f"{POOL} 2"], ask=lambda text: asked.append(text) or False)
+    assert code == 1 and report["status"] == "declined" and not asb.deleted
+    report, code = slots.delete(asb, home, [f"{POOL} 2", f"{POOL} 6"], ask=lambda text: asked.append(text) or True)
+    assert code == 0 and report["deleted"] == 2 and "cannot be restored" in asked[1] and f"'{POOL} 6'" in asked[1]
+    assert asb.deleted == [("DELETE", f"/v1/environment-configs/asenvcfg_{one}") for one in ("two", "six")]
+
+
+@pytest.mark.parametrize("options", [{"dry_run": True}, {}])
+def test_nothing_is_deleted_without_a_yes(pool, options):
+    home, asb = pool
+    report, code = slots.delete(asb, home, [f"{POOL} 2"], **options)
+    assert not asb.deleted and actions(report) == {f"{POOL} 2": "delete"}
+    assert code == (0 if options else 11)
+    assert options or report["next_call"] == f'dot_bridge cloudenv delete "{POOL} 2" --yes'
+
+
+@pytest.mark.parametrize(
+    "name, reason",
+    [
+        (f"{POOL} 3", "has a draft"),
+        (f"{POOL} 7", "you own none with this name"),
+        (f"{POOL} 9", "you own none with this name"),
+        (f"{POOL} 4", "this profile selected it"),
+        (f"{POOL} 5", "another profile on this computer holds it"),
+        (f"{POOL} 6", "the lease env-"),
+    ],
+)
+def test_one_that_must_stay_keeps_all(pool, name, reason):
+    home, asb = pool
+    cloud.write_selection(home, f"{POOL} 4")
+    root = compute_root(home, asb)
+    ContainerLock.compute(root, "asenvcfg_five").acquire(client="env", session="other", worker="other")
+    manager = env.Environments(home, FakeBackend(), asb)
+    row = dict(mode="draft", state="running", created=1.0, account=root.name, environment_config_id="asenvcfg_six")
+    manager._store("env-" + "a" * 32, dict(row, owner=None))
+    report, code = slots.delete(asb, home, [f"{POOL} 2", name], yes=True)
+    assert code == 1 and report["status"] == "refused" and not asb.deleted
+    (kept,) = [row for row in report["configurations"] if row["action"] == "keep"]
+    assert kept["name"] == name and reason in kept["reason"]
+
+
+def test_the_default_needs_its_own_word(pool):
+    home, asb = pool
+    with pytest.raises(ValidationError, match="--default-configuration"):
+        slots.delete(asb, home, [cloud.CONFIG_NAME], yes=True)
+    with pytest.raises(ValidationError, match="no configuration of this program"):
+        slots.delete(asb, home, ["private project"], default=True, yes=True)
+    assert not asb.names()
+    assert slots.delete(asb, home, [cloud.CONFIG_NAME], default=True, yes=True)[0]["deleted"] == 1
+
+
+def test_a_name_alone_is_no_proof_that_it_is_ours(pool):
+    """vm-pool 5 has a setup that no release made. Only a person who reads that can delete it."""
+    home, asb = pool
+    for options in ({"yes": True}, {}):
+        report, code = slots.delete(asb, home, [f"{POOL} 2", f"{POOL} 5"], **options)
+        assert code == 1 and "setup is unknown" in report["configurations"][1]["reason"] and not asb.deleted
+    asked = []
+    report, code = slots.delete(asb, home, [f"{POOL} 5"], ask=lambda text: asked.append(text) or True)
+    assert code == 0 and report["deleted"] == 1 and f"The setup of '{POOL} 5' is unknown" in asked[0]
+
+
+@pytest.mark.parametrize("runs_on, code", [("asenvcfg_two", 1), (None, 1), ("asenvcfg_main", 0)])
+def test_a_managed_container_keeps_the_configuration_that_it_runs_on(pool, runs_on, code):
+    home, asb = pool
+    ContainerLock.compute(compute_root(home, asb)).acquire(client="one", session="s" * 32, worker="w" * 64)
+    if runs_on:
+        row = {"confirmed": {"environment_config": {"config": slots.short_hash(runs_on)}}}
+        slots.WorkerRegistry(home / ".dot_bridge/workers").update("w" * 64, lambda old: row)
+    report, found = slots.delete(asb, home, [f"{POOL} 2"], yes=True)
+    assert found == code and len(asb.deleted) == 1 - code
+    assert not code or "managed container" in report["configurations"][0]["reason"]
+
+
+def test_a_fault_after_the_first_deletion_keeps_the_report(pool):
+    home, asb = pool
+    asb.answers = [204, 500]
+    report, code = slots.delete(asb, home, [f"{POOL} 2", f"{POOL} 6"], yes=True)
+    assert code == 1 and report["deleted"] == 1 and actions(report) == {f"{POOL} 2": "deleted", f"{POOL} 6": "failed"}
+
+
+@pytest.mark.parametrize(
+    "answers, gone", [(["gone"], True), ([404], False), (["lost"], True), (["silent"], False), ([500], False)]
+)
+def test_a_delete_is_believed_only_with_proof(pool, answers, gone):
+    home, asb = pool
+    asb.answers = answers
+    if gone:
+        assert slots.delete(asb, home, [f"{POOL} 2"], yes=True)[0]["deleted"] == 1
+    else:
+        with pytest.raises(AsbRpcError):
+            slots.delete(asb, home, [f"{POOL} 2"], yes=True)
+        assert f"{POOL} 2" in setups(asb)
+
+
+def test_the_command_line_reaches_both(tmp_path, capsys, monkeypatch, services):
+    seen = {}
+    monkeypatch.setattr(slots, "update", lambda asb, home, names, **kw: (seen.update(kw, names=names) or {}, 0))
+    monkeypatch.setattr(slots, "delete", lambda asb, home, names, **kw: (seen.update(kw, names=names) or {}, 0))
+    assert invoke(tmp_path, capsys, "cloudenv", "pool", "update", "--yes", "--dry-run")[0] == 0
+    assert seen["yes"] and seen["dry_run"] and seen["names"] == [] and seen["timeout_s"] == 1800
+    assert invoke(tmp_path, capsys, "cloudenv", "delete", f"{POOL} 2", "--yes")[0] == 0
+    assert seen["names"] == [f"{POOL} 2"] and seen["yes"] and not seen["default"]
+
+
+# --- a draft on a named configuration, and the end of a lease ---
+
+
+@pytest.fixture
+def leased(tmp_path):
+    asb = Listed(config(f"{POOL} 2", "two"), config(f"{POOL} 3", "three"))
+    manager = env.Environments(tmp_path, FakeBackend(), asb)
+    return manager, manager.start(draft=True, config_name=f"{POOL} 3")
+
+
+def test_the_lease_names_its_configuration(leased):
+    manager, started = leased
+    worker = started["worker"]
+    assert started["configuration"]["name"] == f"{POOL} 3"
+    assert manager.records()[worker]["environment_config_id"] == "asenvcfg_three"
+    target = env.open_target(manager.home, manager.backend, manager.asb, worker=worker)
+    assert target.status()["target"]["configuration"] == f"{POOL} 3"
+
+
+@pytest.mark.parametrize("then", ["gc", "gateway"])
+def test_a_stop_during_a_probe_is_never_lost(leased, monkeypatch, then):
+    """The gateway probes each lease under its lock. A stop in that moment said cleanup_pending and stored nothing."""
+    manager, started = leased
+    worker = started["worker"]
+    monkeypatch.setattr(env, "STOP_WAIT_S", {"stop": 0.05, "close": 0.05})
+    other = env.Environments(manager.home, manager.backend, manager.asb)
+    with other._operation(worker):
+        with pytest.raises(BridgeError) as error:
+            manager.stop(worker)
+        assert error.value.code == "cleanup_pending" and "The stop is stored" in str(error.value)
+    with pytest.raises(BridgeError, match="not running"):
+        manager.target(worker)
+    if then == "gc":
+        assert manager.gc()["released"] == [worker]
+    else:
+        assert other._recheck("lease", worker, other.records()[worker])
+    assert worker not in manager.records() and not list(manager.path.parent.glob("*.stop"))
+
+
+def test_a_stop_during_the_start_ends_the_lease(tmp_path, monkeypatch):
+    asb = Listed(config(f"{POOL} 2", "two"))
+    manager, other = (env.Environments(tmp_path, FakeBackend(), asb) for _ in range(2))
+    monkeypatch.setattr(env, "STOP_WAIT_S", {"stop": 0.05, "close": 0.05})
+    wait = env.Environments._wait
+
+    def stopped(self, *args, **kw):
+        (worker,) = other.records()
+        with pytest.raises(BridgeError, match="The stop is stored"):
+            other.stop(worker)
+        return wait(self, *args, **kw)
+
+    monkeypatch.setattr(env.Environments, "_wait", stopped)
+    with pytest.raises(BridgeError, match="stopped by env stop"):
+        manager.start(draft=True)
+    assert not manager.records() and not list(manager.path.parent.glob("*.stop")) and asb.stopped
+
+
+def test_a_stop_waits_for_a_probe(leased):
+    import threading
+
+    manager, started = leased
+    held, done = threading.Event(), threading.Event()
+
+    def probe():
+        with env.Environments(manager.home, manager.backend, manager.asb)._operation(started["worker"]):
+            held.set()
+            done.wait(1)
+
+    thread = threading.Thread(target=probe)
+    thread.start()
+    assert held.wait(5)
+    assert manager.stop(started["worker"])["phase"] == "deleted"
+    thread.join()
+
+
+def test_a_stranger_cannot_store_a_stop(leased, monkeypatch):
+    manager, started = leased
+    monkeypatch.setattr(env, "STOP_WAIT_S", {"stop": 0.05, "close": 0.05})
+    other = env.Environments(manager.home, manager.backend, manager.asb)
+    with other._operation(started["worker"]), pytest.raises(BridgeError):
+        manager.stop(started["worker"], owner="somebody else")
+    assert manager.gc()["active"] == [started["worker"]]
+
+
+def test_an_old_copy_never_makes_an_ending_lease_run_again(leased):
+    manager, started = leased
+    worker = started["worker"]
+    before = dict(manager.records()[worker])
+    manager._store(worker, {**before, "state": "cleanup_pending"})
+    manager._store(worker, dict(before))
+    assert manager.records()[worker]["state"] == "cleanup_pending"
