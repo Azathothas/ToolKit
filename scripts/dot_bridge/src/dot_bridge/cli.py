@@ -634,8 +634,8 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     up.add_argument(
         "--direct-tailnet",
         action="store_true",
-        help="Let the machine reach your tailnet over direct UDP, through a node that the service runs beside it. "
-        "Faster than its own Tailscale, but the whole internet of the machine then depends on that node.",
+        help="Let the container reach your tailnet over direct UDP, through a node that the service runs beside it. "
+        "Faster than its own Tailscale, but the whole internet of the container then depends on that node.",
     )
     up.add_argument(
         "--ttl",
@@ -768,8 +768,8 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     repair_parser.add_argument(
         "--restart",
         action="store_true",
-        help="Only for a machine that lost its internet with its direct tailnet road: start its container again "
-        "without that road. This ends every program in it.",
+        help="Only for a container that lost its internet with its tailnet node: start it again without that node. "
+        "This ends every program in it.",
     )
     autostart_parser = compute_actions.add_parser(
         "autostart",

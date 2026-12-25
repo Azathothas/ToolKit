@@ -26,15 +26,15 @@ from .errors import AsbRpcError, BridgeError
 NODE_WAIT_S, OBSERVE_S = 90, 300
 FAILURES = (Exception,)
 NO_INTERNET = (
-    "The machine has no internet, because its direct connection to the tailnet is lost. Save your work, then run "
+    "The container has no internet, because its direct connection to the tailnet is lost. Save your work, then run "
     "dot_bridge compute repair HANDLE --restart. It starts the container again without that connection, which ends "
     "every program in it."
 )
 
 
 GONE = (
-    "The platform started the machine again, and the key of its node was for one start. The direct connection is gone "
-    "for this lease. The machine's own Tailscale works as before."
+    "The container was started again, and the key of its node was for one start. The direct connection is gone for "
+    "this lease. The container's own Tailscale works as before."
 )
 
 
@@ -120,7 +120,7 @@ def arrived(manager, worker, row):
         ours, others, until = workers(manager, row["compute"]), set(), time.monotonic() + NODE_WAIT_S
         while not claim(manager, row, ours, others):
             if time.monotonic() >= until:
-                raise RoadUnavailable("node_unknown", "The machine's own node was not found in the tailnet.")
+                raise RoadUnavailable("node_unknown", "The container's own node was not found in the tailnet.")
             time.sleep(3)
         note.update(state="on", reason=None, detail=None)
     except FAILURES as exc:
@@ -153,8 +153,9 @@ def heal(manager, worker, row, *, force=False):
 
     Never otherwise: each look that ends without a repair notes the present container, and from then on it belongs to
     its user (`force`, `compute repair --restart`). A container that is not known, or that is silent, is not started
-    again. `healing` lasts until a repair has ended, so that a killed one goes on."""
-    from .compute_maintenance import long_work
+    again. `healing` lasts until a repair has ended, so that a killed one goes on. Not with `force`: programs of the
+    user can run then, and a command that the user ended must not go on later."""
+    from .compute_maintenance import long_work, time_for_repair
     from .compute_record import step
 
     note = notes(row)
@@ -163,24 +164,29 @@ def heal(manager, worker, row, *, force=False):
     word, boot = look_from(manager, row)
     if word is None:
         # Nothing may start in it before this is clear.
-        raise BridgeError("The machine does not answer yet.", code="cloud_env_offline")
-    untouched = note.get("healing") or note.get("boot") not in (None, boot)
+        raise BridgeError("The container does not answer yet.", code="cloud_env_offline")
+    untouched = bool(note.get("healing")) or note.get("boot") not in (None, boot)
     if word != "lost" or not (force or untouched):
-        if note.get("healing") and word == "no_node":
-            note.update(vpn=False, reason="node_lost", detail=GONE)  # The repair was killed after its last step.
-        if untouched or not note.get("boot"):
+        repaired = word == "no_node" and note.get("reason") == "no_internet"
+        if repaired:
+            note.update(vpn=False, state="off", reason="node_lost", detail=GONE)  # Killed after its last step.
+        if untouched or repaired or not note.get("boot"):
             note.update(boot=boot, healing=False)
             manager._store(worker, row)
         return False
-    note.update(boot=boot, healing=True, state="off", reason="no_internet", detail=NO_INTERNET)
+    if not time_for_repair():  # The timer has the time for it. Nothing starts in the container until then.
+        raise BridgeError("The container is about to be started again by the timer.", code="cloud_env_offline")
+    note.update(boot=boot, healing=untouched, state="off", reason="no_internet", detail=NO_INTERNET)
     manager._store(worker, row)
-    step("the machine has lost its tailnet node and its internet; starting it again without the node")
+    step("the container has lost its tailnet node and its internet; starting it again without the node")
     try:
         with long_work():
             detach(manager, row, note)
         note.update(reason="node_lost", detail=GONE)
     except FAILURES:
-        pass  # NO_INTERNET stands, with the command for it.
+        # NO_INTERNET stands, with the command for it. The container can be another one now, and the caller goes on to
+        # start programs in it. So note it, or that it is unknown.
+        note["boot"] = look_from(manager, row)[1]
     note["healing"] = False
     manager._store(worker, row)
     return not note["vpn"]
@@ -318,7 +324,7 @@ def look_from(manager, row, *address):
 
 
 def install(manager, row):
-    """The dial program and the lines for ssh, in the machine where the user's programs run."""
+    """The dial program and the lines for ssh, in the container where the user's programs run."""
     program = Path(__file__).with_name("tailnet_dial.py").read_text(encoding="utf8")
     argv = ["python3", "-IB", "-c", INSTALL]
     if "guest_options" in row["compute"]:
@@ -328,7 +334,7 @@ def install(manager, row):
         reply = direct(manager, row, [*argv, program, SSH_CONFIG], timeout_ms=30000)
     else:
         reply = manager.service.execute(row["environment_id"], [*argv, program, SSH_CONFIG], timeout_ms=30000)
-    require(reply.get("exit_code") == 0, "The dial program could not be written on the machine.")
+    require(reply.get("exit_code") == 0, "The dial program could not be written on the container.")
 
 
 def names(manager, row):

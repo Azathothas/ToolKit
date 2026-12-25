@@ -216,7 +216,7 @@ def repair(manager, handle, *, apply=False, restart=False):
             lease_manifest(manager, row)
             out.update(state="observed", reason="lease_programs_restored")
         if restart and not offline:
-            out["detail"] = "The machine has its internet."
+            out["detail"] = "The container has its internet."
         if offline and out["reason"] != "lease_repair_available":
             out.update(state="degraded", reason="lease_no_internet", detail=NO_INTERNET)
             out["next_argv"] = [*prefix(manager), "repair", worker, "--restart"]

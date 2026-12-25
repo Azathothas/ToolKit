@@ -188,7 +188,7 @@ ENVIRONMENT = {
         "guest_up", "Set by the bridge at each guest start: yes or no, asked to join a tailnet", False
     ),
     "DOT_BRIDGE_GUEST_ROAD": Environment(
-        "guest_up", "Set by the bridge at a guest start with a direct road: the end of the tailnet's names, or -", False
+        "guest_up", "Set by the bridge at a start with --direct-tailnet: the end of the tailnet's names, or -", False
     ),
     "DOT_BRIDGE_GUEST_PODNET_VIA": Environment("compute_guest", "New UML guest route: out (default) or warp", False),
     "DOT_BRIDGE_PC_ROOT": Environment("cli", "Read-only PC root", False),

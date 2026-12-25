@@ -663,12 +663,6 @@ def maintain(manager, worker, row, *, now=None):
         ):
             step("checking the machine")
             plain = "guest_options" not in member
-            if not plain and (member.get("direct_tailnet") or {}).get("vpn"):
-                from .direct_tailnet import heal
-
-                if not time_for_repair():
-                    return False  # The timer has the time for it.
-                heal(manager, worker, row)  # Before the guest starts. A plain machine has it in its admission.
             if plain and member.get("restart") and not awaiting_commit(manager, member, now):
                 if not time_for_repair():
                     return False  # The timer has the time for it.

@@ -82,7 +82,11 @@ def test_without_any_way_it_says_why(machine, node):
     node.reply = SILENT
     code, out, err = machine("100.64.0.9", "22")
     assert (
-        code == 1 and out == b"" and "503" in err and "connection timeout" in err and "no Tailscale of its own" in err
+        code == 1
+        and out == b""
+        and "503" in err
+        and "connection timeout" in err
+        and "no Tailscale in this lease" in err
     )
 
 

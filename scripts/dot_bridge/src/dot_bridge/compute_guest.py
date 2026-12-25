@@ -287,6 +287,10 @@ def control(manager, worker, row, action, *options, **environment):
         "Invalid guest operation.",
     )
     local(manager, worker, row)
+    if action in {"up", "restart"} and row["compute"].get("direct_tailnet"):
+        from .direct_tailnet import heal
+
+        heal(manager, worker, row)  # Every start of a guest comes through here, also the user's own command.
     argv = ["python3", "-IB", "-c", VERIFY, worker, json.dumps(known_digests(row["compute"])), action, *options]
     # A kit of an earlier build ignores a variable that it does not know. An unknown option would refuse the guest.
     extra = {"environment": environment} if environment else {}

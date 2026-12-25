@@ -252,7 +252,9 @@ def lose_node(world):
     world.container = ["lost", world.container[1]]  # The same container. Only the node is gone.
 
 
-@pytest.mark.parametrize("case", ["plain", "unknown_id", "failed_repair", "killed_repair", "late_look"])
+@pytest.mark.parametrize(
+    "case", ["plain", "unknown_id", "failed_repair", "half_repair", "silent_repair", "killed_repair", "late_look"]
+)
 def test_programs_of_the_user_are_never_ended(world, case):
     """Cases 1 to 5 of the review: every way in which an old or empty boot id could stand for a restart."""
     start(world)
@@ -275,6 +277,18 @@ def test_programs_of_the_user_are_never_ended(world, case):
             road.heal(world.m, HANDLE, world.row)
         assert caught.value.code == "cloud_env_offline"
         world.container = ["up", keep[1]]
+    if case in ("half_repair", "silent_repair"):  # The container started again, but its VPN did not go away.
+        restarted(world)
+        after = ["lost", world.container[1] + 1] if case == "half_repair" else [None, None]
+        with pytest.MonkeyPatch.context() as patch:
+
+            def fails(m, row, note):
+                world.container = after
+                raise road.RoadUnavailable("no_internet", "It did not come back without the VPN.")
+
+            patch.setattr(road, "detach", fails)
+            assert road.heal(world.m, HANDLE, world.row) is False
+        world.container = ["lost", 7] if case == "silent_repair" else after
     container, calls = admitted(world)
     lose_node(world)
     for _ in range(3):
@@ -282,6 +296,31 @@ def test_programs_of_the_user_are_never_ended(world, case):
     assert world.container[1] == container[1] and len(world.calls) == calls
     assert road.heal(world.m, HANDLE, world.row, force=True) is True  # `compute repair --restart`
     assert world.container[0] == "no_node"
+
+
+def test_a_restart_that_the_user_ended_does_not_go_on_later(world):
+    """`compute repair --restart`, and Ctrl+C before the service was told. The programs still run."""
+    start(world)
+    admitted(world)
+    lose_node(world)
+    world.fail = {"read": Crash()}
+    with pytest.raises(Crash):
+        road.heal(world.m, HANDLE, world.row, force=True)
+    world.fail, boot = {}, world.container[1]
+    row = world.m.record(HANDLE)
+    assert road.heal(world.m, HANDLE, row) is False and world.container == ["lost", boot]
+
+
+def test_a_short_check_leaves_the_repair_to_the_timer(world, monkeypatch):
+    start(world)
+    restarted(world)
+    calls = len(world.calls)
+    monkeypatch.setattr(maintenance, "time_for_repair", lambda: False)
+    with pytest.raises(BridgeError) as caught:  # Nothing may start in the container before it.
+        road.heal(world.m, HANDLE, world.row)
+    assert caught.value.code == "cloud_env_offline" and len(world.calls) == calls
+    monkeypatch.setattr(maintenance, "time_for_repair", lambda: True)
+    assert road.heal(world.m, HANDLE, world.row) is True
 
 
 def test_a_start_whose_machine_stays_silent_ends(world, monkeypatch):
@@ -336,29 +375,32 @@ def test_reap_finishes_what_tailscale_did_not_take_at_the_end(world):
 # --- where a lost node is noticed -----------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("guest", [True, False])
-def test_the_internet_comes_back_before_anything_starts_in_the_machine(world, monkeypatch, guest):
+@pytest.mark.parametrize("action", ["up", "restart", "ident", "stop"])
+def test_every_start_of_a_guest_looks_after_the_internet_first(world, monkeypatch, action):
+    """The timer, an admission and the user's own `compute guest-up` all come through `control`."""
     from dot_bridge import compute_guest
 
-    row = admitted_row(SimpleNamespace(m=world.m, row=world.row))
-    row["compute"].update(direct_tailnet={"vpn": True, "state": "on"}, proof={"wall": 0, "mono": 0})
-    if guest:
-        row["compute"].update(guest_options={}, uml_identity={"name": "guest"}, guest_node={"node_sha": "x"})
-    world.m._store(HANDLE, row)
-    monkeypatch.setattr(maintenance, "time_for_repair", lambda: True)
-    grant = row["compute"]["grant"]
     order = []
+    world.row["compute"]["direct_tailnet"] = {"vpn": True, "state": "on"}
+    monkeypatch.setattr(compute_guest, "local", lambda *a: None)
+    monkeypatch.setattr(compute_guest, "known_digests", lambda member: {})
+    monkeypatch.setattr(road, "heal", lambda *a: order.append("heal"))
+    monkeypatch.setattr(compute_guest, "execute", lambda *a, **kw: order.append("guest") or "{}")
+    compute_guest.control(world.m, HANDLE, world.row, action)
+    assert order == (["heal", "guest"] if action in ("up", "restart") else ["guest"])
+
+
+def test_an_admission_looks_after_the_internet_first(world, monkeypatch):
+    row = admitted_row(SimpleNamespace(m=world.m, row=world.row))
+    row["compute"].update(direct_tailnet={"vpn": True, "state": "on"})
+    world.m._store(HANDLE, row)
+    grant, order = row["compute"]["grant"], []
     monkeypatch.setattr(road, "heal", lambda *a: order.append("heal"))
     monkeypatch.setattr(lifecycle, "grant_deadline", lambda *a: grant)
-    monkeypatch.setattr(lifecycle, "proof", lambda *a, **kw: None)
-    monkeypatch.setattr(compute_guest, "seen", Mock(side_effect=lambda *a, **kw: order.append("guest") or 1 / 0))
     monkeypatch.setattr(session, "shell", Mock(side_effect=lambda *a, **kw: order.append("setup") or 1 / 0))
     with pytest.raises(ZeroDivisionError):
-        if guest:
-            lifecycle.maintain(world.m, HANDLE, row)
-        else:
-            admission.admit(world.m, HANDLE, row)
-    assert order == ["heal", "guest" if guest else "setup"]
+        admission.admit(world.m, HANDLE, row)
+    assert order == ["heal", "setup"]
 
 
 @pytest.mark.parametrize("changed", [False, True])

@@ -43,7 +43,7 @@ def road(host, port):
                 break
             head += byte
         if not re.match(rb"HTTP/1\.[01] 200", head):
-            raise OSError("the direct road answered " + repr(head[:60].split(b"\r\n")[0] + b" " + sock.recv(80))[2:-1])
+            raise OSError("the tailnet node answered " + repr(head[:60].split(b"\r\n")[0] + b" " + sock.recv(80))[2:-1])
         sock.settimeout(None)
         return sock
     except BaseException:
@@ -76,7 +76,7 @@ def connect(host, port):
     except OSError as exc:
         if program := own():
             os.execv(program, [program, "nc", host, str(port)])
-        sys.exit(f"dbr-dial: {host}:{port} is not reached ({exc}), and this machine has no Tailscale of its own.")
+        sys.exit(f"dbr-dial: {host}:{port} is not reached ({exc}), and there is no Tailscale in this lease.")
 
     def upload():
         with contextlib.suppress(OSError):
