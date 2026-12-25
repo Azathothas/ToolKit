@@ -43,13 +43,16 @@ fi
 if [[ -n ${DOT_BRIDGE_GUEST_STATE_DIR:-} ]]; then
   R=$DOT_BRIDGE_GUEST_STATE_DIR/dot-bridge-guest
 fi
-# The published disk and locally built images can use different unit prefixes.
-image_prefix() {
-  local helper
-  helper=$(debugfs -R 'ls -p /usr/local/sbin' "$W/root.ext4" 2>/dev/null |
-    awk -F/ '$6 ~ /^[a-z][a-z0-9-]*-firstboot$/ {sub(/-firstboot$/, "", $6); print $6; exit}') || true
-  echo "${helper:-dot-bridge-guest}"
+# An image that takes version 1 of the seed has its own names: NAME-firstboot, NAME-tailnet, NAME.seed=. That is one made by image/, or a
+# disk of before vm-20261225. Nothing is printed for an image of version 2 (podos vm/SEED.md), whose names are podos-vm-*.
+image_prefix() {                                                    # [DISK]
+  debugfs -R 'ls -p /usr/local/sbin' "${1:-$W/root.ext4}" 2>/dev/null |
+    awk -F/ '$6 ~ /^[a-z][a-z0-9-]*-firstboot$/ {sub(/-firstboot$/, "", $6); print $6; exit}' || true
 }
+give_keys() { local p; p=$(image_prefix); if [ -n "$p" ]; then gssh "$p-firstboot" keys; else gssh /usr/lib/podos/vm-seed keys; fi; }      # < KEYS
+tailnet_unit() { local p; p=$(image_prefix); echo "${p:-podos-vm}-tailnet"; }
+# Linux 7.4 shares single directories (hostfs.NAME=DIR) and has most of our words as its defaults. The kernels of alt.pin are older.
+named_shares() { [ "$(engine)" != qemu ] && "$W"/bin/linux --help 2>/dev/null | grep -F 'hostfs.<name>=' >/dev/null; }
 loopback=$(getent ahostsv4 localhost | awk 'NR==1 {print $1}')
 [[ $loopback == 127.* ]] || { echo "failed missing IPv4 loopback"; exit 1; }
 export loopback
@@ -227,7 +230,7 @@ next() {
   [ -z "$ts_token" ] || args+=(--ts-token-file "$ts_token" --ts-tag "$ts_tag")
   VM_NEW=$new VM_NEXT="$*" VM_ENGINE="" exec bash "$me" up "${args[@]}"
 }
-tuned() { local p; p=$(alive linux) || return 0; ! grep -qsa "barrier=$((1 - $(barrier)))" "/proc/$p/cmdline" || return 1; tr '\0' '\n' < "/proc/$p/environ" 2>/dev/null | grep -qx GLIBC_TUNABLES=glibc.pthread.rseq=0; }
+tuned() { local p; p=$(alive linux) || return 0; ! grep -qsa "barrier=$((1 - $(barrier)))" "/proc/$p/cmdline" || return 1; tr '\0' '\n' < "/proc/$p/environ" 2>/dev/null | grep -qx GLIBC_TUNABLES=glibc.pthread.rseq=0 || named_shares; }
 image() {
   local h='' l='' p u; read -r h l 2>/dev/null < "$W"/image || l='of before 2026-12-17'
   p=$(want <(pins) root.ext4.zst); u=$(sed -n 's/^url=//p' "$manifest" 2>/dev/null); u=${u%/}
@@ -303,7 +306,7 @@ watch() {                                                           # in the bac
   while sleep 4 && [ -d /proc/$$ ]; do                              # $$: the supervisor; without it this has nobody to watch for
     room; short
     [ -e "$W"/tailnet ] || [ ! -s "$W"/seed/rw/tailnet-ip ] || touch "$W"/tailnet
-    if [ -e "$W"/tailnet ] && [ ! -s "$W"/seed/rw/tailnet-ip ] && [ -s "$W"/seed/rw/alive ] && [ "$(stat -c %s "$R"/asked 2>/dev/null || echo 0)" -lt 15 ]; then echo -n . >> "$R"/asked; gssh systemctl start "$(image_prefix)-tailnet" >/dev/null 2>&1 || true; fi
+    if [ -e "$W"/tailnet ] && [ ! -s "$W"/seed/rw/tailnet-ip ] && [ -n "$(sign)" ] && [ "$(stat -c %s "$R"/asked 2>/dev/null || echo 0)" -lt 15 ]; then echo -n . >> "$R"/asked; gssh systemctl start "$(tailnet_unit)" >/dev/null 2>&1 || true; fi
     on=$(awk -v drive="$host_content/drive" '$2 == drive && $3 ~ /^fuse/ { print 1; exit }' /proc/mounts)
     if [ -e "$R"/links ]; then :; elif [ -n "$on" ] && ! mountpoint -q "$W"/share/drive; then
       command -v bindfs >/dev/null || { DEBIAN_FRONTEND=noninteractive apt-get install -y -qq bindfs >/dev/null 2>&1 || { echo "bindfs unavailable: shared storage is unavailable in the guest"; sleep 300; continue; }; }
@@ -314,7 +317,13 @@ watch() {                                                           # in the bac
 }
 
 answers() { timeout 12 bash -c "exec 3<>/dev/tcp/$loopback/$(conf ssh_port) && read -r -n 4 -t 10 -u 3 b && [ \"\$b\" = SSH- ]" 2>/dev/null; }      # the banner of sshd: the network program takes the connection for a dead machine, too
-SILENT=120 FIRST=300 DISK=600 LOOK=5 JOIN=60                          # seconds: without a sign of life; before the first one; for a machine that waits for the disk; between two looks; for a guest to find its new network program
+SILENT=120 FIRST=600 DISK=600 LOOK=5 JOIN=60                          # seconds: without a sign of life; before the first one; for a machine that waits for the disk; between two looks; for a guest to find its new network program
+# What the machine says about itself: rw/state of an image with version 2 of the seed, rw/alive and rw/end of one with version 1. A file that is
+# older than $W/life, the start of the kernel, is of the life before: nothing is deleted before a start, so that the image can tell how that one ended.
+told() { [ "$W/seed/rw/$1" -nt "$W"/life ]; }
+sign() { local f; for f in state alive; do ! told $f || stat -c %Y "$W"/seed/rw/$f 2>/dev/null || true; done | sort -n | tail -n 1; }      # when it said something last
+word() { local f; for f in state end; do ! told $f || { sed 's/^state=//;q' "$W"/seed/rw/$f; return 0; }; done; }      # starting, running, ..., reboot, poweroff, halt
+said() { word | grep -xE 'reboot|poweroff|halt' || true; }          # how it ended, by its own word
 # What the host threads of the machine do, and how its lives end. `disk`: does one of them wait for the disk of the runtime? `record FILE WHY`: what every
 # one of them does, and what the console and the network program said last. `end WHY EXIT|lost BEGUN EVIDENCE`: one line in ends.jsonl. All of it is bounded.
 lives() {
@@ -358,12 +367,19 @@ if verb == 'record':
 if verb == 'end':
     why, code, begun, evidence = args; begun, now = int(begun), time.time()
     if code == 'lost':                                              # nobody saw it: the last thing that it wrote tells when
-        code = None; now = max([os.path.getmtime(x) for x in (run + '/console', home + '/seed/rw/alive') if os.path.exists(x)], default=now)
+        code = None; now = max([os.path.getmtime(x) for x in (run + '/console', home + '/seed/rw/state', home + '/seed/rw/alive') if os.path.exists(x)], default=now)
     else: code = int(code)
-    said, last = text(home + '/seed/rw/end').strip(), lines(run + '/console', 16000)
+    since = os.path.getmtime(home + '/life') if os.path.exists(home + '/life') else begun
+    words = [text(f) for f in (home + '/seed/rw/state', home + '/seed/rw/end') if os.path.exists(f) and os.path.getmtime(f) > since]
+    said, last = (words or [''])[0].partition('\n')[0].removeprefix('state=').strip(), lines(run + '/console', 16000)
     notes = [x for x in last if re.match(r'(\[ *[\d.]+\] *)?um: ', x) or 'Kernel panic' in x]
     cause = (why or ({'reboot': 'the guest rebooted', 'poweroff': 'the guest powered itself off', 'halt': 'the guest powered itself off'}.get(said))
-             or ('the guest rebooted' if code == 10 else None)
+             or {10: 'the guest rebooted',
+                 11: 'the guest kernel panicked. The guest was started again',
+                 12: 'the guest kernel lost one of its processes on the host. The guest was started again',
+                 13: 'a processor of the guest stood still for a minute. The guest was started again',
+                 14: 'this host refuses what the guest kernel needs. The next start tries another kernel',
+                 15: 'the host has too few processes or too little memory left for the guest. It is started again, later each time'}.get(code)
              or ('the guest kernel ended itself: it lost a host thread' if notes and 'the guest ends' in notes[-1] else None)
              or (f'the guest kernel was ended by signal {code - 128}' if code > 128 else f'the guest kernel ended with exit {code}'))
     row = {'at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now)), 'lived_s': max(0, int(now) - begun), 'exit': code, 'cause': cause[:300],
@@ -382,7 +398,7 @@ guard() {                                                           # PID: stays
       if rejoin "$p"; then net=$(cat "$R"/passt.pid); continue; fi; [ ! -e "$R"/stop ] || return 0
       finish "the network program ended" TERM; for _ in $(seq 60); do [ -d "/proc/$p" ] || return 0; sleep 1; done; kill -KILL "$p" 2>/dev/null || true; return 0
     fi
-    if last=$(stat -c %Y "$W"/seed/rw/alive 2>/dev/null); then limit=$SILENT; else last=$begun limit=$FIRST; fi
+    last=$(sign) limit=$SILENT; [ -n "$last" ] || last=$begun limit=$FIRST; [ "$(word)" != starting ] || limit=$FIRST
     quiet=$(( $(date +%s) - last ))
     if [ $quiet -le "$limit" ] || answers; then
       [ $quiet -le "$limit" ] || [ $told != 0 ] || { told=1; echo "$(date -u +%FT%TZ) no sign of life in the share for $quiet s, but its SSH server answers: it goes on"; }
@@ -446,25 +462,36 @@ machine() {                                                         # one life o
   local e rc=0; e=$(engine)
   network || { rc=$?; [ -e "$R"/stop ] && return 0; return $rc; }
   cd "$R"
-  local a=50 c d
+  local a=50 c d words old tunables=''
   # shellcheck disable=SC2046,SC2054,SC2206  # words of the kernel's command line; QEMU's options have commas
   if [ "$e" = qemu ]; then
     c=("$W/bin/linux" -L $W/qemu/share/qemu -M q35,vmport=off,usb=off -accel "tcg,thread=multi,tb-size=512$(! grep -q 'writable and executable' "$W"/refused 2>/dev/null || echo ,split-wx=on)" -cpu max -smp "$(conf cpus)" -m "$(conf mem)" -nographic -nodefaults -no-reboot -serial stdio
       -kernel $W/qemu/kernel -drive "file=$W/root.ext4,if=virtio,format=raw,cache=unsafe,discard=unmap" -device virtio-rng-pci
       -netdev "stream,id=n,server=off,addr.type=unix,addr.path=$R/net.sock" -device "virtio-net-pci,netdev=n,mac=5a:94:ef:e4:0c:ee,romfile=,host_mtu=$(conf mtu)")
     for d in seed content drive; do [ ! -d "$W"/share/$d ] || c+=(-fsdev "local,id=$d,path=$(realpath "$W"/share/$d),security_model=none,multidevs=remap" -device "virtio-9p-pci,fsdev=$d,mount_tag=$d"); done
-    c+=(-append "console=ttyS0 root=/dev/vda rw rootflags=noinit_itable,barrier=$(barrier) net.ifnames=0 mitigations=off quiet $(image_prefix).seed=/seed sysctl.vm.dirty_bytes=209715200 sysctl.vm.dirty_background_bytes=52428800 sysctl.net.ipv4.ip_forward=1 $(tasks | sed s/^/sysctl.kernel.threads-max=/) $(conf extra)")
+    c+=(-append "console=ttyS0 root=/dev/vda rw rootflags=noinit_itable,barrier=$(barrier) net.ifnames=0 mitigations=off quiet $(image_prefix | sed "s#\$#.seed=/seed#") sysctl.vm.dirty_bytes=209715200 sysctl.vm.dirty_background_bytes=52428800 sysctl.net.ipv4.ip_forward=1 $(tasks | sed s/^/sysctl.kernel.threads-max=/) $(conf extra)")
     ( echo $a > /proc/$BASHPID/oom_score_adj || true; cores; user env -i PATH=/usr/bin:/bin TMPDIR="$R"/mem HOME="$R" GLIBC_TUNABLES=glibc.pthread.rseq=0 "${c[@]}" ) > >(scrub_console >> "$R"/console) 2>&1 < /dev/null &
-  else ( echo $a > /proc/$BASHPID/oom_score_adj || true; cores; user env -i PATH=/usr/bin:/bin TMPDIR="$R"/mem HOME="$R" GLIBC_TUNABLES=glibc.pthread.rseq=0 "$W"/bin/linux "mem=$(conf mem)" "seccomp=$(if [ "$e" = one ]; then echo off; else echo on; fi)" "ncpus=$(if [ "$e" = one ]; then echo 1; else conf cpus; fi)" "ubd0=$W/root.ext4" root=/dev/ubda rw "rootflags=noinit_itable,barrier=$(barrier)" fb_tunnels=none dummy.numdummies=0 ifb.numifbs=0 bonding.max_bonds=0 \
-      "uml_dir=$R" umid=uml con0=null,fd:1 con=null "vec0:transport=bess,dst=$R/net.sock,mac=5a:94:ef:e4:0c:ee,mtu=$(conf mtu)" "hostfs=$W/share" $(image_prefix).seed=/seed hostfs_owner=1000 um.oom_score_adj=100 sysctl.vm.dirty_bytes=209715200 sysctl.vm.dirty_background_bytes=52428800 sysctl.net.ipv4.ip_forward=1 $(tasks | sed s/^/sysctl.kernel.threads-max=/) $(conf extra) ) > >(scrub_console >> "$R"/console) 2>&1 < /dev/null & fi
+  else
+    words=(root=/dev/ubda "rootflags=noinit_itable,barrier=$(barrier)" fb_tunnels=none dummy.numdummies=0 ifb.numifbs=0 bonding.max_bonds=0
+      sysctl.vm.dirty_bytes=209715200 sysctl.vm.dirty_background_bytes=52428800 sysctl.net.ipv4.ip_forward=1)
+    old=$(image_prefix); [ -z "$old" ] || words+=("$old.seed=/seed")
+    if named_shares; then
+      [ -n "$old" ] || words=("rootflags=barrier=$(barrier)")       # the rest is what this kernel and an image of version 2 do by themselves
+      for d in seed content drive; do [ ! -d "$W"/share/$d ] || words+=("hostfs.$d=$(realpath "$W"/share/$d)"); done      # a share is a full path without a link in it
+    else words+=("hostfs=$W/share"); tunables=GLIBC_TUNABLES=glibc.pthread.rseq=0; fi
+    # vec=0: in every kernel up to vm-20261225 the guest can panic while the network program takes no packets for half a second (podos T-234).
+    # Leave it out with the next vm release, announced for 2026-12-26.
+    ( echo $a > /proc/$BASHPID/oom_score_adj || true; cores; user env -i PATH=/usr/bin:/bin TMPDIR="$R"/mem HOME="$R" $tunables "$W"/bin/linux "mem=$(conf mem)" "seccomp=$(if [ "$e" = one ]; then echo off; else echo on; fi)" "ncpus=$(if [ "$e" = one ]; then echo 1; else conf cpus; fi)" "ubd0=$W/root.ext4" rw \
+      "uml_dir=$R" umid=uml con0=null,fd:1 con=null "vec0:transport=bess,dst=$R/net.sock,mac=5a:94:ef:e4:0c:ee,mtu=$(conf mtu),vec=0" hostfs_owner=1000 um.oom_score_adj=100 "${words[@]}" $(tasks | sed s/^/sysctl.kernel.threads-max=/) $(conf extra) ) > >(scrub_console >> "$R"/console) 2>&1 < /dev/null &
+  fi
   echo $! > "$R"/linux.pid
   local p; p=$(cat "$R"/linux.pid)
-  rm -f "$W"/seed/rw/alive "$W"/seed/rw/tailnet-ip "$R"/asked "$R"/short.n      # what it says is of this life
+  rm -f "$W"/seed/rw/tailnet-ip "$R"/asked "$R"/short.n      # what it says is of this life
   guard "$p" & local w=$!
   decoy_start "$p"
   rc=0; wait "$p" || rc=$?
   if [ -s "$R"/why ]; then wait $w 2>/dev/null || true
-  elif [ ! -e "$R"/stop ] && [ ! -s "$W"/seed/rw/end ]; then lives record "$W/ends/$(date -u +%Y%m%dT%H%M%SZ).txt" "an unexpected end, exit $rc" || true; fi      # before what is left of it is ended
+  elif [ ! -e "$R"/stop ] && [ $rc != 10 ] && [ -z "$(said)" ]; then lives record "$W/ends/$(date -u +%Y%m%dT%H%M%SZ).txt" "an unexpected end, exit $rc" || true; fi      # before what is left of it is ended
   kill $w 2>/dev/null || true; wait $w 2>/dev/null || true; pkill -KILL -u "$U" -f "^$W/bin/linux " 2>/dev/null || true
   p=$(cat "$R"/passt.pid); kill "$p" 2>/dev/null || true; wait "$p" 2>/dev/null || true      # these only: watch() never ends
   for _ in $(seq 50); do [ -d "/proc/$p" ] || break; sleep 0.1; done      # one that guard() started is no child of this shell. The next life needs its port
@@ -479,13 +506,15 @@ run() {
   while [ ! -e "$R"/stop ]; do
     enough; [ ! -e "$R"/stop ] || break
     s=$(date +%s); echo "$s" > "$W"/life; echo "$(date -u +%FT%TZ) starting"; rc=0; machine || rc=$?
-    why=$(cat "$R"/why 2>/dev/null) || true; said=$(cat "$W"/seed/rw/end 2>/dev/null) || true
+    why=$(cat "$R"/why 2>/dev/null) || true; said=$(said)
     [ -n "$why" ] || [ ! -e "$R"/stop ] || why="it was stopped on request"
     ended "$why" $rc "$s"
     { echo "== $(date -u +%FT%TZ) end of a life"; scrub_console < "$R"/console; } >> "$W"/console.log 2>/dev/null || true; tail -c 4000000 "$W"/console.log > "$W"/console.new && mv "$W"/console.new "$W"/console.log
     if [ -s "$R"/why ]; then said=''; fi                              # ended from here: what the machine said on its way down does not count
-    case $rc:$said in 10:*|0:reboot) n=0 ;; 0:poweroff|0:halt) touch "$R"/off; break ;; *) n=$((n + 1)); [ $(( $(date +%s) - s )) -lt 120 ] || n=1 ;; esac
-    rm -f "$W"/seed/rw/end; echo >> "$R"/lives
+    case $rc:$said in 10:*|0:reboot) n=0 ;; 0:poweroff|0:halt) touch "$R"/off; break ;;
+      14:*) grep -a 'um: ' "$R"/console | tail -n 1 | scrub_console | cut -c1-300 > "$R"/host; break ;;      # this kernel would end the same way again: the next `up` goes on to another one
+      *) n=$((n + 1)); [ $(( $(date +%s) - s )) -lt 120 ] || n=1 ;; esac
+    echo >> "$R"/lives
     [ $n = 0 ] || sleep $((n > 12 ? 60 : n * n / 3 + 1))             # one that dies again and again is tried less often, but for ever
   done
   kill $d 2>/dev/null || true; rm -f "$R"/super.pid
@@ -493,12 +522,12 @@ run() {
 start() {
   local t
   ! gssh true 2>/dev/null || return 0
-  mkdir -p "$R"; chmod 755 "$R"; rm -f "$R"/stop "$R"/off "$R"/waiting "$R"/lives "$R"/router "$W"/seed/rw/end
+  mkdir -p "$R"; chmod 755 "$R"; rm -f "$R"/stop "$R"/off "$R"/waiting "$R"/lives "$R"/router "$R"/host
   mkdir -p "$R"/mem; mountpoint -q "$R"/mem || mount -t tmpfs -o size=95%,huge=always,mode=755 dot-bridge-guest-mem "$R"/mem 2>/dev/null || mount -t tmpfs -o size=95%,mode=755 dot-bridge-guest-mem "$R"/mem 2>/dev/null || true      # else its kernel takes a memfd by itself
   own "$R" "$R"/mem; share
   [ -n "$(super)" ] || { setsid nohup "$CMD" _run >> "$LOG" 2>&1 < /dev/null 9>&- & echo $! > "$R"/super.pid; }
   t=$(date +%s)
-  for _ in $(seq "$([ "$(engine)" = inproc ] && echo 800 || echo 1200)"); do [ "$(stat -c %s "$R"/lives 2>/dev/null || echo 0)" -lt 3 ] || break; [ ! -s "$R"/router ] || [ -e "$R"/podnet-trial ] || break; gssh true 2>/dev/null && { say "up after $(( $(date +%s) - t )) s"; return 0; }; [ -n "$(super)" ] || break; [ ! -e "$R"/waiting ] || { say "$(waits)"; return 1; }; sleep 0.25; done
+  for _ in $(seq "$([ "$(engine)" = inproc ] && echo 800 || echo 1200)"); do [ "$(stat -c %s "$R"/lives 2>/dev/null || echo 0)" -lt 3 ] || break; [ ! -s "$R"/router ] || [ -e "$R"/podnet-trial ] || break; [ ! -e "$R"/host ] || break; gssh true 2>/dev/null && { say "up after $(( $(date +%s) - t )) s"; return 0; }; [ -n "$(super)" ] || break; [ ! -e "$R"/waiting ] || { say "$(waits)"; return 1; }; sleep 0.25; done
   say "the machine does not answer; the last lines of its console:"; tail -n 25 "$R"/console | scrub_console >&2; tail -n 5 "$LOG" | scrub_console >&2; return 1
 }
 stop() {                                                            # as the power button: the machine shuts down
@@ -636,13 +665,15 @@ up() {
     install -m 755 "$kit/$n" "$W"/bin/$n; CHANGED=1 again=1
   done
   engine > "$W"/engine.new; mv "$W"/engine.new "$W"/engine
+  [ "$(engine)" = inproc ] || rm -rf "$W"/seed/modules             # they belong to one kernel file
   for n in modules.builtin modules.builtin.modinfo; do [ ! -s "$kit/linux.$n" ] || put "$W"/seed/modules/$n 644 < "$kit/linux.$n" || true; done
   if [ ! -s "$W"/root.ext4 ]; then
     if [ -s "$W"/root.got ]; then mv "$W"/root.got "$W"/root.new
     else say "unpacking the disk"; unpack "$(want "$sums" root.ext4.zst)" < "$kit/root.ext4.zst" || die "root.ext4.zst is not the one that is wanted (SHA-256), or the disk is full"; fi
     free=$(( $(df -k --output=avail "$W" | tail -n 1) / 1048576 )); n=$(( free - 10 > 200 ? 200 : free - 10 )); ephemeral || { n=$(( free + $(du -m "$W"/root.new | cut -f1) / 1024 - 11 )); [ $n -lt 12 ] || n=12; }
     disk=${disk:-${n}G}; i=$(( ($(stat -c %s "$W"/root.new) + 1073741823) >> 30 )); [ "${disk%G}" -ge $i ] 2>/dev/null || die "the machine's disk needs $i GB at least, not $disk ($free GB are free)"
-    truncate -s "$disk" "$W"/root.new; e2fsck -fp "$W"/root.new >/dev/null 2>&1 || true; resize2fs "$W"/root.new >/dev/null 2>&1 || die "resize2fs"
+    truncate -s "$disk" "$W"/root.new      # an image with version 2 of the seed lets / grow by itself
+    [ -z "$(image_prefix "$W"/root.new)" ] || { e2fsck -fp "$W"/root.new >/dev/null 2>&1 || true; resize2fs "$W"/root.new >/dev/null 2>&1 || die "resize2fs"; }
     own "$W"/root.new; touch "$W"/fresh; mv "$W"/root.new "$W"/root.ext4; CHANGED=1 fresh=1; say "the disk is there"
     n=${url%/}; [ "$sums" = "$W"/sums ] && [ ! -d "$W"/kit/image ] && [ -n "$n" ] || n="/made from files on $(date -u +%F)"; echo "$(want "$sums" root.ext4.zst) ${n##*/}" > "$W"/image
   fi
@@ -689,16 +720,16 @@ up() {
   if ! alive linux >/dev/null || ! gssh true 2>/dev/null; then start || { [ ! -s "$R"/router ] || die "$(cat "$R"/router)"; [ -e "$R"/waiting ] || { next "${E[@]:1}"; [ "$new" = 0 ] || undo "the machine did not come up"; }; die "the machine did not come up ($LOG)$(! n=$(waits) || echo ": $n")"; }; CHANGED=1; fi
   guarded || decoy_start "$(alive linux)"                        # one that an older setup.sh started has none
   rm -f "$W/.guest-installing"
-  if [ $newkeys = 0 ] || gssh "$(image_prefix)-firstboot" keys < "$W"/seed/authorized_keys; then cat "$W"/key.pub > "$W"/seed/authorized_keys; else say "the new keys work after the next start"; fi
+  if [ $newkeys = 0 ] || give_keys < "$W"/seed/authorized_keys; then cat "$W"/key.pub > "$W"/seed/authorized_keys; else say "the new keys work after the next start"; fi
   rm -f "$W"/fresh "$W"/seed/hostname
   # Expand variables in the guest shell.
   # shellcheck disable=SC2016
   [ -e "$W"/own-key ] || ! gssh 'read -r own; for f in /root/.ssh/authorized_keys "$(getent passwd agent | cut -d: -f6)/.ssh/authorized_keys"; do grep -qxF "$own" $f || continue
     cp -p $f $f.new && awk -v o="$own" "\$0 == o || !/^ssh-ed25519 [A-Za-z0-9+\/=]+ dot-bridge-guest\$/" $f > $f.new && mv $f.new $f; done' < "$W"/key.pub || touch "$W"/own-key
-  [ ! -e "$W"/tailnet ] || [ -n "$ts_token" ] || for _ in $(seq 20); do [ ! -s "$W"/seed/rw/tailnet-ip ] || break; sleep 1; gssh systemctl start "$(image_prefix)-tailnet" >/dev/null 2>&1 || true; done
+  [ ! -e "$W"/tailnet ] || [ -n "$ts_token" ] || for _ in $(seq 20); do [ ! -s "$W"/seed/rw/tailnet-ip ] || break; sleep 1; gssh systemctl start "$(tailnet_unit)" >/dev/null 2>&1 || true; done
   # Expand variables in the guest shell.
   # shellcheck disable=SC2016
-  [ -e "$W"/docker-score2 ] || ! gssh 'm=/var/lib/.docker-score d=/etc/systemd/system/docker.service.d; f=$d/10-builds.conf
+  [ -e "$W"/docker-score2 ] || [ -z "$(image_prefix)" ] || ! gssh 'm=/var/lib/.docker-score d=/etc/systemd/system/docker.service.d; f=$d/10-builds.conf
     if [ "$(cat $m 2>/dev/null)" = 2 ]; then exit 0; elif [ -e $m ]; then [ "$(grep -v "^#" $f 2>/dev/null | paste -sd,)" = "[Service],OOMScoreAdjust=0" ]; else ! grep -qs OOMScoreAdjust $d/*.conf; fi && {
       mkdir -p $d && printf "[Unit]\nStartLimitIntervalSec=0\n[Service]\n# so that a build that fills the memory is ended, and not the programs beside it\nOOMScoreAdjust=-10\n" > $f && systemctl daemon-reload || exit 1
       p=$(systemctl show -p MainPID --value docker); test "${p:-0}" = 0 || echo -10 > /proc/$p/oom_score_adj; }; echo 2 > $m' || touch "$W"/docker-score2
@@ -746,7 +777,7 @@ takeaway() {
 }
 status() {
   if gssh true 2>/dev/null; then echo "on: $(note)"; gssh 'uptime -p; systemctl is-system-running; free -h | sed -n 2p; df -h / | tail -1' || true
-  elif [ -e "$R"/off ]; then echo "off (sudo dot-bridge-guest start)"; return 1; elif waits; then return 1; else echo "starting, or in trouble (sudo dot-bridge-guest log)"; return 1; fi
+  elif [ -e "$R"/off ]; then echo "off (sudo dot-bridge-guest start)"; return 1; elif [ -e "$R"/host ]; then echo "this host refuses its kernel (sudo dot-bridge-guest up tries the others): $(cat "$R"/host)"; return 1; elif waits; then return 1; else echo "starting, or in trouble (sudo dot-bridge-guest log)"; return 1; fi
 }
 case ${1:-} in
   up|start|restart|_run)

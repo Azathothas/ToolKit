@@ -228,6 +228,11 @@ def disk_host_key(clock=time.monotonic, sleep=time.sleep, progress=guest_progres
     quiet_since, last = start, progress()
     while True:
         try:
+            # The image writes its public host keys into the seed before its SSH server starts. An older image does
+            # not, and there only the disk has them.
+            told = VM / "seed/rw/ssh-host-keys"
+            if told.is_file():
+                return ssh_client.told_key(told)
             return ssh_client.host_key(INBOX / "debugfs", VM / "root.ext4")
         except (ValueError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
             now, mark = clock(), progress()
@@ -324,9 +329,26 @@ def router_message():
         return ""
 
 
-# vm-20261218-b1258e1 patches system calls in the programs of the guest, and that damages static musl programs after a
-# signal handler returned (PodUtils/podnet#1029). Empty this with the pin of the next vm release (vm/kit.pin).
-KERNEL_ARGUMENTS = "uml_patch=0"
+def kernel_arguments():
+    """Words for a kernel that is older than the pin: a container that was baked before still starts its guest with it.
+    That kernel patches system calls in the programs of the guest, and damages static musl programs after a signal
+    handler returned (PodUtils/podnet#1029)."""
+    import hashlib
+
+    current = verify.read_pins()["PIN_KIT_PIN"]
+    return "" if hashlib.sha256((INBOX / "kit.pin").read_bytes()).hexdigest() == current else "uml_patch=0"
+
+
+def seed_ca(config):
+    """The proxy's certificate for the first boot too: the image takes it before the network, Docker and tailscaled
+    start (podos vm/SEED.md). An older image ignores the file, and trust.py looks after the certificate in both."""
+    import trust
+
+    pem = trust.anchor((INBOX / "proxy-ca.pem").read_bytes(), config["ca_sha256"])
+    folder = VM / "share/seed/ca"
+    folder.mkdir(mode=0o755, parents=True, exist_ok=True)
+    podnet.atomic_data(folder, "compute-proxy.crt", pem)
+    (folder / "compute-proxy.crt").chmod(0o644)
 
 
 def boot(network, config):
@@ -344,7 +366,7 @@ def boot(network, config):
         ",".join(map(str, aff[: allocation["cpus"]])),
         "env",
         # The installer keeps the last arguments, so none has to be said too.
-        "VM_CMDLINE=" + (KERNEL_ARGUMENTS or " "),
+        "VM_CMDLINE=" + (kernel_arguments() or " "),
         "bash",
         str(INBOX / "setup.sh"),
         "up",
@@ -365,6 +387,7 @@ def boot(network, config):
     ]
     if (VM / "root.ext4").exists() and not (VM / "conf").is_file():
         raise RuntimeError("existing guest disk has no configuration")
+    seed_ca(config)
     if network in ROUTES:
         podnet.save_settings(
             VM, os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy", ""), via=ROUTES[network]

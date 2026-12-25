@@ -1,10 +1,10 @@
 # Pinned guest releases. A dash in the source column denotes a local file.
-url=https://github.com/PodUtils/podos/releases/download/vm-20261218-b1258e1
-file=linux ee8373f54b1eee3b4d1207052952e5e51c3b55650d148c53c38ced06cd8da08e uml-inproc-linux
-file=passt 176b2aa3b46f7ff801189a9f696b416983bd09c132fd81b26e7e05593b977f1a passt-linux-amd64
-file=root.ext4.zst bdccf9f81ff78aba218a6b39db39f39dec420cf3f0f9a989b7179bf6a7a15e70 ubuntu-vm-amd64.ext4.zst
-file=linux.modules.builtin 7bf7604f18bc187a184842fbea27d225dd66a972e797612e7bd0c593bc096a81 uml-inproc-modules.builtin
-file=linux.modules.builtin.modinfo 1c9aff2610e71646d79c23ce4e9a2b5692a864fe1a7b6462cb3576d8fb43e068 uml-inproc-modules.builtin.modinfo
+url=https://github.com/PodUtils/podos/releases/download/vm-20261225-dac5838
+file=linux 6c794d3ab40b9e35079ce4df64954e1d0b1ee5f1de71af0ebeb2eb64cd127424 uml-inproc-linux
+file=passt 961ef6a382bdca3e8c575023a4c321aa1f0876d092b01a8112ce330bf7723892 passt-linux-amd64
+file=root.ext4.zst db3a17eda5c736f83ed2e7bf07f41a85c9ddf20527fd12c632e7752712dcde44 ubuntu-vm-amd64.ext4.zst
+file=linux.modules.builtin 6ce01b9f2d8f97bae58c59676e051c64b0824bf2a4bcd7da4f77e2c08e22c417 uml-inproc-modules.builtin
+file=linux.modules.builtin.modinfo 2f1f12e19ed755bb32a7d3dfc97937be6031036a28bd6b4447bbc60dba890210 uml-inproc-modules.builtin.modinfo
 alt=smp linux 89caeced1a8d6101d142338d0b9dc05c5824673d94a8b440c4a8e2a4ccbcc131 https://github.com/PodUtils/podos/releases/download/podos-20261216-ad0aa94/uml-smp-linux
 alt=one linux 3e24ab411033b54f9946588fd5ecdce45717001f99024091154107c57696b088 https://github.com/PodUtils/podos/releases/download/podos-20261216-ad0aa94/uml-linux
 alt=qemu linux.kernel b2ed0ed0683ff0ff770dd790b1218a75a8a497ae4f7eebaeb0dc08851b2d82a6 https://github.com/PodUtils/podos/releases/download/podos-20261216-ad0aa94/pvm-guest-bzImage
