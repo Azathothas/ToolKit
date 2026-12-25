@@ -874,9 +874,12 @@ def batch_name(args):
 
 
 def _room_warning(reason):
+    from .worker_plane import FIRST_SOURCE
+
+    note = f"Dot room fallback ({reason}): requested model and effort are not guaranteed."
     return {
         "guarantees": {"model": False, "effort": False, "reason": reason},
-        "note": f"Dot room fallback ({reason}): requested model and effort are not guaranteed.",
+        "note": f"{note} {FIRST_SOURCE}" if reason == "no_fork_source" else note,
     }
 
 

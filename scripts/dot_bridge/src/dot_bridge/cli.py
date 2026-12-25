@@ -2072,7 +2072,9 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
             advisories.append("ASB or room wire drift seen. See worker_plane.drift.")
     discovery = source_discovery(pctx.codex_home, checks.get("worker_plane"))
     checks["worker_source_discovery"] = discovery
-    if discovery["severity"] == "warning" and discovery["source"] == "cache":
+    if discovery["state"] == "empty":
+        advisories.append(discovery["next_step"])
+    elif discovery["severity"] == "warning" and discovery["source"] == "cache":
         advisories.append(f"Dot worker source cache is {discovery['state']}. Run doctor --live to check discovery.")
     from .env_access import doctor_cleanup
     from .tailnet_worker import TailnetConfig
