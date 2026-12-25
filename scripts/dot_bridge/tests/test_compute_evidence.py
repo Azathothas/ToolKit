@@ -1097,7 +1097,9 @@ def test_error_at_nested_read(lease, monkeypatch, call, site, name, make, outcom
     preallocation = call is startup_call and site in ("named", "config")
     if preallocation:
         assert result == outcome.value
-    invalidated = not preallocation and outcome != Outcome.TRANSIENT
+    # An unreadable clock is advice on a machine that was admitted before.
+    noted = call is guest_check_call and (site, name) == ("clock", "json")
+    invalidated = not (preallocation or noted) and outcome != Outcome.TRANSIENT
     saved = lease.m.record(HANDLE)["compute"]
     assert saved.get("admission_revision", 0) == int(invalidated)
     assert ("proof" in saved, bool(saved.get("tickets"))) == (not invalidated, not invalidated)

@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from dot_bridge import compute_session as session
 from dot_bridge.cloud_worker_env import SOURCE_DIR
 from dot_bridge.compute_host import PROCESSES
 
@@ -28,6 +29,8 @@ def seen(tmp_path_factory):
     for name in ("lease-sshd.py", "lease-sshd.conf"):
         shutil.copy(SOURCE_DIR / name, folder)
     (folder / "processes.py").write_text(PROCESSES)
+    (folder / "identity.py").write_text(session.GUEST_IDENTITY)
+    (folder / "end_relay.py").write_text(session.END_RELAY)
     # The system Python, as on a lease.
     argv = ["/usr/bin/python3", "-IB", str(LAB), str(folder), str(SESSIONS)]
     done = subprocess.run(argv, capture_output=True, text=True, timeout=60 + SESSIONS)
@@ -53,6 +56,17 @@ def test_the_reaper_outlives_the_daemon_only_for_running_jobs(seen):
 
 def test_the_server_of_a_restarted_machine_comes_back_with_its_key_port_and_reaper(seen):
     assert seen["again"] == {"same": True, "login": "agent", "parent": "dbr-reaper"}
+
+
+def test_a_dead_server_is_told_from_another_machine_and_comes_back(seen):
+    ended, running = seen["ended"], seen["running"]
+    stored = {"ssh": {k: running[k] for k in ("pid", "birth", "port")}, "workspace_id": "ab" * 16}
+    for state in (ended, running):
+        state["workspace"] = "ab" * 16  # the lab has no /workspace of its own
+    assert session.listener_ended(stored, ended) and not session.listener_ended(stored, running)
+    assert all(ended[k] == running[k] for k in ("boot_id", "host_fingerprint", "port")), (ended, running)
+    assert running["daemon"] and running["lease_listening"] and running["pid"] != ended["pid"]
+    assert seen["relays"] == {"ours": False, "other": True, "code": 0}
 
 
 def test_local_and_remote_tcp_forwards_work_and_agent_forwarding_does_not(seen):

@@ -9,6 +9,7 @@ A generation that was admitted once stays admitted; each session then needs a li
 authority is unavailable, a recent proof bound to the same generation, portal, host key and boot).
 """
 
+import functools
 import json
 import re
 import secrets
@@ -113,6 +114,7 @@ def advisory(observe_check, reason="guest_program"):
     def run(fn):
         noted = {}
 
+        @functools.wraps(fn)
         def guarded():
             try:
                 fn()
@@ -639,7 +641,9 @@ def derive(manager, worker, row):
             out.update(reason="lease_timer_down", next_argv=pre + ["up", "--resume", worker])
             checks["R8"]["detail"] = TIMER_DOWN
     if out["reason"] == "lease_restarted":
-        detail = "The machine restarted and is not completely admitted again"
+        ended = member["restart"].get("reason") == compute_session.LISTENER_ENDED
+        what = "The lease's SSH server on the machine ended" if ended else "The machine restarted"
+        detail = f"{what} and is not completely admitted again"
         if compute_maintenance.alive(manager.home):
             detail += ". The lease timer repeats the admission. compute up --resume repeats it now."
         else:
@@ -1457,7 +1461,7 @@ def commit(manager, worker, before):
         member["admission"] = "admitted"
         member.setdefault("admitted_at", time.time())
         if note := member.pop("restart", None):
-            compute_session.count_restart(member, note["at"])
+            compute_session.count_restart(member, note["at"], note.get("reason"))
     elif not guest_passed:
         # The route probes ran in place of the guest checks if no route survived.
         if not checks.get("R2", {}).get("ok") and "guest_tailnet" not in checks:

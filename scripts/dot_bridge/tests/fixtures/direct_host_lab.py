@@ -158,8 +158,11 @@ def check(folder, sessions):
     time.sleep(2.5)
     stat = Path(f"/proc/{parent}/stat")
     result["reaper"]["after_job"] = stat.exists() and stat.read_text().rsplit(")", 1)[1].split()[0] != "Z"
+    result["ended"] = identity(folder)
     # The admission after a restart of the machine finds the lease's files and none of its processes.
     again = json.loads(subprocess.check_output(start))
+    result["running"] = identity(folder)
+    result["relays"] = end_relay(folder)
     login = subprocess.run([*ssh, "agent@127.0.0.1", "id -un"], capture_output=True, timeout=60)
     name = Path(f"/proc/{parent_of(HANDLE)}/comm").read_text().strip()
     result["again"] = {"same": again == receipt, "login": login.stdout.decode().strip(), "parent": name}
@@ -176,6 +179,25 @@ def parent_of(handle):
     lease = Path.home() / ".local/state/dot-bridge-cloud-worker/leases" / handle
     pid = json.loads((lease / "listener.json").read_text())["pid"]
     return int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[1])
+
+
+def identity(folder):
+    return json.loads(subprocess.check_output([sys.executable, "-IB", str(Path(folder) / "identity.py"), HANDLE]))
+
+
+def end_relay(folder):
+    """Which relay stand-ins are left: the one of this lease, and the one of another lease."""
+    names = {"ours": HANDLE, "other": "env-" + "d" * 32}
+    sleep = [sys.executable, "-c", "import time; time.sleep(30)", "ws-serve", "-lease"]
+    relays = {key: subprocess.Popen([*sleep, name]) for key, name in names.items()}
+    time.sleep(0.5)
+    ender = subprocess.Popen([sys.executable, "-IB", str(Path(folder) / "end_relay.py"), HANDLE])
+    while ender.poll() is None:
+        relays["ours"].poll()  # reaps it, or it would stay in /proc
+        time.sleep(0.05)
+    left = {key: relay.poll() is None for key, relay in relays.items()}
+    relays["other"].kill()
+    return {**left, "code": ender.returncode}
 
 
 def reaped(folder):
