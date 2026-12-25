@@ -70,7 +70,6 @@ class ResourceHook(BuildHookInterface):
             "compute-packages.tsv",
             "compute-manifest.py",
             "isolate.sh",
-            "system-files.py",
             "userland.sh",
         ):
             sources[f"cloud_worker/{path}"] = worker / path

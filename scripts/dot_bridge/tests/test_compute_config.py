@@ -233,8 +233,6 @@ def test_compute_publication_journal_never_blocks_the_shared_route(tmp_path):
 # --- C8: compute never writes to, cleans or names the container's platform state ------------------------------
 
 PLATFORM = re.compile(r"\.(?:codex|config|docker)(?=[/\"'\s]|$)|/tmp/codex-", re.M)
-# Read-only attestation of a file the platform may own; compute-manifest.py only hashes it.
-READ_ONLY = {"compute-manifest.py": {".config/git/config", ".config/dot-bridge-cloud-worker/env.sh"}}
 
 
 def test_baked_scripts_never_touch_platform_state():
@@ -245,7 +243,7 @@ def test_baked_scripts_never_touch_platform_state():
         text = path.read_text(encoding="utf-8", errors="replace")
         for match in PLATFORM.finditer(text):
             line = text[text.rfind("\n", 0, match.start()) + 1 : text.find("\n", match.end())]
-            assert any(ok in line for ok in READ_ONLY.get(path.name, ())), f"{path.name}: {line.strip()}"
+            pytest.fail(f"{path.name}: {line.strip()}")
 
 
 def test_compute_guest_programs_never_name_platform_state():
@@ -318,13 +316,10 @@ def test_every_tool_runner_is_isolated():
     assert ("isolate.sh", "isolate.sh", "644") in cwe.PAYLOAD_FILES
 
 
-def test_legacy_env_sh_stays_documented_and_attested_read_only():
+def test_legacy_env_sh_stays_documented():
     from dot_bridge.registry import FILES
 
-    assert "W/.config/dot-bridge-cloud-worker/env.sh" in FILES  # additive rule: pre-C8 snapshots keep it
-    manifest = (cwe.SOURCE_DIR / "compute-manifest.py").read_text()
-    optional = manifest[manifest.index('".profile",') : manifest.index("if path.is_file():")]
-    assert '".config/dot-bridge-cloud-worker/env.sh"' in optional  # hashed only when present, never written
+    assert "W/.config/dot-bridge-cloud-worker/env.sh" in FILES  # pre-C8 snapshots keep it
     assert "~/.config/dot-bridge-cloud-worker/env.sh" in (cwe.SOURCE_DIR / "AGENTS.md").read_text()
 
 

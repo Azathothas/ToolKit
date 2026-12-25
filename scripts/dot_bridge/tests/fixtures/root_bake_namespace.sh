@@ -25,4 +25,6 @@ for device in null zero urandom; do
   mount --bind "/dev/$device" "$root/dev/$device"
 done
 chmod 1777 "$root/tmp"
+# Debian and Ubuntu reach awk through this directory.
+[ ! -d /etc/alternatives ] || { mkdir -p "$root/etc"; cp -a /etc/alternatives "$root/etc/"; }
 chroot "$root" /usr/bin/env -i HOME=/root PATH=/fixture/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin SSL_CERT_FILE=/etc/test-ca.pem /usr/bin/python3 -IB /fixture/check.py

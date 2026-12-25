@@ -906,7 +906,7 @@ def ownership_call(site, f, patch, fail):
         "computer": (f.backend, "list_computers"),
         "status": (f.m.service, "status"),
         "onboarding": (f.service, "_call"),
-        "manifest": (draft, "bound_manifest"),
+        "manifest": (draft, "guest_manifest"),
         "pin": (compute_portal, "host_key_pin"),
     }[site]
     patch.setattr(module, attr, fail)
@@ -918,7 +918,7 @@ def proof_call(site, f, patch, fail):
     member = row["compute"]
     reads = {
         "ownership": (admission, "proof", None),
-        "manifest": (draft, "bound_manifest", None),
+        "manifest": (draft, "guest_manifest", None),
         "pin": (compute_portal, "host_key_pin", member["portal_host_key"]),
         "identity": (session, "identity", member["ssh"]),
         "grant": (lifecycle, "grant_deadline", member["grant"]),

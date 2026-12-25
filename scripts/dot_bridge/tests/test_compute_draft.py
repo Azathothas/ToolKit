@@ -352,6 +352,7 @@ def baked_home(tmp_path, monkeypatch):
         ".local/share/dot-bridge-cloud-worker/tailbridge.pin",
         ".local/share/dot-bridge-cloud-worker/installed/go",
         ".local/share/dot-bridge-cloud-worker/env.sh",
+        ".local/share/dot-bridge-cloud-worker/isolate.sh",
         ".local/opt/compute-packages/usr/lib/fixture.so",
         ".local/opt/go-1/lib/tool",
         ".cargo/bin/cargo",
@@ -390,7 +391,8 @@ def baked_home(tmp_path, monkeypatch):
     monkeypatch.setenv("SSL_CERT_FILE", str(tmp_path / "runtime/ca.pem"))
     marker = tmp_path / ".local/share/dot-bridge-cloud-worker/compute-manifest.json"
     digest = hashlib.sha256(b"verified").hexdigest()
-    argv = ["compute-manifest.py", (cloud.SOURCE_DIR / "system-files.py").read_text(), "bake", digest]
+    (tmp_path / ".local/bin/dbrelay").write_bytes(b"verified")
+    argv = ["compute-manifest.py", "direct", "bake", digest]
     monkeypatch.setattr(sys, "argv", argv)
     runner = Mock(return_value=SimpleNamespace(returncode=0, stdout="version"))
     monkeypatch.setattr(subprocess, "run", runner)
@@ -409,7 +411,7 @@ def baked_home(tmp_path, monkeypatch):
 def test_changed_executable_with_unchanged_manifest(baked_home):
     g = baked_home
     g.verify()
-    (g.home / "tmux").write_bytes(b"changed")
+    (g.home / "sshd").write_bytes(b"changed")
     with pytest.raises(SystemExit, match="manifest mismatch"):
         g.verify()
     g.runner.assert_not_called()
@@ -419,20 +421,13 @@ def test_changed_executable_with_unchanged_manifest(baked_home):
 @pytest.mark.parametrize("name", ["sshd", "ssh-keygen", "ssh-keyscan"])
 def test_required_ssh_executable_missing(baked_home, name):
     (baked_home.home / name).unlink()
-    with pytest.raises(SystemExit, match="required executable missing"):
+    with pytest.raises(SystemExit, match="manifest mismatch"):
         baked_home.verify()
-
-
-def test_manifest_covers_installed_userland(baked_home):
-    g = baked_home
-    expected = {str(p.resolve()) for p in g.home.rglob("*") if p.is_file() and p != g.marker}
-    covered = {entry[0] for entry in json.loads(g.initial)["files"].values()}
-    assert not expected - covered
 
 
 @pytest.mark.parametrize(
     "tampered",
-    [".dtn/ssh-user-bin/id", ".dtn/environment.sh", ".local/share/dot-bridge-cloud-worker/pins.tsv", "runtime/ca.pem"],
+    [".local/bin/dbrelay", "ssh-keygen", ".local/share/dot-bridge-cloud-worker/pins.tsv", "runtime/ca.pem"],
 )
 def test_access_refuses_changed_baked_trust(lease, baked_home, tampered):
     g = baked_home

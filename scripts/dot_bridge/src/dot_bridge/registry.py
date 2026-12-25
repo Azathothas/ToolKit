@@ -1052,7 +1052,7 @@ FILES = {
         "W/.config/dot-bridge-cloud-worker/env.sh",
         "Worker installation",
         "pre-C8 userland.sh (legacy)",
-        "Shell settings in snapshots baked before C8; still sourced by their startup hooks, attested read-only, "
+        "Shell settings in snapshots baked before C8; still sourced by their startup hooks, "
         "never written or deleted by this version",
     ),
     "W/.local/share/dot-bridge-cloud-worker/isolate.sh": FileFamily(
@@ -1060,6 +1060,18 @@ FILES = {
         "Worker installation",
         "userland.sh",
         "Runs tools with their config, caches and data outside the platform's dot directories",
+    ),
+    "W/.local/{share,state}/dot-bridge-cloud-worker/compute-manifest.json": FileFamily(
+        "W/.local/{share,state}/dot-bridge-cloud-worker/compute-manifest.json",
+        "Worker installation",
+        "compute-manifest.py",
+        "Attested record of the bake and its copy for compute repair",
+    ),
+    "W/.local/state/dot-bridge-cloud-worker/replaced/{file}": FileFamily(
+        "W/.local/state/dot-bridge-cloud-worker/replaced/{file}",
+        "Worker installation",
+        "compute repair",
+        "Changed programs that a repair replaced",
     ),
     "W/.local/state/dot-bridge-cloud-worker/{xdg,leases/HANDLE/xdg}": FileFamily(
         "W/.local/state/dot-bridge-cloud-worker/{xdg,leases/HANDLE/xdg}",
@@ -1099,6 +1111,12 @@ FILES = {
     ),
     "/etc/sudoers.d/90-dot-bridge-agent": FileFamily(
         "/etc/sudoers.d/90-dot-bridge-agent", "Worker installation", "install.sh", "Root branch"
+    ),
+    "/opt/dot-bridge-cloud-worker/{program}": FileFamily(
+        "/opt/dot-bridge-cloud-worker/{program}",
+        "Worker installation",
+        "install.sh",
+        "Root branch: the bridge's own programs, linked from the home",
     ),
     "/etc/profile.d/dot-bridge-cloud-worker.sh": FileFamily(
         "/etc/profile.d/dot-bridge-cloud-worker.sh", "Worker installation", "install.sh", "Root branch"
