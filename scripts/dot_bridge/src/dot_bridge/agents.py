@@ -92,7 +92,7 @@ _log = logging.getLogger(__name__)
 CONTAINER_STOP_WAIT_S = 10.0
 SENT_REFUSED = (
     "The fork or draft slot or its container was unavailable (session limit or connection) after this turn was "
-    "submitted. Do not submit the work again. Follow next_call to see what it did. "
+    "submitted. Do not submit the work again before you check what the turn did. "
     "View capacity with agent_capabilities(slot_only=true)."
 )
 # Pending cleanup is retried in the background after these waits, then at the last interval.
