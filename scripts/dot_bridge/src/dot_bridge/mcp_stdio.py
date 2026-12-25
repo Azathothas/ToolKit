@@ -381,13 +381,20 @@ def advertisements(specs, *, http: bool, workspace: bool, remote_files: bool, su
                 properties["workspace"] = {
                     "type": "string",
                     "enum": ["off"],
-                    "description": "Server workspace disabled.",
+                    "description": "Workspace off. Inline files OK."
+                    if spec.name == "agent_spawn"
+                    else "Workspace off.",
                 }
             else:
                 properties["workspace"] = {
                     **properties["workspace"],
                     "enum": ["off", "read"],
-                    "description": "Codex --allowed-file-root.",
+                    "description": (
+                        "Codex workers (--allowed-file-root)"
+                        if spec.name == "agent_spawn"
+                        else "Read project under --allowed-file-root with an ephemeral Codex subagent, "
+                        "no fallback or cross-profile access."
+                    ),
                 }
         if remote_files and spec.name == "agent_result":
             description = agent_spec.REMOTE_RESULT_DESCRIPTION
@@ -411,6 +418,9 @@ def advertisements(specs, *, http: bool, workspace: bool, remote_files: bool, su
                 "files": {"$ref": "#/properties/files"},
                 "name": {"$ref": "#/properties/name"},
             }
+            if "default" not in properties["ephemeral"]:
+                # The mixed-backend listing also explains the conditional thread default.
+                fields["context_window"] = {"$ref": "#/properties/context_window"}
             properties = {**properties, "assignments": {**batch, "items": {**item, "properties": fields}}}
         if spec.name.startswith("agent_"):
             # Omit repeated type and nonempty-string hints
@@ -1510,6 +1520,7 @@ class McpDispatcher:
                 name=args.get("name"),
                 queue_timeout=args.get("queue_timeout"),
                 dot=args.get("dot"),
+                ephemeral=args.get("ephemeral", False),
                 mode=str(args.get("mode") or "room"),
                 wait=bool(args.get("wait", True)),
                 model=args.get("model"),
@@ -1671,9 +1682,8 @@ class McpDispatcher:
             supervise_tools.append(
                 ToolSpec(
                     "dot_supervise",
-                    "Run a supervised job with an objective and 1-4 explicit worker project IDs, "
-                    "resume an unfinished job, or inspect status without execution. "
-                    "Workers write only to isolated scratch workspaces. No automatic merges. "
+                    "Run requires objective and 1-4 project_ids. Resume or inspect job "
+                    "status. Each project writes to its own scratch folder. No automatic merges. "
                     + ("Tests available." if bridge_env.get("DOT_BRIDGE_PODMAN") == "1" else "Tests unavailable."),
                     {
                         "action": {"type": "string", "enum": ["run", "resume", "status"]},
@@ -1930,7 +1940,7 @@ class McpDispatcher:
             ),
             ToolSpec(
                 "dot_start_thread",
-                "Start a new Codex thread attached to a Dot.",
+                "Start a new thread owned by a Dot.",
                 {"dot": DOT_PROP, "body": {"type": "object"}, "profile": PROFILE_PROP},
                 (),
                 write_safe,
@@ -1951,7 +1961,7 @@ class McpDispatcher:
             ),
             ToolSpec(
                 "dot_computer_action",
-                "Connect, replace, or disconnect a computer environment on a Dot.",
+                "Connect, replace or disconnect one of a Dot's computers.",
                 {
                     "environment_id": {"type": "string"},
                     "action": {"type": "string", "enum": ["connect", "connect-and-replace", "disconnect"]},
@@ -2035,7 +2045,7 @@ class McpDispatcher:
             ),
             ToolSpec(
                 "dot_plugins",
-                "List plugins installed for the account.",
+                "List installed plugins visible to this profile's sign-in.",
                 {
                     "dot": {"type": "string", "description": "Validate this Dot without filtering the list."},
                     "profile": PROFILE_PROP,
@@ -2071,7 +2081,7 @@ class McpDispatcher:
                 {
                     "task": {"type": "string", "minLength": 1},
                     "name": {"type": "string", "minLength": 1},
-                    "ephemeral": {"type": "boolean", "const": True},
+                    "ephemeral": {"type": "boolean"},
                     "queue_timeout": {"type": "number", "minimum": 0, "maximum": 120},
                     "dot": DOT_PROP,
                     "mode": {"type": "string", "enum": ["room", "subagent"], "default": "room"},
@@ -2231,7 +2241,9 @@ class McpDispatcher:
             ),
             ToolSpec(
                 "dot_quota",
-                "Inspect unified Plane 2 rate limits, credits, and observed Plane 1 hidden Dot quota signals.",
+                "Show reported Codex credit windows from backend-api usage, ASB or response headers, and "
+                "locally observed Dot worker and room signals for this profile. Member or workspace "
+                "scope is not measured.",
                 {
                     "include_history": {"type": "boolean"},
                     "include_breakdown": {"type": "boolean"},
@@ -2295,7 +2307,7 @@ class McpDispatcher:
             specs.append(
                 ToolSpec(
                     "dot_delegate_list",
-                    "List recent one-shot background jobs in this profile.",
+                    "List this profile's recent background or saved delegations.",
                     {"profile": PROFILE_PROP},
                     (),
                     {**ro, "openWorldHint": False},
@@ -2308,7 +2320,7 @@ class McpDispatcher:
 ENV_TARGET_PROPS: dict[str, Any] = {
     "worker": {
         "type": "string",
-        "description": "An env_start handle, managed agent name, worker key or key-hash prefix.",
+        "description": "Lease handle from env_start or a container Dot worker's name, key or key-hash prefix.",
     },
     "target": {
         "type": "string",
@@ -2555,7 +2567,8 @@ def _env_tool_specs(dispatcher: Any, ro: dict[str, Any], destructive: dict[str, 
     return [
         ToolSpec(
             "env_start",
-            "Start managed compute without a model turn. Use worker on direct calls and env_stop.",
+            "Start a lease without a model turn (fork, or draft=true). Container quota usage is "
+            "unmeasured. Pass its handle as worker to env_* calls and env_stop.",
             {
                 "draft": {
                     "type": "boolean",
@@ -2574,7 +2587,13 @@ def _env_tool_specs(dispatcher: Any, ro: dict[str, Any], destructive: dict[str, 
         ToolSpec(
             "env_stop",
             "Archive or discard a standalone environment and verify termination.",
-            {"worker": {"type": "string", "pattern": "^env-[a-f0-9]{32}$"}},
+            {
+                "worker": {
+                    "type": "string",
+                    "pattern": "^env-[a-f0-9]{32}$",
+                    "description": "Lease handle from env_start.",
+                }
+            },
             ("worker",),
             destructive,
             h_stop,

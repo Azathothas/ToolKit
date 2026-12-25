@@ -29,7 +29,7 @@ from .activity import Changes, LiveActivity, Steering
 from .analytics import _ensure_private_dir
 from .arguments import check_assignment_names, codex_settings
 from .catalog import ModelCatalog, cached_models
-from .credits import billing_of, require_codex_credits
+from .credits import billing_of, require_codex_credits, workspace_exhausted, workspace_text
 from .dots_workers import (
     EPHEMERAL_REFUSAL,
     MEMBER_DONE,
@@ -80,8 +80,6 @@ from .workspace_turn import run_workspace_turn
 NAME = {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"}
 TEXT = {"type": "string", "minLength": 1}
 BOOL = {"type": "boolean"}
-# Workers are always ephemeral; true (or leaving it out) is accepted, false is refused with a reason.
-EPHEMERAL = {"type": "boolean", "default": True}
 # Check the upper bound only after loading this profile's catalog, even on the first call.
 WINDOW = {
     "oneOf": [{"type": "integer", "minimum": spec_mod.CONTEXT_WINDOW_MIN}, {"const": "default"}],
@@ -181,6 +179,11 @@ def require_quota(snapshot):
         snapshot.get("allowed") is not False and snapshot.get("limit_reached") is not True
     ):
         return
+    if workspace_exhausted(snapshot):
+        raise BridgeError(
+            workspace_text(snapshot) + " Only explicit --allow-codex-credits routes are affected.",
+            code="out_of_workspace_credits",
+        )
     windows = [snapshot.get(key) or {} for key in ("five_hour_window", "weekly_window")]
     reset = max(
         (w["reset_at"] for w in windows if w.get("reset_at") and (w.get("used_percent") or 0) >= 100), default=None
@@ -246,6 +249,11 @@ def specs(spec, handler, *, allow_codex_credits=False, max_wait=spec_mod.DEFAULT
     common = {"name": NAME}
     generation = {"expected_generation_id": {"type": "string"}}
     pinned = {**common, **generation}
+    ephemeral = {"type": "boolean", "default": True}
+    member_ephemeral = ephemeral
+    if allow_codex_credits:
+        ephemeral = {**BOOL, "description": "Default true unless Codex worker, callbacks off"}
+        member_ephemeral = BOOL
     window = WINDOW
     if not allow_codex_credits:
         window = {
@@ -285,7 +293,7 @@ def specs(spec, handler, *, allow_codex_credits=False, max_wait=spec_mod.DEFAULT
                             "name": NAME,
                             "prompt": TEXT,
                             "expect_input": BOOL,
-                            "ephemeral": EPHEMERAL,
+                            "ephemeral": member_ephemeral,
                             "model": TEXT,
                             "effort": TEXT,
                             "context_window": window,
@@ -296,7 +304,7 @@ def specs(spec, handler, *, allow_codex_credits=False, max_wait=spec_mod.DEFAULT
                 "files": FILES,
                 "outputs": OUTPUTS,
                 "require_fresh": BOOL,
-                "ephemeral": EPHEMERAL,
+                "ephemeral": ephemeral,
                 "workspace": {
                     "type": "string",
                     "enum": ["off", "read", "write"],
@@ -558,14 +566,14 @@ def _poll_managed(root):
         time.sleep(0.2)
 
 
-def error_message(exc: BaseException, code: str) -> str:
+def error_message(exc: BaseException, code: str, model_provider: str | None = None) -> str:
     """The message an agent result shows for a failed turn: the bridge's own text for codes whose message
     the bridge writes, else the documented message of the code (agent_spec.ERROR_CODES), never generic
     quota text and never server text."""
     if code in spec_mod.OWN_MESSAGE_CODES or code.startswith(spec_mod.OWN_MESSAGE_PREFIXES):
-        message = redact_text(str(exc)) or spec_mod.error_text(code)
+        message = redact_text(str(exc)) or spec_mod.error_text(code, model_provider)
     else:
-        message = spec_mod.error_text(code)
+        message = spec_mod.error_text(code, model_provider)
     retry = getattr(exc, "retry_after", None)
     if code == "cloud_env_busy" and isinstance(retry, (int, float)) and retry > 0:
         message = message.replace("retry_after_s seconds", f"{math.ceil(retry)} seconds")
@@ -1108,7 +1116,7 @@ def _batch_failure(row, number, parts, settings):
         codes = {m["error_code"] for m in failed}
         status = "failed"
         code = codes.pop() if len(codes) == 1 else "batch_failed"
-        error = spec_mod.error_text(code)
+        error = spec_mod.error_text(code, row.get("backend", "codex"))
         if code == "cancelled":
             status = "cancelled"
         elif code == "model_unavailable":
@@ -3668,7 +3676,7 @@ class AgentTeam:
             kwargs = dict(
                 files=self.artifacts.scope(row["id"], row["turn"], helper),
                 thread_id=threads.get(helper),
-                ephemeral=True,
+                ephemeral=helper in row.get("ephemeral_helpers", helpers),
                 archive_after=False,
                 on_thread_ready=ready,
                 on_progress=on_progress,
@@ -3877,8 +3885,10 @@ class AgentTeam:
             else:
                 timeout = spec_mod.SPAWN_TIMEOUT_DEFAULT_S
             payload["assignments"] = [dict(a) for a in args.get("assignments", [])]
+            old_default = current is not None and "ephemeral_helpers" not in current
+            default = payload["backend"] != "codex" or payload["workspace"] != "off" or old_default
             for settings in [payload, *payload["assignments"]]:
-                settings.setdefault("ephemeral", True)
+                settings.setdefault("ephemeral", payload.get("ephemeral", default))
                 if "effort" in settings:
                     settings["effort"] = settings["effort"].strip().lower()
                 if "model" in settings:
@@ -4678,7 +4688,7 @@ class AgentTeam:
                     parts = getattr(exc, "parts", None)
                 if error_code in ("cloud_env_offline", "cloud_env_connecting"):
                     error_code, retry_after = "cloud_env_connecting", 5
-                error = error_message(exc, error_code)
+                error = error_message(exc, error_code, row.get("backend", "codex"))
                 if error_code == "cloud_env_busy":
                     value = getattr(exc, "retry_after", None)
                     retry_after = math.ceil(value) if isinstance(value, (int, float)) and value > 0 else 120
@@ -9814,10 +9824,11 @@ class AgentTeam:
                 if self.default_effort and "effort" not in args:
                     args = {**args, "effort": self.default_effort}
                     effort_source = "server default"
-                if args.get("ephemeral") is False or any(
-                    a.get("ephemeral") is False for a in args.get("assignments") or []
-                ):
-                    raise ValidationError(EPHEMERAL_REFUSAL)
+                if args.get("ephemeral") is False or any(a.get("ephemeral") is False for a in tasks):
+                    if backend == "dots":
+                        raise ValidationError(EPHEMERAL_REFUSAL)
+                    if root is not None:
+                        raise ValidationError("Local file callbacks require ephemeral=true.")
                 if backend == "dots":
                     home = self.root.parent.parent
 
@@ -10204,6 +10215,12 @@ class AgentTeam:
                         for task in args.get("assignments") or [args]
                         if "model" not in task
                     }
+                if backend == "codex":
+                    row["ephemeral_helpers"] = [
+                        item["name"]
+                        for item in args.get("assignments") or [args]
+                        if row["workspace"] != "off" or item.get("ephemeral", args.get("ephemeral", False))
+                    ]
                 if substitution:
                     row["substitutions"] = {"1": substitution}
                     row["generation_substitutions"] = substitution.copy()
@@ -10802,7 +10819,14 @@ class AgentTeam:
                     archive = row["cancel_archive"]
             else:
                 for tid in threads:
+                    if tid in row.get("archived_threads", ()):
+                        continue
                     bundle.asb.archive_thread(tid)
+                    # Close can be retried after a later member fails to archive.
+                    with self.lock:
+                        current = self._reload(path, row["id"])
+                        current.setdefault("archived_threads", []).append(tid)
+                        self._save(current)
         except Exception:
             with self.lock:
                 current = self._reload(path, row["id"])

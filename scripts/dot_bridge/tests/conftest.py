@@ -26,6 +26,24 @@ import db_offline_guard  # noqa: E402
 os.environ["PYTHONPATH"] = os.pathsep.join([str(OFFLINE_DIR), *[p for p in [os.environ.get("PYTHONPATH")] if p]])
 
 
+def pytest_sessionstart(session: pytest.Session) -> None:
+    """Suppress Windows hard-error dialogs in pytest and its child processes."""
+    if sys.platform == "win32":
+        import ctypes
+
+        kernel = ctypes.windll.kernel32
+        # SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX
+        kernel.SetErrorMode(kernel.GetErrorMode() | 0x0001 | 0x0002 | 0x8000)
+
+
+def pe_header(machine: int = 0x8664) -> bytes:
+    """Minimal Windows header for tests that mock the actual process."""
+    dos = bytearray(64)
+    dos[:2] = b"MZ"
+    dos[60:64] = (64).to_bytes(4, "little")
+    return bytes(dos) + b"PE\0\0" + machine.to_bytes(2, "little")
+
+
 def make_test_jwt(
     *,
     email: str = "tester@example.com",
@@ -88,16 +106,6 @@ def write_auth_json(
     auth_path = codex_home / "auth.json"
     auth_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
     return auth_path
-
-
-@pytest.fixture(autouse=True)
-def service_clock_zone(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Read zone-less service clocks in UTC so results do not depend on the host's zone."""
-    from datetime import UTC
-
-    from dot_bridge import dot_limits
-
-    monkeypatch.setattr(dot_limits, "_local_zone", lambda: UTC)
 
 
 @pytest.fixture(autouse=True)

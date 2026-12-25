@@ -492,7 +492,7 @@ class ModelCatalog:
 
 # --------------------------------------------------------------------------- local catalog file
 #
-# Codex Desktop fills its model picker from `model/list`, and with a custom provider only a
+# ChatGPT Desktop fills its model picker from `model/list`, and with a custom provider only a
 # top-level `model_catalog_json` file populates it (measured on codex 0.177.4: `model_catalog_url`
 # alone leaves the picker empty). The bridge owns one such file per home, holding exactly the
 # document the gateway's catalog route serves; the gateway rewrites it whenever its upstream

@@ -1,0 +1,438 @@
+{
+  "_fixture": {
+    "command": "dot_bridge doctor --json"
+  },
+  "version": "1.2.3",
+  "profile": {
+    "name": "sample",
+    "codex_home": "profile",
+    "source": "fixture",
+    "exists": true,
+    "allow_cross_profile": false
+  },
+  "runtime": {
+    "http2_available": true,
+    "codex_cli_version": "1.0",
+    "codex_cli": {
+      "version": "1.0",
+      "source": "fixture",
+      "path": "codex"
+    },
+    "codex_desktop": {
+      "version": "1.0",
+      "source": "fixture",
+      "path": "codex"
+    },
+    "server_clock": {
+      "status": "ok"
+    },
+    "codex_desktop_version": "1.0",
+    "iana_timezone": "UTC"
+  },
+  "discovered_profiles": [],
+  "codex_binary": "codex",
+  "backups": {
+    "config.toml": 8,
+    "catalog.json": 0
+  },
+  "dot_quota": {
+    "provider": "Dot",
+    "activity": {
+      "worker_completions": 1,
+      "room_completions": 0,
+      "tool_pauses": 0,
+      "cached_input": 0,
+      "uncached_input": 0,
+      "output": 0,
+      "unmeasured": 1,
+      "window": "24h"
+    },
+    "state": "served",
+    "limit_type": null,
+    "first_hit_at": null,
+    "last_refusal_at": null,
+    "planes": {
+      "worker": {
+        "state": "served",
+        "limit_type": null,
+        "first_hit_at": null,
+        "last_refusal_at": null,
+        "last_success_at": "2024-01-02T11:00:00+00:00",
+        "observed_at": "2024-01-02T11:00:00+00:00",
+        "source": "worker",
+        "retry_hint": null,
+        "notice": null,
+        "estimated_reset_at": null,
+        "last_recovery_bounds": null,
+        "confidence": "unknown",
+        "allowance": null,
+        "remaining": null,
+        "reset_at": null
+      },
+      "room": {
+        "state": "unknown",
+        "limit_type": null,
+        "first_hit_at": null,
+        "last_refusal_at": null,
+        "last_success_at": null,
+        "observed_at": null,
+        "source": "server_notice",
+        "retry_hint": null,
+        "notice": null,
+        "estimated_reset_at": null,
+        "last_recovery_bounds": null,
+        "confidence": "unknown",
+        "allowance": null,
+        "remaining": null,
+        "reset_at": null
+      }
+    },
+    "local_active_workers": 0,
+    "worker_limit": null,
+    "verified_block": false,
+    "allowance": null,
+    "remaining": null,
+    "reset_at": null,
+    "coverage": "Bridge activity, estimated coverage",
+    "partial": true
+  },
+  "upstream_circuits": {},
+  "token_refresh_last": null,
+  "replay": {
+    "status": "idle",
+    "pending": [],
+    "retired": 0
+  },
+  "wire": {
+    "path": "profile/.dot_bridge/wire.json",
+    "overrides": [],
+    "active": false
+  },
+  "auth": {
+    "ok": false,
+    "error": "No ChatGPT login in profile/auth.json. Run `codex login` for this profile."
+  },
+  "user_skills": {
+    "skills/dot-bridge/SKILL.md": {
+      "status": "missing",
+      "path": ".agents/skills/dot-bridge/SKILL.md",
+      "creates_folder": true,
+      "shared": false,
+      "problem": null,
+      "backup_path": null,
+      "actual": null,
+      "expected": "67671fab68fe9da7b6af98f8c25969586c3a6d601a145d55b67972d01113445b"
+    },
+    "skills/dot-bridge-operator/SKILL.md": {
+      "status": "missing",
+      "path": ".agents/skills/dot-bridge-operator/SKILL.md",
+      "creates_folder": true,
+      "shared": false,
+      "problem": null,
+      "backup_path": null,
+      "actual": null,
+      "expected": "b0b3d6dc480c5b704d1a58a6e191e57b434ca237ee71c037d0cc606e488a2345"
+    },
+    "skills/dot-bridge-cloud/SKILL.md": {
+      "status": "missing",
+      "path": ".agents/skills/dot-bridge-cloud/SKILL.md",
+      "creates_folder": true,
+      "shared": false,
+      "problem": null,
+      "backup_path": null,
+      "actual": null,
+      "expected": "401b5f0b45d034faa99bd32a8feb8878f822191539959f9d170ccd1b2b15bbc0"
+    },
+    "skills/dot-bridge-remote/SKILL.md": {
+      "status": "missing",
+      "path": ".agents/skills/dot-bridge-remote/SKILL.md",
+      "creates_folder": true,
+      "shared": false,
+      "problem": null,
+      "backup_path": null,
+      "actual": null,
+      "expected": "72ba84311623e994729c604e28d49d9c7b4f094592c04e71771dcef6cadb016d"
+    },
+    "skills/cg-profile/SKILL.md": {
+      "status": "missing",
+      "path": ".agents/skills/cg-profile/SKILL.md",
+      "creates_folder": true,
+      "shared": false,
+      "problem": null,
+      "backup_path": null,
+      "actual": null,
+      "expected": "71fa38f616c5d77e8ebb8192e88a777911f0b20352f2fe03cb22e29c2359db22"
+    }
+  },
+  "remote_documents": {
+    "status": "unverified",
+    "repair": "Repeat remote-mcp and check the receipt."
+  },
+  "hosts": {
+    "codex": {
+      "config_path": "profile/config.toml",
+      "exists": false,
+      "configured": false,
+      "documents": {
+        "skills/dot-bridge/SKILL.md": {
+          "status": "missing",
+          "path": "profile/skills/dot-bridge/SKILL.md",
+          "creates_folder": true,
+          "shared": false,
+          "problem": null,
+          "backup_path": null,
+          "actual": null,
+          "expected": "67671fab68fe9da7b6af98f8c25969586c3a6d601a145d55b67972d01113445b"
+        },
+        "skills/dot-bridge-operator/SKILL.md": {
+          "status": "missing",
+          "path": "profile/skills/dot-bridge-operator/SKILL.md",
+          "creates_folder": true,
+          "shared": false,
+          "problem": null,
+          "backup_path": null,
+          "actual": null,
+          "expected": "b0b3d6dc480c5b704d1a58a6e191e57b434ca237ee71c037d0cc606e488a2345"
+        },
+        "skills/dot-bridge-cloud/SKILL.md": {
+          "status": "missing",
+          "path": "profile/skills/dot-bridge-cloud/SKILL.md",
+          "creates_folder": true,
+          "shared": false,
+          "problem": null,
+          "backup_path": null,
+          "actual": null,
+          "expected": "401b5f0b45d034faa99bd32a8feb8878f822191539959f9d170ccd1b2b15bbc0"
+        },
+        "skills/dot-bridge-remote/SKILL.md": {
+          "status": "missing",
+          "path": "profile/skills/dot-bridge-remote/SKILL.md",
+          "creates_folder": true,
+          "shared": false,
+          "problem": null,
+          "backup_path": null,
+          "actual": null,
+          "expected": "72ba84311623e994729c604e28d49d9c7b4f094592c04e71771dcef6cadb016d"
+        },
+        "skills/cg-profile/SKILL.md": {
+          "status": "missing",
+          "path": "profile/skills/cg-profile/SKILL.md",
+          "creates_folder": true,
+          "shared": false,
+          "problem": null,
+          "backup_path": null,
+          "actual": null,
+          "expected": "71fa38f616c5d77e8ebb8192e88a777911f0b20352f2fe03cb22e29c2359db22"
+        },
+        "AGENTS.md": {
+          "status": "missing",
+          "path": "profile/AGENTS.md",
+          "creates_folder": false,
+          "shared": false,
+          "problem": null,
+          "backup_path": null,
+          "actual": null,
+          "expected": "761a38b9cd1444d4733feac1b5e632fe5531107146a9c90c16b45f16fe86d023"
+        }
+      },
+      "skill_path": "profile/skills/dot-bridge/SKILL.md",
+      "skill_installed": false,
+      "skill_current": false,
+      "skill_linked": false,
+      "skill_repair": "dot_bridge --codex-home \"profile\" install-skill --target codex --force"
+    },
+    "claude-desktop": {
+      "configured": false,
+      "repair": "dot_bridge install-mcp --target claude-desktop --claude-desktop-dir <folder from Edit Config>",
+      "documents": {
+        "status": "unsupported"
+      },
+      "skill_supported": false,
+      "skill_installed": null,
+      "skill_current": null,
+      "probe_skipped": "Specify the Chat configuration folder with --claude-desktop-dir."
+    }
+  },
+  "mcp_config": {
+    "config_path": "profile/config.toml",
+    "exists": false,
+    "configured": false,
+    "documents": {
+      "skills/dot-bridge/SKILL.md": {
+        "status": "missing",
+        "path": "profile/skills/dot-bridge/SKILL.md",
+        "creates_folder": true,
+        "shared": false,
+        "problem": null,
+        "backup_path": null,
+        "actual": null,
+        "expected": "67671fab68fe9da7b6af98f8c25969586c3a6d601a145d55b67972d01113445b"
+      },
+      "skills/dot-bridge-operator/SKILL.md": {
+        "status": "missing",
+        "path": "profile/skills/dot-bridge-operator/SKILL.md",
+        "creates_folder": true,
+        "shared": false,
+        "problem": null,
+        "backup_path": null,
+        "actual": null,
+        "expected": "b0b3d6dc480c5b704d1a58a6e191e57b434ca237ee71c037d0cc606e488a2345"
+      },
+      "skills/dot-bridge-cloud/SKILL.md": {
+        "status": "missing",
+        "path": "profile/skills/dot-bridge-cloud/SKILL.md",
+        "creates_folder": true,
+        "shared": false,
+        "problem": null,
+        "backup_path": null,
+        "actual": null,
+        "expected": "401b5f0b45d034faa99bd32a8feb8878f822191539959f9d170ccd1b2b15bbc0"
+      },
+      "skills/dot-bridge-remote/SKILL.md": {
+        "status": "missing",
+        "path": "profile/skills/dot-bridge-remote/SKILL.md",
+        "creates_folder": true,
+        "shared": false,
+        "problem": null,
+        "backup_path": null,
+        "actual": null,
+        "expected": "72ba84311623e994729c604e28d49d9c7b4f094592c04e71771dcef6cadb016d"
+      },
+      "skills/cg-profile/SKILL.md": {
+        "status": "missing",
+        "path": "profile/skills/cg-profile/SKILL.md",
+        "creates_folder": true,
+        "shared": false,
+        "problem": null,
+        "backup_path": null,
+        "actual": null,
+        "expected": "71fa38f616c5d77e8ebb8192e88a777911f0b20352f2fe03cb22e29c2359db22"
+      },
+      "AGENTS.md": {
+        "status": "missing",
+        "path": "profile/AGENTS.md",
+        "creates_folder": false,
+        "shared": false,
+        "problem": null,
+        "backup_path": null,
+        "actual": null,
+        "expected": "761a38b9cd1444d4733feac1b5e632fe5531107146a9c90c16b45f16fe86d023"
+      }
+    },
+    "skill_path": "profile/skills/dot-bridge/SKILL.md",
+    "skill_installed": false,
+    "skill_current": false,
+    "skill_linked": false,
+    "skill_repair": "dot_bridge --codex-home \"profile\" install-skill --target codex --force"
+  },
+  "model_provider_config": {
+    "configured": false,
+    "default_provider": null
+  },
+  "claude_provider": {
+    "ok": true,
+    "status": "unmanaged"
+  },
+  "gateway_credit_policy": {
+    "saved": "dot_only",
+    "active": "inactive"
+  },
+  "codex_credits": "disabled",
+  "instruction_canaries": {
+    "mcp": "not run",
+    "gateway": "not run"
+  },
+  "codex_quota": {
+    "source": "wham_usage",
+    "asb_nulls": null,
+    "diagnostic_windows": null,
+    "allowed": true,
+    "limit_reached": null,
+    "primary_used_percent": 20.0,
+    "secondary_used_percent": null,
+    "five_hour_window": {
+      "used_percent": 20.0,
+      "window_seconds": null,
+      "reset_at": null,
+      "source": "wham_usage"
+    },
+    "weekly_window": null,
+    "rate_limit_reached_type": null,
+    "workspace_credits": null,
+    "cached": true,
+    "fetched_at": "2024-01-02T12:00:00Z"
+  },
+  "codex": {
+    "limit_reached": null,
+    "asb_nulls": false,
+    "workspace_credits": {
+      "scope": "workspace",
+      "shared_by_members": true,
+      "state": "unknown",
+      "code": null
+    },
+    "window_5h": {
+      "used_percent": 20.0,
+      "resets_at": null,
+      "limit_reached": false,
+      "source": "wham_usage"
+    },
+    "window_week": {
+      "used_percent": null,
+      "resets_at": null,
+      "limit_reached": null,
+      "source": null
+    }
+  },
+  "desktop": {
+    "backend": {
+      "backend": "codex",
+      "model_provider": "openai",
+      "auth_mode": null,
+      "provider_configured": false,
+      "usage_url": false,
+      "own_token": false,
+      "base_url": null,
+      "explicit_openai": false,
+      "local_catalog": "none",
+      "model": null,
+      "effort": null
+    },
+    "summary": "codex",
+    "catalog": {
+      "configured": "none",
+      "path": null
+    },
+    "send": {
+      "codex_account_exhausted": false,
+      "send_follows": "codex_account"
+    },
+    "usage_passthrough": {
+      "configured": false,
+      "healthy": false
+    }
+  },
+  "worker_source_discovery": {
+    "source": "cache",
+    "state": "missing",
+    "severity": "info"
+  },
+  "tailnet": {
+    "credential_kind": "oauth"
+  },
+  "environments": {
+    "released": [],
+    "pending": [],
+    "active": []
+  },
+  "log_file": "profile/.dot_bridge/logs/bridge.log",
+  "gateway_log_file": "profile/.dot_bridge/logs/bridge.log",
+  "mcp_log_file": "profile/.dot_bridge/logs/bridge.log",
+  "ok": false,
+  "issues": [
+    "No ChatGPT login in profile/auth.json. Run `codex login` for this profile."
+  ],
+  "advisories": [
+    "This home has no dot_bridge provider. Remove unused model_providers.dot_bridge overrides or include -c model_providers.dot_bridge.name=\"Dot_Bridge\" with any partial overrides."
+  ]
+}

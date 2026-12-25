@@ -13,7 +13,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from conftest import write_auth_json
+from conftest import pe_header, write_auth_json
 
 from dot_bridge import hosts
 from dot_bridge.cli import main as cli_main
@@ -215,7 +215,7 @@ def test_the_claude_cli_path_is_finished_the_same_way(tmp_path, monkeypatch):
     path = tmp_path / ".claude.json"
     path.write_bytes(b'{"a": 1}')
     executable = tmp_path / "claude.exe"
-    executable.touch()
+    executable.write_bytes(pe_header())
     executable.chmod(0o755)
     monkeypatch.setattr("dot_bridge.hosts.shutil.which", lambda _: str(executable))
 

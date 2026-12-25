@@ -1,0 +1,8 @@
+{
+  "_fixture": {
+    "command": "dot_bridge use claude --status --json"
+  },
+  "path": ".claude/settings.json",
+  "ok": true,
+  "status": "unmanaged"
+}

@@ -141,7 +141,7 @@ ENVIRONMENT = {
         "runtime_env, gateway, headless", "Codex executable override. Use a native Linux binary for Local Work.", False
     ),
     "DOT_BRIDGE_CODEX_CLI_VERSION": Environment("runtime_env, contract, gateway", "CLI version override", False),
-    "DOT_BRIDGE_CODEX_DESKTOP_VERSION": Environment("runtime_env, gateway", "Desktop version override", False),
+    "DOT_BRIDGE_CODEX_DESKTOP_VERSION": Environment("runtime_env, gateway", "ASB client version override", False),
     "DOT_BRIDGE_CONTEXT_WINDOW": Environment(
         "asb, analytics, gateway", "Context size or default, otherwise model maximum where supported", False
     ),
@@ -194,7 +194,7 @@ ENVIRONMENT = {
     "DOT_BRIDGE_TS_TAG": Environment("tailnet_worker", "Tag selection, tag:dot-cloud-workers", False),
     "DOT_BRIDGE_PRICING_BASIS": Environment(
         "usage_sources",
-        "Bridge pricing: per-call (default), cumulative (legacy report), or base (legacy Desktop rate basis only)",
+        "Bridge pricing: per-call (default), cumulative (legacy report), or base (legacy app rate basis only)",
     ),
     "DOT_BRIDGE_UV_ARGS": Environment("dot_bridge.ps1", "Internal argument channel for the launcher", False),
     "DOT_BRIDGE_WIRE_FILE": Environment("wire", "Wire override path", False),
@@ -369,7 +369,7 @@ FILES = {
         "%LOCALAPPDATA%/Packages/OpenAI.Codex_*/LocalCache/Local/Codex/Logs/????/??/??/*.log",
         "Profile",
         "acceptance log_review",
-        "Desktop logs",
+        "ChatGPT Desktop logs",
     ),
     "{dir}/.{leaf}.{id}.tmp or {icon}.{id}.tmp": FileFamily(
         "{dir}/.{leaf}.{id}.tmp or {icon}.{id}.tmp", "Profile", "PS", "Same-directory staged writes"
@@ -852,7 +852,7 @@ FILES = {
         "~/.dot_bridge/compute/{account}/fork-{hash}.lock",
         "Workers and cloud",
         "worker_plane",
-        "Per-source lock shared across profiles on the account",
+        "Per-source lock shared by the bridge host's OS user across profiles for this workspace",
     ),
     "D/workers/{hash}.acquire.lock": FileFamily(
         "D/workers/{hash}.acquire.lock", "Workers and cloud", "worker_plane", "Binding acquisition"
@@ -1326,6 +1326,7 @@ FAILURES = {
         "other", "cloud_env", "Inspect the redacted cause and operation status before retrying."
     ),
     "pc_root_required": Failure("other", "cloud_env", "Correct the input or enable the required server feature."),
+    "gateway_port_in_use": Failure("other", "gateway", "Run dot_bridge gateway status and stop the other instance."),
     "port_in_use": Failure("other", "gateway", "Select an unused loopback port and verify the current owner."),
     "pricing_fetch": Failure("other", "pricing", "Inspect the redacted cause and operation status before retrying."),
     "pricing_invalid": Failure("other", "pricing", "Correct the input or enable the required server feature."),

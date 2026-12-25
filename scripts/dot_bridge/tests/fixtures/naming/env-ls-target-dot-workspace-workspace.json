@@ -1,0 +1,18 @@
+{
+  "_fixture": {
+    "command": "dot_bridge env ls --target dot-workspace /workspace --json"
+  },
+  "target": {
+    "kind": "dot-workspace",
+    "environment": "e1e933668ad7"
+  },
+  "path": "/workspace",
+  "entries": [
+    {
+      "name": "example.txt",
+      "type": "file"
+    }
+  ],
+  "count": 1,
+  "duration_ms": 0
+}

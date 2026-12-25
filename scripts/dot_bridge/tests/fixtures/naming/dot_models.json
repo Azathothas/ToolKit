@@ -1,0 +1,60 @@
+{
+  "_fixture": {
+    "command": "dot_models"
+  },
+  "success": {
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"models\": [{\"id\": \"sample\", \"display_name\": \"Sample model\", \"visibility\": \"list\", \"context_window\": null, \"max_context_window\": null, \"effective_context_window\": null, \"supported_efforts\": [], \"default_effort\": null, \"service_tiers\": [], \"input_modalities\": []}], \"count\": 1, \"sources\": {\"asb\": {\"ok\": true, \"count\": 1}, \"wham\": {\"ok\": true, \"count\": 1}}, \"status\": \"complete\", \"worker_unsupported_efforts\": {\"ultra\": \"The bridge refuses ultra. Call agent_capabilities with refresh=true for supported efforts.\", \"persistent\": \"The bridge refuses persistent. Call agent_capabilities with refresh=true for supported efforts.\"}}"
+      }
+    ],
+    "structuredContent": {
+      "models": [
+        {
+          "id": "sample",
+          "display_name": "Sample model",
+          "visibility": "list",
+          "context_window": null,
+          "max_context_window": null,
+          "effective_context_window": null,
+          "supported_efforts": [],
+          "default_effort": null,
+          "service_tiers": [],
+          "input_modalities": []
+        }
+      ],
+      "count": 1,
+      "sources": {
+        "asb": {
+          "ok": true,
+          "count": 1
+        },
+        "wham": {
+          "ok": true,
+          "count": 1
+        }
+      },
+      "status": "complete",
+      "worker_unsupported_efforts": {
+        "ultra": "The bridge refuses ultra. Call agent_capabilities with refresh=true for supported efforts.",
+        "persistent": "The bridge refuses persistent. Call agent_capabilities with refresh=true for supported efforts."
+      }
+    },
+    "isError": false
+  },
+  "error": {
+    "content": [
+      {
+        "type": "text",
+        "text": "[validation_error] Unknown option arguments.unexpected_fixture_argument."
+      }
+    ],
+    "structuredContent": {
+      "error": "Unknown option arguments.unexpected_fixture_argument.",
+      "code": "validation_error",
+      "error_code": "validation_error"
+    },
+    "isError": true
+  }
+}

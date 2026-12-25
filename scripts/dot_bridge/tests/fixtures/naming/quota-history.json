@@ -1,0 +1,161 @@
+{
+  "_fixture": {
+    "command": "dot_bridge quota --history --json"
+  },
+  "preflight": {
+    "source": "wham_usage",
+    "plan_type": "pro",
+    "allowed": true,
+    "limit_reached": null,
+    "primary_used_percent": 20.0,
+    "secondary_used_percent": null,
+    "five_hour_window": {
+      "used_percent": 20.0,
+      "window_seconds": null,
+      "reset_at": null,
+      "source": "wham_usage"
+    },
+    "weekly_window": null,
+    "rate_limit_reached_type": null
+  },
+  "dot": {
+    "provider": "Dot",
+    "activity": {
+      "worker_completions": 1,
+      "room_completions": 0,
+      "tool_pauses": 0,
+      "cached_input": 0,
+      "uncached_input": 0,
+      "output": 0,
+      "unmeasured": 1,
+      "window": "24h"
+    },
+    "state": "served",
+    "limit_type": null,
+    "first_hit_at": null,
+    "last_refusal_at": null,
+    "planes": {
+      "worker": {
+        "state": "served",
+        "limit_type": null,
+        "first_hit_at": null,
+        "last_refusal_at": null,
+        "last_success_at": "2024-01-02T11:00:00+00:00",
+        "observed_at": "2024-01-02T11:00:00+00:00",
+        "source": "worker",
+        "retry_hint": null,
+        "notice": null,
+        "estimated_reset_at": null,
+        "last_recovery_bounds": null,
+        "confidence": "unknown",
+        "allowance": null,
+        "remaining": null,
+        "reset_at": null
+      },
+      "room": {
+        "state": "unknown",
+        "limit_type": null,
+        "first_hit_at": null,
+        "last_refusal_at": null,
+        "last_success_at": null,
+        "observed_at": null,
+        "source": "server_notice",
+        "retry_hint": null,
+        "notice": null,
+        "estimated_reset_at": null,
+        "last_recovery_bounds": null,
+        "confidence": "unknown",
+        "allowance": null,
+        "remaining": null,
+        "reset_at": null
+      }
+    },
+    "local_active_workers": 0,
+    "worker_limit": null,
+    "verified_block": false,
+    "allowance": null,
+    "remaining": null,
+    "reset_at": null,
+    "coverage": "Bridge activity, estimated coverage",
+    "partial": true
+  },
+  "dot_hidden_quota_signals": {
+    "window": "24h",
+    "throttled_events": 0,
+    "server_notices": {},
+    "last_notice": null,
+    "last_notice_ts": null
+  },
+  "wham_usage": {
+    "plan_type": "pro",
+    "rate_limit": {
+      "allowed": true,
+      "primary_window": {
+        "used_percent": 20
+      }
+    }
+  },
+  "asb_rate_limits": {
+    "rateLimits": {
+      "primary": {
+        "usedPercent": 20
+      }
+    }
+  },
+  "codex": {
+    "limit_reached": null,
+    "asb_nulls": false,
+    "workspace_credits": {
+      "scope": "workspace",
+      "shared_by_members": true,
+      "state": "unknown",
+      "code": null
+    },
+    "window_5h": {
+      "used_percent": 20.0,
+      "resets_at": null,
+      "limit_reached": false,
+      "source": "wham_usage"
+    },
+    "window_week": {
+      "used_percent": null,
+      "resets_at": null,
+      "limit_reached": null,
+      "source": null
+    }
+  },
+  "reset_credits": {
+    "credits": 2
+  },
+  "plan_limit_history": {},
+  "cost": {
+    "balance": {
+      "unit": "Dot credits",
+      "remaining": null,
+      "status": "unverified",
+      "source": "No Dot balance in this observation."
+    },
+    "historical_estimate": {
+      "cost_usd": null,
+      "basis": "Usage price tables and past token counts",
+      "status": "unavailable",
+      "rows_without_tier_evidence": 0,
+      "window": {
+        "start": "2024-01-01T00:00:00Z",
+        "end": "2024-02-01T00:00:00Z"
+      }
+    },
+    "quote": {
+      "status": "unpriced",
+      "unit": "Dot credits",
+      "amount": null,
+      "reason": "No authoritative Dot rate in this observation."
+    },
+    "first_turn_input_tokens": {
+      "min": 15555,
+      "max": 15556,
+      "samples": 3,
+      "scope": "MEASURED 2026-12-17 with agent_spawn and agent_result. Three direct first turns including prompts."
+    }
+  }
+}

@@ -1,0 +1,1048 @@
+{
+  "_fixture": {
+    "command": "dot_bridge analytics --offline --json"
+  },
+  "schema_version": 1,
+  "kind": "dot_bridge.usage",
+  "status": "partial",
+  "views": {
+    "missing_usage_rows": 0,
+    "model_count": 1,
+    "gateway_tokens": 0,
+    "rollout_payers": [],
+    "summary": {
+      "label": "Total",
+      "records": 1,
+      "refused": 0,
+      "http_exchanges": 0,
+      "model_calls": null,
+      "partial_model_calls": true,
+      "estimated_turns": 0,
+      "completed": 1,
+      "tokens": 17,
+      "partial_tokens": true,
+      "estimated_tokens": 0,
+      "input": 12,
+      "cache_read": null,
+      "cache_write": 0,
+      "output": 5,
+      "cost_usd": null,
+      "partial_cost": true,
+      "token_share": 1.0,
+      "cache_hit": null,
+      "turns": 1,
+      "partial_turns": true,
+      "partial_outcomes": true,
+      "rollout_turns": 0,
+      "known_outcomes": 1,
+      "success_rate": 1.0,
+      "failure_rate": 0.0,
+      "failures": 0,
+      "tokens_per_turn": 17.0,
+      "partial_average": true,
+      "first_samples": 0,
+      "first_p50_ms": null,
+      "first_p95_ms": null,
+      "sessions": null,
+      "partial_sessions": true,
+      "active_days": 1
+    },
+    "models": [
+      {
+        "label": "sample",
+        "records": 1,
+        "refused": 0,
+        "http_exchanges": 0,
+        "model_calls": null,
+        "partial_model_calls": true,
+        "estimated_turns": 0,
+        "completed": 1,
+        "tokens": 17,
+        "partial_tokens": true,
+        "estimated_tokens": 0,
+        "input": 12,
+        "cache_read": null,
+        "cache_write": 0,
+        "output": 5,
+        "cost_usd": null,
+        "partial_cost": true,
+        "token_share": 1.0,
+        "cache_hit": null,
+        "turns": 1,
+        "partial_turns": true,
+        "partial_outcomes": true,
+        "rollout_turns": 0,
+        "known_outcomes": 1,
+        "success_rate": 1.0,
+        "failure_rate": 0.0,
+        "failures": 0,
+        "tokens_per_turn": 17.0,
+        "partial_average": true,
+        "first_samples": 0,
+        "first_p50_ms": null,
+        "first_p95_ms": null,
+        "partial_sessions": true
+      }
+    ],
+    "pools": [
+      {
+        "label": "Dot",
+        "records": 1,
+        "refused": 0,
+        "http_exchanges": 0,
+        "model_calls": null,
+        "partial_model_calls": true,
+        "estimated_turns": 0,
+        "completed": 1,
+        "tokens": 17,
+        "partial_tokens": true,
+        "estimated_tokens": 0,
+        "input": 12,
+        "cache_read": null,
+        "cache_write": 0,
+        "output": 5,
+        "cost_usd": null,
+        "partial_cost": true,
+        "token_share": 1.0,
+        "cache_hit": null,
+        "turns": 1,
+        "partial_turns": true,
+        "partial_outcomes": true,
+        "rollout_turns": 0,
+        "known_outcomes": 1,
+        "success_rate": 1.0,
+        "failure_rate": 0.0,
+        "failures": 0,
+        "tokens_per_turn": 17.0,
+        "partial_average": true,
+        "first_samples": 0,
+        "first_p50_ms": null,
+        "first_p95_ms": null,
+        "partial_sessions": true
+      }
+    ],
+    "details": [
+      {
+        "label": "sample",
+        "records": 1,
+        "refused": 0,
+        "http_exchanges": 0,
+        "model_calls": null,
+        "partial_model_calls": true,
+        "estimated_turns": 0,
+        "completed": 1,
+        "tokens": 17,
+        "partial_tokens": true,
+        "estimated_tokens": 0,
+        "input": 12,
+        "cache_read": null,
+        "cache_write": 0,
+        "output": 5,
+        "cost_usd": null,
+        "partial_cost": true,
+        "token_share": 1.0,
+        "cache_hit": null,
+        "turns": 1,
+        "partial_turns": true,
+        "partial_outcomes": true,
+        "rollout_turns": 0,
+        "known_outcomes": 1,
+        "success_rate": 1.0,
+        "failure_rate": 0.0,
+        "failures": 0,
+        "tokens_per_turn": 17.0,
+        "partial_average": true,
+        "first_samples": 0,
+        "first_p50_ms": null,
+        "first_p95_ms": null,
+        "partial_sessions": true
+      }
+    ],
+    "activity": {
+      "refused": 0,
+      "token_days": [
+        {
+          "date": "2023-12-20",
+          "in_window": true,
+          "pools": {},
+          "tokens": null,
+          "partial": true
+        },
+        {
+          "date": "2023-12-21",
+          "in_window": true,
+          "pools": {},
+          "tokens": null,
+          "partial": true
+        },
+        {
+          "date": "2023-12-22",
+          "in_window": true,
+          "pools": {},
+          "tokens": null,
+          "partial": true
+        },
+        {
+          "date": "2023-12-23",
+          "in_window": true,
+          "pools": {},
+          "tokens": null,
+          "partial": true
+        },
+        {
+          "date": "2023-12-24",
+          "in_window": true,
+          "pools": {},
+          "tokens": null,
+          "partial": true
+        },
+        {
+          "date": "2023-12-25",
+          "in_window": true,
+          "pools": {},
+          "tokens": null,
+          "partial": true
+        },
+        {
+          "date": "2023-12-26",
+          "in_window": true,
+          "pools": {},
+          "tokens": null,
+          "partial": true
+        },
+        {
+          "date": "2023-12-27",
+          "in_window": true,
+          "pools": {},
+          "tokens": null,
+          "partial": true
+        },
+        {
+          "date": "2023-12-28",
+          "in_window": true,
+          "pools": {},
+          "tokens": null,
+          "partial": true
+        },
+        {
+          "date": "2023-12-29",
+          "in_window": true,
+          "pools": {},
+          "tokens": null,
+          "partial": true
+        },
+        {
+          "date": "2023-12-30",
+          "in_window": true,
+          "pools": {},
+          "tokens": null,
+          "partial": true
+        },
+        {
+          "date": "2023-12-31",
+          "in_window": true,
+          "pools": {},
+          "tokens": null,
+          "partial": true
+        },
+        {
+          "date": "2024-01-01",
+          "in_window": true,
+          "pools": {},
+          "tokens": null,
+          "partial": true
+        },
+        {
+          "date": "2024-01-02",
+          "in_window": true,
+          "pools": {
+            "Dot": 17
+          },
+          "tokens": 17,
+          "partial": true
+        }
+      ],
+      "token_peak": {
+        "date": "2024-01-02",
+        "in_window": true,
+        "pools": {
+          "Dot": 17
+        },
+        "tokens": 17,
+        "partial": true
+      },
+      "start": "2023-12-03",
+      "end": "2024-01-02",
+      "days": {
+        "2024-01-02": 1
+      },
+      "hours": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "recent": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1
+      ],
+      "peak_day": "2024-01-02",
+      "busiest_hour": 11,
+      "longest_streak": 1,
+      "incomplete": true
+    },
+    "health": {
+      "errors": [],
+      "groups": {
+        "Limits": 0,
+        "Refused input": 0,
+        "Upstream faults": 0,
+        "Cancelled": 0
+      },
+      "partial": {
+        "hedges": true,
+        "losers": true,
+        "loser_tokens": true,
+        "failovers": true,
+        "throttled": true,
+        "refused": true
+      },
+      "coverage": {
+        "hedges": 1,
+        "losers": 1,
+        "loser_tokens": 1,
+        "throttled": 1,
+        "failovers": 1,
+        "refused": 1
+      },
+      "ledger_attempts": 1,
+      "slowest": [],
+      "hedges": 0,
+      "losers": 0,
+      "loser_tokens": 0,
+      "failovers": 0,
+      "throttled": 0,
+      "refused": 0,
+      "incomplete": true
+    },
+    "dot_limits": [
+      {
+        "account": "Account 1",
+        "planes": {
+          "worker": {
+            "state": "served",
+            "first_hit_at": null,
+            "last_refusal_at": null,
+            "last_success_at": "2024-01-02T11:00:00+00:00",
+            "last_recovery_bounds": null,
+            "observed_at": "2024-01-02T11:00:00+00:00",
+            "reset_at": null,
+            "reset_source": null,
+            "reset_precision": null,
+            "reset_basis": null,
+            "estimated_reset_at": null,
+            "confidence": "unknown",
+            "count": null,
+            "retry_after": null,
+            "retry_after_source": null,
+            "refusals": 0
+          },
+          "room": {
+            "state": "unknown",
+            "first_hit_at": null,
+            "last_refusal_at": null,
+            "last_success_at": null,
+            "last_recovery_bounds": null,
+            "observed_at": null,
+            "reset_at": null,
+            "reset_source": null,
+            "reset_precision": null,
+            "reset_basis": null,
+            "estimated_reset_at": null,
+            "confidence": "unknown",
+            "count": null,
+            "retry_after": null,
+            "retry_after_source": null,
+            "refusals": 0
+          }
+        }
+      }
+    ],
+    "ledger": {
+      "turns": 1,
+      "attempts": 1,
+      "attempt_statuses": {
+        "completed": 1
+      },
+      "loser_tokens": 0,
+      "statuses": {
+        "completed": 1
+      },
+      "http_exchanges": 0,
+      "tool_pauses": 0,
+      "interrupted": 0,
+      "model_calls": null,
+      "unknown_model_call_rows": 1,
+      "unknown_usage_rows": 0,
+      "partial_usage_rows": 0,
+      "measured_input_tokens": 0,
+      "latency": {
+        "turn": {
+          "samples": 1,
+          "p50_ms": 240,
+          "p95_ms": 240
+        },
+        "http": {
+          "samples": 0,
+          "p50_ms": null,
+          "p95_ms": null
+        },
+        "model": {
+          "samples": 0,
+          "p50_ms": null,
+          "p95_ms": null
+        },
+        "first_output": {
+          "samples": 0,
+          "p50_ms": null,
+          "p95_ms": null
+        }
+      },
+      "refused": 0,
+      "completed": 1,
+      "failed": 0,
+      "cancelled": 0,
+      "failovers": 0,
+      "throttled_turns": 0,
+      "estimated_turns": 0,
+      "estimated_tokens": 0,
+      "legacy_rows": 0,
+      "input_tokens": 12,
+      "cached_input_tokens": null,
+      "cache_write_tokens": 0,
+      "output_tokens": 5,
+      "reasoning_tokens": null,
+      "unknown_reasoning_rows": 1,
+      "total_tokens": 17,
+      "cache_hit_rate_pct": null,
+      "avg_context_utilization_pct": null,
+      "max_context_utilization_pct": null,
+      "avg_wall_ms": 240.0,
+      "p95_wall_ms": 240,
+      "avg_server_duration_ms": null,
+      "p95_server_duration_ms": null
+    },
+    "overlap": 0,
+    "coverage": [
+      {
+        "home": "Home 1",
+        "max_bytes": 0,
+        "max_records": 0,
+        "truncated_bytes": false,
+        "truncated_rows": false,
+        "malformed": 0,
+        "duplicate_terminals": 0,
+        "conflicting_terminals": 0,
+        "conflicting_winners": 0,
+        "since": null,
+        "first": "2024-01-02T11:00:00Z",
+        "last": "2024-01-02T11:00:00Z",
+        "segments": 1,
+        "invalid_dates": 0,
+        "window_first": "2024-01-02T11:00:00+00:00",
+        "window_last": "2024-01-02T11:00:00+00:00"
+      }
+    ],
+    "inferred_tokens": 0,
+    "cross_home_tokens": 0,
+    "gateway_reasons": {},
+    "source_gaps": [
+      "codex"
+    ],
+    "qualifiers": [
+      "Source gaps   /   + incomplete usage   /   Cache measured only"
+    ],
+    "context": [],
+    "notes": [
+      "codex: 0 files. Profiles: sample.",
+      "Bridge ledger: 1 metered rows and 0 matched rollouts.",
+      "Ledger Home 1 | 1 files (within limits) | 2024-01-02T11:00:00Z to 2024-01-02T11:00:00Z | malformed 0",
+      "Unpriced models or incomplete token mix: sample.",
+      "We price unclassified input as uncached. Cache percentages cover only measured input.",
+      "Turns include ledger terminals and distinct Codex turn boundaries.",
+      "Events count selected exchanges and transcript requests.",
+      "Success and failure rates use known terminal outcomes. They exclude refusals for bad caller input.",
+      "Average tokens use only turns with counters. A plus marks incomplete coverage.",
+      "A plus on cost includes only known prices. When sources overlap, totals can include duplicate work.",
+      "Fail/known shows failures divided by recorded outcomes. Latencies show the first output.",
+      "Only explicit hedge branches count. Retries and other attempts alone cannot prove a hedge.",
+      "Throttled counts explicit throttle flags. Limits include quota errors even when no throttle flag appears.",
+      "Unassigned rows lack billing evidence. Older rows and gateway rollouts can omit the credit pool.",
+      "Failures count errors, timeouts and failed turns. First output uses nearest ranks on selected attempts.",
+      "Share uses known tokens. Losing attempts contribute tokens and cost only. Probes do not count.",
+      "Credit pools follow recorded billing evidence. Configured pools and accounts use anonymous labels.",
+      "Input excludes measured reads and writes. Output includes reasoning. API costs use list prices.",
+      "Pricing: bundled LiteLLM snapshot 2026-12-14",
+      "warning: Missing Codex rollout directories. Check the selected profile.",
+      "Ledger activity  1 turns, 0 HTTP exchanges, unknown model calls, 1 completions\nPhysical attempts 1, including 0 tokens on losers.\nStatuses  completed 1\nLatency p50 / p95  turn 240ms / 240ms (n=1) | http - / - (n=0) | model - / - (n=0) | first_output - / - (n=0)\nUnknown usage rows 0. Unknown model-call rows 1. Partial usage rows 0. HTTP counts instrumented exchanges only. Legacy rows 0."
+    ],
+    "note_count": 21,
+    "status": "partial",
+    "scope": "codex, bridge"
+  },
+  "generated_at": "2024-01-02T12:00:00Z",
+  "group_by": "model",
+  "window": {
+    "since": "2023-12-03T12:00:00Z",
+    "until": null,
+    "timezone": "UTC+00:00"
+  },
+  "sources": {
+    "codex": {
+      "files": 0,
+      "parsed": 0,
+      "cached": 0,
+      "undecodable": 0,
+      "bad_lines": 0,
+      "duplicates_dropped": 0,
+      "profiles": [
+        "sample"
+      ],
+      "homes": [
+        "Home 1"
+      ],
+      "unmatched_gateway_tokens": {},
+      "status": "partial"
+    },
+    "bridge": {
+      "rows": 1,
+      "duplicates_dropped": 0,
+      "ambiguous_overlap": 0,
+      "inferred_matches": 0,
+      "inferred_tokens": 0,
+      "cross_home_matches": 0,
+      "cross_home_tokens": 0,
+      "dot_limits": [
+        {
+          "account": "Account 1",
+          "planes": {
+            "worker": {
+              "state": "served",
+              "first_hit_at": null,
+              "last_refusal_at": null,
+              "last_success_at": "2024-01-02T11:00:00+00:00",
+              "last_recovery_bounds": null,
+              "observed_at": "2024-01-02T11:00:00+00:00",
+              "reset_at": null,
+              "reset_source": null,
+              "reset_precision": null,
+              "reset_basis": null,
+              "estimated_reset_at": null,
+              "confidence": "unknown",
+              "count": null,
+              "retry_after": null,
+              "retry_after_source": null,
+              "refusals": 0
+            },
+            "room": {
+              "state": "unknown",
+              "first_hit_at": null,
+              "last_refusal_at": null,
+              "last_success_at": null,
+              "last_recovery_bounds": null,
+              "observed_at": null,
+              "reset_at": null,
+              "reset_source": null,
+              "reset_precision": null,
+              "reset_basis": null,
+              "estimated_reset_at": null,
+              "confidence": "unknown",
+              "count": null,
+              "retry_after": null,
+              "retry_after_source": null,
+              "refusals": 0
+            }
+          }
+        }
+      ],
+      "estimated_rows": 0,
+      "scope": [
+        {
+          "home": "Home 1",
+          "max_bytes": 0,
+          "max_records": 0,
+          "truncated_bytes": false,
+          "truncated_rows": false,
+          "malformed": 0,
+          "duplicate_terminals": 0,
+          "conflicting_terminals": 0,
+          "conflicting_winners": 0,
+          "since": null,
+          "first": "2024-01-02T11:00:00Z",
+          "last": "2024-01-02T11:00:00Z",
+          "segments": 1,
+          "invalid_dates": 0,
+          "window_first": "2024-01-02T11:00:00+00:00",
+          "window_last": "2024-01-02T11:00:00+00:00"
+        }
+      ],
+      "activity": {
+        "turns": 1,
+        "attempts": 1,
+        "attempt_statuses": {
+          "completed": 1
+        },
+        "loser_tokens": 0,
+        "statuses": {
+          "completed": 1
+        },
+        "http_exchanges": 0,
+        "tool_pauses": 0,
+        "interrupted": 0,
+        "model_calls": null,
+        "unknown_model_call_rows": 1,
+        "unknown_usage_rows": 0,
+        "partial_usage_rows": 0,
+        "measured_input_tokens": 0,
+        "latency": {
+          "turn": {
+            "samples": 1,
+            "p50_ms": 240,
+            "p95_ms": 240
+          },
+          "http": {
+            "samples": 0,
+            "p50_ms": null,
+            "p95_ms": null
+          },
+          "model": {
+            "samples": 0,
+            "p50_ms": null,
+            "p95_ms": null
+          },
+          "first_output": {
+            "samples": 0,
+            "p50_ms": null,
+            "p95_ms": null
+          }
+        },
+        "refused": 0,
+        "completed": 1,
+        "failed": 0,
+        "cancelled": 0,
+        "failovers": 0,
+        "throttled_turns": 0,
+        "estimated_turns": 0,
+        "estimated_tokens": 0,
+        "legacy_rows": 0,
+        "input_tokens": 12,
+        "cached_input_tokens": null,
+        "cache_write_tokens": 0,
+        "output_tokens": 5,
+        "reasoning_tokens": null,
+        "unknown_reasoning_rows": 1,
+        "total_tokens": 17,
+        "cache_hit_rate_pct": null,
+        "avg_context_utilization_pct": null,
+        "max_context_utilization_pct": null,
+        "avg_wall_ms": 240.0,
+        "p95_wall_ms": 240,
+        "avg_server_duration_ms": null,
+        "p95_server_duration_ms": null
+      },
+      "probe_tokens": 0
+    }
+  },
+  "conventions": {
+    "input": "uncached input tokens (OpenAI input_tokens minus cached and cache-write tokens)",
+    "cache_read": "Measured cache reads only. Null when unknown. Unclassified input stays in input.",
+    "estimated_tokens": "Room estimates round prompt and reply characters up separately after dividing by four.",
+    "requests": "Usage records for selected attempts. Losing attempts add cost and tokens only. Probes are separate.",
+    "cache_create": "cache-write tokens (Anthropic cache_creation_input_tokens, OpenAI cache_write_input_tokens)",
+    "output": "output tokens, including reasoning",
+    "total": "input + output + cache_create + cache_read",
+    "cost": "API-equivalent USD at list prices; null when the model is unpriced"
+  },
+  "rows": [
+    {
+      "key": "sample",
+      "label": "sample",
+      "input": 12,
+      "cached_input": null,
+      "cache_write": 0,
+      "output": 5,
+      "reasoning": null,
+      "total": 17,
+      "requests": 1,
+      "cost_usd": null,
+      "partial_cost": false,
+      "unpriced_tokens": 17,
+      "estimated_tokens": 0,
+      "first_ts": "2024-01-02T11:00:00Z",
+      "last_ts": "2024-01-02T11:00:00Z",
+      "models": [
+        {
+          "model": "sample",
+          "total": 17,
+          "cost_usd": null
+        }
+      ],
+      "share": 1.0,
+      "share_basis": "tokens"
+    }
+  ],
+  "totals": {
+    "turns": 1,
+    "attempts": 1,
+    "attempt_statuses": {
+      "completed": 1
+    },
+    "loser_tokens": 0,
+    "statuses": {
+      "completed": 1
+    },
+    "http_exchanges": 0,
+    "tool_pauses": 0,
+    "interrupted": 0,
+    "model_calls": null,
+    "unknown_model_call_rows": 1,
+    "unknown_usage_rows": 0,
+    "partial_usage_rows": 0,
+    "measured_input_tokens": 0,
+    "latency": {
+      "turn": {
+        "samples": 1,
+        "p50_ms": 240,
+        "p95_ms": 240
+      },
+      "http": {
+        "samples": 0,
+        "p50_ms": null,
+        "p95_ms": null
+      },
+      "model": {
+        "samples": 0,
+        "p50_ms": null,
+        "p95_ms": null
+      },
+      "first_output": {
+        "samples": 0,
+        "p50_ms": null,
+        "p95_ms": null
+      }
+    },
+    "refused": 0,
+    "completed": 1,
+    "failed": 0,
+    "cancelled": 0,
+    "failovers": 0,
+    "throttled_turns": 0,
+    "estimated_turns": 0,
+    "estimated_tokens": 0,
+    "legacy_rows": 0,
+    "input_tokens": 12,
+    "cached_input_tokens": null,
+    "cache_write_tokens": 0,
+    "output_tokens": 5,
+    "reasoning_tokens": null,
+    "unknown_reasoning_rows": 1,
+    "total_tokens": 17,
+    "cache_hit_rate_pct": null,
+    "avg_context_utilization_pct": null,
+    "max_context_utilization_pct": null,
+    "avg_wall_ms": 240.0,
+    "p95_wall_ms": 240,
+    "avg_server_duration_ms": null,
+    "p95_server_duration_ms": null,
+    "server_notices": {},
+    "input": 12,
+    "cached_input": null,
+    "cache_write": 0,
+    "output": 5,
+    "reasoning": null,
+    "total": 17,
+    "requests": 1,
+    "cost_usd": null,
+    "partial_cost": true,
+    "unpriced_tokens": 17,
+    "first_ts": "2024-01-02T11:00:00Z",
+    "last_ts": "2024-01-02T11:00:00Z",
+    "models": [
+      {
+        "model": "sample",
+        "total": 17,
+        "cost_usd": null
+      }
+    ],
+    "partial_model_calls": true,
+    "partial_tokens": true,
+    "partial_turns": true
+  },
+  "pricing": {
+    "tables": [
+      {
+        "source": "bundled",
+        "detail": "bundled LiteLLM snapshot",
+        "as_of": "2026-12-14",
+        "models": 15
+      }
+    ],
+    "unpriced_models": [
+      "sample"
+    ]
+  },
+  "quota": null,
+  "warnings": [
+    "Missing Codex rollout directories. Check the selected profile."
+  ],
+  "ledger_totals": {
+    "turns": 1,
+    "attempts": 1,
+    "attempt_statuses": {
+      "completed": 1
+    },
+    "loser_tokens": 0,
+    "statuses": {
+      "completed": 1
+    },
+    "http_exchanges": 0,
+    "tool_pauses": 0,
+    "interrupted": 0,
+    "model_calls": null,
+    "unknown_model_call_rows": 1,
+    "unknown_usage_rows": 0,
+    "partial_usage_rows": 0,
+    "measured_input_tokens": 0,
+    "latency": {
+      "turn": {
+        "samples": 1,
+        "p50_ms": 240,
+        "p95_ms": 240
+      },
+      "http": {
+        "samples": 0,
+        "p50_ms": null,
+        "p95_ms": null
+      },
+      "model": {
+        "samples": 0,
+        "p50_ms": null,
+        "p95_ms": null
+      },
+      "first_output": {
+        "samples": 0,
+        "p50_ms": null,
+        "p95_ms": null
+      }
+    },
+    "refused": 0,
+    "completed": 1,
+    "failed": 0,
+    "cancelled": 0,
+    "failovers": 0,
+    "throttled_turns": 0,
+    "estimated_turns": 0,
+    "estimated_tokens": 0,
+    "legacy_rows": 0,
+    "input_tokens": 12,
+    "cached_input_tokens": null,
+    "cache_write_tokens": 0,
+    "output_tokens": 5,
+    "reasoning_tokens": null,
+    "unknown_reasoning_rows": 1,
+    "total_tokens": 17,
+    "cache_hit_rate_pct": null,
+    "avg_context_utilization_pct": null,
+    "max_context_utilization_pct": null,
+    "avg_wall_ms": 240.0,
+    "p95_wall_ms": 240,
+    "avg_server_duration_ms": null,
+    "p95_server_duration_ms": null,
+    "server_notices": {}
+  },
+  "ledger_path": "profile/.dot_bridge/analytics.jsonl",
+  "scope": {
+    "home": "Home 1",
+    "max_bytes": 0,
+    "max_records": 0,
+    "truncated_bytes": false,
+    "truncated_rows": false,
+    "malformed": 0,
+    "duplicate_terminals": 0,
+    "conflicting_terminals": 0,
+    "conflicting_winners": 0,
+    "since": "30d",
+    "first": "2024-01-02T11:00:00+00:00",
+    "last": "2024-01-02T11:00:00+00:00",
+    "segments": 1,
+    "invalid_dates": 0,
+    "window_first": "2024-01-02T11:00:00+00:00",
+    "window_last": "2024-01-02T11:00:00+00:00"
+  },
+  "filters": {
+    "since": "30d",
+    "project": null,
+    "group_by": null
+  },
+  "probes": {
+    "turns": 0,
+    "attempts": 0,
+    "attempt_statuses": {},
+    "loser_tokens": 0,
+    "statuses": {},
+    "http_exchanges": 0,
+    "tool_pauses": 0,
+    "interrupted": 0,
+    "model_calls": null,
+    "unknown_model_call_rows": 0,
+    "unknown_usage_rows": 0,
+    "partial_usage_rows": 0,
+    "measured_input_tokens": 0,
+    "latency": {
+      "turn": {
+        "samples": 0,
+        "p50_ms": null,
+        "p95_ms": null
+      },
+      "http": {
+        "samples": 0,
+        "p50_ms": null,
+        "p95_ms": null
+      },
+      "model": {
+        "samples": 0,
+        "p50_ms": null,
+        "p95_ms": null
+      },
+      "first_output": {
+        "samples": 0,
+        "p50_ms": null,
+        "p95_ms": null
+      }
+    },
+    "refused": 0,
+    "completed": 0,
+    "failed": 0,
+    "cancelled": 0,
+    "failovers": 0,
+    "throttled_turns": 0,
+    "estimated_turns": 0,
+    "estimated_tokens": 0,
+    "legacy_rows": 0,
+    "input_tokens": 0,
+    "cached_input_tokens": null,
+    "cache_write_tokens": 0,
+    "output_tokens": 0,
+    "reasoning_tokens": null,
+    "unknown_reasoning_rows": 0,
+    "total_tokens": 0,
+    "cache_hit_rate_pct": null,
+    "avg_context_utilization_pct": null,
+    "max_context_utilization_pct": null,
+    "avg_wall_ms": null,
+    "p95_wall_ms": null,
+    "avg_server_duration_ms": null,
+    "p95_server_duration_ms": null,
+    "server_notices": {}
+  },
+  "failures": {
+    "by_stage": {},
+    "top_causes": []
+  },
+  "partial_reasons": [
+    "unknown_reasoning_rows"
+  ],
+  "dot": {
+    "provider": "Dot",
+    "activity": {
+      "worker_completions": 1,
+      "room_completions": 0,
+      "tool_pauses": 0,
+      "cached_input": 0,
+      "uncached_input": 0,
+      "output": 0,
+      "unmeasured": 1,
+      "window": "24h"
+    },
+    "state": "served",
+    "limit_type": null,
+    "first_hit_at": null,
+    "last_refusal_at": null,
+    "planes": {
+      "worker": {
+        "state": "served",
+        "limit_type": null,
+        "first_hit_at": null,
+        "last_refusal_at": null,
+        "last_success_at": "2024-01-02T11:00:00+00:00",
+        "observed_at": "2024-01-02T11:00:00+00:00",
+        "source": "worker",
+        "retry_hint": null,
+        "notice": null,
+        "estimated_reset_at": null,
+        "last_recovery_bounds": null,
+        "confidence": "unknown",
+        "allowance": null,
+        "remaining": null,
+        "reset_at": null
+      },
+      "room": {
+        "state": "unknown",
+        "limit_type": null,
+        "first_hit_at": null,
+        "last_refusal_at": null,
+        "last_success_at": null,
+        "observed_at": null,
+        "source": "server_notice",
+        "retry_hint": null,
+        "notice": null,
+        "estimated_reset_at": null,
+        "last_recovery_bounds": null,
+        "confidence": "unknown",
+        "allowance": null,
+        "remaining": null,
+        "reset_at": null
+      }
+    },
+    "local_active_workers": 0,
+    "worker_limit": null,
+    "verified_block": false,
+    "allowance": null,
+    "remaining": null,
+    "reset_at": null,
+    "coverage": "Bridge activity, estimated coverage",
+    "partial": true
+  }
+}

@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from conftest import pe_header
 
 from dot_bridge import hosts, install_mcp, post_install, runtime_env
 from dot_bridge.cli import _build_parser, main
@@ -249,7 +250,7 @@ def test_63_local_scope_dry_run_checks_the_claude_cli(project, capsys):
 def test_63_claude_cli_option_and_existing_entry(project, capsys, tmp_path):
     home, folder, calls = project
     stub = tmp_path / "claude.exe"
-    stub.write_bytes(b"stub")
+    stub.write_bytes(pe_header())
     stub.chmod(0o755)
     base = ["--codex-home", str(home), "install-mcp", "--target", "claude-code", "--scope", "local"]
     code, out, _ = _run([*base, "--claude-cli", str(stub), "--dry-run", "--json"], capsys)
@@ -281,7 +282,7 @@ def test_63_desktop_bundled_cli_is_found_only_when_present(tmp_path, monkeypatch
     for version in ("2.1.9", "2.1.345"):
         exe = local / "Claude-Data" / "claude_x" / "claude-code" / version / "abc" / "claude.exe"
         exe.parent.mkdir(parents=True)
-        exe.write_bytes(b"stub")
+        exe.write_bytes(pe_header())
     found = real_claude_desktop_cli({"LOCALAPPDATA": str(local)})
     assert found == str(local / "Claude-Data/claude_x/claude-code/2.1.345/abc/claude.exe")
     monkeypatch.setattr(hosts.shutil, "which", lambda name: None)
@@ -297,7 +298,7 @@ def test_64_document_rows_name_their_absolute_targets(project, capsys, tmp_path)
     """Reporter's steps: an empty project, install-mcp claude-code --scope local --dry-run --json."""
     home, folder, _ = project
     stub = tmp_path / "claude.exe"
-    stub.write_bytes(b"stub")
+    stub.write_bytes(pe_header())
     stub.chmod(0o755)
     argv = ["--codex-home", str(home), "install-mcp", "--target", "claude-code", "--scope", "local"]
     code, out, _ = _run([*argv, "--claude-cli", str(stub), "--dry-run", "--json"], capsys)

@@ -285,8 +285,8 @@ def test_an_approval_the_api_cannot_do_names_the_operator_step():
     asb = FakeAsb([ready_config()])
     asb.fail["ApproveConfigDraft"] = AsbRpcError("unimplemented")
     asb.fail["BeginConfigDraftApproval"] = AsbRpcError("permission denied")
-    with pytest.raises(cwe.CloudEnvConfigError, match="Codex app"):
-        cwe.ConfigService(asb).approve("asenvcfg_mine", {})
+    with pytest.raises(cwe.CloudEnvConfigError, match="ChatGPT Desktop settings.*dot-bridge cloud worker"):
+        cwe.ConfigService(asb).approve("asenvcfg_mine", {"id": "asenvcfg_mine", "draft": {"revision": 1}})
 
 
 def test_wait_ready_polls_until_the_current_version_is_ready():

@@ -38,7 +38,7 @@ from typing import Any
 from filelock import FileLock, Timeout
 from websockets.exceptions import WebSocketException
 
-from . import dot_limits
+from . import dot_limits, network
 from .analytics import _ensure_private_dir, estimate_tokens
 from .artifacts import FileScope
 from .asb import (
@@ -99,6 +99,7 @@ from .errors import (
     UpstreamForbidden,
     UsageLimitExceededError,
     ValidationError,
+    WorkspaceCreditsExhaustedError,
 )
 from .fileio import atomic_replace
 from .fork_ledger import FINAL_STATES, ForkLedger, epoch_of, peek_made
@@ -1523,7 +1524,9 @@ class WorkerSession:
                 raise
         except UsageLimitExceededError as exc:
             self.pool._record(self, status="idle")
-            if self.route != ROUTE_CODEX_PREWARM and not isinstance(exc, (DotWorkerLimitError, Throttled)):
+            if self.route != ROUTE_CODEX_PREWARM and not isinstance(
+                exc, (DotWorkerLimitError, Throttled, WorkspaceCreditsExhaustedError)
+            ):
                 dot_limits.remember_worker(self.pool.home, exc, key=driver.limit_scope)
                 raise DotWorkerLimitError(
                     str(exc),
@@ -3990,6 +3993,7 @@ class WorkerPool:
     def _create_worker(self, request: CreateRequest) -> Created:
         reasons: list[str] = []
         last_error = None
+        fault = {}
         for name in self.strategies:
             startup_timeout(FORK_QUEUE_TIMEOUT_S)
             strategy = getattr(self, "_strategy_" + name)
@@ -3997,7 +4001,7 @@ class WorkerPool:
                 created = strategy(request)
             except UsageLimitExceededError as exc:
                 self._note_strategy(name, "failed", exc.code, [])
-                if isinstance(exc, (DotWorkerLimitError, Throttled)):
+                if isinstance(exc, (DotWorkerLimitError, Throttled, WorkspaceCreditsExhaustedError)):
                     raise
                 dot_limits.remember_worker(self.home, exc)
                 raise DotWorkerLimitError(
@@ -4014,6 +4018,7 @@ class WorkerPool:
                 raise
             except StrategyFailed as exc:
                 last_error = exc
+                fault = network.failure(exc, "acquire") or fault
                 self._note_strategy(name, exc.outcome, exc.code, exc.reasons)
                 reasons.extend(f"{name}:{r}" for r in (exc.reasons or [exc.code]))
                 if exc.code == "inherited_history":
@@ -4025,6 +4030,7 @@ class WorkerPool:
             except BridgeError as exc:
                 self._note_strategy(name, "failed", exc.code, [])
                 last_error = exc
+                fault = network.failure(exc, "acquire") or fault
                 startup = worker_startup.get()
                 if startup and startup.archive == "failed":
                     raise
@@ -4052,7 +4058,10 @@ class WorkerPool:
                 else "Managed worker creation failed. Check agent_result for acquisition and cleanup details."
             )
             raise BridgeError(reason, code="worker_unavailable") from last_error
-        raise WorkerUnavailable("No worker creation strategy succeeded.", reasons) from last_error
+        # Disabled or unimplemented alternatives may follow a failed network strategy.
+        failure = WorkerUnavailable("No worker creation strategy succeeded.", reasons)
+        failure.details.update(fault)
+        raise failure from last_error
 
     # --- sub-agent policy ---
 
@@ -4968,7 +4977,8 @@ class WorkerPool:
         if holder is not None:
             gate.release()
             raise CloudEnvBusyError(
-                f"Managed cloud worker {holder[:12]} holds this account's fork slot. Close it "
+                f"Container Dot worker {holder[:12]} holds the container fork slot for this workspace "
+                "for the bridge host's OS user. Close it "
                 f"(`dot_bridge workers close {holder[:12]}` or agent_close) and retry in a few minutes: an "
                 "archived worker's container frees its slot only after it stops.",
                 retry_after=CLOUD_ENV_BUSY_RETRY_S,
@@ -6002,6 +6012,7 @@ def probe_worker(
     marker = "PROBE-" + secrets.token_hex(4).upper()
     key = "probe:" + secrets.token_hex(8)
     report = ProbeReport(ok=False, requested={"model": model, "effort": effort, "context_window": context_window})
+    phase = "acquire"
     t0 = time.monotonic()
     try:
         session = pool.acquire(
@@ -6017,6 +6028,7 @@ def probe_worker(
         report.timings_ms["acquire"] = int((time.monotonic() - t0) * 1000)
         t1 = time.monotonic()
         # The marker is split so the prompt never contains it literally; only a real reply joins it.
+        phase = "admission"
         head, tail = marker[:9], marker[9:]
         handle = session.start_turn(
             f"Synthetic probe. Reply with only the concatenation of '{head}' and '{tail}', no spaces.",
@@ -6024,6 +6036,7 @@ def probe_worker(
             effort=effort,
         )
         report.timings_ms["admission"] = int((time.monotonic() - t1) * 1000)
+        phase = "turn"
         for _ in handle.events(timeout=timeout):
             pass
         if handle.status not in TERMINAL_TURN_STATES:
@@ -6045,6 +6058,7 @@ def probe_worker(
         report.confirmed["effort_verified"] = evidence != "unverified" and session.confirmed.get("effort") == effort
         if handle.status != TURN_COMPLETED:
             report.error_code, report.error = handle.error_code, handle.error_message
+            report.network_failure = network.failure(getattr(handle, "upstream_error", None), phase)
         report.ok = all(report.checks.values())
     except Exception as exc:
         if isinstance(exc, BridgeError):
@@ -6053,17 +6067,16 @@ def probe_worker(
             report.error_code, report.error = classify_turn_error(exc)
         if isinstance(exc, WorkerUnavailable):
             report.confirmed = {"reasons": exc.reasons}
-        details = getattr(exc, "details", {})
-        if details.get("fault_code") == "upstream_unreachable":
-            report.network_failure = {
-                k: details.get(k)
-                for k in ("fault_code", "upstream", "phase", "address_family", "connect_ms", "remote_turn_created")
-            }
+        report.network_failure = network.failure(exc, phase)
     finally:
         try:
             report.remote_archive = pool.release(key)["remote_archive"]
         except BridgeError as exc:
             report.remote_archive = "failed:" + exc.code
+            if not report.network_failure and (fault := network.failure(exc, "release")):
+                report.ok = False
+                report.network_failure = fault
+                report.error_code, report.error = exc.code, str(exc)
         report.timings_ms["total"] = int((time.monotonic() - t0) * 1000)
     return report
 
@@ -6134,6 +6147,7 @@ def workers_command(
             out["scan"] = pool.last_scan or {"cached": True}
         except BridgeError as exc:
             out["sources_error"] = exc.code
+            out.update(network.failure(exc, "discovery"))
         rows = pool.list_registry(show_ids=show_ids)
         managed = {pool.resolve_key_hash(item["key"]): item for item in rows if item.get("environment") == "managed"}
         for digest, view in _agent_recovery(pool, managed).items():
@@ -6141,6 +6155,7 @@ def workers_command(
         out.update(
             registry=rows, counts=_status_counts(rows), strategies=pool.strategy_status(), spares=pool.spare_status()
         )
+        out.update(dot_limits.worker_recovery(pool.home))
         if pool.registry.recovered:
             out["registry_recovered"] = list(pool.registry.recovered)
         if pool.last_janitor.get("archived") or pool.last_janitor.get("failed") or pool.last_janitor.get("error"):

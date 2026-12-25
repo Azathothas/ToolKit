@@ -106,6 +106,7 @@ from .errors import (
     upstream_status,
 )
 from .gateway import DEFAULT_CONFIRM_WAIT, WORKER_TIMEOUT_LIMITS_S, confirm_wait
+from .listener import checked_bind
 from .mcp_stdio import McpDispatcher, _rpc_error, client_identity, delivers
 from .media import MediaError
 from .model_aliases import (
@@ -153,7 +154,7 @@ _LOG_MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}")
 DEFAULT_BIND_HOST = "127.0.0.1"
 DEFAULT_BIND_PORT = 18426
 MIB = 1024 * 1024
-MAX_BODY_BYTES = 64 * MIB  # serve --max-body-mib default; Codex Desktop replays whole histories
+MAX_BODY_BYTES = 64 * MIB  # serve --max-body-mib default; ChatGPT Desktop replays whole histories
 MAX_CONFIGURABLE_BODY_BYTES = 256 * MIB
 DEFAULT_RATE_LIMIT_PER_MIN = 600
 # Worker turns running on the server per profile. Spares and turns paused on client tools are not
@@ -251,7 +252,10 @@ def _room_text_or_raise(res: dict[str, Any]) -> str:
 
 
 # Codex reads these `response.failed` codes; anything else is retried as a transient failure.
-_CLIENT_ERROR_CODES = {"usage_limit_exceeded": "insufficient_quota"}
+_CLIENT_ERROR_CODES = {
+    "usage_limit_exceeded": "insufficient_quota",
+    "out_of_workspace_credits": "insufficient_quota",
+}
 # Turn failures of a worker's environment, by HTTP status (non-streaming responses).
 _ENVIRONMENT_FAILURE_STATUS = {
     dot_limits.DAILY: 429,
@@ -1049,7 +1053,28 @@ class _Route(Enum):
         return next((r for r in cls if path == r.value), cls.OTHER)
 
 
-class GatewayServer(ThreadingHTTPServer):
+class BridgeHTTPServer(ThreadingHTTPServer):
+    if sys.platform == "win32":
+        allow_reuse_address = False
+
+    _bind_address = ThreadingHTTPServer.server_bind
+
+    def __init__(self, server_address, RequestHandlerClass, bind_and_activate=True):
+        host = server_address[0]
+        self._dual_stack = False
+        if ":" in host and self.address_family == socket.AF_INET:
+            self.address_family = socket.AF_INET6
+            self._dual_stack = host == "::" and socket.has_dualstack_ipv6()
+        super().__init__(server_address, RequestHandlerClass, bind_and_activate)
+
+    def server_bind(self):
+        if self._dual_stack:
+            self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        with checked_bind(self.socket, self.server_address):
+            self._bind_address()
+
+
+class GatewayServer(BridgeHTTPServer):
     """Closing the server also closes the worker bridge (spares archived, bindings detached)."""
 
     daemon_threads = True

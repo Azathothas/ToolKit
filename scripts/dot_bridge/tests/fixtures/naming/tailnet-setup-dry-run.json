@@ -1,0 +1,12 @@
+{
+  "_fixture": {
+    "command": "dot_bridge tailnet setup --dry-run --json"
+  },
+  "credential_kind": "oauth",
+  "tag": "tag:dot-cloud-workers",
+  "ready": true,
+  "applied": false,
+  "scope": "tag_policy",
+  "registration": "unverified",
+  "control_relay_configured": false
+}

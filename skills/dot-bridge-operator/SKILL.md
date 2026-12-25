@@ -2,24 +2,24 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=f0ee48de30b2c4286cf727dcd5af991968c11de7f84e74c45942222534c68618 -->
+<!-- bridge-sha256: PinnedSha256=6e29719ddecad8be99aec22d19cc4ab6b576e82c4957ea8341e6b3dde34f7c79 -->
 
 # dot-bridge-operator
 
 Skip these skills for ordinary local work.
-Use dot-bridge for agent_spawn. Choose dot-bridge-operator for gateways. Choose dot-bridge-cloud for containers. Use dot-bridge-remote for remote setup. Choose cg-profile for Windows profiles.
+Use dot-bridge for agent_spawn. Choose dot-bridge-operator for gateways. Choose dot-bridge-cloud for leases, configurations and the tailnet. Use dot-bridge-remote for remote setup. Choose cg-profile for Windows profiles.
 
-Before delegation, check tools/list and agent_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. Workers use their own shell.
+Before delegation, check tools/list and agent_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. A Dot worker with a container uses its shell.
 
-Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.16#subdirectory=scripts/dot_bridge"`. Preview the upgrade and repairs with `dot_bridge update --dry-run`. Run `dot_bridge update` to upgrade and repair managed profiles. This includes Codex and Claude profiles. Forwarding PATH wrappers identify their launcher with `version --json`.
+Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.18#subdirectory=scripts/dot_bridge"`. Preview the upgrade and repairs with `dot_bridge update --dry-run`. Run `dot_bridge update` to upgrade and repair managed profiles. This includes Codex and Claude profiles. Forwarding PATH wrappers identify their launcher with `version --json`.
 
-Older Windows installs upgrade with the release's `install.ps1 -Ref dot-bridge-v0.1.16`. For a checkout, start at the ToolKit root. Run `uv tool install --python 3.13 ./scripts/dot_bridge`.
+Older Windows installs upgrade with the release's `install.ps1 -Ref dot-bridge-v0.1.18`. For a checkout, start at the ToolKit root. Run `uv tool install --python 3.13 ./scripts/dot_bridge`.
 
 Upgrading from 0.1.15? Run `dot_bridge update` again for profile repairs. Register older custom Claude profiles again with `install-mcp`.
 
 On Windows, stop gateways and close Codex and Claude Code first. Close the programs named by a deferred update. Rerun it. `dot_bridge version --json` reports any mixed launchers during rollback.
 
-Failed forced installs can report `ModuleNotFoundError` or `Connection closed`. Close clients. Reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.16#subdirectory=scripts/dot_bridge"`.
+Failed forced installs can report `ModuleNotFoundError` or `Connection closed`. Close clients. Reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.18#subdirectory=scripts/dot_bridge"`.
 
 Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Run `dot_bridge post-install --dry-run` for each CLI home. Review the plan. Run `dot_bridge post-install`. Restart running gateways and affected clients.
 
@@ -34,7 +34,7 @@ dot_bridge needs Codex CLI 0.177.4 or newer. Check with `codex --version`. Packa
 
 Setup downloads Codex CLI 0.177.4 from GitHub (`openai/codex`). It verifies the SHA-256 digest. Windows uses `%LOCALAPPDATA%/DotBridge/tools/codex.exe`. Unix uses `~/.local/share/dot-bridge/tools/codex` by default. If you set `XDG_DATA_HOME`, Unix uses `$XDG_DATA_HOME/dot-bridge/tools/codex`.
 
-The default provider display name is "Dot Bridge". Monthly estimates use the API list price for the same tokens. Each measured prompt is priced at its context tier. `DOT_BRIDGE_PRICING_BASIS=base` restores the original Desktop rate basis. This estimate is for display only. Dot credits pay for Dot work. The estimate gives no remaining balance.
+The default provider display name is "Dot Bridge". Monthly estimates use the API list price for the same tokens. Each measured prompt is priced at its context tier. `DOT_BRIDGE_PRICING_BASIS=base` restores the original ChatGPT Desktop rate basis. This estimate is for display only. Dot credits pay for Dot work. The estimate gives no remaining balance.
 
 ## Gateway host
 
@@ -127,6 +127,20 @@ Run `dot_bridge status` for provider and gateway details. Check quotas, MCP entr
 Use `dot_bridge status --json` for scripts. Inspect partial or stale data before acting.
 Use `dot_bridge status --live` to check the recorded loopback listener only. This check gives no remaining balance.
 
+Check `dot_bridge quota --json` for `codex.window_5h` and `codex.window_week`.
+Each window shows usage, reset time and whether it is full. Check `codex.limit_reached` for the plan.
+
+Check `codex.workspace_credits` separately. An `out_of_workspace_credits` refusal applies to the workspace
+and is shared by members even when a member window is below 100%. An unknown state gives no assurance of credit.
+
+Usage, stats and analytics show this under `quota.workspace_credits` or `cached_quota.workspace_credits`
+and show past rollout refusals separately. Codex credits require explicit opt-in with `--allow-codex-credits`.
+Doctor and status can show cached values. Null ASB counters are distinct from zero usage.
+
+In usage, stats and analytics, check `views.rollout_payers` for tokens by model provider and payer.
+A matched ledger entry takes precedence. The model provider default for `dot_bridge` is an estimate
+when billing evidence is absent.
+
 Run `dot_bridge doctor --network` for fresh DNS, TCP and TLS timings.
 Samples follow proxy settings. Authenticated proxies skip the credential-free sample.
 Use `--address-family 4` or `--address-family 6` to compare families.
@@ -142,11 +156,11 @@ Contract reports response-header wait as server_ms.
 Use `dot_bridge contract --slow-limit 0` for functional checks alone.
 
 A local snapshot gives partial results. It cannot confirm authenticated health or account capacity.
-Cached Codex windows become stale after reset or one hour.
+Cached Codex credit limit windows become stale after reset or one hour.
 Check the version with `dot_bridge -V` or `dot_bridge --version`.
 
 Preview uses local catalog inputs. Apply can fetch a newer gateway catalog. Catalog repairs count as changes.
-Doctor explains Desktop fallback. A generic transport failure cannot establish a version refusal.
+Doctor explains the ASB client version fallback. A generic transport failure cannot establish a version refusal.
 
 Fleet uses the profile sandbox by default. Use `--sandbox workspace-write` to allow edits.
 The `--out` option selects report paths. Use `--skip-git-repo-check` only for a trusted directory.
@@ -162,14 +176,20 @@ The bridge checks the stream and `ListTurns` for structured `USAGE_LIMIT_EXCEEDE
 Tool output alone cannot trigger a refusal. Before streaming, `dot_worker_limit` gives HTTP 400.
 During streaming, check the error event. Codex quota refusals use `insufficient_quota`.
 
-A zone-less clock is read in this PC time zone.
+A zone-less worker clock is read in UTC.
+A zone-less room clock uses this PC time zone.
 Check `reset_at`, `reset_source` and `reset_precision`.
 A probe becomes eligible at that time or after one hour.
 Eligible pool requests can move to another member.
 
 Without a clock, the delay starts at 10 minutes. Repeated typed refusals double the local delay to 60 minutes.
 Check `retry_after` and `probe_due`. Homes with the same account and user share one probe.
-A refusal expires after one hour without fresh evidence.
+
+After one hour without fresh evidence, check for `probe_due`. Run `dot_bridge workers probe` in that profile.
+The probe can spend Dot credits. An unknown state means there is no current evidence.
+
+If all known workspace members are refused, compare their next checks with the earliest recovery estimate.
+Local checks do not guarantee recovery.
 A pending probe has a separate ten-minute reservation.
 
 To try once, set `force=true` on `agent_spawn` or `agent_send`.
@@ -271,6 +291,42 @@ Run `dot_bridge usage --source bridge --view health` for errors, trends, throttl
 Health reads the ledger. Check `gateway-access.jsonl` or your access log for early refusals.
 Look for `503 upstream_unavailable` on retries. Those requests do not enter the turn count.
 
+For both payers by member and model, run the first command. The next two select
+12-hour Dot windows and 5-hour Codex credit windows separately.
+
+```powershell
+dot_bridge usage --all-profiles --by window --align quota --then-by payer --then-by model
+dot_bridge usage --all-profiles --by window --window 12h --align quota --payer dot --then-by model
+dot_bridge usage --all-profiles --by window --window 5h --align quota --payer codex --then-by model
+```
+
+Use `--by payer` for totals. The estimate uses the serving ledger route first.
+Ambiguous billing stays unknown. Unmatched `dot_bridge` rollouts default to Dot credits and `openai` rollouts to
+Codex credits. Rollouts with a custom or missing provider have an unknown payer.
+
+Direct Claude transcripts count
+as Claude. The `--by pool` report still flags unmatched gateway traffic. Use `--source all` to include Claude.
+
+Quota grouping separates serving profiles and payers. The Codex credit report uses the five-hour
+WHAM reset (cached offline). Dot uses the midpoint between a worker refusal
+and the first observed recovery. The 12-hour span is a reporting choice.
+
+Both grids project one anchor across history. A fixed fallback ends at
+`--until` or now. Omit `--align quota` for fixed windows of any duration.
+Try `--window 24h --then-by account --then-by model` with `--by window`.
+
+Window reports count events from the start up to the exclusive end, show
+occupied intervals in UTC and local time, and clip counts to the selected
+range. Relative starts count back from the report end. Add `--json` for
+exact counts and alignment. Calls marked `~` use requests where model calls
+were unrecorded.
+
+Used alone, `--by account` combines usage with the same recorded identity
+across profile homes and keeps unattributed usage under unknown. For profile estimates,
+use `--by profile --then-by payer`. With multiple grouping levels, labels distinguish
+profile homes and separate recorded identities within each one. Member totals use the
+serving profile home when a ledger matches.
+
 Choose a grouping instead with `dot_bridge usage --by effort` or `dot_bridge usage --by status`.
 Use either `--by` or `--view`. The default window spans 30 days. Monthly groups default to all time.
 An `--until` date includes that local day. Hour rows include the date.
@@ -360,10 +416,10 @@ dot_bridge fleet run docs --brief brief.md
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `NAME` | `required` | `name` |
-| `--force` | `optional` | `Try the first request despite this account's recorded Dot limit.` |
+| `--force` | `optional` | `Try the first request even though the bridge has recorded a Dot worker limit for this member.` |
 | `--brief FILE` | `required` | `UTF-8 instructions.` |
-| `--account ACCOUNT` | `optional` | `Provider profile or absolute Codex home. Keep the session home.` |
-| `--effort EFFORT` | `optional, default xhigh` | `Use a worker effort offered by the model.` |
+| `--account ACCOUNT` | `optional` | `Profile whose profile gateway the fleet session uses: a cg_profile name or an absolute profile home. Keep it for the life of the fleet session.` |
+| `--effort EFFORT` | `optional, default xhigh` | `Reasoning effort, if the model offers it.` |
 | `--model MODEL` | `optional, default gpt-6.3-astra` | `Select the worker model.` |
 | `--out OUT` | `optional` | `Checkpoint and report directory. Defaults to the working directory.` |
 | `--skip-git-repo-check` | `optional` | `Explicitly allow a non-repository working directory.` |
@@ -383,10 +439,10 @@ dot_bridge fleet send docs --message next.md
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `NAME` | `required` | `name` |
-| `--force` | `optional` | `Try the first request despite this account's recorded Dot limit.` |
+| `--force` | `optional` | `Try the first request even though the bridge has recorded a Dot worker limit for this member.` |
 | `--message FILE` | `required` | `UTF-8 instructions.` |
-| `--account ACCOUNT` | `optional` | `Provider profile or absolute Codex home. Keep the session home.` |
-| `--effort EFFORT` | `optional, inherits saved value` | `Use a worker effort offered by the model.` |
+| `--account ACCOUNT` | `optional` | `Profile whose profile gateway the fleet session uses: a cg_profile name or an absolute profile home. Keep it for the life of the fleet session.` |
+| `--effort EFFORT` | `optional, inherits saved value` | `Reasoning effort, if the model offers it.` |
 | `--model MODEL` | `optional, inherits saved value` | `Select the worker model.` |
 
 ### fleet list
@@ -569,7 +625,7 @@ dot_bridge watch-codex events.jsonl --once
 
 ### logs
 
-`Summarize gateway, Desktop and Codex logs.`
+`Summarize gateway, ChatGPT Desktop and Codex CLI logs.`
 
 ```sh
 dot_bridge logs review
@@ -582,7 +638,7 @@ dot_bridge logs review
 
 ### list
 
-`List Dots on the active account.`
+`List the Dots of the member this profile is signed in as.`
 
 ```sh
 dot_bridge list
@@ -696,7 +752,7 @@ dot_bridge elicitation MSG_ID
 
 ### threads
 
-`List threads for a Dot or start a new Dot thread.`
+`List a Dot's threads, or start a new thread owned by the Dot.`
 
 ```sh
 dot_bridge threads
@@ -712,7 +768,7 @@ dot_bridge threads
 
 ### computers
 
-`List or act on computers linked to a Dot.`
+`List or act on a Dot's computers: linked PCs, the Dot cloud computer and Local Work hosts.`
 
 ```sh
 dot_bridge computers
@@ -727,7 +783,7 @@ dot_bridge computers
 
 ### computer
 
-`Opt in to headless Local Work on a Linux host.`
+`Serve Local Work from this Linux computer for a Dot, without a desktop app.`
 
 ```sh
 dot_bridge computer --help
@@ -807,7 +863,7 @@ dot_bridge computer status
 
 ### environment
 
-`Inspect or act on a Dot environment.`
+`Show, wake or recreate the Dot cloud computer.`
 
 ```sh
 dot_bridge environment
@@ -860,7 +916,7 @@ dot_bridge activity
 
 ### plugins
 
-`List plugins installed for the account.`
+`List installed plugins visible to this profile's sign-in.`
 
 ```sh
 dot_bridge plugins
@@ -880,8 +936,12 @@ dot_bridge usage
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--by {model,day,hour,month,session,effort,status,source,route,profile,account,pool,surface,client}` | `at most one in group 1` | `Show a detailed table grouped by this key.` |
+| `--by {model,day,hour,month,session,effort,status,source,route,payer,window,profile,account,pool,surface,client}` | `at most one in group 1` | `Show a detailed table grouped by this key.` |
 | `--view {overview,activity,health}` | `at most one in group 1` | `Select a report (default: overview).` |
+| `--then-by {window,payer,model,profile,account}` | `optional, repeatable` | `Add a grouping level to one of these keys (repeatable).` |
+| `--window WINDOW` | `optional` | `Fixed window length, e.g. 5h, 12h (default), 24h or 30m.` |
+| `--align {fixed,quota}` | `optional` | `End at --until or now, or align each member's report to Codex credit resets and Dot worker recoveries.` |
+| `--payer {dot,codex,claude}` | `optional` | `Filter by estimated payer.` |
 | `--notes` | `optional` | `Expand data notes, ledger limits and quota details.` |
 | `--since SINCE` | `optional` | `Window start: 24h, 7d, 30m, 2026-12-01 (local day) or ISO-8601.` |
 | `--until UNTIL` | `optional` | `Window end (exclusive; a date includes that whole local day).` |
@@ -889,7 +949,7 @@ dot_bridge usage
 | `--include-claude` | `optional` | `Also read Claude Code transcripts.` |
 | `--wire {messages}` | `optional` | `Filter bridge usage by wire. Session grouping uses Claude transcripts.` |
 | `--claude-dir CLAUDE_DIR` | `optional, repeatable` | `Claude config or projects dir (repeatable; default: auto-discover).` |
-| `--all-profiles` | `optional` | `Read rollouts of every discovered cg_profile.` |
+| `--all-profiles` | `optional` | `Combine discovered profiles and show member totals.` |
 | `--offline` | `optional` | `No network: no quota panel, no pricing refresh.` |
 | `--refresh-pricing` | `optional` | `Re-fetch the LiteLLM price list now.` |
 | `--server` | `optional` | `Show the /wham daily per-model usage breakdown.` |
@@ -910,8 +970,12 @@ dot_bridge analytics
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--by {model,day,hour,month,session,effort,status,source,route,profile,account,pool,surface,client}` | `at most one in group 1` | `Show a detailed table grouped by this key.` |
+| `--by {model,day,hour,month,session,effort,status,source,route,payer,window,profile,account,pool,surface,client}` | `at most one in group 1` | `Show a detailed table grouped by this key.` |
 | `--view {overview,activity,health}` | `at most one in group 1` | `Select a report (default: overview).` |
+| `--then-by {window,payer,model,profile,account}` | `optional, repeatable` | `Add a grouping level to one of these keys (repeatable).` |
+| `--window WINDOW` | `optional` | `Fixed window length, e.g. 5h, 12h (default), 24h or 30m.` |
+| `--align {fixed,quota}` | `optional` | `End at --until or now, or align each member's report to Codex credit resets and Dot worker recoveries.` |
+| `--payer {dot,codex,claude}` | `optional` | `Filter by estimated payer.` |
 | `--notes` | `optional` | `Expand data notes, ledger limits and quota details.` |
 | `--since SINCE` | `optional` | `Window start: 24h, 7d, 30m, 2026-12-01 (local day) or ISO-8601.` |
 | `--until UNTIL` | `optional` | `Window end (exclusive; a date includes that whole local day).` |
@@ -919,7 +983,7 @@ dot_bridge analytics
 | `--include-claude` | `optional` | `Also read Claude Code transcripts.` |
 | `--wire {messages}` | `optional` | `Filter bridge usage by wire. Session grouping uses Claude transcripts.` |
 | `--claude-dir CLAUDE_DIR` | `optional, repeatable` | `Claude config or projects dir (repeatable; default: auto-discover).` |
-| `--all-profiles` | `optional` | `Read rollouts of every discovered cg_profile.` |
+| `--all-profiles` | `optional` | `Combine discovered profiles and show member totals.` |
 | `--offline` | `optional` | `No network: no quota panel, no pricing refresh.` |
 | `--refresh-pricing` | `optional` | `Re-fetch the LiteLLM price list now.` |
 | `--server` | `optional` | `Show the /wham daily per-model usage breakdown.` |
@@ -932,7 +996,7 @@ dot_bridge analytics
 | `--project PROJECT` | `optional` | `Filter telemetry to one project_id.` |
 | `--client {codex,claude,dot_bridge,unknown}` | `optional` | `Filter by advisory client family.` |
 | `--surface SURFACE` | `optional` | `Filter by ledger surface, such as responses, messages, mcp or cli.` |
-| `--group-by {model,project,profile,plane,effort,day,host,account,pool,surface,client}` | `optional` | `group by` |
+| `--group-by {model,project,profile,plane,effort,day,host,account,pool,surface,client}` | `optional` | `Group by one of the listed keys. Member and profile pool groups both use digests.` |
 | `--table` | `optional` | `Print the plain usage table (by route by default).` |
 
 ### stats
@@ -945,8 +1009,12 @@ dot_bridge stats
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--by {model,day,hour,month,session,effort,status,source,route,profile,account,pool,surface,client}` | `at most one in group 1` | `Show a detailed table grouped by this key.` |
+| `--by {model,day,hour,month,session,effort,status,source,route,payer,window,profile,account,pool,surface,client}` | `at most one in group 1` | `Show a detailed table grouped by this key.` |
 | `--view {overview,activity,health}` | `at most one in group 1` | `Select a report (default: overview).` |
+| `--then-by {window,payer,model,profile,account}` | `optional, repeatable` | `Add a grouping level to one of these keys (repeatable).` |
+| `--window WINDOW` | `optional` | `Fixed window length, e.g. 5h, 12h (default), 24h or 30m.` |
+| `--align {fixed,quota}` | `optional` | `End at --until or now, or align each member's report to Codex credit resets and Dot worker recoveries.` |
+| `--payer {dot,codex,claude}` | `optional` | `Filter by estimated payer.` |
 | `--notes` | `optional` | `Expand data notes, ledger limits and quota details.` |
 | `--since SINCE` | `optional` | `Window start: 24h, 7d, 30m, 2026-12-01 (local day) or ISO-8601.` |
 | `--until UNTIL` | `optional` | `Window end (exclusive; a date includes that whole local day).` |
@@ -954,7 +1022,7 @@ dot_bridge stats
 | `--include-claude` | `optional` | `Also read Claude Code transcripts.` |
 | `--wire {messages}` | `optional` | `Filter bridge usage by wire. Session grouping uses Claude transcripts.` |
 | `--claude-dir CLAUDE_DIR` | `optional, repeatable` | `Claude config or projects dir (repeatable; default: auto-discover).` |
-| `--all-profiles` | `optional` | `Read rollouts of every discovered cg_profile.` |
+| `--all-profiles` | `optional` | `Combine discovered profiles and show member totals.` |
 | `--offline` | `optional` | `No network: no quota panel, no pricing refresh.` |
 | `--refresh-pricing` | `optional` | `Re-fetch the LiteLLM price list now.` |
 | `--server` | `optional` | `Show the /wham daily per-model usage breakdown.` |
@@ -967,12 +1035,12 @@ dot_bridge stats
 | `--project PROJECT` | `optional` | `Filter telemetry to one project_id.` |
 | `--client {codex,claude,dot_bridge,unknown}` | `optional` | `Filter by advisory client family.` |
 | `--surface SURFACE` | `optional` | `Filter by ledger surface, such as responses, messages, mcp or cli.` |
-| `--group-by {model,project,profile,plane,effort,day,host,account,pool,surface,client}` | `optional` | `group by` |
+| `--group-by {model,project,profile,plane,effort,day,host,account,pool,surface,client}` | `optional` | `Group by one of the listed keys. Member and profile pool groups both use digests.` |
 | `--table` | `optional` | `Print the plain usage table (by route by default).` |
 
 ### models
 
-`List unified Codex Cloud models (ASB + /wham/models context windows).`
+`List the models advertised in the ASB API and model catalog, with their context windows.`
 
 ```sh
 dot_bridge models --workers
@@ -1008,7 +1076,7 @@ Fleet sets its own model and effort at spawn. Sends inherit that selection. MCP 
 
 ### quota
 
-`Show unified Plane 2 + Plane 1 quota and hidden Dot signals.`
+`Show reported Codex credit windows from backend-api usage, ASB or response headers, and locally observed Dot worker and room signals for this profile. Member or workspace scope is not measured.`
 
 ```sh
 dot_bridge quota
@@ -1043,9 +1111,9 @@ dot_bridge project run alpha review
 | `--plane {room,subagent}` | `optional, default room` | `room: the Dot room, Dot credits (default). subagent: Codex credits, needs --allow-codex-credits.` |
 | `--dot DOT` | `optional` | `Dot display name or id (when plane=room or fallback-plane=room).` |
 | `--model MODEL` | `optional` | `Override model slug.` |
-| `--effort EFFORT` | `optional` | `Reasoning effort (low, medium, high, xhigh, max, ultra, persistent).` |
+| `--effort EFFORT` | `optional` | `Reasoning effort, if the model offers it: low, medium, high, xhigh, max, ultra, persistent. Bridge limit: the bridge refuses ultra and persistent for Dot workers. Room turns carry no effort.` |
 | `--service-tier SERVICE_TIER` | `optional` | `Optional service tier (e.g. fast).` |
-| `--context-window CONTEXT_WINDOW` | `optional` | `Context window override (at least 32000 or 'default' to opt out of dynamic max).` |
+| `--context-window CONTEXT_WINDOW` | `optional` | `Context window in tokens, or 'default'. Bridge limit: 32000 through the largest catalog or configured maximum (872000 if neither is set), subject to the selected model's limit. Room turns validate this value but omit it from the request.` |
 | `--fallback-plane {none,room}` | `optional, default none` | `fallback plane` |
 | `--ephemeral` | `optional` | `Do not persist a remote thread.` |
 | `--timeout N` | `optional, default 240.0` | `timeout` |
@@ -1150,11 +1218,12 @@ dot_bridge delegate review
 | --- | --- | --- |
 | `TASK` | `required` | `Task text, list, or status/wait/cancel followed by a delegation ID.` |
 | `[DELEGATION_ID]` | `optional` | `delegation id` |
-| `--no-wait` | `optional` | `Requires --mode subagent --allow-codex-credits. For Dot workers use agent_spawn.` |
-| `--name NAME` | `optional` | `Optional one-shot worker label.` |
-| `--queue-timeout N` | `optional` | `Maximum seconds to wait for a worker slot.` |
+| `--no-wait` | `optional` | `Return at once. Requires --mode subagent --allow-codex-credits. For a Dot worker use agent_spawn over MCP.` |
+| `--name NAME` | `optional` | `Optional delegation label.` |
+| `--queue-timeout N` | `optional` | `Maximum seconds a delegation waits in the delegation queue before it starts.` |
 | `--mode {room,subagent}` | `optional, default room` | `room: the Dot room, Dot credits (default). subagent: Codex credits, needs --allow-codex-credits.` |
 | `--allow-codex-credits` | `optional` | `Allow Codex credits for this command (plane or mode subagent). Without it only Dot credits are used: Dot credits are the default and Codex credits are never a fallback.` |
+| `--ephemeral` | `optional` | `Use an ephemeral subagent thread.` |
 | `--dot DOT` | `optional` | `dot` |
 | `--model MODEL` | `optional` | `model` |
 | `--effort EFFORT` | `optional` | `Reasoning effort override.` |
@@ -1189,7 +1258,7 @@ dot_bridge watch
 
 ### doctor
 
-`Check auth, profile isolation, MCP config, and codex availability.`
+`Check auth, profile isolation, bridge wiring, gateways, configuration readiness and slots. Use --network or --live to check the network. With --live it also runs short Dot worker turns (spends Dot credits).`
 
 ```sh
 dot_bridge doctor
@@ -1202,7 +1271,7 @@ dot_bridge doctor
 | `--wire-test` | `optional` | `Exercise installed clients on offline loopback echo.` |
 | `--probe-mcp` | `optional` | `Probe the pinned bridge with initialize and tools/list.` |
 | `--claude-config-dir CLAUDE_CONFIG_DIR` | `optional, repeatable` | `Claude Code folder to inspect (repeatable).` |
-| `--claude-desktop-dir CLAUDE_DESKTOP_DIR` | `optional` | `Chat-tab folder opened by Desktop Edit Config.` |
+| `--claude-desktop-dir CLAUDE_DESKTOP_DIR` | `optional` | `Chat-tab folder opened by Edit Config in Claude Desktop.` |
 | `--all-claude-profiles` | `optional` | `Also inspect ~/.claude and every ~/claude-profiles/*/.claude.` |
 | `--docs-only` | `optional` | `Inspect installed documents without login or probes.` |
 | `--live` | `optional` | `Ping the backend and test MCP and gateway instructions with short Dot-credit turns.` |
@@ -1225,7 +1294,7 @@ dot_bridge contract
 
 ### acceptance
 
-`Test the real clients the way a user does: the Desktop's bundled codex app-server, codex exec, a stdio MCP client and an OpenAI-compatible request. Pass/fail JSON per check; --live spends a few Dot-credit turns.`
+`Test the clients: ChatGPT Desktop's bundled codex app-server, codex exec, a stdio MCP client and an OpenAI-compatible request. Pass/fail JSON per check; --live spends a few Dot-credit turns.`
 
 ```sh
 dot_bridge acceptance
@@ -1243,7 +1312,7 @@ dot_bridge acceptance
 
 ### gateway
 
-`Manage a pinned loopback provider for cg_profile.`
+`Start, stop, configure and inspect this profile's profile gateway on its fixed loopback port.`
 
 ```sh
 dot_bridge gateway status --owner-only
@@ -1251,46 +1320,46 @@ dot_bridge gateway status --owner-only
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `{start,status,stop,token,configure,autostart}` | `required` | `action` |
-| `[{enable,disable,status,check}]` | `optional` | `registration` |
+| `{start,status,stop,token,configure,autostart}` | `required` | `Profile gateway operation, including token management and autostart registration.` |
+| `[{enable,disable,status,check}]` | `optional` | `Autostart registration operation.` |
 | `--dry-run` | `optional` | `Preview autostart registration changes.` |
 | `--if-unused` | `at most one in group 1` | `Stop only an unused, unchanged managed gateway.` |
 | `--if-idle SECONDS` | `at most one in group 1` | `Stop only after this many idle seconds and zero requests in flight. Exit 1 on refusal.` |
 | `--owner-only` | `optional` | `For status, check only the managed child lease.` |
 | `--expected-owner EXPECTED_OWNER` | `optional` | `Configure a port move only for the owner_revision returned by gateway status.` |
-| `--mode {worker,room,subagent,dots-only}` | `optional, uses saved settings when available` | `Plane before client overrides (saved mode, otherwise worker, Dot credits). subagent spends Codex credits and needs --allow-codex-credits.` |
+| `--mode {worker,room,subagent,dots-only}` | `optional, uses saved settings when available` | `Turn route before client overrides: saved mode or worker. worker and room spend Dot credits. subagent spends Codex credits and needs --allow-codex-credits.` |
 | `--port N` | `optional, uses saved settings when available` | `Configure requires a port unless changing the pool on a configured gateway.` |
-| `--dot-pool DOT_POOL` | `at most one in group 2` | `Configure a consented worker pool for the next gateway start.` |
+| `--dot-pool DOT_POOL` | `at most one in group 2` | `Profile pool this profile gateway uses from its next start.` |
 | `--no-dot-pool` | `at most one in group 2` | `Configure single-profile routing.` |
-| `--fallback {none,room,subagent}` | `optional` | `none (default) or room.` |
+| `--fallback {none,room,subagent}` | `optional` | `Fallback turn route: none (default) or room (Dot credits). subagent is refused because Codex credits are never a fallback.` |
 | `--allow-codex-credits` | `optional` | `Allow --mode subagent (Codex credits; cg_profile gateway key allowCodexCredits). Never a fallback.` |
-| `--max-body-mib N` | `optional` | `max body mib` |
-| `--rate-limit-per-minute N` | `optional` | `rate limit per minute` |
+| `--max-body-mib N` | `optional` | `Bridge limit for request bodies in MiB (default 64, range 1-256).` |
+| `--rate-limit-per-minute N` | `optional` | `Bridge limit on requests per minute per principal (default 600).` |
 | `--idle-refresh-days N` | `at most one in group 3` | `Refresh only after N whole days of inactivity and credential age (default off).` |
 | `--no-idle-refresh` | `at most one in group 3` | `Disable idle refresh.` |
 | `--confirm-wait-seconds CONFIRM_WAIT_SECONDS` | `optional` | `Set the streaming confirmation wait in seconds (default 8). Use 0 to skip the wait.` |
 | `--worker-turn-timeout N` | `optional` | `Worker turn limit in seconds, excluding client tool waits (default 14400).` |
-| `--default-model DEFAULT_MODEL` | `optional` | `default model` |
-| `--default-effort DEFAULT_EFFORT` | `optional` | `default effort` |
-| `--default-context-window DEFAULT_CONTEXT_WINDOW` | `optional` | `default context window` |
+| `--default-model DEFAULT_MODEL` | `optional` | `Model used when the client omits it.` |
+| `--default-effort DEFAULT_EFFORT` | `optional` | `Reasoning effort used when the client omits it.` |
+| `--default-context-window DEFAULT_CONTEXT_WINDOW` | `optional` | `Context window used when the client omits it.` |
 | `--codex-bin CODEX_BIN` | `optional` | `codex binary tried first for token refresh (then the packaged app, then PATH).` |
 | `--rotate-token` | `optional` | `start: mint a new managed token (the gateway must be stopped).` |
-| `--worker-strategy {prewarm_orbit,fork,fork_full,direct_source,worker_tool_create}` | `optional, repeatable` | `serve --worker-strategy.` |
-| `--worker-max N` | `optional` | `serve --worker-max.` |
-| `--worker-environment {none,managed}` | `optional` | `serve --worker-environment.` |
+| `--worker-strategy {prewarm_orbit,fork,fork_full,direct_source,worker_tool_create}` | `optional, repeatable` | `Worker strategies to try in order. Repeat as for serve --worker-strategy.` |
+| `--worker-max N` | `optional` | `Bridge limit on concurrent Dot worker turns per profile (default 16). See serve --worker-max.` |
+| `--worker-environment {none,managed}` | `optional` | `Choose client tools only or tools in the Dot worker container. For pc_readonly use serve.` |
 | `--log-model-name LOG_MODEL_NAMES` | `optional, repeatable` | `Allow this exact public label in access logs even on refusal. Repeat for multiple names.` |
-| `--expose-cloud-models` | `optional` | `serve --expose-cloud-models.` |
-| `--usage-passthrough, --no-usage-passthrough` | `optional` | `usage passthrough` |
+| `--expose-cloud-models` | `optional` | `Also list <slug>-cloud models in /v1/codex/models for container Dot worker turns (Dot credits). See serve --expose-cloud-models.` |
+| `--usage-passthrough, --no-usage-passthrough` | `optional` | `Relay signed-in ChatGPT Desktop /backend-api/* requests and patch the usage response (experimental, off by default).` |
 | `--no-max-models` | `optional` | `Hide -max picker entries.` |
 | `--worker-spares N` | `optional` | `Warm spare workers (DOT_BRIDGE_WORKER_SPARES, 0..4).` |
 | `--worker-subagents {client,worker}` | `optional` | `Sub-agent policy (DOT_BRIDGE_WORKER_SUBAGENTS).` |
 | `--codex-cli-version CODEX_CLI_VERSION` | `optional` | `Claimed Codex CLI version (DOT_BRIDGE_CODEX_CLI_VERSION).` |
-| `--desktop-version DESKTOP_VERSION` | `optional` | `Claimed Codex Desktop version (DOT_BRIDGE_CODEX_DESKTOP_VERSION).` |
+| `--desktop-version DESKTOP_VERSION` | `optional` | `ASB client version in the user agent (DOT_BRIDGE_CODEX_DESKTOP_VERSION).` |
 | `--client-version CLIENT_VERSION` | `optional` | `Catalog client_version (DOT_BRIDGE_OAI_CLIENT_VERSION).` |
 
 ### pool
 
-`Manage consented Dot gateway pools.`
+`Create, list and remove profile pools: consented sets of profiles one gateway may use to create Dot workers.`
 
 ```sh
 dot_bridge pool --help
@@ -1346,11 +1415,11 @@ dot_bridge acp
 | `--dot DOT` | `optional` | `dot` |
 | `--model MODEL` | `optional` | `model` |
 | `--effort EFFORT` | `optional` | `effort` |
-| `--context-window CONTEXT_WINDOW` | `optional` | `Context window override (at least 32000 or 'default' to opt out of dynamic max).` |
+| `--context-window CONTEXT_WINDOW` | `optional` | `Context window in tokens, or 'default'. Bridge limit: 32000 through the largest catalog or configured maximum (872000 if neither is set), subject to the selected model's limit. Room turns validate this value but omit it from the request.` |
 
 ### exec
 
-`Plane 3 codex exec-server recorder, policy proxy, wrapper, and process control.`
+`Exec recorder: record, proxy, wrap and control Codex CLI exec-server threads.`
 
 ```sh
 dot_bridge exec --help
@@ -1372,7 +1441,7 @@ dot_bridge exec wrap --print-wiring
 | `--read-only-mode {strict,advisory}` | `optional, default strict` | `Unclassified methods under --read-only-fs: strict denies, advisory logs and allows.` |
 | `--deny-cmd-regex DENY_CMD_REGEX` | `optional, repeatable` | `Regex blocking matching process/start commands.` |
 | `--print-wiring` | `optional` | `Print stock codex exec-server wiring commands and exit.` |
-| `-- EXEC_ARGS ...` | `optional` | `Arguments passed from Codex Desktop.` |
+| `-- EXEC_ARGS ...` | `optional` | `Arguments passed from ChatGPT Desktop.` |
 
 ### exec proxy
 
@@ -1410,7 +1479,7 @@ dot_bridge exec watch
 
 ### exec agents
 
-`Summarize Plane 3 recorded agent threads.`
+`Summarize the recorded threads.`
 
 ```sh
 dot_bridge exec agents
@@ -1540,7 +1609,7 @@ Check availability for `cursor, dot, include_personal, limit, profile`.
 
 ### dot_computer_action
 
-`Connect, replace, or disconnect a computer environment on a Dot.`
+`Connect, replace or disconnect one of a Dot's computers.`
 
 For `connect` and `connect-and-replace`, the bridge reads the Dot's computer list. It passes `thread_id` as `expected_thread_id` in the query. The JSON body is empty. If the list lacks `thread_id`, check the Dot thread.
 
@@ -1682,7 +1751,7 @@ Check availability for `include_hidden, include_personal, profile`.
 
 ### dot_plugins
 
-`List plugins installed for the account.`
+`List installed plugins visible to this profile's sign-in.`
 
 `dot_plugins({})`
 
@@ -1752,7 +1821,7 @@ Check availability for `include_personal, profile, project_id`.
 
 ### dot_quota
 
-`Inspect unified Plane 2 rate limits, credits, and observed Plane 1 hidden Dot quota signals.`
+`Show reported Codex credit windows from backend-api usage, ASB or response headers, and locally observed Dot worker and room signals for this profile. Member or workspace scope is not measured.`
 
 `dot_quota({})`
 
@@ -1802,7 +1871,7 @@ Check availability for `attachments, dot, idempotency_token, include_personal, p
 
 ### dot_start_thread
 
-`Start a new Codex thread attached to a Dot.`
+`Start a new thread owned by a Dot.`
 
 `dot_start_thread({})`
 
@@ -1812,7 +1881,7 @@ Check availability for `body, dot, include_personal, profile`.
 
 ### dot_supervise
 
-`Run a supervised job with an objective and 1-4 explicit worker project IDs, resume an unfinished job, or inspect status without execution. Workers write only to isolated scratch workspaces. No automatic merges. Tests unavailable.`
+`Run requires objective and 1-4 project_ids. Resume or inspect job status. Each project writes to its own scratch folder. No automatic merges. Tests unavailable.`
 
 `dot_supervise({"action": "status", "job_id": "review"})`
 
@@ -1852,7 +1921,7 @@ Check availability for `include_breakdown, include_credits, include_history, inc
 
 ## HTTP dispatch
 
-Normal routes check Host and Origin. A principal must match the selected profile. The Desktop relay has its own guard.
+Normal routes check Host and Origin. A principal must match the selected profile. The backend-api relay has its own guard.
 
 An unsupported path returns 404. Reinitialize an expired MCP session. Honor retry delays on quota and rate refusals.
 
@@ -1900,8 +1969,8 @@ An unsupported path returns 404. Reinitialize an expired MCP session. Honor retr
 | `POST` | `/v1/messages` | `Bearer or x-api-key` | `Messages JSON or SSE, including ?beta=true` |
 | `POST` | `/v1/messages/count_tokens` | `Bearer or x-api-key` | `Estimated input count, no submission` |
 | `POST` | `/v1/responses` | `principal` | `Responses JSON or stream` |
-| `ANY` | `/backend-api/*` | `Desktop` | `Optional loopback relay before method lookup. Reject CONNECT and upgrades.` |
-| `GET` | `/backend-api/wham/usage` | `Desktop` | `Add the Dot estimate when the signed-in relay is available.` |
+| `ANY` | `/backend-api/*` | `ChatGPT Desktop` | `Optional loopback relay before method lookup. Reject CONNECT and upgrades.` |
+| `GET` | `/backend-api/wham/usage` | `ChatGPT Desktop` | `Add the Dot estimate when the signed-in relay is available.` |
 
 ## Service dependencies
 
@@ -2137,7 +2206,7 @@ An unsupported path returns 404. Reinitialize an expired MCP session. Honor retr
 | `Provider and gateway` | `Custom HTTP listen host, principal mapping and Host allowlist` | `cli` |
 | `Provider and gateway` | `Custom provider, endpoints, auth and default selection` | `cli install_mcp` |
 | `Provider and gateway` | `Signed-in mode and own credential alternative` | `cli PS` |
-| `Provider and gateway` | `Experimental Desktop relay` | `desktop_proxy gateway` |
+| `Provider and gateway` | `Experimental usage passthrough` | `desktop_proxy gateway` |
 | `Provider and gateway` | `Cloud model exposure` | `cli` |
 | `Provider and gateway` | `Hidden model exposure` | `cli` |
 | `Provider and gateway` | `Max models opt-out` | `cli` |
@@ -2276,7 +2345,7 @@ It removes other bridge variables before setting the managed instance. The child
 | `DOT_BRIDGE_CLOUD_ENV_CONFIG_OFFLINE` | `cloud_worker_env` | `Owned offline selection by name or ID` | `False` |
 | `DOT_BRIDGE_CODEX_BIN` | `runtime_env, gateway, headless` | `Codex executable override. Use a native Linux binary for Local Work.` | `False` |
 | `DOT_BRIDGE_CODEX_CLI_VERSION` | `runtime_env, contract, gateway` | `CLI version override` | `False` |
-| `DOT_BRIDGE_CODEX_DESKTOP_VERSION` | `runtime_env, gateway` | `Desktop version override` | `False` |
+| `DOT_BRIDGE_CODEX_DESKTOP_VERSION` | `runtime_env, gateway` | `ASB client version override` | `False` |
 | `DOT_BRIDGE_CONTEXT_WINDOW` | `asb, analytics, gateway` | `Context size or default, otherwise model maximum where supported` | `False` |
 | `DOT_BRIDGE_CYGPATH` | `msys_paths, dot_bridge` | `MSYS helper path passed by launcher` | `False` |
 | `DOT_BRIDGE_DEFAULT_EFFORT` | `agents, acceptance` | `Worker default after --default-effort and before the catalog. Use a supported Dot worker effort.` | `False` |
@@ -2299,7 +2368,7 @@ It removes other bridge variables before setting the managed instance. The child
 | `DOT_BRIDGE_PODMAN_DISTRO` | `workspace_exec` | `Windows distribution, podman-machine-default` | `False` |
 | `DOT_BRIDGE_PODMAN_IMAGE` | `workspace_exec` | `Image, localhost/dot-python:1` | `False` |
 | `DOT_BRIDGE_PODMAN_PYTHONPATH` | `workspace_exec` | `Sandbox Python path, /work/src` | `False` |
-| `DOT_BRIDGE_PRICING_BASIS` | `usage_sources` | `Bridge pricing: per-call (default), cumulative (legacy report), or base (legacy Desktop rate basis only)` | `False` |
+| `DOT_BRIDGE_PRICING_BASIS` | `usage_sources` | `Bridge pricing: per-call (default), cumulative (legacy report), or base (legacy app rate basis only)` | `False` |
 | `DOT_BRIDGE_ROOM_BACKGROUND_LOCK_TIMEOUT` | `delegate` | `Room lock, 2 s, clamp 0..30` | `False` |
 | `DOT_BRIDGE_ROOM_PREPARE` | `backend` | `Opt-in prepare request` | `False` |
 | `DOT_BRIDGE_ROOM_QUIET_SECONDS` | `delegate, ws` | `Quiet period, 6 s, clamp 0..120` | `False` |
@@ -2395,7 +2464,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `%LOCALAPPDATA%/Claude*/*/claude-code/*/*/claude.exe` | `Setup and client` | `hosts` | `Claude desktop app's bundled CLI, read-only; install-mcp runs the newest when claude is not on PATH` |
 | `%LOCALAPPDATA%/DotBridge/tools/codex.exe` | `Install` | `runtime_env` | `Private Windows CLI` |
 | `%LOCALAPPDATA%/DotBridge/tools/codex.exe.lock` | `Install` | `post_install` | `Serialize private Windows CLI replacement and removal` |
-| `%LOCALAPPDATA%/Packages/OpenAI.Codex_*/LocalCache/Local/Codex/Logs/????/??/??/*.log` | `Profile` | `acceptance log_review` | `Desktop logs` |
+| `%LOCALAPPDATA%/Packages/OpenAI.Codex_*/LocalCache/Local/Codex/Logs/????/??/??/*.log` | `Profile` | `acceptance log_review` | `ChatGPT Desktop logs` |
 | `--tailscale-credential-file or DOT_BRIDGE_TS_CREDENTIAL_FILE` | `Tailnet` | `tailnet_worker` | `Local API token or OAuth file. Also accepts --tailscale-oauth-file or DOT_BRIDGE_TS_OAUTH_FILE.` |
 | `--token-file or probe file` | `Managed gateway, remote plan and logs` | `cli` | `Server or probe credential input` |
 | `/etc/apt/{sources.list,sources.list.d/debian.sources,apt.conf.d/90dot-bridge-ca}` | `Worker installation` | `install.sh` | `Root branch` |
@@ -2636,7 +2705,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `~/.dot_bridge/accounts/dot_worker_limit.json` | `Setup and client` | `dot_limits` | `Worker evidence and probe reservations shared by profile homes, keyed by account and user digest` |
 | `~/.dot_bridge/accounts/dot_worker_limit.json.lock` | `Setup and client` | `dot_limits` | `Serializes per-user worker evidence and probe reservations` |
 | `~/.dot_bridge/compute/{account}/draft.lock` | `Workers and cloud` | `container_lock` | `Owned draft selection lock` |
-| `~/.dot_bridge/compute/{account}/fork-{hash}.lock` | `Workers and cloud` | `worker_plane` | `Per-source lock shared across profiles on the account` |
+| `~/.dot_bridge/compute/{account}/fork-{hash}.lock` | `Workers and cloud` | `worker_plane` | `Per-source lock shared by the bridge host's OS user across profiles for this workspace` |
 | `~/.dot_bridge/compute/{account}/{slot}/cloud-cooldown.json` | `Workers and cloud` | `container_lock` | `Per-account fork and per-configuration draft slots, mutexes and cooldowns` |
 | `~/.dot_bridge/compute/{account}/{slot}/managed-container.json[.mutex]` | `Workers and cloud` | `container_lock` | `Per-account fork and per-configuration draft slots and mutexes` |
 | `~/.dot_bridge/registries/*.root` | `Workers` | `worker_plane` | `Locates local worker registries for physical thread ownership checks` |
@@ -2672,7 +2741,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `cloud_env_busy` | `agent_spec` | `The requested fork or draft slot is busy or cooling down. Check agent_list and dot_bridge doctor. Close an idle worker with agent_close or follow the recovery advice. Wait retry_after_s seconds before retrying.` |
 | `cloud_env_config_error` | `agent_spec` | `Run dot_bridge cloudenv verify. For stale content run dot_bridge cloudenv update (usually 80 to 140 seconds).` |
 | `cloud_env_connecting` | `agent_spec` | `The cloud environment is connecting. Retry in 5 seconds.` |
-| `cloud_env_expired` | `agent_spec` | `The lease is unavailable or has ended. Check env status in the original session. Start a new environment for fresh compute.` |
+| `cloud_env_expired` | `agent_spec` | `The lease ended or is unavailable to this caller. Check env status from the owner process. Start a new lease with env start.` |
 | `cloud_env_offline` | `agent_spec errors` | `Inspect the redacted cause and operation status before retrying.` |
 | `codex_credits_disabled` | `agent_spec` | `backend=codex spends Codex credits, which this server does not allow. Use backend=dots (Dot credits). To allow Codex credits: start the MCP server with --allow-codex-credits (for example dot_bridge mcp --tool-set agents --allow-codex-credits), then restart the host. The install-mcp command does not accept this flag.` |
 | `completion_mismatch` | `agent_spec` | `The completion does not match this worker and turn. Check agent_wait.` |
@@ -2718,10 +2787,11 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `file_purpose` | `artifacts` | `Use user_data or vision for images.` |
 | `file_store_full` | `artifacts` | `Delete unused files or wait for expiry.` |
 | `file_type_mismatch` | `agent_spec` | `The bytes do not match the file extension. Call agent_send to request the correct file in a base64 FILE block.` |
-| `forbidden` | `agent_spec` | `Access denied. Check permissions and workspace sharing.` |
+| `forbidden` | `agent_spec` | `Access denied by the service. Check that this member may use the Dot, project or file named in the call.` |
 | `forbidden_host` | `http_server` | `Check the configured host allowlist and request authority.` |
 | `forbidden_origin` | `http_server` | `Use an authorized native client for the loopback endpoint.` |
 | `gateway_busy` | `gateway` | `The gateway is busy. Retry gateway status before sending work.` |
+| `gateway_port_in_use` | `gateway` | `Run dot_bridge gateway status and stop the other instance.` |
 | `gateway_record_invalid` | `gateway` | `Check ownership and the managed record before repair.` |
 | `gateway_running` | `gateway` | `Check the lease and active requests before changing gateway settings.` |
 | `gateway_settings_changed` | `gateway` | `Compare saved and effective settings before a conditional stop.` |
@@ -2779,6 +2849,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `not_submitted` | `agent_spec` | `Recovery found no submission or a verified rejection. Follow next_call. Reuse the original key only if request_key_reusable is true.` |
 | `orbit_daily_limit` | `agent_spec` | `Dot reached its daily limit. Check agent_capabilities before retrying.` |
 | `out_of_credits` | `agent_spec` | `Codex credits are exhausted until reset_at. Use backend=dots (Dot credits).` |
+| `out_of_workspace_credits` | `agent_spec` | `Members share the workspace's Codex credits. Add credits or use Dot credits.` |
 | `outputs_incomplete` | `agent_spec` | `Check missing_outputs. Follow next_call to repair text blocks or recover managed files before close.` |
 | `partial_failure` | `agent_spec` | `Some assignments failed. Inspect failed_members. For partial exports, call agent_result with allow_partial=true.` |
 | `payload_too_large` | `http_server` | `Reduce the encoded and decoded body sizes before retrying.` |
@@ -2817,7 +2888,6 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `room_failed` | `http_server` | `Inspect the redacted cause and operation status before retrying.` |
 | `room_forbidden` | `backend` | `Check the selected account and room sharing permissions.` |
 | `room_not_found` | `backend` | `Check the Dot identity and room access for this profile.` |
-| `room_outcome_uncertain` | `room_outcome` | `Read recent room messages before retrying. The turn was not certified.` |
 | `room_send_uncertain` | `backend` | `Read recent room messages before sending again.` |
 | `room_temporarily_unavailable` | `backend` | `Inspect the redacted cause and operation status before retrying.` |
 | `room_turn_ended` | `ws` | `Inspect the redacted cause and operation status before retrying.` |

@@ -7,6 +7,7 @@ import subprocess
 from unittest.mock import Mock
 
 import pytest
+from conftest import pe_header
 
 from dot_bridge import hosts
 from dot_bridge.cli import main
@@ -78,7 +79,7 @@ def test_invalid_candidate_never_runs(tmp_path, monkeypatch, missing, source):
 @pytest.mark.parametrize("reason", ["timed out", "status 7", None])
 def test_bounded_version_probe(tmp_path, monkeypatch, reason):
     path = tmp_path / "my claude.exe"
-    path.touch()
+    path.write_bytes(pe_header())
     path.chmod(0o755)
     command = [str(path.resolve()), "--version"]
     run = Mock(return_value=subprocess.CompletedProcess(command, 7 if reason else 0))

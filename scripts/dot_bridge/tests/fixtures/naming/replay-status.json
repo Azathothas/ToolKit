@@ -1,0 +1,8 @@
+{
+  "_fixture": {
+    "command": "dot_bridge replay status --json"
+  },
+  "status": "idle",
+  "pending": [],
+  "retired": 0
+}

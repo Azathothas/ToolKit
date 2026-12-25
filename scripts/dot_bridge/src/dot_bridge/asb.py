@@ -59,6 +59,7 @@ from .errors import (
     UpstreamForbidden,
     UsageLimitExceededError,
     ValidationError,
+    WorkspaceCreditsExhaustedError,
     cloud_env_error_class,
     redact_text,
 )
@@ -715,6 +716,17 @@ def _unwrap_asb_error(
             codex_error_info=codex_error_info,
             retry_after=retry_after,
         )
+    from .credits import workspace_exhausted
+
+    if workspace_exhausted(message) or workspace_exhausted(parsed) or workspace_exhausted(codex_error_info):
+        return WorkspaceCreditsExhaustedError(
+            WorkspaceCreditsExhaustedError.message,
+            method=method,
+            rpc_code=rpc_code,
+            status_code=status_code,
+            codex_error_info=codex_error_info,
+            retry_after=retry_after,
+        )
     limit = str(codex_error_info or rpc_code).upper()
     verified = limit in {
         "USAGE_LIMIT_EXCEEDED",
@@ -733,6 +745,7 @@ def _unwrap_asb_error(
             codex_error_info=codex_error_info,
             retry_after=retry_after,
         )
+        error.retry_after_from_header = retry_after is not None
         if method == RPC_METHODS["LIST_TURNS"] or (
             method == RPC_METHODS["ATTACH"]
             and isinstance(parsed, dict)
@@ -1231,7 +1244,11 @@ def _verified_history(client, thread_id: str, turn_id: str, images: GeneratedIma
         except GenerationError:
             raise
         except Exception as exc:
-            raise BridgeError("Completed turn answer unverified.", code="stream_lost") from exc
+            raise BridgeError(
+                "Completed turn answer unverified. For new work with workspace off, "
+                "use the history-backed default or ephemeral=false.",
+                code="stream_lost",
+            ) from exc
     images.finish(emit_text)
     images.history_verified = True
     return images.text
@@ -1417,8 +1434,10 @@ def archive_after_turn(client, thread_id):
 
     try:
         Context().run(cleanup)
+        return True
     except Exception as exc:
         _log.warning("Turn archive failed (%s). Check agent_list.", type(exc).__name__)
+        return False
 
 
 def _attach_start_error(errors, observation, timeout_message):
@@ -2453,7 +2472,7 @@ class AsbClient:
 
                 # Cancellation or expiry can win while get() blocks. Reuse the loop's
                 # cancellation-first interrupt path before accepting a late event.
-                if ephemeral and ((cancel_event is not None and cancel_event.is_set()) or time.monotonic() >= deadline):
+                if (cancel_event is not None and cancel_event.is_set()) or time.monotonic() >= deadline:
                     continue
 
                 if kind == "error" and not transient_rpc(payload):

@@ -54,23 +54,13 @@ def retry_hint(structured, text):
 MAX_LOCAL_BLOCK_SECONDS = 3600
 
 
-def _local_zone():
-    """Local policy interprets a zone-less clock in the PC time zone."""
-    return datetime.now().astimezone().tzinfo
-
-
-def _zone_label(observed):
-    offset = datetime.fromtimestamp(observed, _local_zone()).strftime("%z") or "+0000"
-    return f"UTC{offset[:3]}:{offset[3:]}"
-
-
 def _retry_at(hint, observed):
     # Resolve the date against the original observation, including on replay.
     clock, _, period = hint.removeprefix("Try again at ").partition(" ")
     hour, minute = map(int, clock.split(":"))
     if period:
         hour = hour % 12 + (12 if period == "PM" else 0)
-    seen = datetime.fromtimestamp(observed, _local_zone())
+    seen = datetime.fromtimestamp(observed, UTC)
     target = seen.replace(hour=hour, minute=minute, second=0, microsecond=0)
     return (target if target > seen else target + timedelta(days=1)).timestamp()
 
@@ -86,6 +76,8 @@ def attach_retry(error, structured, message, *, source="ListTurns"):
     hint = retry_hint(structured, message)
     if hint:
         error.retry_hint = hint
+        if error.retry_after is not None:
+            return
         target = _retry_at(hint, error.retry_observed)
         error.retry_after = _recheck_at(target, error.retry_observed) - error.retry_observed
 
@@ -99,7 +91,7 @@ def _retry_fields(hint, observed, now, source="ListTurns"):
         reset_at=_stamp(target),
         reset_source=source,
         reset_precision="minute",
-        reset_basis=f"service clock without zone, read in this PC's zone ({_zone_label(observed)})",
+        reset_basis="worker clock without zone, read in UTC",
         retry_hint=hint,
         observed_at=_stamp(observed),
         age_s=max(0, int(now - observed)),
@@ -175,7 +167,9 @@ def refusal_text(data, *, option="force=true", pooled=False, routed=None):
         if not data.get("reset_at") and data.get("retry_after"):
             message += f"Bridge will try the next request after {data['retry_after']}. "
         return message + f"Routed to pool member {routed}."
-    if pooled:
+    if workspace := data.get("workspace"):
+        message += workspace["message"] + " "
+    elif pooled:
         message += "No other eligible pool member is available for this request. "
     elif option.startswith("x-dot"):
         message += "Configure .dot_bridge/dot-pools.json and run dot_bridge serve --dot-pool <pool-id>. "
@@ -321,14 +315,25 @@ def _record(home, code, key, at, *, success=False, source=None, hint=None, turn=
             # Count distinct turns without replacing newer evidence or undoing a success.
             if digest and not success and old.get("count") and at > (old.get("success") or 0):
                 return dict(old, first=min(at, old["first"]), count=old["count"] + 1, seen=seen)
+            # Success closes the episode. With no lower bound for the preceding
+            # episode, a delayed refusal cannot safely be assigned to this recovery.
             return old
+        # Retain the latest refusal / first success pair across subsequent
+        # observations. A later success alone is not a recovery anchor.
+        recovery = old.get("recovery")
+        recovery_first = old.get("recovery_first")
         if success:
-            return dict(at=at, success=at, count=0, seen=seen)
+            if old.get("count") and at > old["at"]:
+                recovery = [old["at"], at]
+                recovery_first = old.get("first")
+            return dict(at=at, success=at, count=0, seen=seen, recovery=recovery, recovery_first=recovery_first)
         count = old.get("count", 0) + 1
         return dict(
             at=at,
             first=old.get("first", at),
             success=old.get("success"),
+            recovery=recovery,
+            recovery_first=recovery_first,
             count=count,
             source=source,
             hint=hint,
@@ -391,6 +396,38 @@ def _retire_probe(row, now):
     return row
 
 
+def _recovery_fields(row, now):
+    result = {}
+    bounds = row.get("recovery")
+    if isinstance(bounds, list) and len(bounds) == 2 and all(type(t) in (int, float) and 0 < t <= now for t in bounds):
+        result["last_recovery_bounds"] = [_stamp(t) for t in bounds]
+        first = row.get("recovery_first")
+        if type(first) in (int, float) and 0 < first <= bounds[0]:
+            result["last_recovery_first_hit_at"] = _stamp(first)
+    return result
+
+
+def worker_recovery(home):
+    """Read only the current login's recovery evidence for the worker listing."""
+    if not (key := scope(home)):
+        return {}
+    try:
+        shared = _read(_path(home, WORKER), strict=True).get(key, {})
+        row = _merge_legacy(home, WORKER, key, shared)
+        if not row:
+            return {}
+        if type(row["at"]) not in (int, float) or type(row["count"]) is not int or row["count"] < 0:
+            raise ValueError
+        fields = _recovery_fields(row, time.time())
+        if row.get("recovery") is not None and "last_recovery_bounds" not in fields:
+            raise ValueError
+        if row.get("recovery_first") is not None and "last_recovery_first_hit_at" not in fields:
+            fields["recovery_error"] = "Invalid first refusal in worker recovery evidence."
+        return fields
+    except (AttributeError, KeyError, OSError, TypeError, ValueError, OverflowError):
+        return {"recovery_error": "Could not read worker recovery evidence for this account."}
+
+
 def _state(home, key, code, now, *, row=None):
     if row is None:
         row = _account(home, code, key)
@@ -413,6 +450,7 @@ def _state(home, key, code, now, *, row=None):
         limit_type=code if count else None,
         reset_at=None,
     )
+    result.update(_recovery_fields(row, now))
     if not count or code != WORKER or now < at:
         return result
     if row.get("probe_finished") or (row.get("probe_dispatch") and row.get("probe_until", 0) <= now):
@@ -435,9 +473,65 @@ def _state(home, key, code, now, *, row=None):
     return result
 
 
+def _workspace(home, data, now, *, redact_members=False):
+    """Report only confirmed peers of this login. Never use the summary for admission."""
+    if data.get("state") != "refused" or not data.get("member"):
+        return {}
+    from .auth import load_auth_file
+    from .errors import AuthError, ValidationError
+    from .profiles import discover_profiles
+
+    try:
+        current = load_auth_file(home)
+        profiles = discover_profiles()
+    except (AuthError, ValidationError, ValueError, OSError):
+        return {}
+    current_pair = identity(current)
+    if not current_pair or hashlib.sha256(current_pair.encode()).hexdigest()[:16] != data["member"]:
+        return {}
+    workspace_id = current.account_id.strip().casefold()
+    members = {data["member"]: data}
+    for candidate in {profile.codex_home for profile in profiles} - {home}:
+        try:
+            creds = load_auth_file(candidate)
+        except (AuthError, ValueError, OSError):
+            continue
+        pair = identity(creds)
+        if not pair or creds.account_id.strip().casefold() != workspace_id:
+            continue
+        key = hashlib.sha256(pair.encode()).hexdigest()
+        if key[:16] in members:
+            continue
+        state = _state(candidate, key, WORKER, now)
+        if state.get("state") != "refused":
+            return {}
+        members[key[:16]] = state
+    if len(members) < 2:
+        return {}
+    rows = [
+        dict(
+            member=f"Member {index}" if redact_members else member,
+            next_check=_stamp(now) if row["probe_due"] else row["retry_after"],
+            reset_at=row.get("reset_at"),
+        )
+        for index, (member, row) in enumerate(sorted(members.items()), 1)
+    ]
+    # Keep the historical hint on the member, even after the recheck comes due.
+    earliest = min(max(row["reset_at"] or row["next_check"], row["next_check"]) for row in rows)
+    estimate = "probe due now" if earliest == _stamp(now) else earliest
+    checks = ", ".join(f"{row['member']} next check {row['next_check']}" for row in rows)
+    message = (
+        f"All known workspace members are refused. {checks}. "
+        f"Earliest likely recovery {estimate} (estimate using reset hints or local checks)."
+    )
+    return {"workspace": dict(all_refused=True, members=rows, earliest_recovery=earliest, message=message)}
+
+
 def health(home):
     key = scope(home)
-    return _state(home, key, WORKER, time.time()) if key else {}
+    now = time.time()
+    data = _state(home, key, WORKER, now) if key else {}
+    return data | _workspace(home, data, now)
 
 
 def fleet_force(home, token=None):
@@ -531,7 +625,7 @@ def admit(home, *, claim=False, dispatch=False):
         return
     current = _state(home, key, WORKER, now)
     if blocked(current) or current.get("probe_due"):
-        raise refusal(current)
+        raise refusal(current | _workspace(home, current, now))
 
 
 def finish_probe(home, key, dispatch_id):
@@ -563,8 +657,10 @@ def remember_worker(home, error, *, turn=None, key=None):
         if source not in {m.rsplit("/", 1)[-1] for m in RPC_METHODS.values()}:
             source = "worker"
         _record(home, WORKER, key, at, turn=turn, source=source, hint=hint)
-        error.limit_fields = _state(home, key, WORKER, time.time())
-        if retry := error.limit_fields.get("retry_after"):
+        now = time.time()
+        data = _state(home, key, WORKER, now)
+        error.limit_fields = data | _workspace(home, data, now)
+        if not getattr(error, "retry_after_from_header", False) and (retry := error.limit_fields.get("retry_after")):
             error.retry_after = max(1, datetime.fromisoformat(retry).timestamp() - time.time())
         return
     remember(home, WORKER, hint or "", structured=WORKER, observed=at, source=getattr(error, "limit_source", None))
@@ -677,7 +773,18 @@ def _plane(home, rows, plane, code, now):
         remaining=None,
         reset_at=None,
     )
-    return result | retry | (_state(home, key, code, now) if key else {})
+    result.update(retry)
+    if key:
+        result.update(_state(home, key, code, now))
+    elif code == WORKER and last > success and MAX_LOCAL_BLOCK_SECONDS <= now - last <= 86400:
+        result["probe_due"] = True
+    if result.get("probe_owner") and result["state"] == "unknown":
+        result["state"] = "probing"
+    if result.get("probe_due"):
+        result["probe_command"] = "dot_bridge workers probe"
+        if result["state"] == "unknown":
+            result["state"] = "probe_due"
+    return result
 
 
 def quota(home):
@@ -685,8 +792,9 @@ def quota(home):
     now = time.time()
     result = {"dot": "unknown", "reason": "Dot publishes no balance"}
     planes, _ = _planes(home, now, since=_stamp(now - 86400))
+    result.update(_workspace(home, planes["worker"], now))
     for name, plane in planes.items():
-        if plane["state"] != "refused" and not plane.get("member"):
+        if plane["state"] not in ("refused", "probe_due") and not plane.get("member"):
             continue
         item = {
             key: plane[key]
@@ -701,6 +809,8 @@ def quota(home):
                 "member",
                 "first_hit_at",
                 "last_refusal_at",
+                "last_recovery_bounds",
+                "last_recovery_first_hit_at",
                 "last_success_at",
                 "reset_at",
                 "reset_source",
@@ -709,6 +819,7 @@ def quota(home):
                 "daily",
                 "service_code",
                 "probe_due",
+                "probe_command",
             )
             if key in plane
         }
@@ -742,12 +853,13 @@ def _planes(home, now, *, since, scope=None, records=None):
     return planes, rows
 
 
-def snapshot(home, *, now=None, records=None):
+def snapshot(home, *, now=None, records=None, redact_members=False):
     now = time.time() if now is None else now
     scope = {}
     planes, rows = _planes(home, now, since="7d", scope=scope, records=records)
     refused = [p for p in planes.values() if p["state"] == "refused"]
     states = {p["state"] for p in planes.values()}
+    overall = next((s for s in ("refused", "probing", "probe_due", "served") if s in states), "unknown")
     active = None
     try:
         root = home / ".dot_bridge" / "workers" / "registry.json"
@@ -758,8 +870,9 @@ def snapshot(home, *, now=None, records=None):
     activity = _activity(rows, now)
     return dict(
         provider="Dot",
+        **_workspace(home, planes["worker"], now, redact_members=redact_members),
         activity=activity,
-        state="refused" if refused else "served" if "served" in states else "unknown",
+        state=overall,
         limit_type=refused[-1]["limit_type"] if refused else None,
         first_hit_at=min((p["first_hit_at"] for p in refused), default=None),
         last_refusal_at=max((p["last_refusal_at"] for p in refused), default=None),

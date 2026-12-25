@@ -1,0 +1,7 @@
+{
+  "_fixture": {
+    "command": "dot_bridge environment --action status --json"
+  },
+  "phase": "running",
+  "status": "connected"
+}

@@ -1,0 +1,7 @@
+{
+  "_fixture": {
+    "command": "dot_bridge env history --json"
+  },
+  "entries": [],
+  "count": 0
+}

@@ -147,7 +147,7 @@ def facts(spec):
             f'The default provider display name is "{DEFAULT_MODEL_PROVIDER_NAME}". '
             "Monthly estimates use the API list price for the same tokens. "
             "Each measured prompt is priced at its context tier. "
-            "`DOT_BRIDGE_PRICING_BASIS=base` restores the original Desktop rate basis. "
+            "`DOT_BRIDGE_PRICING_BASIS=base` restores the original ChatGPT Desktop rate basis. "
             "This estimate is for display only. Dot credits pay for Dot work. The estimate gives no remaining balance."
         ),
         "post_install.needs_confirmation": NEEDS_CONFIRMATION,
@@ -874,7 +874,7 @@ def mcp_text(spec, owner=None):
     return "\n\n".join(out)
 
 
-def profile_text(ps):
+def profile_text(ps, *, skill=False):
     out = [
         "## Profile reference",
         "PowerShell binds the parameters first. The table shows the options "
@@ -886,8 +886,7 @@ def profile_text(ps):
         aliases = sorted(k for k, v in ps["CommandMap"].items() if v == name and k != name)
         out.append("### Profile " + name)
         out.append(
-            reason
-            + ". "
+            ("" if skill and name in {"doctor", "launch", "setup", "show"} else reason + ". ")
             + literal((name + " " + syntax).strip())
             + (". Aliases include " + literal(", ".join(aliases)) if aliases else "")
             + "."
@@ -963,7 +962,7 @@ def network_text(spec, *, manual=False):
     out = [
         "## HTTP dispatch",
         "Normal routes check Host and Origin. A principal must match "
-        "the selected profile. The Desktop relay has its own guard.",
+        "the selected profile. The backend-api relay has its own guard.",
         "An unsupported path returns 404. Reinitialize an expired MCP "
         "session. Honor retry delays on quota and rate refusals.",
         table(
@@ -1061,7 +1060,8 @@ def skills(spec):
             guide.strip(),
         ]
         if name == "cg-profile":
-            parts.append(profile_text(spec.profile))
+            parts.append("See the [profile command reference](https://github.com/Azathothas/ToolKit/blob/main/scripts/cg_profile/README.md#profile-reference) for command descriptions.")
+            parts.append(profile_text(spec.profile, skill=True))
         elif name == "dot-bridge":
             parts.extend([mcp_text(spec, name), cli_text(spec, name)])
         else:

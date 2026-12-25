@@ -7,7 +7,7 @@ from .reference import CLAUDE_GUIDE, CLOUD_CLEANUP, GATEWAY_GUIDE, MANAGED_PACKA
 OWNERS = {
     "dot-bridge": {
         "description": (
-            "Run, follow up, recover or close named MCP workers over "
+            "Run, follow up, recover or close Dot workers or opt-in Codex workers over "
             "stdio or HTTP. Check credits, assignments, file results and route evidence."
         ),
         "tools": [
@@ -149,8 +149,8 @@ OWNERS = {
     },
     "dot-bridge-cloud": {
         "description": (
-            "Manage cloud workers and snapshots. Join, inspect or "
-            "leave a tailnet. Use tailnet ssh or scp, move files and check slot lifetime."
+            "Manage leases, configurations, snapshots and container Dot workers. Join, inspect or "
+            "leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
         ),
         "tools": ["env_exec", "env_read", "env_write", "env_status", "env_start", "env_stop"],
         "examples": {
@@ -299,10 +299,15 @@ Use Dot credits. Check the route. Wait for the first turn.
 
 {fact:agents.readiness_rule}
 
-The bridge reserves one managed fork slot per account and one draft slot per owned configuration.
-Profiles on the account share these slots. A capacity refusal delays only the affected slot.
+Bridge limit: one container fork per workspace for the bridge host's OS user and one draft slot per owned configuration.
+MEASURED (forkprobe, DOGF:93): four no-turn forks ran together across two members of one workspace.
+A capacity refusal delays only the affected slot.
 
-Each profile allows {fact:agents.managed_jobs} live managed jobs and {fact:agents.managed_queue_mib} MiB of input.
+Bridge limit: {fact:agents.running_workers} running workers per MCP session.
+The gateway request body limit defaults to 64 MiB (--max-body-mib).
+The profile queue separately allows {fact:agents.managed_jobs} managed jobs and {fact:agents.managed_queue_mib} MiB,
+including queued follow-ups.
+
 Queued follow-ups count towards both limits. Check `queue_reason` and `queued_s` in `agent_list`.
 Set `queue_timeout_s` for queueing. The default is {fact:agents.queue_default_s} seconds.
 
@@ -408,7 +413,7 @@ Detach the homes before `uv tool uninstall dot-bridge`.
 For Claude Code select the profile and user configuration folder. Project scope writes the project MCP file.
 The installer maps `--claude-config-dir ~/.claude` to `~/.claude.json` and preserves the existing tool set
 unless you specify `--tool-set`. Imported guidance stays in its source file.
-Local scope uses a project entry in the user configuration. Desktop Chat has no file skills.
+Local scope uses a project entry in the user configuration. Claude Desktop Chat has no file skills.
 
 Use `dot_bridge install-skill --target agents --dry-run` to inspect shared user skills.
 Check for local edits before replacement. Reconnect and compare tools/list.
@@ -444,7 +449,7 @@ Verify paths and running instances. Shared homes share account state.
 
 
 Check `cg_profile backend demo status` before a switch. Dot mode uses the managed gateway.
-Codex mode uses Codex credits. A switch can restart the desktop app.
+The codex selection uses Codex credits. A switch can restart the desktop app.
 Use `cg_profile validate` before changes and `cg_profile doctor` after setup.
 
 Save a backup before editing. Use `cg_profile restore` to list recovery points.
@@ -522,8 +527,9 @@ Call `env_start(adopt_worker="HANDLE")` in that session. HTTP clients cannot ado
 
 Prefer the originating session. Normal shutdown tries to stop the lease. A crash can leave compute running.
 
-Local stdio can adopt a supported lease after its previous stdio process exits.
-CLI stop cannot stop a running MCP lease. Use a new managed worker after release.
+Stop a live MCP lease from its owning session. If a local stdio owner exits and its lease is still
+running, another local stdio session can adopt it with `env_start(adopt_worker="HANDLE")`. For a
+verified orphan from an HTTP session, use `dot_bridge env stop --recover --worker HANDLE`.
 Attachment and inventory times overlap. For writes, `rpc_ms` measures transfer.
 `staging_ms` covers preparation, verification, rename and cleanup.
 

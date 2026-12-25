@@ -299,5 +299,6 @@ def test_dot_schema_minimum(dispatcher):
     d, _ = dispatcher
     tools = d.handle_message({"id": 2, "method": "tools/list"})["result"]["tools"]
     props = next(t["inputSchema"]["properties"] for t in tools if t["name"] == "agent_spawn")
-    for fields in (props, props["assignments"]["items"]["properties"]):
-        assert fields["context_window"]["oneOf"][0]["minimum"] == 56000
+    batch_window = props["assignments"]["items"]["properties"]["context_window"]
+    assert batch_window == props["context_window"]
+    assert props["context_window"]["oneOf"] == [{"type": "integer", "minimum": 56000}, {"const": "default"}]

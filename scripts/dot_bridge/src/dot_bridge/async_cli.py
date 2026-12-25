@@ -44,7 +44,7 @@ def submit(args, home):
         "context_window": parse_context_window_arg(args.context_window),
         "timeout": args.timeout,
         "queue_timeout": args.queue_timeout,
-        "ephemeral": True,
+        "ephemeral": args.ephemeral,
         "wait": False,
         "mode": "subagent",
     }

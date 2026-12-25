@@ -1,0 +1,44 @@
+{
+  "_fixture": {
+    "command": "env_status"
+  },
+  "success": {
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"target\": {\"kind\": \"pc\", \"environment\": \"e1e933668ad7\"}, \"phase\": \"running\", \"status\": \"connected\", \"info\": {\"target\": {\"kind\": \"pc\", \"environment\": \"e1e933668ad7\"}, \"cwd\": \"/project\", \"shell\": \"sh\"}}"
+      }
+    ],
+    "structuredContent": {
+      "target": {
+        "kind": "pc",
+        "environment": "e1e933668ad7"
+      },
+      "phase": "running",
+      "status": "connected",
+      "info": {
+        "target": {
+          "kind": "pc",
+          "environment": "e1e933668ad7"
+        },
+        "cwd": "/project",
+        "shell": "sh"
+      }
+    },
+    "isError": false
+  },
+  "error": {
+    "content": [
+      {
+        "type": "text",
+        "text": "[validation_error] Unknown option arguments.unexpected_fixture_argument."
+      }
+    ],
+    "structuredContent": {
+      "error": "Unknown option arguments.unexpected_fixture_argument.",
+      "code": "validation_error",
+      "error_code": "validation_error"
+    },
+    "isError": true
+  }
+}

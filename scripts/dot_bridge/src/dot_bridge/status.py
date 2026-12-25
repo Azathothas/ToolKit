@@ -125,6 +125,8 @@ def _gateway_summary(root, live):
 def _codex_summary(home):
     from datetime import UTC, datetime
 
+    from .analytics import quota_window
+    from .credits import workspace_credits
     from .quota_cache import load_preflight
 
     cached = load_preflight(home)
@@ -136,10 +138,14 @@ def _codex_summary(home):
         raise ValueError
     info = cached["preflight"]
     result = {"state": "cached", "fetched_at": stamp.isoformat(), "age_s": age}
+    result["limit_reached"] = info.get("limit_reached") if isinstance(info.get("limit_reached"), bool) else None
+    result["asb_nulls"] = info.get("asb_nulls") is True
+    result["workspace_credits"] = workspace_credits(info)
     stale = age >= 3600
-    for slot, legacy in (("five_hour", "primary"), ("weekly", "secondary")):
-        window = info.get(slot + "_window") or {}
-        pct = window.get("used_percent", info.get(legacy + "_used_percent"))
+    data = {**info, **(info.get("diagnostic_windows") or {})}
+    for slot in ("five_hour", "weekly"):
+        window = quota_window(data, slot)
+        pct = window.get("used_percent")
         if type(pct) not in (int, float) or not 0 <= pct <= 100:
             pct = None
             result["state"] = "partial"
@@ -149,7 +155,11 @@ def _codex_summary(home):
             reset = when.isoformat()
             if when <= datetime.now(UTC):
                 stale = True
-        result[slot] = {"used_percent": pct, "reset_at": reset or None}
+        result[slot] = {
+            "used_percent": pct,
+            "reset_at": reset or None,
+            "source": window.get("source"),
+        }
     if stale:
         result["state"] = "stale"
     return result
@@ -350,11 +360,9 @@ def status_text(screen):
     dot, codex = screen["quota"]["Dot"], screen["quota"]["Codex"]
     managed = screen["managed_compute"]
 
-    def window(slot):
-        data = codex.get(slot, {})
-        pct = data.get("used_percent")
-        reset = data.get("reset_at")
-        return ("?" if pct is None else f"{pct:g}%") + (f" until {reset[:16]}Z" if reset else "")
+    from .analytics import codex_summary, codex_text
+
+    windows = codex_summary(dict(codex, five_hour_window=codex.get("five_hour"), weekly_window=codex.get("weekly")))
 
     def sets(values):
         if not isinstance(values, list):
@@ -384,7 +392,7 @@ def status_text(screen):
             + f"  upstream {screen.get('upstream_reachable')}, TCP ms {screen.get('connect_ms', {})}  [gateway status]",
             f"Dot quota      {dot['state']}, {turns if turns is not None else '?'}"
             " worker completions in 24h, balance unknown  [quota]",
-            f"Codex quota    {codex['state']}{age}, 5h {window('five_hour')}, weekly {window('weekly')}  [quota]",
+            f"Codex quota    {codex['state']}{age}, {codex_text(windows)}  [quota]",
             f"MCP            Codex {sets(screen['mcp']['codex'])}, Claude Code {hosts}  [doctor]",
             f"Replay         {count('replay')} pending  [replay status]",
             f"Fleet          {count('fleet')} active records  [fleet list]",

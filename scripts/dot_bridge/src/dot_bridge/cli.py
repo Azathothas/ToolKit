@@ -16,12 +16,14 @@ import math
 import re
 import sys
 import tomllib
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager, redirect_stdout
+from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 from . import __version__, dot_limits, wire
+from . import network as transport
 from .acp import AcpAdapter, run_acp_stdio
 from .analytics import AnalyticsLedger, QuotaInspector, client_context, discover_unified_models
 from .asb import DEFAULT_APPROVAL_POLICY, DEFAULT_SANDBOX_MODE, AsbClient, _validate_effort
@@ -278,7 +280,8 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
 
     parser = ArgumentParser(
         prog="dot_bridge",
-        description="Multi-profile bridge for ChatGPT Dots and isolated aeon_child subagents.",
+        description="Connect agents to ChatGPT Dots over MCP or a gateway (/v1 and /mcp). Use Dot workers, room "
+        "turns, env access without a model turn, or opt-in Codex workers.",
         parents=[root_globals],
     )
 
@@ -335,7 +338,8 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     post.add_argument(
         "--yes",
         action="store_true",
-        help="Accept private Codex CLI installation or cleanup and an offered cloud worker update (80 to 140 seconds).",
+        help="Accept the private Codex CLI install or cleanup, and an offered worker configuration update "
+        "(80 to 140 seconds).",
     )
     post.add_argument(
         "--dry-run",
@@ -353,18 +357,20 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     probe = _add("mcp-probe", "Inspect a Streamable HTTP MCP server.")
     probe.add_argument("--url", required=True)
     probe.add_argument("--token-file", required=True, type=Path)
-    probe.add_argument("--spawn", action="store_true", help="Run and close one real worker (spends credits).")
+    probe.add_argument("--spawn", action="store_true", help="Run and close one real Dot worker. Spends Dot credits.")
 
     remote = _add("remote-mcp", "Print a loopback gateway, reverse SSH tunnel and remote Codex setup.")
-    remote.add_argument("target", nargs="?", default="tailnet-host", help="SSH destination [user@]host.")
+    remote.add_argument(
+        "target", nargs="?", default="tailnet-host", help="SSH destination [user@]host (default tailnet-host)."
+    )
     remote.add_argument("--port", type=int, help="Free loopback port (default: first available from 18441).")
     remote.add_argument("--prepare", action="store_true", help="Create or reuse the dedicated local token.")
 
-    logs = _add("logs", "Summarize gateway, Desktop and Codex logs.")
+    logs = _add("logs", "Summarize gateway, ChatGPT Desktop and Codex CLI logs.")
     logs.add_argument("action", choices=["review"])
     logs.add_argument("--since", help="Window start, e.g. 30m, 24h, 7d or ISO-8601 UTC.")
 
-    p_list = _add("list", "List Dots on the active account.")
+    p_list = _add("list", "List the Dots of the member this profile is signed in as.")
     p_list.add_argument("--refresh", action="store_true", help="Bypass TTL cache.")
 
     p_send = _add("send", "Send a message to a Dot room.")
@@ -406,20 +412,22 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     p_elic.add_argument("--dot")
     p_elic.add_argument("--respond-json", help="JSON object payload to submit as elicitation response.")
 
-    p_threads = _add("threads", "List threads for a Dot or start a new Dot thread.")
+    p_threads = _add("threads", "List a Dot's threads, or start a new thread owned by the Dot.")
     p_threads.add_argument("--dot")
     p_threads.add_argument("--thread-id", help="Reverse-lookup Dot by thread id.")
     p_threads.add_argument("--root-only", action="store_true")
     p_threads.add_argument("--start", action="store_true")
     p_threads.add_argument("--limit", type=int, default=100)
 
-    p_comp = _add("computers", "List or act on computers linked to a Dot.")
+    p_comp = _add(
+        "computers", "List or act on a Dot's computers: linked PCs, the Dot cloud computer and Local Work hosts."
+    )
     p_comp.add_argument("--dot")
     p_comp.add_argument("--include-cloud", action="store_true")
     p_comp.add_argument("--action", choices=["connect", "connect-and-replace", "disconnect"])
     p_comp.add_argument("--environment-id")
 
-    computer = _add("computer", "Opt in to headless Local Work on a Linux host.")
+    computer = _add("computer", "Serve Local Work from this Linux computer for a Dot, without a desktop app.")
     computer.description = (
         "Headless Local Work is opt-in. Sign in on this host with codex login as the same ChatGPT user. "
         "Linux needs working Bubblewrap and user namespaces. The bridge refuses registration, "
@@ -454,7 +462,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         if name == "attach":
             command.add_argument("--replace", action="store_true", help="Replace existing attachments on this Dot.")
 
-    p_env = _add("environment", "Inspect or act on a Dot environment.")
+    p_env = _add("environment", "Show, wake or recreate the Dot cloud computer.")
     p_env.add_argument("--dot")
     p_env.add_argument("--action", choices=["status", "wake", "recreate"], default="status")
 
@@ -471,7 +479,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     p_act.add_argument("--dot")
     p_act.add_argument("--topic-id")
 
-    p_plug = _add("plugins", "List plugins installed for the account.")
+    p_plug = _add("plugins", "List installed plugins visible to this profile's sign-in.")
     p_plug.add_argument("--dot", help="Validate this Dot before listing account plugins. The list covers every Dot.")
 
     p_usage = _add("usage", "Review token usage, API costs, activity and failures.")
@@ -484,6 +492,19 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         display.add_argument(
             "--view", choices=("overview", "activity", "health"), help="Select a report (default: overview)."
         )
+        report.add_argument(
+            "--then-by",
+            action="append",
+            choices=("window", "payer", "model", "profile", "account"),
+            help="Add a grouping level to one of these keys (repeatable).",
+        )
+        report.add_argument("--window", help="Fixed window length, e.g. 5h, 12h (default), 24h or 30m.")
+        report.add_argument(
+            "--align",
+            choices=("fixed", "quota"),
+            help="End at --until or now, or align each member's report to Codex credit resets and Dot worker recoveries.",
+        )
+        report.add_argument("--payer", choices=("dot", "codex", "claude"), help="Filter by estimated payer.")
         report.add_argument("--notes", action="store_true", help="Expand data notes, ledger limits and quota details.")
         report.add_argument("--since", help="Window start: 24h, 7d, 30m, 2026-12-01 (local day) or ISO-8601.")
         report.add_argument("--until", help="Window end (exclusive; a date includes that whole local day).")
@@ -499,7 +520,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         report.add_argument(
             "--claude-dir", action="append", help="Claude config or projects dir (repeatable; default: auto-discover)."
         )
-        report.add_argument("--all-profiles", action="store_true", help="Read rollouts of every discovered cg_profile.")
+        report.add_argument(
+            "--all-profiles", action="store_true", help="Combine discovered profiles and show member totals."
+        )
         report.add_argument("--offline", action="store_true", help="No network: no quota panel, no pricing refresh.")
         report.add_argument("--refresh-pricing", action="store_true", help="Re-fetch the LiteLLM price list now.")
         report.add_argument("--server", action="store_true", help="Show the /wham daily per-model usage breakdown.")
@@ -510,12 +533,17 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         report.add_argument("--breakdown", action="store_true", help="Attach redacted daily workspace token breakdown.")
         report.add_argument("--credits", action="store_true", help="Attach redacted /wham/rate-limit-reset-credits.")
 
-    compute = _add("compute", "Inspect compute owned by this profile.")
+    compute = _add("compute", "List this profile's leases and the other cloud resources and bridge records it can see.")
     inventory_parser = compute.add_subparsers(dest="compute_action", required=True).add_parser(
-        "ls", parents=[sub_globals], help="List profile resources, reservations and their management commands."
+        "ls",
+        parents=[sub_globals],
+        help="List this profile's leases, Dot workers, held slots, configurations and gateway pools with their "
+        "management commands. Inspect the gateway with gateway status.",
     )
     inventory_parser.add_argument("--offline", action="store_true", help="Only inspect local records.")
-    p_models = _add("models", "List unified Codex Cloud models (ASB + /wham/models context windows).")
+    p_models = _add(
+        "models", "List the models advertised in the ASB API and model catalog, with their context windows."
+    )
     p_models.add_argument(
         "--workers",
         action="store_true",
@@ -541,7 +569,12 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     defaults.add_argument("--dry-run", action="store_true", help="Show the proposed defaults.")
     p_models.add_argument("--include-hidden", action="store_true", help="Include hidden models from /wham/models.")
 
-    p_quota = _add("quota", "Show unified Plane 2 + Plane 1 quota and hidden Dot signals.")
+    p_quota = _add(
+        "quota",
+        "Show reported Codex credit windows from backend-api usage, ASB or response headers, and "
+        "locally observed Dot worker and room signals for this profile. Member or workspace "
+        "scope is not measured.",
+    )
     p_quota.add_argument("--history", action="store_true", help="Include plan limit history.")
     p_quota.add_argument("--breakdown", action="store_true", help="Include daily token breakdown.")
     p_quota.add_argument("--flags", action="store_true", help="Include non-PII account plan flags.")
@@ -553,6 +586,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     p_an.add_argument("--surface", help="Filter by ledger surface, such as responses, messages, mcp or cli.")
     p_an.add_argument(
         "--group-by",
+        help="Group by one of the listed keys. Member and profile pool groups both use digests.",
         choices=[
             "model",
             "project",
@@ -583,11 +617,18 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     )
     p_prun.add_argument("--dot", help="Dot display name or id (when plane=room or fallback-plane=room).")
     p_prun.add_argument("--model", help="Override model slug.")
-    p_prun.add_argument("--effort", help="Reasoning effort (low, medium, high, xhigh, max, ultra, persistent).")
+    p_prun.add_argument(
+        "--effort",
+        help="Reasoning effort, if the model offers it: low, medium, high, xhigh, max, ultra, persistent. "
+        "Bridge limit: the bridge refuses ultra and persistent for Dot workers. Room turns carry no "
+        "effort.",
+    )
     p_prun.add_argument("--service-tier", help="Optional service tier (e.g. fast).")
     p_prun.add_argument(
         "--context-window",
-        help="Context window override (at least 32000 or 'default' to opt out of dynamic max).",
+        help="Context window in tokens, or 'default'. Bridge limit: 32000 through the largest "
+        "catalog or configured maximum (872000 if neither is set), subject to the selected model's limit. "
+        "Room turns validate this value but omit it from the request.",
     )
     p_prun.add_argument("--fallback-plane", choices=["none", "room"], default="none")
     p_prun.add_argument("--ephemeral", action="store_true", help="Do not persist a remote thread.")
@@ -641,10 +682,15 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     p_del.add_argument(
         "--no-wait",
         action="store_true",
-        help="Requires --mode subagent --allow-codex-credits. For Dot workers use agent_spawn.",
+        help="Return at once. Requires --mode subagent --allow-codex-credits. For a Dot worker use "
+        "agent_spawn over MCP.",
     )
-    p_del.add_argument("--name", help="Optional one-shot worker label.")
-    p_del.add_argument("--queue-timeout", type=float, help="Maximum seconds to wait for a worker slot.")
+    p_del.add_argument("--name", help="Optional delegation label.")
+    p_del.add_argument(
+        "--queue-timeout",
+        type=float,
+        help="Maximum seconds a delegation waits in the delegation queue before it starts.",
+    )
     p_del.add_argument(
         "--mode",
         choices=["room", "subagent"],
@@ -652,6 +698,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         help="room: the Dot room, Dot credits (default). subagent: Codex credits, needs --allow-codex-credits.",
     )
     p_del.add_argument("--allow-codex-credits", action="store_true", help=CODEX_CREDITS_HELP)
+    p_del.add_argument("--ephemeral", action="store_true", help="Use an ephemeral subagent thread.")
     p_del.add_argument("--dot")
     p_del.add_argument("--model")
     p_del.add_argument("--effort", help="Reasoning effort override.")
@@ -672,7 +719,12 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     p_watch.add_argument("--heartbeat", type=float, default=30.0)
     p_watch.add_argument("--max-events", type=int)
 
-    p_doc = _add("doctor", "Check auth, profile isolation, MCP config, and codex availability.")
+    p_doc = _add(
+        "doctor",
+        "Check auth, profile isolation, bridge wiring, gateways, configuration readiness and slots. "
+        "Use --network or --live to check the network. With --live it also runs short Dot worker turns "
+        "(spends Dot credits).",
+    )
     p_doc.add_argument(
         "--local-only", action="store_true", help="Report pending environments without running remote cleanup."
     )
@@ -686,7 +738,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     p_doc.add_argument(
         "--claude-config-dir", action="append", type=Path, help="Claude Code folder to inspect (repeatable)."
     )
-    p_doc.add_argument("--claude-desktop-dir", type=Path, help="Chat-tab folder opened by Desktop Edit Config.")
+    p_doc.add_argument(
+        "--claude-desktop-dir", type=Path, help="Chat-tab folder opened by Edit Config in Claude Desktop."
+    )
     p_doc.add_argument(
         "--all-claude-profiles",
         action="store_true",
@@ -724,8 +778,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
 
     p_envd = _add(
         "env",
-        "Direct, agent-free access to a cloud environment: a managed worker's container (--worker) or the "
-        "Dot's own workspace (--target dot-workspace). Every call is audited locally (env history).",
+        "Run commands and move files without a model turn. Use --worker for a lease or container Dot "
+        "worker, or --target dot-workspace for the Dot cloud computer. For linked PC status and info "
+        "use --target pc. See env history for the local audit.",
     )
     envsub = p_envd.add_subparsers(dest="env_verb", required=True)
     from .env_access import add_env_commands
@@ -733,14 +788,16 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     add_env_commands(envsub, sub_globals)
     env_target = argparse.ArgumentParser(add_help=False)
     env_target.add_argument(
-        "--worker", help="An agent_spawn name, a worker key, or a key-hash prefix from `workers list`."
+        "--worker",
+        help="Lease handle from env start, or a container Dot worker's agent_spawn name, worker key or "
+        "key-hash prefix from workers list.",
     )
     env_target.add_argument(
         "--target",
         choices=("dot-workspace", "pc"),
-        help="dot-workspace: the Dot's own cloud workspace (explicit opt-in; every verb). pc: this account's "
-        "connected PC, status and info only: exec, read and write there would run through the cloud relay, "
-        "outside the desktop app's guard and the Plane 3 recorder, so they are refused.",
+        help="dot-workspace: the Dot cloud computer (explicit opt-in, all verbs). pc: linked PC status "
+        "and info only. The bridge refuses exec, read and write because the relay is outside the "
+        "desktop guard and exec recorder.",
     )
     from .env_access import DEFAULT_OUTPUT_CAP, DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS
 
@@ -790,7 +847,11 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     p_ehist = envsub.add_parser("history", help="Recent direct calls from the local audit log.", parents=[sub_globals])
     p_ehist.add_argument("--limit", type=int, default=50)
 
-    p_work = _add("workers", "Inspect and manage forked Dot workers (backend=dots, worker plane).")
+    p_work = _add(
+        "workers",
+        "List, probe, clean up or close Dot workers tracked across processes for this profile. Use "
+        "agent_list for the named workers in one MCP session.",
+    )
     for command in (p_work, p_doc, probe):
         command.add_argument("--force", action="store_true", help="Try one worker probe despite a recorded Dot limit.")
     p_work.add_argument("workers_action", choices=("list", "probe", "gc", "close"))
@@ -852,7 +913,10 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     )
     p_tnreap.add_argument("--dry-run", action="store_true", help="Count only.")
     p_tnssh = tnsub.add_parser(
-        "ssh", help="OpenSSH as agent to the worker's node (-- ARGS).", parents=[sub_globals, tn_cfg, tn_worker]
+        "ssh",
+        help="Open OpenSSH to the container Dot worker's worker node as the agent login (pass OpenSSH "
+        "arguments after --).",
+        parents=[sub_globals, tn_cfg, tn_worker],
     )
     p_tnssh.add_argument("argv", nargs=argparse.REMAINDER, help="-- [SSH OPTIONS] [COMMAND]")
     p_tnscp = tnsub.add_parser(
@@ -863,14 +927,15 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     # --- cloudenv (the "dot-bridge cloud worker" environment config; cloud_worker_env.py) ---
     p_ce = _add(
         "cloudenv",
-        "The private Codex Cloud environment config managed workers fork onto (toolchains, a logged-out "
-        "tailnet node, rootbox, skills; no secrets). Sources: scripts/dot_bridge/cloud_worker/.",
+        "Manage worker configurations, including offline and numbered configurations. Inspect local "
+        "sources in scripts/dot_bridge/cloud_worker/. This CLI never deletes configurations.",
     )
     cesub = p_ce.add_subparsers(dest="cloudenv_verb", required=True)
     cesub.add_parser("list", parents=[sub_globals], help="List configurations linked to this profile.")
     pool_warning = (
-        "Persistent configurations cannot be deleted by this CLI. "
-        "Use cloudenv select default to clear a selection. Use env stop for standalone compute."
+        "Create N numbered worker configurations, each with its own draft slot. This CLI never "
+        "deletes configurations. Use cloudenv select default to clear a selection and env stop to "
+        "release a lease."
     )
     ce_pool = cesub.add_parser("pool", parents=[sub_globals], help=pool_warning, description=pool_warning)
     ce_add = ce_pool.add_subparsers(required=True).add_parser(
@@ -893,7 +958,10 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     ce_ids = argparse.ArgumentParser(add_help=False)
     ce_ids.add_argument("--show-ids", action="store_true", help="Print raw config and version ids.")
     p_ceshow = cesub.add_parser(
-        "show", help="Local spec, live config and the worker resolution.", parents=[sub_globals, ce_ids]
+        "show",
+        help="Show local sources, the published configuration revision and how the worker configuration "
+        "resolves, including its base configuration fallback.",
+        parents=[sub_globals, ce_ids],
     )
     p_ceshow.add_argument("--script", action="store_true", help="Print the rendered install script only (offline).")
     p_ceshow.add_argument("--start-skill", action="store_true", help="Print the start skill only (offline).")
@@ -901,7 +969,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         "create", help="Create the config once and wait for a ready version.", parents=[sub_globals, ce_wait, ce_ids]
     )
     ce_update = cesub.add_parser(
-        "update", help="Draft the current sources and approve them.", parents=[sub_globals, ce_wait, ce_ids]
+        "update",
+        help="Upload the current sources as a new configuration revision and publish it.",
+        parents=[sub_globals, ce_wait, ce_ids],
     )
     ce_update.add_argument("--if-release", help="Require the published revision offered by cloudenv verify.")
     cesub.add_parser(
@@ -916,7 +986,12 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         parents=[sub_globals, ce_ids],
     )
     p_ceoff.add_argument("selection", nargs="?", choices=["show", "create"], default="show")
-    p_cesel = cesub.add_parser("select", help="Choose the config workers fork onto.", parents=[sub_globals])
+    p_cesel = cesub.add_parser(
+        "select",
+        help="Choose the worker configuration by name or asenvcfg_ id. Use base for the base configuration or "
+        "default to clear the choice.",
+        parents=[sub_globals],
+    )
     p_cesel.add_argument(
         "selection", metavar="CONFIG", help="A config name, an asenvcfg_ id, `base`, or `default` (clear the choice)."
     )
@@ -925,7 +1000,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     p_imcp.add_argument("--target", choices=("codex", "claude-code", "claude-desktop"), default="codex")
     p_imcp.add_argument("--claude-config-dir", type=Path, help="Claude Code folder (CLAUDE_CONFIG_DIR).")
     p_imcp.add_argument(
-        "--claude-desktop-dir", type=Path, help="Chat-tab folder opened by Desktop Edit Config (claude-desktop)."
+        "--claude-desktop-dir",
+        type=Path,
+        help="Chat-tab folder opened by Edit Config in Claude Desktop (claude-desktop).",
     )
     p_imcp.add_argument(
         "--scope",
@@ -943,7 +1020,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         choices=("agents", "full"),
         help="Keep an existing Claude tool set by default. New entries use agents.",
     )
-    p_imcp.add_argument("--default-effort", help="Default reasoning effort for delegated workers.")
+    p_imcp.add_argument("--default-effort", help="Default reasoning effort for workers started with agent_spawn.")
     p_imcp.add_argument(
         "--required",
         action=argparse.BooleanOptionalAction,
@@ -954,7 +1031,12 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     p_imcp.add_argument("--uninstall", action="store_true")
     p_imcp.add_argument("--dry-run", action="store_true")
 
-    setup = _add("setup-profile", "Reconcile one cg_profile home and prepare its account in the background.")
+    setup = _add(
+        "setup-profile",
+        "Update one profile's MCP entry, skills and instructions. Configure the model provider only "
+        "when the profile uses the Dot gateway. Check cloud configurations in the background when due. "
+        "If a fork has no source thread, use env start --draft.",
+    )
     setup.add_argument(
         "--tool-set", choices=("agents", "full"), default="agents", help="Default for profiles without a tool-set pin."
     )
@@ -987,7 +1069,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         "--no-local-catalog",
         dest="local_catalog",
         action="store_false",
-        help="Do not write model_catalog_json (the Desktop picker then stays empty for this provider).",
+        help="Skip writing the bridge's model catalog and preserve any existing model_catalog_json setting.",
     )
     p_iprov.add_argument(
         "--usage-url", help="Override usage_url (own-token mode adds BASE_URL/codex/usage automatically)."
@@ -1030,9 +1112,10 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         "use",
         parents=[use_help, sub_globals],
         add_help=False,
-        help="Choose dots or codex for Codex. Restart the app to apply. Use status to check the provider. "
-        "Use claude for Claude Code on Dot credits. Claude displays Claude list prices. "
-        "Run dot_bridge usage --source bridge --wire messages --by session for bridge estimates.",
+        help="Choose a model provider. dots uses the profile gateway (Dot credits by default). codex uses "
+        "the client's own provider. claude configures Claude Code for Dot credits. status shows the "
+        "choice. Restart the client to apply. Claude Code displays list prices. Use dot_bridge usage "
+        "--source bridge --wire messages --by session for bridge estimates.",
     )
     from . import claude
 
@@ -1041,7 +1124,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     p_use.add_argument(
         "--signed-in",
         action="store_true",
-        help="dots: keep Desktop signed in. Desktop usage passthrough is experimental and off by default.",
+        help="dots: keep ChatGPT Desktop signed in. Usage passthrough is experimental and off by default.",
     )
     p_use.add_argument("--port", type=int, help="dots: gateway port (default: the provider's port, else 18426).")
     p_use.add_argument("--dry-run", action="store_true")
@@ -1059,7 +1142,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
 
     p_acc = _add(
         "acceptance",
-        "Test the real clients the way a user does: the Desktop's bundled codex app-server, codex exec, a stdio MCP "
+        "Test the clients: ChatGPT Desktop's bundled codex app-server, codex exec, a stdio MCP "
         "client and an OpenAI-compatible request. Pass/fail JSON per check; --live spends a few Dot-credit turns.",
     )
     p_acc.add_argument(
@@ -1078,7 +1161,12 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     p_acc.add_argument("--timeout", type=float, default=240.0, help="Seconds per live turn (default 240).")
 
     skill = _add("install-skill", "Install client skills and managed instructions for one host.")
-    skill.add_argument("--target", choices=("codex", "claude-code", "agents"), required=True)
+    skill.add_argument(
+        "--target",
+        choices=("codex", "claude-code", "agents"),
+        required=True,
+        help="Install for Codex CLI, Claude Code or the shared ~/.agents/skills folder (agents).",
+    )
     skill.add_argument("--claude-config-dir", type=Path)
     skill.add_argument("--dry-run", action="store_true")
     skill.add_argument(
@@ -1098,11 +1186,16 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
 
     from .gateway import add_gateway_arguments
 
-    add_gateway_arguments(_add("gateway", "Manage a pinned loopback provider for cg_profile."))
+    add_gateway_arguments(
+        _add("gateway", "Start, stop, configure and inspect this profile's profile gateway on its fixed loopback port.")
+    )
 
     from .profiles import POOL_CONSENT
 
-    pools = _add("pool", "Manage consented Dot gateway pools.")
+    pools = _add(
+        "pool",
+        "Create, list and remove profile pools: consented sets of profiles one gateway may use to create Dot workers.",
+    )
     pool_actions = pools.add_subparsers(dest="pool_action", required=True)
     pool_actions.add_parser("list", parents=[sub_globals], help="List saved gateway pools and the selected pool.")
     remove = pool_actions.add_parser("remove", parents=[sub_globals], help="Remove a saved gateway pool.")
@@ -1127,10 +1220,15 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         "--max-wait-seconds",
         type=int,
         default=DEFAULT_WAIT_S,
-        help=f"Accept 1 to {WAIT_CAP_LIMIT_S} seconds. Effective cap is at most {DEFAULT_WAIT_S} seconds.",
+        help=f"Bridge limit for agent_wait: accept 1 to {WAIT_CAP_LIMIT_S} seconds, cap each wait at {DEFAULT_WAIT_S}.",
     )
     p_mcp.add_argument("--max-result-chars", type=int, default=6000)
-    p_mcp.add_argument("--allow-workspace-write", action="store_true", help="Permit agents to request workspace edits.")
+    p_mcp.add_argument(
+        "--allow-workspace-write",
+        action="store_true",
+        help="Allow Codex workers to write in the absolute workspace_root from the request "
+        "or DOT_BRIDGE_WORKSPACE_ROOT.",
+    )
     p_mcp.add_argument(
         "--allow-codex-credits",
         action="store_true",
@@ -1166,10 +1264,17 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     p_acp.add_argument("--effort")
     p_acp.add_argument(
         "--context-window",
-        help="Context window override (at least 32000 or 'default' to opt out of dynamic max).",
+        help="Context window in tokens, or 'default'. Bridge limit: 32000 through the largest "
+        "catalog or configured maximum (872000 if neither is set), subject to the selected model's limit. "
+        "Room turns validate this value but omit it from the request.",
     )
 
-    p_serve = _add("serve", "Run the opt-in Streamable-HTTP /mcp and OpenAI-compat gateway.")
+    p_serve = _add(
+        "serve",
+        "Run a gateway in the foreground: a model API at /v1 (Responses, Chat Completions, Anthropic "
+        "Messages) and an MCP endpoint at /mcp. Spends the credits of its turn route (Dot credits by "
+        "default).",
+    )
     for alias_parser in (p_use, p_serve):
         alias_parser.add_argument(
             "--claude-aliases", choices=["recommended"], help="Opt in to catalog-backed Claude family aliases."
@@ -1184,7 +1289,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
 
     add_idle_refresh_argument(p_serve)
     add_confirm_wait_argument(p_serve, managed=False)
-    p_serve.add_argument("--dot-pool", help="Use this consented Dot account pool for worker generation.")
+    p_serve.add_argument("--dot-pool", help="Profile pool this gateway may use to create Dot workers.")
     p_serve.add_argument(
         "--hedge-first-output",
         type=float,
@@ -1323,11 +1428,11 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         "--worker-environment",
         choices=("none", "managed", "pc_readonly"),
         default="none",
-        help="Default environment of worker turns. none: the client's tools only. managed: the worker's own "
-        "tools in a private Linux container. Profiles share one managed fork per account. Client tools stay off. "
-        "pc_readonly: the worker's own shell runs ON THIS PC through the desktop exec-server relay, read-only, "
-        "outside the Plane 3 recorder: it can read anything your desktop user can read. Enable it only for "
-        "deliberate read-only inspection. The Dot's own workspace cannot host workers.",
+        help="none: client tools only. managed: Dot worker tools in its own container, client tools off. "
+        "Bridge limit: one container fork per workspace for the bridge host's OS user. The profile gate also "
+        "applies. pc_readonly: read-only access through the ChatGPT Desktop exec relay outside the "
+        "exec recorder. Set the root with --worker-pc-root or DOT_BRIDGE_PC_ROOT. "
+        "The Dot cloud computer cannot host workers.",
     )
     p_serve.add_argument(
         "--worker-pc-root",
@@ -1353,8 +1458,16 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         "For isolation use MCP agent_spawn with environment=managed and network=false.",
     )
     p_serve.add_argument("--no-max-models", action="store_true", help="Hide -max picker entries.")
-    p_serve.add_argument("--usage-passthrough", action="store_true", help="Relay the signed-in Dot Desktop API.")
-    p_serve.add_argument("--desktop-upstream", default="https://chatgpt.com/backend-api", help="Desktop API base.")
+    p_serve.add_argument(
+        "--usage-passthrough",
+        action="store_true",
+        help="Relay signed-in /backend-api/* requests and patch the usage response.",
+    )
+    p_serve.add_argument(
+        "--desktop-upstream",
+        default="https://chatgpt.com/backend-api",
+        help="Base URL for signed-in requests to backend-api.",
+    )
     p_serve.add_argument(
         "--expose-cloud-models",
         action="store_true",
@@ -1390,7 +1503,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         help="Append zero-PII JSONL logs here (default: CODEX_HOME/.dot_bridge/gateway-access.jsonl).",
     )
 
-    p_exec = _add("exec", "Plane 3 codex exec-server recorder, policy proxy, wrapper, and process control.")
+    p_exec = _add("exec", "Exec recorder: record, proxy, wrap and control Codex CLI exec-server threads.")
     esub = p_exec.add_subparsers(dest="exec_command", required=True)
 
     p_ewrap = esub.add_parser(
@@ -1417,7 +1530,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     p_ewrap.add_argument(
         "--print-wiring", action="store_true", help="Print stock codex exec-server wiring commands and exit."
     )
-    p_ewrap.add_argument("exec_args", nargs=argparse.REMAINDER, help="Arguments passed from Codex Desktop.")
+    p_ewrap.add_argument("exec_args", nargs=argparse.REMAINDER, help="Arguments passed from ChatGPT Desktop.")
 
     p_eproxy = esub.add_parser(
         "proxy", help="Run standalone loopback WebSocket recording & guardrail proxy.", parents=[sub_globals]
@@ -1452,7 +1565,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     p_ewatch.add_argument("--timeout", type=float, help="Stop watching after N seconds.")
     p_ewatch.add_argument("--max-events", type=int, help="Stop after N events.")
 
-    p_eagents = esub.add_parser("agents", help="Summarize Plane 3 recorded agent threads.", parents=[sub_globals])
+    p_eagents = esub.add_parser("agents", help="Summarize the recorded threads.", parents=[sub_globals])
     p_eagents.add_argument("--log-dir", help="Override daily JSONL log directory.")
     p_eagents.add_argument("--days", type=int, default=3)
 
@@ -1501,6 +1614,18 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     return parser
 
 
+@contextmanager
+def _defer_json(enabled):
+    """Publish a single response only after the pool and both clients have closed."""
+    if not enabled:
+        yield
+        return
+    with redirect_stdout(StringIO()) as output:
+        yield
+    sys.stdout.write(output.getvalue())
+    sys.stdout.flush()
+
+
 def _emit(payload: Any, *, as_json: bool) -> None:
     if as_json:
         sys.stdout.write(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
@@ -1509,6 +1634,22 @@ def _emit(payload: Any, *, as_json: bool) -> None:
     else:
         sys.stdout.write(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
     sys.stdout.flush()
+
+
+def _emit_quota_report(report, as_json):
+    from .analytics import codex_text
+
+    if not as_json:
+        cached = report.get("codex_quota", {})
+        when = f" (cached {cached['fetched_at']})" if cached.get("cached") else ""
+        print(f"Codex quota{when}  {codex_text(report['codex'])}")
+        dot = report.get("dot") or report.get("dot_quota") or {}
+        if workspace := dot.get("workspace"):
+            print(workspace["message"])
+        worker = dot.get("planes", {}).get("worker", {})
+        if worker.get("probe_due"):
+            print(f"Dot worker probe due. Run {worker['probe_command']} for this profile.")
+    _emit(report, as_json=as_json)
 
 
 def _codex_credit_status(home: Path, hosts: dict[str, Any], policies=None) -> str:
@@ -1622,8 +1763,8 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
 
     if desktop_info["source"] == "default":
         checks["runtime"]["info"] = [
-            f"The worker plane identifies as Codex Desktop {desktop_info['version']}. "
-            "The bridge uses this built-in version when it cannot detect Desktop."
+            f"The worker plane sends ASB client version {desktop_info['version']}. "
+            "The bridge uses this built-in version when it cannot detect ChatGPT Desktop."
         ]
     from .install_mcp import backup_report
 
@@ -1694,6 +1835,7 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
         "configured": False,
         "default_provider": None,
     }
+    prov_entry = None
     if config_toml.is_file():
         try:
             parsed = tomllib.loads(config_toml.read_text(encoding="utf-8-sig"))
@@ -1729,6 +1871,10 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
         except (OSError, tomllib.TOMLDecodeError) as exc:
             mcp_status["error"] = str(exc)
             issues.append(f"Invalid config.toml: {exc}")
+    from .install_mcp import provider_name_advice
+
+    if advice := provider_name_advice(pctx.codex_home, prov_entry):
+        (issues if isinstance(prov_entry, dict) else advisories).append(advice)
     from .documentation import inspect_docs
     from .hosts import inspect_hosts, skill_advisories, skill_repair, skill_status
 
@@ -1820,7 +1966,7 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
 
             failure = classify_upstream(exc, vars(args)) if isinstance(exc, BridgeError) else exc
             code = getattr(failure, "code", type(failure).__name__)
-            checks.update(code=code, error=redact_text(str(failure)))
+            checks.update(code=code, error=redact_text(str(failure)), **transport.failure(exc))
             checks["live_ping"] = {
                 "ok": False,
                 "error": getattr(exc, "code", code),
@@ -1856,6 +2002,10 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
         with DotsBackendClient(auth, base_url=args.base_url) as backend, AsbClient(auth, asb_url=args.asb_url) as asb:
             checks["contract"] = run_checks(SimpleNamespace(backend=backend, asb=asb), pctx.codex_home)
 
+    from .analytics import add_workspace_history, codex_summary
+
+    checks["codex"] = codex_summary(checks.get("codex_quota", {}))
+    add_workspace_history(checks["codex"], pctx.codex_home)
     # Exhausted Codex credits are advice, never a failed check: Dots and rooms still operate.
     if "codex_quota" in checks:
         try:
@@ -2563,9 +2713,15 @@ def main(argv: list[str] | None = None) -> int:
                 log_dir=log_dir,
                 policy=policy,
             )
-            sys.stderr.write(f"dot_bridge exec proxy listening on {proxy.listen_url} -> {proxy.upstream_url}\n")
-            sys.stderr.flush()
-            proxy.serve_forever()
+
+            def announce():
+                print(
+                    f"dot_bridge exec proxy listening on {proxy.listen_url} -> {proxy.upstream_url}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+
+            proxy.serve_forever(on_ready=announce)
             return 0
 
         if args.command == "exec":
@@ -2676,7 +2832,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == "doctor":
             report = _run_doctor(args, pctx)
-            _emit(report, as_json=args.as_json)
+            _emit_quota_report(report, args.as_json)
             return 0 if report["ok"] else 1
 
         if args.command == "mcp":
@@ -2878,7 +3034,11 @@ def main(argv: list[str] | None = None) -> int:
 
         # Standard CLI commands
         auth = AuthManager(pctx.codex_home, allow_direct_refresh=args.allow_direct_refresh)
-        with DotsBackendClient(auth, base_url=args.base_url) as backend, AsbClient(auth, asb_url=args.asb_url) as asb:
+        with (
+            _defer_json(args.as_json and args.command != "watch"),
+            DotsBackendClient(auth, base_url=args.base_url) as backend,
+            AsbClient(auth, asb_url=args.asb_url) as asb,
+        ):
             if args.command == "compute" or (args.command == "cloudenv" and args.cloudenv_verb == "list"):
                 from .owned_compute import inventory
 
@@ -3187,7 +3347,7 @@ def main(argv: list[str] | None = None) -> int:
 
                 snap["cost"] = cost_evidence(pctx.codex_home, balance=(snap.get("dot") or {}).get("remaining"))
                 snap["cost"]["historical_estimate"].update(monthly_dot_estimate(pctx.codex_home))
-                _emit(snap, as_json=args.as_json)
+                _emit_quota_report(snap, args.as_json)
                 return 0
 
             if args.command in ("analytics", "stats"):
@@ -3318,6 +3478,8 @@ def main(argv: list[str] | None = None) -> int:
                     return 0
                 if args.delegation_id:
                     raise ValidationError("Unexpected delegation ID. Quote multi-word tasks.")
+                if args.ephemeral and args.mode != "subagent":
+                    raise ValidationError("--ephemeral requires --mode subagent.")
                 if args.no_wait:
                     from .async_cli import submit
 
@@ -3329,6 +3491,7 @@ def main(argv: list[str] | None = None) -> int:
                     name=args.name,
                     queue_timeout=args.queue_timeout,
                     dot=args.dot,
+                    ephemeral=args.ephemeral,
                     mode=args.mode,
                     wait=True,
                     model=args.model,
@@ -3375,8 +3538,11 @@ def main(argv: list[str] | None = None) -> int:
         pending = exc.code == "cleanup_pending" or (
             isinstance(cleanup, dict) and cleanup.get("state") == "cleanup_pending"
         )
+        fault = transport.failure(exc)
         exc = classify_upstream(exc, resources)
         payload = {"error": str(exc), "code": exc.code}
+        if fault:
+            payload.update(ok=False, **fault)
         if exc.details.get("pre_admission"):
             payload.update(
                 {
@@ -3410,8 +3576,10 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as exc:
         msg = redact_text(str(exc))
         if args.as_json:
-            sys.stdout.write(json.dumps({"error": msg, "code": "unexpected_error"}, ensure_ascii=False) + "\n")
-            sys.stdout.flush()
+            payload = {"error": msg, "code": "unexpected_error"}
+            if fault := transport.failure(exc):
+                payload.update(ok=False, code=fault["fault_code"], **fault)
+            print(json.dumps(payload, ensure_ascii=False), flush=True)
         else:
             sys.stderr.write(f"dot_bridge: unexpected error: {msg}\n")
             sys.stderr.flush()

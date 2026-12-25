@@ -16,16 +16,16 @@ entries. An open item with entry references must name at least one unfinished en
 ## Counts
 
 ```text
-total 350  open 23  blocked 0  done 327
+total 352  open 23  blocked 0  done 329
 ```
 
 | priority | open | blocked | done | total |
 | --- | --- | --- | --- | --- |
 | P0 | 0 | 0 | 12 | 12 |
-| P1 | 5 | 0 | 123 | 128 |
+| P1 | 5 | 0 | 125 | 130 |
 | P2 | 11 | 0 | 153 | 164 |
 | P3 | 7 | 0 | 39 | 46 |
-| **all** | **23** | **0** | **327** | **350** |
+| **all** | **23** | **0** | **329** | **352** |
 
 ---
 
@@ -176,6 +176,8 @@ total 350  open 23  blocked 0  done 327
 | TOOL-102 | P1 | L | done | Safe Windows update and repair (issue #144), gateway autostart with a self-disabling health check, and the shared-skill warning naming its source (issue #142) | [`tooling.md`](tooling.md) |
 | TOOL-103 | P1 | S | done | Windows installer under Windows PowerShell 5.1: deliver the upgrade helper intact | [`tooling.md`](tooling.md) |
 | TOOL-104 | P1 | L | done | Address-family racing, diagnostics with levels, honest network health and wire drift (issues #145 to #148); token accounting that matches the ledger (issues #149 to #151); and update repairs for client profiles (rest of issue #142) | [`tooling.md`](tooling.md) |
+| TOOL-105 | P1 | M | done | Paused conversations accept each verified tool result once, and worker reset clocks are read in UTC | [`tooling.md`](tooling.md) |
+| TOOL-106 | P1 | M | done | Stamp 0.1.18: truthful help in released names, credit and usage diagnostics, duplicate-bind refusal, first recovery hits and history-backed worker threads (issue #152) | [`tooling.md`](tooling.md) |
 | WSL-01 | P0 | S | done | `New -Command` must propagate the inner exit code | [`wsl-ephemeral.md`](wsl-ephemeral.md) |
 | WSL-02 | P1 | M | done | Carry the image's OCI configuration into the distro | [`wsl-ephemeral.md`](wsl-ephemeral.md) |
 | WSL-03 | P1 | S | done | Pass `--platform` to pull and create | [`wsl-ephemeral.md`](wsl-ephemeral.md) |

@@ -1,0 +1,32 @@
+{
+  "_fixture": {
+    "command": "dot_elicitation_get"
+  },
+  "success": {
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"message_id\": \"message-1\", \"status\": \"pending\"}"
+      }
+    ],
+    "structuredContent": {
+      "message_id": "message-1",
+      "status": "pending"
+    },
+    "isError": false
+  },
+  "error": {
+    "content": [
+      {
+        "type": "text",
+        "text": "[validation_error] Unknown option arguments.unexpected_fixture_argument."
+      }
+    ],
+    "structuredContent": {
+      "error": "Unknown option arguments.unexpected_fixture_argument.",
+      "code": "validation_error",
+      "error_code": "validation_error"
+    },
+    "isError": true
+  }
+}

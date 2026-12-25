@@ -1,0 +1,21 @@
+{
+  "_fixture": {
+    "command": "dot_bridge setup-profile --codex-home profile --dry-run --json"
+  },
+  "changed": true,
+  "status": "would update",
+  "changes": [
+    "MCP",
+    "skill",
+    "AGENTS.md"
+  ],
+  "dry_run": true,
+  "notices": [
+    "This home has no dot_bridge provider. Remove unused model_providers.dot_bridge overrides or include -c model_providers.dot_bridge.name=\"Dot_Bridge\" with any partial overrides.",
+    "Sign in first. Cloud setup will retry at launch or on first use."
+  ],
+  "backend": "codex",
+  "signed_in": false,
+  "exposeMaxModels": false,
+  "catalog_pending": false
+}

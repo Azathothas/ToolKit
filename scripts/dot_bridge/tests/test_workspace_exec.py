@@ -11,7 +11,7 @@ from dot_bridge import workspace_exec
 
 class WorkspaceExecTests(TestCase):
     @patch.object(workspace_exec.sys, "platform", "win32")
-    @patch.dict(os.environ, {"SystemRoot": r"C:\Windows"})
+    @patch.dict(os.environ, {"SYSTEMROOT": r"C:\Windows"})
     @patch.object(workspace_exec.subprocess, "Popen")
     def test_command_is_one_argv_argument(self, popen):
         root = Path("workspace with spaces")

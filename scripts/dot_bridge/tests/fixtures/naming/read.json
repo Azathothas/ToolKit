@@ -1,0 +1,12 @@
+{
+  "_fixture": {
+    "command": "dot_bridge read --json"
+  },
+  "messages": [
+    {
+      "id": "message-1",
+      "text": "Hello"
+    }
+  ],
+  "cursor": null
+}

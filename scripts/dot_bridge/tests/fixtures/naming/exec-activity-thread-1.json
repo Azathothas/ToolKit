@@ -1,0 +1,25 @@
+{
+  "_fixture": {
+    "command": "dot_bridge exec activity thread-1 --json"
+  },
+  "thread_id": "thread-1",
+  "total": 2,
+  "events": [
+    {
+      "ts": "2024-01-02T12:00:00Z",
+      "kind": "exec",
+      "process": "p1",
+      "tool_call": "call-1",
+      "command": "echo hello",
+      "cwd": "/project",
+      "exited": true,
+      "exit_code": 0
+    },
+    {
+      "ts": "2024-01-02T12:00:00Z",
+      "kind": "exit",
+      "process": "p1",
+      "exit_code": 0
+    }
+  ]
+}

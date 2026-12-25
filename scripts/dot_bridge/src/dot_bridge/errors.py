@@ -549,6 +549,11 @@ class UsageLimitExceededError(AsbRpcError):
     code = "usage_limit_exceeded"
 
 
+class WorkspaceCreditsExhaustedError(UsageLimitExceededError):
+    code = "out_of_workspace_credits"
+    message = "The workspace is out of credits (Codex credits shared by members)."
+
+
 class CloudEnvBusyError(AsbRpcError):
     """The requested fork or draft slot lacks capacity. Check `retry_after` before retrying."""
 

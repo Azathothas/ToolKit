@@ -1,0 +1,10 @@
+{
+  "_fixture": {
+    "command": "dot_bridge models defaults --json"
+  },
+  "model": null,
+  "effort": null,
+  "changed": false,
+  "dry_run": false,
+  "operation": "show"
+}

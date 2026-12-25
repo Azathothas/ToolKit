@@ -1,0 +1,2473 @@
+{
+  "_fixture": {
+    "command": "tools/list"
+  },
+  "tools": [
+    {
+      "name": "dot_list",
+      "description": "List ChatGPT Dots on the active account.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "refresh": {
+            "type": "boolean"
+          },
+          "profile": {
+            "type": "string",
+            "description": "Optional cg_profile name (only allowed when server started with --allow-cross-profile)."
+          },
+          "include_personal": {
+            "type": "boolean",
+            "default": false,
+            "description": "Include personal account and contact fields for this call only. Credentials stay hidden."
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "dot_send",
+      "description": "Send a message or attachments to a Dot room.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "dot": {
+            "type": "string",
+            "description": "Dot display name or id. Defaults to the primary Dot."
+          },
+          "reply_to": {
+            "type": "string"
+          },
+          "attachments": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "idempotency_token": {
+            "type": "string"
+          },
+          "profile": {
+            "type": "string",
+            "description": "Optional cg_profile name (only allowed when server started with --allow-cross-profile)."
+          },
+          "include_personal": {
+            "type": "boolean",
+            "default": false,
+            "description": "Include personal account and contact fields for this call only. Credentials stay hidden."
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "dot_read",
+      "description": "Read messages from a Dot room, optionally waiting via WebSocket push.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "dot": {
+            "type": "string",
+            "description": "Dot display name or id. Defaults to the primary Dot."
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "after": {
+            "type": "string"
+          },
+          "before": {
+            "type": "string"
+          },
+          "around": {
+            "type": "string"
+          },
+          "reply_root_message_id": {
+            "type": "string"
+          },
+          "wait_seconds": {
+            "type": "number"
+          },
+          "profile": {
+            "type": "string",
+            "description": "Optional cg_profile name (only allowed when server started with --allow-cross-profile)."
+          },
+          "include_personal": {
+            "type": "boolean",
+            "default": false,
+            "description": "Include personal account and contact fields for this call only. Credentials stay hidden."
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "dot_react",
+      "description": "Add or remove an emoji reaction on a Dot room message.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "message_id": {
+            "type": "string"
+          },
+          "reaction": {
+            "type": "string"
+          },
+          "remove": {
+            "type": "boolean"
+          },
+          "dot": {
+            "type": "string",
+            "description": "Dot display name or id. Defaults to the primary Dot."
+          },
+          "attachment_id": {
+            "type": "string"
+          },
+          "attachment_part_id": {
+            "type": "string"
+          },
+          "profile": {
+            "type": "string",
+            "description": "Optional cg_profile name (only allowed when server started with --allow-cross-profile)."
+          },
+          "include_personal": {
+            "type": "boolean",
+            "default": false,
+            "description": "Include personal account and contact fields for this call only. Credentials stay hidden."
+          }
+        },
+        "required": [
+          "message_id",
+          "reaction"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "dot_mark_read",
+      "description": "Mark a Dot room read up to an ISO-8601 UTC timestamp.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "dot": {
+            "type": "string",
+            "description": "Dot display name or id. Defaults to the primary Dot."
+          },
+          "last_read_at": {
+            "type": "string"
+          },
+          "profile": {
+            "type": "string",
+            "description": "Optional cg_profile name (only allowed when server started with --allow-cross-profile)."
+          },
+          "include_personal": {
+            "type": "boolean",
+            "default": false,
+            "description": "Include personal account and contact fields for this call only. Credentials stay hidden."
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "dot_upload_file",
+      "description": "Upload a local file (within server allowed root) to a Dot room.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "dot": {
+            "type": "string",
+            "description": "Dot display name or id. Defaults to the primary Dot."
+          },
+          "profile": {
+            "type": "string",
+            "description": "Optional cg_profile name (only allowed when server started with --allow-cross-profile)."
+          },
+          "include_personal": {
+            "type": "boolean",
+            "default": false,
+            "description": "Include personal account and contact fields for this call only. Credentials stay hidden."
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "dot_download_file",
+      "description": "Download a file attachment from a Dot room into the server allowed root.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "file_id": {
+            "type": "string"
+          },
+          "dest_path": {
+            "type": "string"
+          },
+          "max_bytes": {
+            "type": "integer"
+          },
+          "dot": {
+            "type": "string",
+            "description": "Dot display name or id. Defaults to the primary Dot."
+          },
+          "profile": {
+            "type": "string",
+            "description": "Optional cg_profile name (only allowed when server started with --allow-cross-profile)."
+          },
+          "include_personal": {
+            "type": "boolean",
+            "default": false,
+            "description": "Include personal account and contact fields for this call only. Credentials stay hidden."
+          }
+        },
+        "required": [
+          "file_id",
+          "dest_path"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "dot_elicitation_get",
+      "description": "Inspect an interactive card or elicitation on a Dot message.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "message_id": {
+            "type": "string"
+          },
+          "dot": {
+            "type": "string",
+            "description": "Dot display name or id. Defaults to the primary Dot."
+          },
+          "profile": {
+            "type": "string",
+            "description": "Optional cg_profile name (only allowed when server started with --allow-cross-profile)."
+          },
+          "include_personal": {
+            "type": "boolean",
+            "default": false,
+            "description": "Include personal account and contact fields for this call only. Credentials stay hidden."
+          }
+        },
+        "required": [
+          "message_id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "dot_elicitation_respond",
+      "description": "Submit an approval or form response to a Dot elicitation.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "message_id": {
+            "type": "string"
+          },
+          "response": {
+            "type": "object"
+          },
+          "dot": {
+            "type": "string",
+            "description": "Dot display name or id. Defaults to the primary Dot."
+          },
+          "profile": {
+            "type": "string",
+            "description": "Optional cg_profile name (only allowed when server started with --allow-cross-profile)."
+          },
+          "include_personal": {
+            "type": "boolean",
+            "default": false,
+            "description": "Include personal account and contact fields for this call only. Credentials stay hidden."
+          }
+        },
+        "required": [
+          "message_id",
+          "response"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "dot_threads",
+      "description": "List Codex threads owned by a Dot, look up a Dot by thread_id, or fetch its root thread.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "dot": {
+            "type": "string",
+            "description": "Dot display name or id. Defaults to the primary Dot."
+          },
+          "thread_id": {
+            "type": "string"
+          },
+          "root_only": {
+            "type": "boolean"
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "cursor": {
+            "type": "string"
+          },
+          "include_hidden": {
+            "type": "boolean"
+          },
+          "profile": {
+            "type": "string",
+            "description": "Optional cg_profile name (only allowed when server started with --allow-cross-profile)."
+          },
+          "include_personal": {
+            "type": "boolean",
+            "default": false,
+            "description": "Include personal account and contact fields for this call only. Credentials stay hidden."
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "dot_start_thread",
+      "description": "Start a new thread owned by a Dot.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "dot": {
+            "type": "string",
+            "description": "Dot display name or id. Defaults to the primary Dot."
+          },
+          "body": {
+            "type": "object"
+          },
+          "profile": {
+            "type": "string",
+            "description": "Optional cg_profile name (only allowed when server started with --allow-cross-profile)."
+          },
+          "include_personal": {
+            "type": "boolean",
+            "default": false,
+            "description": "Include personal account and contact fields for this call only. Credentials stay hidden."
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "dot_computers",
+      "description": "List local and shareable computers linked to a Dot.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "dot": {
+            "type": "string",
+            "description": "Dot display name or id. Defaults to the primary Dot."
+          },
+          "include_cloud": {
+            "type": "boolean"
+          },
+          "include_shareable_computers": {
+            "type": "boolean"
+          },
+          "profile": {
+            "type": "string",
+            "description": "Optional cg_profile name (only allowed when server started with --allow-cross-profile)."
+          },
+          "include_personal": {
+            "type": "boolean",
+            "default": false,
+            "description": "Include personal account and contact fields for this call only. Credentials stay hidden."
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "dot_computer_action",
+      "description": "Connect, replace or disconnect one of a Dot's computers.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "environment_id": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "connect",
+              "connect-and-replace",
+              "disconnect"
+            ]
+          },
+          "dot": {
+            "type": "string",
+            "description": "Dot display name or id. Defaults to the primary Dot."
+          },
+          "profile": {
+            "type": "string",
+            "description": "Optional cg_profile name (only allowed when server started with --allow-cross-profile)."
+          },
+          "include_personal": {
+            "type": "boolean",
+            "default": false,
+            "description": "Include personal account and contact fields for this call only. Credentials stay hidden."
+          }
+        },
+        "required": [
+          "environment_id",
+          "action"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "dot_environment_status",
+      "description": "Read the cloud/local runtime environment status for a Dot.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "dot": {
+            "type": "string",
+            "description": "Dot display name or id. Defaults to the primary Dot."
+          },
+          "profile": {
+            "type": "string",
+            "description": "Optional cg_profile name (only allowed when server started with --allow-cross-profile)."
+          },
+          "include_personal": {
+            "type": "boolean",
+            "default": false,
+            "description": "Include personal account and contact fields for this call only. Credentials stay hidden."
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "dot_environment_action",
+      "description": "Wake or recreate a Dot environment.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "wake",
+              "recreate"
+            ]
+          },
+          "dot": {
+            "type": "string",
+            "description": "Dot display name or id. Defaults to the primary Dot."
+          },
+          "profile": {
+            "type": "string",
+            "description": "Optional cg_profile name (only allowed when server started with --allow-cross-profile)."
+          },
+          "include_personal": {
+            "type": "boolean",
+            "default": false,
+            "description": "Include personal account and contact fields for this call only. Credentials stay hidden."
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "dot_runtime_action",
+      "description": "Pause or resume a Dot runtime.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "pause",
+              "resume"
+            ]
+          },
+          "dot": {
+            "type": "string",
+            "description": "Dot display name or id. Defaults to the primary Dot."
+          },
+          "profile": {
+            "type": "string",
+            "description": "Optional cg_profile name (only allowed when server started with --allow-cross-profile)."
+          },
+          "include_personal": {
+            "type": "boolean",
+            "default": false,
+            "description": "Include personal account and contact fields for this call only. Credentials stay hidden."
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "dot_automations",
+      "description": "List automations configured on a Dot.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "dot": {
+            "type": "string",
+            "description": "Dot display name or id. Defaults to the primary Dot."
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "cursor": {
+            "type": "string"
+          },
+          "profile": {
+            "type": "string",
+            "description": "Optional cg_profile name (only allowed when server started with --allow-cross-profile)."
+          },
+          "include_personal": {
+            "type": "boolean",
+            "default": false,
+            "description": "Include personal account and contact fields for this call only. Credentials stay hidden."
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "dot_automation_action",
+      "description": "Update status or remove a Dot automation.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "set_status",
+              "remove"
+            ]
+          },
+          "payload": {
+            "type": "object",
+            "description": "For remove, pass id from dot_automations. For set_status, pass id and status. Check any field details in the error."
+          },
+          "dot": {
+            "type": "string",
+            "description": "Dot display name or id. Defaults to the primary Dot."
+          },
+          "profile": {
+            "type": "string",
+            "description": "Optional cg_profile name (only allowed when server started with --allow-cross-profile)."
+          },
+          "include_personal": {
+            "type": "boolean",
+            "default": false,
+            "description": "Include personal account and contact fields for this call only. Credentials stay hidden."
+          }
+        },
+        "required": [
+          "action",
+          "payload"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "dot_activity",
+      "description": "List Dot activity topics or items inside a specific topic.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "dot": {
+            "type": "string",
+            "description": "Dot display name or id. Defaults to the primary Dot."
+          },
+          "topic_id": {
+            "type": "string"
+          },
+          "profile": {
+            "type": "string",
+            "description": "Optional cg_profile name (only allowed when server started with --allow-cross-profile)."
+          },
+          "include_personal": {
+            "type": "boolean",
+            "default": false,
+            "description": "Include personal account and contact fields for this call only. Credentials stay hidden."
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "dot_plugins",
+      "description": "List installed plugins visible to this profile's sign-in.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "dot": {
+            "type": "string",
+            "description": "Validate this Dot without filtering the list."
+          },
+          "profile": {
+            "type": "string",
+            "description": "Optional cg_profile name (only allowed when server started with --allow-cross-profile)."
+          },
+          "include_personal": {
+            "type": "boolean",
+            "default": false,
+            "description": "Include personal account and contact fields for this call only. Credentials stay hidden."
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "dot_usage",
+      "description": "Read ChatGPT/Codex usage quota from /wham/usage with optional history and breakdowns.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "include_credits": {
+            "type": "boolean"
+          },
+          "include_history": {
+            "type": "boolean"
+          },
+          "include_breakdown": {
+            "type": "boolean"
+          },
+          "profile": {
+            "type": "string",
+            "description": "Optional cg_profile name (only allowed when server started with --allow-cross-profile)."
+          },
+          "include_personal": {
+            "type": "boolean",
+            "default": false,
+            "description": "Include personal account and contact fields for this call only. Credentials stay hidden."
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "dot_models",
+      "description": "List Codex Cloud models merged with /wham/models context windows and supported efforts.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "include_hidden": {
+            "type": "boolean"
+          },
+          "profile": {
+            "type": "string",
+            "description": "Optional cg_profile name (only allowed when server started with --allow-cross-profile)."
+          },
+          "include_personal": {
+            "type": "boolean",
+            "default": false,
+            "description": "Include personal account and contact fields for this call only. Credentials stay hidden."
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "dot_delegate",
+      "description": "Delegate to the persistent Dot room (default) or an isolated subagent (Codex credit opt-in).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "task": {
+            "type": "string",
+            "minLength": 1
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "ephemeral": {
+            "type": "boolean"
+          },
+          "queue_timeout": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 120
+          },
+          "dot": {
+            "type": "string",
+            "description": "Dot display name or id. Defaults to the primary Dot."
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "room",
+              "subagent"
+            ],
+            "default": "room"
+          },
+          "wait": {
+            "type": "boolean",
+            "default": true
+          },
+          "model": {
+            "type": "string"
+          },
+          "effort": {
+            "type": "string"
+          },
+          "context_window": {
+            "oneOf": [
+              {
+                "type": "integer",
+                "minimum": 32000,
+                "x-catalog": "context_window"
+              },
+              {
+                "const": "default"
+              }
+            ],
+            "description": "Tokens; the upper bound is the catalog's largest window (see dot_models)."
+          },
+          "service_tier": {
+            "type": "string"
+          },
+          "timeout": {
+            "type": "number"
+          },
+          "profile": {
+            "type": "string",
+            "description": "Optional cg_profile name (only allowed when server started with --allow-cross-profile)."
+          },
+          "include_personal": {
+            "type": "boolean",
+            "default": false,
+            "description": "Include personal account and contact fields for this call only. Credentials stay hidden."
+          }
+        },
+        "required": [
+          "task"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "dot_delegate_status",
+      "description": "Poll or wait for the status of an active or completed delegation.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "wait": {
+            "type": "boolean",
+            "default": false
+          },
+          "timeout": {
+            "type": "number"
+          },
+          "profile": {
+            "type": "string",
+            "description": "Optional cg_profile name (only allowed when server started with --allow-cross-profile)."
+          },
+          "include_personal": {
+            "type": "boolean",
+            "default": false,
+            "description": "Include personal account and contact fields for this call only. Credentials stay hidden."
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "dot_delegate_wait_any",
+      "description": "Poll in input order by default. Wait up to 120 seconds. Repeat with remaining IDs for more answers.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "minItems": 1,
+            "maxItems": 32
+          },
+          "timeout": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 120,
+            "default": 0
+          },
+          "profile": {
+            "type": "string",
+            "description": "Optional cg_profile name (only allowed when server started with --allow-cross-profile)."
+          },
+          "include_personal": {
+            "type": "boolean",
+            "default": false,
+            "description": "Include personal account and contact fields for this call only. Credentials stay hidden."
+          }
+        },
+        "required": [
+          "ids"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "dot_delegate_cancel",
+      "description": "Cancel an active delegation and interrupt its backend turn.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "profile": {
+            "type": "string",
+            "description": "Optional cg_profile name (only allowed when server started with --allow-cross-profile)."
+          },
+          "include_personal": {
+            "type": "boolean",
+            "default": false,
+            "description": "Include personal account and contact fields for this call only. Credentials stay hidden."
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "dot_project_run",
+      "description": "Run a project in a shared Dot room or a subagent session.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "workspace": {
+            "type": "string",
+            "enum": [
+              "off",
+              "read",
+              "write"
+            ],
+            "default": "off",
+            "description": "Local callbacks require ephemeral subagent turns with fallback and cross-profile access off. Fanout uses one mode for all tasks, each requiring ephemeral=true."
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "plane": {
+            "type": "string",
+            "enum": [
+              "room",
+              "subagent"
+            ],
+            "default": "room",
+            "description": "room uses Dot credits by default. subagent requires Codex credit opt-in."
+          },
+          "dot": {
+            "type": "string",
+            "description": "Dot display name or id. Defaults to the primary Dot."
+          },
+          "model": {
+            "type": "string"
+          },
+          "effort": {
+            "type": "string"
+          },
+          "service_tier": {
+            "type": "string"
+          },
+          "context_window": {
+            "oneOf": [
+              {
+                "type": "integer",
+                "minimum": 32000,
+                "x-catalog": "context_window"
+              },
+              {
+                "const": "default"
+              }
+            ],
+            "description": "Tokens; the upper bound is the catalog's largest window (see dot_models)."
+          },
+          "ephemeral": {
+            "type": "boolean"
+          },
+          "fallback_plane": {
+            "type": "string",
+            "enum": [
+              "none",
+              "room"
+            ]
+          },
+          "allow_cross_profile": {
+            "type": "boolean"
+          },
+          "timeout": {
+            "type": "number"
+          },
+          "profile": {
+            "type": "string",
+            "description": "Optional cg_profile name (only allowed when server started with --allow-cross-profile)."
+          },
+          "include_personal": {
+            "type": "boolean",
+            "default": false,
+            "description": "Include personal account and contact fields for this call only. Credentials stay hidden."
+          }
+        },
+        "required": [
+          "project_id",
+          "prompt"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "dot_project_fanout",
+      "description": "Execute turns across multiple projects in parallel.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "workspace": {
+            "type": "string",
+            "enum": [
+              "off",
+              "read",
+              "write"
+            ],
+            "default": "off",
+            "description": "Local callbacks require ephemeral subagent turns with fallback and cross-profile access off. Fanout uses one mode for all tasks, each requiring ephemeral=true."
+          },
+          "tasks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "project_id",
+                "prompt"
+              ],
+              "properties": {
+                "project_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "prompt": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "plane": {
+                  "type": "string",
+                  "enum": [
+                    "room",
+                    "subagent"
+                  ]
+                },
+                "dot": {
+                  "type": "string"
+                },
+                "model": {
+                  "type": "string"
+                },
+                "effort": {
+                  "type": "string",
+                  "x-catalog": "effort",
+                  "description": "A reasoning effort the catalog offers."
+                },
+                "service_tier": {
+                  "type": "string"
+                },
+                "context_window": {
+                  "oneOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 32000,
+                      "x-catalog": "context_window"
+                    },
+                    {
+                      "const": "default"
+                    }
+                  ],
+                  "description": "Tokens; the upper bound is the catalog's largest window (see dot_models)."
+                },
+                "model_context_window": {
+                  "oneOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 32000,
+                      "x-catalog": "context_window"
+                    },
+                    {
+                      "const": "default"
+                    }
+                  ],
+                  "description": "Tokens; the upper bound is the catalog's largest window (see dot_models)."
+                },
+                "ephemeral": {
+                  "type": "boolean",
+                  "default": false
+                },
+                "fallback_plane": {
+                  "type": "string",
+                  "enum": [
+                    "none",
+                    "room"
+                  ]
+                },
+                "timeout": {
+                  "type": "number",
+                  "minimum": 1,
+                  "maximum": 600
+                }
+              }
+            },
+            "minItems": 1,
+            "maxItems": 32
+          },
+          "max_workers": {
+            "type": "integer"
+          },
+          "plane": {
+            "type": "string",
+            "enum": [
+              "room",
+              "subagent"
+            ],
+            "default": "room",
+            "description": "room uses Dot credits by default. subagent requires Codex credit opt-in."
+          },
+          "model": {
+            "type": "string"
+          },
+          "effort": {
+            "type": "string"
+          },
+          "fallback_plane": {
+            "type": "string",
+            "enum": [
+              "none",
+              "room"
+            ]
+          },
+          "allow_cross_profile": {
+            "type": "boolean"
+          },
+          "timeout": {
+            "type": "number"
+          },
+          "profile": {
+            "type": "string",
+            "description": "Optional cg_profile name (only allowed when server started with --allow-cross-profile)."
+          },
+          "include_personal": {
+            "type": "boolean",
+            "default": false,
+            "description": "Include personal account and contact fields for this call only. Credentials stay hidden."
+          }
+        },
+        "required": [
+          "tasks"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "dot_project_list",
+      "description": "List registered persistent project sessions for the active profile.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "profile": {
+            "type": "string",
+            "description": "Optional cg_profile name (only allowed when server started with --allow-cross-profile)."
+          },
+          "include_personal": {
+            "type": "boolean",
+            "default": false,
+            "description": "Include personal account and contact fields for this call only. Credentials stay hidden."
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "dot_project_status",
+      "description": "Inspect one project session and its aggregated local token analytics.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "project_id": {
+            "type": "string"
+          },
+          "profile": {
+            "type": "string",
+            "description": "Optional cg_profile name (only allowed when server started with --allow-cross-profile)."
+          },
+          "include_personal": {
+            "type": "boolean",
+            "default": false,
+            "description": "Include personal account and contact fields for this call only. Credentials stay hidden."
+          }
+        },
+        "required": [
+          "project_id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "dot_project_reset",
+      "description": "Reset a project session, optionally archiving its remote cloud thread.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "project_id": {
+            "type": "string"
+          },
+          "archive_remote": {
+            "type": "boolean"
+          },
+          "profile": {
+            "type": "string",
+            "description": "Optional cg_profile name (only allowed when server started with --allow-cross-profile)."
+          },
+          "include_personal": {
+            "type": "boolean",
+            "default": false,
+            "description": "Include personal account and contact fields for this call only. Credentials stay hidden."
+          }
+        },
+        "required": [
+          "project_id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "dot_project_archive",
+      "description": "Archive a project session and its remote cloud thread.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "project_id": {
+            "type": "string"
+          },
+          "remove": {
+            "type": "boolean"
+          },
+          "profile": {
+            "type": "string",
+            "description": "Optional cg_profile name (only allowed when server started with --allow-cross-profile)."
+          },
+          "include_personal": {
+            "type": "boolean",
+            "default": false,
+            "description": "Include personal account and contact fields for this call only. Credentials stay hidden."
+          }
+        },
+        "required": [
+          "project_id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "dot_analytics",
+      "description": "Summarize zero-PII local token, cache, context, latency, and quota analytics.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "since": {
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "group_by": {
+            "type": "string",
+            "enum": [
+              "model",
+              "project",
+              "profile",
+              "plane",
+              "effort",
+              "day",
+              "host",
+              "account",
+              "pool",
+              "surface"
+            ]
+          },
+          "include_history": {
+            "type": "boolean"
+          },
+          "include_breakdown": {
+            "type": "boolean"
+          },
+          "profile": {
+            "type": "string",
+            "description": "Optional cg_profile name (only allowed when server started with --allow-cross-profile)."
+          },
+          "include_personal": {
+            "type": "boolean",
+            "default": false,
+            "description": "Include personal account and contact fields for this call only. Credentials stay hidden."
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "dot_quota",
+      "description": "Show reported Codex credit windows from backend-api usage, ASB or response headers, and locally observed Dot worker and room signals for this profile. Member or workspace scope is not measured.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "include_history": {
+            "type": "boolean"
+          },
+          "include_breakdown": {
+            "type": "boolean"
+          },
+          "include_flags": {
+            "type": "boolean"
+          },
+          "profile": {
+            "type": "string",
+            "description": "Optional cg_profile name (only allowed when server started with --allow-cross-profile)."
+          },
+          "include_personal": {
+            "type": "boolean",
+            "default": false,
+            "description": "Include personal account and contact fields for this call only. Credentials stay hidden."
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "dot_exec_agents",
+      "description": "Summarize Plane 3 local exec-server agent threads, running commands, and file/HTTP activity.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "days": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 30
+          },
+          "profile": {
+            "type": "string",
+            "description": "Optional cg_profile name (only allowed when server started with --allow-cross-profile)."
+          },
+          "include_personal": {
+            "type": "boolean",
+            "default": false,
+            "description": "Include personal account and contact fields for this call only. Credentials stay hidden."
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "dot_exec_activity",
+      "description": "Inspect recent Plane 3 exec-server commands, file operations, and exits for one thread_id.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "thread_id": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500
+          },
+          "days": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 30
+          },
+          "profile": {
+            "type": "string",
+            "description": "Optional cg_profile name (only allowed when server started with --allow-cross-profile)."
+          },
+          "include_personal": {
+            "type": "boolean",
+            "default": false,
+            "description": "Include personal account and contact fields for this call only. Credentials stay hidden."
+          }
+        },
+        "required": [
+          "thread_id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "dot_exec_command_output",
+      "description": "Read bounded redacted stdout/stderr and exit code for one Plane 3 exec-server tool_call_id.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tool_call_id": {
+            "type": "string"
+          },
+          "days": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 30
+          },
+          "max_chars": {
+            "type": "integer",
+            "minimum": 256,
+            "maximum": 262144
+          },
+          "profile": {
+            "type": "string",
+            "description": "Optional cg_profile name (only allowed when server started with --allow-cross-profile)."
+          },
+          "include_personal": {
+            "type": "boolean",
+            "default": false,
+            "description": "Include personal account and contact fields for this call only. Credentials stay hidden."
+          }
+        },
+        "required": [
+          "tool_call_id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "dot_exec_kill",
+      "description": "Find and optionally tree-terminate local exec-server child processes tagged with CODEX_THREAD_ID.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "thread_id": {
+            "type": "string"
+          },
+          "tool_call_id": {
+            "type": "string"
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "profile": {
+            "type": "string",
+            "description": "Optional cg_profile name (only allowed when server started with --allow-cross-profile)."
+          },
+          "include_personal": {
+            "type": "boolean",
+            "default": false,
+            "description": "Include personal account and contact fields for this call only. Credentials stay hidden."
+          }
+        },
+        "required": [
+          "thread_id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "env_start",
+      "description": "Start a lease without a model turn (fork, or draft=true). Container quota usage is unmeasured. Pass its handle as worker to env_* calls and env_stop.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "draft": {
+            "type": "boolean",
+            "description": "Use a separate draft slot on a configuration you own. Stop it with env_stop."
+          },
+          "adopt_worker": {
+            "type": "string",
+            "pattern": "^env-[a-f0-9]{32}$",
+            "description": "Local stdio only. Take over a CLI opt-in or a lease after its stdio process exits."
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "env_stop",
+      "description": "Archive or discard a standalone environment and verify termination.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "worker": {
+            "type": "string",
+            "pattern": "^env-[a-f0-9]{32}$",
+            "description": "Lease handle from env_start."
+          }
+        },
+        "required": [
+          "worker"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "env_exec",
+      "description": "Run one command (argv) directly in a cloud environment, with no agent. Returns exit_code, stdout and stderr (capped). Targets a managed worker's container or, with target=dot-workspace, the Dot's workspace.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "worker": {
+            "type": "string",
+            "description": "Lease handle from env_start or a container Dot worker's name, key or key-hash prefix."
+          },
+          "target": {
+            "type": "string",
+            "enum": [
+              "dot-workspace",
+              "pc"
+            ],
+            "description": "dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only; exec, read and write on the PC through the cloud relay would bypass the desktop guard and the Plane 3 recorder, so they are refused."
+          },
+          "argv": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          },
+          "cwd": {
+            "type": "string",
+            "description": "Absolute directory (worker default /workspace)."
+          },
+          "timeout_ms": {
+            "type": "integer",
+            "minimum": 1000,
+            "maximum": 600000,
+            "default": 60000
+          },
+          "output_bytes_cap": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 8388608,
+            "description": "Bytes returned (default 65536)."
+          }
+        },
+        "required": [
+          "argv"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "env_read",
+      "description": "Read one file from a cloud environment: UTF-8 text, or base64 for binary data (capped).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "worker": {
+            "type": "string",
+            "description": "Lease handle from env_start or a container Dot worker's name, key or key-hash prefix."
+          },
+          "target": {
+            "type": "string",
+            "enum": [
+              "dot-workspace",
+              "pc"
+            ],
+            "description": "dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only; exec, read and write on the PC through the cloud relay would bypass the desktop guard and the Plane 3 recorder, so they are refused."
+          },
+          "path": {
+            "type": "string"
+          },
+          "output_bytes_cap": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 8388608,
+            "description": "Bytes returned (default 65536)."
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "env_write",
+      "description": "Write one file in a cloud environment (text or data_base64). Written through a partial file, verified by sha256, then renamed into place.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "worker": {
+            "type": "string",
+            "description": "Lease handle from env_start or a container Dot worker's name, key or key-hash prefix."
+          },
+          "target": {
+            "type": "string",
+            "enum": [
+              "dot-workspace",
+              "pc"
+            ],
+            "description": "dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only; exec, read and write on the PC through the cloud relay would bypass the desktop guard and the Plane 3 recorder, so they are refused."
+          },
+          "path": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "data_base64": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "env_status",
+      "description": "Status, phase, shell and working directory of a cloud environment (also target=pc).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "worker": {
+            "type": "string",
+            "description": "Lease handle from env_start or a container Dot worker's name, key or key-hash prefix."
+          },
+          "target": {
+            "type": "string",
+            "enum": [
+              "dot-workspace",
+              "pc"
+            ],
+            "description": "dot-workspace: the Dot's own cloud workspace (explicit opt-in). pc: status only; exec, read and write on the PC through the cloud relay would bypass the desktop guard and the Plane 3 recorder, so they are refused."
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "dot_delegate_list",
+      "description": "List this profile's recent background or saved delegations.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "profile": {
+            "type": "string",
+            "description": "Optional cg_profile name (only allowed when server started with --allow-cross-profile)."
+          },
+          "include_personal": {
+            "type": "boolean",
+            "default": false,
+            "description": "Include personal account and contact fields for this call only. Credentials stay hidden."
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "agent_spawn",
+      "description": "Start name+prompt/assignments: <first assignment>-batch. Dot credits; opt-in Codex workers. 4/spawn, 8 running/session, 2 forking/profile. Lost reply? Reuse request_key",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+          },
+          "expected_generation_id": {
+            "type": "string"
+          },
+          "force": {
+            "type": "boolean"
+          },
+          "request_key": {
+            "type": "string"
+          },
+          "queue_timeout_s": {
+            "type": "number",
+            "minimum": 1,
+            "maximum": 1800
+          },
+          "root_index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "expect_input": {
+            "type": "boolean"
+          },
+          "backend": {
+            "enum": [
+              "dots",
+              "codex"
+            ],
+            "default": "dots"
+          },
+          "assignments": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 4,
+            "items": {
+              "type": "object",
+              "required": [
+                "name",
+                "prompt"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "name": {
+                  "$ref": "#/properties/name"
+                },
+                "prompt": {
+                  "type": "string"
+                },
+                "expect_input": {
+                  "type": "boolean"
+                },
+                "ephemeral": {
+                  "type": "boolean",
+                  "default": true
+                },
+                "model": {
+                  "type": "string"
+                },
+                "effort": {
+                  "type": "string"
+                },
+                "context_window": {
+                  "oneOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 56000
+                    },
+                    {
+                      "const": "default"
+                    }
+                  ]
+                },
+                "files": {
+                  "$ref": "#/properties/files"
+                }
+              }
+            }
+          },
+          "files": {
+            "type": "array",
+            "maxItems": 32,
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string"
+                    },
+                    "content": {
+                      "type": "string"
+                    },
+                    "data_base64": {
+                      "type": "string"
+                    },
+                    "mimeType": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "type": "string"
+                    },
+                    "resource": {
+                      "type": "object"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              ]
+            }
+          },
+          "outputs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "maxItems": 32
+          },
+          "require_fresh": {
+            "type": "boolean"
+          },
+          "ephemeral": {
+            "type": "boolean",
+            "default": true
+          },
+          "workspace": {
+            "enum": [
+              "off",
+              "read",
+              "write"
+            ],
+            "default": "off"
+          },
+          "workspace_root": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "effort": {
+            "type": "string"
+          },
+          "context_window": {
+            "oneOf": [
+              {
+                "type": "integer",
+                "minimum": 56000
+              },
+              {
+                "const": "default"
+              }
+            ]
+          },
+          "service_tier": {
+            "type": "string"
+          },
+          "timeout_s": {
+            "type": "number",
+            "minimum": 1,
+            "maximum": 1800,
+            "description": "Post-admission model seconds"
+          },
+          "environment": {
+            "enum": [
+              "none",
+              "managed"
+            ],
+            "default": "none"
+          },
+          "allow_writes": {
+            "type": "boolean"
+          },
+          "network": {
+            "type": "boolean"
+          },
+          "tailnet": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "agent_send",
+      "description": "Send a batch turn [request_key]",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+          },
+          "expected_generation_id": {
+            "type": "string"
+          },
+          "force": {
+            "type": "boolean"
+          },
+          "request_key": {
+            "type": "string"
+          },
+          "queue_timeout_s": {
+            "type": "number",
+            "minimum": 1,
+            "maximum": 1800
+          },
+          "root_index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "message": {
+            "type": "string"
+          },
+          "require_fresh": {
+            "type": "boolean"
+          },
+          "interrupt": {
+            "type": "boolean"
+          },
+          "steer": {
+            "type": "boolean"
+          },
+          "files": {
+            "type": "array",
+            "maxItems": 32,
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string"
+                    },
+                    "content": {
+                      "type": "string"
+                    },
+                    "data_base64": {
+                      "type": "string"
+                    },
+                    "mimeType": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "type": "string"
+                    },
+                    "resource": {
+                      "type": "object"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              ]
+            }
+          },
+          "outputs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "maxItems": 32
+          },
+          "timeout_s": {
+            "type": "number",
+            "minimum": 1,
+            "maximum": 1800,
+            "description": "Post-admission model seconds"
+          }
+        },
+        "required": [
+          "name",
+          "message"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "agent_list",
+      "description": "List workers & unread turns",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "expected_generation_id": {
+            "type": "string"
+          },
+          "compact": {
+            "type": "boolean"
+          },
+          "mine": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "generation_id": {
+            "type": "string"
+          },
+          "current": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "agent_wait",
+      "description": "Read pending text pages. UTF-8 total_bytes",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "expected_generation_id": {
+            "type": "string"
+          },
+          "names": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+            },
+            "minItems": 1,
+            "maxItems": 32
+          },
+          "timeout": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 30,
+            "default": 30
+          },
+          "all": {
+            "type": "boolean"
+          },
+          "activity": {
+            "type": "boolean"
+          },
+          "mine": {
+            "type": "boolean"
+          },
+          "cursor": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "include_text": {
+            "type": "boolean",
+            "default": true
+          },
+          "verbose": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    },
+    {
+      "name": "agent_result",
+      "description": "Read batch/member turn. last_completed=finished last_successful all ack=delivery. Save full_answer/page_only. eof/hashes",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+          },
+          "expected_generation_id": {
+            "type": "string"
+          },
+          "expected_completion_id": {
+            "type": "string"
+          },
+          "expected_files": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          },
+          "expected_sha256": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "allow_partial": {
+            "type": "boolean"
+          },
+          "last_completed": {
+            "type": "boolean"
+          },
+          "last_successful": {
+            "type": "boolean"
+          },
+          "ack": {
+            "type": "boolean"
+          },
+          "all": {
+            "type": "boolean"
+          },
+          "turn": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "member_turn": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "save_to": {
+            "type": "string"
+          },
+          "root_index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "extract_files": {
+            "type": "boolean"
+          },
+          "export_artifacts": {
+            "type": "boolean"
+          },
+          "unpublished_only": {
+            "type": "boolean"
+          },
+          "snapshot": {
+            "type": "boolean"
+          },
+          "inline_artifacts": {
+            "type": "boolean"
+          },
+          "require_fresh": {
+            "type": "boolean"
+          },
+          "strip_prefix": {
+            "type": "string"
+          },
+          "dest": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Relative."
+          },
+          "overwrite": {
+            "type": "boolean"
+          },
+          "verbose": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "agent_adopt",
+      "description": "Take ownership of an orphan",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+          },
+          "expected_generation_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "agent_close",
+      "description": "Close by name to archive",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+          },
+          "expected_generation_id": {
+            "type": "string"
+          },
+          "clear_fork_cleanup": {
+            "type": "boolean"
+          },
+          "release_rejected": {
+            "type": "boolean"
+          },
+          "discard_unread": {
+            "type": "boolean"
+          },
+          "abandon": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": true
+      }
+    },
+    {
+      "name": "agent_capabilities",
+      "description": "List roots & models (refresh=true)",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "refresh": {
+            "type": "boolean"
+          },
+          "slot_only": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      }
+    }
+  ]
+}

@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from conftest import pe_header
 
 from dot_bridge import acceptance, cli, fleet, hosts, usage_report
 from dot_bridge.analytics import AnalyticsLedger
@@ -275,7 +276,7 @@ def test_live_refusal(tmp_path, monkeypatch):
 
 def test_wire_discovery(tmp_path, monkeypatch):
     binary = tmp_path / "claude.exe"
-    binary.touch()
+    binary.write_bytes(pe_header())
     monkeypatch.setattr(hosts.shutil, "which", lambda n: None)
     monkeypatch.setattr(hosts, "claude_desktop_cli", lambda: str(binary))
     monkeypatch.setattr(acceptance, "cli_codex", lambda: None)
@@ -294,7 +295,7 @@ def test_first_refusal(tmp_path, monkeypatch):
     import httpx
 
     binary = tmp_path / "fake claude.exe"
-    binary.touch()
+    binary.write_bytes(pe_header())
     monkeypatch.setattr(acceptance, "_wire_binary", lambda c: (binary, "desktop") if c == "claude-code" else None)
     run = subprocess.run
 

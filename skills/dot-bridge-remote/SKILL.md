@@ -2,24 +2,24 @@
 name: dot-bridge-remote
 description: "Install, update or distribute the bridge. Connect Codex or Claude Code, wire a provider or remote HTTP MCP tunnel and verify client copies."
 ---
-<!-- bridge-sha256: PinnedSha256=bd845dc1d8da3ed49c3767ab71b48d5f1134a2a3e96b1e52a6d8101ce34f5b0e -->
+<!-- bridge-sha256: PinnedSha256=3cd56afa6a4aaf46e6cfa756a77cc8e533737c78dd0146683b1c6063dd4cbb15 -->
 
 # dot-bridge-remote
 
 Skip these skills for ordinary local work.
-Use dot-bridge for agent_spawn. Choose dot-bridge-operator for gateways. Choose dot-bridge-cloud for containers. Use dot-bridge-remote for remote setup. Choose cg-profile for Windows profiles.
+Use dot-bridge for agent_spawn. Choose dot-bridge-operator for gateways. Choose dot-bridge-cloud for leases, configurations and the tailnet. Use dot-bridge-remote for remote setup. Choose cg-profile for Windows profiles.
 
-Before delegation, check tools/list and agent_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. Workers use their own shell.
+Before delegation, check tools/list and agent_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. A Dot worker with a container uses its shell.
 
-Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.16#subdirectory=scripts/dot_bridge"`. Preview the upgrade and repairs with `dot_bridge update --dry-run`. Run `dot_bridge update` to upgrade and repair managed profiles. This includes Codex and Claude profiles. Forwarding PATH wrappers identify their launcher with `version --json`.
+Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.18#subdirectory=scripts/dot_bridge"`. Preview the upgrade and repairs with `dot_bridge update --dry-run`. Run `dot_bridge update` to upgrade and repair managed profiles. This includes Codex and Claude profiles. Forwarding PATH wrappers identify their launcher with `version --json`.
 
-Older Windows installs upgrade with the release's `install.ps1 -Ref dot-bridge-v0.1.16`. For a checkout, start at the ToolKit root. Run `uv tool install --python 3.13 ./scripts/dot_bridge`.
+Older Windows installs upgrade with the release's `install.ps1 -Ref dot-bridge-v0.1.18`. For a checkout, start at the ToolKit root. Run `uv tool install --python 3.13 ./scripts/dot_bridge`.
 
 Upgrading from 0.1.15? Run `dot_bridge update` again for profile repairs. Register older custom Claude profiles again with `install-mcp`.
 
 On Windows, stop gateways and close Codex and Claude Code first. Close the programs named by a deferred update. Rerun it. `dot_bridge version --json` reports any mixed launchers during rollback.
 
-Failed forced installs can report `ModuleNotFoundError` or `Connection closed`. Close clients. Reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.16#subdirectory=scripts/dot_bridge"`.
+Failed forced installs can report `ModuleNotFoundError` or `Connection closed`. Close clients. Reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.18#subdirectory=scripts/dot_bridge"`.
 
 Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Run `dot_bridge post-install --dry-run` for each CLI home. Review the plan. Run `dot_bridge post-install`. Restart running gateways and affected clients.
 
@@ -34,7 +34,7 @@ dot_bridge needs Codex CLI 0.177.4 or newer. Check with `codex --version`. Packa
 
 Setup downloads Codex CLI 0.177.4 from GitHub (`openai/codex`). It verifies the SHA-256 digest. Windows uses `%LOCALAPPDATA%/DotBridge/tools/codex.exe`. Unix uses `~/.local/share/dot-bridge/tools/codex` by default. If you set `XDG_DATA_HOME`, Unix uses `$XDG_DATA_HOME/dot-bridge/tools/codex`.
 
-The default provider display name is "Dot Bridge". Monthly estimates use the API list price for the same tokens. Each measured prompt is priced at its context tier. `DOT_BRIDGE_PRICING_BASIS=base` restores the original Desktop rate basis. This estimate is for display only. Dot credits pay for Dot work. The estimate gives no remaining balance.
+The default provider display name is "Dot Bridge". Monthly estimates use the API list price for the same tokens. Each measured prompt is priced at its context tier. `DOT_BRIDGE_PRICING_BASIS=base` restores the original ChatGPT Desktop rate basis. This estimate is for display only. Dot credits pay for Dot work. The estimate gives no remaining balance.
 
 ## Distribution and host wiring
 
@@ -55,7 +55,7 @@ Detach the homes before `uv tool uninstall dot-bridge`.
 For Claude Code select the profile and user configuration folder. Project scope writes the project MCP file.
 The installer maps `--claude-config-dir ~/.claude` to `~/.claude.json` and preserves the existing tool set
 unless you specify `--tool-set`. Imported guidance stays in its source file.
-Local scope uses a project entry in the user configuration. Desktop Chat has no file skills.
+Local scope uses a project entry in the user configuration. Claude Desktop Chat has no file skills.
 
 Use `dot_bridge install-skill --target agents --dry-run` to inspect shared user skills.
 Check for local edits before replacement. Reconnect and compare tools/list.
@@ -130,7 +130,7 @@ Run `dot_bridge doctor --wire-test --json` for offline loopback checks in dispos
 Absent clients skip their suites. Check for `skipped` when neither is installed. Replays use inert functions.
 Check each case's kind, features, version and first refusal.
 
-Select the Dot provider for Desktop, Codex CLI and OpenAI checks. Verify the Dot-only gateway first.
+Select the Dot provider for ChatGPT Desktop, Codex CLI and OpenAI checks. Verify the Dot-only gateway first.
 Live MCP acceptance runs independently. Mixed checks can spend a Dot turn despite provider failures.
 To restore native Codex after finishing Dot work, run `dot_bridge use codex`.
 
@@ -201,7 +201,7 @@ dot_bridge post-install --dry-run
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--yes` | `optional` | `Accept private Codex CLI installation or cleanup and an offered cloud worker update (80 to 140 seconds).` |
+| `--yes` | `optional` | `Accept the private Codex CLI install or cleanup, and an offered worker configuration update (80 to 140 seconds).` |
 | `--dry-run` | `optional` | `Preview local setup only. Exit 11 if CLI installation needs confirmation.` |
 | `--uninstall` | `optional` | `Detach this command from the selected home.` |
 | `--force` | `optional` | `Back up and replace edited managed documents during setup.` |
@@ -220,7 +220,7 @@ dot_bridge mcp-probe --url http://127.0.0.1:18426/mcp --token-file FILE
 | --- | --- | --- |
 | `--url URL` | `required` | `url` |
 | `--token-file TOKEN_FILE` | `required` | `token file` |
-| `--spawn` | `optional` | `Run and close one real worker (spends credits).` |
+| `--spawn` | `optional` | `Run and close one real Dot worker. Spends Dot credits.` |
 | `--force` | `optional` | `Try one worker probe despite a recorded Dot limit.` |
 
 ### remote-mcp
@@ -233,7 +233,7 @@ dot_bridge remote-mcp operator@host
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `[TARGET]` | `optional, default tailnet-host` | `SSH destination [user@]host.` |
+| `[TARGET]` | `optional, default tailnet-host` | `SSH destination [user@]host (default tailnet-host).` |
 | `--port N` | `optional` | `Free loopback port (default: first available from 18441).` |
 | `--prepare` | `optional` | `Create or reuse the dedicated local token.` |
 
@@ -249,11 +249,11 @@ dot_bridge install-mcp --dry-run
 | --- | --- | --- |
 | `--target {codex,claude-code,claude-desktop}` | `optional, default codex` | `target` |
 | `--claude-config-dir CLAUDE_CONFIG_DIR` | `optional` | `Claude Code folder (CLAUDE_CONFIG_DIR).` |
-| `--claude-desktop-dir CLAUDE_DESKTOP_DIR` | `optional` | `Chat-tab folder opened by Desktop Edit Config (claude-desktop).` |
+| `--claude-desktop-dir CLAUDE_DESKTOP_DIR` | `optional` | `Chat-tab folder opened by Edit Config in Claude Desktop (claude-desktop).` |
 | `--scope {user,project,local}` | `optional, default user` | `Local scope requires the Claude CLI. Use --claude-cli PATH if needed.` |
 | `--claude-cli CLAUDE_CLI` | `optional` | `Claude CLI to run for claude-code (default: PATH, then the Claude desktop app's bundled CLI).` |
 | `--tool-set {agents,full}` | `optional` | `Keep an existing Claude tool set by default. New entries use agents.` |
-| `--default-effort DEFAULT_EFFORT` | `optional` | `Default reasoning effort for delegated workers.` |
+| `--default-effort DEFAULT_EFFORT` | `optional` | `Default reasoning effort for workers started with agent_spawn.` |
 | `--required, --no-required` | `optional` | `Codex exec and remote use need required = true (default) to wait for MCP startup. Otherwise: startup still pending; omitted from this turn.` |
 | `--all-profiles` | `optional` | `all profiles` |
 | `--uninstall` | `optional` | `uninstall` |
@@ -264,7 +264,7 @@ Even a dry run checks the selected Claude CLI. Its `--version` command must exit
 
 ### setup-profile
 
-`Reconcile one cg_profile home and prepare its account in the background.`
+`Update one profile's MCP entry, skills and instructions. Configure the model provider only when the profile uses the Dot gateway. Check cloud configurations in the background when due. If a fork has no source thread, use env start --draft.`
 
 ```sh
 dot_bridge --codex-home HOME setup-profile --dry-run
@@ -296,7 +296,7 @@ dot_bridge install-provider --port 18426 --dry-run
 | `--port N` | `optional, default 18426` | `Local gateway port (default 18426).` |
 | `--provider-base-url PROVIDER_BASE_URL` | `optional` | `Override provider base_url (default http://127.0.0.1:PORT/v1).` |
 | `--local-catalog` | `optional` | `Insist on the managed model_catalog_json (the default whenever the provider is the default).` |
-| `--no-local-catalog` | `optional` | `Do not write model_catalog_json (the Desktop picker then stays empty for this provider).` |
+| `--no-local-catalog` | `optional` | `Skip writing the bridge's model catalog and preserve any existing model_catalog_json setting.` |
 | `--usage-url USAGE_URL` | `optional` | `Override usage_url (own-token mode adds BASE_URL/codex/usage automatically).` |
 | `--no-usage-url` | `optional` | `Do not add usage_url in own-token mode.` |
 | `--catalog-url CATALOG_URL` | `optional` | `Override model_catalog_url (default BASE_URL/codex/models).` |
@@ -312,7 +312,7 @@ dot_bridge install-provider --port 18426 --dry-run
 
 ### use
 
-`Choose dots or codex for Codex. Restart the app to apply. Use status to check the provider. Use claude for Claude Code on Dot credits. Claude displays Claude list prices. Run dot_bridge usage --source bridge --wire messages --by session for bridge estimates.`
+`Choose a model provider. dots uses the profile gateway (Dot credits by default). codex uses the client's own provider. claude configures Claude Code for Dot credits. status shows the choice. Restart the client to apply. Claude Code displays list prices. Use dot_bridge usage --source bridge --wire messages --by session for bridge estimates.`
 
 ```sh
 dot_bridge use status
@@ -327,7 +327,7 @@ dot_bridge use status
 | `--rollback` | `at most one in group 1` | `Restore the previous Claude settings.` |
 | `--scope {user,project,local}` | `optional, default user` | `Claude settings scope.` |
 | `{dots,codex,status,claude}` | `required` | `backend` |
-| `--signed-in` | `optional` | `dots: keep Desktop signed in. Desktop usage passthrough is experimental and off by default.` |
+| `--signed-in` | `optional` | `dots: keep ChatGPT Desktop signed in. Usage passthrough is experimental and off by default.` |
 | `--port N` | `optional` | `dots: gateway port (default: the provider's port, else 18426).` |
 | `--dry-run` | `optional` | `dry run` |
 | `--no-max-models` | `optional` | `no max models` |
@@ -361,7 +361,7 @@ dot_bridge install-skill --target codex --dry-run
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--target {codex,claude-code,agents}` | `required` | `target` |
+| `--target {codex,claude-code,agents}` | `required` | `Install for Codex CLI, Claude Code or the shared ~/.agents/skills folder (agents).` |
 | `--claude-config-dir CLAUDE_CONFIG_DIR` | `optional` | `claude config dir` |
 | `--dry-run` | `optional` | `dry run` |
 | `--detach-link` | `optional` | `Back up a shared skill link and install a local copy.` |
@@ -384,7 +384,7 @@ dot_bridge install --dry-run
 
 ### serve
 
-`Run the opt-in Streamable-HTTP /mcp and OpenAI-compat gateway.`
+`Run a gateway in the foreground: a model API at /v1 (Responses, Chat Completions, Anthropic Messages) and an MCP endpoint at /mcp. Spends the credits of its turn route (Dot credits by default).`
 
 ```sh
 dot_bridge serve --token-file FILE
@@ -397,7 +397,7 @@ dot_bridge serve --token-file FILE
 | `--idle-refresh-days N` | `at most one in group 1` | `Refresh only after N whole days of inactivity and credential age (default off).` |
 | `--no-idle-refresh` | `at most one in group 1` | `Disable idle refresh.` |
 | `--confirm-wait-seconds CONFIRM_WAIT_SECONDS` | `optional, default 8.0` | `Set the streaming confirmation wait in seconds (default 8). Use 0 to skip the wait.` |
-| `--dot-pool DOT_POOL` | `optional` | `Use this consented Dot account pool for worker generation.` |
+| `--dot-pool DOT_POOL` | `optional` | `Profile pool this gateway may use to create Dot workers.` |
 | `--hedge-first-output N` | `optional` | `Race one eligible spare after N silent seconds. Can cost extra Dot usage.` |
 | `--echo-fixture {text,tool,media,summary,error,rate-limit,unavailable}` | `optional` | `Fixed offline response for --force-plane echo.` |
 | `--host HOST` | `optional, default 127.0.0.1` | `host` |
@@ -426,14 +426,14 @@ dot_bridge serve --token-file FILE
 | `--worker-turn-timeout N` | `optional, default 14400.0` | `Seconds of server time one worker turn may use; time waiting on client tools is not counted (default 14400).` |
 | `--tool-deadline N` | `optional, default 7200.0` | `Seconds a paused worker turn waits for one client tool result (default 7200).` |
 | `--transcript-window-share N` | `optional, default 0.5` | `Share of the worker's token window a rebuilt conversation transcript may fill (0.05..0.9, default 0.5).` |
-| `--worker-environment {none,managed,pc_readonly}` | `optional, default none` | `Default environment of worker turns. none: the client's tools only. managed: the worker's own tools in a private Linux container. Profiles share one managed fork per account. Client tools stay off. pc_readonly: the worker's own shell runs ON THIS PC through the desktop exec-server relay, read-only, outside the Plane 3 recorder: it can read anything your desktop user can read. Enable it only for deliberate read-only inspection. The Dot's own workspace cannot host workers.` |
+| `--worker-environment {none,managed,pc_readonly}` | `optional, default none` | `none: client tools only. managed: Dot worker tools in its own container, client tools off. Bridge limit: one container fork per workspace for the bridge host's OS user. The profile gate also applies. pc_readonly: read-only access through the ChatGPT Desktop exec relay outside the exec recorder. Set the root with --worker-pc-root or DOT_BRIDGE_PC_ROOT. The Dot cloud computer cannot host workers.` |
 | `--worker-pc-root WORKER_PC_ROOT` | `optional` | `pc_readonly only (required there): the one project folder a remote worker may read on this PC. Never the home folder, a drive root, or a folder holding CODEX_HOME or ~/.ssh (default: DOT_BRIDGE_PC_ROOT).` |
 | `--allow-environment-header` | `optional` | `Honour x-dot-bridge-environment per request (none or managed, or the --worker-environment default).` |
 | `--environment-allow-writes` | `optional` | `Managed containers: make /workspace writable on every turn (default read-only).` |
 | `--environment-network` | `optional` | `Set network access for the turn sandbox. The proxy can work with this flag off. For isolation use MCP agent_spawn with environment=managed and network=false.` |
 | `--no-max-models` | `optional` | `Hide -max picker entries.` |
-| `--usage-passthrough` | `optional` | `Relay the signed-in Dot Desktop API.` |
-| `--desktop-upstream DESKTOP_UPSTREAM` | `optional, default https://chatgpt.com/backend-api` | `Desktop API base.` |
+| `--usage-passthrough` | `optional` | `Relay signed-in /backend-api/* requests and patch the usage response.` |
+| `--desktop-upstream DESKTOP_UPSTREAM` | `optional, default https://chatgpt.com/backend-api` | `Base URL for signed-in requests to backend-api.` |
 | `--expose-cloud-models` | `optional` | `Add <slug>-cloud entries to /v1/codex/models: the same model in a managed container.` |
 | `--no-reasoning-summaries` | `optional` | `Drop worker reasoning summaries instead of streaming them as reasoning items.` |
 | `--dot DOT` | `optional` | `Default Dot when using room plane.` |

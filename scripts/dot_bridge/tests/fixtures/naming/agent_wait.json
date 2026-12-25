@@ -1,0 +1,127 @@
+{
+  "_fixture": {
+    "command": "agent_wait"
+  },
+  "success": {
+    "content": [
+      {
+        "type": "text",
+        "text": "Done."
+      },
+      {
+        "type": "text",
+        "text": "[agent_wait] name=sample turn=1 status=completed fallback=False total_chars=5 total_bytes=5 eof=True completion_id=generation-1:1:sample delivery=first delivery_modes=[] first_delivered_at=2024-01-02T12:00:00Z first_delivered_by=39ea893c8ae4 next_offset=none suggested_action=Delivery complete. completed=1 failed=0 cancelled=0"
+      }
+    ],
+    "structuredContent": {
+      "pending": [],
+      "next_wait_hint_seconds": 0,
+      "agents": [],
+      "next_call": null,
+      "suggested_action": "Delivery complete.",
+      "fork_capacity": {
+        "limit": 2,
+        "running_now": 0,
+        "queued": 0
+      },
+      "delivery": "collected",
+      "ready": [
+        {
+          "text": "Done.",
+          "generation_id": "generation-1",
+          "turn_id": "generation-1:1",
+          "completion_id": "generation-1:1:sample",
+          "retryable": false,
+          "retry_safe": false,
+          "name": "sample",
+          "turn": 1,
+          "status": "completed",
+          "route": null,
+          "fallback": false,
+          "backend": "dots",
+          "error_code": null,
+          "requested": "None/None",
+          "total_chars": 5,
+          "total_bytes": 5,
+          "eof": true,
+          "next_offset": null,
+          "error": null,
+          "delivery_modes": [],
+          "unread": false,
+          "undelivered": false,
+          "unread_turns": [],
+          "unread_turn_count": 0,
+          "delivery": "first",
+          "first_delivered_at": "2024-01-02T12:00:00Z",
+          "first_delivered_by": "39ea893c8ae4",
+          "next_call": null,
+          "suggested_action": "Delivery complete."
+        }
+      ],
+      "unknown": [],
+      "closed": [],
+      "counts": {
+        "completed": 1,
+        "failed": 0,
+        "cancelled": 0
+      }
+    },
+    "isError": false
+  },
+  "error": {
+    "content": [
+      {
+        "type": "text",
+        "text": "[validation_error] Unknown option arguments.unexpected_fixture_argument.\nerror_stage=validation correlation_id=acacacacacacacacacacacac"
+      }
+    ],
+    "structuredContent": {
+      "error": "Unknown option arguments.unexpected_fixture_argument.",
+      "code": "validation_error",
+      "error_code": "validation_error",
+      "correlation_id": "acacacacacacacacacacacac",
+      "error_stage": "validation",
+      "outcome": "rpc_failure"
+    },
+    "isError": true
+  },
+  "variants": [
+    {
+      "content": [
+        {
+          "type": "text",
+          "text": "{\"pending\":[],\"next_wait_hint_seconds\":0,\"agents\":[{\"name\":\"sample\",\"turn\":1,\"unread\":false,\"status\":\"completed\",\"detail_call\":{\"tool\":\"agent_list\",\"arguments\":{\"name\":\"sample\",\"expected_generation_id\":\"generation-1\"}}}],\"next_call\":null,\"suggested_action\":\"Delivery complete.\",\"fork_capacity\":{\"limit\":2,\"running_now\":0,\"queued\":0},\"ready\":[],\"unknown\":[],\"closed\":[]}"
+        }
+      ],
+      "structuredContent": {
+        "pending": [],
+        "next_wait_hint_seconds": 0,
+        "agents": [
+          {
+            "name": "sample",
+            "status": "completed",
+            "route": null,
+            "fallback": false,
+            "turn": 1,
+            "mine": true,
+            "unread": false,
+            "undelivered": false,
+            "unread_turn_count": 0,
+            "generation_id": "generation-1"
+          }
+        ],
+        "next_call": null,
+        "suggested_action": "Delivery complete.",
+        "fork_capacity": {
+          "limit": 2,
+          "running_now": 0,
+          "queued": 0
+        },
+        "ready": [],
+        "unknown": [],
+        "closed": []
+      },
+      "isError": false
+    }
+  ]
+}

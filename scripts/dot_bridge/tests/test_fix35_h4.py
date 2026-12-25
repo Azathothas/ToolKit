@@ -267,5 +267,7 @@ def test_standalone_slot(compute, fields):
 
 
 def test_listing_headroom():
-    sizes = [len(json.dumps({"tools": ls}).encode()) for mode, ls in doc_spec.listings() if "/agents" in mode]
-    assert max(sizes) <= 8192 - 150
+    for mode, listing in doc_spec.listings():
+        if "/agents" in mode:
+            limit = 8022 if mode.startswith("stdio/") else 8040
+            assert len(json.dumps({"tools": listing}).encode()) <= limit, mode

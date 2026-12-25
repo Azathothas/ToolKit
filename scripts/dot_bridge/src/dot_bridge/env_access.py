@@ -1321,7 +1321,9 @@ class Environments:
                 if s.originator in ORBIT_ORIGINATORS and s.first_turn_id and not s.archived
             ]
             if not sources:
-                raise BridgeError("No Orbit source. Try --draft.", code="worker_unavailable")
+                raise BridgeError(
+                    "No usable source thread for a no-turn fork. Try env start --draft.", code="worker_unavailable"
+                )
             envs, config = pool.resolve_environment_config()
             row["configuration"] = {k: config[k] for k in ("source", "fallback", "detail") if k in config}
             from .asb import rejected_before_commit
@@ -2934,11 +2936,19 @@ def executor_preflight(home, backend, asb, *, target=None, worker=None):
 
 
 def add_env_commands(envsub, sub_globals):
-    start = envsub.add_parser("start", parents=[sub_globals], help="Start managed compute without a model turn.")
+    start = envsub.add_parser(
+        "start",
+        parents=[sub_globals],
+        help="Start a lease without a model turn. A fork needs a source thread and holds the container fork "
+        "slot. Use --draft for a draft. Container quota usage is unmeasured. Inspect with compute ls or "
+        "env status and stop with env stop.",
+    )
     start.add_argument(
         "--draft",
         action="store_true",
-        help="Start a VM in the separate draft slot of a configuration you own. Stop it with env stop.",
+        help="Start a draft instead of a no-turn fork: a container with no thread on your worker "
+        "configuration (or a numbered worker configuration). Bridge limit: one draft per "
+        "configuration (draft slot). Stop it with env stop.",
     )
     start.add_argument(
         "--allow-adoption",
@@ -2951,7 +2961,7 @@ def add_env_commands(envsub, sub_globals):
     targets.add_argument("--worker")
     targets.add_argument("--target", choices=tuple(CLI_TARGETS))
     stop = envsub.add_parser("stop", parents=[sub_globals], help="Close and verify a standalone environment.")
-    stop.add_argument("--worker", required=True, help="Handle returned by env start.")
+    stop.add_argument("--worker", required=True, help="Lease handle (env-<32 hex>) returned by env start.")
     stop.add_argument("--recover", action="store_true", help="Stop a verified orphan after its MCP owner exits.")
     gc = envsub.add_parser("gc", parents=[sub_globals], help="Retry unfinished cleanup, preserving running leases.")
     action = gc.add_mutually_exclusive_group()

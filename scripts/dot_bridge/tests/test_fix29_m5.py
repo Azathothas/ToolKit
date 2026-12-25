@@ -18,7 +18,7 @@ from test_managed_gateway import _free_port, _wired_home
 from dot_bridge import auth, cli, dot_limits, gateway, http_server, profiles, wire
 from dot_bridge.errors import ProfileIsolationError, ValidationError
 
-CREATE = ["pool", "create", "business", "--members", "ajam,polaris", "--same-workspace", "--share-history"]
+CREATE = ["pool", "create", "business", "--members", "first-member,polaris", "--same-workspace", "--share-history"]
 ENABLE = ["gateway", "configure", "--dot-pool", "business"]
 
 
@@ -26,11 +26,11 @@ ENABLE = ["gateway", "configure", "--dot-pool", "business"]
 def homes(tmp_path, monkeypatch):
     port = _free_port()
     home = _wired_home(tmp_path, port)
-    other = tmp_path / "polaris0xff" / ".codex"
+    other = tmp_path / "member-home" / ".codex"
     write_auth_json(other, user_id="private-second-user")
     entries = {
-        "default": dict(codexHomeDir=str(home), aliases=["ajam"]),
-        "polaris0xff": dict(codexHomeDir=str(other), aliases=["polaris"]),
+        "default": dict(codexHomeDir=str(home), aliases=["first-member"]),
+        "member-home": dict(codexHomeDir=str(other), aliases=["polaris"]),
     }
     profiles.cg_profiles_config_path().write_text(json.dumps(dict(profiles=entries)), encoding="utf-8")
     monkeypatch.setenv("CODEX_HOME", str(home))
@@ -42,7 +42,7 @@ def homes(tmp_path, monkeypatch):
 def test_pool_json(homes, capsys, argv):
     assert cli.main(argv) == 0
     result = json.loads(capsys.readouterr().out)
-    assert result["pool"] == "business" and result["members"] == ["ajam", "polaris"]
+    assert result["pool"] == "business" and result["members"] == ["first-member", "polaris"]
     assert result["consent"] == profiles.POOL_CONSENT
 
 
@@ -74,7 +74,7 @@ def test_consent_and_aliases(homes, capsys, monkeypatch):
         existing,
         dict(
             id="business",
-            members=["ajam", "polaris"],
+            members=["first-member", "polaris"],
             member_key="workspace_user",
             principals=["managed-gateway"],
             share_history=True,
@@ -208,7 +208,7 @@ def test_managed_failover_status(homes, tmp_path, monkeypatch, clock, endpoint):
         stream.write(b'{"pool_revision":"stale","pool_index":0,"status":200}\n{partial')
     status = gateway.manage(home, "status")["dot_pool"]
     first, second = status["members"]
-    assert first["name"] == "ajam" and first["state"] == "refused"
+    assert first["name"] == "first-member" and first["state"] == "refused"
     assert first["reset_at"] == dot_limits.health(home)["reset_at"] and first["reset_at"]
     assert second["name"] == "polaris" and second["reset_at"] is None
     (recent,) = status["recent_requests"]

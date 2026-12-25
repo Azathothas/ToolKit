@@ -1,0 +1,12 @@
+{
+  "_fixture": {
+    "command": "dot_bridge tailnet reap --dry-run --json"
+  },
+  "tagged": 0,
+  "held": 0,
+  "recent_or_online": 0,
+  "deleted": 0,
+  "failed": 0,
+  "unknown": 0,
+  "dry_run": true
+}
