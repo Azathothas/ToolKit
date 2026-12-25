@@ -324,8 +324,8 @@ def test_disk_export(dispatcher, size):
     args = dict(name="left", export_artifacts=True)
     reply = tool(d, "result", **args)
     assert reply["structuredContent"]["written"]
-    assert "inline_artifacts" in str(reply["content"][0])
-    assert len(reply["content"]) == 2
+    assert "inline_hint" not in reply["structuredContent"]
+    assert len(reply["content"]) == 1
     assert len(tool(d, "result", **args, inline_artifacts=False, overwrite=True)["content"]) == 1
     assert len(tool(d, "result", **args, inline_artifacts=True, overwrite=True)["content"]) == 2
 

@@ -85,7 +85,6 @@ def decide(facts):
                 return None, "Export requires a writable result root."
             args = dict(
                 allow_partial=True,
-                inline_artifacts=False,
                 unpublished_only=True,
                 dest=item["dest"],
             )
@@ -103,7 +102,7 @@ def decide(facts):
         if cause := item.get("unverified"):
             if item.get("stop") or not facts.get("writable", True):
                 return None, f"Cannot verify declared files ({cause}). Restore access before retrying."
-            call = read_call(facts, item["name"], item["turn"], export_artifacts=True, inline_artifacts=False)
+            call = read_call(facts, item["name"], item["turn"], export_artifacts=True)
             if "require_fresh" in item:
                 call["arguments"]["require_fresh"] = item["require_fresh"]
             if cause == "missing manifest":

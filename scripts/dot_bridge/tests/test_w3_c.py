@@ -224,7 +224,7 @@ def test_capture_paging_export_and_restore(tmp_path, managed):
         result = tool(d, "result", name="one", limit=1)
         assert all(c["type"] == "text" for c in result["content"])
         assert all(c["type"] == "text" for c in tool(d, "result", name="one", offset=1)["content"])
-        export = dict(name="one", export_artifacts=True, dest="out")
+        export = dict(name="one", export_artifacts=True, dest="out", inline_artifacts=True)
         result = tool(d, "result", **export)
         assert not result["isError"]
         assert base64.b64decode(result["content"][-2]["data"]) == raw
@@ -557,7 +557,7 @@ def test_generated_image_no_text_scoped_to_team(tmp_path):
         assert ready["artifacts"][0]["sha256"] == hashlib.sha256(raw).hexdigest()
         assert "never-open-me" not in json.dumps(ready)
         assert encoded(raw) not in json.dumps(tool(first, "result", name="image"))
-        exported = tool(first, "result", name="image", export_artifacts=True)
+        exported = tool(first, "result", name="image", export_artifacts=True, inline_artifacts=True)
         assert exported["content"][-1]["data"] == encoded(raw)
         remote = tool(other, "result", name="image")
         assert remote["structuredContent"]["artifacts"][0]["unavailable"]

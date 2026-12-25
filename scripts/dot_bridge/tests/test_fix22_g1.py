@@ -906,7 +906,7 @@ def test_partial_inline_delivery(dispatcher, tmp_path, monkeypatch, cause):
         monkeypatch.setattr(agent_spec, "MAX_INPUT_TOTAL_BYTES", 4)
     else:
         monkeypatch.setattr(cache, "read", lose_copy_after_write)
-    reply = tool(d, "result", name="team", turn=4, export_artifacts=True)
+    reply = tool(d, "result", name="team", turn=4, export_artifacts=True, inline_artifacts=True)
     page = reply["structuredContent"]
     assert not reply["isError"] and all((tmp_path / p).read_bytes() == b"four" for p in paths)
     assert any(item.get(cause) for item in page["artifacts"])

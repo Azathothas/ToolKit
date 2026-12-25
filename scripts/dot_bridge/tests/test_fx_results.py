@@ -11,7 +11,7 @@ from filelock import FileLock
 from test_fix20_g2b import call
 from test_fix21_k3 import until
 from test_fix22_g3 import clients as clients
-from test_fix22_g3 import snapshot
+from test_fix22_g3 import snapshot, spawn
 from test_fix_f import finish_batch, tool, wait_ready
 from test_round3_core import dispatcher as dispatcher
 from test_round12_integrity import respond
@@ -401,3 +401,18 @@ def test_a_refusal_without_a_clock_keeps_the_known_reset_time(dispatcher):
     dot_limits.remember_success(home, dot_limits.scope(home), observed=now - 20)
     refuse(now - 10)
     assert call(d, "capabilities")["quota"]["limits"]["worker"]["reset_at"] is None
+
+
+# --- exported files (#82) ---
+
+
+def test_export_writes_files_without_a_second_copy(clients, managed, tmp_path):
+    d = clients()
+    spawn(d, ["first"])
+    wait_ready(d, ["job"])
+    args = dict(name="job", export_artifacts=True, overwrite=True)
+    reply = tool(d, "result", **args, dest="out")
+    assert reply["structuredContent"]["written"] and [c["type"] for c in reply["content"]] == ["text"]
+    assert (tmp_path / "out" / "first").read_bytes() == b"first"
+    both = tool(d, "result", **args, dest="again", inline_artifacts=True)
+    assert [c["type"] for c in both["content"]] == ["text", "resource"]

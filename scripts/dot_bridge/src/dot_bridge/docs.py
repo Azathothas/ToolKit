@@ -808,8 +808,8 @@ def worker_help(name):
             "An incomplete block prevents extraction even with `allow_partial=true`. "
             "Use `save_to` alone to inspect the raw answer.\n\n"
             "Use `strip_prefix` with `extract_files=true` or `export_artifacts=true`. It removes a matching folder. "
-            "For disk exports, set `inline_artifacts=false` to skip duplicate image and resource blocks. "
-            "Disk exports need a result root. By default the bridge requests inline copies at every size. "
+            "`export_artifacts=true` writes the files under the result root. "
+            "Set `inline_artifacts=true` to also return them as image and resource blocks. "
             "If the bridge omits requested inline copies, check `inline_incomplete`.\n\n"
             "An otherwise completed export reports `status=partial`. "
             "Read the files listed in `written` under `result_root`. "
@@ -1060,7 +1060,9 @@ def skills(spec):
             guide.strip(),
         ]
         if name == "cg-profile":
-            parts.append("See the [profile command reference](https://github.com/Azathothas/ToolKit/blob/main/scripts/cg_profile/README.md#profile-reference) for command descriptions.")
+            parts.append(
+                "See the [profile command reference](https://github.com/Azathothas/ToolKit/blob/main/scripts/cg_profile/README.md#profile-reference) for command descriptions."
+            )
             parts.append(profile_text(spec.profile, skill=True))
         elif name == "dot-bridge":
             parts.extend([mcp_text(spec, name), cli_text(spec, name)])
