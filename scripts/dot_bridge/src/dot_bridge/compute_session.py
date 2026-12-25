@@ -692,8 +692,7 @@ def helper(verb, manager, host, body):
         return failure(exc)[2]
 
 
-def run_proxy(manager, host, route="portal", *, host_plane=False):
-    options = {"host_plane": True} if host_plane else {}
+def run_proxy(manager, host, route="portal", **options):
     return helper("proxy", manager, host, lambda: proxy(manager, host, route, **options))
 
 
@@ -790,8 +789,10 @@ def proxy(manager, host, route="portal", *, host_plane=False):
         token = portal_token(directory)
     try:
         require(not host_plane or row["compute"].get("host_ssh"), "Container plane has no certified listener.")
-        options = {"kept": KeptSession(manager.home, worker), **({"host_plane": True} if host_plane else {})}
-        connect = functools.partial(compute_transport.portal_socket, manager.asb, info["origin"], token, **options)
+        kept = KeptSession(manager.home, worker)
+        connect = functools.partial(compute_transport.portal_socket, manager.asb, info["origin"], token, kept=kept)
+        if host_plane:
+            connect = functools.partial(connect, host_plane=True)
         ws = (
             open_portal(connect, deadline)
             if host_plane

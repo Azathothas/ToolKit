@@ -40,7 +40,7 @@ listener = socket.create_server((host, int(port)))
 if os.path.exists(path): os.unlink(path)
 status = socket.socket(socket.AF_UNIX); status.bind(path); status.listen()
 def replaced():
-    c, _ = status.accept(); listener.close(); c.sendall(b"x"); os._exit(0)
+    held = status.accept(); os._exit(0)  # The new one waits for the end of this connection.
 threading.Thread(target=replaced, daemon=True).start()
 while True:
     c, _ = listener.accept()

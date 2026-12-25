@@ -3302,7 +3302,9 @@ def main(argv: list[str] | None = None) -> int:
                 elif args.compute_action == "proxy":
                     from .compute_session import run_proxy
 
-                    report, code = None, run_proxy(manager, args.handle, args.route, host_plane=args.host)
+                    chosen = args.handle, args.route
+                    code = run_proxy(manager, *chosen, host_plane=True) if args.host else run_proxy(manager, *chosen)
+                    report = None
                 elif args.compute_action == "known-host":
                     from .compute_session import run_known_host
 

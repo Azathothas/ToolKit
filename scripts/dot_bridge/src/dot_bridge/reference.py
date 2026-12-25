@@ -1920,10 +1920,10 @@ readiness checks over the owner portal. Check `core_checks` for guest admission 
 running optional guest tools. R8 needs a current tick of the profile timer. The result includes the handle,
 the checks and a profile-qualified `next_argv`. Without --json a ready lease prints one READY line.
 Open a shell or run a command with `dot_bridge compute ssh HANDLE -- id -un`, or attach to tmux `main`
-with `dot_bridge compute attach HANDLE`. A login needs a live proof of the lease: owner, machine, host key, portal
+with `dot_bridge compute attach HANDLE`. A login needs a live proof of the lease: owner, container, host key, portal
 and grant. A complete proof that the timer or another login made in the last 3 minutes stands for a new one. Bridge
 limit (fixed): 180 s. A refusal, a restart or a replacement that anybody saw ends it. If the portal does not take the
-connection, the lease is proven again before the next try, so a replaced machine is named. Programs (`--json`, MCP)
+connection, the lease is proven again before the next try, so a replaced container is named. Programs (`--json`, MCP)
 always make a new proof. The pinned host key is checked on every connection. The portal's session is kept beside the
 keys of the lease for at most an hour, readable by you alone. Each call starts a fresh OpenSSH process, whose
 ProxyCommand is
@@ -1948,7 +1948,7 @@ line on stderr with a reason code. The proxy repeats the portal handshake throug
 (fixed): 60 s, within its setup budget. Nothing reaches the SSH stream before that decision.
 Any program can use `dot_bridge compute proxy NAME` as its connection. Its stdin and stdout carry the SSH bytes and
 nothing else. It ends with 0, or with the reason as the last line of stderr and one of these codes:
-75, try again soon. 77, the account, the portal or the machine refused, for example a replaced machine.
+75, try again soon. 77, the login, the portal or the lease refused, for example a replaced container.
 78, the name, the profile or this PC is wrong. After 77 and 78 another try fails too, until somebody changes something.
 A connection that is lost later also ends with 75.
 Forward ports with `dot_bridge compute ssh HANDLE -L 8080:127.0.0.1:80`, also `-R`, `-D` and `-N`. With the

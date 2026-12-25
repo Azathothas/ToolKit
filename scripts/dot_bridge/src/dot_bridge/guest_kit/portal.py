@@ -125,7 +125,7 @@ def relay_credentials(root, verifier, legacy):
 
 
 # The platform sets variables for its own programs, for example RUST_LOG, and they would change ours.
-KEPT = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TZ", "TMPDIR")
+KEPT = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL")
 
 
 def environment(**extra):
