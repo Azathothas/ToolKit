@@ -175,7 +175,7 @@ function Set-CaseConfig($Config) { [IO.File]::WriteAllText($script:Ctx.Config, (
 
 # Returns every ChatGPT.exe process for $UserDataDir plus its descendant tree
 # (codex.exe, codex-code-mode-host.exe, codex-computer-use-swift.exe).
-function Get-ProfileProcesses([string]$UserDataDir) {
+function Get-ProfileProcesses([string]$UserDataDir, [switch]$Below) {
     $all = @(Get-CimInstance Win32_Process -Filter "Name='ChatGPT.exe' OR Name='codex.exe' OR Name='codex-code-mode-host.exe' OR Name='codex-computer-use-swift.exe'" -Verbose:$false)
     $children = @{}
     $byPid = @{}
@@ -185,7 +185,7 @@ function Get-ProfileProcesses([string]$UserDataDir) {
         if (-not $children.ContainsKey($pp)) { $children[$pp] = [Collections.Generic.List[int]]::new() }
         $children[$pp].Add($id)
     }
-    $roots = @($all | Where-Object { $_.Name -ieq 'ChatGPT.exe' -and (Test-UserDataDir $_.CommandLine $UserDataDir) })
+    $roots = @($all | Where-Object { $_.Name -ieq 'ChatGPT.exe' -and (Test-UserDataDir $_.CommandLine $UserDataDir -Below:$Below) })
     $seen = [Collections.Generic.HashSet[int]]::new()
     $out = [Collections.Generic.List[object]]::new()
     $q = [Collections.Generic.Queue[int]]::new()
@@ -220,10 +220,10 @@ function Wait-Until([scriptblock]$Condition, [int]$Seconds) {
 
 # Ends every process of a test profile (including descendant codex.exe workers) and
 # waits until none is left: a child can outlive its main process by a few seconds.
-function Stop-ProfileApp([string]$UserDataDir) {
+function Stop-ProfileApp([string]$UserDataDir, [switch]$Below) {
     $deadline = [DateTime]::UtcNow.AddSeconds(20)
     do {
-        $left = @(Get-ProfileProcesses $UserDataDir)
+        $left = @(Get-ProfileProcesses $UserDataDir -Below:$Below)
         foreach ($p in $left) { Stop-SnapshotProcess $p }
         if (-not $left.Count) { return }
         Start-Sleep -Milliseconds 500
@@ -2117,6 +2117,28 @@ Add-Case 'stop-handles-idle-and-running-profiles' {
     Assert-That ($u.Out -match 'STOPPED=t-a:777') "stop did not call Stop-ProfileInstances: $(Format-Snip $u.Out)"
 }
 
+Add-Case 'a-stop-counts-a-process-as-gone-only-when-that-is-known' {
+    $r = Invoke-Unit {
+        $psi = [Diagnostics.ProcessStartInfo]::new((Join-Path ([Environment]::SystemDirectory) 'PING.EXE'), '-n 60 127.0.0.1')
+        $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true
+        $other = [Diagnostics.Process]::Start($psi)
+        try {
+            $born = $other.StartTime.ToUniversalTime()
+            foreach ($row in @(@('SAME', 'PING', $born), @('REUSED', 'PING', $born.AddSeconds(-5)), @('RENAMED', 'x', $born), @('UNVERIFIED', $null, $null))) {
+                "$($row[0])=$(Wait-SpecsExit @([pscustomobject]@{ Pid = $other.Id; Name = $row[1]; StartedUtc = $row[2] }) 0)"
+            }
+            $spec = [pscustomobject]@{ Pid = $other.Id; Name = 'PING'; StartedUtc = $born }
+            $other.Kill(); $other.WaitForExit()
+            "ENDED=$(Wait-SpecsExit @($spec) 3)"
+        }
+        finally { if (-not $other.HasExited) { $other.Kill() } }
+    }
+    Assert-Exit $r 0
+    foreach ($want in 'SAME=False', 'REUSED=True', 'RENAMED=True', 'UNVERIFIED=False', 'ENDED=True') {
+        Assert-That ($r.Out -match $want) "expected ${want}: $(Format-Snip $r.Out)"
+    }
+}
+
 Add-Case 'dir-activity-ignores-empty-codex-subfolder' {
     Assert-Exit (Run 'add' 't-a') 0
     $r = Invoke-Unit {
@@ -2641,9 +2663,10 @@ if ($Mutate) {
     }
 }
 
-if ($Live) { Stop-ProfileApp $script:RunRoot }
+# Every test profile is a folder below the run folder.
+if ($Live) { Stop-ProfileApp $script:RunRoot -Below }
 Close-HiddenDesktop
-$leftover = if ($Live) { @(Get-ProfileProcesses $script:RunRoot).Count } else { 0 }
+$leftover = if ($Live) { @(Get-ProfileProcesses $script:RunRoot -Below).Count } else { 0 }
 if ($leftover) {
     $results.Add([pscustomobject]@{ Name = 'no-test-app-is-left-running'; Status = 'failed'; Seconds = 0; Detail = "$leftover process(es) of a test profile still run" })
     Write-Say "  FAIL  $leftover process(es) of a test profile are still running" 'Red'

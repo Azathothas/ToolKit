@@ -1865,10 +1865,24 @@ function Get-VerifiedProcess($Spec) {
     return $pr
 }
 
+# A process that runs but cannot be compared is not gone.
+function Test-ProcessGone($Spec) {
+    $pr = $null
+    try {
+        $pr = [Diagnostics.Process]::GetProcessById($Spec.Pid)
+        if ($pr.HasExited -or ($Spec.Name -and $pr.ProcessName -ine $Spec.Name)) { return $true }
+        if (-not $Spec.StartedUtc) { return $false }
+        return [math]::Abs(($pr.StartTime.ToUniversalTime() - $Spec.StartedUtc).Ticks) -ge 10
+    }
+    catch [ArgumentException] { return $true }
+    catch { return $false }
+    finally { if ($pr) { $pr.Dispose() } }
+}
+
 function Wait-SpecsExit([object[]]$Specs, [int]$Seconds) {
     $deadline = [DateTime]::UtcNow.AddSeconds($Seconds)
     do {
-        $alive = @($Specs | Where-Object { $null -ne (Get-VerifiedProcess $_) })
+        $alive = @($Specs | Where-Object { -not (Test-ProcessGone $_) })
         if (-not $alive.Count) { return $true }
         Start-Sleep -Milliseconds 300
     } while ([DateTime]::UtcNow -lt $deadline)
@@ -1915,9 +1929,10 @@ function Stop-ProfileInstances {
     foreach ($sp in $allSpecs) {
         $pr = Get-VerifiedProcess $sp
         if ($pr) { try { $pr.Kill() } catch [InvalidOperationException] { $null = $_ } }
+        elseif (-not (Test-ProcessGone $sp)) { Write-Warn "Skipped pid $($sp.Pid): its start time could not be verified." }
     }
     if (-not (Wait-SpecsExit $allSpecs 10)) {
-        $left = @($allSpecs | Where-Object { $null -ne (Get-VerifiedProcess $_) } | ForEach-Object { $_.Pid })
+        $left = @($allSpecs | Where-Object { -not (Test-ProcessGone $_) } | ForEach-Object { $_.Pid })
         throw "Could not stop pid $($left -join ', ')."
     }
     Write-Warn "Terminated '$($View.Name)'."
