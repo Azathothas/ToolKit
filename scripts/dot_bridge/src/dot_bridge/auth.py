@@ -864,6 +864,8 @@ class AuthManager:
         claims, left = creds.claims, (creds.claims.exp or 0) - self._now()
         if not claims.iat or not claims.exp or claims.iat >= claims.exp or self.codex_bin == "":
             return
+        if not creds.refresh_token:
+            return  # The login of a tunnel, for example. Whoever made it renews it.
         if left > min(EARLY_REFRESH_SECONDS, (claims.exp - claims.iat) * EARLY_REFRESH_SHARE):
             return
         with _FLIGHTS_LOCK:

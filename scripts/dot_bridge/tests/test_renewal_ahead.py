@@ -19,7 +19,7 @@ from test_renewal_reuse import DAYS, case, closing_job, settle, words  # noqa: F
 
 from dot_bridge import auth
 from dot_bridge.auth import AuthManager, load_auth_file
-from dot_bridge.errors import AuthError
+from dot_bridge.errors import AuthError, BridgeError
 from dot_bridge.runtime_env import CodexCandidate
 
 
@@ -150,6 +150,41 @@ def test_the_end_of_a_job_does_not_lose_the_new_key(case):  # noqa: F811
     settle(case, 1)
     case.used_once(1)
     assert "in_job" not in (case.home / ".dot_bridge" / auth.REFRESH_REPORT_NAME).read_text()
+
+
+def test_a_login_without_a_refresh_key_is_never_renewed_early(case, monkeypatch):  # noqa: F811
+    from dot_bridge import renewal
+
+    starts = []
+    monkeypatch.setattr(renewal, "start", lambda *a, **kw: starts.append(1) or 1)
+    path = case.key(DAYS // 2).home / "auth.json"
+    for key, wanted in (("", 0), ("rt_0", 1)):
+        login = json.loads(path.read_text())
+        login["tokens"]["refresh_token"] = key
+        path.write_text(json.dumps(login))
+        monkeypatch.setattr(auth, "_EARLY_NEXT", {})
+        AuthManager(case.home).read()
+        for thread in threading.enumerate():
+            if thread.name == "bridge-early":
+                thread.join(5)
+        assert len(starts) == wanted
+
+
+def test_a_tunnel_in_the_last_five_minutes_gets_the_key_that_still_counts(case, monkeypatch):  # noqa: F811
+    """An official program runs, so the bridge renews nothing then. The tunnel has its own login, without a refresh
+    key. One that races the portal leaves the login to it, and the portal dials with the same good key."""
+    from dot_bridge import compute_platform, renewal
+
+    monkeypatch.setattr(renewal, "official_program_runs", lambda: True)
+    monkeypatch.setattr(renewal, "start", lambda *a, **kw: pytest.fail("renewed"))
+    manager = AuthManager(case.key(200).home)
+    login = json.loads((compute_platform.tunnel_home(manager, case.home) / "auth.json").read_text())
+    good = load_auth_file(case.home).access_token
+    assert login["tokens"]["access_token"] == good and login["tokens"]["refresh_token"] == ""
+    with pytest.raises(BridgeError) as due:
+        compute_platform.tunnel_home(manager, case.home, renew=False)
+    assert due.value.details["reason"] == "login_renewal_due"
+    assert manager.read().access_token == good
 
 
 # --- one renewal on purpose --------------------------------------------------------------------------------------
