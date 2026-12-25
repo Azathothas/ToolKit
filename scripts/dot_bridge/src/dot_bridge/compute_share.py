@@ -39,6 +39,8 @@ SERVE = 'exec /usr/bin/python3 -IB "$HOME/.local/state/dot-bridge-shares/door.py
 PC, TAILNET = "this PC", "tailnet"
 PLAIN = "This lease has no guest, so the receiver has everything on it, also what you left there."
 GUEST = "The receiver has the whole guest, with sudo, and nothing around it."
+UNASKED = "The guest was not asked yet whether it is kept away from its container. compute up --resume does that."
+NODE = "It is in your tailnet: the receiver can use its node, so your tailnet policy must give its tag no access."
 
 
 def shares(member):
@@ -133,10 +135,11 @@ def checked(said):
     """What a machine says about a door. Its receiver can have changed the program there, so nothing is believed."""
     from .compute_keys import fingerprint
 
-    key, last = str(said["host_key"]), said["last_login"]
+    key, last = " ".join(str(said["host_key"]).split()), said["last_login"]
     fingerprint(key)
     seen = {name: max(0, min(int(said[name]), 10**9)) for name in ("sessions", "logins")}
-    return key, {**seen, "last_login": min(float(last), service_time()) if last else None}
+    # int() refuses NaN and infinity. A time that cannot be shown would break every report of the lease, and its end.
+    return key, {**seen, "last_login": max(0, min(int(last), int(service_time()))) if last else None}
 
 
 def sync(manager, worker):
@@ -158,15 +161,20 @@ def sync(manager, worker):
             change(manager, worker, lambda found, seen=answer["older"]: seen)
             continue
 
-        said = {ident: checked(one) for ident, one in answer["shares"].items() if ident in wanted}
+        said, failed = {}, dict(answer["failed"])
+        for ident in wanted.keys() & answer["shares"].keys():
+            try:
+                said[ident] = checked(answer["shares"][ident])
+            except Exception:  # noqa: BLE001 - one door that lies holds back no other
+                failed[ident] = "The lease gave no usable answer about it."
 
-        def store(found, answer=answer, wanted=wanted, said=said, at=now):
+        def store(found, failed=failed, wanted=wanted, said=said, at=now):
             for entry in found.values():
                 if entry["id"] in said:
                     key, seen = said[entry["id"]]
                     entry.update(host_key=key, seen={**seen, "at": at}, failed=None)
-                elif entry["id"] in answer["failed"]:
-                    entry["failed"] = stderr_detail(str(answer["failed"][entry["id"]]))[:200]
+                elif entry["id"] in failed:
+                    entry["failed"] = stderr_detail(str(failed[entry["id"]]))[:200]
                 elif entry["id"] not in wanted and not is_open(entry):
                     entry.update(ended=entry.get("ended") or entry["until"], cleared=True)
             return False  # The list that the machine has did not change.
@@ -258,6 +266,7 @@ def share(manager, lease, to, *, duration=None, key=None, folder=None, name=None
                 "Use 1 to 63 lowercase letters, digits and hyphens for --as, with a letter first.", code="invalid_input"
             )
         folder = Path(folder).expanduser().absolute() if folder else share_folder.default(to)
+        share_folder.usable(folder)
         given = share_folder.given_key(key) if key else None
         worker = resolve_handle(manager, lease)
         out["handle"] = worker
@@ -320,12 +329,14 @@ def share(manager, lease, to, *, duration=None, key=None, folder=None, name=None
             share_folder.put(folder, name, mark, text, entry["host_key"])
         new = False
         if before and (before["folder"], before["as"]) != (str(folder), name):
-            share_folder.drop(Path(before["folder"]), before["as"], mark)
+            share_folder.drop(Path(before["folder"]), before["as"], mark, before.get("host_key"))
         wall = (member.get("checks") or {}).get("guest_wall") or {}
         notes = [
             f"{to} has {name} until {share_folder.day(until)}, or until the machine ends if that is earlier.",
             GUEST if guest else PLAIN,
             *([wall["detail"]] if guest and wall.get("ok") is False and wall.get("detail") else []),
+            *([UNASKED] if guest and not wall else []),
+            *([NODE] if guest and (member.get("guest_node") or {}).get("node_sha") else []),
             f"Give the folder {folder} to {to}."
             + (" It works from every PC that the rules of your tailnet let through." if tailnet else ""),
         ]
@@ -379,9 +390,11 @@ def take_back(manager, lease, to=None):
         mark, names = share_folder.owner_mark(manager.home), ", ".join(sorted(ended))
         for entry in ended.values():
             with suppress(BridgeError, OSError):
-                share_folder.drop(Path(entry["folder"]), entry["as"], mark)
+                share_folder.drop(Path(entry["folder"]), entry["as"], mark, entry.get("host_key"))
         try:
             row = sync(manager, worker)
+            held = [found for who, found in shares(row["compute"]).items() if who in ended and not found.get("cleared")]
+            require(not held, "It could not close the door. " + str(held and held[0].get("failed") or ""))
         except Exception as exc:  # noqa: BLE001
             out.update(
                 state="pending",
@@ -406,7 +419,7 @@ def tell_before_end(manager, lease, say):
     """`compute down`: somebody else can be at work on the machine."""
     from .compute_session import resolve_handle
 
-    with suppress(BridgeError):
+    with suppress(Exception):  # It only informs, and never holds back the end of a lease.
         row = manager.record(resolve_handle(manager, lease))
         for view in views((row or {}).get("compute") or {}):
             if view["state"] != "ending":

@@ -109,12 +109,21 @@ def descendants(pids):
 
 def members(ident):
     """Every process of a share: its connections, and what carries its mark, with all that these started."""
-    mark, first = f"{MARK}={ident}".encode(), set()
+    mark, first, closed = f"{MARK}={ident}", set(), []
     for name in os.listdir("/proc"):
         if name.isdigit():
-            with contextlib.suppress(OSError):
-                if mark in Path(f"/proc/{name}/environ").read_bytes().split(b"\0"):
+            try:
+                if mark.encode() in Path(f"/proc/{name}/environ").read_bytes().split(b"\0"):
                     first.add(int(name))
+            except PermissionError:
+                closed.append(f"/proc/{name}/environ")
+            except OSError:
+                pass
+    if closed:  # Of root. What a receiver started with sudo has the mark in the environment of that sudo.
+        with contextlib.suppress(OSError):
+            argv = ["sudo", "-n", "grep", "-lszxF", "-e", mark, *closed]
+            done = subprocess.run(argv, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+            first.update(int(line.split("/")[2]) for line in done.stdout.splitlines() if line in closed)
     for log in (root() / ident / "run").glob("*.log"):
         if alive(log.stem):
             first.add(int(log.stem.split("-")[1]))
@@ -237,8 +246,22 @@ def open_listener(folder, port):
         raise OSError("the tailnet node does not serve the port")
 
 
+def close_listener(folder):
+    """The way over the tailnet, with the connections that came over it."""
+    note, port = read(folder / "listener").strip(), read(folder / "port")
+    if note:
+        end(lambda: descendants([int(note.split("-")[0])]) if alive("0-" + note) else set())
+    if port:
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            tailnet(port)
+    for name in ("listener", "port"):
+        (folder / name).unlink(missing_ok=True)
+
+
 def open_share(folder, share):
     (folder / "run").mkdir(mode=0o700, parents=True, exist_ok=True)
+    if read(folder / "port") not in ("", str(share.get("port"))):  # The owner chose another way.
+        close_listener(folder)
     if not (folder / "host.pub").exists():
         (folder / "host").unlink(missing_ok=True)
         argv = [KEYGEN, "-q", "-t", "ed25519", "-N", "", "-C", "", "-f", str(folder / "host")]
@@ -255,9 +278,7 @@ def close(folder):
     """First no new login, then the end of everything that runs, then the folder."""
     for name in ("until", "authorized_keys"):
         (folder / name).unlink(missing_ok=True)
-    if port := read(folder / "port"):
-        with contextlib.suppress(OSError, subprocess.SubprocessError):
-            tailnet(port)
+    close_listener(folder)
     ended = end(lambda: members(folder.name))
     shutil.rmtree(folder)
     return ended
@@ -301,12 +322,15 @@ def apply(spec):
         out = {"ended": 0, "shares": {}, "failed": {}}
         for folder in top.iterdir():
             if folder.is_dir() and folder.name not in spec["shares"]:
-                out["ended"] += close(folder)
+                try:
+                    out["ended"] += close(folder)
+                except OSError as exc:  # One that cannot be removed holds back no other.
+                    out["failed"][folder.name] = f"{type(exc).__name__}: {exc}"[:200]
         for ident, share in spec["shares"].items():
             try:
                 open_share(top / ident, share)
                 out["shares"][ident] = state(top / ident)
-            except (OSError, subprocess.SubprocessError) as exc:
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
                 out["failed"][ident] = f"{type(exc).__name__}: {exc}"[:200]
         return out
 

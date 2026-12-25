@@ -2,6 +2,7 @@
 
 import json
 import os
+import secrets
 import shutil
 import signal
 import subprocess
@@ -18,7 +19,8 @@ if not sys.platform.startswith("linux") or not Path("/usr/sbin/sshd").is_file():
 from dot_bridge import compute_share, share_door, share_folder
 
 PYTHON = "/usr/bin/python3"  # as on a machine
-A, B = "a" * 16, "b" * 16
+# Of this run alone: a door ends every process with its mark, also those of another run on the same computer.
+A, B = secrets.token_hex(8), secrets.token_hex(8)
 
 
 @pytest.fixture
@@ -198,7 +200,7 @@ def test_a_failed_door_is_told_and_costs_no_other(machine):
 
 def test_the_whole_way_from_the_folder_to_the_machine(machine, tmp_path):
     """The receiver's `ssh -F`, the proxy of the owner's PC with its record, the login, the door, and the end."""
-    folder, home = tmp_path / "bob-folder", tmp_path / "profile"
+    folder, home = tmp_path / "bob 100%done", tmp_path / "profile"
     folder.mkdir()
     shutil.copy(tmp_path / "bob", folder / "key")
     record = tmp_path / "record.json"
@@ -238,3 +240,66 @@ sys.exit(compute_share.run_carry(Manager(), sys.argv[1], sys.argv[2]))
     assert session.wait(15) == 255 and "The owner ended this share" in session.communicate()[1]
     done = subprocess.run([*argv, "true"], capture_output=True, text=True, env=env, timeout=60)
     assert done.returncode == 255 and "lease_share_ended" in done.stderr and not home.exists()
+
+
+def test_the_owner_closes_the_way_over_the_tailnet_and_opens_it_again(machine):
+    node = machine.home / ".dtn/bin/tailscale"
+    node.parent.mkdir(parents=True)
+    node.write_text(f'#!/bin/sh\necho "$@" >> {machine.home}/served\n')
+    node.chmod(0o755)
+    one = 20_000 + os.getpid() % 4_000
+    two = one + 4_500
+    machine.apply({A: machine.door("bob", port=one)})
+    session = machine.ssh(A, "bob", "echo up; sleep 60", popen=True, port=one)
+    assert session.stdout.readline() == "up\n"
+    machine.apply({A: machine.door("bob")})  # `compute share dev --to bob` without --tailnet
+    assert session.wait(15) != 0 and machine.ssh(A, "bob", "true", port=one).returncode == 255
+    assert machine.ssh(A, "bob", "true").returncode == 0
+    machine.apply({A: machine.door("bob", port=two)})
+    assert machine.ssh(A, "bob", "true", port=two).returncode == 0
+    machine.apply({})
+    served = (machine.home / "served").read_text().splitlines()
+    assert [f"serve --tcp={port} off" in served for port in (one, two)] == [True, True]
+
+
+def test_a_folder_that_cannot_be_removed_holds_back_no_other_end(machine):
+    machine.apply({A: machine.door("bob"), B: machine.door("eve")})
+    blocked = machine.top / A / "run/x"
+    (blocked / "y").mkdir(parents=True)
+    blocked.chmod(0)
+    try:
+        out = machine.apply({})
+        assert list(out["failed"]) == [A] and not (machine.top / B).exists()
+        assert machine.ssh(A, "bob", "true").returncode == 255
+    finally:
+        blocked.chmod(0o700)
+    assert machine.apply({})["failed"] == {} and not (machine.top / A).exists()
+
+
+def test_a_job_that_was_started_with_sudo_ends_too(tmp_path):
+    """Nobody but root reads the environment of such a job. Here a program stands in for sudo and names one process."""
+    job = subprocess.Popen(["sleep", "300"], env={**os.environ, share_door.MARK: A})
+    other = subprocess.Popen(["sleep", "300"], env={**os.environ, share_door.MARK: B})
+    hidden = {f"/proc/{one.pid}/environ" for one in (job, other)}
+    read, run, asked = Path.read_bytes, subprocess.run, []
+
+    def closed(path):
+        if str(path) in hidden:
+            raise PermissionError
+        return read(path)
+
+    def sudo(argv, **options):
+        asked.append(argv)
+        return run(argv[2:], **options)
+
+    try:
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(Path, "read_bytes", closed)
+            patch.setattr(subprocess, "run", sudo)
+            patch.setattr(share_door, "root", lambda: tmp_path)
+            found = share_door.members(A)
+        assert found == {job.pid} and asked[0][:2] == ["sudo", "-n"] and hidden <= set(asked[0])
+    finally:
+        for one in (job, other):
+            one.kill()
+            one.wait()

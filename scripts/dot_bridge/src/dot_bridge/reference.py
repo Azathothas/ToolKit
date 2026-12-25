@@ -2263,8 +2263,14 @@ Bob cannot move that end, extend or end the lease, log in to another lease or us
 over:
 - On a plain lease bob has everything on it, as you have. In a guest bob has the whole guest, with sudo, and the
   network keeps the guest away from the container around it.
+- Everybody who has the same lease can read the files of the others there.
+- A guest that has joined your tailnet is a node of it, and bob has that node. So the tag of the guest must have no
+  access in your tailnet policy.
 - Bob can change what he has, so something of bob's can stay on it: files, containers, services, a key of bob's own. No
   way through this PC is left after the end. If you do not trust bob, end the lease afterwards and start a new one.
+- While this PC is off, no way through it is open, and a session ends at its time. A program that bob left in the
+  background goes on until the lease timer looks at the lease again.
+- A share that you make again uses the key in the folder. If somebody else may have that key, delete the folder first.
 - On this PC bob's ssh runs `dot_bridge compute proxy --share bob dev` with your profile. Every program that
   runs as you can read your files, also without a share. Somebody whom you do not trust needs another PC.
 - The connections of bob count with yours for the limit of the relay.

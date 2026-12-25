@@ -483,3 +483,90 @@ sys.exit(compute_share.run_carry(Manager(), "dev", "bob"))
     data = bytes(range(256)) * 12_000
     done = subprocess.run([sys.executable, str(driver)], input=data, capture_output=True, timeout=60)
     assert (done.returncode, done.stderr) == (0, b"") and done.stdout == data
+
+
+def answers(owner, monkeypatch, **change):
+    """The machine told something else about its doors, as a receiver can make it do."""
+    real = owner.machine
+
+    def lie(manager, row, argv, timeout=90):
+        out = json.loads(real(manager, row, argv))
+        for one in out["shares"].values():
+            one.update(change)
+        return json.dumps(out)
+
+    monkeypatch.setattr(compute_share, "on_machine", lie)
+
+
+@pytest.mark.parametrize("last", [float("nan"), float("-inf"), -1e300, 1e300, -5, "x"])
+def test_no_answer_of_a_machine_keeps_its_owner_from_ending_it(owner, monkeypatch, capsys, last):
+    """A receiver can write into the files of the door. The end of the lease and the end of the share still work."""
+    owner.run("dev", "--to", "bob")
+    answers(owner, monkeypatch, last_login=last)
+    compute_share.sync(owner.m, HANDLE)
+    for argv in (["share"], ["ls", "--offline"], ["top"]):
+        cli.main(["--codex-home", str(owner.m.home), "compute", *argv, "--json"])
+        assert '"bob"' in capsys.readouterr().out, argv
+    assert "bob" in json.dumps(lifecycle.projection(owner.m.home, HANDLE, owner.m.record(HANDLE)))
+    said = []
+    compute_share.tell_before_end(owner.m, "dev", said.append)
+    assert len(said) == 1
+    out, code = owner.run("dev", "--off")
+    assert code == 0 and out["reason"] == "lease_share_ended" and not owner.machine.doors
+
+
+def test_one_door_that_lies_holds_back_no_other(owner, monkeypatch):
+    owner.run("dev", "--to", "bob")
+    bobs, real = owner.entry()["id"], owner.machine
+
+    def lie(manager, row, argv, timeout=90):
+        out = json.loads(real(manager, row, argv))
+        if bobs in out["shares"]:
+            out["shares"][bobs] = {"host_key": 7}
+        return json.dumps(out)
+
+    monkeypatch.setattr(compute_share, "on_machine", lie)
+    assert owner.run("dev", "--to", "eve")[1] == 0 and owner.run("dev", "--to", "eve", "--off")[1] == 0
+    assert owner.entry("eve")["cleared"] and "no usable answer" in owner.entry()["failed"]
+
+
+def test_a_door_that_does_not_close_is_not_told_as_closed(owner, monkeypatch):
+    owner.run("dev", "--to", "bob")
+    reply = json.dumps({"ended": 0, "shares": {}, "failed": {owner.entry()["id"]: "PermissionError: run"}})
+    monkeypatch.setattr(compute_share, "on_machine", lambda *a, **k: reply)
+    out, code = owner.run("dev", "--off")
+    assert code == 1 and (out["state"], out["reason"]) == ("pending", "lease_share_ending"), out
+    assert "PermissionError" in out["detail"] and not owner.entry().get("cleared")
+
+
+def test_a_name_that_went_to_another_machine_stays_when_the_old_share_ends(owner):
+    """`share new --as box` points the name at the new machine. Taking back the old one must not undo that."""
+    owner.run("dev", "--to", "bob", "--as", "box")
+    mark = share_folder.owner_mark(owner.m.home)
+    text = share_folder.block("box", mark, "Linux. Yours until x.", key="k", where=["ProxyCommand new"], known="kh")
+    share_folder.put(owner.folder, "box", mark, text, host_key("new"))
+    assert owner.run("dev", "--off")[1] == 0
+    assert "ProxyCommand new" in (owner.folder / "ssh_config").read_text()
+    assert (owner.folder / "known_hosts").read_text() == f"box {host_key('new')}\n"
+
+
+def test_openssh_finds_the_files_of_every_folder(owner, tmp_path):
+    folder = tmp_path / "100%done %h"
+    out, code = owner.run("dev", "--to", "bob", "--out", str(folder))
+    assert code == 0, out
+    config = (folder / "ssh_config").read_text()  # test_share_door logs in from such a folder.
+    assert config.count("/100%%done %%h/") >= 2 and "/100%done %h/" not in config
+    out, code = owner.run("dev", "--to", "bob", "--out", str(tmp_path / "a${HOME}b"))
+    assert code == 1 and out["reason"] == "invalid_input" and not (tmp_path / "a${HOME}b").exists()
+
+
+def test_the_words_for_the_owner_and_the_receiver_name_what_is_no_wall(owner, monkeypatch):
+    row = owner.m.record(HANDLE)
+    row["compute"].update(guest_options={}, guest_node={"node_sha": "x"})
+    owner.m._store(HANDLE, row)
+    monkeypatch.setattr(compute_admission, "prove", lambda *a, **k: None)
+    out, _ = owner.run("dev", "--to", "bob")
+    assert compute_share.NODE in out["detail"] and compute_share.UNASKED in out["detail"]
+    readme = (owner.folder / "README.md").read_text()
+    assert "The owner can read everything" in readme and "nothing keeps\n  you apart" in readme
+    assert "`ssh -L` opens a port on your computer" in readme
