@@ -158,6 +158,14 @@ def require_no_platform_state(*parts):
 def shell(manager, row, argv):
     require_no_platform_state(*argv)
     res = manager.service.execute(row["environment_id"], argv, cwd="/tmp", output_bytes_cap=8192, timeout_ms=45_000)
+    if res.get("exit_code") is None:
+        # The service ended the command at its time limit. A machine under load answers late, and that says nothing
+        # about the lease (compute_guest.execute has the same rule for a guest).
+        raise BridgeError(
+            "The lease is busy and did not answer in time. It keeps its admission and is checked again shortly.",
+            code="cloud_env_busy",
+            details={"reason": "machine_busy", "retry_after_s": 30},
+        )
     if res.get("exit_code") != 0:
         # What the program finds out is in its output. Here it could not do its work.
         failure = BridgeError(

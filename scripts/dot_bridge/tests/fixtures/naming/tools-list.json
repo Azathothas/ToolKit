@@ -2073,7 +2073,7 @@
           },
           "resume": {
             "type": "string",
-            "description": "Handle, name or NAME.dbr."
+            "description": "Handle or name."
           },
           "verbose": {
             "type": "boolean",
@@ -2121,7 +2121,7 @@
         "properties": {
           "lease": {
             "type": "string",
-            "description": "Handle, name or NAME.dbr."
+            "description": "Handle or name."
           },
           "verbose": {
             "type": "boolean",
@@ -2148,7 +2148,7 @@
         "properties": {
           "lease": {
             "type": "string",
-            "description": "Handle, name or NAME.dbr."
+            "description": "Handle or name."
           },
           "argv": {
             "type": "array",
@@ -2199,7 +2199,7 @@
         "properties": {
           "lease": {
             "type": "string",
-            "description": "Handle, name or NAME.dbr."
+            "description": "Handle or name."
           },
           "local": {
             "type": "string",
@@ -2246,7 +2246,7 @@
         "properties": {
           "lease": {
             "type": "string",
-            "description": "Handle, name or NAME.dbr."
+            "description": "Handle or name."
           },
           "remote": {
             "type": "string"
@@ -2290,13 +2290,13 @@
     },
     {
       "name": "compute_extend",
-      "description": "Extend to ttl from now, or keep renewed.",
+      "description": "Extend to ttl from now, keep renewed, or grow the guest disk.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "lease": {
             "type": "string",
-            "description": "Handle, name or NAME.dbr."
+            "description": "Handle or name."
           },
           "ttl": {
             "type": "string",
@@ -2305,6 +2305,10 @@
           "keep": {
             "type": "string",
             "description": "48h, ISO time, on or off."
+          },
+          "disk": {
+            "type": "string",
+            "description": "New size in GB."
           },
           "verbose": {
             "type": "boolean",
@@ -2331,7 +2335,7 @@
         "properties": {
           "lease": {
             "type": "string",
-            "description": "Handle, name or NAME.dbr."
+            "description": "Handle or name."
           },
           "yes": {
             "type": "boolean",
@@ -2362,7 +2366,7 @@
         "properties": {
           "lease": {
             "type": "string",
-            "description": "Handle, name or NAME.dbr."
+            "description": "Handle or name."
           },
           "verbose": {
             "type": "boolean",
@@ -2389,7 +2393,7 @@
         "properties": {
           "lease": {
             "type": "string",
-            "description": "Handle, name or NAME.dbr."
+            "description": "Handle or name."
           },
           "dry_run": {
             "type": "boolean"

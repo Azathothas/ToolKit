@@ -28,6 +28,7 @@
   "kept_until": null,
   "age_seconds": null,
   "machine": null,
+  "shares": null,
   "restarted": null,
   "timer": null,
   "autostart": null,
