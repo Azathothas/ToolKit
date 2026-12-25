@@ -666,6 +666,7 @@ def restart_router(clock=time.monotonic, sleep=time.sleep):
 
     pid = VM / "run/passt.pid"
     before = pid.read_text()
+    (VM / "run/router-asked").touch()  # So the installer does not take it for a router that dies again and again.
     os.kill(int(before), signal.SIGTERM)
     until = clock() + ROUTER_AGAIN_S
     while True:

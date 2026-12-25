@@ -123,7 +123,7 @@ umask 077
 DBRELAY_LEASE_TOKEN=$(cat "$dir/portal-token")
 export DBRELAY_LEASE_TOKEN
 # The platform sets these for its own programs. The relay gets none of them.
-for name in $(env | sed -n 's/^\\(RUST_[A-Z_]*\\|CODEX_[A-Z_]*\\)=.*/\\1/p'); do unset "$name"; done
+for name in $(env | sed -n 's/^\\(RUST_[A-Z0-9_]*\\|CODEX_[A-Z0-9_]*\\)=.*/\\1/p'); do unset "$name"; done
 setsid -f "$HOME/.local/bin/dbrelay" ws-serve -origin "$2" -lease "$1" -port "$3" -pid "$4" -birth "$5" \
   </dev/null >"$dir/portal.log" 2>&1
 # Return only once the relay accepts connections on its portal port.
@@ -652,6 +652,7 @@ def http_status(exc):
 
 # How `compute proxy` and `compute known-host` end, for a client that keeps its connection (README, "Connections").
 RETRY, REFUSED, UNUSABLE = 75, 77, 78
+INTERRUPTED = 130
 # Nothing on this PC or in the command can work until somebody changes it. Every other refusal is about the lease.
 LOCAL_REASONS = {
     *("local_io", "invalid_input", "lease_from_other_build", "profile_unavailable"),
@@ -723,6 +724,8 @@ def helper(verb, manager, host, body):
 
     try:
         return body()
+    except KeyboardInterrupt:
+        return INTERRUPTED  # Ctrl-C reaches every process of the terminal. OpenSSH says what there is to say.
     except Exception as exc:
         sys.stderr.write(failure_line(verb, exc, manager.home, host) + "\n")
         return failure(exc)[2]

@@ -173,6 +173,20 @@ machine || rc=$?; echo "rc $rc"; cat "$R"/why
     assert code == 0 and "rc 143" in said and said.rstrip().endswith("the network program ended"), said
 
 
+def test_a_router_that_the_kit_ends_twice_leaves_the_guest_alone(vm):
+    """The kit gives the router other settings before and after an enrollment that fails. That is no dying router."""
+    (vm / "answers").touch()
+    body = """
+touch "$W"/seed/rw/alive; (while sleep 0.5; do touch "$W"/seed/rw/alive; done) &
+(for _ in 1 2; do sleep 2.5; touch "$R"/router-asked; kill "$(cat "$R"/passt.pid)"; done; sleep 3
+ [ ! -d "/proc/$(cat "$R"/linux.pid)" ] || echo "it goes on"; [ ! -e "$R"/router-asked ] || echo "still asked"
+ kill -KILL "$(cat "$R"/passt.pid)") &
+machine || rc=$?; echo "rc $rc"
+"""
+    code, said = bash(vm, body, timeout=40)
+    assert code == 0 and "it goes on" in said and "still asked" not in said and "rc 143" in said, said
+
+
 def test_stop_ends_the_kernel_and_the_router_of_a_killed_supervisor(vm):
     standins = STANDINS.replace("gssh() { false; }", 'gssh() { kill -KILL "$(cat "$W"/run/linux.pid)"; }')
     body = """

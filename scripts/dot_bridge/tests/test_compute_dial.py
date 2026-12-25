@@ -368,5 +368,7 @@ def test_a_refusal_after_a_new_sign_in_stands(signed_in):
 
 def test_the_kept_session_goes_with_the_lease(signed_in, lease):  # noqa: F811
     signed_in.dial()
+    # A login that was killed while it stored the session left this.
+    (signed_in.file.parent / (".dot-bridge-" + "0" * 32)).write_bytes(signed_in.file.read_bytes())
     keys.erase(lease.m.home, HANDLE)
     assert not signed_in.file.parent.exists()

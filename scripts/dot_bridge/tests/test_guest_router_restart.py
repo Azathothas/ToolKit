@@ -274,6 +274,6 @@ def test_the_kit_waits_for_the_supervisor_to_start_the_router_again(tmp_path, mo
             pid.write_text("42")
 
     assert guest_up.restart_router(clock=lambda: len(waits), sleep=sleep) == {"host_key": "k"}
-    assert killed == [41] and len(looks) == 3
+    assert killed == [41] and len(looks) == 3 and (tmp_path / "run/router-asked").exists()
     with pytest.raises(RuntimeError, match="did not come back"):
         guest_up.restart_router(clock=lambda: 100 * len(waits), sleep=waits.append)

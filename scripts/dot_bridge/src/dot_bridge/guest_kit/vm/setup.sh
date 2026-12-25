@@ -449,7 +449,8 @@ network() {                                                         # starts the
   done; rm -f "$R"/podnet-trial
 }
 rejoin() {                                                          # PID: the network program ended under a guest that runs. It is started alone, and the guest connects its link again (trust.py)
-  [ "$(engine)" != qemu ] && [ $((SECONDS - ${rejoined:--600})) -ge 60 ] || return 1      # one that dies again at once, or a guest that cannot follow: as before, both start again
+  [ "$(engine)" != qemu ] && { [ $((SECONDS - ${rejoined:--600})) -ge 60 ] || [ -e "$R"/router-asked ]; } || return 1      # one that dies again at once, or a guest that cannot follow: as before, both start again
+  rm -f "$R"/router-asked                                           # guest_up.py ended it to give it other settings
   rejoined=$SECONDS; echo "$(date -u +%FT%TZ) the network program ended: it is started again, and the guest goes on"
   lives record "$W/ends/$(date -u +%Y%m%dT%H%M%SZ).txt" "the network program ended" || true
   network || return 1

@@ -411,9 +411,10 @@ def test_dbrelay_gets_nothing_of_the_platform_either(machine, tmp_path):
     (m.root / "portal-token").write_text(TOKEN)
     script = session.RELAY.split("# Return only once")[0]
     argv = ["sh", "-c", script, "_", LEASE, ORIGIN, "20480", "1", "1"]
-    subprocess.run(argv, env={**m.environment, "CODEX_CLI": "y"}, check=True, timeout=20)
+    platform = {"CODEX_CLI": "y", "CODEX_API_KEY_2": "secret"}
+    subprocess.run(argv, env={**m.environment, **platform}, check=True, timeout=20)
     names = json.loads(until(lambda: seen.is_file() and seen.read_text()))
-    assert names["DBRELAY_LEASE_TOKEN"] == TOKEN and not {"RUST_LOG", "CODEX_HOME", "CODEX_CLI"} & set(names)
+    assert names["DBRELAY_LEASE_TOKEN"] == TOKEN and not {"RUST_LOG", "CODEX_HOME", *platform} & set(names)
 
 
 # --- one pin decides --------------------------------------------------------------------------------------------
