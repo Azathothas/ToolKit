@@ -93,6 +93,8 @@ CLOSED_NAME_TTL_S = 7 * 86400
 RELEASE_GRACE_S = 5
 # How long uncaptured outputs keep a finished worker's container while other work waits for it.
 RELEASE_CAPTURE_S = 600
+# A running turn without any stream event for this long is looked up at the service once.
+SILENCE_CHECK_S = 300
 # Backoff for a release that the service has not confirmed.
 RELEASE_RETRY_S = 15.0
 RELEASE_RETRY_MAX_S = 300.0
@@ -974,6 +976,11 @@ def _expects_question(row, helper, info):
             or any(r.get("retry_spawn") and r["turn"] == row["turn"] for r in row.get("send_receipts", {}).values())
         )
     )
+
+
+def _silence(seconds):
+    at = datetime.fromtimestamp(time.time() - seconds, UTC).isoformat(timespec="seconds")
+    return dict(silent_s=seconds, last_event_at=at)
 
 
 def _question(text, info):
@@ -2580,8 +2587,9 @@ class AgentTeam:
         return page
 
     def _live_view(self, row, queued):
-        """A running turn's liveness: silent_s (seconds since the last upstream event; per member in
-        assignment_status) and any settings_warning the server revealed mid-turn."""
+        """A running turn's liveness: silent_s and last_event_at of its last upstream event (per member in
+        assignment_status), the one service check after a long silence, and any settings_warning the
+        server revealed mid-turn."""
         if row.get("helpers") and row["helpers"] != [row["name"]]:
             states = self._roster_status(row)
             for name, live in queued.get("assignment_status", {}).items():
@@ -2608,17 +2616,52 @@ class AgentTeam:
                         if getattr(control.handle, "first_event_ms", None) is not None:
                             silent.discard(member)
         if idle:
-            out["silent_s"] = min(idle.values())
+            out.update(_silence(min(idle.values())))
+            checks = {member: self._check_silence(row, stream, member, idle[member]) for member in idle}
+            if len(idle) == 1 and (check := next(iter(checks.values()))):
+                out["silence_check"] = check
             if silent and silent == idle.keys():
                 out["stream_status"] = "no_events"
             for member, state in (out.get("assignment_status") or {}).items():
                 if member in idle and state.get("status") == "running":
-                    state["silent_s"] = idle[member]
+                    state.update(_silence(idle[member]))
+                    if checks[member]:
+                        state["silence_check"] = checks[member]
                     if member in silent:
                         state["stream_status"] = "no_events"
         if row.get("settings_warnings"):
             out["settings_warning"] = dict(row["settings_warnings"])
         return out
+
+    def _check_silence(self, row, stream, member, silent_s):
+        """After SILENCE_CHECK_S without an event, read the turn's state from the service once.
+
+        The report informs the caller. Silence alone never ends or resubmits work."""
+        if silent_s < SILENCE_CHECK_S:
+            return None
+        last = stream.last.get(member)
+        checked, report = stream.checks.get(member, (None, None))
+        if checked == last:
+            return report
+        numbers = [int(n) for n, members in row.get("inflight", {}).items() if member in members]
+        evidence = row.get("submissions", {}).get(str(max(numbers, default=0)), {}).get(member) or {}
+        thread, remote = evidence.get("thread_id"), evidence.get("turn_id")
+        if not thread or not remote:
+            return None
+        report = {"status": "checking"}
+        stream.checks[member] = last, report
+
+        def check():
+            try:
+                found = self.clients().asb._try_recover_completed_turn(thread, remote, propagate_error=True)
+                result = dict(status=found[0] if found else "unknown")
+            except Exception as exc:
+                result = dict(status="unknown", error_code=getattr(exc, "code", type(exc).__name__))
+            stream.checks[member] = last, dict(result, checked_at=_utc_now_iso())
+            self._changes.wake()
+
+        threading.Thread(target=check, name="silence-" + row["name"], daemon=True).start()
+        return report
 
     @staticmethod
     def _recap(row, helper):
@@ -5309,7 +5352,14 @@ class AgentTeam:
                 view["effort_source"] = "requested"
             elif view.get("effort_source") == "mixed":
                 view.pop("effort_source")
-            for field in ("task_preview", "preview", "silent_s", "stream_status"):
+            for field in (
+                "task_preview",
+                "preview",
+                "silent_s",
+                "last_event_at",
+                "silence_check",
+                "stream_status",
+            ):
                 view.pop(field, None)
             if own.get("context_window") is not None:
                 view["context_window"] = own["context_window"]
@@ -8370,6 +8420,8 @@ class AgentTeam:
                             "failed_count",
                             "partial",
                             "silent_s",
+                            "last_event_at",
+                            "silence_check",
                             "stream_status",
                             "settings_warning",
                             "settings_mismatch",
@@ -8639,6 +8691,8 @@ class AgentTeam:
                                 "partial",
                                 "note",
                                 "silent_s",
+                                "last_event_at",
+                                "silence_check",
                                 "stream_status",
                                 "settings_warning",
                                 "settings_mismatch",
@@ -8668,12 +8722,11 @@ class AgentTeam:
                                 if agent["status"] in ("running", "queued"):
                                     agent["status"] = own[0]["status"]
                                 agent["phase"] = own[0]["phase"]
-                                if "silent_s" in own[0]:
-                                    agent["silent_s"] = own[0]["silent_s"]
-                                    if own[0].get("stream_status"):
-                                        agent["stream_status"] = own[0]["stream_status"]
-                                elif "silent_s" in agent:
-                                    del agent["silent_s"]
+                                live = ("silent_s", "last_event_at", "silence_check", "stream_status")
+                                for field in live:
+                                    agent.pop(field, None)
+                                    if field in own[0]:
+                                        agent[field] = own[0][field]
                     if ctx.cancel_event.is_set():
                         raise CancelledError
                     if watch:

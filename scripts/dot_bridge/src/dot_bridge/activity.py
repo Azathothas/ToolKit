@@ -68,6 +68,8 @@ class LiveActivity:
         # Monotonic time of each running member's last upstream event (its turn's admission at first).
         self.last = {}
         self.awaiting_first = set()
+        # One service check per silence: helper -> (its last event, the check's report).
+        self.checks = {}
 
     def add(self, helper, kind, text):
         if not text:

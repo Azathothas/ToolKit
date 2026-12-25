@@ -204,7 +204,7 @@ def test_member_and_batch_phases_never_contradict(tmp_path, bundle):
     states = roster["assignment_status"]
     assert roster["phase"] == "working (1 running, 1 completed)"
     assert states["quick"]["status"] == "completed" and states["slow"]["status"] == "running"
-    assert "silent_s" in states["slow"] and "idle_s" not in states["quick"]
+    assert "silent_s" in states["slow"] and "silent_s" not in states["quick"]
     time.sleep(0.3)
     _finish_stalled(bundle.asb)
     _wait(a)

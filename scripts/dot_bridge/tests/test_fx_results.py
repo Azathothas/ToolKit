@@ -334,3 +334,39 @@ def test_a_refusal_names_the_holder_and_the_call_that_frees_it(clients, managed,
     slot = call(second, "capabilities", slot_only=True)["managed_slot"]
     assert slot["queue_holder"]["worker"] == "one" and "free_call" not in slot["queue_holder"]
     call(first, "close", **holder["free_call"]["arguments"], discard_unread=True)
+
+
+# --- a silent worker ---
+
+
+@pytest.mark.parametrize("remote", ["running", "completed", "lost"])
+def test_long_silence_is_checked_once_and_only_reported(working, monkeypatch, remote):
+    d = working()
+    asb = d.team.clients().asb
+    lookups = []
+
+    def list_turns(thread, **kwargs):
+        lookups.append(thread)
+        if remote == "lost":
+            raise BridgeError("offline", code="upstream_unavailable")
+        turn = asb.added[-1]["turn"]
+        status = "TURN_STATUS_IN_PROGRESS" if remote == "running" else "TURN_STATUS_COMPLETED"
+        return {"data": {"values": [{"id": turn, "status": status}]}}
+
+    monkeypatch.setattr(asb, "list_turns", list_turns)
+    submissions = len(asb.added)
+    agent = call(d, "list")["agents"][0]
+    assert agent["silent_s"] >= 0 and agent["last_event_at"] and "silence_check" not in agent
+    stream = d.team._activity["job"]
+    with stream.changes.condition:
+        stream.last["job"] -= agents.SILENCE_CHECK_S
+    until(lambda: "checked_at" in call(d, "list", compact=True)["agents"][0].get("silence_check", {}))
+    for page in (call(d, "wait", timeout=0), call(d, "list", name="job")):
+        agent = page["agents"][0]
+        assert agent["status"] == "running" and agent["silent_s"] >= agents.SILENCE_CHECK_S
+        assert agent["silence_check"]["status"] == ("unknown" if remote == "lost" else remote)
+    assert agent["silence_check"].get("error_code") == ("upstream_unavailable" if remote == "lost" else None)
+    assert len(lookups) == 1 and len(asb.added) == submissions
+    stream.add("job", "event", "usage")
+    agent = call(d, "list")["agents"][0]
+    assert agent["silent_s"] < 5 and "silence_check" not in agent
