@@ -42,6 +42,8 @@ EVENTS_ROOM = 256 << 10
 EVENTS_CAP = 64 << 10
 # A request waits this long for a PC that is off. After that the client ends with an error and the files stay.
 OUTAGE_S = 24 * 3600
+# So long may the processes of a killed runner take to end before a new start is refused.
+ORPHANS_S = 8
 FINAL = ("finished", "stopped", "timed_out", "interrupted", "dropped")
 # The PC runs this text with exec(SOURCE). The saved copy of a runner does not need it.
 SOURCE = globals().get("SOURCE") or b""
@@ -495,10 +497,41 @@ def launch(root, folder, program):
         )
 
 
+def end_orphans(folder):
+    """End what a killed runner left of its turn. Caller holds the lock and has seen that no runner lives.
+
+    Two proofs count, and nothing else: the client by the process id and start time that its runner recorded, and
+    programs that carry the random id of the turn in their environment. Returns the processes that do not end.
+    """
+    stuck = []
+    for _, name, path in turns_of(folder):
+        state = read_json(path / "state.json")
+        if not state or state.get("state") in FINAL:
+            continue
+        # After a reported end only the client must go. Its programs may stay, as after every finished turn.
+        reported, end = bool(conclusion(path)), time.monotonic() + ORPHANS_S
+        while True:
+            left = set() if reported else set(marked(name))
+            if alive(state.get("child")):
+                left.add(state["child"]["pid"])
+            if not left or time.monotonic() > end:
+                break
+            signal_all(left, signal.SIGKILL)
+            time.sleep(0.05)
+        stuck += left
+    return sorted(stuck)
+
+
 def settle(folder, keep=None):
-    """Give every open turn of a dead runner its final state. Caller holds the lock. False if a runner lives."""
+    """Give every open turn of a dead runner its final state. Caller holds the lock. False if a runner lives.
+
+    Two clients must never work in one conversation, so nothing new starts before the old processes are gone.
+    """
     if runs(folder):
         return False
+    if left := end_orphans(folder):
+        text = f"The runner of an earlier turn was killed, and its processes do not end: {', '.join(map(str, left))}."
+        raise Refusal("machine_not_ready", text)
     for _, name, path in turns_of(folder):
         state = read_json(path / "state.json")
         if state.get("state") not in FINAL and name != keep:
@@ -542,6 +575,9 @@ def view(folder, wanted, cursor=None, want_events=False, room=None):
     if not folder.is_dir():
         return dict(id=folder.name, exists=False, turns=[])
     with locked(folder):
+        # What the PC hears must stay true: nothing of a cut turn goes on, and a dropped one cannot start late.
+        with contextlib.suppress(OSError, Refusal):
+            settle(folder)
         return snapshot(folder, wanted, cursor, want_events, room)
 
 
@@ -658,8 +694,10 @@ def op_start(request):
         for _, name, path in turns_of(folder):
             if name == turn:
                 # A copy that was cut off before its runner started left the turn behind. Nothing of it ran yet.
-                if not (path / "state.json").exists() and not (folder / "closed").exists() and settle(folder, turn):
-                    launch(root, folder, program)
+                fresh = not (path / "state.json").exists() and not (folder / "closed").exists()
+                with contextlib.suppress(Refusal):
+                    if settle(folder, turn if fresh else None) and fresh:
+                        launch(root, folder, program)
                 return dict(replayed=True, worker=snapshot(folder, wanted))
         if (folder / "fenced" / turn).exists():
             raise Refusal("not_submitted", "This submission was given up before it reached the machine.")
@@ -748,7 +786,7 @@ def halt(folder, unless=None):
         told = told or left
         signal_all(left, signal.SIGKILL)
         time.sleep(0.1)
-    with contextlib.suppress(OSError), locked(folder):
+    with contextlib.suppress(OSError, Refusal), locked(folder):
         settle(folder)
     return dict(stopped=bool(told and current))
 
