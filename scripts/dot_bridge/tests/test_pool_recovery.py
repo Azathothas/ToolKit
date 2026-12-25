@@ -50,6 +50,7 @@ class Service:
         self.down = self.silent = self.unlisted = False
         self.pace = 0  # seconds that the model needs for each step
         self.limited = set()  # members whose turns end at the usage limit
+        self.window = 1 << 40  # characters that one message may have
         self.lose = Counter()  # RPC name: how many replies get lost after the service accepted the call
         self.lock = threading.RLock()
         self.history, self.archive = asb.list_turns, asb.archive_thread
@@ -132,6 +133,10 @@ class Service:
                 row["status"] = FAILED
                 row["error"] = LIMIT | {"message": "limit"}
                 self.asb.feed(thread).put(typed("limit"))
+            elif len(text) > self.window:
+                error = {"message": "The input is too long.", "codexErrorInfo": "contextWindowExceeded"}
+                row.update(status=FAILED, error=error)
+                self.asb.feed(thread).put(notif("turnCompleted", threadId=thread, turn=dict(row)))
             elif test:
                 first, second = re.findall(r"'(.*?)'", text)
                 self.finish(turn, first + second)
@@ -299,6 +304,7 @@ class Client:
         self.body["stream"] = stream
         self.turn, self.patience, self.token = 0, 6.0, TOKEN
         self.message = ""
+        self.padding = ""  # what each tool prints beside its result
         self.give_up = 0  # failed tries of one request, before the client starts a new turn instead
 
     def turn_id(self, name):
@@ -335,6 +341,7 @@ class Client:
         if "text/event-stream" not in reply.headers["content-type"]:
             return json.loads(text)
         last = sse_events(text)[-1]
+        self.last = last
         if last["type"] != "response.completed":
             self.failures.append((200, last["type"], None))
             return None
@@ -360,7 +367,7 @@ class Client:
         self.body["input"] = [*self.body["input"], *response["output"]]
         for call in calls:
             self.ran.append(call["input"])
-            text = f"result of {call['input']}"
+            text = f"result of {call['input']} {self.padding}"
             self.body["input"].append(dict(type="custom_tool_call_output", call_id=call["call_id"], output=text))
         return bool(calls)
 
@@ -796,6 +803,137 @@ def test_client_without_a_turn_id(h, fault):
     assert max(Counter(client.ran).values()) == 1 and not intents(h)
 
 
+@pytest.mark.parametrize("damage", ["receipt", "none"])
+def test_clock_that_was_set_back_does_not_block(h, monkeypatch, damage):
+    """The wait began at a time that now lies one hour ahead."""
+    monkeypatch.setattr(replay, "MAX_OUTAGE_S", 1.5)
+    client = lost(h, Client(h).say())
+    if damage == "receipt":
+        for path in (h.members[0].profile.codex_home / ".dot_bridge" / "replay").glob("*.json"):
+            path.write_text("damaged")
+    assert client.say().post() is None and len(h.asb.added) == 1
+    with closing(sqlite3.connect(h.pool_config.root / "affinity.sqlite3")) as db, db:
+        for key, raw in db.execute("SELECT conversation, data FROM routes").fetchall():
+            data = json.loads(raw)
+            assert data["open_since"]
+            data["open_since"] += 3600
+            db.execute("UPDATE routes SET data=? WHERE conversation=?", (json.dumps(data), key))
+    assert client.work() == "finished after 1"
+    assert max(Counter(client.ran).values()) == 1 and not intents(h)
+
+
+def test_receipt_that_an_older_version_closed(h):
+    """The version before did not record whether the thread has the last tool results."""
+    client = Client(h).say()
+    h.service.silent, client.patience = True, 1.0
+    assert client.post() is None
+    until(lambda: not h.service.running())
+    h.service.silent, client.patience = False, 6.0
+    home = next(m.profile.codex_home for m in h.members if m.profile.name == h.where()[0])
+    until(lambda: replay.status(home, h.asb)["retired"] == 1)
+    assert intents(h)
+    h.stop()
+    for path in (home / ".dot_bridge" / "replay").glob("*.json"):
+        entry = json.loads(path.read_text())
+        del entry["undelivered"]
+        path.write_text(json.dumps(entry))
+    h.start()
+    assert client.say().work() == "finished after 1"
+    assert max(Counter(client.ran).values()) == 1 and not intents(h)
+
+
+# --- a long history ---
+
+
+def long_conversation(h):
+    """Four large tool results. Together they are above the limit for a transcript, 124,000 characters here."""
+    h.stop()
+    h.config["transcript_window_share"] = 0.05
+    h.start()
+    h.service.steps = 4
+    client = Client(h).say()
+    client.padding = "x" * 40_000
+    assert client.work() == "finished after 4"
+    return client
+
+
+def whole(h):
+    """The last new thread got the whole history."""
+    text = next(row["text"] for row in reversed(h.asb.added) if "conversation_transcript" in row["text"])
+    return "go on task-1-1" in text and "omitted" not in text and len(text) > 160_000
+
+
+@pytest.mark.parametrize("fault", ["once", "twice", "limit", "restart"])
+def test_new_start_keeps_the_whole_history(h, fault):
+    """The old thread is gone, so the request is all that is left of the conversation."""
+    client = long_conversation(h)
+    lost(h, client.say())
+    client.say()
+    if fault in ("twice", "restart"):
+        # The reply of the new start is lost too. Its repeat must not trim either.
+        h.service.lose["ADD_USER_MESSAGE"] = 1
+    if fault in ("limit", "twice"):
+        # The other member takes over. It has its own check of the size.
+        home = next(m.profile.codex_home for m in h.members if m.profile.name == h.where()[0])
+        dot_limits.remember_worker(home, typed("limit"), turn="earlier")
+    if fault == "restart":
+        while h.service.lose["ADD_USER_MESSAGE"]:
+            assert client.post() is None
+        h.restart()
+    assert client.work() == "finished after 4"
+    assert whole(h) and max(Counter(client.ran).values()) == 1 and not h.service.running()
+
+
+def test_new_message_after_a_lost_result_with_a_long_history(h):
+    """The turn failed before it had the last result. The next message starts a new thread with all of them."""
+    client = long_conversation(h)
+    client.say()
+    for _ in range(4):
+        client.take(client.send())
+    h.service.down = True
+    assert client.post() is None
+    h.service.down = False
+    h.service.fail(1)
+    client.turn_id("next")
+    client.body["input"] = [*client.body["input"], user("please continue")]
+    assert client.work() == "finished after 4"
+    assert whole(h) and max(Counter(client.ran).values()) == 1
+
+
+def test_replaced_worker_gets_the_whole_history(h):
+    """The client leaves, its turn ends, and then the worker of the conversation disappears."""
+    client = long_conversation(h)
+    h.service.silent, client.patience = True, 1.0
+    assert client.say().post() is None
+    until(lambda: not h.service.running())
+    h.service.silent, client.patience = False, 6.0
+    home = next(m.profile.codex_home for m in h.members if m.profile.name == h.where()[0])
+    until(lambda: replay.status(home, h.asb)["retired"] == 1)
+    assert intents(h)
+    h.stop()
+    for path in (home / ".dot_bridge" / "workers").glob("registry.json*"):
+        path.unlink()
+    h.start()
+    assert client.say().work() == "finished after 4"
+    assert whole(h) and max(Counter(client.ran).values()) == 1
+
+
+def test_history_above_the_window_is_one_named_failure(h):
+    """The whole history does not fit the model. A repeat reads the same failure and starts no other turn."""
+    client = long_conversation(h)
+    lost(h, client.say())
+    client.say()
+    h.service.window = 150_000
+    end = time.monotonic() + 8
+    while len(h.asb.added) < 3:
+        assert client.post() is None and time.monotonic() < end
+    h.service.unlisted = False
+    for _ in range(4):
+        assert client.post() is None and client.failures[-1][1] == "response.failed", client.failures
+        assert "CONTEXTWINDOWEXCEEDED" in client.last["response"]["error"]["message"]
+    assert len(h.asb.added) == 3 and not intents(h)
+
+
 def test_changed_pool_configuration(h):
     client = lost(h, Client(h).say())
     waiting = paused(h, number=2)
@@ -808,9 +946,8 @@ def test_changed_pool_configuration(h):
         assert max(Counter(each.ran).values()) == 1
 
 
-@pytest.mark.parametrize("known", ["running", "unlisted"])
-def test_environment_work_never_starts_anew_unseen(h, monkeypatch, tmp_path, known):
-    """Such a turn can have effects. It is refused once, and the user decides to go on."""
+def managed_client(h, monkeypatch, tmp_path):
+    """A client whose turns run in a container of the account."""
     monkeypatch.setenv("DOT_BRIDGE_CLOUD_ENV_CONFIG", "base")
     monkeypatch.setattr(worker_plane, "_registry_directory", lambda: tmp_path / "registries")
     monkeypatch.setattr(replay, "MAX_OUTAGE_S", 2.0)
@@ -829,17 +966,19 @@ def test_environment_work_never_starts_anew_unseen(h, monkeypatch, tmp_path, kno
     h.start()
     client = Client(h).say()
     client.headers["x-dot-bridge-environment"] = "managed"
-    lost(h, client, silent=True)
-    request = dict(client.body), dict(client.headers)
-    h.service.silent, h.service.unlisted = False, known == "unlisted"
-    client.say()
+    return client
+
+
+def refused_once(client):
+    """Repeat until the wait is over. The end is one final refusal that names the effects."""
     end = time.monotonic() + 8
     while client.post() is None and client.failures[-1][0] == 503:
         assert time.monotonic() < end
         time.sleep(0.2)
     assert client.failures[-1][:2] == (409, "conversation_conflict") and "Check them" in client.message
-    assert client.post(*request) is None and client.failures[-1][0] == 409
-    assert len(h.asb.added) == 1 and not h.asb.interrupts
+
+
+def goes_on(h, client):
     end = time.monotonic() + 8
     while client.post() is None:
         # The account has one container slot. It is free when the old container has stopped.
@@ -847,6 +986,32 @@ def test_environment_work_never_starts_anew_unseen(h, monkeypatch, tmp_path, kno
         for pool in h.pools:
             pool.janitor_pass()
     assert len(h.asb.added) == 2 and h.where() == ["a", "a"]
+
+
+@pytest.mark.parametrize("known", ["running", "unlisted"])
+def test_environment_work_never_starts_anew_unseen(h, monkeypatch, tmp_path, known):
+    """Such a turn can have effects. It is refused once, and the user decides to go on."""
+    client = managed_client(h, monkeypatch, tmp_path)
+    lost(h, client, silent=True)
+    request = dict(client.body), dict(client.headers)
+    h.service.silent, h.service.unlisted = False, known == "unlisted"
+    refused_once(client.say())
+    assert client.post(*request) is None and client.failures[-1][0] == 409
+    assert len(h.asb.added) == 1 and not h.asb.interrupts
+    goes_on(h, client)
+
+
+def test_ended_environment_work_does_not_run_again_under_another_key(h, monkeypatch, tmp_path):
+    """The commands ran and only the reply was lost. The client then sends the same input with a new key."""
+    client = managed_client(h, monkeypatch, tmp_path)
+    lost(h, client)
+    h.service.unlisted = False
+    for number in range(3):
+        client.headers["Idempotency-Key"] = f"another-{number}"
+        refused_once(client)
+    assert len(h.asb.added) == 1 and not h.asb.interrupts
+    del client.headers["Idempotency-Key"]
+    goes_on(h, client.say())
 
 
 # --- several gateways and several people ---
@@ -873,6 +1038,29 @@ def test_two_gateways_on_one_home(h):
         h.base = bases[0]
         other.shutdown()
         other.server_close()
+
+
+def test_running_turn_is_not_started_again_by_the_other_gateway(h, monkeypatch):
+    """The other gateway holds the worker, so this one cannot ask about the turn. That is no failed check."""
+    for module, name in ((replay, "MAX_UNCERTAIN_S"), (provider_bridge, "UNCERTAIN_S")):
+        monkeypatch.setattr(module, name, 10.0)
+    other = http_server.create_http_server(h.dispatcher, http_server.HttpGatewayConfig(**h.config))
+    threading.Thread(target=other.serve_forever, daemon=True).start()
+    first, order = h.base, []
+    for name in ("interrupt_turn", "add_user_message"):
+        real = getattr(h.asb, name)
+        setattr(h.asb, name, lambda *a, _n=name, _f=real, **kw: (order.append((_n, time.monotonic())), _f(*a, **kw))[1])
+    try:
+        client = lost(h, Client(h).say())
+        h.service.unlisted = False
+        h.base = f"http://127.0.0.1:{other.server_address[1]}"
+        assert client.work(25) == "finished after 1"
+    finally:
+        h.base = first
+        other.shutdown()
+        other.server_close()
+    assert [name for name, _ in order] == ["add_user_message", "interrupt_turn", "add_user_message"]
+    assert order[1][1] - order[0][1] >= 9 and client.ran == ["task-1-1 step 0"] and not h.service.running()
 
 
 def test_people_never_share_a_conversation(h):
