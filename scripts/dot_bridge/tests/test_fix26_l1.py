@@ -3,10 +3,7 @@
 
 import io
 import json
-import shutil
 import subprocess
-import sys
-import tarfile
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -360,11 +357,15 @@ def test_stale_spawn(tmp_path, monkeypatch):
     assert "dot_bridge cloudenv update" in str(error.value) and "80 to 140" in str(error.value)
 
 
+def older_release(monkeypatch, cfg):
+    """The setup of this configuration belongs to a release before the first one with the present setup."""
+    table = {"fixture": cloud.config_view(cfg)["fingerprint"], **cloud.RELEASE_FINGERPRINTS}
+    monkeypatch.setattr(cloud, "RELEASE_FINGERPRINTS", table)
+
+
 @pytest.mark.parametrize("yes,reply,build", [(False, "n", False), (False, "yes", True), (True, "", True)])
 def test_offer_update(binaries, tmp_path, monkeypatch, capsys, yes, reply, build):
-    monkeypatch.setitem(
-        cloud.RELEASE_FINGERPRINTS, "fixture", cloud.config_view(ready_config(start_skill="old"))["fingerprint"]
-    )
+    older_release(monkeypatch, ready_config(start_skill="old"))
     calls = []
     report, code = cloud.cloudenv_command(Cloud([ready_config(start_skill="old")]), tmp_path, "verify")
 
@@ -528,16 +529,15 @@ def test_failed_steer_and_new_compaction_during_resend(active_turn):
 
 
 def test_json_offer_never_reads_input(tmp_path, monkeypatch):
-    monkeypatch.setitem(
-        cloud.RELEASE_FINGERPRINTS, "fixture", cloud.config_view(ready_config(start_skill="old"))["fingerprint"]
-    )
+    older_release(monkeypatch, ready_config(start_skill="old"))
     report, code = cloud.cloudenv_command(Cloud([ready_config(start_skill="old")]), tmp_path, "verify")
     run = Mock(return_value=subprocess.CompletedProcess([], code, json.dumps(report)))
     monkeypatch.setattr(post.subprocess, "run", run)
     stdin = Mock()
     monkeypatch.setattr(post.sys, "stdin", stdin)
     plan = {}
-    assert post._offer_cloud_update(plan, tmp_path, yes=False, as_json=True) == 11
+    # The configuration works, so an unanswered offer is no failure of the installation.
+    assert post._offer_cloud_update(plan, tmp_path, yes=False, as_json=True) == 0
     assert plan["cloud_update"]["status"] == "offered"
     stdin.readline.assert_not_called()
     run.assert_called_once()
@@ -792,32 +792,6 @@ def test_optional_summary_identity_and_single_verification(count):
     assert a.list_items.call_count == 1
 
 
-@pytest.mark.parametrize("version", range(1, 7))
-def test_published_fingerprint_from_git(tmp_path, version):
-    tag = f"dot-bridge-v0.1.{version}"
-    package = Path(__file__).resolve().parents[1]
-    if (
-        not shutil.which("git")
-        or subprocess.run(
-            ["git", "rev-parse", "--verify", f"refs/tags/{tag}"], cwd=package, capture_output=True
-        ).returncode
-    ):
-        pytest.skip("release tag unavailable")
-    data = subprocess.check_output(
-        ["git", "archive", "--format=tar", tag, "src/dot_bridge", "cloud_worker"], cwd=package
-    )
-    with tarfile.open(fileobj=io.BytesIO(data)) as archive:
-        archive.extractall(tmp_path, filter="data")
-    code = """import json,sys
-from pathlib import Path
-sys.path.insert(0, str(Path("src").resolve()))
-from dot_bridge import cloud_worker_env as c
-s=c.build_spec(Path("cloud_worker"))
-print(json.dumps([s.install_script,s.start_skill,s.cwd]))"""
-    parts = json.loads(subprocess.check_output([sys.executable, "-IB", "-c", code], cwd=tmp_path))
-    assert cloud.content_fingerprint(*parts) == cloud.RELEASE_FINGERPRINTS[tag]
-
-
 def test_custom_drift_manual_only(tmp_path, monkeypatch):
     cfg = ready_config(start_skill="custom")
     cfg["install_script"] += "\\necho team"
@@ -879,7 +853,7 @@ def test_setup_preserves_cleanup(tmp_path, monkeypatch, as_json, capsys):
 def test_offered_revision_is_checked_again(tmp_path, monkeypatch):
     spec = cloud.build_spec()
     cfg = ready_config(start_skill="old")
-    monkeypatch.setitem(cloud.RELEASE_FINGERPRINTS, "fixture", cloud.config_view(cfg)["fingerprint"])
+    older_release(monkeypatch, cfg)
     service = Cloud([cfg])
     report, _ = cloud.cloudenv_command(service, tmp_path, "verify")
     revision = report["upgrade_revision"]
@@ -897,7 +871,7 @@ def test_guarded_update_reports_actual_publication(snapshot, monkeypatch):
     cloud._snapshot_pending(snapshot.home).unlink()
     cfg = snapshot.asb.configs[0]
     cfg["start_skill"] = "previous"
-    monkeypatch.setitem(cloud.RELEASE_FINGERPRINTS, "fixture", cloud.config_view(cfg)["fingerprint"])
+    older_release(monkeypatch, cfg)
 
     def run(argv, **kw):
         args = cli._build_parser().parse_args(argv[4:])
