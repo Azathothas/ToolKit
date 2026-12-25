@@ -23,7 +23,7 @@ others have a chance of a direct connection. The MTU is set from outside. Nothin
 when `ssh root@... true` works. Also on 8022, for people whom Tailscale SSH does not know. Passwords are off.
 The account of the person is `agent`, uid 1000, sudo without a password, group docker.
 
-**The seed**: the runtime's directory of that name, mounted with
+**The seed**: the directory `seed` inside the shared directory `hostfs=DIR` (hostfs of Linux 7.4 follows no link out of it), mounted with
 `mount -t hostfs -o ro,$(sed -n 's/.*\bdot-bridge-guest\.seed=\([^ ]*\).*/\1/p' /proc/cmdline) none DIR`. Only `rw/` in it can be written. All files are optional.
 
 | file | what the image does with it, at each boot, before the network and sshd |
@@ -37,7 +37,7 @@ The account of the person is `agent`, uid 1000, sudo without a password, group d
 | `rw/tailnet-ip` | written by the image: the tailnet address, at each boot; absent when it is in no tailnet |
 | `rw/expires`, `rw/notice` | when the runtime ends (as `date -d` reads it) and lines of text: read at each login and shown there. setup.sh writes them at any moment (a second line while the host is low on memory) |
 | `rw/end` | written by the image at the very end of a shutdown: `reboot`, `poweroff` or `halt`. With `reboot` it is started again, with the other two it stays off, without a file it counts as a crash |
-| `rw/alive` | written by the image every 10 seconds. Older than 120 seconds, and no answer on port 22: the machine is started again. Never written: not looked at |
+| `rw/alive` | written by the image every 10 seconds. Older than 120 seconds, or not there 300 seconds after the start, and no banner of sshd on port 22: the machine is started again, after up to 600 seconds when it waits for the runtime's disk |
 
 For standalone tagged enrollment, pass `--ts-token-file FILE --ts-tag TAG` to setup.sh up.
 Use a host-only Tailscale API token with authority to create and revoke auth keys for that tag.

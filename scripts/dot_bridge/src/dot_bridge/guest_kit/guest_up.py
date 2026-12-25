@@ -306,6 +306,14 @@ def guest_engine():
     return engine
 
 
+def router_message():
+    """Why the installer could not start the network program; empty when that was not the fault."""
+    try:
+        return ": " + scrubbed((VM / "run/router").read_text(), 200)
+    except (OSError, UnicodeError):
+        return ""
+
+
 def boot(network, config):
     step(f"verify guest inputs ({network})")
     verify.verify_kit(INBOX, podnet=network in ROUTES)
@@ -365,7 +373,9 @@ def boot(network, config):
             run_installer(cmd, log)
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
             if network in ROUTES:
-                raise PodnetUnavailable(f"guest did not start with podnet via {ROUTES[network]}") from exc
+                raise PodnetUnavailable(
+                    f"guest did not start with podnet via {ROUTES[network]}{router_message()}"
+                ) from exc
             raise
     if network == "passt":
         step("guest identity")
@@ -632,6 +642,23 @@ def supervisor():
                     return
 
 
+def last_end(root):
+    """How the last life of this guest ended, from the installer's own bounded record; None when there is none."""
+    try:
+        with (root / "vm/ends.jsonl").open("rb") as stream:
+            stream.seek(max(0, os.fstat(stream.fileno()).st_size - 8192))
+            row = json.loads(stream.read().splitlines()[-1])
+        return {
+            "at": scrubbed(row["at"], 20),
+            "lived_s": int(row["lived_s"]),
+            "cause": scrubbed(row["cause"], 300),
+            "console": scrubbed(row["console"], 300),
+            "evidence": scrubbed(row["evidence"], 60),
+        }
+    except (OSError, ValueError, LookupError, TypeError):
+        return None
+
+
 SUPERVISOR_QUEUE_S = 60
 
 
@@ -857,6 +884,8 @@ def main(*, receipt=False):
     with os.fdopen(os.open(root / "guest.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "r+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         result = answer(root, args, receipt=receipt)
+        if (end := last_end(root)) is not None:
+            result["guest_end"] = end
         if "host_key" in result:
             import endpoint
 

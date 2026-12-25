@@ -384,6 +384,21 @@ def seen(manager, worker, row, action="ident", *options):
     return {**data, "host_fingerprint": fingerprint, "boot_id": observed["machine_id"]}
 
 
+def guest_end(end):
+    """The kit's record of how the guest's last life ended, bounded again on this side."""
+    if not isinstance(end, dict) or not isinstance(end.get("cause"), str):
+        return None
+    lived = end.get("lived_s")
+    return {
+        **{
+            k: stderr_detail(end[k])[:300]
+            for k in ("at", "cause", "console", "evidence")
+            if isinstance(end.get(k), str)
+        },
+        "lived_s": lived if type(lived) is int else None,
+    }
+
+
 def setup(manager, worker, row, platform_key):
     member = row["compute"]
     cfg = member["guest_options"]
@@ -417,6 +432,8 @@ def setup(manager, worker, row, platform_key):
     member["ssh"] = listener
     member["guest_engine"] = data.get("engine", "inproc")
     member["guest_net"] = data["network"]
+    if end := guest_end(data.get("guest_end")):
+        member["guest_end"] = end
     member["guest_ca_sha256"] = cert
     if (choice := LAST_CA.get()) and choice.get("sha256") == cert:
         member["guest_ca"] = choice
