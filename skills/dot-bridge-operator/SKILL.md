@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=412a245b7e34f94c5fa7fe5788fe9d51cf437b74a1219e2d448973d67a53d0f7 -->
+<!-- bridge-sha256: PinnedSha256=c0c5073a4b34df44393709b01475f7adcc9c495709a58598cc7f0bef9321500e -->
 
 # dot-bridge-operator
 
@@ -2625,10 +2625,12 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/claude-settings-{digest}.json` | `Setup and client` | `claude` | `Original Claude settings and managed fields` |
 | `D/cloud-config.lock` | `Workers and cloud` | `cloud_worker_env` | `Publication lock` |
 | `D/cloud-cooldown.json` | `Workers and cloud` | `container_lock` | `Wait estimate` |
+| `D/cloud-pool.json` | `Workers and cloud` | `cloud_worker_env` | `Numbered configurations that this profile made` |
 | `D/cloud-readiness.json` | `Workers and cloud` | `capability_cache` | `Last known configuration readiness` |
 | `D/cloud-snapshot.pending` | `Workers and cloud` | `cloud_worker_env` | `Build marker` |
 | `D/cloud-snapshot.{sha16}.pending` | `Workers and cloud` | `cloud_worker_env` | `Build marker of compute's own configuration (one per name; recovered by the timer and env gc)` |
 | `D/cloud_worker_env.json` | `Workers and cloud` | `cloud_worker_env` | `Saved selection` |
+| `D/compute-ssh/connections-off` | `Workers and cloud` | `compute_switch` | `Present while connections are off` |
 | `D/compute-ssh/names.conf` | `Workers and cloud` | `compute_session` | `Lease names for compute ssh-config` |
 | `D/computer.json` | `Local Work` | `headless` | `Private installation, owner digest, executor and active service settings` |
 | `D/computer.lock` | `Local Work` | `headless` | `Protect the registration record` |
@@ -2648,7 +2650,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/env/env-{handle}.lock` | `Workers and cloud` | `env_access` | `Standalone startup and cleanup mutex` |
 | `D/env/env-{handle}.owner` | `Workers and cloud` | `env_access` | `Local stdio lease ownership lock` |
 | `D/env/env-{handle}.work` | `Workers and cloud` | `compute_record` | `What the holder of a lease mutex does now` |
-| `D/env/env-{handle}.{state\|rendezvous}.lock` | `Workers and cloud` | `env_access` | `Short lease mutexes for logins` |
+| `D/env/env-{handle}.{state\|rendezvous\|tunnel0-7}.lock` | `Workers and cloud` | `env_access` | `Short lease mutexes for logins` |
 | `D/env/leases.json` | `Workers and cloud` | `env_access` | `Private handles, lifecycle and cleanup confirmations` |
 | `D/env/leases.json.lock` | `Workers and cloud` | `env_access` | `Lease lock before container lock` |
 | `D/exec-events-{UTC day}.jsonl or --log-dir` | `Sessions and reporting` | `exec_recorder` | `Daily events. Unpinned fallback directories only` |
@@ -2707,6 +2709,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/stop-{instance}` | `Managed gateway, remote plan and logs` | `gateway` | `Stop signal` |
 | `D/tailnet/known_hosts_{node-sha}` | `Tailnet` | `tailnet_worker` | `Host key pin. Node status lives in the worker registry` |
 | `D/tailnet/locks/{hash}.lock` | `Tailnet` | `tailnet_worker` | `Membership lock` |
+| `D/tunnel/auth.json` | `Workers and cloud` | `compute_platform` | `Access key for tunnels of the platform route` |
 | `D/upstream-last.json` | `Setup and client` | `upstream` | `Failure summary` |
 | `D/usage-index-claude.json` | `Sessions and reporting` | `usage_sources usage_report` | `Claude index` |
 | `D/usage-index.json` | `Sessions and reporting` | `usage_sources usage_report` | `Codex rollout index` |
