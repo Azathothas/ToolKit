@@ -341,6 +341,39 @@ def test_unconfirmed_release_is_retried_until_the_slot_is_free(clients, managed,
     assert row["status"] == "completed" and row["released"]["slot"] == "released" and not refusals
 
 
+@pytest.mark.parametrize("moment", ["idle", "release"])
+def test_a_busy_registry_does_not_end_the_watch(clients, managed, monkeypatch, moment):
+    """Many workers can keep the registry busy for longer than one wait of the watcher."""
+    monkeypatch.setattr(agents, "RELEASE_GRACE_S", 0.1)
+    first, second = managed_pair(clients)
+    monkeypatch.setattr(agents, "PERSIST_TIMEOUT_S", 0.3)
+    release, seen = first.team._release_managed, []
+
+    def hold():
+        with FileLock(str(first.team.root / "team.lock"), timeout=5):
+            time.sleep(1.2)
+
+    def slow(pool, row, **kwargs):
+        seen.append(row["name"])
+        result = release(pool, row, **kwargs)
+        if len(seen) == 1:
+            threading.Thread(target=hold).start()
+            time.sleep(0.2)
+        return result
+
+    if moment == "release":
+        monkeypatch.setattr(first.team, "_release_managed", slow)
+    else:
+        time.sleep(0.6)
+        hold()
+        assert first.team._idle_thread.is_alive()
+    call(second, "spawn", name="two", environment="managed", prompt="run")
+    assert wait_ready(second, ["two"])[0]["status"] == "completed"
+    until(lambda: call(first, "list", name="one")["agents"][0].get("released"))
+    assert call(first, "list", name="one")["agents"][0]["released"]["slot"] == "released"
+    assert not json.loads(first.team._path("one").read_text(encoding="utf-8")).get("yielding")
+
+
 @pytest.mark.parametrize("batch", [False, True])
 def test_files_that_were_never_written_do_not_hold_the_slot(clients, managed, monkeypatch, tmp_path, batch):
     monkeypatch.setattr(agents, "RELEASE_GRACE_S", 0.1)

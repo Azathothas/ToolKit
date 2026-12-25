@@ -3389,6 +3389,15 @@ class AgentTeam:
         row["yielding"] = True
         self._save(row)
 
+    def _watch_lock(self):
+        """The registry lock for a watcher. A busy registry must not end the watch: nothing would start it again."""
+        while True:
+            try:
+                return self.lock.acquire(timeout=PERSIST_TIMEOUT_S)
+            except Timeout:
+                if self._shutdown.is_set():
+                    raise
+
     def _watch_slot(self, pool, name, job_id, turn):
         """Keep a finished worker's container for follow-ups until other work needs the slot.
 
@@ -3401,7 +3410,7 @@ class AgentTeam:
         while not self._shutdown.wait(0.5):
             if time.monotonic() < retry_at:
                 continue
-            with self.lock.acquire(timeout=PERSIST_TIMEOUT_S):
+            with self._watch_lock():
                 if not path.exists() or self.closed:
                     return
                 current = self._load(path)
@@ -3468,7 +3477,7 @@ class AgentTeam:
                 released = self._release_managed(pool, current)
             except Exception as exc:
                 released = {"remote_archive": "failed", **getattr(exc, "details", {})}
-            with self.lock.acquire(timeout=PERSIST_TIMEOUT_S):
+            with self._watch_lock():
                 current = self._load(path)
                 if (current["id"], current["owner"], current["turn"]) != (job_id, self.session, turn):
                     return
