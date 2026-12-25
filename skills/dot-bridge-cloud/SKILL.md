@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=92a080f07d59092c50ad499faf94d5f704a78da5ebe89e02fd571be37b827c4b -->
+<!-- bridge-sha256: PinnedSha256=5e08b8c64c5f67856c2941367d02fb0856145a62a2f648f8d1fbeddff8582ca8 -->
 
 # dot-bridge-cloud
 
@@ -84,7 +84,7 @@ Use `dot_bridge cloudenv pool add 1` only if you want another configuration. It 
 `dot_bridge cloudenv pool update --dry-run` shows which numbered configurations have an older setup.
 Without `--dry-run` it updates them one after the other, 80 to 140 seconds each.
 Press Ctrl+C to stop. Run it again to go on.
-Without a name it takes the configurations that this profile made or selected. `--all` takes every one of the account.
+Without a name it takes the configurations that this profile made or selected. `--all` takes every one that you own.
 Releases before this one cannot use an updated configuration.
 
 `dot_bridge cloudenv delete NAME` deletes a configuration for good and asks first.
@@ -1235,12 +1235,12 @@ dot_bridge cloudenv pool update --dry-run
 | --- | --- | --- |
 | `--timeout TIMEOUT` | `optional, default 1800.0` | `Maximum seconds for configuration and publication.` |
 | `[NAME ...]` | `optional` | `Only these. Without a name, those that this profile made or selected.` |
-| `--all` | `optional` | `Every numbered configuration of the account, also those of other profiles and computers.` |
+| `--all` | `optional` | `Every numbered configuration that you own, also those of other profiles and computers.` |
 | `--dry-run` | `optional` | `Show what the update would do. Change nothing.` |
 
 ### cloudenv delete
 
-`Delete worker configurations of your account for good. One that has a draft, a lease or a selection stays, and then none is deleted.`
+`Delete worker configurations that you own for good. One that has a draft, a lease or a selection stays, and then none is deleted.`
 
 ```sh
 dot_bridge cloudenv delete 'dot-bridge vm-pool 2' --dry-run
@@ -1249,7 +1249,7 @@ dot_bridge cloudenv delete 'dot-bridge vm-pool 2' --dry-run
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `NAME ...` | `required` | `The full name, such as 'dot-bridge vm-pool 2'.` |
-| `--default-configuration` | `optional` | `Allow the name of the default configuration of managed workers and drafts.` |
+| `--default-configuration` | `optional` | `Allow the name of the default worker configuration.` |
 | `--dry-run` | `optional` | `Show what would be deleted. Delete nothing.` |
 | `--yes` | `optional` | `Delete without a question.` |
 

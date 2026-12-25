@@ -3392,12 +3392,12 @@ dot_bridge cloudenv pool update --dry-run
 | --- | --- | --- |
 | `--timeout TIMEOUT` | `optional, default 1800.0` | `Maximum seconds for configuration and publication.` |
 | `[NAME ...]` | `optional` | `Only these. Without a name, those that this profile made or selected.` |
-| `--all` | `optional` | `Every numbered configuration of the account, also those of other profiles and computers.` |
+| `--all` | `optional` | `Every numbered configuration that you own, also those of other profiles and computers.` |
 | `--dry-run` | `optional` | `Show what the update would do. Change nothing.` |
 
 ### cloudenv delete
 
-`Delete worker configurations of your account for good. One that has a draft, a lease or a selection stays, and then none is deleted.`
+`Delete worker configurations that you own for good. One that has a draft, a lease or a selection stays, and then none is deleted.`
 
 ```sh
 dot_bridge cloudenv delete 'dot-bridge vm-pool 2' --dry-run
@@ -3406,7 +3406,7 @@ dot_bridge cloudenv delete 'dot-bridge vm-pool 2' --dry-run
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `NAME ...` | `required` | `The full name, such as 'dot-bridge vm-pool 2'.` |
-| `--default-configuration` | `optional` | `Allow the name of the default configuration of managed workers and drafts.` |
+| `--default-configuration` | `optional` | `Allow the name of the default worker configuration.` |
 | `--dry-run` | `optional` | `Show what would be deleted. Delete nothing.` |
 | `--yes` | `optional` | `Delete without a question.` |
 
