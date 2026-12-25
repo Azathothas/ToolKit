@@ -36,12 +36,16 @@ def router_digests(pins):
     return {pins["PIN_PODNET"], pins.get("PIN_PODNET_PREVIOUS")} - {None}
 
 
+def passt_digests(pins):
+    return {pins["PIN_PASST"], pins.get("PIN_PASST_PREVIOUS")} - {None}
+
+
 def router(root, pins, proc=Path("/proc")):
     sockets = listeners(proc / "net")
     # The read-only compared files belong to this lease and the exec identity is checked by digest.
     candidates = [
         (root / "in/podnet", router_digests(pins)),
-        (root / "vm/bin/passt", {pins["PIN_PASST"]}),
+        (root / "vm/bin/passt", passt_digests(pins)),
     ]
     for pid in proc.iterdir():
         if not pid.name.isdigit():
@@ -104,7 +108,7 @@ def spawned_passt(root, pins, proc, sockets):
     binary = root / "vm/bin/passt"
     try:
         with binary.open("rb") as f:
-            if hashlib.file_digest(f, "sha256").hexdigest() != pins["PIN_PASST"]:
+            if hashlib.file_digest(f, "sha256").hexdigest() not in passt_digests(pins):
                 raise ValueError("guest router executable changed")
     except FileNotFoundError:
         return None

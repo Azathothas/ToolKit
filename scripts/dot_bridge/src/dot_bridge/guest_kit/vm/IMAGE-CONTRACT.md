@@ -1,16 +1,21 @@
 # What setup.sh needs from an image
 
 `setup.sh` (the runtime's side) starts a kernel of the track `uml` with one disk and one network interface. The image is the disk.
-Anything not named here is the image's own business. In use is podos's (github.com/PodUtils/podos, vm/README.md; kit.pin); `image/`
-here makes one that does the same, for a runtime that cannot reach the release. podos's own names (podos-vm-*, /usr/lib/podos/vm-seed,
-podos.hostseed=) exist beside the dot-bridge-guest-* names below, which setup.sh uses.
+Anything not named here is the image's own business. In use is podos's (github.com/PodUtils/podos, vm/README.md and vm/SEED.md;
+kit.pin), which takes version 2 of the seed. `image/` here makes one that takes version 1, for a runtime that cannot reach the release.
+setup.sh serves both, and disks of before: an image with a program /usr/local/sbin/NAME-firstboot takes version 1, with NAME in all its
+names (NAME-firstboot, NAME-tailnet, NAME.seed=). `dot-bridge-guest` below is the NAME of `image/`.
 
 **The file**: `root.ext4.zst`: one ext4 file system, no partition table, zstd with a window of at most 128 MB (`--long=27`).
-setup.sh checks its SHA-256, unpacks it with holes and runs `e2fsck -p` and `resize2fs` on it, up to 200 GB, before the first start;
-so it must be clean, and have room for that many group descriptors. No journal outside it, no encryption.
+setup.sh checks its SHA-256, unpacks it with holes and makes the file as long as the disk is to be, up to 200 GB. An image of version 2
+lets its file system grow by itself. On one of version 1 setup.sh runs `e2fsck -p` and `resize2fs` before the first start; so it must be
+clean, and have room for that many group descriptors. No journal outside it, no encryption.
 Beside it in the archive: `linux`, `passt`, and the kernel's `linux.modules.builtin` and `linux.modules.builtin.modinfo` if there are any.
 
-**The kernel** gets `root=/dev/ubda rw rootflags=noinit_itable,barrier=0 hostfs=DIR dot-bridge-guest.seed=/seed` and starts `/sbin/init`.
+**The kernel** of the release (Linux 7.4) gets `rw rootflags=barrier=0 hostfs.seed=DIR hostfs.content=DIR hostfs.drive=DIR` and starts
+`/sbin/init`; each share is a full path without a link in it. `vec=0` at the network device stays until the next release (podos T-234). The
+older kernels of `alt.pin` do not know shares by name, and an image of version 1 knows only its own words. There the line is
+`root=/dev/ubda rw rootflags=noinit_itable,barrier=0 hostfs=DIR dot-bridge-guest.seed=/seed`, with the sysctl words that follow.
 `hostfs_owner=1000` (kernels from 8g on) shows everything under DIR as agent's, and `sysctl.net.ipv4.ip_forward=1` is set before Docker starts, so that
 Docker leaves the forwarding of others (Incus, LXD, libvirt) alone: the image must not turn it off. There is no initramfs and no module to load. The label of the file system is `dot-bridge-guest` (only the image's own /etc/fstab uses it).
 fstab has to keep `discard` (deleted files give their room back) and `barrier=0` (why: settings.sh) for `/`.
@@ -26,6 +31,9 @@ The account of the person is `agent`, uid 1000, sudo without a password, group d
 **The seed**: the directory `seed` inside the shared directory `hostfs=DIR` (hostfs of Linux 7.4 follows no link out of it), mounted with
 `mount -t hostfs -o ro,$(sed -n 's/.*\bdot-bridge-guest\.seed=\([^ ]*\).*/\1/p' /proc/cmdline) none DIR`. Only `rw/` in it can be written. All files are optional.
 
+Version 2 has more files (podos vm/SEED.md). setup.sh reads `rw/state` there in place of `rw/alive` and `rw/end`, and
+guest_up.py uses `ca/` and `rw/ssh-host-keys`. A file that is older than the start of the kernel is of the life before.
+
 | file | what the image does with it, at each boot, before the network and sshd |
 | --- | --- |
 | `hostname` | the machine's name, in /etc/hostname and /etc/hosts |
@@ -33,11 +41,26 @@ The account of the person is `agent`, uid 1000, sudo without a password, group d
 | `mounts` | lines `DIRECTORY PLACE`: `mount -t hostfs -o DIRECTORY none PLACE` (`/content /content`; `/drive /content/drive` when the host mounts shared storage) |
 | `mirror` | a package mirror's address: once per machine, instead of archive.ubuntu.com and security.ubuntu.com in the sources |
 | `modules/modules.builtin*` | into /lib/modules/$(uname -r), then `depmod`, so that `modprobe overlay` says yes |
+| `router` | a new line when the network program outside has started again. The service `dot-bridge-link`, which guest_up.py puts into the guest, then takes the link down and up |
 | `rw/ts-key` | Legacy raw inputs are refused. The installer joins over SSH with a verified, single-use tagged key. |
 | `rw/tailnet-ip` | written by the image: the tailnet address, at each boot; absent when it is in no tailnet |
 | `rw/expires`, `rw/notice` | when the runtime ends (as `date -d` reads it) and lines of text: read at each login and shown there. setup.sh writes them at any moment (a second line while the host is low on memory) |
 | `rw/end` | written by the image at the very end of a shutdown: `reboot`, `poweroff` or `halt`. With `reboot` it is started again, with the other two it stays off, without a file it counts as a crash |
-| `rw/alive` | written by the image every 10 seconds. Older than 120 seconds, or not there 300 seconds after the start, and no banner of sshd on port 22: the machine is started again, after up to 600 seconds when it waits for the runtime's disk |
+| `rw/alive` | written by the image every 10 seconds. Older than 120 seconds, or not there 600 seconds after the start, and no banner of sshd on port 22: the machine is started again, after up to 600 seconds when it waits for the runtime's disk |
+| `rw/state` (version 2) | lines `state=` and `time=`, written each second while the machine starts, then each 10 seconds, and at the end of a shutdown with `reboot`, `poweroff` or `halt`. The same limits as for `rw/alive` and the same answers as for `rw/end` |
+
+**The exit code of the kernel** (Linux 7.4) says what setup.sh does next, and `compute status` shows it in a sentence:
+
+| code | what happened | what setup.sh does |
+| --- | --- | --- |
+| 0 | power-off or halt | the machine stays off |
+| 10 | reboot | starts it again at once |
+| 11 | panic | starts it again, later each time |
+| 12 | a host process of the machine was lost | the same |
+| 13 | a processor of the guest stood still for a minute | the same |
+| 14 | the host refuses what the kernel needs | stops. The next `up` tries the next kernel |
+| 15 | the host has too few processes or too little memory left | starts it again, later each time |
+| other | ended from outside, or an error of the kernel | the same |
 
 For standalone tagged enrollment, pass `--ts-token-file FILE --ts-tag TAG` to setup.sh up.
 Use a host-only Tailscale API token with authority to create and revoke auth keys for that tag.
@@ -45,8 +68,8 @@ The installer verifies the issued policy, sends the one-off key on the guest SSH
 A raw auth key supplied by file or stdin has no verified policy and is refused.
 
 **What setup.sh calls in it** (as root over SSH)
-- `dot-bridge-guest-firstboot keys`, keys on stdin: adds them now. `setup.sh up --keys` on a machine that runs.
-- `systemctl start dot-bridge-guest-tailnet`: does the rows `rw/ts-key` and `rw/tailnet-ip` now, and has ended when it is done. It may be called again at any time.
+- `dot-bridge-guest-firstboot keys`, or `/usr/lib/podos/vm-seed keys` for version 2, keys on stdin: adds them now. `setup.sh up --keys` on a machine that runs.
+- `systemctl start dot-bridge-guest-tailnet`, or `podos-vm-tailnet` for version 2: does the rows `rw/ts-key` and `rw/tailnet-ip` now, and has ended when it is done. It may be called again at any time.
 - `mount -t hostfs -o /drive none /content/drive` and `umount -l /content/drive`, when the host mounts or unmounts shared storage.
 - `apt-get update`, once on a new disk.
 - `systemctl poweroff`, and `wall` with a message when the runtime's disk is nearly full, or available host memory is low.

@@ -17,7 +17,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -47,7 +47,7 @@ from .compute_draft import (
     state,
     unconfirmed_text,
 )
-from .compute_errors import NO_ACTIVE_RECORD, ConfirmedRefusal, Outcome, classify_failure, stderr_detail
+from .compute_errors import NO_ACTIVE_RECORD, ConfirmedRefusal, Outcome, classify_failure, reason_of, stderr_detail
 from .compute_record import describe, step
 from .errors import BridgeError, redact_text
 from .install_mcp import launcher_command
@@ -59,6 +59,9 @@ ENABLED = compute_transport.ENABLED
 # Authority adapters and local ledgers may raise arbitrary Exception subclasses.
 FAILURES = (Exception,)
 PROOF_WINDOW_S = 300
+# The timer proves each lease again when its proof is 120 s old, and looks every 30 s. The host key that the bridge
+# pinned stays the lock of every connection, however old the proof is.
+STANDING_PROOF_S = 180
 TIMER_FRESH_S = 60
 # Every further lease of the profile shares the timer's process, its connections and the account's request limits.
 TIMER_FRESH_PER_LEASE_S = 15
@@ -461,7 +464,9 @@ def clock_sample(manager, worker, row, route, timeout=60):
     timer = threading.Timer(timeout, proc.kill)
     timer.start()
     try:
-        require(proc.stdout.readline().strip() == b"ready", "Guest clock session did not start.")
+        # A login file of the user can print lines of its own first.
+        ready = any(line.strip() == b"ready" for line in iter(proc.stdout.readline, b""))
+        require(ready, "Guest clock session did not start.")
         t1 = time.time()
         proc.stdin.write(b"x\n")
         proc.stdin.flush()
@@ -610,6 +615,8 @@ def derive(manager, worker, row):
         out["short_grant"] = False  # The timer renews a kept lease again and again; each grant is short.
     if out["short_grant"] or out["remaining_seconds"] <= compute_lifecycle.checkpoint_margin(row):
         out.update(state="degraded", reason="insufficient_lifetime", next_argv=pre + ["checkpoint", worker])
+    elif not session_admitted(member) and comes_back(member):
+        out.update(state="degraded", reason="lease_restarted", next_argv=pre + ["up", "--resume", worker])
     elif not session_admitted(member):
         # No session before one admission pass verified all core checks.
         out.update(state="degraded", reason="admission_incomplete", next_argv=pre + ["up", "--resume", worker])
@@ -756,20 +763,21 @@ class AdmissionEvidence:
     identity: dict | None = None
     grant: float | None = None
     failure: Exception | None = None
+    renews: bool = True  # False: the portal has just failed, so this proof makes the last one no younger.
 
     @classmethod
     def failed(cls, member, exc):
         return cls.partial(member, failure=exc)
 
     @classmethod
-    def read(cls, manager, worker, row):
+    def read(cls, manager, worker, row, *, renews=True):
         member = row["compute"]
         revision, previous = member.get("admission_revision", 0), member.get("grant")
         try:
             seen, grant = live_proof(manager, worker, row)
         except FAILURES as exc:
             return cls(revision, previous, grant=_partial_grant(exc), failure=exc)
-        return cls(revision, previous, seen, grant)
+        return cls(revision, previous, seen, grant, renews=renews)
 
     @classmethod
     def partial(cls, member, grant=None, failure=None):
@@ -799,13 +807,11 @@ class AdmissionEvidence:
             if not session and current["compute"].get("replaced"):
                 return current, current["compute"].get("grant")
             if session:
-                if self.failure is None:
-                    require(session_admitted(current["compute"]), "Lease admission incomplete.")
+                if self.failure is None and not session_admitted(current["compute"]):
+                    raise not_admitted(manager, worker, current["compute"])
                 grant = self.for_session(manager, worker, current)
-                require(
-                    any_lifetime or grant > time.time() + compute_lifecycle.checkpoint_margin(current),
-                    "Lease is nearing expiry.",
-                )
+                if not any_lifetime:
+                    enough_time(current, grant)
             else:
                 grant = self.apply(manager, worker, current, beside_pass=True)
             return current, grant
@@ -852,8 +858,11 @@ class AdmissionEvidence:
         if changed:
             member["grant"] = grant
         if exc is None and self.identity is not None:
-            stamp(member, worker, self.identity)
-            member["proof"]["live"] = True
+            if self.renews:
+                stamp(member, worker, self.identity)
+                member["proof"]["live"] = True
+            if new_router(member, self.identity):
+                member["relay_due"] = True  # The relay knows the old one. The timer does not wait for an old proof.
             changed = True
         elif self.invalidates:
             if replacement:
@@ -935,9 +944,14 @@ class LeaseEnvironmentService(EnvService):
         return status
 
 
-def prove(manager, worker, row):
+def new_router(member, seen):
+    listener = member.get("ssh") or {}
+    return "guest_options" in member and any(seen.get(k) not in (None, listener.get(k)) for k in ("pid", "birth"))
+
+
+def prove(manager, worker, row, *, renews=True):
     """Prove the lease live for one login, beside any other work on it, and store the result."""
-    evidence = AdmissionEvidence.read(manager, worker, row)
+    evidence = AdmissionEvidence.read(manager, worker, row, renews=renews)
     # The caller names a short lifetime and its recovery itself.
     return evidence.commit_read(manager, worker, row, session=True, any_lifetime=True)[1]
 
@@ -961,7 +975,9 @@ def authorize(manager, host, *, purpose):
     - Never before the first full admission, except for the admission pass's own certification ticket.
     - Never for a replaced lease or after the proof was invalidated.
     - A wrapper session ticket stands for the live proof `compute ssh` just made, until that proof changes.
-    - known-host also accepts the live proof its own connection's ProxyCommand made within FRESH_LIVE_S.
+    - A complete live proof of the last STANDING_PROOF_S stands for a new one, whoever made it (standing_proof). The
+      caller then proves the lease itself if the portal does not take it, so a replaced machine is named as before.
+    - known-host accepts the proof that its own connection's ProxyCommand used, FRESH_LIVE_S later.
     - Otherwise a live proof now; a cached proof only while the authority is unavailable.
 
     Nothing is relayed or printed before this returns, so while the lease timer holds the lease lock (a checkpoint
@@ -1059,13 +1075,61 @@ def shorten_grant(manager, worker, row, observed):
     return AdmissionEvidence.partial(row["compute"], observed).apply(manager, worker, row)
 
 
+def comes_back(member):
+    """The timer admits this lease again without the user: it was admitted once, and it only started again. A guest
+    that a command of the user stopped waits for the user."""
+    return bool(
+        (member.get("admitted_at") or member.get("admission") == "admitted")
+        and not member.get("guest_stopped")
+        and not member.get("replaced")
+        and any(member.get(key) for key in ("restart", "guest_repair_pending", "recovery_certifying"))
+    )
+
+
+def not_admitted(manager, worker, member, text="Lease admission incomplete."):
+    """Why there is no login now: it passes by itself, or somebody has to do something."""
+    failed = [name for name, check in (member.get("checks") or {}).items() if not check.get("ok")]
+    failed = [name for name in failed if member["checks"][name].get("reason") != "skipped_unconfigured"]
+    missing = " Not passed: " + ", ".join(sorted(failed)) + "." if failed else ""
+    work = manager.work_holder(worker)
+    if comes_back(member):
+        again = missing if (member.get("restart") or {}).get("incomplete") else ""
+        text = "The machine restarted, and the lease timer admits it again. This takes minutes." + again
+        return BridgeError(text, code="lease_restarted", details={"reason": "restarted"})
+    if member.get("guest_stopped"):
+        text = "A command stopped the guest. Start it with compute guest up, then run compute up --resume."
+        why = "guest_stopped"
+    elif work and (work.get("repairing") or work["action"] == compute_lifecycle.ADMISSION_WORK):
+        text, why = f"The lease is not admitted yet: {describe(work)}.", "admission_running"
+    else:
+        text, why = f"{text}{missing} Repeat it with compute up --resume.", "admission_incomplete"
+    return BridgeError(text, code="environment_unverified", details={"reason": why})
+
+
+def enough_time(row, grant):
+    now = time.time()
+    if grant > now + compute_lifecycle.checkpoint_margin(row):
+        return
+    renews = compute_lifecycle.is_kept(row, now) or row["create_at"] + row["compute"]["ttl_seconds"] > grant
+    require(
+        False,
+        "Lease is nearing expiry" + (", and the lease timer renews it." if renews else "."),
+        "renewal_due" if renews else "lease_ending",
+    )
+
+
 def _authorize(manager, host, purpose):
     from .registry import process as bridge_env
 
     worker = compute_session.resolve_handle(manager, host)
     token = bridge_env.get(compute_session.TICKET_ENV)
     row = manager.record(worker)
-    require(row and row.get("state") in ("running", "cleanup_pending"), "Compute lease is unavailable.")
+    state_now = (row or {}).get("state")
+    require(
+        state_now in ("running", "cleanup_pending"),
+        "Compute lease is unavailable.",
+        "lease_starting" if state_now == "starting" else "lease_ended",
+    )
     local(manager, worker, row)
     member = row["compute"]
     if member.get("replaced"):
@@ -1074,7 +1138,7 @@ def _authorize(manager, host, purpose):
     if entry and entry["kind"] == "export" and purpose in ("proxy", "known-host"):
         require(member.get("routes", {}).get("portal", {}).get("ok"), "No verified export portal.")
         return worker, row
-    require(row["state"] == "running", "Compute lease is unavailable.")
+    require(row["state"] == "running", "The lease has ended and is being retired.", "lease_ended")
     if purpose == "host-proxy":
         if entry and entry["kind"] == "host":
             require(member.get("host_ssh") and member.get("host_setup", {}).get("ok", True), "Host listener changed.")
@@ -1095,21 +1159,34 @@ def _authorize(manager, host, purpose):
         return worker, current
     if entry and entry["kind"] == "certify" and member.get("admission") in ("certifying", "admitted"):
         return worker, row
-    require(session_admitted(member), "Lease admission incomplete.")
-    proof_ = member.get("proof") or {}
-    if (entry and entry["kind"] == "session") or (
-        purpose == "known-host"
-        and proof_.get("live")
-        and 0 <= time.time() - proof_.get("wall", 0) <= FRESH_LIVE_S
-        and recent(member, worker, time.time(), time.monotonic())
-    ):
-        require(member["grant"] > time.time() + compute_lifecycle.checkpoint_margin(row), "Lease is nearing expiry.")
+    if not session_admitted(member):
+        raise not_admitted(manager, worker, member)
+    limit = STANDING_PROOF_S + (FRESH_LIVE_S if purpose == "known-host" else 0)
+    if (entry and entry["kind"] == "session") or standing_proof(member, worker, limit):
+        enough_time(row, member["grant"])
         return worker, row
     # The live proof runs outside the handle lock, so parallel stock connections (scp, rsync, several
     # channels) do not queue behind each other; only the stored outcome is fenced.
     evidence = AdmissionEvidence.read(manager, worker, row)
     current, _ = evidence.commit_read(manager, worker, row, session=True)
     return worker, current
+
+
+def proof_age(member):
+    return time.time() - (member.get("proof") or {}).get("wall", 0)
+
+
+def standing_proof(member, worker, limit=None):
+    """The timer or another login proved this machine in the last minutes, and nothing was refused since.
+
+    Every refusal, replacement and restart that anybody observes removes the proof (AdmissionEvidence.apply)."""
+    limit = STANDING_PROOF_S if limit is None else limit
+    return (
+        (member.get("proof") or {}).get("live") is True
+        and not member.get("restart")
+        and 0 <= proof_age(member) <= limit
+        and recent(member, worker, time.time(), time.monotonic())
+    )
 
 
 def recent(member, worker, now, monotonic):
@@ -1195,6 +1272,12 @@ def live_proof(manager, worker, row):
             # A new boot can have a new platform key and portal. The admission that follows compares them again.
             refusal = observation_failure(errors)
             raise refusal if classify_failure(refusal) == Outcome.REFUSED else restarted
+        down = next((e for e in errors if reason_of(e) == "guest_unavailable"), None)
+        if down is not None:
+            # A container that restarted has no guest and a new platform key. The timer starts the guest and compares
+            # the key then, so neither it nor the portal says more here than another refusal does.
+            refusal = observation_failure([e for e in errors if e is not down])
+            raise refusal if refusal is not None and classify_failure(refusal) == Outcome.REFUSED else down
         if "identity" in results:
             compute_session.same_machine(member, results["identity"])
         if "pin" in results:
@@ -1331,7 +1414,7 @@ def certification(manager, worker, row):
         checks.update(guest_checks(manager, worker, row, available[0], observe_check=observed_check))
         if "guest_options" in member:
             from .compute_guest import KIT
-            from .compute_guest_tailnet import enroll
+            from .compute_guest_tailnet import enroll, settle
 
             verified_clients = []
 
@@ -1363,6 +1446,8 @@ def certification(manager, worker, row):
                 for name in ("node", "uv")
             }
             checks["guest_tailnet"] = observed_check(lambda: enroll(manager, worker, row, available[0]))
+            with suppress(*FAILURES):
+                settle(manager, worker, row)
             if (
                 checks["guest_tailnet"]["ok"]
                 and not routes["tailnet"]["ok"]
@@ -1993,7 +2078,11 @@ def connect(manager, args, *, attempt=0):
         if member.get("replaced"):
             raise replaced_error(member)
         require(session_admitted(member), "Lease admission incomplete.")
-        grant = prove(manager, worker, row)
+        # A program gets a refusal before anything runs, with its reason in the report. In a terminal the login itself
+        # finds out: its ProxyCommand proves the lease again when the portal does not take it, and says why.
+        program = getattr(args, "as_json", False) or getattr(args, "capture", None) is not None
+        standing = not program and standing_proof(member, worker)
+        grant = member["grant"] if standing else prove(manager, worker, row)
         with state(manager, worker):
             row = manager.record(worker)
             local(manager, worker, row)

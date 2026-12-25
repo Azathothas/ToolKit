@@ -3442,29 +3442,15 @@ def main(argv: list[str] | None = None) -> int:
 
                     report, code = guest_command(manager, args)
                 elif args.compute_action == "proxy":
-                    from .compute_session import failure_line, proxy
+                    from .compute_session import run_proxy
 
-                    # stdout carries the SSH stream: report failures on stderr only.
-                    try:
-                        code = (
-                            proxy(manager, args.handle, args.route, host_plane=True)
-                            if args.host
-                            else proxy(manager, args.handle, args.route)
-                        )
-                        report = None
-                    except Exception as exc:
-                        sys.stderr.write(failure_line("proxy", exc, manager.home, args.handle) + "\n")
-                        report, code = None, 255
+                    chosen = args.handle, args.route
+                    code = run_proxy(manager, *chosen, host_plane=True) if args.host else run_proxy(manager, *chosen)
+                    report = None
                 elif args.compute_action == "known-host":
-                    from .compute_session import failure_line, known_host
+                    from .compute_session import run_known_host
 
-                    # KnownHostsCommand: a key line on success, nothing (and a code on stderr) otherwise.
-                    try:
-                        sys.stdout.write(known_host(manager, args.handle) + "\n")
-                        report, code = None, 0
-                    except Exception as exc:
-                        sys.stderr.write(failure_line("known-host", exc, manager.home, args.handle) + "\n")
-                        report, code = None, 1
+                    report, code = None, run_known_host(manager, args.handle)
                 elif args.compute_action == "ssh-config":
                     from .compute_session import ssh_config, write_ssh_names
                     from .fileio import atomic_write_bytes

@@ -10,6 +10,7 @@ from enum import Enum
 from urllib.error import HTTPError, URLError
 
 import httpx
+from websockets.exceptions import InvalidMessage, ProxyError
 
 from .errors import AsbRpcError, AuthError, BackendError, BridgeError, CloudEnvExpiredError, ObservationConflict
 
@@ -64,6 +65,30 @@ def stderr_detail(raw, *, bake=False, limit=400):
 NO_ACTIVE_RECORD = "no_active_record"
 
 
+# Reasons (details["reason"]) that end without the user: the lease timer, the platform or a command that runs now ends
+# them. `compute proxy` says 75 for these. Every other refusal of ours is one that somebody has to look at.
+PASSING = frozenset(
+    {
+        "admission_running",
+        "check_unfinished",
+        "container_stopped",
+        "guest_unavailable",
+        "inventory_ambiguous",
+        "lease_starting",
+        "platform_key_unreadable",
+        "portal_unavailable",
+        "renewal_due",
+        "sign_in_unreadable",
+        "unreadable_answer",
+    }
+)
+
+
+def reason_of(exc):
+    reason = (getattr(exc, "details", None) or {}).get("reason")
+    return reason if isinstance(reason, str) else None
+
+
 class Outcome(Enum):
     REFUSED = "definitive_refusal"
     TRANSIENT = "transient"
@@ -95,6 +120,10 @@ REJECTED_RPC = {
     "OUT_OF_RANGE",
     "UNIMPLEMENTED",
 }
+
+
+# What an event loop of Windows says for: semaphore timeout, network or host unreachable, connection aborted.
+WINDOWS_NETWORK = (121, 1231, 1232, 1236)
 
 
 def definitive_rpc_refusal(exc):
@@ -167,16 +196,15 @@ def classify_failure(exc, *, scope="proof"):
             subprocess.TimeoutExpired,
             URLError,
             http.client.HTTPException,
+            socket.gaierror,  # A PC without a network says "unknown name", too.
+            InvalidMessage,
+            ProxyError,
         ),
     ):
         return Outcome.TRANSIENT
-    if isinstance(exc, socket.gaierror) and exc.errno == socket.EAI_AGAIN:
-        return Outcome.TRANSIENT
-    if isinstance(exc, OSError) and exc.errno in (
-        errno.ENETUNREACH,
-        errno.EHOSTUNREACH,
-        errno.ENETDOWN,
-        errno.ETIMEDOUT,
+    if isinstance(exc, OSError) and (
+        exc.errno in (errno.ENETUNREACH, errno.EHOSTUNREACH, errno.ENETDOWN, errno.ETIMEDOUT)
+        or getattr(exc, "winerror", None) in WINDOWS_NETWORK
     ):
         return Outcome.TRANSIENT
     if isinstance(exc, (AsbRpcError, BackendError)):

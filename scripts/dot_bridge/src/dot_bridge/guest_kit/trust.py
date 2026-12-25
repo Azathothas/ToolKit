@@ -141,6 +141,46 @@ def install(path, data):
     return True
 
 
+# The guest's link ends at the router outside. When the router starts again, the guest stays without a network until the
+# link goes down and up, and with vec=0 its kernel does not even say that the other end is gone. So the installer writes
+# a file into the seed when the new router serves (rejoin in setup.sh), and this looks at it each second.
+LINK_PROGRAM = b"""#!/bin/bash
+link=eth0 seed=/run/dot-bridge-seed router=
+mkdir -p "$seed"
+mountpoint -q "$seed" || mount -t hostfs -o ro,/seed none "$seed" || exit 1
+look() { read -r router 2>/dev/null < "$seed/router"; }
+look; seen=$router
+exec 3<> <(:)
+while :; do
+  read -r -t 1 -u 3  # One second, without a program for it.
+  look; [ "$router" != "$seen" ] || continue
+  ip link set "$link" down
+  until ip link set "$link" up; do sleep 1; done
+  seen=$router
+done
+"""
+LINK_UNIT = b"""[Unit]
+Description=Connect the network link again after the router outside was started again
+[Service]
+ExecStart=/bin/bash /usr/local/lib/dot-bridge-link
+Restart=always
+RestartSec=5
+[Install]
+WantedBy=multi-user.target
+"""
+
+
+def follow_router(engine):
+    """Installed once, or when it changed. After that it belongs to the guest's user, who may disable it."""
+    if engine == "qemu":
+        return
+    program = install(Path("/usr/local/lib/dot-bridge-link"), LINK_PROGRAM)
+    if install(Path("/etc/systemd/system/dot-bridge-link.service"), LINK_UNIT) or program:
+        subprocess.run(["systemctl", "daemon-reload"], check=False)
+        subprocess.run(["systemctl", "enable", "dot-bridge-link.service"], check=False)
+        subprocess.run(["systemctl", "restart", "dot-bridge-link.service"], check=False)
+
+
 def disk_for(engine):
     return {"qemu": "vda", "inproc": "ubda", "smp": "ubda", "one": "ubda"}.get(engine)
 
@@ -176,11 +216,14 @@ def main():
     changed = install(
         ssh_cfg,
         b"AuthenticationMethods publickey\nPubkeyAuthentication yes\nPasswordAuthentication no\n"
-        b"KbdInteractiveAuthentication no\nGatewayPorts no\n",
+        b"KbdInteractiveAuthentication no\nGatewayPorts no\n"
+        # A dead session gives its forwarded port back. With 10 s in place of 15, idle connections of some clients end.
+        b"ClientAliveInterval 15\nClientAliveCountMax 2\n",
     )
     if changed or first:
         subprocess.run(["/usr/sbin/sshd", "-t"], check=first)
         subprocess.run(["systemctl", "reload", "ssh"], check=first)
+    follow_router(engine)
     bundle = Path(BUNDLE)
     if digests(target) != {fingerprint} or fingerprint not in digests(bundle):
         pem = anchor(sys.stdin.buffer.read(), fingerprint)

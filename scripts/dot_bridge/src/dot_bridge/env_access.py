@@ -1018,7 +1018,9 @@ def _verified_computers(backend):
         identity = _environment_id(computer)
         if identity in seen or computer.get("kind") not in ("user", "openai_cloud"):
             raise BridgeError(
-                "Computer inventory is ambiguous. Retry dot_bridge env gc.", code="environment_unverified"
+                "Computer inventory is ambiguous. Retry dot_bridge env gc.",
+                code="environment_unverified",
+                details={"reason": "inventory_ambiguous"},
             )
         seen.add(identity)
     return seen

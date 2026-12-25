@@ -135,7 +135,9 @@ def timestamp(value):
                 return int(seconds) + nanos / 10**9
     except (ValueError, OverflowError, OSError):
         pass
-    raise BridgeError("Invalid service lease deadline.", code="environment_unverified")
+    raise BridgeError(
+        "Invalid service lease deadline.", code="environment_unverified", details={"reason": "unreadable_answer"}
+    )
 
 
 def utc(seconds):
@@ -645,12 +647,18 @@ def maintain(manager, worker, row, *, now=None):
             grant = guest_deadline(manager, worker, row, grant, clock)
         now = clock()
     if "admission" in member:
+        if repeats_guest_admission(manager, member, now):
+            member["guest_repair_pending"] = True
         proof_wall = (member.get("proof") or {}).get("wall", 0)
         if (
             now < grant
             and (member["admission"] == "admitted" or member.get("guest_repair_pending"))
             and not member.get("replaced")
-            and (now - proof_wall >= 120 or (member.get("restart") and "guest_options" not in member))
+            and (
+                now - proof_wall >= 120
+                or (member.get("relay_due") and not member.get("guest_stopped"))
+                or (member.get("restart") and "guest_options" not in member)
+            )
         ):
             step("checking the machine")
             plain = "guest_options" not in member
@@ -668,10 +676,14 @@ def maintain(manager, worker, row, *, now=None):
                     with long_work():  # A guest that is down boots in this call.
                         observed = compute_guest.seen(manager, worker, row, "up")
                     listener = member.get("ssh") or {}
+                    if not member.get("guest_repair_pending") and compute_guest.router_only(listener, observed):
+                        compute_guest.follow(member, observed)
+                        listener = member["ssh"]
                     if member.get("guest_repair_pending") or any(
                         observed.get(k) != listener.get(k) for k in ("pid", "birth", "port")
                     ):
                         member["guest_repair_pending"] = True
+                        member.setdefault("restart", {"at": now, "reason": "restarted"})
                         manager._store(worker, row)
                         if not time_for_repair():
                             return False
@@ -753,6 +765,20 @@ def maintain(manager, worker, row, *, now=None):
     manager._store(worker, row)
     commit_recovery(manager, worker, row)
     return False
+
+
+def repeats_guest_admission(manager, member, now):
+    """A pass after a restart of the guest ended incomplete. The timer repeats it later and later, as it does for a
+    container without a guest."""
+    from .compute_admission import awaiting_commit
+
+    return (
+        "guest_options" in member
+        and bool(member.get("restart") and member.get("admitted_at"))
+        and member["admission"] in ("incomplete", "certifying")
+        and not any(member.get(key) for key in ("guest_stopped", "guest_repair_pending", "recovery_certifying"))
+        and not awaiting_commit(manager, member, now)
+    )
 
 
 def commit_recovery(manager, worker, row):

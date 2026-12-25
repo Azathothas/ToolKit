@@ -474,7 +474,9 @@ def run_actor(path, manager, monkeypatch, during_read, *, raw=False):
                 monkeypatch.setattr(
                     transport, "session_cookie", open_portal if path == "portal-cookie" else lambda *a: "fixture"
                 )
-                monkeypatch.setattr(transport, "portal_socket", lambda *args: socket(*args, connector=open_portal))
+                monkeypatch.setattr(
+                    transport, "portal_socket", lambda *args, kept=None: socket(*args, connector=open_portal)
+                )
             else:
                 monkeypatch.setattr(session.compute_transport, "portal_socket", open_portal)
             session.proxy(manager, HANDLE, "portal")

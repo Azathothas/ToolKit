@@ -332,10 +332,10 @@ def test_remote_command_is_passed_verbatim_with_pinned_options(tmp_path, monkeyp
     assert argv[-2:] == ["agent@" + HANDLE + ".dbr", "id -un"]  # no '. proxy.sh' prefix
     options = [argv[i + 1] for i, a in enumerate(argv) if a == "-o"]
     assert any(o.startswith("ProxyCommand=") and o.endswith("compute proxy " + HANDLE + ".dbr") for o in options)
-    assert any(
-        o.startswith("KnownHostsCommand=") and o.endswith("compute known-host " + HANDLE + ".dbr") for o in options
-    )
-    assert "UserKnownHostsFile=none" in options and "StrictHostKeyChecking=yes" in options
+    # The host key comes from the pin file of this lease alone.
+    pins = (tmp_path / ".dot_bridge/compute-ssh" / (HANDLE + ".dbr") / "known_hosts").as_posix()
+    assert f'UserKnownHostsFile="{pins}"' in options and "HostKeyAlias=" + HANDLE in options
+    assert "GlobalKnownHostsFile=none" in options and "StrictHostKeyChecking=yes" in options
     assert "PreferredAuthentications=publickey" in options and "BatchMode=yes" in options
     session.ssh(SimpleNamespace(home=tmp_path), HANDLE, {"compute": {"ssh": {"host_key": host}}}, "portal", [])
     assert run.call_args.args[0][-1] == "agent@" + HANDLE + ".dbr"  # a plain login shell, nothing sourced
@@ -649,7 +649,11 @@ def test_stock_proxy_proves_live_and_refuses_after_invalidation(lease, monkeypat
     live = Mock(return_value=({"boot_id": "boot-1"}, time.time() + 9000))
     monkeypatch.setattr(admission, "live_proof", live)
     session.proxy(lease.m, HANDLE + ".dbr")
-    assert live.call_count == 1 and lease.m.record(HANDLE)["compute"]["proof"]["live"]
+    row = lease.m.record(HANDLE)
+    assert live.call_count == 1 and row["compute"]["proof"]["live"]
+    for clock in ("wall", "mono"):  # Older than the proof that stands for a new one.
+        row["compute"]["proof"][clock] -= admission.STANDING_PROOF_S + 1
+    lease.m._store(HANDLE, row)
     live.side_effect = BridgeError("released", code="environment_unverified")
     with pytest.raises(BridgeError):
         session.proxy(lease.m, HANDLE + ".dbr")
@@ -1705,7 +1709,7 @@ def test_certification_child_refusal_fences_parent_store(lease, monkeypatch, exp
     refusal.status_code = 403
     opened = stub_portal(monkeypatch)
 
-    def refuse(*args):
+    def refuse(*args, **kwargs):
         if expires_during_open:
             clock = time.time() + admission.TICKET_TTL_S["certify"] + 1
             monkeypatch.setattr(admission.time, "time", lambda: clock)

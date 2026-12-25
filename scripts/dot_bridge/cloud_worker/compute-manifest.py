@@ -53,6 +53,7 @@ programs = {
     "dbrelay": home / ".local/bin/dbrelay",
     "rootbox": home / ".local/bin/rootbox",
     "cw-session-start": home / ".local/bin/cw-session-start",
+    "podportal": home / ".local/bin/podportal",
     **{str(share / name): share / name for name in ("isolate.sh", "env.sh", "pins.tsv")},
 }
 # Written only by a bake that had root.
@@ -83,6 +84,8 @@ def attested(plane, expected):
         executable = shutil.which(name, path=directory)
         files[name] = entry(Path(executable)) if executable else None
     files.update({name: entry(path) for name, path in programs.items()})
+    if "podportal" not in expected and (files["podportal"] is None or expected):
+        del files["podportal"]  # A bake with an open pin has none. One that the user put there is the user's.
     files.update({str(path): entry(path) for path in etc})
     # The platform selects its CA files through the environment. Bind the selection and the bytes, so a selection
     # of the bake that is gone now differs as well.

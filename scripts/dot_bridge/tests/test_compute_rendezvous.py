@@ -76,7 +76,8 @@ def test_portal_fallback_reauthorizes_before_stream(monkeypatch, tmp_path):
     monkeypatch.setattr(session.compute_transport, "pump", Mock())
     session.proxy(SimpleNamespace(home=tmp_path, asb=None), HANDLE, "rendezvous")
     assert authorize.call_count == 2
-    connect.assert_called_once_with(None, "portal", "test")
+    connect.assert_called_once()
+    assert connect.call_args.args == (None, "portal", "test")
 
 
 def test_admission_failure_never_falls_back(monkeypatch):
@@ -572,7 +573,7 @@ def test_portal_response_after_fallback_updates_sampled_admission(lease, monkeyp
     monkeypatch.setattr(
         session.compute_transport,
         "portal_socket",
-        lambda asb, origin, token: session_cookie(asb, origin, transport=transport),
+        lambda asb, origin, token, *, kept: session_cookie(asb, origin, transport=transport, kept=kept),
     )
     with pytest.raises(BridgeError, match="Portal session refused"):
         session.proxy(lease.m, HANDLE, "rendezvous")

@@ -1939,50 +1939,81 @@ COMPUTE = (
     + """
 ## Standalone compute and checkpoints
 
-compute uses its own private configuration, `dot-bridge compute`, and never the shared worker
-configuration that managed workers and released bridges use. Create and publish it once with
-`dot_bridge cloudenv create --config-name "dot-bridge compute"`. Named cloudenv paths accept only this name.
-Start a UML draft with `dot_bridge compute up dev --ttl 2h --json`. Use `--plain` for the container SSH daemon. It
-allocates a draft on that
-configuration, starts the lease's own key-only SSH daemon and the bundled relay, and runs the R1 to R8
-readiness checks over the owner portal. Check `core_checks` for admission and `tool_checks` before
-running optional tools. R8 needs a current tick of the profile timer. The result includes the handle,
-the checks and a profile-qualified `next_argv`. Without --json a ready lease prints one READY line.
-Open a shell or run a command with `dot_bridge compute ssh HANDLE -- id -un`, or attach to tmux `main`
-with `dot_bridge compute attach HANDLE`. Each call proves the lease live first. A recent proof is used only
-when the service cannot be reached. Each call then starts a fresh OpenSSH process whose ProxyCommand is
-`dot_bridge compute proxy HANDLE.dbr`. It opens one owner-portal WebSocket with the per-lease token, and
-the relay accepts at most four connections at once. A new boot with the same lease host key and workspace is
-a restart: the timer admits the lease again and status shows `restarted`. Another host key or workspace marks the
-lease `replaced`. It is never reconnected, and `next_argv` offers `compute down`, which copies the outputs, or says
-that the new container has none, and frees the configuration. After a restart status shows `lease_restarted` until all
-checks passed again. The timer repeats a pass that failed, at first after about 2 minutes and then after longer waits.
-Bridge limit (fixed): 30 minutes. `compute up --resume` starts a pass at once. `compute down` also copies the outputs
-of a restarted lease that is not admitted again.
+compute uses its own private configuration, `dot-bridge compute`, and never the worker configuration that managed
+workers and released bridges share. Create and publish it once with
+`dot_bridge cloudenv create --config-name "dot-bridge compute"`. Named cloudenv paths accept only this name. Start a
+UML draft with `dot_bridge compute up dev --ttl 2h --json`. Use `--plain` for the container SSH daemon. It allocates a
+draft on that configuration, starts the lease's own key-only SSH daemon and the bundled relay, and runs the R1 to R8
+readiness checks over the owner portal. Check `core_checks` for admission and `tool_checks` before running
+optional tools. R8 needs a current tick of the profile timer. The result includes the handle, the checks and a
+profile-qualified `next_argv`. Without --json a ready lease prints one READY line. Open a shell or run a command with
+`dot_bridge compute ssh HANDLE -- id -un`, or attach to tmux `main` with `dot_bridge compute attach HANDLE`.
+
+A login needs a live proof of the lease: owner, container, host key, portal
+and grant. A complete proof that the timer or another login made in the last 3 minutes stands for a new one. Bridge
+limit (fixed): 180 s.
+
+A refusal, a restart or a replacement that anybody saw ends it. If the portal does not take the connection, the lease
+is proven again before the next try, so a replaced container is named. Programs (`--json`, MCP) always make a new
+proof.
+
+The pinned host key is checked on every connection. The portal's session is kept beside the
+keys of the lease for at most an hour, readable by you alone.
+
+Each call starts a fresh OpenSSH process, whose ProxyCommand is `dot_bridge compute proxy HANDLE.dbr`. It opens one
+owner-portal WebSocket with the per-lease token, and the relay accepts at most four connections at once. A new boot
+with the same lease host key and workspace is a restart: the timer admits the lease again and status shows
+`restarted`. Another host key or workspace marks the lease `replaced`. It is never reconnected, and `next_argv` offers
+`compute down`, which copies the outputs, or says that the new container has none, and frees the configuration.
+
+After a restart status shows `lease_restarted` until all checks passed again. The timer repeats a pass that failed, at
+first after about 2 minutes and then after longer waits. Bridge limit (fixed): 30 minutes. `compute up --resume`
+starts a pass at once. `compute down` also copies the outputs of a restarted lease that is not admitted again.
+
 `dot_bridge compute ssh-config` prints a `Host *.dbr` stanza for ssh_config. Its KnownHostsCommand,
-`dot_bridge compute known-host HANDLE.dbr`, prints the pinned key, so stock ssh, scp and rsync reach a
-lease as HANDLE.dbr without a known_hosts file. They get the same decision as `compute ssh`: nothing before
-the first full admission or after the proof is dropped. Each connection's ProxyCommand makes a live proof,
-and its KnownHostsCommand accepts that proof for 60 s. While the service cannot be reached, a proof up to
-300 s old is used, but only if it matches this lease, portal, host key and boot.
+`dot_bridge compute known-host HANDLE.dbr`, prints the pinned key, so stock ssh, scp and rsync reach a lease as
+HANDLE.dbr without a known_hosts file. They get the same decision as `compute ssh`: nothing before the first full
+admission or after the proof is dropped. The KnownHostsCommand of a connection accepts the proof that its ProxyCommand
+used for another 60 s. While the service cannot be reached, a proof of the last 300 s is used, but only if it matches
+this lease, portal, host key and boot.
 Two profiles in one SSH configuration do not work, because its first `Host *.dbr` takes every name. Give each profile
 its own file and use `ssh -F FILE`.
+
 Logins, status, extend and keep never wait for a repair, a checkpoint or a timer visit of the lease. A command that
 must wait, such as `compute down`, names the holder and since when. `compute up --resume` joins a running repair and
 shows its steps. On an admitted lease it returns at once. A failed `compute proxy`, `known-host` or `ssh` prints one
-line on stderr with a reason code. The proxy repeats the portal handshake through a short failure. Bridge limit
-(fixed): 60 s, within its setup budget. Nothing reaches the SSH stream before that decision.
-Forward ports with `dot_bridge compute ssh HANDLE -L 8080:127.0.0.1:80`, also `-R`, `-D` and `-N`. With the
-generated stanza, stock ssh takes the same options.
-A guest busy with heavy disk or CPU work can answer its checks late. Status then reports `degraded` with the
-transient reason `cloud_env_busy`. The lease keeps its admission and last proof, and the timer checks again after
-30 s. Once the guest answers, the lease is ready again without a resume. Checks use the host key pinned from the
-guest disk at first boot instead of reading the disk image again. For write-heavy work such as test worktrees,
-prefer the guest's tmpfs (`/dev/shm`), which a guest restart clears.
-A scoped retry uses `dot_bridge compute up --resume HANDLE --json`.
-The portal is the default. An enrolled guest also offers `--route tailnet` after its node, key,
-login and transfers pass verification. Automatic fallback probes before sending a user command.
-Use `compute ssh HANDLE --host` for an interactive session on the separately pinned container daemon.
+line on stderr with a reason code.
+
+The proxy repeats the portal handshake through a short failure. Bridge limit (fixed): 60 s, within its setup budget.
+Nothing reaches the SSH stream before that decision. If the portal does not reach a guest, because its router or the
+relay started again, the proxy first starts the relay for the router that serves now.
+
+Any program can use `dot_bridge compute proxy NAME` as its connection. Its stdin and stdout carry the SSH bytes and
+nothing else.
+
+It ends with 0, or with the reason as the last line of stderr and one of these codes:
+75, try again soon. Every fault of the network, of names, of a web proxy or of the service ends like this, and a
+connection that is lost later, too. So does everything that ends without you: a guest or container that restarted
+until the timer has admitted it again, a guest that does not answer, a container that the platform stopped.
+77, the login, the portal or the lease refused, for example a replaced container or a guest that you stopped.
+78, the name, the profile or this PC is wrong. After 77 and 78 another try fails too, until somebody changes something.
+
+A silent portal is a lost connection. Bridge limits (fixed): 60 s, and 15 minutes while an upload waits for a guest or
+container that stands still, if the relay does not say by itself that it lives.
+
+Forward ports with `dot_bridge compute ssh HANDLE -L 8080:127.0.0.1:80`, also `-R`, `-D` and `-N`. With the generated
+stanza, stock ssh takes the same options. A guest busy with heavy disk or CPU work can answer its checks late. Status
+then reports `degraded` with the transient reason `cloud_env_busy`. The lease keeps its admission and last proof, and
+the timer checks again after 30 s.
+
+Once the guest answers, the lease is ready again without a resume. Checks use the host key pinned from the guest disk
+at first boot instead of reading the disk image again. For write-heavy work such as test worktrees, prefer the guest's
+tmpfs (`/dev/shm`), which a guest restart clears. A scoped retry uses `dot_bridge compute up --resume HANDLE --json`.
+The portal is the default.
+
+An enrolled guest also offers `--route tailnet` after its node, key, login and transfers pass verification. Automatic
+fallback probes before sending a user command. Use `compute ssh HANDLE --host` for an interactive session on the
+separately pinned container daemon.
 
 NAME is optional, for a guest and for a plain container: 1 to 63 lowercase letters, digits and hyphens with a letter
 first. Every compute command takes it in place of the handle, and stock ssh takes `dev.dbr`. A name that another lease
@@ -2056,31 +2087,41 @@ on first boot. The container needs Linux cgroup v2, taskset, Python 3.11+, OpenS
 The namespace gives the installer its own PID table and maps temporary files into the lease.
 
 UML defaults to podnet `unix-eth:` with v0.4.0-beta.29 (`b59eb445`) and `via: out`, the host proxy with the guest CA.
-A snapshot baked with the previous build `952bd393` still works. Under `via: out` only Tailscale's names and
-connections to bare addresses go through a WARP session, because the proxy refuses them. Stock tailscaled then works
-in the guest, and a configured control relay is used only where that fails. If the session does not come up, the
-router starts without it. Set DOT_BRIDGE_GUEST_PODNET_VIA=warp before a first boot to select
-`via: warp`: guest TCP, UDP and DNS then travel end to end inside WARP, so guest tools and stock tailscaled see
-public certificates. Behind a TLS-intercepting proxy, podnet carries WARP through its relay. A state directory of
-its own keeps the WARP device across guest restarts. When the WARP route fails to start or loses egress, the guest
-moves to `via: out`, then to passt. Startup or egress failure of `via: out` selects passt automatically.
+A snapshot baked with the previous build `952bd393` still works.
+
+Under `via: out` a guest that is to join a tailnet
+gets a WARP session for Tailscale's names and for connections to bare addresses, because the proxy refuses them. Stock
+tailscaled then works in the guest, and a configured control relay is used only where that fails. If the session does
+not come up, the router starts without it.
+
+The credential is tried first. If the guest does not join, because it is skipped or refused, its router starts again
+without the session. A guest that was not asked to join, with `--ephemeral-tailnet` and no
+credentials, opens no WARP session and registers no device. To join later, configure the credentials and run
+`compute up --resume HANDLE`: its router starts again with the session, and the guest goes on.
+
+Set DOT_BRIDGE_GUEST_PODNET_VIA=warp before a first boot to select `via: warp`: guest TCP, UDP and DNS then travel end
+to end inside WARP, so guest tools and stock tailscaled see public certificates. Behind a TLS-intercepting proxy,
+podnet carries WARP through its relay. A state directory of its own keeps the WARP device across guest restarts. When
+the WARP route fails to start or loses egress, the guest moves to `via: out`, then to passt. Startup or egress failure
+of `via: out` selects passt automatically.
+
+When the router ends, its supervisor starts it again alone. A small service in the guest, dot-bridge-link, connects
+the network link to it, and programs in the guest go on. Connections through the router end. If the guest has no
+network after 60 s, or the router ends again within 60 s, the guest and the router both start again.
+
 The guest-up reply lists each skipped route and its cause under `fallback`. Use `--net passt` to select passt directly
-or `--plain` for the container.
-The default persistent enrollment requires a configured OAuth file and a confirmed tagged node before READY.
-Select `--ephemeral-tailnet` for ephemeral enrollment, which can skip enrollment when credentials are absent.
-Persistent enrollment uses device posture attribute write access to mark the node and device posture attribute read
-access to recover its ID after an interrupted join. Reap can also cancel an armed handoff on the original guest
-and revoke its key by ID. A missing journal, an already dispatched key or an ambiguous device marker
-leaves cleanup pending.
-Ephemeral enrollment
-uses the original single-use tagged request without a posture attribute.
-Both networks publish the guest SSH service on 127.0.0.1:2022. The launcher stores the podnet proxy
-settings under the lease with mode 0600. `--ram-percent 80` is the default and
-`--ram-percent 90` selects the larger allocation. CPU count follows affinity and quota.
-Disk is 90% of free workspace bytes, rounded down to whole decimal GB.
-`--size 4v24g53d` requests four vCPUs, 24 GiB RAM and 53 GB disk. The saved allocation
-and UTC millisecond name survive restarts. Run tls_drill.sh inside the guest to check curl,
-Python, requests, Node, pip, uv and a Docker registry pull.
+or `--plain` for the container. The default persistent enrollment requires a configured OAuth file and a confirmed
+tagged node before READY. Select `--ephemeral-tailnet` for ephemeral enrollment, which can skip enrollment when
+credentials are absent. Persistent enrollment uses device posture attribute write access to mark the node and device
+posture attribute read access to recover its ID after an interrupted join. Reap can also cancel an armed handoff on
+the original guest and revoke its key by ID. A missing journal, an already dispatched key or an ambiguous device
+marker leaves cleanup pending. Ephemeral enrollment uses the original single-use tagged request without a posture
+attribute. Both networks publish the guest SSH service on 127.0.0.1:2022. The launcher stores the podnet proxy
+settings under the lease with mode 0600. `--ram-percent 80` is the default and `--ram-percent 90` selects the larger
+allocation. CPU count follows affinity and quota. Disk is 90% of free workspace bytes, rounded down to whole decimal
+GB. `--size 4v24g53d` requests four vCPUs, 24 GiB RAM and 53 GB disk. The saved allocation and UTC millisecond name
+survive restarts. Run tls_drill.sh inside the guest to check curl, Python, requests, Node, pip, uv and a Docker
+registry pull.
 
 MEASURED 2026-12-18, IPv6 curl, ping, QUIC and git-over-SSH to ports 22 and 443 failed on
 the tested route. DNS over UDP returned answers. Use HTTPS Git for this route.

@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 import re
+import secrets
 from contextvars import ContextVar
 from pathlib import Path
 
@@ -11,7 +12,7 @@ from . import compute_keys
 from .cloud_worker_env import require_compute_config
 from .compute_draft import local, operation, require
 from .compute_errors import stderr_detail
-from .compute_session import handle_of
+from .compute_session import after_mark, handle_of
 from .errors import BridgeError
 
 KIT = Path(__file__).with_name("guest_kit")
@@ -48,6 +49,8 @@ PREVIOUS_KIT = {
         "f0d1442572acdce2ead937f402633ff52307414281ff4e9198c3ebd50924762b",
         *PREVIOUS_SUPERVISORS,
     ),
+    "portal.py": ("6bc882142790959bb3ecceec0ee1bd6cfcd376e623bcc9910d721a0019771880",),
+    "ssh_client.py": ("859bee2c6182528b3c97c661dd62e9dd5347aa5ebebcb260652781b7ab006940",),
     "trust.py": ("c446cc5f1238e591c72e006ca0e88ce4a7cf86fef94097ca6fc933d4d941150e",),
     "verify.py": ("29bd8b6e284d961551777f4fc191803647f0af1cc322981b3524591a5c809403",),
     "podnet.py": (
@@ -68,6 +71,8 @@ PREVIOUS_KIT = {
 
 # The kit's exit status when a guest step timed out while the guest was saturated (EX_TEMPFAIL, CMP-40).
 GUEST_BUSY_EXIT = 75
+# VERIFY: the staged kit is not one of ours. Only an admission puts it back.
+KIT_CHANGED_EXIT = 76
 
 
 def route_option():
@@ -126,9 +131,14 @@ def execute(manager, row, argv, timeout, **kwargs):
             details={"reason": "guest_busy", "retry_after_s": 30},
         )
     if status != 0:
-        # The kit reports its stage, program, exit status and a scrubbed stderr tail (CMP-17).
+        # The kit reports its stage, program, exit status and a scrubbed stderr tail (CMP-17). The timer starts a guest
+        # that does not run or answer, and asks again after any other failure.
         detail = stderr_detail(reply.get("stderr"), limit=800)
-        require(False, "Guest kit operation failed. " + (detail or "Check the private installer log."))
+        require(
+            False,
+            "Guest kit operation failed. " + (detail or "Check the private installer log."),
+            "guest_kit_changed" if status == KIT_CHANGED_EXIT else "guest_unavailable",
+        )
     return reply["stdout"].strip()
 
 
@@ -235,28 +245,34 @@ VERIFY = """
 import hashlib,json,os,stat,sys
 from pathlib import Path
 root = Path("/workspace") / sys.argv[1] / "kit"
-if root != root.resolve(strict=True): raise ValueError("unexpected kit directory")
-for name,digest in json.loads(sys.argv[2]).items():
-    path=root/name
-    info=path.lstat()
-    if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o022 or info.st_uid != os.getuid():
-        raise ValueError("invalid guest kit file")
-    if hashlib.sha256(path.read_bytes()).hexdigest() not in digest: raise ValueError("guest kit changed")
+def refuse(why):
+    print(why,file=sys.stderr); sys.exit(76)
+try:
+    if root != root.resolve(strict=True): refuse("unexpected kit directory")
+    for name,digest in json.loads(sys.argv[2]).items():
+        path=root/name
+        info=path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o022 or info.st_uid != os.getuid():
+            refuse("invalid guest kit file")
+        if hashlib.sha256(path.read_bytes()).hexdigest() not in digest: refuse("guest kit changed")
+except FileNotFoundError: refuse("FileNotFoundError: guest kit file missing")
 import runpy
 sys.argv=[str(root/"guest_up.py"),*sys.argv[3:],"--lease",sys.argv[1]]
 runpy.run_path(str(root/"guest_up.py"))["main"](receipt=True)
 """
 
 
-def control(manager, worker, row, action, *options):
+def control(manager, worker, row, action, *options, **environment):
     require(
         handle_of(worker) == worker and action in {"up", "stop", "restart", "kill", "ident", "status"},
         "Invalid guest operation.",
     )
     local(manager, worker, row)
     argv = ["python3", "-IB", "-c", VERIFY, worker, json.dumps(known_digests(row["compute"])), action, *options]
-    data = json.loads(execute(manager, row, argv, 2100 if action in {"up", "restart"} else 180))
-    require(isinstance(data, dict), "Invalid guest kit response.")
+    # A kit of an earlier build ignores a variable that it does not know. An unknown option would refuse the guest.
+    extra = {"environment": environment} if environment else {}
+    data = json.loads(execute(manager, row, argv, 2100 if action in {"up", "restart"} else 180, **extra))
+    require(isinstance(data, dict), "Invalid guest kit response.", "unreadable_answer")
     local(manager, worker, row)
     if data.get("error") == "guest_capacity_changed":
         from .errors import BridgeError
@@ -293,7 +309,7 @@ def command(manager, args):
                 record_failure(manager, worker, row, ConfirmedRefusal("Guest listener is being stopped."))
                 member["guest_stopped"] = True
                 member["admission"] = "incomplete"
-                for key in ("routes", "checks"):
+                for key in ("routes", "checks", "relay_due"):
                     member.pop(key, None)
                 manager._store(worker, row)
 
@@ -355,7 +371,8 @@ if known.read_text()!="[127.0.0.1]:2022 "+sys.argv[2]+"\\n": raise ValueError("g
 os.execv("/usr/bin/ssh",["ssh","-F","/dev/null","-T","-o","StrictHostKeyChecking=yes",
     "-o","UserKnownHostsFile="+str(known),"-o","GlobalKnownHostsFile=/dev/null","-o","UpdateHostKeys=no",
     "-o","IdentitiesOnly=yes","-o","IdentityAgent=none","-o","BatchMode=yes","-o","ConnectTimeout=20",
-    "-o","ClearAllForwardings=yes","-i",str(key),"-p","2022","agent@127.0.0.1",shlex.join(sys.argv[3:])])
+    "-o","ClearAllForwardings=yes","-i",str(key),"-p","2022","agent@127.0.0.1",
+    "echo "+sys.argv[3]+"; "+shlex.join(sys.argv[4:])])
 """
 
 
@@ -364,21 +381,37 @@ def direct(manager, row, argv, **kwargs):
     local(manager, worker, row)
     host = row["compute"]["uml_identity"]["host_key"]
     compute_keys.fingerprint(host)
-    return manager.service.execute(
-        row["environment_id"], ["python3", "-IB", "-c", DIRECT, worker, host, *argv], **kwargs
+    mark = secrets.token_hex(16)
+    reply = manager.service.execute(
+        row["environment_id"], ["python3", "-IB", "-c", DIRECT, worker, host, mark, *argv], **kwargs
     )
+    if isinstance(reply.get("stdout"), str):
+        reply["stdout"] = after_mark(reply["stdout"], mark)
+    return reply
 
 
-def seen(manager, worker, row, action="ident", *options):
+def router_only(listener, observed):
+    """Only the router started again, under the same life of the guest. `seen` compared its name, machine and host key,
+    and the kit proved the program, the mount and the listener of the new router."""
+    return bool(listener.get("life")) and all(listener.get(k) == observed.get(k) for k in ("life", "port"))
+
+
+def follow(member, observed):
+    """The listener of the same guest behind its new router. Nothing else about the lease changed."""
+    member["ssh"] = {**member["ssh"], **{k: observed[k] for k in ("pid", "birth")}}
+
+
+def seen(manager, worker, row, action="ident", *options, **environment):
     from .compute_session import Replaced
 
-    data = control(manager, worker, row, action, *options)
+    data = control(manager, worker, row, action, *options, **environment)
     observed = {k: data[k] for k in ("host_key", "machine_id", "name")}
     fingerprint = compute_keys.fingerprint(observed["host_key"])
     require(
         re.fullmatch("[0-9a-f]{32}", observed["machine_id"])
         and re.fullmatch("[a-z0-9][a-z0-9-]{0,62}", observed["name"]),
         "Invalid guest identity.",
+        "unreadable_answer",
     )
     previous = row["compute"].get("uml_identity")
     if previous is not None and observed != previous:
@@ -390,6 +423,7 @@ def seen(manager, worker, row, action="ident", *options):
     require(
         data["port"] == 2022 and type(data["pid"]) is int and data["pid"] > 0 and re.fullmatch("[0-9]+", data["birth"]),
         "Guest listener unverified.",
+        "unreadable_answer",
     )
     node = row["compute"].get("guest_node") or {}
     if node.get("node_sha"):
@@ -435,7 +469,10 @@ def setup(manager, worker, row, platform_key):
     opts = ["--net", cfg["net"], "--ram-percent", str(cfg["ram_percent"]), "--ca-sha256", cert, *route_option()]
     if cfg.get("size"):
         opts += ["--size", cfg["size"]]
-    data = seen(manager, worker, row, "up", *opts)
+    from .compute_guest_tailnet import asked
+
+    wish = "yes" if asked(manager, member) else "no"
+    data = seen(manager, worker, row, "up", *opts, DOT_BRIDGE_GUEST_TAILNET=wish)
     require(data["host_fingerprint"] != platform_key, "Guest host key matches the container.")
     check = seen(manager, worker, row)
     require(
@@ -443,7 +480,7 @@ def setup(manager, worker, row, platform_key):
         "Guest identity changed during admission.",
     )
     compute_keys.pin(manager.home, worker, worker, data["host_key"])
-    listener = {k: data[k] for k in ("port", "pid", "birth", "boot_id", "host_key")}
+    listener = {k: data[k] for k in ("port", "pid", "birth", "boot_id", "host_key", "life") if k in data}
     listener["client_pin"] = compute_keys.fingerprint(compute_keys.identity(manager.home, worker))
     previous = member.get("ssh") or {}
     if all(previous.get(k) == v for k, v in listener.items()) and "origin" in previous:
@@ -458,6 +495,7 @@ def setup(manager, worker, row, platform_key):
         member.pop("routes", None)
     member["uml_identity"] = {k: data[k] for k in ("name", "machine_id", "host_key")}
     member["ssh"] = listener
+    member["tailnet_wish"] = wish
     member["guest_engine"] = data.get("engine", "inproc")
     member["guest_net"] = data["network"]
     if end := guest_end(data.get("guest_end")):

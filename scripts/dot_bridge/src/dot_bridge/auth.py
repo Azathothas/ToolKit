@@ -267,7 +267,8 @@ def load_auth_file(codex_home: Path) -> AuthCredentials:
     try:
         raw = json.loads(auth_path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError) as exc:
-        raise AuthError(f"Could not read {auth_path}: {exc}") from exc
+        # Another program can write it at this moment.
+        raise AuthError(f"Could not read {auth_path}: {exc}", details={"reason": "sign_in_unreadable"}) from exc
     return _credentials(raw, auth_path)
 
 

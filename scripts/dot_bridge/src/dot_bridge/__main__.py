@@ -65,6 +65,11 @@ def run() -> None:
 
             if (result := quick_status(args)) is not None:
                 raise SystemExit(result)
+        if "compute" in args and Path(sys.argv[0]).stem.lower() not in ("dot_executor", "dot-executor"):
+            from .compute_dial import quick
+
+            if (result := quick(args)) is not None:
+                raise SystemExit(result)
         from .cli import _build_parser, main
         from .errors import ValidationError
         from .msys_paths import maybe_convert

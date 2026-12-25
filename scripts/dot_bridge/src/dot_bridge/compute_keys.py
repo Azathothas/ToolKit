@@ -127,12 +127,27 @@ def erase(home, worker):
             continue
 
 
+def listed(parent):
+    if os.name == "nt":
+        return os.listdir(parent.path)
+    fd = os.open(".", os.O_RDONLY | os.O_DIRECTORY, dir_fd=parent.fd)  # Its own descriptor only names the folder.
+    try:
+        return os.listdir(fd)
+    finally:
+        os.close(fd)
+
+
+STAGED = re.compile(r"\.dot-bridge-[0-9a-f]{32}")
+
+
 def _erase_directory(home, worker, suffix, base):
     with directory(home, worker, suffix=suffix) as parent:
         from .compute_rendezvous import RECORDS, revoke_all
 
         revoke_all(parent)
-        for name in ("client", "client.pub", "known_hosts", "portal-token", *RECORDS):
+        # A process that was killed while it stored one of these left its copy.
+        copies = [name for name in listed(parent) if STAGED.fullmatch(name)]
+        for name in ("client", "client.pub", "known_hosts", "portal-token", "portal-session", *RECORDS, *copies):
             parent.verify()
             try:
                 info = parent.inspect(name)

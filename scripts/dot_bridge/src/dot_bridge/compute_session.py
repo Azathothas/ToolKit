@@ -10,12 +10,14 @@ import secrets
 import shlex
 import subprocess
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
+
+from websockets.exceptions import InvalidProxy
 
 from . import compute_keys, compute_transport
 from .compute_draft import access, field, local, require
 from .compute_errors import NO_ACTIVE_RECORD, ConfirmedRefusal
-from .compute_portal import lease_token
+from .compute_portal import KeptSession, lease_token
 from .errors import BridgeError
 
 # The platform's own sshd listens on 0.0.0.0:22 and [::]:22 with no authentication in the sampled guests
@@ -120,6 +122,8 @@ test -d "$dir"
 umask 077
 DBRELAY_LEASE_TOKEN=$(cat "$dir/portal-token")
 export DBRELAY_LEASE_TOKEN
+# The platform sets these for its own programs. The relay gets none of them.
+for name in $(env | sed -n 's/^\\(RUST_[A-Z0-9_]*\\|CODEX_[A-Z0-9_]*\\)=.*/\\1/p'); do unset "$name"; done
 setsid -f "$HOME/.local/bin/dbrelay" ws-serve -origin "$2" -lease "$1" -port "$3" -pid "$4" -birth "$5" \
   </dev/null >"$dir/portal.log" 2>&1
 # Return only once the relay accepts connections on its portal port.
@@ -155,7 +159,10 @@ def shell(manager, row, argv):
     require_no_platform_state(*argv)
     res = manager.service.execute(row["environment_id"], argv, cwd="/tmp", output_bytes_cap=8192, timeout_ms=45_000)
     if res.get("exit_code") != 0:
-        failure = BridgeError("Lease guest operation refused.", code="environment_unverified")
+        # What the program finds out is in its output. Here it could not do its work.
+        failure = BridgeError(
+            "Lease guest operation refused.", code="environment_unverified", details={"reason": "check_unfinished"}
+        )
         failure.returncode = res.get("exit_code")
         raise failure
     return res["stdout"].strip()
@@ -192,11 +199,17 @@ def identity(manager, row, worker=None):
 
         observed = compute_guest.seen(manager, worker, row)
         expected = row["compute"].get("ssh") or {}
-        require(
-            all(expected.get(k, observed[k]) == observed[k] for k in ("pid", "birth", "port")),
-            "Guest router restarted. Resume admission to certify its new listener.",
+        if all(expected.get(k, observed[k]) == observed[k] for k in ("pid", "birth", "port")) or (
+            compute_guest.router_only(expected, observed)
+        ):
+            return observed
+        # `seen` compared the name, the machine id and the host key: this is the same guest in another life.
+        raise Restarted(
+            "The guest restarted. Its name, machine id and host key are unchanged; its programs ended. "
+            "The lease timer admits it again before the next login.",
+            code="lease_restarted",
+            details={"reason": "restarted", "changed": ["listener"]},
         )
-        return observed
     seen = read_identity(manager, row, worker)
     same_machine(row["compute"], seen)
     if listener_ended(row["compute"], seen):
@@ -369,9 +382,9 @@ def origin(manager, row):
         "EnvironmentService/ListPortals", {"environment_id": row["environment_id"]}, timeout=20
     )
     portals = field(field(response, "portals"), "values")
-    require(isinstance(portals, list), "Incomplete portal inventory.")
+    require(isinstance(portals, list), "Incomplete portal inventory.", "portal_unavailable")
     matches = [p for p in portals if field(p, "container_port") in (8080, "8080")]
-    require(len(matches) == 1, "Expected one lease HTTP portal.")
+    require(len(matches) == 1, "Expected one lease HTTP portal.", "portal_unavailable")
     portal = matches[0]
     url = field(portal, "url")
     require(
@@ -515,6 +528,36 @@ def setup_container(manager, worker, row, platform_key, *, host_plane=False):
     manager._store(worker, row)
 
 
+def relay_pin(row):
+    """The program that serves the portal: podportal with this digest, or dbrelay while its pin is open. A machine
+    that was baked with another podportal goes on with that one: the manifest of its bake names it."""
+    from .cloud_worker_env import portal_pin
+
+    member = row["compute"]
+    manifest = (member.get("publication") or {}).get("manifest")
+    baked = [f"baked={manifest}"] if manifest else []
+    digest = portal_pin()
+    return [*baked, "podportal=" + (digest or "")] if digest or baked else []
+
+
+def plain_podportal(manager, row, endpoint, token):
+    """Start podportal on a machine without a guest. False: the machine was baked without it."""
+    from .cloud_worker_env import portal_pin
+
+    member = row["compute"]
+    if not portal_pin() and not member.get("podportal"):
+        return False
+    pin = relay_pin(row)
+    from .compute_guest import KIT
+
+    program = (KIT / "portal.py").read_text(encoding="utf8")
+    verifier = hashlib.sha256(bytes.fromhex(token)).hexdigest()
+    served = shell(manager, row, ["python3", "-IB", "-c", program, "plain", *endpoint, verifier, *pin]) == ""
+    if served:
+        member["podportal"] = True  # Also when a later release has no pin for it.
+    return served
+
+
 def start_portal(manager, worker, row):
     url = origin(manager, row)
     identity(manager, row)
@@ -553,16 +596,19 @@ def start_portal(manager, worker, row):
             info["birth"],
             hashlib.sha256(bytes.fromhex(token)).hexdigest(),
             *host_options,
+            *relay_pin(row),
         ]
-        response = execute(manager, row, argv, 30)
+        # A relay that hangs is replaced within this call, and that alone takes up to 25 s.
+        response = execute(manager, row, argv, 60)
         if legacy and response == "legacy-first-use":
             local(manager, worker, row)
             response = execute(manager, row, argv, 30, environment={"DBRELAY_FIRST_USE": token})
         require(not response, "Guest portal did not start.")
-    else:
+    elif not plain_podportal(manager, row, [worker, url, str(port), str(info["pid"]), info["birth"]], token):
         shell(manager, row, ["sh", "-c", RELAY, "_", worker, url, str(port), str(info["pid"]), info["birth"]])
     local(manager, worker, row)
     row["compute"]["ssh"]["origin"] = url
+    row["compute"].pop("relay_due", None)
     manager._store(worker, row)
 
 
@@ -574,7 +620,7 @@ SUFFIX = ".dbr"
 def handle_of(host):
     """A lease handle from `env-Ã¢â‚¬Â¦` or `env-Ã¢â‚¬Â¦.dbr` (the ssh_config host form)."""
     name = host[: -len(SUFFIX)] if isinstance(host, str) and host.endswith(SUFFIX) else host
-    require(isinstance(name, str) and re.fullmatch(r"env-[a-f0-9]{32}", name), "Invalid compute host.")
+    require(isinstance(name, str) and re.fullmatch(r"env-[a-f0-9]{32}", name), "Invalid compute host.", "invalid_input")
     return name
 
 
@@ -705,27 +751,64 @@ def http_status(exc):
     return status if type(status) is int else None
 
 
-def failure_line(verb, exc, home=None, host=None):
-    """One line for stderr: a reason code, what happened, and whether another try can help."""
-    from .compute_admission import LeaseRowChanged
-    from .compute_errors import Outcome, classify_failure, stderr_detail
+# How `compute proxy` and `compute known-host` end, for a client that keeps its connection (README, "Connections").
+RETRY, REFUSED, UNUSABLE = 75, 77, 78
+INTERRUPTED = 130
+# Nothing on this PC or in the command can work until somebody changes it. Every other refusal is about the lease.
+LOCAL_REASONS = {
+    *("local_io", "invalid_input", "lease_from_other_build", "profile_unavailable"),
+    *("missing_package", "proxy_unsupported"),
+    NO_ACTIVE_RECORD,
+}
 
-    status = http_status(exc)
+
+def failure(exc):
+    """(reason code, what happened, the exit code) of a connection that did not come about.
+
+    REFUSED and UNUSABLE need a proof: the service refused, the lease is gone or another one, or this PC cannot do it.
+    A fault of the network or of the service, and everything unknown, is RETRY."""
+    from .compute_admission import LeaseRowChanged
+    from .compute_errors import PASSING, Outcome, classify_failure, reason_of, stderr_detail
+    from .compute_socket import Unreachable
+    from .errors import AsbRpcError, BackendError
+
+    status, outcome = http_status(exc), classify_failure(exc, scope="portal")
     if status in HTTP_REASONS or (status and not isinstance(exc, BridgeError)):
         code, what = HTTP_REASONS.get(status, ("portal_error", "the portal gave an unexpected answer"))
         what = f"HTTP {status}: {what}."
     elif isinstance(exc, BridgeError) or hasattr(exc, "work"):
         code, what = exc.code, stderr_detail(str(exc))
-    elif isinstance(exc, OSError) and not isinstance(exc, (ConnectionError, TimeoutError)):
+        if code == "environment_unverified" or reason_of(exc) in PASSING:
+            code = reason_of(exc) or code
+    elif isinstance(exc, ImportError):  # So the web clients say that they need another package for a SOCKS proxy.
+        code, what = "missing_package", stderr_detail(str(exc))
+    elif isinstance(exc, InvalidProxy):  # Its text has the address, which can have a password.
+        code, what = "proxy_unsupported", "the proxy settings of this PC name no usable proxy."
+    elif isinstance(exc, Unreachable):
+        code, what = "service_unreachable", f"{exc}."
+    elif isinstance(exc, OSError) and outcome != Outcome.TRANSIENT:
         code, what = "local_io", f"{type(exc).__name__} on this PC."
     else:
         code, what = "service_unreachable", f"no answer from the service ({type(exc).__name__}). Check the network."
-    transient = (
-        classify_failure(exc, scope="portal") == Outcome.TRANSIENT
+    if (
+        outcome == Outcome.TRANSIENT
         or isinstance(exc, LeaseRowChanged)
-        or code in ("invalid_registry", "lease_busy", "lease_restarted")
-    )
-    if transient:
+        or reason_of(exc) in PASSING
+        # refresh_failed: the sign-in brought no new token. Without a network it brings none either.
+        or code in ("invalid_registry", "lease_busy", "lease_restarted", "refresh_failed")
+    ):
+        return code, what, RETRY
+    if code in LOCAL_REASONS:
+        return code, what, UNUSABLE
+    ours = isinstance(exc, BridgeError) and not isinstance(exc, (AsbRpcError, BackendError)) and status is None
+    return code, what, REFUSED if outcome == Outcome.REFUSED or ours else RETRY
+
+
+def failure_line(verb, exc, home=None, host=None):
+    """One line for stderr: a reason code, what happened, and whether another try can help."""
+    code, what, ending = failure(exc)
+    what = what if what.endswith((".", "?", "!")) else what + "."
+    if ending == RETRY:
         advice = "Try again."
     else:
         from .install_mcp import launcher_command
@@ -738,6 +821,33 @@ def failure_line(verb, exc, home=None, host=None):
                 [launcher_command(), "--codex-home", str(home.resolve()), "compute", action, name]
             )
     return f"dot_bridge compute {verb}: {code}: {' '.join(what.split())} {advice}"
+
+
+def helper(verb, manager, host, body):
+    """Run an OpenSSH helper. Its stdout is not ours, so a failure is the last line of stderr and the exit code."""
+    import sys
+
+    try:
+        return body()
+    except KeyboardInterrupt:
+        return INTERRUPTED  # Ctrl-C reaches every process of the terminal. OpenSSH says what there is to say.
+    except Exception as exc:
+        sys.stderr.write(failure_line(verb, exc, manager.home, host) + "\n")
+        return failure(exc)[2]
+
+
+def run_proxy(manager, host, route="portal", **options):
+    return helper("proxy", manager, host, lambda: proxy(manager, host, route, **options))
+
+
+def run_known_host(manager, host):
+    import sys
+
+    def body():
+        sys.stdout.write(known_host(manager, host) + "\n")
+        return 0
+
+    return helper("known-host", manager, host, body)
 
 
 def open_portal(connect_once, deadline):
@@ -757,17 +867,79 @@ def open_portal(connect_once, deadline):
             if not told and time.monotonic() - started >= 10:
                 told = True
                 status = http_status(exc)
-                reason = f"HTTP {status}" if status else type(exc).__name__
+                reason = f"HTTP {status}" if status else type(exc.__cause__ or exc).__name__
                 print(f"dot_bridge compute proxy: waiting for the owner portal ({reason}).", file=sys.stderr)
         time.sleep(delay)
         delay = min(8, delay * 2)
+
+
+JUST_PROVEN_S = 15
+
+
+def dial(manager, worker, row, connect, deadline, caller_ticket):
+    """Open the portal. If that fails, a login on a proof of the last minutes asks what became of the machine, and
+    the relay of a guest starts again. A failed dial is never a proof that the lease works."""
+    from .compute_admission import LeaseRowChanged, proof_age, prove, standing_proof, ticket_entry
+    from .compute_errors import Outcome, classify_failure
+    from .upstream import request_deadline
+
+    member = row["compute"]
+    entry = ticket_entry(member, caller_ticket)
+    if entry and entry["kind"] != "session":
+        return open_portal(connect, deadline)
+    old = proof_age(member) > JUST_PROVEN_S and standing_proof(member, worker)
+    try:
+        return connect()
+    except Exception as exc:
+        no_machine = "guest_options" in member and http_status(exc) in (502, 503, 504)
+        if not old and classify_failure(exc, scope="portal") != Outcome.TRANSIENT:
+            raise
+    with request_deadline(deadline):
+        if old:
+            with suppress(LeaseRowChanged):  # Another login repaired it meanwhile, or the next dial says what it is.
+                prove(manager, worker, row, renews=False)  # Raises what a proof before the dial had raised.
+        if no_machine:
+            reopen_portal(manager, worker)
+    return open_portal(connect, deadline)
+
+
+REOPEN_WAIT_S = 20
+
+
+def reopen_portal(manager, worker):
+    """The portal has no way to the guest: its router or the relay ended. Start the relay for the router that serves
+    now, which is what the timer does at its next visit. If it cannot be done here, the timer has the order."""
+    from . import compute_guest
+    from .compute_admission import FAILURES
+    from .compute_draft import operation, state
+
+    try:
+        with state(manager, worker):
+            row = manager.record(worker)
+            local(manager, worker, row)
+            row["compute"]["relay_due"] = True
+            manager._store(worker, row)
+        with operation(manager, worker, REOPEN_WAIT_S, "opening the portal again"):
+            row = manager.record(worker)
+            local(manager, worker, row)
+            member = row["compute"]
+            if not member.get("relay_due") or member.get("admission") != "admitted" or member.get("replaced"):
+                return  # Another login has done it, or an admission does it.
+            observed, listener = compute_guest.seen(manager, worker, row), member["ssh"]
+            if compute_guest.router_only(listener, observed):
+                compute_guest.follow(member, observed)
+            elif any(observed.get(k) != listener.get(k) for k in ("pid", "birth", "port")):
+                return  # The guest itself started again. The timer admits it.
+            start_portal(manager, worker, row)
+    except FAILURES:
+        return
 
 
 def proxy(manager, host, route="portal", *, host_plane=False):
     """Body of `compute proxy HOST`: bridge this process's stdio to the lease relay over the portal."""
     from contextlib import nullcontext
 
-    from .compute_admission import authorize
+    from .compute_admission import authorize, not_admitted
     from .compute_lifecycle import warn_during_command
     from .registry import process as bridge_env
     from .upstream import request_deadline
@@ -797,30 +969,45 @@ def proxy(manager, host, route="portal", *, host_plane=False):
             return compute_rendezvous.serve(record, manager.home, worker)
     require(route == "portal", "Unknown proxy transport.")
     info = row["compute"].get("ssh") or {}
-    require(isinstance(info.get("origin"), str), "Lease portal is not started.")
+    if not isinstance(info.get("origin"), str):
+        raise not_admitted(manager, worker, row["compute"], "Lease portal is not started.")
     with compute_keys.directory(manager.home, worker) as directory:
         token = portal_token(directory)
     try:
         require(not host_plane or row["compute"].get("host_ssh"), "Container plane has no certified listener.")
-        connect = compute_transport.portal_socket
+        kept = KeptSession(manager.home, worker)
+        connect = functools.partial(compute_transport.portal_socket, manager.asb, info["origin"], token, kept=kept)
         if host_plane:
             connect = functools.partial(connect, host_plane=True)
-        ws = open_portal(lambda: connect(manager.asb, info["origin"], token), deadline)
+        ws = (
+            open_portal(connect, deadline)
+            if host_plane
+            else dial(manager, worker, row, connect, deadline, caller_ticket)
+        )
     except Exception as exc:
-        from .compute_admission import AdmissionEvidence, ticket_entry
+        from .compute_admission import AdmissionEvidence, LeaseRowChanged, ticket_entry
         from .compute_errors import Outcome, classify_failure
 
-        if classify_failure(exc, scope="portal") == Outcome.REFUSED:
+        # The proof after a failed dial has recorded its own refusal.
+        recorded = getattr(exc, "admission_recorded_for", None) == worker
+        if classify_failure(exc, scope="portal") == Outcome.REFUSED and not recorded:
             # A refusal that a certifying pass caused itself ends that pass.
             entry = ticket_entry(row["compute"], caller_ticket)
             evidence = AdmissionEvidence.failed(row["compute"], exc)
             if entry and entry["kind"] in ("certify", "host", "export"):
                 evidence.commit_certification_refusal(manager, worker, row)
             else:
-                evidence.commit_read(manager, worker, row)
+                with suppress(LeaseRowChanged):  # Somebody else saw something newer. This refusal still says why.
+                    evidence.commit_read(manager, worker, row)
         raise
     with warnings:
-        compute_transport.pump(ws, *compute_transport.stdio())
+        lost = compute_transport.pump(ws, *compute_transport.stdio())
+    if not lost:
+        return 0
+    import sys
+
+    print(f"dot_bridge compute proxy: connection_lost: {lost}. Try again.", file=sys.stderr)
+    return RETRY
 
 
 def known_host(manager, host):
@@ -881,6 +1068,8 @@ def ssh_config(home, route="auto"):
         [
             f"Host *{SUFFIX}",
             "    User agent",
+            # A lease has one key of this kind. Without the choice OpenSSH starts KnownHostsCommand twice.
+            "    HostKeyAlgorithms ssh-ed25519",
             "    IdentitiesOnly yes",
             "    IdentityAgent none",
             "    PreferredAuthentications publickey",
@@ -921,6 +1110,13 @@ def forwarding(args):
     return out
 
 
+def after_mark(output, mark):
+    """What the command printed, without what a login file of the user (.bashrc) printed before it."""
+    line = mark + "\n"
+    _, found, rest = output.partition(line.encode() if isinstance(output, bytes) else line) if output else ("", "", "")
+    return rest if found else output
+
+
 def ssh(manager, worker, row, route, command, *, tty=False, identity=None, host_plane=False, forwards=(), **kwargs):
     """Run one fresh OpenSSH process. Caller verifies admission and handles a failed preflight separately."""
     extra = {**({"host_plane": True} if host_plane else {}), **({"forwards": forwards} if forwards else {})}
@@ -932,7 +1128,13 @@ def ssh(manager, worker, row, route, command, *, tty=False, identity=None, host_
         # input, or a terminal). Interactive `compute ssh` and `attach` capture nothing and keep their stdin.
         kwargs.pop("input", None)
         kwargs["stdin"] = subprocess.DEVNULL
-    return subprocess.run(argv, **kwargs)
+    if not kwargs.get("capture_output") or not command or tty:
+        return subprocess.run(argv, **kwargs)
+    mark = secrets.token_hex(16)
+    argv[-1] = f"echo {mark}; {argv[-1]}"
+    result = subprocess.run(argv, **kwargs)
+    result.stdout = after_mark(result.stdout, mark)
+    return result
 
 
 def ssh_invocation(manager, worker, row, route, command, *, tty=False, identity=None, host_plane=False, forwards=()):
@@ -956,11 +1158,16 @@ def ssh_invocation(manager, worker, row, route, command, *, tty=False, identity=
     proxy = [*base, "compute", "proxy"]
     if route == "rendezvous":
         proxy.extend(["--route", route])
+    if host_plane:
+        require(route == "portal", "Container sessions require the owner portal.")
+        proxy = [*base, "compute", "proxy", "--host"]
+    path = (client.parent / "known_hosts").as_posix()
+    require('"' not in path, "Cannot quote the local SSH pin file.")
     options = [
         "ProxyCommand=" + proxy_command([*proxy, host]),
-        # The per-lease pin is the source of truth; no known_hosts file is read or written.
-        "KnownHostsCommand=" + proxy_command([*base, "compute", "known-host", host]),
-        "UserKnownHostsFile=none",
+        # The pin of this lease, compared with its record above. No other known_hosts file is read, and none written.
+        f'UserKnownHostsFile="{path.replace("%", "%%")}"',
+        "HostKeyAlias=" + alias,
         "GlobalKnownHostsFile=none",
         "StrictHostKeyChecking=yes",
         "CheckHostIP=no",
@@ -971,7 +1178,10 @@ def ssh_invocation(manager, worker, row, route, command, *, tty=False, identity=
         "PasswordAuthentication=no",
         "KbdInteractiveAuthentication=no",
         f"ConnectTimeout={BULK_CONNECT_SECONDS if route == 'rendezvous' else 30}",
+        # A guest can stand still for minutes while its disk is busy, and then goes on. The ProxyCommand finds a dead
+        # network much earlier (compute_socket), so this only bounds a machine that answers nothing for 13 minutes.
         "ServerAliveInterval=20",
+        "ServerAliveCountMax=40",
         # Only what the user asked for on this command line is forwarded, and a forwarding that fails is an error.
         "ExitOnForwardFailure=yes" if forwards else "ClearAllForwardings=yes",
         "ControlMaster=no",
@@ -979,19 +1189,11 @@ def ssh_invocation(manager, worker, row, route, command, *, tty=False, identity=
         "UpdateHostKeys=no",
         "LogLevel=ERROR",
     ]
-    if host_plane:
-        require(route == "portal", "Container sessions require the owner portal.")
-        options[0] = "ProxyCommand=" + proxy_command([*base, "compute", "proxy", host, "--host"])
-    if enrolled or host_plane:
+    if enrolled:
         from .compute_guest_tailnet import ssh_target
 
-        if enrolled:
-            host = ssh_target(manager, row["compute"])
-        path = (client.parent / "known_hosts").as_posix()
-        require('"' not in path, "Cannot quote the local SSH pin file.")
-        direct_options = [f'UserKnownHostsFile="{path.replace("%", "%%")}"', "HostKeyAlias=" + alias]
-        direct_options.append("Port=2222" if enrolled else options[0])
-        options = [*direct_options, *options[3:]]
+        host = ssh_target(manager, row["compute"])
+        options[0] = "Port=2222"
     argv = [compute_keys.binary("ssh"), "-F", "none", "-tt" if tty else "-T"]
     for option in options:
         argv.extend(["-o", option])

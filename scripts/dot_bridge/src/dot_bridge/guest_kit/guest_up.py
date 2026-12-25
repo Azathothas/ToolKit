@@ -1,6 +1,7 @@
 """Manage one UML guest inside a lease-confined mount and PID namespace."""
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -102,6 +103,7 @@ BUSY_EXIT = 75
 PERIODIC = {"on": False}
 SSH_CONNECT_S = 20
 SSH_TRIES = 3
+OUTPUT = "dot-bridge-output-6f0c1f9e"
 _SSH_BUSY = ("timed out", "banner exchange", "connection reset", "connection closed by", "broken pipe")
 
 
@@ -154,6 +156,8 @@ def ssh(*cmd, **kwargs):
     original errors, so podnet still falls back to passt."""
     if not kwargs.get("capture_output") and "stderr" not in kwargs:
         kwargs["stderr"] = subprocess.PIPE
+    if kwargs.get("text"):
+        cmd = (f"echo {OUTPUT};", *cmd)
     argv = [
         "/usr/bin/ssh",
         "-o",
@@ -169,7 +173,11 @@ def ssh(*cmd, **kwargs):
     tries = SSH_TRIES if PERIODIC["on"] else 1
     for attempt in range(tries):
         try:
-            return run(*argv, **kwargs)
+            result = run(*argv, **kwargs)
+            if kwargs.get("text") and result.stdout:
+                # The user's login files can print something before the command does.
+                result.stdout = result.stdout.rpartition(OUTPUT + "\n")[2]
+            return result
         except subprocess.TimeoutExpired as exc:
             if PERIODIC["on"]:
                 raise GuestBusy(describe(exc)) from exc
@@ -220,6 +228,11 @@ def disk_host_key(clock=time.monotonic, sleep=time.sleep, progress=guest_progres
     quiet_since, last = start, progress()
     while True:
         try:
+            # The image writes its public host keys into the seed before its SSH server starts. An older image does
+            # not, and there only the disk has them.
+            told = VM / "seed/rw/ssh-host-keys"
+            if told.is_file():
+                return ssh_client.told_key(told)
             return ssh_client.host_key(INBOX / "debugfs", VM / "root.ext4")
         except (ValueError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
             now, mark = clock(), progress()
@@ -316,6 +329,28 @@ def router_message():
         return ""
 
 
+def kernel_arguments():
+    """Words for a kernel that is older than the pin: a container that was baked before still starts its guest with it.
+    That kernel patches system calls in the programs of the guest, and damages static musl programs after a signal
+    handler returned (PodUtils/podnet#1029)."""
+    import hashlib
+
+    current = verify.read_pins()["PIN_KIT_PIN"]
+    return "" if hashlib.sha256((INBOX / "kit.pin").read_bytes()).hexdigest() == current else "uml_patch=0"
+
+
+def seed_ca(config):
+    """The proxy's certificate for the first boot too: the image takes it before the network, Docker and tailscaled
+    start (podos vm/SEED.md). An older image ignores the file, and trust.py looks after the certificate in both."""
+    import trust
+
+    pem = trust.anchor((INBOX / "proxy-ca.pem").read_bytes(), config["ca_sha256"])
+    folder = VM / "share/seed/ca"
+    folder.mkdir(mode=0o755, parents=True, exist_ok=True)
+    podnet.atomic_data(folder, "compute-proxy.crt", pem)
+    (folder / "compute-proxy.crt").chmod(0o644)
+
+
 def boot(network, config):
     step(f"verify guest inputs ({network})")
     verify.verify_kit(INBOX, podnet=network in ROUTES)
@@ -329,6 +364,9 @@ def boot(network, config):
         "taskset",
         "-c",
         ",".join(map(str, aff[: allocation["cpus"]])),
+        "env",
+        # The installer keeps the last arguments, so none has to be said too.
+        "VM_CMDLINE=" + (kernel_arguments() or " "),
         "bash",
         str(INBOX / "setup.sh"),
         "up",
@@ -349,6 +387,7 @@ def boot(network, config):
     ]
     if (VM / "root.ext4").exists() and not (VM / "conf").is_file():
         raise RuntimeError("existing guest disk has no configuration")
+    seed_ca(config)
     if network in ROUTES:
         podnet.save_settings(
             VM, os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy", ""), via=ROUTES[network]
@@ -618,6 +657,29 @@ def egress_failure(network, exc):
     raise exc
 
 
+ROUTER_AGAIN_S = 240
+
+
+def restart_router(clock=time.monotonic, sleep=time.sleep):
+    """End the router. Only the installer's supervisor starts it again, with a new route file. The guest goes on."""
+    import signal
+
+    pid = VM / "run/passt.pid"
+    before = pid.read_text()
+    (VM / "run/router-asked").touch()  # So the installer does not take it for a router that dies again and again.
+    os.kill(int(before), signal.SIGTERM)
+    until = clock() + ROUTER_AGAIN_S
+    while True:
+        sleep(1)
+        try:
+            if pid.read_text() != before:
+                return identity()
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            pass
+        if clock() >= until:
+            raise RuntimeError("guest router did not come back")
+
+
 def supervisor():
     # bwrap terminates all remaining processes in its private PID namespace when this command exits.
     if os.getpid() > 2 or Path.cwd() != LEASE or Path("/kit") != HERE:
@@ -649,6 +711,8 @@ def supervisor():
                             reply = check_guest(active, settings)
                         else:
                             reply = {"state": "idle"}
+                    elif action == "router":
+                        reply = check_guest(active, settings, restart_router())
                     elif action in ("status", "ident"):
                         reply = identity()
                         if active == "passt":
@@ -933,6 +997,9 @@ def main(*, receipt=False):
             import endpoint
 
             result.update(endpoint.router(root, verify.read_pins()))
+            # Which life of the guest this is: the installer notes its start. A new router alone does not change it.
+            with contextlib.suppress(OSError):
+                result["life"] = (root / "vm/life").read_text().strip()
             if not receipt:
                 import base64
                 import hashlib
@@ -978,8 +1045,18 @@ def chain(config, failed=None):
     return networks
 
 
+def tailnet_changed(root, action):
+    """The bridge says whether this guest is in a tailnet or about to join one (podnet.ASKED)."""
+    answer = os.environ.get("DOT_BRIDGE_GUEST_TAILNET")
+    if action != "up" or answer not in ("yes", "no"):
+        return False
+    (root / "vm").mkdir(mode=0o700, exist_ok=True)
+    return podnet.ask_tailnet(root / "vm", answer)
+
+
 def lifecycle(root, args):
     action = args.action
+    changed = tailnet_changed(root, action)
     failed = None
     failures = []
     try:
@@ -994,7 +1071,8 @@ def lifecycle(root, args):
                 check_settings(json.loads(saved.read_bytes()), args)
             result = call(root, "check")
             if result.get("state") != "idle":
-                return result
+                # Its router has to open a WARP session, or to give up the one it has.
+                return call(root, "router") if changed and result.get("route") == "out" else result
             call(root, "kill")
     except GuestStopped:
         if action != "up":

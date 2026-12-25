@@ -138,7 +138,7 @@ def test_how_the_last_life_ended_reaches_status(lease, monkeypatch):  # noqa: F8
     )  # fmt: skip
     monkeypatch.setattr(guest, "prepare", lambda *a: "c" * 64)
     monkeypatch.setattr(guest, "reserve_allocation", Mock())
-    monkeypatch.setattr(guest, "seen", lambda *a: dict(seen))
+    monkeypatch.setattr(guest, "seen", lambda *a, **k: dict(seen))
     for name in ("pin", "fingerprint", "identity"):
         monkeypatch.setattr(guest.compute_keys, name, lambda *a: "fixture")
     guest.setup(lease.m, HANDLE, row, "platform")
@@ -421,6 +421,30 @@ def test_a_running_guest_keeps_the_kit_that_started_it(container, known):
         assert (root / "kit/guest_up.py").read_bytes() == (b"earlier" if known else b"newer")
     container()
     assert (root / "kit/guest_up.py").read_bytes() == b"newer"
+
+
+# The kit of the guests that ran the kernel of 2026-12-18 when the release with Linux 7.4 came.
+KIT_OF_BEFORE = {
+    "release_cache.py": "2567f4e5b4d89ea6adccc16dee431435c921bc05279fcf818d12a8b2a2be4cad",
+    "endpoint.py": "9cb754fc00db3a1b73a51d8605aeb8ad3c2f617acbb614affe01d69ee9167943",
+    "portal.py": "6bc882142790959bb3ecceec0ee1bd6cfcd376e623bcc9910d721a0019771880",
+    "guest-up": "90393e140d5a79909e91d32b417cd70758d94a084004a6f888af61292544106a",
+    "guest_up.py": "6a109f131b6b1c904562a1ebe642a21e36158874de7bf27f378f355f911f3554",
+    "sizing.py": "49cd26a7fd6c89c944bf88be96827ceb1381b8ac689784d88279efed01881e92",
+    "verify.py": "29bd8b6e284d961551777f4fc191803647f0af1cc322981b3524591a5c809403",
+    "ssh_client.py": "859bee2c6182528b3c97c661dd62e9dd5347aa5ebebcb260652781b7ab006940",
+    "trust.py": "c446cc5f1238e591c72e006ca0e88ce4a7cf86fef94097ca6fc933d4d941150e",
+    "podnet.py": "871e73cbcbd1a8a9f468f8ff8ded1ab1b75b36b56d287e49fc4992c18e05d380",
+    "pins.env": "96ed0c6f9e5355d4c74ede4e26dbd521fe7355e0588853e6d8fab1877f7b2fd0",
+    "tls_drill.sh": "5009d941b4941c3b108e50539a916702a59c6d22b4c3b6887667fa5183f9eb1f",
+}
+
+
+def test_a_new_release_knows_every_file_of_the_kit_that_runs_today():
+    """One unknown file is enough: then the kit is replaced under a guest that runs, and its supervisor reads halves."""
+    known = guest.known_digests({})
+    assert set(known) == set(KIT_OF_BEFORE)
+    assert [name for name, digest in KIT_OF_BEFORE.items() if digest not in known[name]] == []
 
 
 # --- our own relay is only the fallback (#153) -----------------------------------------------------------------

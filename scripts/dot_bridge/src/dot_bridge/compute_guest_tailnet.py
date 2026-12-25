@@ -8,6 +8,7 @@ import time
 from . import compute_session
 from . import tailnet_worker as tw
 from .compute_draft import local, require
+from .compute_record import step
 from .errors import BridgeError
 
 # The owned guest serializes handoff and cancellation through the single armed
@@ -82,6 +83,39 @@ def workers(manager, member):
     path = getattr(manager, "tailscale_credential_file", None) or member.get("tailscale_credential_file")
     config = tw.TailnetConfig.from_env(path)
     return tw.TailnetWorkers(manager.home, manager.asb, config, backend=manager.backend)
+
+
+def asked(manager, member):
+    """The guest is in a tailnet, or can join one now. Without that its router opens no WARP session, which would also
+    register a device. The credential is tried before, not only looked for."""
+    if (member.get("guest_node") or {}).get("node_sha"):
+        return True
+    try:
+        service = workers(manager, member)
+        service.require_api().tagged_devices(service.config.tag)
+        return True
+    except (BridgeError, OSError, ValueError):
+        return False
+
+
+def settle(manager, worker, row):
+    """After the enrollment: WARP stays only for a guest that has a node now. The router starts again if that changes
+    something, and the guest goes on. A failure here refuses nothing: the next pass repeats it."""
+    from . import compute_guest
+
+    member = row["compute"]
+    wish = "yes" if (member.get("guest_node") or {}).get("node_sha") else "no"
+    if member.get("tailnet_wish") == wish:
+        return
+    step("opening WARP for the tailnet" if wish == "yes" else "closing WARP: the guest is in no tailnet")
+    observed = compute_guest.seen(manager, worker, row, "up", DOT_BRIDGE_GUEST_TAILNET=wish)
+    member["tailnet_wish"] = wish
+    if any(observed.get(key) != member["ssh"].get(key) for key in ("pid", "birth")):
+        require(compute_guest.router_only(member["ssh"], observed), "Guest listener changed.")
+        compute_guest.follow(member, observed)
+        manager._store(worker, row)
+        compute_session.start_portal(manager, worker, row)
+    manager._store(worker, row)
 
 
 def enroll(manager, worker, row, route):

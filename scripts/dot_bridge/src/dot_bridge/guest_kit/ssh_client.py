@@ -15,7 +15,18 @@ def host_key(debugfs, disk):
         capture_output=True,
         check=True,
         timeout=5,
-    ).stdout.split()
+    ).stdout
+    return checked(key)
+
+
+def told_key(path):
+    """The Ed25519 key in rw/ssh-host-keys of the seed: one public key on each line."""
+    lines = [line for line in path.read_bytes()[:16384].splitlines() if line.startswith(b"ssh-ed25519 ")]
+    return checked(lines[0] if lines else b"")
+
+
+def checked(line):
+    key = line.split()
     if len(key) < 2 or key[0] != b"ssh-ed25519":
         raise ValueError("guest SSH key is not available on the guest disk")
     wire = base64.b64decode(key[1], validate=True)

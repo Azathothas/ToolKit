@@ -195,6 +195,8 @@ def start(handle, client):
                     stderr=log,
                     start_new_session=True,
                     close_fds=True,
+                    # The sessions get theirs from SetEnv above, and none of what the platform set for its programs.
+                    env={k: os.environ[k] for k in ("PATH", "HOME", "USER", "LANG", "TZ") if k in os.environ},
                 )
             try:
                 for _ in range(30):
