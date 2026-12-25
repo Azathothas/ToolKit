@@ -29,6 +29,7 @@ from .activity import Changes, LiveActivity, Steering
 from .analytics import _ensure_private_dir
 from .arguments import check_assignment_names, codex_settings
 from .catalog import ModelCatalog, cached_models
+from .container_lock import SLOT_HELD_BY
 from .credits import billing_of, require_codex_credits, workspace_exhausted, workspace_text
 from .dots_workers import (
     EPHEMERAL_REFUSAL,
@@ -90,6 +91,11 @@ CONTAINER_STOP_WAIT_S = 10.0
 # A closed name's record (`<hash>.closed`) keeps a repeated agent_close idempotent across sessions this long.
 CLOSED_NAME_TTL_S = 7 * 86400
 RELEASE_GRACE_S = 5
+# How long uncaptured outputs keep a finished worker's container while other work waits for it.
+RELEASE_CAPTURE_S = 600
+# Backoff for a release that the service has not confirmed.
+RELEASE_RETRY_S = 15.0
+RELEASE_RETRY_MAX_S = 300.0
 # How long agent_wait and agent_list compete for a held registry lock before they read without it.
 REGISTRY_GRACE_S = 1.0
 REGISTRY_BUSY_NOTE = (
@@ -540,8 +546,19 @@ QUEUE_ERROR = spec_mod.error_text("queue_timeout")
 def _queue_left(row):
     left = row["_queue_deadline"] - time.monotonic()
     if left <= 0:
-        raise BridgeError(QUEUE_ERROR, code="queue_timeout")
+        holder = row.get("_slot_holder")
+        raise BridgeError(
+            f"{QUEUE_ERROR} {_holder_text(holder)}" if holder else QUEUE_ERROR,
+            code="queue_timeout",
+            details=dict(holder=holder) if holder else None,
+        )
     return left
+
+
+def _holder_text(holder):
+    who = f"worker {holder['worker']!r} ({holder['holder']})" if holder.get("worker") else holder["holder"]
+    age = f" for {holder['age_s']} s" if "age_s" in holder else ""
+    return f"{SLOT_HELD_BY} {who}{age}, state {holder['state']}. {holder['free_with']}"
 
 
 def _schedule_managed(root, order, stop, dispatch, deadline):
@@ -577,7 +594,9 @@ def error_message(exc: BaseException, code: str, model_provider: str | None = No
     """The message an agent result shows for a failed turn: the bridge's own text for codes whose message
     the bridge writes, else the documented message of the code (agent_spec.ERROR_CODES), never generic
     quota text and never server text."""
-    if code in spec_mod.OWN_MESSAGE_CODES or code.startswith(spec_mod.OWN_MESSAGE_PREFIXES):
+    # A refusal that names the slot holder was written here too.
+    own = code in spec_mod.OWN_MESSAGE_CODES or (getattr(exc, "details", None) or {}).get("holder")
+    if own or code.startswith(spec_mod.OWN_MESSAGE_PREFIXES):
         message = redact_text(str(exc)) or spec_mod.error_text(code, model_provider)
     else:
         message = spec_mod.error_text(code, model_provider)
@@ -1053,6 +1072,9 @@ def _has_answer_text(t):
     return bool(_BATCH_LABELS.sub("", t.get("text") or "").strip())
 
 
+QUEUE_EXPIRED = "The queue wait expired before admission."
+
+
 def _turn_error(t, advice):
     """A turn's cause is independent of the current delivery decision."""
     code = t.get("error_code")
@@ -1067,7 +1089,8 @@ def _turn_error(t, advice):
     if t.get("status") == "interrupted":
         return "The worker turn was interrupted."
     if code == "queue_timeout":
-        return "The queue wait expired before admission."
+        holder = (t.get("error") or "").partition(SLOT_HELD_BY)[1:]
+        return "The queue wait expired before admission. " + "".join(holder) if any(holder) else QUEUE_EXPIRED
     if advice.get("submission") == "unknown" and advice.get("error_stage") == "start":
         return f"{code}. {decisions.UNCERTAIN_START}"
     if code == "turn_timeout":
@@ -3210,10 +3233,48 @@ class AgentTeam:
             # Preserve custody on storage failure. An explicit close can recheck the binding.
             return
 
+    def _account_slot(self, pool):
+        """The slot shared by every profile of this account, or None for a pool without one."""
+        from .container_lock import ContainerLock, compute_root
+
+        try:
+            return ContainerLock.compute(compute_root(pool.home, pool.asb))
+        except (AttributeError, OSError, BridgeError):
+            return None
+
+    def _uncaptured(self, row):
+        """Declared files that exist only in the container: capture, uncaptured or None."""
+        view = self._capture_view(row)
+        if view.get("phase") == "capture":
+            return "capture"
+        failures = (view.get("capture") or {}).get("failures") or {}
+        if view.get("status") and any(f.get("cause") != "missing_in_workspace" for f in failures.values()):
+            return "uncaptured"
+
+    def _yield_slot(self, row):
+        """Fence new turns, and stop waiting for files that the container cannot supply."""
+        lost = []
+        for plans in row.get("captures", {}).values():
+            for plan in plans.values():
+                if absent := [p for p in plan["paths"] if p not in plan.get("items", {})]:
+                    plan["abandoned"] = absent
+                    lost.extend(absent)
+        if lost:
+            row["abandoned_outputs"] = lost
+        row["yielding"] = True
+        self._save(row)
+
     def _watch_slot(self, pool, name, job_id, turn):
-        """Preserve a single worker's conversation until a different job actually needs its slot."""
+        """Keep a finished worker's container for follow-ups until other work needs the slot.
+
+        An unread answer never holds the slot. A release that could not be confirmed is retried until it is."""
         path = self._path(name)
+        account = self._account_slot(pool)
+        delay = RELEASE_RETRY_S
+        retry_at = 0.0
         while not self._shutdown.wait(0.5):
+            if time.monotonic() < retry_at:
+                continue
             with self.lock.acquire(timeout=PERSIST_TIMEOUT_S):
                 if not path.exists() or self.closed:
                     return
@@ -3222,34 +3283,57 @@ class AgentTeam:
                     current["id"] != job_id
                     or current["owner"] != self.session
                     or current["turn"] != turn
-                    or (
-                        current["status"] not in ("completed", "needs_input")
-                        and current.get("error_code") != "input_upload_failed"
-                    )
+                    or current["status"] in (*ACTIVE, "archiving")
                     or current.get("yielding")
-                    or current.get("released")
                 ):
                     return
-                queue = self._managed_queue()
-                if not queue or queue[0]["id"] == job_id:
-                    if current.pop("release_warning", None):
+                recollect = False
+                if released := current.get("released"):
+                    if released.get("slot") == "released":
+                        return
+                    if current["id"] in self._retirements:
+                        # The upload retirement still owns this release.
+                        continue
+                else:
+                    queue = self._managed_queue()
+                    waiting = queue[0]["id"] if queue and queue[0]["id"] != job_id else None
+                    if not waiting and account and account.wanted():
+                        waiting = "another profile"
+                    if not waiting:
+                        if current.pop("release_warning", None):
+                            self._save(current)
+                        continue
+                    warning = current.get("release_warning") or {}
+                    if warning.get("queued_generation") != waiting:
+                        current["release_warning"] = {
+                            "message": RELEASE_WARNING,
+                            "queued_generation": waiting,
+                            "release_after_s": time.time() + RELEASE_GRACE_S,
+                        }
                         self._save(current)
-                    continue
-                warning = current.get("release_warning") or {}
-                if warning.get("queued_generation") != queue[0]["id"]:
-                    current["release_warning"] = {
-                        "message": RELEASE_WARNING,
-                        "queued_generation": queue[0]["id"],
-                        "release_after_s": time.time() + RELEASE_GRACE_S,
-                    }
-                    self._save(current)
-                    continue
-                if time.time() < warning["release_after_s"]:
-                    continue
-                if self._capture_view(current).get("status"):
-                    continue
-                current["yielding"] = True
-                self._save(current)
+                        continue
+                    late = time.time() - warning["release_after_s"]
+                    if late < 0:
+                        continue
+                    if state := self._uncaptured(current):
+                        # The container holds the only copy. Wait for it, but not for good.
+                        if state == "capture" or late < RELEASE_CAPTURE_S:
+                            continue
+                        recollect = True
+                if not recollect:
+                    self._yield_slot(current)
+            if recollect:
+                try:
+                    self._recollect(current)
+                except (BridgeError, OSError):
+                    pass
+                with self.lock.acquire(timeout=PERSIST_TIMEOUT_S):
+                    current = self._load(path)
+                    if (current["id"], current["owner"], current["turn"]) != (job_id, self.session, turn):
+                        return
+                    if current["status"] in ACTIVE or current.get("released") or self._has_collectors(current):
+                        continue
+                    self._yield_slot(current)
             try:
                 released = self._release_managed(pool, current)
             except Exception as exc:
@@ -3266,8 +3350,53 @@ class AgentTeam:
                 else:
                     current["released_s"] = time.time()
                     current["note"] = "Container released for queued work. Spawn again for further work."
+                    if current["status"] == "cleanup_pending" and current["turns"]:
+                        # The cleanup is complete. Show how the last turn ended again.
+                        status = current["turns"][-1]["status"]
+                        current.update(status=status, phase=status)
                 self._save(current)
-            return
+            if released.get("slot") == "released":
+                return
+            retry_at = time.monotonic() + delay
+            delay = min(RELEASE_RETRY_MAX_S, delay * 2)
+
+    def _slot_holder(self, busy=None):
+        """Who holds the managed slot, for how long, in which state, and the step that frees it."""
+        gate = self._container_lock()
+        try:
+            held = gate.holder()
+        except BridgeError:
+            held = None
+        if not held or not held.get("worker"):
+            busy = busy or {}
+            if busy.get("state") not in ("held", "stopping"):
+                return None
+            what = "a standalone environment" if busy.get("reason") == "standalone" else "another profile or session"
+            return dict(
+                holder=what,
+                state=busy["state"],
+                **({"age_s": busy["held_s"]} if busy.get("held_s") is not None else {}),
+                free_with="Close it in its own session. If its process is gone, run dot_bridge env gc.",
+            )
+        name = held["worker"]
+        out = dict(worker=name, holder=held["holder"], age_s=gate.held_s(held), state=held["state"])
+        try:
+            row = self._load(self._path(name))
+        except BridgeError:
+            # Another principal's worker, or a record that no longer exists.
+            row = None
+        if held["state"] == "stopping":
+            return dict(out, free_with="Run dot_bridge env gc.")
+        if not row:
+            return dict(out, free_with="Its own session must call agent_close. If that session ended, run env gc.")
+        target = dict(name=name, expected_generation_id=row["id"])
+        out["state"] = row["status"]
+        if row["owner"] == self.session:
+            return dict(out, free_with="Call agent_close.", free_call=dict(tool="agent_close", arguments=target))
+        if self._absent(row):
+            call = dict(tool="agent_adopt", arguments=target)
+            return dict(out, free_with="Its session ended. Call agent_adopt, then agent_close.", free_call=call)
+        return dict(out, free_with="Its own session must call agent_close.")
 
     def _try_managed(self, row, pool, stop):
         """Return a delay or reserve the slot. Slow pool probes run outside the registry."""
@@ -3302,6 +3431,8 @@ class AgentTeam:
                 else:
                     busy = pool.managed_slot_busy()
                 if busy:
+                    if account := self._account_slot(pool):
+                        account.want()
                     raise CloudEnvBusyError("Managed slot busy.", retry_after=busy["retry_after_s"])
             with self.lock.acquire(timeout=0.1, poll_interval=0.01):
                 if stop.is_set():
@@ -3337,10 +3468,12 @@ class AgentTeam:
                 if current["status"] != "stopping":
                     retry = min(2, exc.retry_after or 1, math.ceil(_queue_left(row)))
                     current.update(status="queued", phase="queued", retry_after_s=retry, exec_ready=False)
+                    holder = row["_slot_holder"] = self._slot_holder(busy)
                     current["assignment_status"][helper] = {
                         "status": "queued",
                         "queue_reason": (busy or {}).get("reason", "managed_slot"),
                         "retry_after_s": retry,
+                        **({"queue_holder": holder} if holder else {}),
                     }
                     self._save(current)
             return min(2, exc.retry_after or 1)
@@ -3594,6 +3727,8 @@ class AgentTeam:
                 fields = ("state", "reason", "phase", "held_s", "owner_liveness")
                 detail = {k: busy[k] for k in fields if k in busy}
             retry = busy["retry_after_s"]
+        if holder := self._slot_holder(detail):
+            detail["queue_holder"] = holder
         return {"free": False, "error_code": "cloud_env_busy", "retry_after_s": int(retry), **detail}
 
     def _post_provision(self, bundle, row):
@@ -5065,8 +5200,8 @@ class AgentTeam:
                     if self.gateway_activity:
                         self.gateway_activity.background(1)
                     retire.start()
-                idle = status in ("completed", "needs_input") or error_code == "input_upload_failed"
-                if managed and not running and idle and not current.get("released"):
+                held = current.get("slot_id") and (current.get("released") or {}).get("slot") != "released"
+                if managed and not running and held and current["status"] not in ACTIVE:
                     self._idle_thread = threading.Thread(
                         target=self._watch_idle,
                         args=(self._pool, name, current["id"], current["turn"]),
@@ -7083,7 +7218,11 @@ class AgentTeam:
             out = self._page(row, t, full_settings=False, verbose=args.get("verbose", False), ack=args.get("ack"))
             if out.get("phase") == "capture":
                 return dict(out, written=[])
-            ended = t["status"] not in ("completed", "needs_input") and not out.get("outputs_incomplete")
+            ended = (
+                t["status"] not in ("completed", "needs_input")
+                and not out.get("outputs_incomplete")
+                and out.get("terminal_state") != "not_submitted"
+            )
             if (
                 not out.get("assignments")
                 and not out.get("artifacts")
@@ -8170,6 +8309,7 @@ class AgentTeam:
                             "inputs_ready",
                             "exec_ready",
                             "queue_reason",
+                            "queue_holder",
                             "queued_s",
                             "queue_timeout_s",
                             "queued_follow_ups",
@@ -8467,6 +8607,7 @@ class AgentTeam:
                                 "inputs_ready",
                                 "exec_ready",
                                 "queue_reason",
+                                "queue_holder",
                                 "queued_s",
                                 "queue_timeout_s",
                                 "queued_follow_ups",

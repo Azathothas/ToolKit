@@ -8,13 +8,17 @@ import pytest
 from filelock import FileLock
 from test_fix20_g2b import call
 from test_fix21_k3 import until
+from test_fix22_g3 import clients as clients
 from test_fix22_g3 import snapshot
 from test_fix_f import finish_batch, tool, wait_ready
 from test_round3_core import dispatcher as dispatcher
 from test_round12_integrity import respond
+from test_w3_c import managed as managed
 from test_worker_plane import done, notif
 
+from dot_bridge import agents
 from dot_bridge.analytics import AnalyticsLedger
+from dot_bridge.container_lock import ContainerLock, compute_root
 from dot_bridge.errors import BridgeError
 from dot_bridge.worker_plane import WorkerPool
 
@@ -254,3 +258,79 @@ def test_idle_wait_leaves_the_lock_to_others(working, monkeypatch):
     monkeypatch.setattr(d.team, "_scan_rows", lambda **kw: scans.append(1) or scan(**kw))
     assert not call(d, "wait", timeout=2)["ready"]
     assert len(scans) <= 8
+
+
+# --- the managed slot ---
+
+
+def managed_pair(clients, **options):
+    first, second = clients(), clients()
+    call(first, "spawn", name="one", environment="managed", prompt="run", **options)
+    wait_ready(first, ["one"])
+    return first, second
+
+
+def test_unconfirmed_release_is_retried_until_the_slot_is_free(clients, managed, monkeypatch):
+    monkeypatch.setattr(agents, "RELEASE_GRACE_S", 0.1)
+    monkeypatch.setattr(agents, "RELEASE_RETRY_S", 0.2, raising=False)
+    first, second = managed_pair(clients)
+    release = first.team._release_managed
+    refusals = [1, 1]
+
+    def flaky(pool, row, **kwargs):
+        if refusals:
+            refusals.pop()
+            raise BridgeError("Unconfirmed.", code="cleanup_pending", details={"remote_archive": "pending"})
+        return release(pool, row, **kwargs)
+
+    monkeypatch.setattr(first.team, "_release_managed", flaky)
+    call(second, "spawn", name="two", environment="managed", prompt="run")
+    assert wait_ready(second, ["two"])[0]["status"] == "completed"
+    row = call(first, "list", name="one")["agents"][0]
+    assert row["status"] == "completed" and row["released"]["slot"] == "released" and not refusals
+
+
+def test_files_that_were_never_written_do_not_hold_the_slot(clients, managed, monkeypatch):
+    monkeypatch.setattr(agents, "RELEASE_GRACE_S", 0.1)
+    execute = managed.asb._exec
+
+    def absent(fs, argv, req):
+        if argv[0] == "/usr/bin/python3":
+            return {"exitCode": 44, "stdout": ""}
+        return execute(fs, argv, req)
+
+    monkeypatch.setattr(managed.asb, "_exec", absent)
+    first, second = managed_pair(clients, allow_writes=True, outputs=["absent"])
+    assert call(first, "list", name="one")["agents"][0]["status"] == "outputs_incomplete"
+    call(second, "spawn", name="two", environment="managed", prompt="run")
+    assert wait_ready(second, ["two"])[0]["status"] == "completed"
+
+
+def test_another_profile_can_ask_for_the_slot(clients, managed, monkeypatch):
+    monkeypatch.setattr(agents, "RELEASE_GRACE_S", 0.1)
+    first, _ = managed_pair(clients)
+    pool = first.team._pool
+    slot = ContainerLock.compute(compute_root(pool.home, pool.asb))
+    assert slot.holder()
+    time.sleep(1.2)
+    assert not call(first, "list", name="one")["agents"][0].get("released")
+    with pytest.raises(BridgeError) as refusal:
+        slot.acquire(client="other", session="b" * 32, worker="c" * 64)
+    assert "held by" in str(refusal.value) and "agent_close" in str(refusal.value)
+    until(lambda: call(first, "list", name="one")["agents"][0].get("released"))
+    assert not slot.holder()
+
+
+def test_a_refusal_names_the_holder_and_the_call_that_frees_it(clients, managed, monkeypatch):
+    monkeypatch.setattr(agents, "RELEASE_GRACE_S", 300)
+    first, second = managed_pair(clients)
+    call(first, "spawn", name="mine", environment="managed", prompt="run", queue_timeout_s=2)
+    until(lambda: "queue_holder" in call(first, "list", name="mine")["agents"][0])
+    holder = call(first, "list", name="mine")["agents"][0]["queue_holder"]
+    assert holder["worker"] == "one" and holder["state"] == "completed" and holder["age_s"] >= 0
+    assert holder["free_call"]["tool"] == "agent_close" and holder["free_call"]["arguments"]["name"] == "one"
+    failed = wait_ready(first, ["mine"])[0]
+    assert failed["error_code"] == "queue_timeout" and "'one'" in failed["error"] and "agent_close" in failed["error"]
+    slot = call(second, "capabilities", slot_only=True)["managed_slot"]
+    assert slot["queue_holder"]["worker"] == "one" and "free_call" not in slot["queue_holder"]
+    call(first, "close", **holder["free_call"]["arguments"], discard_unread=True)
