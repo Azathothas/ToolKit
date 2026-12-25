@@ -20,6 +20,7 @@ from contextvars import ContextVar, copy_context
 from datetime import UTC, datetime
 from pathlib import Path
 from statistics import median
+from types import SimpleNamespace
 
 from filelock import FileLock, Timeout
 
@@ -88,6 +89,11 @@ WINDOW = {
 ACTIVE = {"queued", "running", "stopping"}
 _log = logging.getLogger(__name__)
 CONTAINER_STOP_WAIT_S = 10.0
+# Pending cleanup is retried in the background after these waits, then at the last interval.
+CLEANUP_RETRY_S = (20, 45, 120, 300, 600)
+# After this time a record stops waiting for proof and reports what is known.
+CLEANUP_GIVE_UP_S = 86400
+CLEANUP_GIVEN_UP = "Cleanup stayed unconfirmed for a day. The bridge stopped checking and left remote work untouched."
 # A closed name's record (`<hash>.closed`) keeps a repeated agent_close idempotent across sessions this long.
 CLOSED_NAME_TTL_S = 7 * 86400
 RELEASE_GRACE_S = 5
@@ -1324,6 +1330,10 @@ class AgentTeam:
         self.closed = False
         self._shutdown = threading.Event()
         self._idle_thread = None
+        self._cleaner = None
+        self._cleaner_lock = threading.Lock()
+        self._cleanup_due = threading.Event()
+        self._cleanup_retries = {}
         # Tests inject a factory; production builds one WorkerPool per team on first backend=dots use.
         self.pool_factory = None
         self._pool = None
@@ -1586,6 +1596,10 @@ class AgentTeam:
                     for key in options.keys() - kept.keys():
                         group.setdefault("_omitted", {})[key] = _digest(group.pop(key))
         rescue.prune_replay_arguments(row)
+        if row["status"] in ("cleanup_pending", "archiving"):
+            row.setdefault("cleanup_since", time.time())
+        else:
+            row.pop("cleanup_since", None)
         row["heartbeat_at"] = _utc_now_iso()
         # Delivery receipts are reusable. Keep the original operation identity independently.
         for key, receipt in row.get("send_receipts", {}).items():
@@ -1599,6 +1613,9 @@ class AgentTeam:
         # after obtaining the registry lock, and release it before any RPC.
         with row.pop("_dispatch_guard", nullcontext()):
             _atomic_write_json(self._path(row["name"]), row)
+        if row["status"] == "cleanup_pending":
+            self._start_cleaner()
+            self._cleanup_due.set()
         self._changes.wake()
         if row.get("helpers") and row["helpers"] != [row["name"]]:
             self.batch_members[row["name"]] = tuple(row["helpers"])
@@ -2504,6 +2521,7 @@ class AgentTeam:
             "status": "orphaned"
             if row["status"] != "cleanup_pending" and absent
             else live.get("status", row["status"]),
+            **({"cleanup_age_s": max(0, int(time.time() - since))} if (since := row.get("cleanup_since")) else {}),
             **({"dropped_turns": row["dropped_turns"]} if row.get("dropped_turns") else {}),
             **_routing(row),
             **(fork_doubts(self.root.parent / "workers", row) if row.get("backend") == "dots" else {}),
@@ -2705,6 +2723,7 @@ class AgentTeam:
                         janitor_interval_s=JANITOR_INTERVAL_S,
                         **pool_options_from_env(),
                     )
+                    self._start_cleaner()
             return self._pool
 
     def _run_dots(self, bundle, row, prompt, assignments, stop, progress, files=None):
@@ -3042,7 +3061,7 @@ class AgentTeam:
             )
         except (OSError, Timeout):
             return False
-        if outcome == "not_held" and row.get("slot_id") and states == {"not_provisioned"}:
+        if outcome == "not_held" and row.get("slot_id"):
             # A release may have committed before its local receipt. Check the
             # exact lease under the gate mutex, never touch a successor's slot.
             try:
@@ -8730,7 +8749,7 @@ class AgentTeam:
                     status="cleanup_pending",
                     remote_archive=archive,
                     error_code="cleanup_pending",
-                    retry_advice="Name held. Retry agent_close to verify archive.",
+                    retry_advice="Name held. The bridge retries. Repeat agent_close to verify the archive.",
                 )
             with self.lock:
                 current = self._reload(path, row["id"])
@@ -9436,6 +9455,8 @@ class AgentTeam:
                     result["fork_cleanup"] = cleanup
                     if self._pool is None and not ctx.http_client:
                         self._worker_pool(self.clients())
+            if any(a.get("status") == "cleanup_pending" for a in result.get("agents", ())):
+                self._start_cleaner()
         if action == "spawn":
             if (
                 args.get("backend", spec_mod.DEFAULT_BACKEND) == "dots"
@@ -10823,6 +10844,17 @@ class AgentTeam:
                     if not rechecked and not (released.get("settled_forks") and earlier in ("unknown", "pending")):
                         archive = earlier
                     container = row["released"].get("container")
+                    pool = self._worker_pool(bundle)
+                    if (
+                        managed
+                        and earlier == "confirmed"
+                        and not released.get("reservation")
+                        and hasattr(pool, "_row")
+                        and not any(pool._row(key_hash(worker_key(row, helper))) for helper in row["helpers"])
+                    ):
+                        # The pool forgets an archived container worker only after it verified the stop and
+                        # returned the account reservation. The state saved here predates that.
+                        container = "stopped"
                 if (
                     managed
                     and not container
@@ -11010,6 +11042,7 @@ class AgentTeam:
                         "owner_recovery",
                         "owner_version",
                         "owner_started_at",
+                        "cleanup_since",
                         "request_hashes",
                         "request_fields",
                     }
@@ -11031,14 +11064,144 @@ class AgentTeam:
                     )
                     self._save(current)
                     raise
-                path.unlink()
-                self._activity.pop(name, None)
-                self.artifacts.drop(row["id"])
-                self._changes.wake()
-                self.batch_members.pop(name, None)
-                self.closed_names.update([name, *(row.get("helpers") or [])])
-                self.close_receipts[name] = receipt
+                self._forget(row, receipt)
             return dict(receipt)
+
+    def _forget(self, row, receipt):
+        """Drop a buried record. Its tombstone and this receipt answer a repeated close."""
+        name = row["name"]
+        self._path(name).unlink()
+        self._activity.pop(name, None)
+        self.artifacts.drop(row["id"])
+        self._changes.wake()
+        self.batch_members.pop(name, None)
+        self.closed_names.update([name, *(row.get("helpers") or [])])
+        self.close_receipts[name] = receipt
+
+    # --- pending cleanup ---
+
+    def _start_cleaner(self):
+        with self._cleaner_lock:
+            if self._cleaner is None and self.pool_factory is None and not self._shutdown.is_set():
+                self._cleaner = threading.Thread(target=self._cleanup_loop, name="worker-cleanup", daemon=True)
+                self._cleaner.start()
+
+    def _cleanup_loop(self):
+        while not self._shutdown.is_set():
+            self._cleanup_due.clear()
+            try:
+                wait = self._reconcile_cleanup()
+            except Exception as exc:  # noqa: BLE001 - one failed pass must not end the checks
+                _log.warning("Worker cleanup pass failed (%s).", getattr(exc, "code", type(exc).__name__))
+                wait = CLEANUP_RETRY_S[-1]
+            if not self._shutdown.is_set():
+                self._cleanup_due.wait(wait)
+
+    def _reconcile_cleanup(self):
+        """Repeat due cleanups of this session and of exited owners. Returns the wait until the next one."""
+        now = time.monotonic()
+        retries, self._cleanup_retries = self._cleanup_retries, {}
+        for row in self._rows():
+            if row["owner"] == self.session:
+                if row["status"] != "cleanup_pending" and not row.get("closing_members"):
+                    continue
+            elif row["status"] not in ("cleanup_pending", "archiving") or not self._absent(row):
+                continue
+            due, attempt = retries.get(row["id"], (now + CLEANUP_RETRY_S[0], 0))
+            if now >= due and not self._shutdown.is_set():
+                attempt += 1
+                due = time.monotonic() + CLEANUP_RETRY_S[min(attempt, len(CLEANUP_RETRY_S) - 1)]
+                try:
+                    self._retry_cleanup(row)
+                except (BridgeError, OSError, CancelledError) as exc:
+                    _log.info("Worker cleanup pending (%s).", getattr(exc, "code", type(exc).__name__))
+            self._cleanup_retries[row["id"]] = due, attempt
+        waits = [due - time.monotonic() for due, _ in self._cleanup_retries.values()]
+        return max(0.05, min([*waits, CLEANUP_RETRY_S[-1]]))
+
+    def _retry_cleanup(self, row):
+        name = row["name"]
+        if row["status"] not in ("cleanup_pending", "archiving"):
+            # Members of an open batch that a caller asked to close.
+            if not row.get("inflight"):
+                self._finish_closes(row, list(row["closing_members"]))
+            return
+        if self._running(name) or row["id"] in self._retirements:
+            return
+        since = row.get("cleanup_since")
+        if since is None:
+            # Saved by an earlier release. Its time to give up starts now.
+            with self.lock:
+                current = self._reload(self._path(name), row["id"])
+                if current == row:
+                    current["cleanup_since"] = time.time()
+                    _atomic_write_json(self._path(name), current)
+            return
+        expired = time.time() - since >= CLEANUP_GIVE_UP_S
+        # Only a caller's close may end a record, and never one with an answer nobody read.
+        if row.get("closing") and (row.get("discard_outputs") or not self._delivery_state(row)["unread"]):
+            ctx = SimpleNamespace(
+                http_client=(self.host, self.version) if self.http else None,
+                cancel_event=self._shutdown,
+                progress_token=None,
+            )
+            args = dict(name=name, expected_generation_id=row["id"])
+            if row.get("discard_outputs"):
+                args["discard_unread"] = True
+            try:
+                self._dispatch("close", args, ctx)
+            except (BridgeError, OSError):
+                if not expired:
+                    raise
+            if expired and self._path(name).exists():
+                self._give_up_close(row)
+        elif row["owner"] == self.session or expired:
+            self._settle_release(row, expired)
+
+    def _give_up_close(self, row):
+        with self.lock:
+            current = self._reload(self._path(row["name"]), row["id"])
+            if current["status"] != "cleanup_pending" or current["owner"] not in (row["owner"], self.session):
+                return
+            released = current.get("released") or {}
+            receipt = {
+                "name": row["name"],
+                "generation_id": row["id"],
+                **self._closed_followups(current),
+                "status": "closed",
+                "name_free": True,
+                **_routing(current),
+                "remote_archive": released.get("remote_archive") or "unknown",
+                **({"container": released["container"]} if released.get("container") else {}),
+                "fork_final": True,
+                "fork_warning": CLEANUP_GIVEN_UP,
+            }
+            retained_inputs.drop(self.root, current)
+            self._bury(current, receipt)
+            self._forget(current, receipt)
+        _log.warning("Worker cleanup ended without proof after %s s.", CLEANUP_GIVE_UP_S)
+
+    def _settle_release(self, row, expired):
+        """Finish the release of a worker that nobody asked to close. Its answers stay readable."""
+        released = row.get("released") or {}
+        if row["owner"] == self.session:
+            try:
+                released = self._release_managed(self._worker_pool(self.clients()), row)
+            except BridgeError as exc:
+                if exc.code != "cleanup_pending":
+                    raise
+                released = {**exc.details, "slot": "cleanup_pending"}
+        if released.get("slot") != "released" and not expired:
+            return
+        with self.lock:
+            current = self._reload(self._path(row["name"]), row["id"])
+            if any(current.get(k) != row.get(k) for k in ("owner", "turn", "workers", "status")):
+                return
+            status = current["turns"][-1]["status"] if current["turns"] else "interrupted"
+            current.update(status=status, phase=status, released=released, released_s=time.time())
+            if released.get("slot") != "released":
+                current["note"] = CLEANUP_GIVEN_UP
+            self._save(current)
 
     @staticmethod
     def _stop_advice(container, missing_target=False):
@@ -11085,6 +11248,9 @@ class AgentTeam:
                 self._drained.wait_for(lambda: not self._capturing)
             if self._idle_thread:
                 self._idle_thread.join()
+            self._cleanup_due.set()
+            if self._cleaner:
+                self._cleaner.join()
             for transfer in self._transfers.values():
                 transfer.join()
             with self._pool_lock:

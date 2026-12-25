@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: 0BSD
 """Worker turns keep their answers, producer delays and cleanup when something beside them fails."""
 
+import json
 import sys
 import time
 from types import SimpleNamespace
@@ -14,11 +15,11 @@ from test_agent_tools import call as agent_call
 from test_agent_tools import client as agent_client
 from test_cloud_review import client as managed_client
 from test_ephemeral_history import wire_client as wire_client
-from test_fix_f import tool, wait_ready
+from test_fix_f import server, tool, wait_ready
 from test_worker_plane import fakes as fakes
 from test_zero_setup import managed as managed
 
-from dot_bridge import asb, delegate, dot_limits, sessions
+from dot_bridge import agents, asb, delegate, dot_limits, sessions
 from dot_bridge.errors import AsbRpcError, BridgeError
 from dot_bridge.worker_plane import DotWorkerLimitError
 
@@ -414,3 +415,116 @@ def test_closed_and_unreadable_records_do_not_keep_forks_for_good(workers, tmp_p
     assert open_worker_keys(d.team.root) == set()
     (d.team.root / "broken.json").write_text("{", encoding="utf-8")
     assert open_worker_keys(d.team.root) is None
+
+
+# --- pending cleanup finishes or ends by itself ---
+
+
+@pytest.fixture
+def quick(monkeypatch):
+    monkeypatch.setattr(agents, "CLEANUP_RETRY_S", (0.05, 0.05), raising=False)
+
+
+def tombstone(d, name):
+    path = d.team._tomb_path(name)
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+
+
+def stuck_container(d, managed, name="ci", **close):
+    """Close a finished container worker while the platform still reports its container as running."""
+    tool(d, "spawn", name=name, environment="managed", prompt="x")
+    assert wait_ready(d, [name])[0]["status"] == "completed"
+    archive = managed.asb.archive_thread
+
+    def keep_running(tid):
+        archive(tid)
+        managed.asb.stopped.clear()
+
+    managed.asb.archive_thread = keep_running
+    pending = tool(d, "close", name=name, **close)["structuredContent"]
+    assert (pending["status"], pending["container"]) == ("cleanup_pending", "still_running")
+    return next(iter(managed.asb.container_of.values()))
+
+
+def test_pending_container_stop_finishes(managed_client, managed, quick):
+    d = managed_client
+    container = stuck_container(d, managed)
+    listed = tool(d, "list")["structuredContent"]["agents"]
+    assert listed[0]["status"] == "cleanup_pending" and listed[0]["cleanup_age_s"] >= 0
+    managed.asb.stopped.add(container)
+    mark = until(lambda: tombstone(d, "ci"))
+    assert (mark["remote_archive"], mark["container"]) == ("confirmed", "stopped")
+    assert len(managed.asb.archived) == 1
+    assert d.team._container_lock().holder() is None
+    assert tool(d, "close", name="ci")["structuredContent"]["status"] == "closed"
+
+
+def test_pending_cleanup_of_an_exited_owner_finishes(managed_client, managed, quick, tmp_path, monkeypatch):
+    first = managed_client
+    monkeypatch.setattr(first.team, "_start_cleaner", lambda: None, raising=False)
+    container = stuck_container(first, managed)
+    first.close()
+    second = server(tmp_path, managed, result_root=tmp_path)
+    try:
+        assert tool(second, "list")["structuredContent"]["agents"][0]["status"] == "cleanup_pending"
+        managed.asb.stopped.add(container)
+        assert until(lambda: tombstone(second, "ci"))["container"] == "stopped"
+    finally:
+        second.close()
+
+
+def test_failed_archive_of_a_credit_worker_finishes(clients, wire_client, quick):
+    client, _ = wire_client
+    bundle = Mock(asb=client)
+    bundle.sessions.model_resolver = clients.delegates.model_resolver
+    server = agent_client(clients.backend.auth.codex_home, "test", bundle)
+    try:
+        agent_call(server, "spawn", name="unit", prompt="work")
+        assert ready(server, "unit")["status"] == "completed"
+        lost = AsbRpcError("unavailable", status_code=503)
+        client.archive_thread.side_effect = [lost, lost, None]
+        assert agent_call(server, "close", name="unit")["isError"]
+        assert until(lambda: tombstone(server, "unit"))["remote_archive"] == "confirmed"
+        assert client.archive_thread.call_count == 3
+    finally:
+        server.close()
+
+
+def test_stop_verified_by_the_janitor_frees_the_name(managed_client, managed, monkeypatch):
+    d = managed_client
+    stuck_container(d, managed)
+    pool = d.team._pool
+    managed.asb.stopped.update(managed.asb.container_of.values())
+    pool.gc(older_than_s=0, managed_older_than_s=0)
+    assert not pool.list_registry()
+    closed = tool(d, "close", name="ci")["structuredContent"]
+    assert (closed["status"], closed["container"]) == ("closed", "stopped")
+
+
+def test_cleanup_without_proof_ends(managed_client, managed, quick):
+    d = managed_client
+    stuck_container(d, managed)
+    path = d.team._path("ci")
+    with d.team.lock:
+        row = d.team._load(path)
+        d.team._save(dict(row, cleanup_since=time.time() - 90000))
+    mark = until(lambda: tombstone(d, "ci"))
+    assert mark["fork_final"] and mark["container"] == "still_running" and "left remote work" in mark["fork_warning"]
+    until(lambda: not path.exists())
+    assert len(managed.asb.archived) == 1
+
+
+@pytest.mark.parametrize("closing", [False, True])
+def test_cleanup_never_ends_an_unread_answer(managed_client, managed, quick, closing):
+    d = managed_client
+    tool(d, "spawn", name="ci", environment="managed", prompt="x")
+    until(lambda: not d.team.jobs, 20)
+    path = d.team._path("ci")
+    with d.team.lock:
+        row = d.team._load(path)
+        row.update(status="cleanup_pending", phase="retry archive", cleanup_since=time.time() - 90000)
+        d.team._save(dict(row, **({"closing": True} if closing else {})))
+    until(lambda: d.team._load(path)["status"] == "completed")
+    page = tool(d, "result", name="ci")["structuredContent"]
+    assert page["status"] == "completed" and page["text"]
+    assert managed.asb.archived == ["fork-1"]
