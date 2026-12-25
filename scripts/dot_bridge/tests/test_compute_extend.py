@@ -25,8 +25,9 @@ def test_extend_reads_back_one_resume(running, handle):
     m.asb.unary.side_effect = [spec(row, 1600), {}, spec(row, 9000)]
     out, code = lifecycle.compute_extend(m, handle, "30m")
     assert code == 0, out
-    assert out["handle"] == HANDLE and out["expires_at"] == lifecycle.utc(2900)
-    assert out["service_expires_at"] == lifecycle.utc(9000)
+    assert out["handle"] == HANDLE and out["requested_expires_at"] == lifecycle.utc(2900)
+    # The service ends the machine, not the requested lifetime.
+    assert out["expires_at"] == out["service_expires_at"] == lifecycle.utc(9000)
     assert [call.args[0].split("/")[-1] for call in m.asb.unary.call_args_list] == [
         "ReadEnvironmentSpec",
         "ResumeManagedEnvironment",
@@ -39,7 +40,7 @@ def test_extend_reuses_sufficient_grant_without_shortening(running):
     m, row = running.m, running.row
     m.asb.unary.return_value = spec(row, 2000)
     out, code = lifecycle.compute_extend(m, HANDLE, "1m")
-    assert code == 0 and out["expires_at"] == lifecycle.utc(1500)
+    assert code == 0 and out["expires_at"] == lifecycle.utc(2000) and out["requested_expires_at"] == lifecycle.utc(1500)
     assert m.asb.unary.call_count == 1
 
 

@@ -1,9 +1,16 @@
-"""One local maintenance loop for the profile's compute drafts, exiting with the last lease."""
+"""One local maintenance process for the profile's compute leases, exiting with the last lease or with its home.
+
+Every lease has its own visit in its own thread, with a deadline, so a dead lease delays no other. A visit first renews
+the service grant, which needs no lock, and then checks, repairs, copies or retires the lease under its work lock. A
+visit that finds the lock taken waits some seconds and then writes down who held it.
+"""
 
 import os
 import subprocess
 import sys
+import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from filelock import FileLock, Timeout
@@ -11,67 +18,266 @@ from filelock import FileLock, Timeout
 from .asb import AsbClient
 from .auth import AuthManager
 from .backend import DotsBackendClient
-from .compute_admission import FAILURES
-from .env_access import Environments
+from .compute_record import clock_text, describe
+from .env_access import RECHECK_S, Environments
+from .errors import BridgeError
+from .upstream import current_deadline, own_deadline, request_deadline
+
+PASS_S = 5  # Pause between two looks at the due leases.
+LOCK_WAIT_S = 20
+RENEW_BUDGET_S = 90
+VISIT_BUDGET_S = 300
+# A restarted guest boots and is certified again, and outputs can be large: minutes, not seconds.
+REPAIR_BUDGET_S = 2700
+BACKOFF_S = 300
+UNREADABLE_S = 600
+GONE_LOOKS = 2  # So many looks in a row have to miss the files of the home.
+_in_timer = False
+
+
+def timer_lock(home):
+    return FileLock(str(home.resolve() / ".dot_bridge/env/compute-timer.lock"), timeout=0)
+
+
+def alive(home):
+    """The timer process of this profile runs. It holds its lock for as long as it lives."""
+    if not (home / ".dot_bridge/env").is_dir():
+        return False
+    try:
+        with timer_lock(home):
+            return False
+    except Timeout:
+        return True
+
+
+def ensure(home):
+    """Start the timer if it is down. Returns what was done, for the report."""
+    return "running" if spawn(home) is None else "started"
+
+
+def ensure_for_leases(manager):
+    """Before a command that relies on it: start a missing timer, if this profile has a lease to look after."""
+    try:
+        if Visits(lambda: manager).leases():
+            return ensure(manager.home)
+    except Exception:  # noqa: BLE001
+        pass  # The command itself reports what is wrong with the lease.
+    return None
+
+
+def time_for_repair():
+    """A certification takes minutes. A short check of another process, such as the gateway's, never starts one."""
+    return _in_timer or current_deadline() is None
+
+
+@contextmanager
+def long_work():
+    """A repair or an output copy that a short check started gets its own deadline, in the timer only."""
+    if not _in_timer:
+        yield
+        return
+    with own_deadline(time.monotonic() + REPAIR_BUDGET_S):
+        yield
 
 
 def spawn(home):
     # Check the same profile-wide lock held by run(), across installations.
     # Simultaneous starts are arbitrated again inside the child before any work.
-    try:
-        with FileLock(str(home.resolve() / ".dot_bridge/env/compute-timer.lock"), timeout=0):
-            pass
-    except Timeout:
+    if alive(home):
         return None
-    kwargs = (
-        {"creationflags": subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP}
-        if os.name == "nt"
-        else {"start_new_session": True}
-    )
-    return subprocess.Popen(
-        [sys.executable, "-I", "-m", "dot_bridge.compute_maintenance", str(home.resolve())],
+    options = dict(
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         cwd=str(Path(sys.executable).absolute().parent),
         close_fds=True,
-        **kwargs,
     )
+    argv = [sys.executable, "-I", "-m", "dot_bridge.compute_maintenance", str(home.resolve())]
+    if os.name != "nt":
+        return subprocess.Popen(argv, start_new_session=True, **options)
+    flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
+    try:
+        # An app can end its whole process job when it closes. The timer has to outlive the app that started it.
+        return subprocess.Popen(argv, creationflags=flags | subprocess.CREATE_BREAKAWAY_FROM_JOB, **options)
+    except OSError:  # The job does not allow it.
+        return subprocess.Popen(argv, creationflags=flags, **options)
+
+
+def note(manager, worker, **fields):
+    """Store why a visit did not finish, beside whatever holds the lease."""
+    from .compute_draft import other_build, state
+
+    try:
+        with state(manager, worker, wait=5):
+            row = manager.record(worker)
+            if row is None or not isinstance(row.get("compute"), dict) or other_build(row):
+                return
+            if row.get("state") == "starting":
+                return  # Its creator owns the whole record until the allocation is confirmed.
+            row["compute"]["timer"] = {**(row["compute"].get("timer") or {}), **fields, "noted_at": time.time()}
+            manager._store(worker, row)
+    except (BridgeError, OSError, ValueError):
+        pass
+
+
+class Visits:
+    """The visits of one timer process. `manager` makes a fresh lease manager for each thread."""
+
+    def __init__(self, manager):
+        self.manager = manager
+        self.threads, self.started, self.due, self.failures = {}, {}, {}, {}
+
+    def leases(self):
+        from .compute_draft import other_build
+
+        return {
+            worker: row
+            for worker, row in self.manager().records(errors={}).items()
+            if isinstance(row.get("compute"), dict) and "admission" in row["compute"] and not other_build(row)
+        }
+
+    def look(self):
+        """Start every visit that is due. False: no lease is left."""
+        leases = self.leases()
+        now = time.time()
+        for worker, row in leases.items():
+            thread = self.threads.get(worker)
+            if thread is not None and thread.is_alive():
+                late = now - self.started[worker]
+                if late > REPAIR_BUDGET_S + LOCK_WAIT_S:
+                    self.started[worker] = now
+                    note(self.manager(), worker, skipped=dict(at=now, reason="lease_visit_overdue"))
+                continue
+            planned = (row["compute"].get("timer") or {}).get("next_due", 0)
+            if now < self.due.get(worker, 0) or (
+                row.get("state") == "running" and not self.failures.get(worker) and now < planned <= now + 30
+            ):
+                continue
+            self.started[worker] = now
+            self.threads[worker] = threading.Thread(
+                target=self.visit, args=(worker, row), daemon=True, name="lease-" + worker[-8:]
+            )
+            self.threads[worker].start()
+        for worker in set(self.threads) - set(leases):
+            if not self.threads[worker].is_alive():
+                for record in (self.threads, self.started, self.due, self.failures):
+                    record.pop(worker, None)
+        return bool(leases) or any(t.is_alive() for t in self.threads.values())
+
+    def visit(self, worker, row):
+        from .compute_draft import CONTAINER_STOPPED
+        from .compute_lifecycle import renew
+
+        manager = self.manager()
+        failed, waiting = None, False
+        try:
+            try:
+                with request_deadline(time.monotonic() + RENEW_BUDGET_S):
+                    renew(manager, worker)
+            except Exception as exc:  # noqa: BLE001 - the check below still has to run
+                failed = dict(step="renewal", **self.reason(exc))
+            with request_deadline(time.monotonic() + VISIT_BUDGET_S):
+                manager._check_lease(worker, row, wait=LOCK_WAIT_S)
+        except Timeout as exc:
+            # Another command works on the lease. Say so, and look again soon.
+            who = describe(getattr(exc, "work", None))
+            note(manager, worker, skipped=dict(at=time.time(), reason="lease_busy", holder=who))
+            self.due[worker] = time.time() + PASS_S
+            return
+        except Exception as exc:  # noqa: BLE001 - one lease never ends the timer
+            failed = dict(step="check", **self.reason(exc))
+            waiting = (getattr(exc, "details", None) or {}).get("reason") == CONTAINER_STOPPED
+        if failed is None:
+            self.failures.pop(worker, None)
+            self.due.pop(worker, None)
+            return
+        note(manager, worker, failed=failed)
+        if waiting:
+            # The outputs are copied as soon as the container is back. That wait has its own end (has_ended).
+            self.failures.pop(worker, None)
+            self.due[worker] = time.time() + RECHECK_S
+            return
+        count = self.failures[worker] = self.failures.get(worker, 0) + 1
+        grant = (row["compute"].get("grant") or 0) - time.time()
+        limit = 60 if 0 < grant < 5400 else BACKOFF_S
+        self.due[worker] = time.time() + min(limit, 10 * 2 ** min(count - 1, 6))
+
+    @staticmethod
+    def reason(exc):
+        from .compute_errors import stderr_detail
+
+        text = stderr_detail(str(exc))[:200] if isinstance(exc, BridgeError) else type(exc).__name__
+        return dict(at=time.time(), reason=getattr(exc, "code", type(exc).__name__), detail=text)
+
+
+def problem_text(timer):
+    """The last thing that kept the timer from this lease, if it is newer than its last full check."""
+    entries = [e for e in ((timer or {}).get("skipped"), (timer or {}).get("failed")) if isinstance(e, dict)]
+    entries = [e for e in entries if e.get("at", 0) > ((timer or {}).get("last_tick") or 0)]
+    if not entries:
+        return None
+    last = max(entries, key=lambda e: e["at"])
+    if last.get("holder"):
+        return f"skipped at {clock_text(last['at'])}, busy with: {last['holder']}"
+    return f"failed at {clock_text(last['at'])}: {last.get('detail') or last.get('reason')}"
+
+
+class Home:
+    """The folder that this timer serves. It can be deleted, or replaced by another one, during a long visit."""
+
+    def __init__(self, lock):
+        self.lock = Path(lock.lock_file)
+        self.own = self.lock.stat()
+        self.leases = self.lock.with_name("leases.json")
+        self.had_leases = self.leases.exists()
+        self.missed = 0
+
+    def gone(self):
+        try:
+            if self.had_leases:  # Windows keeps the open lock file when the rest of the folder is deleted.
+                self.leases.stat()
+            here = os.path.samestat(self.own, self.lock.stat())
+        except (FileNotFoundError, NotADirectoryError):
+            here = False
+        except OSError:
+            return False  # Unreadable is not deleted.
+        self.missed = 0 if here else self.missed + 1
+        return self.missed >= GONE_LOOKS
 
 
 def run(home):
-    root = home / ".dot_bridge/env"
-    lock = FileLock(str(root / "compute-timer.lock"), timeout=0)
+    global _in_timer
+    if not (home / ".dot_bridge/env").is_dir():
+        return  # Taking the lock would create the folder of a deleted home again.
+    lock = timer_lock(home)
     try:
         lock.acquire()
     except Timeout:
         return
     try:
+        _in_timer = True
         auth = AuthManager(home)
         with DotsBackendClient(auth) as backend, AsbClient(auth) as asb:
-            manager = Environments(home, backend, asb)
-            while True:
-                rows = manager.records(errors={})
-                active = [
-                    (w, r)
-                    for w, r in rows.items()
-                    if isinstance(r.get("compute"), dict) and "admission" in r["compute"]
-                ]
-                if not active:
-                    return
-                for worker, row in active:
-                    due = (row["compute"].get("timer") or {}).get("next_due", 0)
-                    if row.get("state") == "running" and time.time() < due <= time.time() + 30:
-                        continue
-                    try:
-                        manager._check_lease(worker, row)
-                    except (*FAILURES, Timeout):
-                        # Authority failures have already been committed under the lease lock.
-                        continue
-                time.sleep(5)
+            visits = Visits(lambda: Environments(home, backend, asb))
+            readable = time.monotonic()
+            files = Home(lock)
+            while not files.gone():
+                try:
+                    if not visits.look():
+                        return
+                    readable = time.monotonic()
+                except BridgeError:
+                    # The lease map could not be read. Nothing is known about the leases, so nothing is changed.
+                    if time.monotonic() - readable > UNREADABLE_S:
+                        return
+                time.sleep(PASS_S)
     finally:
+        _in_timer = False
         lock.release()
 
 
 if __name__ == "__main__":
-    run(Path(sys.argv[1]))
+    # The other modules import this one by its name. Run that copy, or they never see `_in_timer`.
+    from dot_bridge.compute_maintenance import run as run_timer
+
+    run_timer(Path(sys.argv[1]))

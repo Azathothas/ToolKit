@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=49b85da4c0e8d223d834c614a47877ad6fbafc477a2406fdf5f9e392b51d02e8 -->
+<!-- bridge-sha256: PinnedSha256=7afcb93bb74b5607b855e56636e74b2869d3342027d8a79473471e34c6bc130f -->
 
 # dot-bridge-cloud
 
@@ -530,7 +530,8 @@ dot_bridge compute up --ttl 2h --json
 | `--ephemeral-tailnet` | `at most one in group 1` | `Select ephemeral tagged UML enrollment.` |
 | `--tailscale-credential-file FILE` | `optional` | `Local Tailscale credential file (overrides DOT_BRIDGE_TS_CREDENTIAL_FILE).` |
 | `--plain` | `optional` | `Use the existing container SSH mode.` |
-| `--ttl TTL` | `optional, default 2h` | `Maximum lifetime from allocation, for example 90m.` |
+| `--ttl TTL` | `optional, default 2h` | `Lifetime to ask the service for, from allocation, for example 90m. The timer renews the service grant up to then. The lease ends with the last grant, which can be later.` |
+| `--keep [DURATION]` | `optional` | `Renew the lease for this long, for example 48h. Without a value: until compute keep --off.` |
 | `--output OUTPUT` | `optional, repeatable` | `Workspace-relative checkpoint output. Repeat for multiple paths.` |
 | `--route {auto,portal,tailnet}` | `optional, default auto` | `Preferred SSH route.` |
 | `--resume HANDLE` | `optional` | `Verify an existing compute allocation again.` |
@@ -563,6 +564,10 @@ dot_bridge compute ssh HANDLE -- id -un
 | --- | --- | --- |
 | `--host` | `optional` | `Connect to the certified container control plane.` |
 | `HANDLE` | `required` | `The compute lease handle.` |
+| `-L SPEC` | `optional, repeatable` | `Forward a local port to the lease, as in ssh: PORT:HOST:HOSTPORT.` |
+| `-R SPEC` | `optional, repeatable` | `Forward a port of the lease to this PC, as in ssh: PORT:HOST:HOSTPORT.` |
+| `-D SPEC` | `optional, repeatable` | `Open a local SOCKS port through the lease, as in ssh.` |
+| `-N` | `optional` | `Run no command, only forward ports.` |
 | `--route {auto,portal,tailnet,rendezvous}` | `optional, default auto` | `Select a verified SSH route.` |
 
 ### compute attach
@@ -709,6 +714,7 @@ dot_bridge compute down HANDLE --json
 | --- | --- | --- |
 | `HANDLE` | `required` | `Exact handle from this profile's compute inventory.` |
 | `--tailscale-credential-file FILE` | `optional` | `Local Tailscale credential file (overrides DOT_BRIDGE_TS_CREDENTIAL_FILE).` |
+| `--skip-copy` | `optional` | `End the lease without a final copy of its outputs. Files that no checkpoint holds are lost.` |
 
 ### compute repair
 
@@ -722,6 +728,21 @@ dot_bridge compute repair HANDLE --json
 | --- | --- | --- |
 | `HANDLE` | `required` | `Exact handle from this profile's compute inventory.` |
 | `--apply` | `optional` | `Restore the programs. Default: only show them.` |
+
+### compute keep
+
+`Renew a lease until a time you name, or until you turn it off.`
+
+```sh
+dot_bridge compute keep HANDLE --for 48h --json
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `HANDLE` | `required` | `The compute lease handle or alias.` |
+| `--for DURATION` | `at most one in group 1` | `Keep it from now, for example 48h.` |
+| `--until TIME` | `at most one in group 1` | `Keep it until 2026-12-31T18:00 (local) or ...T18:00Z.` |
+| `--off` | `at most one in group 1` | `Stop renewing. The lease ends with its service grant.` |
 
 ### env
 
@@ -1198,7 +1219,7 @@ Personal fields require an explicit request where offered. Keep the default reda
 
 ### compute_checkpoint
 
-`Copy a lease's declared outputs to the profile as a sha256-verified ZIP.`
+`Copy the declared outputs to the profile as a verified ZIP.`
 
 `compute_checkpoint({"lease": "HANDLE"})`
 
@@ -1208,7 +1229,7 @@ Check availability for `lease, verbose`.
 
 ### compute_down
 
-`Checkpoint a lease, delete its draft, guest node and record, and verify they are gone.`
+`Checkpoint a lease, then delete and verify its draft, guest node and record.`
 
 `compute_down({"lease": "HANDLE"})`
 
@@ -1218,7 +1239,7 @@ Check availability for `lease, verbose`.
 
 ### compute_exec
 
-`Run argv in an admitted lease over SSH (compute ssh). Returns exit_code, stdout and stderr (capped).`
+`Run argv in a ready lease over SSH. Returns exit_code, stdout and stderr (capped).`
 
 `compute_exec({"argv": ["uname", "-a"], "lease": "HANDLE"})`
 
@@ -1228,13 +1249,13 @@ Check availability for `argv, lease, output_bytes_cap, route, timeout_ms`.
 
 ### compute_extend
 
-`Extend a lease to ttl from now and verify the service deadline.`
+`Extend a lease to ttl from now, or keep it renewed.`
 
 `compute_extend({"lease": "HANDLE", "ttl": "90m"})`
 
-Required inputs are `lease, ttl`.
+Required inputs are `lease`.
 
-Check availability for `lease, ttl, verbose`.
+Check availability for `keep, lease, ttl, verbose`.
 
 ### compute_list
 
@@ -1268,7 +1289,7 @@ Check availability for `lease, local, remote, route, timeout_ms`.
 
 ### compute_reap
 
-`Reconcile pending cleanup for one lease (every pending lease on stdio without lease).`
+`Finish pending cleanup of one lease (on stdio without lease: of all).`
 
 `compute_reap({"dry_run": true, "lease": "HANDLE"})`
 
@@ -1278,7 +1299,7 @@ Check availability for `dry_run, lease, verbose`.
 
 ### compute_status
 
-`Live proof, routes, checks, deadline and next step of one lease.`
+`Live proof, routes, checks, deadline and next step of a lease.`
 
 `compute_status({"lease": "HANDLE"})`
 
@@ -1288,13 +1309,13 @@ Check availability for `lease, verbose`.
 
 ### compute_up
 
-`Create a compute lease: a draft on a compute configuration with a guest (plain=true for none), then verify SSH routes and admission. No model turn. compute_down removes it. resume re-verifies a lease.`
+`Create a lease: a draft on a compute configuration with a guest (plain=true for none), then verify SSH routes and admission. No model turn. compute_down removes it. resume re-verifies one.`
 
 `compute_up({"ttl": "2h"})`
 
 Required inputs are `none`.
 
-Check availability for `config, name, net, outputs, plain, ram_percent, resume, route, size, tailnet, ttl, verbose`.
+Check availability for `config, keep, name, net, outputs, plain, ram_percent, resume, route, size, tailnet, ttl, verbose`.
 
 ### env_exec
 

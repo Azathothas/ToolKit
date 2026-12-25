@@ -1,0 +1,267 @@
+# SPDX-License-Identifier: 0BSD
+"""One lease record for several writers at once, and the work lock of a lease.
+
+A lease has two locks. The state lock is held for milliseconds, to decide on the stored record and to store the
+result: logins, status, extend and keep use only this one. The work lock is held for a whole repair, certification,
+checkpoint or retirement, so that only one of them runs. Its holder writes down what it does and since when, and
+everybody who has to wait can name it.
+
+The holder of the work lock keeps its own copy of the record for minutes while the others store proofs, tickets and
+new deadlines. LeaseRow remembers the stored version it came from, so both sides are merged instead of lost.
+"""
+
+import json
+import os
+import time
+from contextlib import suppress
+from contextvars import ContextVar
+from copy import deepcopy
+from datetime import UTC, datetime
+from pathlib import Path
+
+from filelock import FileLock, Timeout
+
+# A change of one of these means another lease, another allocation or another certified listener. An operation that
+# sampled the record before such a change has to start again.
+FENCED = frozenset(
+    {
+        "schema",
+        "class",
+        "generation",
+        "context",
+        "publication",
+        "reservation",
+        "request",
+        "response",
+        "ssh",
+        "host_ssh",
+        "uml_identity",
+        "workspace_id",
+    }
+)
+_NONE = object()
+
+
+class LeaseRow(dict):
+    """A stored lease record together with the version that the store held when it was read."""
+
+    def __init__(self, data):
+        super().__init__(data)
+        self.rebase()
+
+    def rebase(self):
+        self.base = deepcopy(dict(self))
+
+
+def _latest(*fields):
+    def pick(mine, theirs, before):
+        values = [v for v in (mine, theirs) if isinstance(v, dict)]
+        return max(values, key=lambda v: max(v.get(f) or 0 for f in fields)) if values else _NONE
+
+    return pick
+
+
+def _tickets(mine, theirs, before):
+    mine, theirs, before = (v if isinstance(v, dict) else {} for v in (mine, theirs, before))
+    kept = {k: v for k, v in {**theirs, **mine}.items() if k not in before or (k in mine and k in theirs)}
+    return kept or _NONE
+
+
+def _grant(mine, theirs, before):
+    values = [v for v in (mine, theirs) if isinstance(v, (int, float))]
+    if len(values) < 2:
+        return values[0] if values else _NONE
+    # A shorter deadline is honoured at once, whoever saw it.
+    return min(values) if not isinstance(before, (int, float)) or min(values) < before else max(values)
+
+
+def _present(mine, theirs, before):
+    return next((v for v in (mine, theirs) if v is not _NONE and v), _NONE)
+
+
+# Fields that a login, status, extend or keep may store beside the holder of the work lock.
+RULES = {
+    "proof": _latest("wall"),
+    "tickets": _tickets,
+    "grant": _grant,
+    "ttl_seconds": lambda mine, theirs, before: max(v for v in (mine, theirs) if v is not _NONE),
+    "keep": _latest("set_at"),
+    "renewal": _latest("attempt_at"),
+    "timer": _latest("last_tick", "noted_at"),
+    "replaced": _present,
+    "restart": _present,
+    "stopped_since": _present,
+    "host_route": lambda mine, theirs, before: mine,
+    "deadline_warnings": lambda mine, theirs, before: {
+        **(theirs if isinstance(theirs, dict) else {}),
+        **(mine if isinstance(mine, dict) else {}),
+    },
+}
+
+
+def reconcile(row, stored):
+    """Bring what others stored since `row` was read into `row`, in place. False: both cannot hold."""
+    base = row.base
+    if any(
+        stored.get(k, _NONE) not in (base.get(k, _NONE), row.get(k, _NONE))
+        for k in {*stored, *base, *row}
+        if k != "compute"
+    ):
+        return False
+    mine, theirs, before = (v.get("compute") if isinstance(v.get("compute"), dict) else {} for v in (row, stored, base))
+    changes = {}
+    for key in {*mine, *theirs, *before}:
+        m, t, b = (v.get(key, _NONE) for v in (mine, theirs, before))
+        if t in (b, m):
+            continue
+        if key in FENCED:
+            return False
+        if m == b:
+            changes[key] = t
+        elif key in RULES:
+            changes[key] = RULES[key](m, t, b)
+        elif key != "admission_revision":
+            return False
+    # A refusal ends every proof and ticket of the revisions before it, whoever stores last.
+    ours, others = (v.get("admission_revision", 0) for v in (mine, theirs))
+    if ours != others:
+        winner = mine if ours > others else theirs
+        for key in ("proof", "tickets"):
+            changes[key] = winner.get(key, _NONE)
+        changes["admission_revision"] = max(ours, others)
+    for key, value in changes.items():
+        if value is _NONE:
+            mine.pop(key, None)
+        else:
+            mine[key] = deepcopy(value)
+    row.base = deepcopy(dict(stored))
+    return True
+
+
+# --- the work lock ------------------------------------------------------------------------------------------
+
+
+def clock_text(seconds):
+    return datetime.fromtimestamp(seconds, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def describe(holder):
+    """`lease check by the timer (process 4120) since 2026-12-25T09:36:12Z, now: portal route`."""
+    if not holder:
+        return "another process"
+    step = f", now: {holder['step']}" if holder.get("step") else ""
+    return f"{holder['action']} (process {holder['pid']}) since {clock_text(holder['since'])}{step}"
+
+
+class LeaseBusy(Timeout):
+    """The work lock is taken. Names the holder instead of the lock file."""
+
+    code = "lease_busy"
+
+    def __init__(self, lock_file, holder=None):
+        super().__init__(lock_file)
+        self.work = holder
+        self.details = {"reason": "lease_busy", "retry_after_s": 15, **({"holder": holder} if holder else {})}
+
+    def __str__(self):
+        return f"The lease is busy: {describe(self.work)}. Logins, status and extend keep working. Retry shortly."
+
+
+_current = ContextVar("lease_work", default=None)
+
+
+def step(text, **facts):
+    """Say what the work of this thread does now. A waiting `up --resume` shows it."""
+    if (work := _current.get()) is not None:
+        work.write(step=text, **facts)
+
+
+class _Held:
+    """`with lock.acquire():` releases on exit and does not acquire again."""
+
+    def __init__(self, lock):
+        self.lock = lock
+
+    def __enter__(self):
+        return self.lock
+
+    def __exit__(self, *exc):
+        self.lock.release()
+
+
+class WorkLock:
+    """The lock of one lease's long work. With an action, others can read who holds it and since when."""
+
+    def __init__(self, path):
+        self.path = Path(path)
+        self.timeout = 0
+        self.action = None
+        self.lock = FileLock(str(path), timeout=0)
+        self.outer = None
+
+    @property
+    def is_locked(self):
+        return self.lock.is_locked
+
+    def acquire(self, timeout=None, **options):
+        try:
+            self.lock.acquire(timeout=self.timeout if timeout is None else timeout, **options)
+        except Timeout as exc:
+            raise LeaseBusy(exc.lock_file, holder(self.path)) from exc
+        if self.action:
+            from .worker_plane import _process_start
+
+            pid = os.getpid()
+            self.note = dict(action=self.action, pid=pid, birth=_process_start(pid), since=time.time())
+            self.write()
+            self.outer = _current.get()
+            _current.set(self)
+        return _Held(self)
+
+    def release(self, force=False):
+        if self.action:
+            _current.set(self.outer)
+            with suppress(OSError):
+                note_path(self.path).unlink(missing_ok=True)
+        self.lock.release(force=force)
+
+    def __enter__(self):
+        self.acquire()
+        return self
+
+    def __exit__(self, *exc):
+        self.release()
+
+    def write(self, **fields):
+        from .sessions import _atomic_write_json
+
+        self.note.update(fields)
+        with suppress(OSError):  # The note helps others to wait. It never decides about the work.
+            _atomic_write_json(note_path(self.path), self.note)
+
+
+def note_path(path):
+    return Path(path).with_suffix(".work")
+
+
+def holder(path):
+    """The live holder of a work lock, or None. A note that outlived its process says nothing."""
+    from .fileio import retry_sharing_violation
+    from .worker_plane import _process_start
+
+    read = []
+    try:
+        retry_sharing_violation(lambda: read.append(json.loads(note_path(path).read_text(encoding="utf8"))))
+        note = read[-1]
+        started = _process_start(note["pid"])
+        if started == "" or (started and note.get("birth") and started != note["birth"]):
+            return None
+        found = {k: note[k] for k in ("action", "pid", "since", "step", "repairing") if k in note}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    try:
+        # Windows still knows an ended process while somebody has a handle to it. The lock itself is free then.
+        with FileLock(str(path), timeout=0):
+            return None
+    except (Timeout, RuntimeError, OSError):
+        return found

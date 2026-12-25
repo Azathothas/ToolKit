@@ -24,6 +24,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from . import compute_lifecycle
+from .compute_maintenance import ensure_for_leases
 from .env_access import DEFAULT_OUTPUT_CAP, DEFAULT_TIMEOUT_MS, MAX_OUTPUT_CAP, MAX_TIMEOUT_MS, PARTIAL_SUFFIX
 from .errors import BridgeError, ValidationError
 from .fileio import atomic_replace
@@ -199,6 +200,7 @@ LEASE_BUSY_WAIT_S = 5
 
 def _connect(manager, lease, argv, route, capture):
     """`compute ssh LEASE -- ARGV` through `capture`: (report, code, finished process or None, handle)."""
+    ensure_for_leases(manager)
     from .compute_admission import connect
     from .compute_session import resolve_handle
 
@@ -213,9 +215,10 @@ def _connect(manager, lease, argv, route, capture):
         if attempt + 1 < LEASE_BUSY_ATTEMPTS:
             time.sleep(LEASE_BUSY_WAIT_S)
     if completed is None and report is not None and report.get("reason") in ("Timeout", "lease_busy"):
+        detail = report.get("detail") if report["reason"] == "lease_busy" else None
         report.update(
             reason="lease_busy",
-            detail="The lease maintenance timer is working on this lease. Retry shortly.",
+            detail=detail or "The lease maintenance timer is working on this lease. Retry shortly.",
             error_class="transient",
             retry_after_s=15,
         )
@@ -253,6 +256,7 @@ def up(manager, **options):
         persistent_tailnet=None,
         plain=False,
         ttl="2h",
+        keep=None,
         output=None,
         route="auto",
     )
@@ -281,7 +285,19 @@ def down(manager, lease, progress):
 
 def extend(manager, lease, ttl):
     """`compute extend LEASE --ttl D`: the verified grant, or a short grant as a degraded report with exit 1."""
+    ensure_for_leases(manager)
     return compute_lifecycle.compute_extend(manager, lease, ttl)
+
+
+def keep(manager, lease, until):
+    """`compute keep LEASE`: `until` is a duration (48h), an ISO 8601 time, `on` (no end) or `off`."""
+    if until == "off":
+        return compute_lifecycle.keep(manager, lease, off=True)
+    if until == "on":
+        return compute_lifecycle.keep(manager, lease)
+    if re.fullmatch(r"[1-9][0-9]{0,8}[smhd]?", until):
+        return compute_lifecycle.keep(manager, lease, duration=until)
+    return compute_lifecycle.keep(manager, lease, until=until)
 
 
 def checkpoint(manager, lease):

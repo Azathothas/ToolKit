@@ -140,7 +140,8 @@ def ready_lease(f, monkeypatch):
     monkeypatch.setattr(session.compute_keys, "read_pins", lambda directory: {HANDLE: None})
     monkeypatch.setattr(session.compute_keys, "directory", lambda *a, **k: nullcontext(SimpleNamespace(path=f.m.home)))
     # The guest's identity probe through the exec channel (the fixture's service answers every command alike).
-    monkeypatch.setattr(session, "identity", lambda *a: {"boot_id": "boot-1"})
+    for reader in ("identity", "read_identity"):  # before a login, and before the final copy
+        monkeypatch.setattr(session, reader, lambda *a: {"boot_id": "boot-1"})
     guest = Guest()
     monkeypatch.setattr(compute_calls, "_spawn", guest.spawn, raising=False)
     # The allocation itself: the service fake already holds the draft this call creates.
@@ -286,7 +287,7 @@ def test_compute_extend_runs_compute_extend_for_sufficient_and_short_grants(runn
         m.asb.unary.side_effect = None
         m.asb.unary.return_value = spec(row, 2000)
         out, failed = call(d, "compute_extend", lease="dev", ttl="1m")
-        assert not failed and out["reason"] == "lease_extended" and out["expires_at"] == compute_lifecycle.utc(1500)
+        assert not failed and out["reason"] == "lease_extended" and out["expires_at"] == compute_lifecycle.utc(2000)
         m.asb.unary.return_value = None
         m.asb.unary.side_effect = [spec(row, 1600), {}, spec(row, 1700)]
         out, failed = call(d, "compute_extend", lease=HANDLE, ttl="30m")

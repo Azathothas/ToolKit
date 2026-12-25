@@ -4,6 +4,7 @@
 import base64
 import hashlib
 import json
+import math
 import os
 import re
 import shlex
@@ -101,6 +102,43 @@ def _configuration_ownership(manager, handle, lease, configs):
             AdmissionEvidence.failed(lease["compute"], refusal).commit_read(manager, handle, lease)
             return True
     return False
+
+
+NOT_OURS = "No lease of this profile holds it. compute up can use the configuration when its holder has ended."
+
+
+def _published_drafts(home, root, read):
+    """The configurations that this profile published, by the folder of their draft reservation.
+
+    `compute up` can start only these here. The name says which one a reservation or a pause blocks."""
+    published = read(
+        "publications", lambda: _local_record(home / ".dot_bridge" / "cloud-readiness.json").get("publications"), None
+    )
+    return {
+        ContainerLock.compute(root, config).dir.name: {"configuration": receipt["name"]} if receipt.get("name") else {}
+        for config, receipt in sorted((published if isinstance(published, dict) else {}).items())
+        if isinstance(receipt, dict)
+    }
+
+
+def _paused_drafts(workspace, published, shown, read):
+    """The local pauses that stand in the way of `compute up`. A held reservation has its own row already."""
+    for name, facts in published.items():
+        folder = workspace / name
+        if name in shown or folder.is_symlink():
+            continue
+        left = read("local draft cooldown", ContainerLock(folder, durable=True).cooldown_left, 0)
+        if not left:
+            continue
+        yield dict(
+            name=name[:14],
+            state="cooldown",
+            source="local draft reservation",
+            **facts,
+            retry_after_s=math.ceil(left),
+            reason="The bridge waits on this PC after the service refused capacity. It ends by itself and is not a "
+            "limit of the service.",
+        )
 
 
 def inventory(home, backend, asb, *, offline=False, configurations_only=False):
@@ -323,9 +361,12 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
             )
         item = entry("lease", handle, state, command, mode=lease["mode"], source="profile journal", **custody)
         if isinstance(lease.get("compute"), dict) and lease["compute"].get("class") == "dot_draft":
+            from .compute_draft import other_build
             from .compute_lifecycle import projection
 
             item["compute"] = projection(home, handle, lease)
+            if other_build(lease):
+                item.update(action_argv=None, reason="Made by another build of dot_bridge. Manage it with that build.")
         if state == "unverified":
             item["reason"] = "Lease journal omitted state."
         phase = lease.get("last_phase")
@@ -441,6 +482,8 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
     slot("profile", manager.legacy_slot)
     slot("account", ContainerLock.compute(account) if account else None)
     if account:
+        published = _published_drafts(home, account, read)
+        shown = set()
         workspace = workspace_root(account)
         folders = read("draft reservations", lambda: sorted(workspace.glob("draft-*")), [])
         for folder in folders:
@@ -450,6 +493,7 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
             held = read("local draft reservation", lock.holder, None)
             if not held:
                 continue
+            shown.add(folder.name)
             label = shared_holder(home, folder, held, member_root=account)
             if label["handle"] and manager._matches_draft(lock.dir, held, leases):
                 bound = bindings[held["worker"]]
@@ -463,13 +507,17 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
                 )
                 item.update({k: bound[k] for k in ("action", "action_argv", "action_tool") if k in bound})
             else:
-                entry(
+                item = entry(
                     "slot",
                     lock.dir.name[:14] if label["handle"] else "draft",
                     held.get("state") or "held",
                     source="draft reservation",
                     holder=label,
                 )
+                if lock.dir.name in published:
+                    item.update(published[lock.dir.name], reason=NOT_OURS)
+        for paused in _paused_drafts(workspace, published, shown, read):
+            entry("slot", **paused)
     pools = read("gateway_pools", lambda: _pool_entries(root / "dot-pools.json", creating=True), [])
     settings = read("gateway selection", lambda: _saved_settings(home), {}) if pools else {}
     for pool in pools:

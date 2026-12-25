@@ -1094,7 +1094,7 @@ def test_revocation_fences_inflight_stock_observation(lease, monkeypatch, has_pr
     assert "proof" not in lease.m.record(HANDLE)["compute"]
 
 
-def test_timer_bookkeeping_during_stock_read_reloads(lease, monkeypatch):  # noqa: F811
+def test_timer_bookkeeping_during_stock_read_is_merged(lease, monkeypatch):  # noqa: F811
     from dot_bridge.compute_draft import local
 
     row = admitted_row(lease)
@@ -1112,8 +1112,10 @@ def test_timer_bookkeeping_during_stock_read_reloads(lease, monkeypatch):  # noq
         return {"boot_id": "boot-1"}, snapshot["compute"]["grant"]
 
     monkeypatch.setattr(admission, "live_proof", observed)
-    assert admission.authorize(lease.m, HANDLE, purpose="proxy")[1]["compute"]["proof"]["live"]
-    assert len(reads) == 2
+    ticked = row["compute"]["timer"]["last_tick"] + 1
+    saved = admission.authorize(lease.m, HANDLE, purpose="proxy")[1]["compute"]
+    assert saved["proof"]["live"] and saved["timer"]["last_tick"] == ticked
+    assert len(reads) == 1  # a timer tick beside a login costs the login nothing
 
 
 def test_shortened_grant_fences_stock_read(lease, monkeypatch):  # noqa: F811
@@ -1646,7 +1648,7 @@ def test_status_retains_short_grant_when_success_is_fenced(lease, monkeypatch): 
 def test_resume_first_guest_command_records_evidence(lease, monkeypatch, denied):  # noqa: F811
     from dot_bridge.errors import AsbRpcError
 
-    row = admitted_row(lease)
+    row = admitted_row(lease, admission="incomplete")
     member = row["compute"]
     member["publication"]["name"] = "dot-bridge compute"
     admission.stamp(member, HANDLE, member["ssh"])

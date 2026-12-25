@@ -1,4 +1,5 @@
-"""Offline guard for dot_bridge tests: fail loudly on any non-loopback network call.
+"""Offline guard for dot_bridge tests: fail loudly on any non-loopback network call, and on the start of a real
+lease timer, which is a detached process that outlives the test run.
 
 SPDX-License-Identifier: 0BSD
 """
@@ -7,6 +8,7 @@ from __future__ import annotations
 
 import ipaddress
 import socket
+import subprocess
 from typing import Any
 
 LOOPBACK_NAMES = {None, "", "localhost", "localhost.localdomain", "ip6-localhost"}
@@ -43,6 +45,7 @@ def replacements() -> dict[tuple[Any, str], Any]:
             create_connection=socket.create_connection,
             connect=socket.socket.connect,
             connect_ex=socket.socket.connect_ex,
+            popen=subprocess.Popen.__init__,
         )
 
     def getaddrinfo(host: Any, *args: Any, **kwargs: Any) -> Any:
@@ -78,7 +81,14 @@ def replacements() -> dict[tuple[Any, str], Any]:
             _refuse(_address_host(address), ConnectionRefusedError)
         return _REAL["connect_ex"](self, address)
 
+    def popen(self: Any, args: Any, *rest: Any, **kwargs: Any) -> None:
+        # compute_maintenance.spawn. A test that waits for its own timer process runs it without -I.
+        if isinstance(args, (list, tuple)) and list(args[1:4]) == ["-I", "-m", "dot_bridge.compute_maintenance"]:
+            raise RuntimeError("dot_bridge tests start no lease timer: replace compute_maintenance.spawn")
+        _REAL["popen"](self, args, *rest, **kwargs)
+
     return {
+        (subprocess.Popen, "__init__"): popen,
         (socket, "getaddrinfo"): getaddrinfo,
         (socket, "gethostbyname"): gethostbyname,
         (socket, "gethostbyname_ex"): gethostbyname_ex,

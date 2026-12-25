@@ -189,6 +189,16 @@ def request_deadline(deadline: float, *, cancel=None):
         _deadline.reset(marker)
 
 
+@contextmanager
+def own_deadline(deadline: float):
+    """A budget of its own for work that a shorter check started, such as a repair that takes minutes."""
+    marker = _deadline.set(deadline)
+    try:
+        yield
+    finally:
+        _deadline.reset(marker)
+
+
 def current_deadline() -> float | None:
     return _deadline.get()
 

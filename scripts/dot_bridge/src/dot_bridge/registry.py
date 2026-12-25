@@ -925,6 +925,15 @@ FILES = {
     "D/env/env-{handle}.lock": FileFamily(
         "D/env/env-{handle}.lock", "Workers and cloud", "env_access", "Standalone startup and cleanup mutex"
     ),
+    "D/env/env-{handle}.work": FileFamily(
+        "D/env/env-{handle}.work", "Workers and cloud", "compute_record", "What the holder of a lease mutex does now"
+    ),
+    "D/env/env-{handle}.{state|rendezvous}.lock": FileFamily(
+        "D/env/env-{handle}.{state|rendezvous}.lock",
+        "Workers and cloud",
+        "env_access",
+        "Short lease mutexes for logins",
+    ),
     "D/env/attachment.json": FileFamily(
         "D/env/attachment.json", "Workers and cloud", "env_access", "Short-lived inventory verification digests"
     ),

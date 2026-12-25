@@ -199,6 +199,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
                 "dot_bridge compute down",
                 "dot_bridge compute checkpoint",
                 "dot_bridge compute extend",
+                "dot_bridge compute keep",
             ):
                 parser.compute_request = True
             remote = None
@@ -593,7 +594,19 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     credential_help = "Local Tailscale credential file (overrides DOT_BRIDGE_TS_CREDENTIAL_FILE)."
     up.add_argument("--tailscale-credential-file", metavar="FILE", help=credential_help)
     up.add_argument("--plain", action="store_true", help="Use the existing container SSH mode.")
-    up.add_argument("--ttl", default="2h", help="Maximum lifetime from allocation, for example 90m.")
+    up.add_argument(
+        "--ttl",
+        default="2h",
+        help="Lifetime to ask the service for, from allocation, for example 90m. The timer renews the service grant "
+        "up to then. The lease ends with the last grant, which can be later.",
+    )
+    up.add_argument(
+        "--keep",
+        nargs="?",
+        const=True,
+        metavar="DURATION",
+        help="Renew the lease for this long, for example 48h. Without a value: until compute keep --off.",
+    )
     up.add_argument(
         "--output", action="append", help="Workspace-relative checkpoint output. Repeat for multiple paths."
     )
@@ -614,6 +627,16 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
                 "--host", action="store_true", help="Connect to the certified container control plane."
             )
         session.add_argument("handle", help="The compute lease handle.")
+        if verb == "ssh":
+            for flag, name, text in (
+                ("-L", "local_forward", "Forward a local port to the lease, as in ssh: PORT:HOST:HOSTPORT."),
+                ("-R", "remote_forward", "Forward a port of the lease to this PC, as in ssh: PORT:HOST:HOSTPORT."),
+                ("-D", "dynamic_forward", "Open a local SOCKS port through the lease, as in ssh."),
+            ):
+                session.add_argument(flag, dest=name, action="append", metavar="SPEC", help=text)
+            session.add_argument(
+                "-N", dest="no_command", action="store_true", help="Run no command, only forward ports."
+            )
         session.add_argument(
             "--route", choices=(*routes, "rendezvous"), default="auto", help="Select a verified SSH route."
         )
@@ -666,6 +689,12 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
 
             action.description = CLOCK_CHECK_SCOPE
             action.add_argument("--ttl", required=True, help="Requested lifetime from now, for example 90m.")
+        if verb == "down":
+            action.add_argument(
+                "--skip-copy",
+                action="store_true",
+                help="End the lease without a final copy of its outputs. Files that no checkpoint holds are lost.",
+            )
         if verb == "reap":
             action.add_argument("--dry-run", action="store_true", help="Inspect the pending lease without changes.")
     repair_parser = compute_actions.add_parser(
@@ -675,6 +704,18 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     )
     repair_parser.add_argument("handle", help="Exact handle from this profile's compute inventory.")
     repair_parser.add_argument("--apply", action="store_true", help="Restore the programs. Default: only show them.")
+    keep = compute_actions.add_parser(
+        "keep",
+        parents=[sub_globals],
+        help="Renew a lease until a time you name, or until you turn it off.",
+        description="The lease timer renews the service grant. It runs without this terminal. After a restart of the "
+        "PC, any compute up, keep, extend or ssh command starts it again.",
+    )
+    keep.add_argument("handle", help="The compute lease handle or alias.")
+    span = keep.add_mutually_exclusive_group()
+    span.add_argument("--for", dest="keep_for", metavar="DURATION", help="Keep it from now, for example 48h.")
+    span.add_argument("--until", metavar="TIME", help="Keep it until 2026-12-31T18:00 (local) or ...T18:00Z.")
+    span.add_argument("--off", action="store_true", help="Stop renewing. The lease ends with its service grant.")
     p_models = _add(
         "models", "List the models advertised in the ASB API and model catalog, with their context windows."
     )
@@ -3216,9 +3257,14 @@ def main(argv: list[str] | None = None) -> int:
                 manager = Environments(pctx.codex_home, backend, asb)
                 if path := getattr(args, "tailscale_credential_file", None):
                     manager.tailscale_credential_file = str(Path(path).expanduser().resolve())
+                if args.compute_action in ("extend", "ssh", "attach", "proxy", "checkpoint"):
+                    from .compute_maintenance import ensure_for_leases
+
+                    ensure_for_leases(manager)
                 if args.compute_action == "up":
                     from .compute_admission import launch
 
+                    args.progress = lambda text: print(f"dot_bridge compute up: {text}", file=sys.stderr, flush=True)
                     report, code = launch(manager, args)
                     if not args.as_json and report.get("state") == "ready":
                         from .compute_admission import ready_line
@@ -3230,11 +3276,20 @@ def main(argv: list[str] | None = None) -> int:
                     from .compute_lifecycle import compute_extend
 
                     report, code = compute_extend(manager, args.handle, args.ttl)
+                elif args.compute_action == "keep":
+                    from .compute_lifecycle import keep as keep_lease
+
+                    report, code = keep_lease(
+                        manager, args.handle, duration=args.keep_for, until=args.until, off=args.off
+                    )
                 elif args.compute_action == "down":
                     from .compute_lifecycle import down
 
                     report, code = down(
-                        manager, args.handle, lambda message: print(message, file=sys.stderr, flush=True)
+                        manager,
+                        args.handle,
+                        lambda message: print(message, file=sys.stderr, flush=True),
+                        **({"skip_copy": True} if args.skip_copy else {}),
                     )
                 elif args.compute_action == "repair":
                     from .compute_host import repair
@@ -3245,7 +3300,7 @@ def main(argv: list[str] | None = None) -> int:
 
                     report, code = guest_command(manager, args)
                 elif args.compute_action == "proxy":
-                    from .compute_session import proxy
+                    from .compute_session import failure_line, proxy
 
                     # stdout carries the SSH stream: report failures on stderr only.
                     try:
@@ -3256,17 +3311,17 @@ def main(argv: list[str] | None = None) -> int:
                         )
                         report = None
                     except Exception as exc:
-                        sys.stderr.write(f"dot_bridge compute proxy: {getattr(exc, 'code', type(exc).__name__)}\n")
+                        sys.stderr.write(failure_line("proxy", exc, manager.home, args.handle) + "\n")
                         report, code = None, 255
                 elif args.compute_action == "known-host":
-                    from .compute_session import known_host
+                    from .compute_session import failure_line, known_host
 
                     # KnownHostsCommand: a key line on success, nothing (and a code on stderr) otherwise.
                     try:
                         sys.stdout.write(known_host(manager, args.handle) + "\n")
                         report, code = None, 0
                     except Exception as exc:
-                        sys.stderr.write(f"dot_bridge compute known-host: {getattr(exc, 'code', type(exc).__name__)}\n")
+                        sys.stderr.write(failure_line("known-host", exc, manager.home, args.handle) + "\n")
                         report, code = None, 1
                 elif args.compute_action == "ssh-config":
                     from .compute_session import ssh_config
@@ -3286,6 +3341,10 @@ def main(argv: list[str] | None = None) -> int:
                     from .compute_admission import connect
 
                     report, code = connect(manager, args)
+                    if report is not None and code:
+                        # The user of a terminal or of `compute ssh LEASE -- CMD` reads one line on stderr.
+                        why = " ".join((report.get("detail") or "The lease refused the session.").split())
+                        sys.stderr.write(f"dot_bridge compute {args.compute_action}: {report['reason']}: {why}\n")
                 else:
                     report, code = command(
                         manager, args.compute_action, args.handle, dry_run=getattr(args, "dry_run", False)

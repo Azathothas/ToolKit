@@ -2,8 +2,10 @@
 
 import hashlib
 import re
+import time
 from dataclasses import replace
 
+from .cloud_env import PHASE_STOPPED
 from .cloud_worker_env import (
     BOUND_RECIPES,
     SHARE_PRIVATE,
@@ -14,15 +16,38 @@ from .cloud_worker_env import (
     published_manifest,
     verify,
 )
-from .compute_errors import ConfirmedRefusal
+from .compute_errors import ABSENT_RPC, ConfirmedRefusal
+from .compute_record import LeaseRow, clock_text, reconcile, step
 from .errors import AsbRpcError, BridgeError, ObservationConflict
 
+# The record format of this build. Leases of the builds before it use other locks for the same record, so the two
+# builds must not manage one lease together.
+SCHEMA = 2
+OTHER_BUILD = "lease_from_other_build"
 
-def operation(manager, worker, wait=30.0):
-    """The handle's operation lock, waited for: the profile timer holds it briefly every few seconds."""
+
+def operation(manager, worker, wait=30.0, action="lease work"):
+    """The work lock of a lease: one repair, certification, checkpoint or retirement at a time (compute_record)."""
     lock = manager._operation(worker)
     lock.timeout = wait
+    lock.action = action
     return lock
+
+
+def state(manager, worker, wait=30.0):
+    """The short lock around one decision on the stored record. Never held across a service call or a login."""
+    return side_lock(manager, worker, "state", wait)
+
+
+def side_lock(manager, worker, kind, wait=30.0):
+    lock = manager._lease_lock(worker, kind)
+    lock.timeout = wait
+    return lock
+
+
+def other_build(row):
+    receipt = row.get("compute")
+    return isinstance(receipt, dict) and receipt.get("schema") != SCHEMA
 
 
 def require(condition, reason):
@@ -145,7 +170,13 @@ class LeaseRowChanged(ObservationConflict):
 
 def check_row(manager, worker, row):
     receipt = row.get("compute")
-    require(isinstance(receipt, dict) and receipt.get("schema") == 1, "Invalid compute lease.")
+    require(isinstance(receipt, dict), "Invalid compute lease.")
+    if other_build(row):
+        raise ConfirmedRefusal(
+            "Another build of dot_bridge created this lease, so this build leaves it alone. "
+            "Check, extend or retire it with the build that created it.",
+            code=OTHER_BUILD,
+        )
     require(
         receipt.get("context") == context(manager)
         and receipt["context"]["account"] == row.get("account")
@@ -155,7 +186,8 @@ def check_row(manager, worker, row):
         and worker == receipt.get("generation"),
         "Compute lease principal, generation or reservation changed.",
     )
-    if manager.record(worker) != row:
+    stored = manager.record(worker)
+    if stored != row and not (isinstance(row, LeaseRow) and stored is not None and reconcile(row, stored)):
         raise LeaseRowChanged("Compute lease changed during observation.", code="environment_unverified")
     return receipt
 
@@ -232,6 +264,49 @@ def check_binding(obj, config, env, draft):
         require(field(obj, key, value) == value, "Conflicting draft identity.")
 
 
+def grant_ended(row, slack=60):
+    """The end that the service granted has passed on this PC, with room for a small clock difference."""
+    grant = (row.get("compute") or {}).get("grant")
+    return isinstance(grant, (int, float)) and time.time() > grant + slack
+
+
+# The platform can stop a machine for minutes and start it again with all its files. Only a stop that lasts ends
+# the lease.
+STOPPED_PATIENCE_S = 900
+CONTAINER_STOPPED = "container_stopped"
+
+
+def has_ended(manager, worker, row, phase):
+    """The machine will not come back: deleted, stopped after its grant, or stopped for STOPPED_PATIENCE_S."""
+    member = row["compute"]
+    if phase == "deleted":
+        return True
+    if phase not in PHASE_STOPPED:
+        if member.pop("stopped_since", None) is not None:
+            manager._store(worker, row)
+        return False
+    if grant_ended(row, 0):
+        return True
+    since = member.get("stopped_since")
+    if since is None:
+        since = member["stopped_since"] = time.time()
+        manager._store(worker, row)
+    return time.time() - since >= STOPPED_PATIENCE_S
+
+
+def environment_status(manager, row, env, *, running):
+    """The service's status of this lease's environment. After the end of its grant the service may forget it."""
+    try:
+        status = manager.service.status(env)
+    except AsbRpcError as exc:
+        if running or not grant_ended(row) or str(exc.rpc_code).upper() not in ABSENT_RPC:
+            raise
+        status = {"phase": None}
+    if not running and not identity(status.get("phase")) and grant_ended(row):
+        return {**status, "phase": "deleted", "inferred": "grant_ended"}
+    return status
+
+
 def proof(manager, worker, row, *, running=False):
     from .env_access import _verified_computers
 
@@ -280,11 +355,12 @@ def proof(manager, worker, row, *, running=False):
             "The current config points to a replacement draft.",
         )
     require(env not in _verified_computers(manager.backend), "Draft matches an account computer.")
-    status = manager.service.status(env)
+    status = environment_status(manager, row, env, running=running)
     if running:
         require(
             status.get("phase") == "running" and status.get("status") == "connected" and not status.get("failure"),
-            "Compute draft is unavailable.",
+            "Compute draft is unavailable: the service reports the machine as "
+            f"{status.get('phase') or 'unknown'}, connection {status.get('status') or 'unknown'}.",
         )
     else:
         require(identity(status.get("phase")), "Missing original environment phase.")
@@ -295,10 +371,10 @@ def proof(manager, worker, row, *, running=False):
     try:
         reply = service._call("READ_ONBOARDING", req)
     except AsbRpcError as exc:
+        ended = status["phase"] == "deleted" or (status["phase"] in PHASE_STOPPED and row.get("discard_ack"))
         if (
             not running
-            and (row.get("discard_revision") is not None or "guest_options" in receipt)
-            and status["phase"] == "deleted"
+            and ended
             and str(exc.rpc_code).upper() in ("5", "NOT_FOUND")
             and exc.status_code in (None, 200, 404)
             and not exc.__cause__
@@ -382,16 +458,15 @@ def guest_unreachable(exc):
 def abandon_final_copy(manager, worker, row, exc, now=None):
     """Bound the final checkpoint so an unreachable guest cannot block retirement forever (CMP-24).
 
-    A lease that never completed admission could not run user commands, so one unreachable attempt is
-    enough. An admitted lease gets FINAL_COPY_ATTEMPTS attempts over at least FINAL_COPY_PATIENCE_S.
+    A lease that never completed an admission could not run user commands, so one unreachable attempt is enough. A
+    lease that was admitted once, even if it is being certified again now, gets FINAL_COPY_ATTEMPTS attempts over at
+    least FINAL_COPY_PATIENCE_S.
     Returns the recorded reason, or None to keep retrying (or to raise a refusal that is not a transport loss)."""
-    import time
-
     if not guest_unreachable(exc):
         return None
     member = row["compute"]
     now = time.time() if now is None else now
-    if member.get("admission") != "admitted":
+    if member.get("admission") != "admitted" and not member.get("admitted_at"):
         return "never_admitted_guest_unreachable"
     attempts = member.get("final_copy_failures", 0) + 1
     first = member.setdefault("final_copy_first_failure", now)
@@ -407,6 +482,19 @@ def retirement_proof(manager, worker, row):
 
     with authority_check(manager, worker, row):
         return proof(manager, worker, row)
+
+
+def final_copy_open(manager, worker, row):
+    """The outputs still have to be copied before this lease may be discarded."""
+    from .compute_checkpoint import verified_final_copy
+
+    member = row["compute"]
+    return bool(
+        member.get("checkpoint_required")
+        and not member.get("incomplete_copy")
+        and not row.get("discard_ack")
+        and not verified_final_copy(manager, worker, row)
+    )
 
 
 def stop(manager, worker, row):
@@ -435,39 +523,80 @@ def stop(manager, worker, row):
                 manager._store(worker, None)
         return {"worker": worker, "lifecycle": lifecycle(row["created"], "released", "draft")}
     guest = "guest_options" in row["compute"]
+    replaced = bool(row["compute"].get("replaced"))
+    # Why no final copy can be taken, if so. A machine that has ended has no files to read.
+    skip = bool(row["compute"].get("skip_final_copy"))
+    lost = "skipped_by_user" if skip else None
     terminal_loss = False
-    if guest:
+    step("checking the service's record of the lease")
+    if guest or row["compute"].get("checkpoint_required"):
         _, observed = retirement_proof(manager, worker, row)
-        terminal_loss = observed.get("phase") == "deleted"
+        ended = has_ended(manager, worker, row, observed.get("phase"))
+        terminal_loss = observed.get("phase") in PHASE_STOPPED
+        if terminal_loss and not ended and not skip and final_copy_open(manager, worker, row):
+            row["state"] = "cleanup_pending"
+            row["compute"]["final_copy"] = False
+            for name in ("final_copy_failures", "final_copy_first_failure"):
+                row["compute"].pop(name, None)  # Nothing is known yet about the machine that comes back.
+            manager._store(worker, row)
+            until = clock_text(row["compute"]["stopped_since"] + STOPPED_PATIENCE_S)
+            raise BridgeError(
+                "The platform stopped the container before its lease ended, and can start it again with its files. "
+                f"The lease timer then copies the outputs and ends the lease. At {until} it ends it without a copy.",
+                code="cloud_env_offline",
+                details={"reason": CONTAINER_STOPPED},
+            )
+        if terminal_loss:
+            lost = "guest_deleted" if guest and observed["phase"] == "deleted" else "environment_" + observed["phase"]
         if terminal_loss and row["compute"].get("guest_node"):
             from .compute_guest_tailnet import retire
 
             with authority_check(manager, worker, row):
                 retire(manager, worker, row, terminal=True)
     if row["compute"].get("checkpoint_required"):
-        from .compute_checkpoint import copy_outputs, incomplete_final_copy, verified_final_copy
+        from .compute_checkpoint import copy_outputs, incomplete_final_copy, nothing_to_read, verified_final_copy
+        from .compute_maintenance import ensure_for_leases, long_work, time_for_repair
 
         local(manager, worker, row, retiring=True)
         if not verified_final_copy(manager, worker, row):
             row.update(state="cleanup_pending")
             row["compute"]["final_copy"] = False
             manager._store(worker, row)
-            if terminal_loss:
-                row["compute"]["incomplete_copy"] = incomplete_final_copy(manager, worker, row)
+            if lost:
+                row["compute"]["incomplete_copy"] = incomplete_final_copy(manager, worker, row, reason=lost)
             elif not row["compute"].get("incomplete_copy"):
+                if not time_for_repair():
+                    # Too short to start a guest or to finish a copy. An attempt that fails for that reason would
+                    # count, and the machine would be given up while its files can be read.
+                    ensure_for_leases(manager)
+                    raise BridgeError(
+                        "The lease timer copies the outputs and then ends the lease.", code="cleanup_pending"
+                    )
+                step("copying the declared outputs")
+                before = row["compute"].get("checkpoint") or {}
                 try:
-                    receipt = copy_outputs(manager, worker, row)
+                    with long_work():
+                        receipt = copy_outputs(manager, worker, row, **({"salvage": True} if replaced else {}))
                 except FAILURES as exc:
                     reason = abandon_final_copy(manager, worker, row, exc)
+                    if reason is None and replaced and nothing_to_read(manager, row, exc):
+                        reason = "environment_replaced"
                     if reason is None:
                         raise
                     row["compute"]["incomplete_copy"] = incomplete_final_copy(
                         manager, worker, row, reason=reason, detail=redact_detail(exc)
                     )
                 else:
-                    row["compute"].update(checkpoint=receipt, final_copy=True)
+                    if replaced and not receipt["files"] and before.get("files"):
+                        # A new, empty workspace never takes the place of the copy that has the files.
+                        row["compute"]["incomplete_copy"] = incomplete_final_copy(
+                            manager, worker, row, reason="lease_workspace_empty"
+                        )
+                    else:
+                        row["compute"].update(checkpoint=receipt, final_copy=True)
             manager._store(worker, row)
 
+    step("ending the machine")
     rev, status = retirement_proof(manager, worker, row)
     if not terminal_loss and row["compute"].get("guest_node"):
         from .compute_guest_tailnet import retire
@@ -477,7 +606,8 @@ def stop(manager, worker, row):
     row["draft_id"], row["environment_id"] = identities(row)
     row["state"] = "cleanup_pending"
     manager._store(worker, row)
-    if status["phase"] != "deleted":
+    stopped = status["phase"] in PHASE_STOPPED
+    if status["phase"] != "deleted" or (status.get("inferred") and rev is not None):
         if not row.get("discard_ack"):
             # A retry reads the original config and the specific draft again before accepting a fresh revision.
             row["discard_revision"] = rev
@@ -496,7 +626,10 @@ def stop(manager, worker, row):
             manager._store(worker, row)
         try:
             with authority_check(manager, worker, row):
-                status = manager._wait(row["environment_id"], starting=False)
+                if stopped:
+                    status = environment_status(manager, row, row["environment_id"], running=False)
+                else:
+                    status = manager._wait(row["environment_id"], starting=False)
         except BridgeError as exc:
             from .compute_errors import Outcome, classify_failure
 
@@ -509,10 +642,12 @@ def stop(manager, worker, row):
             raise
         if status.get("phase") == "deleted":
             record_deleted(manager, worker, row)
-    require(status.get("phase") == "deleted", "Original draft deletion is unconfirmed.")
+    # The service can keep an environment as stopped after it dropped the draft. It runs nothing and is ours no more.
+    ended = {"deleted"} | (PHASE_STOPPED if row.get("discard_ack") else set())
+    require(status.get("phase") in ended, "Original draft deletion is unconfirmed.")
     if "guest_options" in row["compute"]:
         absent_revision, terminal = retirement_proof(manager, worker, row)
-        if absent_revision is not None or terminal.get("phase") != "deleted":
+        if absent_revision is not None or terminal.get("phase") not in ended:
             raise BridgeError(
                 "Waiting for by-ID absence of the original guest draft.",
                 code="environment_unverified",

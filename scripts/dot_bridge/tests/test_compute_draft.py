@@ -73,7 +73,7 @@ def lease(tmp_path, monkeypatch):
         environment_id="env-id",
         draft_id="draft",
         compute={
-            "schema": 1,
+            "schema": compute.SCHEMA,
             "class": "dot_draft",
             "generation": HANDLE,
             "reservation": dict(slot.holder.return_value),
@@ -894,7 +894,7 @@ def test_claim_never_reaps_live_undispatched_creator(lease, monkeypatch):
     with f.m._operation(HANDLE):
         row["compute"]["reservation"] = slot.acquire(client="env", session=HANDLE, worker=HANDLE)
         f.m._store(HANDLE, row)
-        with pytest.raises(BridgeError, match="free compute slot"):
+        with pytest.raises(BridgeError, match=f"already has a lease: {HANDLE}"):
             f.m._claim(None, "env-" + "b" * 32, deepcopy(row), root, [f.cfg["id"]])
     assert slot.owns(HANDLE) and f.m.records()[HANDLE] == row
 
@@ -990,7 +990,7 @@ def test_existing_plain_publication_selects_bound_relay(lease, monkeypatch):
 
     f.cfg["name"] = cloud.COMPUTE_CONFIG_NAME
     f.row["compute"]["publication"]["name"] = f.cfg["name"]
-    row = admitted_row(f)
+    row = admitted_row(f, admission="incomplete")
     monkeypatch.setattr(compute_maintenance, "spawn", lambda _: None)
     # Keep the remote daemon and transport synthetic. The actual resume, access, grant,
     # version-bound verifier, timer, commit and status paths run against the saved lease.
@@ -1005,7 +1005,8 @@ def test_existing_plain_publication_selects_bound_relay(lease, monkeypatch):
     resumed, code = admission.launch(f.m, SimpleNamespace(resume=HANDLE, config_name=f.cfg["name"]))
     assert code == 0 and resumed["state"] == "ready"
     collection(f, zip_bytes())
-    monkeypatch.setattr(compute_session, "identity", lambda *a: {"boot_id": "boot-1"})
+    for reader in ("identity", "read_identity"):  # before a checkpoint, and before the final copy
+        monkeypatch.setattr(compute_session, reader, lambda *a: {"boot_id": "boot-1"})
     copy, code = life.command(f.m, "checkpoint", HANDLE)
     assert code == 0 and Path(copy["checkpoint"]["path"]).is_file()
     with pytest.raises(BridgeError):

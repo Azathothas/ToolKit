@@ -94,6 +94,8 @@ HTTP_FIELDS = (
     "service_expires_at",
     "expires_at",
     "remaining_seconds",
+    "lifetime",
+    "kept_until",
     "short_grant",
     "retry_after_s",
     "timer",
@@ -544,6 +546,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
             persistent_tailnet=tailnet,
             plain=args.get("plain"),
             ttl=args.get("ttl"),
+            keep=True if args.get("keep") == "on" else args.get("keep"),
             output=args.get("outputs"),
             route=args.get("route"),
         )
@@ -616,7 +619,12 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
 
     def h_extend(args, ctx):
         m, lease = target(args, ctx)
-        report, code = compute_calls.extend(m, lease, args["ttl"])
+        if bool(args.get("ttl")) == bool(args.get("keep")):
+            raise ValidationError("compute_extend needs ttl or keep, not both.")
+        if args.get("keep"):
+            report, code = compute_calls.keep(m, lease, args["keep"])
+        else:
+            report, code = compute_calls.extend(m, lease, args["ttl"])
         return finish("compute_extend", args, ctx, report, code, lease)
 
     def h_checkpoint(args, ctx):
@@ -649,10 +657,10 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
     return [
         tool_spec(
             "compute_up",
-            "Create a compute lease: a draft on a compute configuration with a guest (plain=true for none), then "
-            "verify SSH routes and admission. No model turn. compute_down removes it. resume re-verifies a lease.",
+            "Create a lease: a draft on a compute configuration with a guest (plain=true for none), then verify SSH "
+            "routes and admission. No model turn. compute_down removes it. resume re-verifies one.",
             {
-                "config": {"type": "string", "description": "Owned compute configuration name."},
+                "config": {"type": "string", "description": "Owned configuration name."},
                 "name": {"type": "string", "description": "Alias: dev gives dev.dbr."},
                 "plain": {"type": "boolean", "description": "No guest."},
                 "net": {"type": "string", "enum": ["passt", "podnet"]},
@@ -660,6 +668,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
                 "ram_percent": {"type": "integer", "enum": [80, 90]},
                 "tailnet": {"type": "string", "enum": ["persistent", "ephemeral"]},
                 "ttl": {"type": "string", "default": "2h"},
+                "keep": {"type": "string", "description": "Auto-renew: 48h or on."},
                 "outputs": {"type": "array", "items": {"type": "string"}, "description": "Checkpoint paths."},
                 "route": {**route, "enum": ["auto", "portal", "tailnet"]},
                 "resume": LEASE,
@@ -679,7 +688,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
         ),
         tool_spec(
             "compute_status",
-            "Live proof, routes, checks, deadline and next step of one lease.",
+            "Live proof, routes, checks, deadline and next step of a lease.",
             {"lease": LEASE, "verbose": VERBOSE},
             ("lease",),
             ro,
@@ -687,7 +696,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
         ),
         tool_spec(
             "compute_exec",
-            "Run argv in an admitted lease over SSH (compute ssh). Returns exit_code, stdout and stderr (capped).",
+            "Run argv in a ready lease over SSH. Returns exit_code, stdout and stderr (capped).",
             {
                 "lease": LEASE,
                 "argv": {"type": "array", "items": {"type": "string"}, "minItems": 1},
@@ -730,15 +739,20 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
         ),
         tool_spec(
             "compute_extend",
-            "Extend a lease to ttl from now and verify the service deadline.",
-            {"lease": LEASE, "ttl": {"type": "string", "description": "For example 90m."}, "verbose": VERBOSE},
-            ("lease", "ttl"),
+            "Extend a lease to ttl from now, or keep it renewed.",
+            {
+                "lease": LEASE,
+                "ttl": {"type": "string", "description": "For example 90m."},
+                "keep": {"type": "string", "description": "48h, ISO time, on or off."},
+                "verbose": VERBOSE,
+            },
+            ("lease",),
             write,
             draft_hint(h_extend, "env_status"),
         ),
         tool_spec(
             "compute_down",
-            "Checkpoint a lease, delete its draft, guest node and record, and verify they are gone.",
+            "Checkpoint a lease, then delete and verify its draft, guest node and record.",
             {"lease": LEASE, "verbose": VERBOSE},
             ("lease",),
             destructive,
@@ -746,7 +760,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
         ),
         tool_spec(
             "compute_checkpoint",
-            "Copy a lease's declared outputs to the profile as a sha256-verified ZIP.",
+            "Copy the declared outputs to the profile as a verified ZIP.",
             {"lease": LEASE, "verbose": VERBOSE},
             ("lease",),
             destructive,
@@ -754,7 +768,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
         ),
         tool_spec(
             "compute_reap",
-            "Reconcile pending cleanup for one lease (every pending lease on stdio without lease).",
+            "Finish pending cleanup of one lease (on stdio without lease: of all).",
             {"lease": LEASE, "dry_run": {"type": "boolean"}, "verbose": VERBOSE},
             (),
             destructive,

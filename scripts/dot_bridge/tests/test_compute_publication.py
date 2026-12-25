@@ -190,7 +190,7 @@ def test_one_driven_iteration_of_the_compute_timer(tmp_path, monkeypatch):
     row = admitted_row(machine)
     rows = [{HANDLE: row}, {}]
     manager = machine.m
-    monkeypatch.setattr(manager, "records", lambda errors=None: rows.pop(0))
+    monkeypatch.setattr(manager, "records", lambda errors=None: rows.pop(0) if rows else {})
     monkeypatch.setattr(compute_draft, "proof", Mock(side_effect=BridgeError("ownership refused")))
     monkeypatch.setattr(compute_maintenance, "AuthManager", lambda home: None)
     monkeypatch.setattr(compute_maintenance, "DotsBackendClient", lambda auth: nullcontext())

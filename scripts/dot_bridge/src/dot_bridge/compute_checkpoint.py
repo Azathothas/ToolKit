@@ -75,6 +75,29 @@ def incomplete_final_copy(manager, worker, row, *, reason="guest_deleted", detai
     return receipt
 
 
+def refused(message, reply):
+    """The machine answered and did not hand out the files. `returncode` tells it from a transfer that failed."""
+    failure = BridgeError(message, code="environment_unverified")
+    failure.returncode = reply.get("exit_code")
+    return failure
+
+
+OUTPUTS_PROBE = 'cd /workspace && for f; do if [ -e "$f" ] || [ -L "$f" ]; then exit 0; fi; done; exit 3'
+
+
+def nothing_to_read(manager, row, exc):
+    """After a failed copy from a replaced machine: the machine itself refused the read and has no such outputs.
+
+    A damaged transfer, a full disk on this PC or a file that cannot be copied says nothing of the kind. Neither does
+    a probe that ran out of time (124), was killed (128 and more) or lost its SSH connection (255)."""
+    if getattr(exc, "returncode", None) in (None, 0, 255):
+        return False
+    declared = paths(row["compute"].get("outputs", ["outputs"]))
+    reply = run_in_target(manager, row, ["sh", "-c", OUTPUTS_PROBE, "_", *declared], timeout_ms=20_000)
+    status = reply.get("exit_code")
+    return isinstance(status, int) and 0 < status < 128 and status != 124
+
+
 def verified_final_copy(manager, worker, row):
     compute = row["compute"]
     receipt = compute.get("checkpoint")
@@ -214,27 +237,32 @@ def read_part(manager, worker, row, path, size):
     return bytes(result)
 
 
-def check_machine(manager, worker, row):
+def check_machine(manager, worker, row, salvage=False):
+    """Prove the machine before its files count. `salvage` reads a replaced machine of the same environment. The final
+    copy of a retired lease needs the machine with its files, but not its admitted boot or SSH server."""
     from .compute_admission import FAILURES, record_failure, replaced_error
-    from .compute_session import identity
+    from .compute_session import identity, same_files
 
     member = row["compute"]
-    if member.get("replaced"):
+    if member.get("replaced") and not salvage:
         raise replaced_error(member)
     try:
         proof(manager, worker, row, running=True)
-        if member.get("ssh"):
-            identity(manager, row)
+        if member.get("ssh") and not salvage:
+            if row.get("state") == "cleanup_pending":
+                same_files(manager, worker, row)
+            else:
+                identity(manager, row)
     except FAILURES as exc:
         if "admission" in member:
             record_failure(manager, worker, row, exc)
         raise
 
 
-def copy_outputs(manager, worker, row):
+def copy_outputs(manager, worker, row, *, salvage=False):
     reset = _export_route.set(None)
     try:
-        return _copy_outputs(manager, worker, row)
+        return _copy_outputs(manager, worker, row, salvage)
     finally:
         _export_route.reset(reset)
 
@@ -271,10 +299,10 @@ def clear_parts(cache):
                 os.unlink(entry.name, dir_fd=cache.fd)
 
 
-def _copy_outputs(manager, worker, row):
+def _copy_outputs(manager, worker, row, salvage):
     compute = row["compute"]
     declared = paths(compute.get("outputs", ["outputs"]))
-    check_machine(manager, worker, row)
+    check_machine(manager, worker, row, salvage)
     token = secrets.token_hex(16)
     from .compute_admission import authority_check
     from .compute_session import LEASE_DIR, guest_home, require_no_platform_state
@@ -284,12 +312,11 @@ def _copy_outputs(manager, worker, row):
         if guest or compute.get("routes", {}).get("portal", {}).get("ok"):
             options = {} if guest else {"cwd": "/tmp", "timeout_ms": 45000, "output_bytes_cap": 8192}
             observed = run_in_target(manager, row, HOME_PROBE, **options)
+            if observed.get("exit_code") != 0:
+                raise refused("Guest home directory unverified.", observed)
             home = observed["stdout"].strip()
             pattern = r"/home/[a-z_][a-z0-9_-]*" if guest else r"/[A-Za-z0-9_/-]+"
-            require(
-                observed.get("exit_code") == 0 and re.fullmatch(pattern, home) and ".." not in home,
-                "Guest home directory unverified.",
-            )
+            require(re.fullmatch(pattern, home) and ".." not in home, "Guest home directory unverified.")
         else:
             home = guest_home(manager, row)
         remote = f"{home}/{LEASE_DIR}/{worker}/checkpoint-{token}"
@@ -306,7 +333,8 @@ def _copy_outputs(manager, worker, row):
             reply = run_in_target(
                 manager, row, ["python3", "-I", "-c", script, token, json.dumps(declared), worker], timeout_ms=180_000
             )
-        require(reply.get("exit_code") == 0, "Guest checkpoint collection failed.")
+        if reply.get("exit_code") != 0:
+            raise refused("Guest checkpoint collection failed.", reply)
         try:
             info = json.loads(reply["stdout"])
             size = info["bytes"]
@@ -351,7 +379,7 @@ def _copy_outputs(manager, worker, row):
                     digest.update(block)
                 require(digest.hexdigest() == info["sha256"], "Checkpoint SHA-256 mismatch.")
                 verify_archive(stage, declared, info["files"])
-                check_machine(manager, worker, row)
+                check_machine(manager, worker, row, salvage)
                 with dest.stage(leaf, stage, overwrite=True) as (publish, _):
                     local(manager, worker, row)
                     publish()
@@ -375,7 +403,7 @@ def _copy_outputs(manager, worker, row):
             from .compute_admission import FAILURES
 
             try:
-                if compute.get("replaced"):
+                if compute.get("replaced") and not salvage:
                     raise BridgeError("Checkpoint machine replaced.", code="environment_replaced")
                 with authority_check(manager, worker, row):
                     removed = run_in_target(manager, row, ["rm", "-rf", "--", remote], timeout_ms=20_000)

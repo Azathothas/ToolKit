@@ -1,0 +1,323 @@
+"""One lease, several writers: logins, status and extend beside a repair, and what a waiting command says."""
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+from test_compute_draft import HANDLE, lease  # noqa: F401
+from test_compute_lifecycle import spec
+from test_compute_routes import args_for, with_pin
+
+from dot_bridge import compute_admission as admission
+from dot_bridge import compute_draft as draft
+from dot_bridge import compute_lifecycle as lifecycle
+from dot_bridge import compute_maintenance as maintenance
+from dot_bridge import compute_session as session
+from dot_bridge import env_access
+from dot_bridge.errors import BridgeError
+
+SRC = str(Path(admission.__file__).parents[1])
+HOLD = """
+import os, sys
+from pathlib import Path
+from dot_bridge.env_access import Environments
+lock = Environments(Path(sys.argv[1]), None, None)._operation(sys.argv[2])
+lock.timeout = 10
+if len(sys.argv) > 3: lock.action = sys.argv[3]
+with lock:
+    print(os.getpid(), flush=True)
+    sys.stdin.read()
+"""
+
+
+@contextmanager
+def work_lock_elsewhere(home, *action):
+    """Another process works on the lease: a repair, a checkpoint or a visit of the timer."""
+    argv = [sys.executable, "-c", f"import sys; sys.path.insert(0, {SRC!r})\n" + HOLD, str(home), HANDLE, *action]
+    proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        # The Python of a virtual environment on Windows starts the interpreter as a child.
+        pid = int(proc.stdout.readline())
+        yield pid
+    finally:
+        proc.stdin.close()
+        proc.wait(20)
+        proc.stdout.close()
+
+
+def soon(fn, seconds=10):
+    """The call answers although the work lock is taken."""
+    pool = ThreadPoolExecutor(1)
+    try:
+        return pool.submit(fn).result(timeout=seconds)
+    finally:
+        pool.shutdown(wait=False)
+
+
+@pytest.fixture
+def live(lease, monkeypatch):  # noqa: F811
+    row, host = with_pin(lease)
+    seen = {"boot_id": "boot-1", "host_fingerprint": session.compute_keys.fingerprint(host)}
+    row["compute"]["publication"]["name"] = lease.cfg["name"] = "dot-bridge compute"
+    admission.stamp(row["compute"], HANDLE, {"boot_id": "boot-1"})
+    lease.m._store(HANDLE, row)
+    grant = row["compute"]["grant"]
+    monkeypatch.delenv(session.TICKET_ENV, raising=False)
+    monkeypatch.setattr(admission, "live_proof", lambda *a: (seen, grant))
+    monkeypatch.setattr(session, "identity", lambda *a: seen)
+    monkeypatch.setattr(session, "ssh", Mock(return_value=subprocess.CompletedProcess([], 0, b"", b"")))
+    monkeypatch.setattr(maintenance, "spawn", lambda home: None)
+    lease.m.asb.unary.return_value = spec(row, int(grant))
+    return lease
+
+
+def test_logins_status_and_extend_never_wait_for_the_work_lock(live):
+    m = live.m
+    with work_lock_elsewhere(m.home):
+        assert soon(lambda: admission.connect(m, args_for())) == (None, 0)
+        assert soon(lambda: admission.authorize(m, HANDLE, purpose="proxy"))[0] == HANDLE
+        assert soon(lambda: session.known_host(m, HANDLE + ".dbr")).startswith(HANDLE)
+        out, code = soon(lambda: lifecycle.command(m, "status", HANDLE))
+        assert code == 0 and out["expires_at"], out
+        out, code = soon(lambda: lifecycle.compute_extend(m, HANDLE, "2h"))
+        assert code == 0 and out["reason"] == "lease_extended", out
+
+
+def test_a_refusal_names_the_holder_and_since_when(live, monkeypatch):
+    real = draft.operation
+    monkeypatch.setattr(lifecycle, "operation", lambda m, w, wait=30, action="x": real(m, w, 0.2, action))
+    with work_lock_elsewhere(live.m.home, "admission") as pid:
+        out, code = lifecycle.command(live.m, "down", HANDLE)
+        assert code == 1 and out["reason"] == "lease_busy" and out["cleanup_wait"]
+        assert f"admission (process {pid}) since 20" in out["detail"]
+        assert lifecycle.command(live.m, "status", HANDLE)[0]["work"]["pid"] == pid
+    assert live.m.work_holder(HANDLE) is None
+
+
+def test_a_note_of_a_dead_process_names_nobody(live):
+    with work_lock_elsewhere(live.m.home, "admission") as pid:
+        os.kill(pid, signal.SIGTERM)
+        until = time.monotonic() + 20
+        while live.m.work_holder(HANDLE) and time.monotonic() < until:
+            time.sleep(0.1)
+        assert live.m.path.with_name(HANDLE + ".work").exists()
+        assert live.m.work_holder(HANDLE) is None
+
+
+def test_the_long_job_keeps_what_logins_and_extend_stored(live):
+    m = live.m
+    job = m.record(HANDLE)  # a certification reads the record and works on it for minutes
+    login = m.record(HANDLE)
+    admission.stamp(login["compute"], HANDLE, {"boot_id": "boot-1"})
+    token = admission.issue(login["compute"], "session")
+    m._store(HANDLE, login)
+    extended = m.record(HANDLE)
+    extended["compute"].update(ttl_seconds=90_000, grant=extended["compute"]["grant"] + 500)
+    m._store(HANDLE, extended)
+    job["compute"]["checks"] = {"R1": {"ok": True, "by": "job"}}
+    m._store(HANDLE, job)
+    saved = m.record(HANDLE)["compute"]
+    assert saved["checks"] == {"R1": {"ok": True, "by": "job"}}
+    assert admission.valid_ticket(saved, token) and saved["proof"] == login["compute"]["proof"]
+    assert saved["ttl_seconds"] == 90_000 and saved["grant"] == extended["compute"]["grant"]
+
+
+def test_a_refusal_beats_a_proof_of_the_older_revision(live):
+    m = live.m
+    job, refusing = m.record(HANDLE), m.record(HANDLE)
+    admission.record_failure(m, HANDLE, refusing, BridgeError("owner refused"))
+    admission.stamp(job["compute"], HANDLE, {"boot_id": "boot-1"})
+    admission.issue(job["compute"], "session")
+    m._store(HANDLE, job)
+    saved = m.record(HANDLE)["compute"]
+    assert saved["admission_revision"] == 1 and "proof" not in saved and "tickets" not in saved
+
+
+def test_a_job_on_another_machine_generation_is_stopped(live):
+    m = live.m
+    job, other = m.record(HANDLE), m.record(HANDLE)
+    other["state"] = "cleanup_pending"
+    m._store(HANDLE, other)
+    job["compute"]["checks"] = {}
+    with pytest.raises(draft.LeaseRowChanged):
+        m._store(HANDLE, job)
+    with pytest.raises(draft.LeaseRowChanged):
+        draft.check_row(m, HANDLE, job)
+    assert m.record(HANDLE)["state"] == "cleanup_pending"
+
+
+WRITER = """
+import sys
+from pathlib import Path
+from dot_bridge import compute_admission as admission
+from dot_bridge.compute_draft import state
+from dot_bridge.env_access import Environments
+m = Environments(Path(sys.argv[1]), None, None)
+for _ in range(int(sys.argv[3])):
+    with state(m, sys.argv[2]):
+        row = m.record(sys.argv[2])
+        print(admission.issue(row["compute"], "session"), flush=True)
+        m._store(sys.argv[2], row)
+"""
+
+
+def test_processes_and_a_long_job_lose_no_ticket(live):
+    m, count = live.m, 8
+    argv = [sys.executable, "-c", f"import sys; sys.path.insert(0, {SRC!r})\n" + WRITER, str(m.home), HANDLE]
+    writers = [subprocess.Popen([*argv, str(count)], stdout=subprocess.PIPE, text=True) for _ in range(3)]
+    job = m.record(HANDLE)
+    rounds = 0
+    while any(w.poll() is None for w in writers) or rounds < 3:
+        rounds += 1
+        job["compute"]["checkpoint"] = {"round": rounds}
+        m._store(HANDLE, job)
+        time.sleep(0.02)
+    tokens = [line for w in writers for line in w.communicate()[0].split()]
+    saved = m.record(HANDLE)["compute"]
+    assert all(w.returncode == 0 for w in writers) and len(tokens) == 3 * count
+    assert all(admission.ticket_entry(saved, t) for t in tokens) and saved["checkpoint"] == {"round": rounds}
+
+
+def test_resume_joins_the_running_repair_and_shows_its_progress(live, monkeypatch):
+    m = live.m
+    row = m.record(HANDLE)
+    row["compute"].update(admission="incomplete", guest_repair_pending=True)
+    m._store(HANDLE, row)
+    monkeypatch.setattr(admission, "admit", Mock(side_effect=AssertionError("a second repair started")))
+    holding, seen = threading.Event(), threading.Event()
+
+    def timer():
+        with draft.operation(m, HANDLE, 5, lifecycle.CHECK_WORK):
+            draft.step("the guest restarted; admitting it again", repairing=True)
+            holding.set()
+            assert seen.wait(20)
+            repaired = m.record(HANDLE)
+            repaired["compute"].pop("guest_repair_pending")
+            repaired["compute"]["admission"] = "admitted"
+            m._store(HANDLE, repaired)
+
+    lines = []
+
+    def progress(text):
+        lines.append(text)
+        seen.set()
+
+    worker = threading.Thread(target=timer)
+    worker.start()
+    assert holding.wait(10)
+    args = SimpleNamespace(resume=HANDLE, config_name=None, progress=progress)
+    out, code = admission.launch(m, args)
+    worker.join(10)
+    assert code == 0 and out["state"] == "ready", out
+    assert "joined: lease check by the timer (process " in lines[0] and "admitting it again" in lines[0]
+
+
+def test_resume_of_an_admitted_lease_returns_at_once(live, monkeypatch):
+    monkeypatch.setattr(admission, "admit", Mock(side_effect=AssertionError("certified again")))
+    with work_lock_elsewhere(live.m.home):
+        out, code = soon(lambda: admission.launch(live.m, SimpleNamespace(resume=HANDLE, config_name=None)))
+    assert code == 0 and out["state"] == "ready" and out["ssh_argv"]
+
+
+def test_a_login_that_fails_beside_a_certification_does_not_end_it(live, monkeypatch):
+    m = live.m
+    row = m.record(HANDLE)
+    certify = admission.issue(row["compute"], "certify")
+    other = admission.issue(row["compute"], "session")
+    m._store(HANDLE, row)
+    listener = BridgeError("Lease SSH listener isolation is unverified.", code="environment_unverified")
+    monkeypatch.setattr(admission, "live_proof", Mock(side_effect=listener))
+    with pytest.raises(BridgeError):
+        admission.authorize(m, HANDLE, purpose="proxy")
+    saved = m.record(HANDLE)["compute"]
+    assert "proof" not in saved and not admission.valid_ticket(saved, other)
+    assert admission.valid_ticket(saved, certify)["kind"] == "certify"
+
+
+def test_status_beside_a_repair_says_so(live, monkeypatch):
+    m = live.m
+    failure = BridgeError("Guest router restarted.", code="environment_unverified")
+    monkeypatch.setattr(session, "identity", Mock(side_effect=failure))
+    with draft.operation(m, HANDLE, 5, lifecycle.CHECK_WORK):
+        draft.step("the guest restarted; admitting it again", repairing=True)
+        out, code = lifecycle.command(m, "status", HANDLE)
+    assert code == 1 and out["reason"] == "lease_repairing" and out["error_class"] == "transient"
+    assert "since 20" in out["detail"] and "Guest router restarted." in out["detail"]
+    assert out["next_argv"][-2:] == ["--resume", HANDLE] and out["expires_at"]
+
+
+def test_the_lease_map_is_read_again_after_a_sharing_violation(live, monkeypatch):
+    monkeypatch.setattr(env_access, "REGISTRY_READ_WAIT_S", 0, raising=False)
+    real, failures = Path.read_text, [PermissionError(13, "sharing violation"), PermissionError(13, "again")]
+
+    def read_text(path, *args, **kwargs):
+        if path == live.m.path and failures:
+            raise failures.pop()
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    assert live.m.record(HANDLE)["compute"]["generation"] == HANDLE and not failures
+
+
+def test_leases_of_another_build_are_refused_and_kept(live, monkeypatch):
+    m = live.m
+    data = json.loads(m.path.read_text())
+    data[HANDLE]["compute"]["schema"] = 1
+    m.path.write_text(json.dumps(data))
+    before = m.path.read_bytes()
+    for action in ("status", "down", "reap", "checkpoint"):
+        out, code = lifecycle.command(m, action, HANDLE)
+        assert code == 1 and out["state"] == "refused" and out["reason"] == "lease_from_other_build", out
+        assert out["error_class"] == "definitive_refusal"
+        assert "Another build of dot_bridge created this lease" in out["detail"]
+    assert lifecycle.compute_extend(m, HANDLE, "1h")[0]["reason"] == "lease_from_other_build"
+    assert lifecycle.keep(m, HANDLE)[0]["reason"] == "lease_from_other_build"
+    assert maintenance.Visits(lambda: m).leases() == {}
+    with pytest.raises(BridgeError):
+        m._check_lease(HANDLE, m.record(HANDLE))
+    assert m.path.read_bytes() == before
+    live.slot.release.assert_not_called()
+
+
+def test_down_interrupts_a_running_repair(live, monkeypatch):
+    m = live.m
+    m._wait = Mock(return_value={"phase": "deleted"})
+    working, stopped = threading.Event(), []
+
+    def repair():
+        with draft.operation(m, HANDLE, 5, lifecycle.CHECK_WORK):
+            row = m.record(HANDLE)
+            working.set()
+            try:
+                for n in range(2000):
+                    row["compute"]["checks"] = {"round": n}
+                    m._store(HANDLE, row)
+                    time.sleep(0.01)
+            except draft.LeaseRowChanged as exc:
+                stopped.append(exc)
+
+    worker = threading.Thread(target=repair)
+    worker.start()
+    assert working.wait(10)
+    out, code = soon(lambda: lifecycle.command(m, "down", HANDLE))
+    worker.join(30)
+    assert code == 0 and out["state"] == "released" and stopped, out
+
+
+def test_the_timer_never_writes_into_a_lease_that_is_being_created(live):
+    m = live.m
+    creator = json.loads(json.dumps(m.record(HANDLE)))
+    creator["state"] = "starting"
+    m._store(HANDLE, creator)
+    maintenance.note(m, HANDLE, skipped={"at": time.time(), "reason": "lease_busy"})
+    draft.check_dispatch(m, HANDLE, creator)

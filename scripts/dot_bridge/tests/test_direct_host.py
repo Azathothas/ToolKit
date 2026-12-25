@@ -462,4 +462,4 @@ def test_generated_ssh_config_says_how_to_forward_a_port(tmp_path):
     from dot_bridge.compute_session import ssh_config
 
     text = ssh_config(tmp_path)
-    assert "ssh -o ClearAllForwardings=no -L 8080:127.0.0.1:8080 HANDLE.dbr" in text
+    assert "ssh -L 8080:127.0.0.1:80 NAME.dbr" in text and "ClearAllForwardings" not in text

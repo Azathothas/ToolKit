@@ -160,7 +160,7 @@ def test_cmp23_extend_renews_the_service_grant_when_the_guest_is_unreachable(lea
     out, code = life.compute_extend(m, HANDLE, "30m")
     assert code == 0, out
     assert out["reason"] == "lease_extended" and out["service_expires_at"] == life.utc(9000)
-    assert "Guest unreachable" in out["guest"]
+    assert "Renewed at the service only" in out["guest"]
     assert m.record(HANDLE)["compute"]["ttl_seconds"] == 1900
 
 
@@ -512,8 +512,12 @@ def test_cmp36_lock_timeout_in_connect_is_reported_without_the_lock_path(lease, 
     from contextlib import contextmanager
     from types import SimpleNamespace
 
+    from test_compute_routes import admitted_row
+
     from dot_bridge import compute_admission as admission
 
+    admitted_row(lease)
+    monkeypatch.setattr(admission, "live_proof", lambda *a: ({"boot_id": "boot-1"}, admission.time.time() + 9000))
     attempts = []
 
     @contextmanager
@@ -522,7 +526,7 @@ def test_cmp36_lock_timeout_in_connect_is_reported_without_the_lock_path(lease, 
         raise Timeout("C:/profile/.dot_bridge/env/x.lock")
         yield
 
-    monkeypatch.setattr(admission, "operation", busy)
+    monkeypatch.setattr(admission, "state", busy)
     monkeypatch.setattr(admission.time, "sleep", lambda s: None)
     out, code = admission.connect(lease.m, SimpleNamespace(handle=HANDLE, host=False))
     assert len(attempts) == admission.LEASE_BUSY_ATTEMPTS  # retried before reporting

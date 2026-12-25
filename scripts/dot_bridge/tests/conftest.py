@@ -110,7 +110,7 @@ def write_auth_json(
 
 @pytest.fixture(autouse=True)
 def no_network(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fail loudly if any test attempts a real DNS lookup or non-loopback connection."""
+    """Fail loudly if any test attempts a real DNS lookup, a non-loopback connection or a real lease timer."""
     for (owner, name), fn in db_offline_guard.replacements().items():
         monkeypatch.setattr(owner, name, fn)
 
