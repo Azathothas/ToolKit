@@ -8,16 +8,12 @@ The login inside is the one of every other route, with the pinned host key and t
 platform's server is only a part of the way: it asks for no key, gets none, and its own key is not checked. The user
 of the machine can copy that key, so a pin would prove nothing.
 
-The platform can change all this without notice. So the portal is always beside it, a failure pauses this route for
-longer and longer, and no failure here says anything about the lease.
-
-One login or command takes this route first, because it needs neither the portal nor our relay (`quick`). It is not
-faster: a login to the lease took 4.9 s, and 4.8 s over the portal (MEASURED). A connection that lasts, and a copy,
-take the portal first (`instead`).
+The platform can change all this without notice. So the portal comes first and this route starts beside it (`race`), a
+failure pauses this route for longer and longer, and no failure here says anything about the lease. A login takes as
+long as over the portal: 4.9 s and 4.8 s (MEASURED).
 """
 
 import contextvars
-import functools
 import json
 import os
 import queue
@@ -36,7 +32,7 @@ from websockets.exceptions import ConnectionClosedError
 from . import compute_keys, compute_transport
 from .auth import EXPIRY_SKEW_SECONDS
 from .compute_draft import local, require, state
-from .compute_errors import Outcome, reason_of, stderr_detail
+from .compute_errors import Outcome, classify_failure, reason_of, stderr_detail
 from .errors import AuthError, BridgeError
 from .fileio import atomic_write_bytes
 from .runtime_env import (
@@ -53,10 +49,10 @@ OLDEST = (0, 177, 0)  # 0.167 does not know --environment-id.
 TRANSPORT = "websocket"
 OPEN_S = 20
 END_S = 3
-# It opens in a little less than this. Later the portal starts as well, and the first one that is open wins.
-QUICK_S = 3
-# Where the portal is first, it gets this long before this route is tried. A short fault is over by then.
-AFTER_PORTAL_S = 8
+# A portal that is not open by then gets this route beside it, and the first open one wins.
+BESIDE_S = 3
+SLOW_S = 5  # This route usually opens in about 3 s.
+LATELY_S = 300  # So long after a fault of the portal the next logins start with this route.
 PAUSE_S, LONGEST_PAUSE_S = 60, 600
 AGED_S = 3600  # Failures of so long ago say nothing about now.
 DROPPED_S = 5  # A login that a busy server dropped ends sooner than this.
@@ -323,16 +319,16 @@ def connect(manager, worker, row, deadline, started=lambda stream=None: None, re
             code="environment_unverified",
             details={"reason": "tunnel_program_missing"},
         )
-    home = tunnel_home(manager.asb.auth, manager.home, renew)
     for left in reversed(range(TRIES)):
         try:
             with opening(manager, worker, deadline - OPEN_S, started):
+                home = tunnel_home(manager.asb.auth, manager.home, renew)
                 begun = time.monotonic()
                 limit = max(1, min(OPEN_S, deadline - begun))
                 return Stream(server_argv(program, row), environment(home), limit, started)
         except BridgeError as exc:
             # OpenSSH servers drop some of many logins that begin at once. Those come back spread out.
-            if not left or not getattr(exc, "dropped", False) or time.monotonic() - begun >= DROPPED_S:
+            if not getattr(exc, "dropped", False) or not left or time.monotonic() - begun >= DROPPED_S:
                 raise
         time.sleep(random.uniform(0.5, 2))
 
@@ -366,14 +362,19 @@ def worked(manager, worker, row, because=None):
         note(manager, worker, because=because)
 
 
-def note(manager, worker, reason=None, because=None, for_long=False):
+def note(manager, worker, reason=None, because=None, for_long=False, portal_works=False):
     """How this route was last, for the next login, status and ls. `reason` names a failure, `because` the one of the
-    portal that this login had before."""
+    portal that this login had before. `portal_works` takes that one back."""
     try:
         with state(manager, worker, 2):
             row = manager.record(worker)
             local(manager, worker, row)
             before, now = row["compute"].get("platform") or {}, time.time()
+            if portal_works:
+                rest = {key: value for key, value in before.items() if not key.startswith("portal_failed")}
+                row["compute"]["platform"] = rest
+                manager._store(worker, row)
+                return
             seen = {"ok": True, "at": now, "reason": "connected"}
             if reason:
                 ago = now - before.get("at", 0)
@@ -397,115 +398,156 @@ def paused(member):
 
 
 class Superseded(Exception):
-    """The other route is open already."""
+    """The other route is open already, or nobody waits any more."""
 
 
-@contextmanager
-def ending(opening_now, winner):
-    """The tunnel has a session of its own, so it hears nothing of Ctrl-C, and would stay for up to OPEN_S."""
-    try:
-        yield
-    except BaseException:
-        winner.append(None)
-        for stream, _ in opening_now:
-            stream.abandon()
-        raise
+PORTAL, STUMBLED, SLOW = "portal", "portal stumbled", "portal_slow"
+FULL = "portal_busy"  # All connections that the relay takes are in use. That is no fault, so nobody is warned.
 
 
-def quick(manager, worker, row, deadline, over_portal):
-    """For one login or command: this route first. The portal starts as soon as this one failed, or as well if it is
-    not open after QUICK_S. The first open one wins. `over_portal(check)` calls `check` before each of its tries."""
-    # A tunnel that only waits for its turn, or whose login is due, is still there if the portal fails.
-    after = functools.partial(instead, manager, worker, row, deadline)
-    if paused(row["compute"]):
-        return over_portal(instead=after)
-    results, lock, winner, opening_now = queue.SimpleQueue(), threading.Lock(), [], []
+class Lanes:
+    """The two routes of one login, each in a thread of its own. The first one that opens wins, and the other ends."""
 
-    def check(stream=None):
-        with lock:
-            if winner:
+    def __init__(self):
+        self.results, self.lock = queue.SimpleQueue(), threading.Lock()
+        self.winner, self.opening = None, []
+
+    def check(self, stream=None):
+        """Before each try of the portal, and with each tunnel that starts."""
+        with self.lock:
+            if self.winner:
                 raise Superseded
-            opening_now.extend([(stream, time.monotonic())] if stream else [])
+            if stream:
+                self.opening.append((stream, time.monotonic()))
 
-    def enter(name, opener):
+    def enter(self, name, opener):
         def run():
             try:
                 found = opener()
             except Exception as exc:  # noqa: BLE001 - raised in the thread of the caller, or not needed any more
-                results.put((name, exc))
+                self.results.put((name, exc))
                 return
-            with lock:
-                if not winner:
-                    winner.append(name)
-                    results.put((name, found))
+            with self.lock:
+                if not self.winner:
+                    self.winner = name
+                    # Before the other thread can report that it was superseded.
+                    self.results.put((name, found))
                     return
             found.close()
             found.stop()
 
         threading.Thread(target=contextvars.copy_context().run, args=(run,), daemon=True).start()
 
-    def result(seconds=float("inf")):
-        until = time.monotonic() + seconds
-        while time.monotonic() < until:
+    def result(self, until):
+        while (left := until - time.monotonic()) > 0:
             with suppress(queue.Empty):
-                return results.get(timeout=min(0.2, seconds))  # Short, so that Ctrl-C is heard on Windows.
+                return self.results.get(timeout=min(0.2, left))  # Short, so that Ctrl-C is heard on Windows.
         return None, None
 
-    faults = {}
-    enter(ROUTE, lambda: connect(manager, worker, row, deadline, started=check, renew=False))
-    with ending(opening_now, winner):
-        name, found = result(QUICK_S)
-        if name is None:
-            enter("portal", lambda: over_portal(check))
-            while isinstance((answer := result())[1], Exception):
-                faults.update([answer])
-                if answer[0] == ROUTE:
-                    failed(manager, worker, answer[1])
-                if len(faults) == 2:
-                    raise faults["portal"]
-            name, found = answer
-    if isinstance(found, Exception):
-        failed(manager, worker, found)
-        return over_portal(instead=after)
-    if name == ROUTE:
-        worked(manager, worker, row)
-        return found
-    for stream, _ in opening_now:  # OpenSSH has not read our side yet, so it would outlive a short command.
-        stream.abandon()
-    slow = any(time.monotonic() - begun >= QUICK_S for _, begun in opening_now[-1:])
-    if slow and ROUTE not in faults:  # Else each login of a network that swallows the tunnel waited QUICK_S again.
-        note(manager, worker, "platform_slow")
-    return found
+    def __enter__(self):
+        return self
+
+    def __exit__(self, fault, *rest):
+        """The tunnel has a session of its own. It hears nothing of Ctrl-C, and it has not read our side yet, so it
+        would outlive this process for up to OPEN_S."""
+        with self.lock:
+            won, self.winner = self.winner, self.winner or "nobody"
+        for stream, _ in self.opening if fault or won != ROUTE else ():
+            stream.abandon()
 
 
-def instead(manager, worker, row, deadline, exc):
-    """`auto`, after the portal failed with `exc`: an open Stream, or `exc` again."""
+def race(manager, worker, row, deadline, over_portal):
+    """`auto`: an open connection over the portal or this route, or the fault of the portal.
+
+    The portal starts first. This route starts beside it after BESIDE_S, or as soon as a try of the portal fails. If
+    the portal of this lease failed in the last minutes, it is the other way round. `over_portal(check, stumbled)`
+    calls `check` before each of its tries and `stumbled` with the fault of each one."""
     from .compute_session import failure
 
-    if paused((manager.record(worker) or row)["compute"]):
-        raise exc
-    try:
-        stream = dialed(manager, worker, row, deadline, failure(exc)[0])
-    except Exception as second:
-        code, what, _ = failure(second)
-        if code != "tunnel_program_missing":  # Then this PC has no such route.
-            print(f"dot_bridge compute proxy: the platform route failed too: {code}: {what}", file=sys.stderr)
-        raise exc from None
-    why = failure(exc)[0]
-    print(f"dot_bridge compute proxy: the portal failed ({why}). Using the platform route.", file=sys.stderr)
-    return stream
+    member = row["compute"]
+    if paused(member):
+        found = over_portal()
+        portal_works(manager, worker, member)
+        return found
+    with Lanes() as lanes:
+        openers = {
+            PORTAL: lambda: over_portal(lanes.check, lambda exc: lanes.results.put((STUMBLED, exc))),
+            ROUTE: lambda: connect(manager, worker, row, deadline, started=lanes.check, renew=False),
+        }
+        waiting = [ROUTE, PORTAL] if portal_failed(member, LATELY_S) else [PORTAL, ROUTE]
+        tried, faults, trouble = [], {}, None
+
+        def begin():
+            if waiting:
+                tried.append(waiting.pop(0))
+                lanes.enter(tried[-1], openers[tried[-1]])
+
+        begin()
+        beside = time.monotonic() + BESIDE_S
+        while True:
+            name, found = lanes.result(beside if waiting else float("inf"))
+            if name in openers and not isinstance(found, Exception):
+                break
+            if name in openers:
+                faults[name] = found
+                if name == ROUTE:
+                    failed(manager, worker, found)
+            if getattr(found, "from_the_proof", False) and classify_failure(found) != Outcome.TRANSIENT:
+                raise found  # The machine was replaced or started again, or is gone. This route cannot change that.
+            if name != ROUTE and PORTAL in tried and trouble in (None, SLOW):
+                trouble = failure(found)[0] if found else SLOW
+            if len(faults) == len(openers):
+                return last_try(manager, worker, row, deadline, faults, trouble)
+            begin()
+        if name == ROUTE:
+            if trouble not in (None, FULL):
+                say(f"the portal failed ({trouble}). Using the platform route.")
+            worked(manager, worker, row, trouble)
+        else:
+            begun = [at for _, at in lanes.opening[-1:]]
+            if ROUTE not in faults and any(time.monotonic() - at >= SLOW_S for at in begun):
+                note(manager, worker, "platform_slow")
+            portal_works(manager, worker, member)
+        return found
 
 
-def helped(member):
-    """A login a moment ago came through here because the portal had failed."""
+def portal_works(manager, worker, member):
+    if portal_failed(member, float("inf")):
+        note(manager, worker, portal_works=True)
+
+
+def last_try(manager, worker, row, deadline, faults, trouble):
+    """Both failed, and nothing runs beside this process any more. A login that was only due can be renewed now."""
+    from .compute_session import failure
+
+    fault = faults[ROUTE]
+    if reason_of(fault) == "login_renewal_due":
+        try:
+            stream = dialed(manager, worker, row, deadline, trouble)
+            say(f"the portal failed ({trouble}). Using the platform route.")
+            return stream
+        except Exception as exc:  # noqa: BLE001 - the portal has the last word
+            fault = exc
+    code, what, _ = failure(fault)
+    if code != "tunnel_program_missing":  # Then this PC has no such route.
+        say(f"the platform route failed too: {code}: {what}")
+    raise faults[PORTAL]
+
+
+def say(text):
+    print(f"dot_bridge compute proxy: {text}", file=sys.stderr)
+
+
+def portal_failed(member, seconds):
+    """A login came through here in the last `seconds` because the portal had failed, and none over the portal since."""
     seen = member.get("platform") or {}
-    return bool(seen.get("portal_failed")) and 0 <= time.time() - seen.get("portal_failed_at", 0) < PAUSE_S
+    return bool(seen.get("portal_failed")) and 0 <= time.time() - seen.get("portal_failed_at", 0) < seconds
 
 
 def warnings(member, now):
     """A portal that fails while the logins go on is still a fault that somebody has to see."""
     seen = member.get("platform") or {}
-    if seen.get("portal_failed") and 0 <= now - seen.get("portal_failed_at", 0) < LONGEST_PAUSE_S:
+    if portal_failed(member, LONGEST_PAUSE_S) and seen["portal_failed"] != FULL:
         yield f"The portal failed when a login last used it ({seen['portal_failed']}). Logins use the platform route."
 
 

@@ -690,7 +690,8 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
             "--route",
             choices=(*routes, "platform", "rendezvous"),
             default="auto",
-            help="Select an SSH route. auto takes the platform's own tunnel or the portal, then the tailnet.",
+            help="Select an SSH route. auto takes the portal, and the platform's own tunnel if the portal is slow or "
+            "fails, then the tailnet.",
         )
     proxy = compute_actions.add_parser(
         "proxy",
@@ -700,10 +701,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     proxy.add_argument("--host", action="store_true", help="Select the certified container listener.")
     proxy.add_argument(
         "--route",
-        choices=("auto", "quick", "portal", "platform", "rendezvous"),
+        choices=("auto", "portal", "platform", "rendezvous"),
         default="auto",
-        help="auto, for a connection that lasts: the portal, then the platform's own tunnel. quick, for one login or "
-        "command: the platform's own tunnel, then the portal.",
+        help="auto takes the portal, and the platform's own tunnel if the portal is slow or fails.",
     )
     proxy.add_argument("--share", metavar="WHO", help="Carry the login of a receiver of compute share.")
     proxy.add_argument("handle", help=f"{lease_help} HANDLE.dbr and NAME.dbr work too.")

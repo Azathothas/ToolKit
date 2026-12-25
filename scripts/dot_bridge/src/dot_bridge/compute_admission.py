@@ -2184,7 +2184,7 @@ def connect(manager, args, *, attempt=0):
                 try:
                     with authority_check(manager, worker, row, locked=False):
                         probe = compute_session.ssh(
-                            manager, worker, row, "quick", ["true"], timeout=20, capture_output=True
+                            manager, worker, row, "auto", ["true"], timeout=20, capture_output=True
                         )
                         if probe.returncode == 255:  # OpenSSH got no login. Every route checks the same pinned key.
                             raise ConnectionError("Portal preflight unavailable.")
@@ -2194,8 +2194,7 @@ def connect(manager, args, *, attempt=0):
                         raise
                     chosen = "tailnet"
             if args.route == "auto" and (chosen == "portal" or derived["route_chosen"] == compute_platform.ROUTE):
-                # The login itself chooses between the portal and the platform route. A copy prefers the portal.
-                chosen = "auto" if getattr(args, "copies", False) else "quick"
+                chosen = "auto"  # The login itself goes on to the platform route if the portal is slow or fails.
             return attach_or_run(manager, worker, member, grant, chosen, args)
     except FAILURES as exc:
         reason = getattr(exc, "code", type(exc).__name__)

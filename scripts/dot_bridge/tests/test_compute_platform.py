@@ -54,7 +54,7 @@ def tunnel(lease, dialed, clock, monkeypatch):  # noqa: F811
     return seen
 
 
-# --- `auto`: the portal first, this way when it fails -------------------------------------------------------------
+# --- a portal that fails ---------------------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -75,7 +75,7 @@ def test_a_login_goes_on_when_the_portal_fails(lease, tunnel, capsys, fault, wor
     assert session.run_proxy(tunnel.m, HANDLE) == 0 and tunnel.pumped == [OPENED]
     said = capsys.readouterr().err.splitlines()
     assert said[-1] == f"dot_bridge compute proxy: the portal failed ({word}). Using the platform route."
-    assert "proof" in tunnel.record() and tunnel.clock.slept <= platform.AFTER_PORTAL_S
+    assert "proof" in tunnel.record()
 
 
 def test_a_portal_that_works_costs_nothing_more(lease, tunnel, monkeypatch):  # noqa: F811
@@ -84,13 +84,6 @@ def test_a_portal_that_works_costs_nothing_more(lease, tunnel, monkeypatch):  # 
     monkeypatch.setattr(platform, "program_argv", asked)
     assert session.run_proxy(tunnel.m, HANDLE) == 0 and tunnel.pumped == ["socket"]
     assert tunnel.connect.call_count == 0 and "platform" not in tunnel.record()
-
-
-def test_a_short_fault_of_the_portal_stays_with_the_portal(lease, tunnel):  # noqa: F811
-    proven(lease, 5)
-    tunnel.portal.side_effect = [AWAY, AWAY, "socket"]
-    assert session.run_proxy(tunnel.m, HANDLE) == 0 and tunnel.pumped == ["socket"]
-    assert tunnel.connect.call_count == 0
 
 
 @pytest.mark.parametrize("fault, code", [(AWAY, 75), (refusal(502), 75), (refusal(404), 77)])
@@ -104,27 +97,6 @@ def test_when_both_fail_the_portal_has_the_last_word(lease, tunnel, capsys, faul
     assert sum("the platform route failed too: platform_unreachable: HTTP 503" in line for line in before) == 1
     assert last.startswith("dot_bridge compute proxy: " + session.failure(fault)[0])
     assert tunnel.pumped == []
-
-
-@pytest.mark.parametrize("why", ["silent", "failed a moment ago"])
-def test_a_portal_that_used_up_its_time_gets_no_second_try_before(lease, tunnel, why):  # noqa: F811
-    """A portal that takes the connection and never answers costs 15 to 20 s for each try."""
-    row = proven(lease, 5)
-    if why == "silent":
-
-        def fails(*args, **kwargs):
-            tunnel.clock.slept += 20
-            raise AWAY
-    else:
-        row["compute"]["platform"] = {
-            **{"ok": True, "at": time.time() - 30},
-            **{"portal_failed": "machine_offline", "portal_failed_at": time.time() - 30},
-        }
-        lease.m._store(HANDLE, row)
-        fails = AWAY
-    tunnel.portal.side_effect = fails
-    assert session.run_proxy(tunnel.m, HANDLE) == 0
-    assert tunnel.pumped == [OPENED] and tunnel.portal.call_count == 1
 
 
 def test_the_portal_gets_the_rest_of_the_time_after_a_failed_tunnel(lease, tunnel):  # noqa: F811
@@ -227,25 +199,31 @@ def dialer(lease, monkeypatch):  # noqa: F811
     seen.row = proven(lease, 5)
     seen.member = lambda: lease.m.record(HANDLE)["compute"]
 
-    def instead():
+    def closed(check=None, stumbled=None):
+        raise seen.portal
+
+    def login():
+        return platform.race(lease.m, HANDLE, lease.m.record(HANDLE), time.monotonic() + 100, closed)
+
+    def fails():
         with pytest.raises(ConnectionError) as fault:
-            platform.instead(lease.m, HANDLE, seen.row, time.monotonic() + 100, AWAY)
+            login()
         assert fault.value is AWAY
 
-    seen.instead = instead
+    seen.login, seen.fails, seen.portal = login, fails, AWAY
     return seen
 
 
 def test_a_failure_pauses_this_way_and_each_further_one_doubles_the_pause(dialer):
     pauses = []
     for _ in range(9):
-        dialer.instead()
+        dialer.fails()
         assert len(dialer.starts) == 1
         dialer.starts.clear()
         note = dialer.member()["platform"]
         pauses.append(round(note["paused_until"] - dialer.now))
         dialer.now = note["paused_until"] - 1
-        dialer.instead()
+        dialer.fails()
         assert dialer.starts == []  # Nothing is tried in the pause.
         dialer.now += 2
     assert pauses == [60, 120, 240, 480, 600, 600, 600, 600, 600]
@@ -256,27 +234,27 @@ def test_one_dropped_login_pauses_nothing(dialer):
     dialer.fault = None
     platform.dialed(dialer.m, HANDLE, dialer.row, time.monotonic() + 100)
     dialer.fault, good = platform.unreachable("Connection closed"), dialer.member()["platform"]
-    dialer.instead()
+    dialer.fails()
     assert dialer.member()["platform"] == good and not platform.paused(dialer.member())
     dialer.now += 61
-    dialer.instead()
+    dialer.fails()
     assert platform.paused(dialer.member())
 
 
 def test_failures_of_long_ago_do_not_count(dialer):
     for _ in range(6):
-        dialer.instead()
+        dialer.fails()
         dialer.now = dialer.member()["platform"]["paused_until"] + 1
     assert dialer.member()["platform"]["fails"] == 6
     dialer.now += platform.AGED_S
-    dialer.instead()
+    dialer.fails()
     note = dialer.member()["platform"]
     assert note["fails"] == 1 and round(note["paused_until"] - dialer.now) == 60
 
 
 def test_a_pause_of_another_clock_does_not_count(dialer):
     dialer.now += 86400
-    dialer.instead()
+    dialer.fails()
     dialer.now -= 86400
     assert not platform.paused(dialer.member())
 
@@ -296,18 +274,19 @@ def test_only_a_login_that_the_server_dropped_comes_back(dialer, monkeypatch, sa
     """The tunnel's own answer is the same a second later, and asking again would cost time."""
     monkeypatch.setattr(platform, "DROPPED_S", limit)
     dialer.fault = UNOPENED(SimpleNamespace(said=said, late=late), 20)
-    dialer.instead()
+    dialer.fails()
     assert len(dialer.starts) == starts
 
 
 def test_status_and_ls_name_a_portal_that_fails(dialer):
     dialer.fault = None
-    platform.instead(dialer.m, HANDLE, dialer.row, time.monotonic() + 100, refusal(404))
+    dialer.portal = refusal(404)
+    dialer.login()
     row = dialer.m.record(HANDLE)
     assert admission.derive(dialer.m, HANDLE, row)["routes"]["platform"]["portal_failed"] == "portal_missing"
     text = "The portal failed when a login last used it (portal_missing). Logins use the platform route."
     assert text in lifecycle.projection(dialer.m.home, HANDLE, row)["warning"]
-    # A single login takes this route first, so it says nothing about the portal.
+    # A login that starts with this route says nothing about the portal.
     dialer.now += 40
     platform.dialed(dialer.m, HANDLE, row, time.monotonic() + 100)
     row = dialer.m.record(HANDLE)
@@ -317,11 +296,11 @@ def test_status_and_ls_name_a_portal_that_fails(dialer):
 
 
 def test_a_success_ends_the_pause(dialer):
-    dialer.instead()
+    dialer.fails()
     dialer.fault = None
     assert platform.dialed(dialer.m, HANDLE, dialer.row, time.monotonic() + 100) is OPENED  # By its name it is tried.
     assert dialer.member()["platform"] == {"ok": True, "at": dialer.now, "reason": "connected"}
-    assert platform.instead(dialer.m, HANDLE, dialer.row, time.monotonic() + 100, AWAY) is OPENED
+    assert dialer.login() is OPENED
 
 
 def test_tries_within_one_pause_count_once(dialer):
@@ -334,7 +313,7 @@ def test_tries_within_one_pause_count_once(dialer):
 
 def test_a_refused_account_is_asked_again_only_after_the_longest_pause(dialer):
     dialer.fault = BridgeError("No.", code="environment_unverified", details={"reason": "platform_refused"})
-    dialer.instead()
+    dialer.fails()
     note = dialer.member()["platform"]
     assert note["reason"] == "platform_refused" and round(note["paused_until"] - dialer.now) == 600
 
@@ -351,7 +330,7 @@ def test_a_success_is_written_down_only_now_and_then(dialer, monkeypatch):
     assert stored.call_count == 2
 
 
-# --- one login or command: this route first --------------------------------------------------------------------------
+# --- the race ---------------------------------------------------------------------------------------------------------
 
 
 class Opened:
@@ -385,7 +364,7 @@ class Way:
 
 @pytest.fixture
 def race(lease, dialed, monkeypatch):  # noqa: F811
-    """`compute proxy --route quick` with two stand-ins and real time, at a third of the real limit."""
+    """`compute proxy` with two stand-ins and real time, at a third of the real limits."""
     proven(lease, 5)
     seen = SimpleNamespace(m=lease.m, pumped=[], live=dialed.live)
 
@@ -394,11 +373,19 @@ def race(lease, dialed, monkeypatch):  # noqa: F811
         monkeypatch.setattr(platform, "connect", tunnel)
         monkeypatch.setattr(transport, "portal_socket", portal)
         begun = time.monotonic()
-        code = session.run_proxy(lease.m, HANDLE, "quick")
+        code = session.run_proxy(lease.m, HANDLE)
         seen.took = time.monotonic() - begun
         return code
 
-    monkeypatch.setattr(platform, "QUICK_S", 1.0)
+    def portal_failed(ago):
+        row = lease.m.record(HANDLE)
+        seen = {"portal_failed": "machine_offline", "portal_failed_at": time.time() - ago}
+        row["compute"]["platform"] = {"ok": True, "at": time.time() - ago, "reason": "connected", **seen}
+        lease.m._store(HANDLE, row)
+
+    seen.portal_failed = portal_failed
+    monkeypatch.setattr(platform, "BESIDE_S", 1.0)
+    monkeypatch.setattr(platform, "SLOW_S", 1.5)
     monkeypatch.setattr(session.time, "sleep", time_sleep)
     monkeypatch.setattr(transport, "pump", lambda ws, *stdio: seen.pumped.append(ws.name))
     seen.run, seen.note = run, lambda: lease.m.record(HANDLE)["compute"].get("platform")
@@ -408,52 +395,136 @@ def race(lease, dialed, monkeypatch):  # noqa: F811
 time_sleep = time.sleep
 
 
-def test_a_single_login_takes_this_route_and_leaves_the_portal_alone(race):
-    assert race.run(Way("tunnel"), Way("portal")) == 0
-    assert race.pumped == ["tunnel"] and race.portal.calls == 0 and race.note()["ok"] is True
+def test_a_portal_that_opens_in_time_is_alone(race):
+    assert race.run(Way("tunnel"), Way("portal", 0.5)) == 0
+    assert race.pumped == ["portal"] and race.tunnel.calls == 0 and race.note() is None
+
+
+@pytest.mark.parametrize(
+    "fault, word",
+    [(AWAY, "service_unreachable"), (refusal(503), "machine_offline"), (refusal(404), "portal_missing")],
+    ids=["cannot be reached", "503", "404"],
+)
+def test_a_portal_that_fails_costs_no_time(race, capsys, fault, word):
+    assert race.run(Way("tunnel"), Way("portal", fault=fault)) == 0
+    assert race.pumped == ["tunnel"] and race.took < 1.0 and race.note()["portal_failed"] == word
+    said = capsys.readouterr().err.splitlines()
+    assert said == [f"dot_bridge compute proxy: the portal failed ({word}). Using the platform route."]
+
+
+def test_a_portal_that_hangs_gets_company(race, capsys):
+    """It took the connection and never answered. That cost 42 seconds, and then 20 for each login."""
+    assert race.run(Way("tunnel", 0.3), Way("portal", 4.0, AWAY)) == 0
+    assert race.pumped == ["tunnel"] and 1.0 <= race.took < 3.0 and race.note()["portal_failed"] == "portal_slow"
+    assert "the portal failed (portal_slow)" in capsys.readouterr().err
+    assert race.run(Way("tunnel", 0.3), Way("portal", 4.0, AWAY)) == 0
+    assert race.portal.calls == 0 and race.took < 1.0 and capsys.readouterr().err == ""
+
+
+def test_after_some_minutes_the_portal_is_first_again(race):
+    race.portal_failed(platform.LATELY_S - 9)
+    assert race.run(Way("tunnel"), Way("portal")) == 0 and race.portal.calls == 0
+    race.portal_failed(platform.LATELY_S + 9)
+    assert race.run(Way("tunnel"), Way("portal")) == 0 and race.tunnel.calls == 0
+    assert race.pumped == ["tunnel", "portal"]
+    assert race.note()["ok"] is True and "portal_failed" not in race.note()  # So nobody is warned any more.
+
+
+def test_a_portal_that_is_full_is_no_fault(race, capsys):
+    """The relay takes four connections. Many logins at once would each say that the portal failed."""
+    assert race.run(Way("tunnel"), Way("portal", fault=refusal(429))) == 0
+    assert race.pumped == ["tunnel"] and race.took < 1.0 and capsys.readouterr().err == ""
+    row = race.m.record(HANDLE)
+    assert "portal failed" not in (lifecycle.projection(race.m.home, HANDLE, row).get("warning") or "")
+    assert race.run(Way("tunnel"), Way("portal")) == 0 and race.portal.calls == 0  # It is still full.
 
 
 @pytest.mark.parametrize(
     "reason", ["platform_unreachable", "platform_refused", "tunnel_program_missing", "platform_crowded"]
 )
-def test_a_tunnel_that_fails_at_once_costs_no_time(race, reason):
+def test_a_tunnel_that_was_first_and_fails_costs_no_time(race, reason):
     code = (
         "upstream_unavailable" if reason in ("platform_unreachable", "platform_crowded") else "environment_unverified"
     )
     fault = BridgeError("No.", code=code, details={"reason": reason})
+    race.portal_failed(200)
     assert race.run(Way("tunnel", fault=fault), Way("portal")) == 0
     assert race.pumped == ["portal"] and race.took < 1.0
     # A PC without the program and many logins at once say nothing about the route.
-    assert (race.note() or {}).get("reason") == (
-        reason if reason.startswith("platform_u") or "refused" in reason else None
-    )
+    good = reason in ("tunnel_program_missing", "platform_crowded")
+    assert race.note()["reason"] == ("connected" if good else reason)
 
 
-def test_a_slow_tunnel_loses_against_the_portal_and_is_left_out_for_a_while(race):
-    assert race.run(Way("tunnel", 3.0), Way("portal")) == 0
-    assert race.pumped == ["portal"] and 1.0 <= race.took < 2.9
-    assert race.note()["reason"] == "platform_slow" and race.note()["paused_until"] > time.time()
+def test_a_tunnel_that_loses_against_a_good_portal_is_not_blamed(race):
+    assert race.run(Way("tunnel", 3.0), Way("portal", 1.6)) == 0
+    assert race.pumped == ["portal"] and race.tunnel.calls == 1 and race.note() is None
     assert race.tunnel.abandon.call_count == 1 and race.tunnel.opened.ended.wait(9)
-    assert race.run(Way("tunnel"), Way("portal")) == 0
-    assert race.tunnel.calls == 0 and race.took < 1.0
+
+
+def test_a_tunnel_that_stays_silent_is_left_out_for_a_while(race):
+    assert race.run(Way("tunnel", 6.0), Way("portal", 3.0)) == 0
+    assert race.pumped == ["portal"] and race.took < 5.0
+    assert race.note()["reason"] == "platform_slow" and race.note()["paused_until"] > time.time()
+    assert race.run(Way("tunnel"), Way("portal", 1.5)) == 0 and race.tunnel.calls == 0
 
 
 def test_the_first_open_route_wins_also_when_both_are_on_their_way(race):
-    assert race.run(Way("tunnel", 1.8), Way("portal", 4.0)) == 0
+    assert race.run(Way("tunnel", 0.8), Way("portal", 4.0)) == 0
     assert race.pumped == ["tunnel"] and race.portal.calls == 1 and race.took < 4.0
     assert race.note()["ok"] is True and race.portal.opened.ended.wait(9)
-
-
-def test_a_portal_that_is_down_does_not_end_a_login_whose_tunnel_is_slow(race, capsys):
-    assert race.run(Way("tunnel", 2.0), Way("portal", fault=refusal(404))) == 0
-    assert race.pumped == ["tunnel"] and capsys.readouterr().err == ""
 
 
 def test_the_tries_of_the_portal_end_when_the_tunnel_is_open(race):
     assert race.run(Way("tunnel", 2.0), Way("portal", fault=AWAY)) == 0
     calls = race.portal.calls
     time_sleep(2.5)
-    assert race.portal.calls == calls
+    assert calls > 1 and race.portal.calls == calls
+
+
+def test_a_portal_that_comes_back_wins_against_a_slow_tunnel(race):
+    portal = Way("portal", fault=AWAY)
+    threading.Timer(0.5, setattr, (portal, "fault", None)).start()
+    assert race.run(Way("tunnel", 4.0), portal) == 0
+    assert race.pumped == ["portal"] and portal.calls > 1 and race.took < 3.0
+
+
+def test_a_machine_that_was_replaced_ends_the_login_at_once(race, capsys):
+    """The proof after a failed portal is final. The tunnel, which is still on its way, cannot change it."""
+    row = race.m.record(HANDLE)
+    row["compute"]["proof"].update({clock: row["compute"]["proof"][clock] - 100 for clock in ("wall", "mono")})
+    race.m._store(HANDLE, row)
+    changed = {"reason": "replaced", "changed": ["host_key"]}
+    race.live.side_effect = session.Replaced("Replaced.", code="environment_replaced", details=changed)
+    assert race.run(Way("tunnel", 5.0), Way("portal", fault=refusal(404))) == 77
+    assert race.took < 4.0 and race.pumped == [] and race.tunnel.abandon.call_count == 1
+    assert "environment_replaced" in capsys.readouterr().err
+
+
+def test_the_loser_never_reports_before_the_winner(monkeypatch):
+    """Then its end looked like a fault of the platform route, and paused it."""
+    real = platform.queue.SimpleQueue
+
+    class Queue:
+        def __init__(self):
+            self.real, self.get = real(), None
+
+        def put(self, item):
+            time_sleep(0 if isinstance(item[1], Exception) else 0.3)
+            self.real.put(item)
+
+    monkeypatch.setattr(platform.queue, "SimpleQueue", Queue)
+    lanes = platform.Lanes()
+
+    def asks():
+        while True:
+            lanes.check()
+            time_sleep(0.01)
+
+    lanes.enter(platform.ROUTE, asks)
+    lanes.enter(platform.PORTAL, lambda: "open")
+    assert lanes.results.real.get(timeout=9) == (platform.PORTAL, "open")
+    name, fault = lanes.results.real.get(timeout=9)
+    assert name == platform.ROUTE and isinstance(fault, platform.Superseded)
 
 
 def test_ctrl_c_ends_a_tunnel_that_is_on_its_way(race, monkeypatch):
@@ -477,7 +548,7 @@ def test_ctrl_c_ends_a_tunnel_that_is_on_its_way(race, monkeypatch):
 
 def test_when_both_fail_the_portal_says_why(race, capsys):
     fault = platform.unreachable("HTTP 503: no.")
-    assert race.run(Way("tunnel", 1.5, fault), Way("portal", fault=refusal(404))) == 77
+    assert race.run(Way("tunnel", 0.5, fault), Way("portal", fault=refusal(404))) == 77
     assert "compute proxy: portal_missing: " in capsys.readouterr().err.splitlines()[-1]
     assert race.pumped == [] and race.note()["reason"] == "platform_unreachable"
 
@@ -529,7 +600,7 @@ def test_a_login_that_waits_for_its_turn_gives_way_to_the_portal(race, monkeypat
     monkeypatch.setattr(platform, "tunnel_home", lambda auth, home, renew: home)
     monkeypatch.setattr(platform, "Stream", stream)
     before = threading.active_count()
-    assert race.run(real, Way("portal")) == 0
+    assert race.run(real, Way("portal", 2.0)) == 0
     assert race.pumped == ["portal"] and race.note() is None
     until = time.monotonic() + 5
     while threading.active_count() > before and time.monotonic() < until:
@@ -635,8 +706,23 @@ def test_a_tunnel_beside_the_portal_never_starts_a_renewal(tmp_path, left, tunne
 
 def test_a_login_that_is_due_goes_to_the_portal_and_blames_nobody(race, monkeypatch):
     due = BridgeError("Due.", code="upstream_unavailable", details={"reason": "login_renewal_due"})
-    assert race.run(Way("tunnel", fault=due), Way("portal")) == 0
-    assert race.pumped == ["portal"] and race.note() is None and race.took < 1.0
+    assert race.run(Way("tunnel", fault=due), Way("portal", 1.5)) == 0
+    assert race.pumped == ["portal"] and race.tunnel.calls == 1 and race.note() is None
+
+
+def test_a_login_that_is_due_is_renewed_when_only_the_tunnel_is_left(race, capsys):
+    """Nothing runs beside the process then, so a renewal is as safe as in every other command."""
+    renewed = []
+
+    def tunnel(*args, renew=True, **options):
+        renewed.append(renew)
+        if not renew:
+            raise BridgeError("Due.", code="upstream_unavailable", details={"reason": "login_renewal_due"})
+        return Opened("tunnel")
+
+    assert race.run(tunnel, Way("portal", fault=refusal(404))) == 0
+    assert race.pumped == ["tunnel"] and renewed == [False, True] and race.note()["portal_failed"] == "portal_missing"
+    assert "the portal failed (portal_missing). Using the platform route." in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("name", ["env & calc", "env;id", "--help", "env\nid", "", None])
@@ -797,11 +883,11 @@ def client(lease, tunnel, monkeypatch):  # noqa: F811
 
 def test_compute_ssh_lets_the_login_itself_choose(client):
     assert admission.connect(client.m, arguments()) == (None, 0)
-    assert client.ran == [("quick", f"--route quick {HANDLE}.dbr")]
+    assert client.ran == [("auto", f"{HANDLE}.dbr")]
 
 
 @pytest.mark.parametrize("copies", [False, True])
-def test_a_copy_keeps_the_portal_first(client, monkeypatch, tmp_path, copies):
+def test_the_tools_let_the_login_itself_choose(client, monkeypatch, tmp_path, copies):
     ran = []
     monkeypatch.setattr(calls, "ensure_for_leases", lambda manager: None)
     monkeypatch.setattr(
@@ -813,7 +899,7 @@ def test_a_copy_keeps_the_portal_first(client, monkeypatch, tmp_path, copies):
     with suppress(BridgeError, AttributeError):
         calls.push(client.m, HANDLE, str(tmp_path / "file"), "x") if copies else calls.run(client.m, HANDLE, ["true"])
     command = next(word for word in ran[0] if word.startswith("ProxyCommand="))
-    assert command.endswith(f" compute proxy {'' if copies else '--route quick '}{HANDLE}.dbr")
+    assert command.endswith(f" compute proxy {HANDLE}.dbr")
 
 
 @pytest.mark.parametrize("route", ["portal", "platform"])
@@ -830,7 +916,7 @@ def test_the_command_that_status_shows_keeps_the_automatic_change(client):
     assert admission.derive(client.m, HANDLE, row)["ssh_argv"][-2:] == ["--route", "portal"]
 
 
-@pytest.mark.parametrize("route", ["auto", "quick", "platform"])
+@pytest.mark.parametrize("route", ["auto", "platform"])
 def test_openssh_waits_for_the_reason_of_its_proxy(client, route):
     argv, _ = session.ssh_invocation(client.m, HANDLE, client.m.record(HANDLE), route, ["true"])
     limit = next(int(word.split("=")[1]) for word in argv if word.startswith("ConnectTimeout="))
@@ -843,7 +929,7 @@ def test_the_report_names_the_route(client):
     assert out["ssh_argv"][-2:] == ["--route", "platform"] == out["next_argv"][-2:]
 
 
-@pytest.mark.parametrize("answers, ends", [(0, "quick"), (255, "tailnet")])
+@pytest.mark.parametrize("answers, ends", [(0, "auto"), (255, "tailnet")])
 def test_the_tailnet_comes_after_both(client, monkeypatch, answers, ends):
     row = client.m.record(HANDLE)
     row["compute"]["routes"]["tailnet"] = {"ok": True}
@@ -853,7 +939,7 @@ def test_the_tailnet_comes_after_both(client, monkeypatch, answers, ends):
     monkeypatch.setattr(admission, "authority_check", lambda *a, **k: nullcontext())
     client.codes.append(answers)
     admission.connect(client.m, arguments())
-    assert [route for route, _ in client.ran] == ["quick", ends]
+    assert [route for route, _ in client.ran] == ["auto", ends]
 
 
 @pytest.mark.parametrize("word", ["portal_missing: HTTP 404", "portal_refused: HTTP 403", "missing_package"])
@@ -872,7 +958,7 @@ def test_an_enrolled_guest_goes_on_whatever_the_portal_said(client, monkeypatch,
 
     monkeypatch.setattr(session, "ssh", ssh)
     assert admission.connect(client.m, arguments()) == (None, 0)
-    assert ran == ["quick", "tailnet"] and "proof" in client.record()
+    assert ran == ["auto", "tailnet"] and "proof" in client.record()
 
 
 def test_status_and_ls_show_this_way_like_the_others(dialer):
@@ -884,7 +970,7 @@ def test_status_and_ls_show_this_way_like_the_others(dialer):
         return reports[0]["routes"]["platform"]
 
     assert shown() == {"ok": None, "reason": "on_demand"}
-    dialer.instead()
+    dialer.fails()
     assert shown() == {**dialer.member()["platform"], "ok": False, "reason": "platform_unreachable"}
     dialer.fault = None
     platform.dialed(dialer.m, HANDLE, dialer.row, time.monotonic() + 100)
@@ -894,7 +980,7 @@ def test_status_and_ls_show_this_way_like_the_others(dialer):
 def test_a_note_beside_a_running_admission_is_kept(dialer):
     """The holder of the work lock has an older copy of the record, and stores it later."""
     held = dialer.m.record(HANDLE)
-    dialer.instead()
+    dialer.fails()
     held["compute"]["machine"] = {"at": 1}
     dialer.m._store(HANDLE, held)
     assert dialer.member()["platform"]["ok"] is False and dialer.member()["machine"] == {"at": 1}
@@ -911,8 +997,7 @@ def test_the_command_line_and_the_stanza_name_the_way(tmp_path):
     assert compute_dial.recognize(["compute", "known-host", "dev", "--route", "platform"]) is None
     assert " compute proxy --route platform %n" in session.ssh_config(tmp_path, "platform")
     assert " compute proxy --route portal %n" in session.ssh_config(tmp_path, "portal")
-    assert " compute proxy --route quick %n" in session.ssh_config(tmp_path)
-    assert compute_dial.recognize([*plain, "--route", "quick"]).route == "quick"
+    assert " compute proxy %n" in session.ssh_config(tmp_path)
 
 
 # --- an admission without the portal --------------------------------------------------------------------------------

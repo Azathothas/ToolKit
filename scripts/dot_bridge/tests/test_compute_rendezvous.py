@@ -37,7 +37,7 @@ def private_state(tmp_path, monkeypatch):
 
 
 def test_stock_selection_and_explicit_portal(tmp_path):
-    assert "compute proxy --route quick %n" in session.ssh_config(tmp_path)
+    assert "compute proxy %n" in session.ssh_config(tmp_path)
     (tmp_path / "config.toml").write_text('[dot_bridge.compute]\nbulk_route="rendezvous"\n')
     assert "compute proxy --route rendezvous %n" in session.ssh_config(tmp_path)
     assert "compute proxy --route portal %n" in session.ssh_config(tmp_path, "portal")

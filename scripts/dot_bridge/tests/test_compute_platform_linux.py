@@ -208,7 +208,7 @@ def test_a_killed_login_leaves_nothing_behind(lab):
         client.kill()
 
 
-# --- one login or command: both routes ------------------------------------------------------------------------------
+# --- the portal first, this route beside it ---------------------------------------------------------------------------
 
 
 BUSY = b"HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\n\r\n"
@@ -242,25 +242,57 @@ def working_portal(lab, places=1000):
     return Peer(relay, answer=lambda peer, headers: None if free.acquire(blocking=False) else BUSY)
 
 
-@pytest.mark.parametrize("tunnel, portals", [("works", 0), ("404", 1), ("silent", 1)])
-def test_a_single_login_works_whatever_the_tunnel_does(lab, monkeypatch, tunnel, portals):
-    if tunnel != "works":
-        monkeypatch.setenv("STANDIN_SAYS", tunnel)
+def timed(lab, port):
+    begun = time.monotonic()
+    done = login(lab, "id -un", port=port)
+    assert (done.returncode, done.stdout) == (0, b"agent\n"), done.stderr
+    return done.stderr, time.monotonic() - begun
+
+
+def counted(lab):
+    return len(lab.tunnels()) if (lab.folder / "tunnel.jsonl").is_file() else 0
+
+
+def test_a_login_leaves_a_portal_that_works_alone(lab):
     portal = working_portal(lab)
     try:
-        begun = time.monotonic()
-        done = login(lab, "id -un", port=portal.port, route=("--route", "quick"))
-        took = time.monotonic() - begun
+        assert timed(lab, portal.port)[0] == b"" and len(portal.upgrades) == 1 and counted(lab) == 0
     finally:
         portal.close()
-    assert (done.returncode, done.stdout, done.stderr) == (0, b"agent\n", b"") and len(portal.upgrades) == portals
-    assert len(lab.tunnels()) == 1 and (tunnel != "silent" or 3 <= took < 18), took
 
 
-@pytest.mark.parametrize("route", ["quick", "auto"])
+def test_a_login_gets_past_a_portal_that_never_answers(lab, monkeypatch):
+    portal = working_portal(lab)
+    portal.answer = lambda peer, headers: portal.stop.wait(60) and BAD_GATEWAY
+    try:
+        said, took = timed(lab, portal.port)
+        assert b"the portal failed (portal_slow). Using the platform route." in said and 3 <= took < 14, took
+        said, took = timed(lab, portal.port)  # The next one does not wait for it again.
+        assert said == b"" and took < 14 and (counted(lab), len(portal.upgrades)) in ((2, 1), (2, 2))
+    finally:
+        portal.close()
+    # The portal works again, and now the tunnel is silent.
+    monkeypatch.setenv("STANDIN_SAYS", "silent")
+    portal = working_portal(lab)
+    try:
+        said, took = timed(lab, portal.port)
+        assert said == b"" and 3 <= took < 14 and (counted(lab), len(portal.upgrades)) == (3, 1), took
+        assert timed(lab, portal.port)[0] == b"" and (counted(lab), len(portal.upgrades)) == (3, 2)
+    finally:
+        portal.close()
+
+
+def test_a_login_past_a_full_relay_says_nothing(lab):
+    portal = working_portal(lab, 0)
+    try:
+        assert timed(lab, portal.port)[0] == b"" and counted(lab) == 1 and portal.upgrades
+    finally:
+        portal.close()
+
+
 @pytest.mark.parametrize("portal", ["4 places", "down"])
 @pytest.mark.parametrize("count", LOGINS)
-def test_many_logins_at_the_same_moment_all_get_through(lab, monkeypatch, count, portal, route):
+def test_many_logins_at_the_same_moment_all_get_through(lab, monkeypatch, count, portal):
     """The platform's server has OpenSSH's own limit here, as on a machine: it drops logins from 10 unfinished ones."""
     monkeypatch.setenv("STANDIN_DELAY", "2")
     monkeypatch.setenv("PEER_PROOF_S", "2")
@@ -270,7 +302,7 @@ def test_many_logins_at_the_same_moment_all_get_through(lab, monkeypatch, count,
     results = [None] * count
 
     def one(n):
-        results[n] = login(lab, f"echo {n}", port=peer.port, route=("--route", route))
+        results[n] = login(lab, f"echo {n}", port=peer.port)
 
     threads = [threading.Thread(target=one, args=(n,)) for n in range(count)]
     begun = time.monotonic()
@@ -282,11 +314,8 @@ def test_many_logins_at_the_same_moment_all_get_through(lab, monkeypatch, count,
     finally:
         peer.close()
     failed = [done.stderr[-300:] for n, done in enumerate(results) if done.stdout != f"{n}\n".encode()]
-    tunnels = len(lab.tunnels()) if (lab.folder / "tunnel.jsonl").is_file() else 0
-    print(
-        f"{count} logins, portal {portal}, {route}: {count - len(failed)} through in {time.monotonic() - begun:.1f} s"
-    )
-    print(f"{tunnels} tunnels, {len(peer.upgrades)} portal connections")
+    print(f"{count} logins, portal {portal}: {count - len(failed)} through in {time.monotonic() - begun:.1f} s")
+    print(f"{counted(lab)} tunnels, {len(peer.upgrades)} portal connections")
     assert not failed, "\n".join([f"{len(failed)} of {count} were lost", *(text.decode() for text in failed)])
 
 

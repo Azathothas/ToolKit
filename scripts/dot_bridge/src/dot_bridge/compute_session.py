@@ -745,7 +745,7 @@ BULK_CONNECT_SECONDS = 2 * SETUP_SECONDS + 120 + 60
 # and says why.
 CONNECT_SECONDS = {
     "rendezvous": BULK_CONNECT_SECONDS,
-    **dict.fromkeys(("auto", "quick", "platform"), SETUP_SECONDS + 30),
+    **dict.fromkeys(("auto", "platform"), SETUP_SECONDS + 30),
 }
 
 
@@ -889,33 +889,12 @@ def open_portal(connect_once, deadline):
         delay = min(8, delay * 2)
 
 
-def open_beside(connect_once, deadline, instead, slow=None):
-    """The portal first. If it stays away for some seconds, the platform route, and after that the portal again.
-    `slow` is the failure of a first try that needs no second one: it took this long, or the portal failed a moment
-    ago, too."""
-    from .compute_errors import Outcome, classify_failure
-
-    try:
-        if slow is not None:
-            raise slow
-        return open_portal(connect_once, min(deadline, time.monotonic() + compute_platform.AFTER_PORTAL_S))
-    except Exception as exc:
-        try:
-            return instead(exc)
-        except Exception as again:
-            if classify_failure(again, scope="portal") != Outcome.TRANSIENT:
-                raise
-    return open_portal(connect_once, deadline)
-
-
 JUST_PROVEN_S = 15
 
 
-def dial(manager, worker, row, connect, deadline, caller_ticket, instead=None):
+def dial(manager, worker, row, connect, deadline, caller_ticket):
     """Open the portal. If that fails, a login on a proof of the last minutes asks what became of the machine, and
-    the relay of a guest starts again. A failed dial is never a proof that the lease works.
-
-    `instead(exc)` opens another route after the portal failed with `exc`, or raises `exc` again."""
+    the relay of a guest starts again. A failed dial is never a proof that the lease works."""
     from .compute_admission import LeaseRowChanged, proof_age, prove, standing_proof, ticket_entry
     from .compute_errors import Outcome, classify_failure
     from .upstream import request_deadline
@@ -925,27 +904,27 @@ def dial(manager, worker, row, connect, deadline, caller_ticket, instead=None):
     if entry and entry["kind"] != "session":
         return open_portal(connect, deadline)
     standing = standing_proof(member, worker)
-    begun, slow = time.monotonic(), None
     try:
         return connect()
     except Exception as exc:
-        if time.monotonic() - begun >= compute_platform.AFTER_PORTAL_S or compute_platform.helped(member):
-            slow = exc
         no_machine = "guest_options" in member and http_status(exc) in (502, 503, 504)
         final = classify_failure(exc, scope="portal") != Outcome.TRANSIENT
         # The machine can have stopped right after the last proof, so a refusal always asks for a new one.
         asks = standing and (final or proof_age(member) > JUST_PROVEN_S)
         if final and not asks:
-            if instead is None:
-                raise
-            return instead(exc)
+            raise
     with request_deadline(deadline):
         if asks:
-            with suppress(LeaseRowChanged):  # Another login repaired it meanwhile, or the next dial says what it is.
+            try:
                 prove(manager, worker, row, renews=False)  # Raises what a proof before the dial had raised.
+            except LeaseRowChanged:
+                pass  # Another login repaired it meanwhile, or the next dial says what it is.
+            except Exception as exc:
+                exc.from_the_proof = True  # So it is about the machine and not about the portal.
+                raise
         if no_machine:
             reopen_portal(manager, worker)
-    return open_beside(connect, deadline, instead, slow) if instead else open_portal(connect, deadline)
+    return open_portal(connect, deadline)
 
 
 REOPEN_WAIT_S = 20
@@ -983,8 +962,7 @@ def reopen_portal(manager, worker):
 def proxy(manager, host, route="auto", *, host_plane=False):
     """Body of `compute proxy HOST`: bridge this process's stdio to the lease's SSH server.
 
-    `auto`, for a connection that lasts: the portal, and the platform route if the portal fails. `quick`, for one login
-    or command: the platform route, and the portal if that one fails or is slow."""
+    `auto` starts with the portal, and the platform route goes on beside it if the portal is slow or fails."""
     from contextlib import nullcontext
 
     from . import compute_switch
@@ -1018,7 +996,7 @@ def proxy(manager, host, route="auto", *, host_plane=False):
             return proxy(manager, host)
         with warnings:
             return compute_rendezvous.serve(record, manager.home, worker)
-    require(route in ("auto", "quick", "portal", compute_platform.ROUTE), "Unknown proxy transport.")
+    require(route in ("auto", "portal", compute_platform.ROUTE), "Unknown proxy transport.")
     # A pass that certifies one route, or copies over it, never gets another one.
     scoped = (ticket_entry(row["compute"], caller_ticket) or {}).get("kind") not in (None, "session")
     if host_plane or scoped and route != compute_platform.ROUTE:
@@ -1026,10 +1004,10 @@ def proxy(manager, host, route="auto", *, host_plane=False):
     if not scoped:
         compute_switch.refuse(manager.home)
     info = row["compute"].get("ssh") or {}
-    if route in ("auto", "quick") and not info.get("origin") and compute_platform.certified_alone(row["compute"]):
+    if route == "auto" and not info.get("origin") and compute_platform.certified_alone(row["compute"]):
         route = compute_platform.ROUTE  # The service listed no portal for this machine.
 
-    def over_portal(check=lambda: None, instead=None):
+    def over_portal(check=lambda: None, stumbled=lambda exc: None):
         if not isinstance(info.get("origin"), str):
             raise not_admitted(manager, worker, row["compute"], "Lease portal is not started.")
         require(not host_plane or row["compute"].get("host_ssh"), "Container plane has no certified listener.")
@@ -1039,22 +1017,25 @@ def proxy(manager, host, route="auto", *, host_plane=False):
 
         def connect():
             check()
-            return compute_transport.portal_socket(manager.asb, info["origin"], token, **options)
+            try:
+                return compute_transport.portal_socket(manager.asb, info["origin"], token, **options)
+            except Exception as exc:
+                stumbled(exc)
+                raise
 
         if host_plane:
             return open_portal(connect, deadline)
-        return dial(manager, worker, row, connect, deadline, caller_ticket, instead)
+        return dial(manager, worker, row, connect, deadline, caller_ticket)
 
     around = manager, worker, row, deadline
     try:
-        if route == "quick":
-            ws = compute_platform.quick(*around, over_portal)
+        if route == "auto":
+            ws = compute_platform.race(*around, over_portal)
         elif route == compute_platform.ROUTE:
             connect = functools.partial(compute_platform.dialed, *around)
             ws = dial(manager, worker, row, connect, deadline, caller_ticket)
         else:
-            instead = functools.partial(compute_platform.instead, *around) if route == "auto" else None
-            ws = over_portal(instead=instead)
+            ws = over_portal()
     except Exception as exc:
         from .compute_admission import AdmissionEvidence, LeaseRowChanged
         from .compute_errors import Outcome, classify_failure
@@ -1135,8 +1116,6 @@ def ssh_config(home, route="auto"):
     proxy = [*base, "compute", "proxy"]
     if route in ("portal", compute_platform.ROUTE) or selected(home, route) == "rendezvous":
         proxy.extend(["--route", selected(home, route)])
-    else:
-        proxy.extend(["--route", "quick"])
     keys = (home.resolve() / ".dot_bridge" / "compute-ssh").as_posix()
     return "\n".join(
         [
@@ -1213,7 +1192,7 @@ def ssh(manager, worker, row, route, command, *, tty=False, identity=None, host_
 
 def ssh_invocation(manager, worker, row, route, command, *, tty=False, identity=None, host_plane=False, forwards=()):
     """The OpenSSH argv and environment (None: inherit) for one compute session."""
-    unlisted = ("auto", "quick", "rendezvous", compute_platform.ROUTE)
+    unlisted = ("auto", "rendezvous", compute_platform.ROUTE)
     require(route in unlisted or route in compute_transport.ROUTES, "Unverified compute SSH route.")
     enrolled = route == "tailnet" and row["compute"].get("guest_node", {}).get("node_sha")
     if route not in unlisted and route not in compute_transport.ENABLED and not enrolled:
@@ -1231,7 +1210,7 @@ def ssh_invocation(manager, worker, row, route, command, *, tty=False, identity=
     host = worker + SUFFIX
     base = dot_bridge_argv(manager.home)
     proxy = [*base, "compute", "proxy"]
-    if route != "auto":  # A named route is that one. `auto` and `quick` go on to another one if the first one fails.
+    if route != "auto":  # A named route is that one. `auto` uses the portal and the platform route.
         proxy.extend(["--route", route])
     if host_plane:
         require(route == "portal", "Container sessions require the owner portal.")
