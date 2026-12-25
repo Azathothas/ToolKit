@@ -50,17 +50,18 @@ def other_build(row):
     return isinstance(receipt, dict) and receipt.get("schema") != SCHEMA
 
 
-def require(condition, reason):
+def require(condition, reason, why=None):
+    """`why` names the reason for a program, for example one that passes by itself (compute_errors.PASSING)."""
     if not condition:
-        raise BridgeError(reason, code="environment_unverified")
+        raise BridgeError(reason, code="environment_unverified", details={"reason": why} if why else None)
 
 
 def field(data, name, default=None):
-    require(isinstance(data, dict), "Malformed draft receipt.")
+    require(isinstance(data, dict), "Malformed draft receipt.", "unreadable_answer")
     first, *parts = name.split("_")
     camel = first + "".join(word.title() for word in parts)
     value = data.get(name, data.get(camel, default))
-    require(camel not in data or data[camel] == value, "Conflicting draft receipt aliases.")
+    require(camel not in data or data[camel] == value, "Conflicting draft receipt aliases.", "unreadable_answer")
     return value
 
 
@@ -361,6 +362,8 @@ def proof(manager, worker, row, *, running=False):
             status.get("phase") == "running" and status.get("status") == "connected" and not status.get("failure"),
             "Compute draft is unavailable: the service reports the machine as "
             f"{status.get('phase') or 'unknown'}, connection {status.get('status') or 'unknown'}.",
+            # The platform stops a machine for minutes and starts it again. Only a deleted one never comes back.
+            "machine_deleted" if status.get("phase") == "deleted" else CONTAINER_STOPPED,
         )
     else:
         require(identity(status.get("phase")), "Missing original environment phase.")
@@ -400,7 +403,7 @@ def proof(manager, worker, row, *, running=False):
     for obj in (reply, live, info):
         check_binding(obj, config, env, draft)
     rev = field(info, "revision")
-    require(re.fullmatch("[0-9]{1,20}", str(rev)) and int(rev) < 2**64, "Invalid draft revision.")
+    require(re.fullmatch("[0-9]{1,20}", str(rev)) and int(rev) < 2**64, "Invalid draft revision.", "unreadable_answer")
     local(manager, worker, row, retiring=not running)
     return int(rev), status
 

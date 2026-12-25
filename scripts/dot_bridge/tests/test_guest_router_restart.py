@@ -118,8 +118,9 @@ def test_a_new_router_under_the_same_guest_is_the_same_machine(monkeypatch, seen
     if accepted:
         assert session.identity(None, row) is observed
     else:
-        with pytest.raises(BridgeError, match="router restarted"):
+        with pytest.raises(session.Restarted, match="The guest restarted") as said:
             session.identity(None, row)
+        assert session.failure(said.value)[::2] == ("lease_restarted", 75)
 
 
 @pytest.mark.parametrize("same_life", [True, False])

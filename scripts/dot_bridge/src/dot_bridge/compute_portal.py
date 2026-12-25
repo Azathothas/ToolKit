@@ -100,7 +100,9 @@ def host_key_pin(service, environment):
     require_no_platform_state(HOST_KEY_PATH)  # a read of the platform's published key, never its state dirs
     result = service.execute(environment, ["/bin/cat", HOST_KEY_PATH], cwd="/tmp", output_bytes_cap=4096)
     parts = result.get("stdout", "").strip().split()
-    if result.get("exit_code") != 0 or len(parts) < 2 or parts[0] != "ssh-ed25519":
+    if result.get("exit_code") != 0 or not parts:  # The platform writes it while a container starts.
+        raise ValidationError("Invalid portal SSH host key.", details={"reason": "platform_key_unreadable"})
+    if len(parts) < 2 or parts[0] != "ssh-ed25519":
         raise ValidationError("Invalid portal SSH host key.")
     try:
         key = base64.b64decode(parts[1], validate=True)

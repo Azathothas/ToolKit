@@ -1,0 +1,276 @@
+"""Every reason that keeps `compute proxy` from the machine, with its exit code.
+
+75: the lease timer, the platform or a command that runs now ends it. 77 and 78: somebody has to do something. The
+reasons are read from the source, so a new one fails here until it is in the list."""
+
+import ast
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from dot_bridge import compute_admission as admission
+from dot_bridge import compute_errors, errors
+from dot_bridge import compute_lifecycle as lifecycle
+from dot_bridge import compute_session as session
+from dot_bridge.cloud_worker_env import CloudEnvConfigError
+from dot_bridge.compute_draft import OTHER_BUILD, DispatchAuthorityChanged, LeaseRowChanged
+
+SOURCE = Path(session.__file__).parent
+# The functions between the start of a login and its connection.
+WHERE = {
+    "auth.py": "load_auth_file _credentials",
+    "cloud_worker_env.py": "guest_manifest",
+    "compute_admission.py": "_authorize authorize lease_busy replaced_error live_proof commit_read apply enough_time "
+    "current_observation for_session",
+    "compute_draft.py": "context check_row local check_dispatch identities check_binding field proof "
+    "environment_status verify_publication lease_manifest",
+    "compute_guest.py": "execute control seen direct",
+    "compute_keys.py": "directory read_pins fingerprint",
+    "compute_lifecycle.py": "grant_deadline timestamp",
+    "compute_machine.py": "observe listener_ended",
+    "compute_portal.py": "host_key_pin session_cookie",
+    "compute_session.py": "handle_of resolve_handle guest_aliases shell read_identity identity same_machine origin "
+    "portal_token proxy dial known_host",
+    "env_access.py": "_verified_computers",
+}
+PASSES = {
+    "lease_restarted": """
+        The machine restarted and its portal is not open again yet. The lease timer admits it again.
+        The machine restarted. Its environment, host key and workspace are unchanged; its programs ended. *
+        The guest restarted. Its name, machine id and host key are unchanged; its programs ended. *
+        The lease's SSH server ended. *""",
+    "lease_busy": "*",
+    "environment_unverified": """
+        Compute lease changed.
+        Compute generation changed.
+        Compute admission changed.
+        Compute lease changed during observation.""",
+    "cloud_env_busy": "The UML guest is busy and did not answer in time. *",
+    "guest_unavailable": "Guest kit operation failed. *",
+    "container_stopped": "Compute draft is unavailable: the service reports the machine as *",
+    "lease_starting": "Compute lease is unavailable.",
+    "renewal_due": "Lease is nearing expiry*",
+    "check_unfinished": """
+        Lease guest operation refused.
+        Snapshot executable or manifest verification failed.*""",
+    "portal_unavailable": """
+        Incomplete portal inventory.
+        Expected one lease HTTP portal.""",
+    "inventory_ambiguous": "Computer inventory is ambiguous. *",
+    "platform_key_unreadable": "Invalid portal SSH host key.",
+    "sign_in_unreadable": "Could not read *",
+    "unreadable_answer": """
+        Malformed draft receipt.
+        Conflicting draft receipt aliases.
+        Invalid draft revision.
+        Invalid service lease deadline.
+        Invalid guest kit response.
+        Invalid guest identity.
+        Guest listener unverified.""",
+}
+NEEDS_SOMEBODY = {
+    "environment_replaced": """
+        The lease machine or its SSH daemon was replaced.
+        The UML guest identity changed.
+        The UML guest tailnet identity changed.""",
+    "lease_ended": """
+        Compute lease is unavailable.
+        The lease has ended and is being retired.""",
+    "machine_deleted": "Compute draft is unavailable: the service reports the machine as *",
+    "lease_ending": "Lease is nearing expiry*",
+    "guest_kit_changed": "Guest kit operation failed. *",
+    "guest_capacity_changed": "Recorded guest CPU, memory or task affinity changed. *",
+    "cloud_env_config_error": """
+        Snapshot executable or manifest verification failed.*
+        Invalid operator manifest digest.""",
+    "auth_error": """
+        No ChatGPT login in *
+        Invalid auth.json format in *
+        No ChatGPT access_token in *
+        No account_id found in *""",
+    "validation_error": """
+        Invalid portal SSH host key.
+        Invalid Ed25519 host key.
+        Invalid portal SSH public key encoding.
+        Invalid owner portal origin.
+        Missing portal bearer.""",
+    "environment_unverified": """
+        Portal SSH host key changed.
+        Portal changed.
+        Expected a private owner portal.
+        Lease SSH listener isolation is unverified.
+        Compute profile changed.
+        Unverified compute principal.
+        Conflicting compute account.
+        Compute lease principal, generation or reservation changed.
+        Compute reservation changed.
+        Invalid compute lease.
+        Invalid compute create request.
+        Incomplete or threaded compute create response.
+        Create response differs from lease identities.
+        Conflicting draft identity.
+        Invalid compute publication.
+        Compute publication is unfinished.
+        Stale or foreign compute publication. Verify the exact configuration.
+        Stale or foreign compute publication.
+        Missing bound install script.
+        Draft owner, config or version changed.
+        The current config points to a replacement draft.
+        Draft matches an account computer.
+        Draft allocation changed.
+        Lease changed.
+        Lease configuration changed.
+        Invalid or ambiguous compute alias.
+        Ambiguous guest name.
+        Invalid portal token.
+        Local SSH pin differs from lease.
+        Invalid lease host key.
+        Invalid lease Ed25519 key.
+        Invalid known_hosts size.
+        Invalid host alias.
+        Invalid compute handle.
+        Only the current layout is created.
+        Cannot secure the lease identity directory.
+        Invalid guest operation.
+        No container route.
+        Unknown proxy transport.
+        Container plane has no certified listener.
+        No verified export portal.
+        Host session ticket expired or was revoked.
+        Host listener changed.
+        Host lease changed.""",
+}
+THIS_PC = {
+    "no_active_record": """
+        Unknown guest name.
+        No lease of this profile is named *""",
+    "invalid_input": "Invalid compute host.",
+    OTHER_BUILD: "Another build of dot_bridge created this lease, *",
+}
+# These do not come from here: only a retirement reads a phase that is missing, or waits for a clean-up.
+ELSEWHERE = {
+    "Missing original environment phase.",
+    "The configuration still references the original guest draft.",
+    "{}",
+}
+
+
+def written(node):
+    if isinstance(node, ast.Constant):
+        return str(node.value)
+    if isinstance(node, ast.JoinedStr):
+        return "".join(map(written, node.values))
+    if isinstance(node, ast.BinOp):
+        return written(node.left) + written(node.right)
+    return "{}"
+
+
+def words(node):
+    """The reasons that this expression can be."""
+    if isinstance(node, ast.IfExp):
+        return words(node.body) + words(node.orelse)
+    if isinstance(node, ast.Dict):
+        found = [value for key, value in zip(node.keys, node.values, strict=True) if written(key) == "reason"]
+        return words(found[0]) if found else [None]
+    if isinstance(node, ast.Name):
+        for module in (compute_errors, admission, session, lifecycle):
+            if isinstance(value := getattr(module, node.id, None), str):
+                return [value]
+        from dot_bridge import compute_draft
+
+        return [getattr(compute_draft, node.id)]
+    return [node.value] if isinstance(node, ast.Constant) else [None]
+
+
+KINDS = {
+    **{name: getattr(errors, name) for name in ("BridgeError", "ValidationError", "AuthError")},
+    **{"CloudEnvConfigError": CloudEnvConfigError, "ConfirmedRefusal": compute_errors.ConfirmedRefusal},
+    **{"LeaseRowChanged": LeaseRowChanged, "AdmissionChanged": admission.AdmissionChanged},
+    **{"Replaced": session.Replaced, "Restarted": session.Restarted, "require": errors.BridgeError},
+    "DispatchAuthorityChanged": DispatchAuthorityChanged,
+}
+
+
+def raised():
+    for file, names in WHERE.items():
+        if not (SOURCE / file).is_file():
+            continue
+        for function in ast.walk(ast.parse((SOURCE / file).read_text(encoding="utf8"))):
+            if not isinstance(function, ast.FunctionDef) or function.name not in names.split():
+                continue
+            for node in ast.walk(function):
+                if not isinstance(node, ast.Call):
+                    continue
+                name = getattr(node.func, "id", getattr(node.func, "attr", ""))
+                if name != "require" and not name.endswith(
+                    ("Error", "Refusal", "Replaced", "Restarted", "Changed", "Ended")
+                ):
+                    continue
+                if name in ("TimeoutError", "OSError"):
+                    continue
+                options = {keyword.arg: keyword.value for keyword in node.keywords}
+                text = written(node.args[1] if name == "require" else node.args[0]) if node.args else "{}"
+                code = options.get("code")
+                code = "environment_unverified" if name == "require" else words(code)[0] if code else None
+                why = node.args[2] if name == "require" and len(node.args) > 2 else options.get("details")
+                for reason in words(why) if why else [None]:
+                    yield pytest.param(name, text, code, reason, id=f"{function.name}: {text[:50]} [{reason or ''}]")
+
+
+def listed(text, word):
+    found = set()
+    for table, ending in ((PASSES, 75), (NEEDS_SOMEBODY, 77), (THIS_PC, 78)):
+        for line in table.get(word, "").splitlines():
+            line = line.strip()
+            if line and (line == text or line.endswith("*") and text.startswith(line[:-1])):
+                found.add(ending)
+    assert len(found) <= 1, "listed twice"
+    return found.pop() if found else None
+
+
+@pytest.mark.parametrize("kind, text, code, reason", list(raised()))
+def test_each_reason_says_whether_another_try_can_help(kind, text, code, reason):
+    if text in ELSEWHERE:
+        pytest.skip("not met by a login")
+    if text.startswith("Portal session refused"):
+        pytest.skip("its HTTP status decides (test_compute_proxy_contract)")
+    kind = KINDS.get(kind, errors.BridgeError)
+    exc = kind(text, **({"code": code} if code else {}), details={"reason": reason} if reason else None)
+    word, _, ending = session.failure(exc)
+    expected = listed(text, word)
+    assert expected is not None, f"{word}: {text!r} is in no list. Who ends this state: the timer, or a person?"
+    assert ending == expected
+    assert ("Try again." in session.failure_line("proxy", exc)) == (ending == 75)
+
+
+def member(**changed):
+    checks = {"R1": {"ok": True}, "R2": {"ok": False, "reason": "route_unverified"}}
+    return {"admission": "incomplete", "admitted_at": 1.0, "checks": checks, **changed}
+
+
+@pytest.mark.parametrize(
+    "state, work, word, ending",
+    [
+        # The timer admits it again: a guest that rebooted, a container that restarted, a pass that waits for its end.
+        (member(admission="certifying", guest_repair_pending=True), None, "lease_restarted", 75),
+        (member(admission="certifying", restart={"at": 1.0}), None, "lease_restarted", 75),
+        (member(admission="incomplete", restart={"at": 1.0, "incomplete": 3}), None, "lease_restarted", 75),
+        (member(admission="certifying", recovery_certifying=True), None, "lease_restarted", 75),
+        # `compute up` runs now.
+        (member(admission="certifying", admitted_at=None), lifecycle.ADMISSION_WORK, "admission_running", 75),
+        # Nobody works on these.
+        (member(admission="certifying", admitted_at=None), None, "admission_incomplete", 77),
+        (member(admission="certifying", admitted_at=None), lifecycle.CHECK_WORK, "admission_incomplete", 77),
+        (member(), None, "admission_incomplete", 77),
+        (member(guest_stopped=True, restart={"at": 1.0}), None, "guest_stopped", 77),
+        (member(guest_stopped=True, guest_repair_pending=True), lifecycle.CHECK_WORK, "guest_stopped", 77),
+    ],
+)
+def test_a_lease_that_is_not_admitted_says_who_ends_that(state, work, word, ending):
+    since = {"action": work, "since": 1.0, "pid": 7} if work else None
+    manager = SimpleNamespace(work_holder=lambda worker: since)
+    exc = admission.not_admitted(manager, "env-x", state)
+    assert session.failure(exc)[::2] == (word, ending)
+    again = "incomplete" in state.get("restart", {})
+    assert ("Not passed: R2." in str(exc)) == (word == "admission_incomplete" or again)

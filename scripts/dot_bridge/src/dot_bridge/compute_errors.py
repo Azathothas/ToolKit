@@ -65,6 +65,30 @@ def stderr_detail(raw, *, bake=False, limit=400):
 NO_ACTIVE_RECORD = "no_active_record"
 
 
+# Reasons (details["reason"]) that end without the user: the lease timer, the platform or a command that runs now ends
+# them. `compute proxy` says 75 for these. Every other refusal of ours is one that somebody has to look at.
+PASSING = frozenset(
+    {
+        "admission_running",
+        "check_unfinished",
+        "container_stopped",
+        "guest_unavailable",
+        "inventory_ambiguous",
+        "lease_starting",
+        "platform_key_unreadable",
+        "portal_unavailable",
+        "renewal_due",
+        "sign_in_unreadable",
+        "unreadable_answer",
+    }
+)
+
+
+def reason_of(exc):
+    reason = (getattr(exc, "details", None) or {}).get("reason")
+    return reason if isinstance(reason, str) else None
+
+
 class Outcome(Enum):
     REFUSED = "definitive_refusal"
     TRANSIENT = "transient"

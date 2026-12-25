@@ -20,7 +20,7 @@ from dot_bridge import compute_portal
 from dot_bridge import compute_session as session
 from dot_bridge import compute_transport as transport
 from dot_bridge.compute_socket import Unreachable
-from dot_bridge.errors import BridgeError, ValidationError
+from dot_bridge.errors import AuthError, BridgeError, ValidationError
 
 ORIGIN = "https://lease.chatgpt.site"
 
@@ -243,6 +243,31 @@ def test_a_failed_dial_makes_the_proof_no_younger(restarting, monkeypatch):
     assert session.run_proxy(restarting.m, HANDLE) == 75
     member = restarting.m.record(HANDLE)["compute"]
     assert member["proof"] == before and member["relay_due"] is True
+
+
+def test_a_guest_that_the_user_stopped_is_not_proven_at_every_visit(restarting, monkeypatch):
+    row = restarting.m.record(HANDLE)
+    row["compute"].update(relay_due=True, guest_stopped=True)
+    restarting.m._store(HANDLE, row)
+    live = Mock(side_effect=admission.live_proof)
+    monkeypatch.setattr(admission, "live_proof", live)
+    for _ in range(3):
+        restarting.now += 30
+        restarting.timer()
+    assert live.call_count == 0
+    restarting.now += 40  # Its proof is 120 s old now, as with every lease.
+    restarting.timer()
+    assert live.call_count == 1 and restarting.starts == 0
+
+
+def test_the_first_refusal_of_the_service_has_its_own_reason(lease, dialed, capsys):  # noqa: F811
+    """The proof after the failed dial had recorded it, and a second record of it hid the reason."""
+    proven(lease, 100)
+    dialed.portal.side_effect = refusal(401)
+    dialed.live.side_effect = AuthError("Sign in again.", code="reauth_required")
+    for _ in range(2):
+        assert session.run_proxy(lease.m, HANDLE) == 77
+        assert "compute proxy: reauth_required: Sign in again. " in capsys.readouterr().err
 
 
 def test_known_host_accepts_the_proof_that_its_proxy_used(lease, dialed):  # noqa: F811

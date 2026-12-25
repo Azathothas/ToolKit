@@ -71,6 +71,8 @@ PREVIOUS_KIT = {
 
 # The kit's exit status when a guest step timed out while the guest was saturated (EX_TEMPFAIL, CMP-40).
 GUEST_BUSY_EXIT = 75
+# VERIFY: the staged kit is not one of ours. Only an admission puts it back.
+KIT_CHANGED_EXIT = 76
 
 
 def route_option():
@@ -129,9 +131,14 @@ def execute(manager, row, argv, timeout, **kwargs):
             details={"reason": "guest_busy", "retry_after_s": 30},
         )
     if status != 0:
-        # The kit reports its stage, program, exit status and a scrubbed stderr tail (CMP-17).
+        # The kit reports its stage, program, exit status and a scrubbed stderr tail (CMP-17). The timer starts a guest
+        # that does not run or answer, and asks again after any other failure.
         detail = stderr_detail(reply.get("stderr"), limit=800)
-        require(False, "Guest kit operation failed. " + (detail or "Check the private installer log."))
+        require(
+            False,
+            "Guest kit operation failed. " + (detail or "Check the private installer log."),
+            "guest_kit_changed" if status == KIT_CHANGED_EXIT else "guest_unavailable",
+        )
     return reply["stdout"].strip()
 
 
@@ -238,13 +245,17 @@ VERIFY = """
 import hashlib,json,os,stat,sys
 from pathlib import Path
 root = Path("/workspace") / sys.argv[1] / "kit"
-if root != root.resolve(strict=True): raise ValueError("unexpected kit directory")
-for name,digest in json.loads(sys.argv[2]).items():
-    path=root/name
-    info=path.lstat()
-    if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o022 or info.st_uid != os.getuid():
-        raise ValueError("invalid guest kit file")
-    if hashlib.sha256(path.read_bytes()).hexdigest() not in digest: raise ValueError("guest kit changed")
+def refuse(why):
+    print(why,file=sys.stderr); sys.exit(76)
+try:
+    if root != root.resolve(strict=True): refuse("unexpected kit directory")
+    for name,digest in json.loads(sys.argv[2]).items():
+        path=root/name
+        info=path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o022 or info.st_uid != os.getuid():
+            refuse("invalid guest kit file")
+        if hashlib.sha256(path.read_bytes()).hexdigest() not in digest: refuse("guest kit changed")
+except FileNotFoundError: refuse("FileNotFoundError: guest kit file missing")
 import runpy
 sys.argv=[str(root/"guest_up.py"),*sys.argv[3:],"--lease",sys.argv[1]]
 runpy.run_path(str(root/"guest_up.py"))["main"](receipt=True)
@@ -261,7 +272,7 @@ def control(manager, worker, row, action, *options, **environment):
     # A kit of an earlier build ignores a variable that it does not know. An unknown option would refuse the guest.
     extra = {"environment": environment} if environment else {}
     data = json.loads(execute(manager, row, argv, 2100 if action in {"up", "restart"} else 180, **extra))
-    require(isinstance(data, dict), "Invalid guest kit response.")
+    require(isinstance(data, dict), "Invalid guest kit response.", "unreadable_answer")
     local(manager, worker, row)
     if data.get("error") == "guest_capacity_changed":
         from .errors import BridgeError
@@ -298,7 +309,7 @@ def command(manager, args):
                 record_failure(manager, worker, row, ConfirmedRefusal("Guest listener is being stopped."))
                 member["guest_stopped"] = True
                 member["admission"] = "incomplete"
-                for key in ("routes", "checks"):
+                for key in ("routes", "checks", "relay_due"):
                     member.pop(key, None)
                 manager._store(worker, row)
 
@@ -400,6 +411,7 @@ def seen(manager, worker, row, action="ident", *options, **environment):
         re.fullmatch("[0-9a-f]{32}", observed["machine_id"])
         and re.fullmatch("[a-z0-9][a-z0-9-]{0,62}", observed["name"]),
         "Invalid guest identity.",
+        "unreadable_answer",
     )
     previous = row["compute"].get("uml_identity")
     if previous is not None and observed != previous:
@@ -411,6 +423,7 @@ def seen(manager, worker, row, action="ident", *options, **environment):
     require(
         data["port"] == 2022 and type(data["pid"]) is int and data["pid"] > 0 and re.fullmatch("[0-9]+", data["birth"]),
         "Guest listener unverified.",
+        "unreadable_answer",
     )
     node = row["compute"].get("guest_node") or {}
     if node.get("node_sha"):

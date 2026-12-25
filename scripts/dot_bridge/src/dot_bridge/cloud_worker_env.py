@@ -1361,7 +1361,11 @@ def guest_manifest(env, environment_id, *, expected=None, guest=False, relay_dig
         detail = _manifest_difference(result.get("stderr")) if expected is not None else ""
         if detail:
             detail += " Run `dot_bridge compute repair HANDLE` to see what it can restore."
-        raise CloudEnvConfigError("Snapshot executable or manifest verification failed." + detail)
+        unfinished = result.get("exit_code") is None  # The service ended the check, so it says nothing.
+        raise CloudEnvConfigError(
+            "Snapshot executable or manifest verification failed." + detail,
+            details={"reason": "check_unfinished"} if unfinished else None,
+        )
     return actual
 
 
