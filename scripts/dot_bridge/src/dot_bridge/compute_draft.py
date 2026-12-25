@@ -259,19 +259,22 @@ def reply_lost(row):
 
 def unconfirmed_text(row, worker):
     from .env_access import DRAFT_SETTLE_S
+    from .found_container import text
 
+    if found := text(row):
+        return "The service did not confirm the new container. " + found
     started = row.get("create_at", row.get("created", 0))
     return (
         "The service did not confirm the new container, so one may exist. "
         f"From {clock_text(started + DRAFT_SETTLE_S)} on, the lease timer or dot_bridge compute reap {worker} settles "
-        "it: a container that this start made is ended, and the name and the configuration are free again."
+        "it. A container that somebody else marked or uses is left alone."
     )
 
 
 def settle_lost_create(manager, worker, row):
     """The rule for every draft with a lost reply (Environments._reconcile_draft). Some minutes after the request the
-    configuration shows no draft, so none was made, or a draft from the time of this request. That one is taken over
-    only to end it: nobody has used it. Anything else stays open, and says until when."""
+    configuration shows no draft, or the marked one of another lease: then this start has none. A draft from the time of
+    this request that nobody has marked or used is taken over only to end it. Anything else stays open."""
     if not create_unconfirmed(row):
         return
     check_row(manager, worker, row)
@@ -556,6 +559,7 @@ def final_copy_open(manager, worker, row):
 def stop(manager, worker, row):
     from .compute_admission import authority_check
     from .env_access import lifecycle
+    from .found_container import confirm, text
 
     settle_lost_create(manager, worker, row)
     if undispatched(row):
@@ -578,7 +582,8 @@ def stop(manager, worker, row):
                 # no current or retiring entry may still name this handle.
                 require(not slot.owns(worker), "The original reservation is still held.")
                 manager._store(worker, None)
-        return {"worker": worker, "lifecycle": lifecycle(row["created"], "released", "draft")}
+        found = {"left_alone": text(row)} if row.get("create_look") else {}
+        return {"worker": worker, "lifecycle": lifecycle(row["created"], "released", "draft"), **found}
     guest = "guest_options" in row["compute"]
     replaced = bool(row["compute"].get("replaced"))
     # Why no final copy can be taken, if so. A machine that has ended has no files to read.
@@ -666,6 +671,7 @@ def stop(manager, worker, row):
     stopped = status["phase"] in PHASE_STOPPED
     if status["phase"] != "deleted" or (status.get("inferred") and rev is not None):
         if not row.get("discard_ack"):
+            confirm(manager, worker, row)
             # A retry reads the original config and the specific draft again before accepting a fresh revision.
             row["discard_revision"] = rev
             manager._store(worker, row)

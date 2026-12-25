@@ -1166,6 +1166,12 @@ def cleanup_report(row, worker=None, *, home=None):
         reason = "account_changed"
         action = "Restore the original account in this profile. Then run dot_bridge env gc."
         next_call = None
+    elif row.get("create_look") and not row.get("draft_id"):
+        from .found_container import text
+
+        reason = "create_unconfirmed"
+        action = text(row)
+        next_call = f"dot_bridge env gc --recheck {worker}" if worker else None
     elif row.get("identity_conflict"):
         action = "Onboarding identities conflict. Ask cloud support to check the original draft."
         next_call = None
@@ -1235,6 +1241,8 @@ def held_by(owner, lease):
     elif reply_lost(lease):
         due = clock_text(lease.get("create_at", lease.get("created", 0)) + DRAFT_SETTLE_S)
         state = f"a start that the service did not confirm, which the lease timer settles from {due} on"
+        if lease.get("create_look"):
+            state = "a start that the service did not confirm, whose configuration has a container that is left alone"
         command = f"dot_bridge compute reap {owner}"
     elif lease.get("state") == "cleanup_pending":
         state = "its retirement is not finished"
@@ -2022,6 +2030,10 @@ class Environments:
                             row["compute"]["portal_host_key"] = steady(
                                 "The first check of the machine", lambda: access(self, worker, row)
                             )
+                    elif row["mode"] == "draft":
+                        from .found_container import mark
+
+                        mark(self.service, row["environment_id"], worker)
                     if proxy:
                         from .tailnet_worker import install_proxy
 
@@ -2164,6 +2176,9 @@ class Environments:
             raise BridgeError("The observed draft changed. Check dot_bridge doctor.", code="environment_unverified")
         if row.get("discard_revision", revision) != revision:
             raise BridgeError("Draft revision changed.", code="environment_unverified")
+        from .found_container import confirm
+
+        confirm(self, worker, row)
         row["discard_revision"] = revision
         self._store(worker, row)
         try:
@@ -2210,8 +2225,29 @@ class Environments:
             # A failed secondary lookup cannot replace the original create failure.
             return
 
+    @staticmethod
+    def _made_by_this_request(cfg, row, candidate, started):
+        """The draft that was seen right after the request, or one whose own time lies within the request."""
+        from .cloud_worker_env import _field
+        from .fork_ledger import epoch_of
+        from .runtime_env import CLOCK_SKEW_MIN_SECONDS, server_clock_offset
+
+        if observed := row.get("observed_draft"):
+            return observed == candidate
+        created = epoch_of(_field(cfg["draft"], "created_at"))
+        # The end is missing if the server closed or was killed during the request.
+        latest = started + DRAFT_SETTLE_S
+        ended = epoch_of(row.get("create_ended_at", latest))
+        if created is None or ended is None or ended > latest:
+            return False
+        # The service has its own clock, and a smaller difference than this is not measured.
+        slack = 2 * CLOCK_SKEW_MIN_SECONDS
+        return started - slack <= created - server_clock_offset() <= ended + slack
+
     def _reconcile_draft(self, worker, row):
-        """After the grace period verify absence, or recover the exact draft observed during creation."""
+        """After the grace period verify absence, or recover the exact draft observed during creation.
+
+        A container that is there is looked into first. The time alone never ends one (found_container)."""
         from .cloud_worker_env import ConfigService, _field
 
         if row["mode"] != "draft" or any(row.get(k) for k in ("draft_id", "thread_id", "environment_id")):
@@ -2233,20 +2269,18 @@ class Environments:
         candidate = self._draft_identity(cfg, row)
         if not candidate or candidate["environment_id"] in known:
             return False
-        if observed := row.get("observed_draft"):
-            if observed != candidate:
-                return False
-        else:
-            # If immediate reads also failed, require a creation timestamp within this exact RPC.
-            from .fork_ledger import epoch_of
+        from .found_container import OTHER, OURS, UNPROVEN, UNUSED, examine
 
-            created = epoch_of(_field(cfg["draft"], "created_at"))
-            # The end is missing if the server closed or was killed during the request.
-            latest = started + DRAFT_SETTLE_S
-            ended = epoch_of(row.get("create_ended_at", latest))
-            if created is None or ended is None or not started <= created <= ended <= latest:
-                return False
-            row["observed_draft"] = candidate
+        found = examine(self, worker, row, candidate["environment_id"]) if candidate["environment_id"] else None
+        if found == OTHER:
+            return True  # A configuration holds one container, and it is not ours.
+        if found not in (OURS, UNUSED):
+            return False
+        if found == UNUSED and not self._made_by_this_request(cfg, row, candidate, started):
+            row["create_look"]["found"] = UNPROVEN
+            self._store(worker, row)
+            return False
+        row["observed_draft"] = candidate
         # Use the normal revision-checked discard and verified stop path. Keep this evidence on retry.
         row.update(draft_id=candidate["draft_id"], environment_id=candidate["environment_id"])
         if "compute" in row:

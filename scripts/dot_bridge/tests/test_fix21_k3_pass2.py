@@ -28,6 +28,10 @@ def leases(tmp_path):
     return env.Environments(tmp_path, FakeBackend(), Compute())
 
 
+# A found container is looked into before it is ended. This one is old, and nobody marked or used it.
+UNUSED = {"exit_code": 0, "stdout": json.dumps({"marks": [], "late": 0, "changed": 0, "age": 36_000.0}), "stderr": ""}
+
+
 def lost(leases, monkeypatch):
     real = leases.asb.unary
     draft = {"id": "owned", "environment_id": "draft-live", "revision": 17}
@@ -37,6 +41,8 @@ def lost(leases, monkeypatch):
             raise AsbRpcError("lost reply", status_code=504)
         if method.endswith("ReadConfig"):
             return {"config": ready_config(draft=dict(draft))}
+        if method.endswith("ExecuteCommand"):
+            return UNUSED
         return real(method, request, **kwargs)
 
     monkeypatch.setattr(leases.asb, "unary", rpc)
@@ -89,6 +95,8 @@ def test_late_draft_read_requires_creation_window(leases, monkeypatch):
             if not late:
                 raise AsbRpcError("inventory down", status_code=503)
             return {"config": ready_config(draft=dict(id="owned", environmentId="draft-live", createdAt=created))}
+        if method.endswith("ExecuteCommand"):
+            return UNUSED
         return real(method, request, **kwargs)
 
     monkeypatch.setattr(leases.asb, "unary", rpc)

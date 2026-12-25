@@ -1,8 +1,13 @@
 """The service made a container, or not, and its reply was lost. Nothing stays stuck, and nothing is made twice."""
 
+import json
+import os
+import subprocess
+import sys
 import time
 from datetime import UTC, datetime
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from test_compute_draft import HANDLE, lease  # noqa: F401
@@ -13,8 +18,10 @@ from dot_bridge import compute_draft as draft
 from dot_bridge import compute_lifecycle as lifecycle
 from dot_bridge import compute_maintenance as maintenance
 from dot_bridge import compute_session as session
+from dot_bridge import env_access, runtime_env
+from dot_bridge.cloud_worker_env import SHARE_PRIVATE
 from dot_bridge.env_access import DRAFT_SETTLE_S
-from dot_bridge.errors import BridgeError
+from dot_bridge.errors import AsbRpcError, BridgeError
 
 LOST = TimeoutError("the reply was lost")
 
@@ -37,6 +44,7 @@ def lost(start, lease, monkeypatch):  # noqa: F811
     start.later = lambda: clock.__setitem__(0, DRAFT_SETTLE_S + 60)
     start.lease = lease
     start.calls = lambda: [call.args[0] for call in start.service._call.call_args_list]
+    inside(start.m)
     return start
 
 
@@ -52,8 +60,238 @@ def made(lost, at, ident="draft", env="env-id"):
     }
 
 
+def inside(m, **facts):
+    """What the look into the container finds. Without facts: old, not marked and not used."""
+    seen = {"marks": [], "late": 0, "changed": 0, "age": 36_000.0, **facts}
+    m.service.execute = Mock(return_value={"exit_code": 0, "stdout": json.dumps(seen)})
+    return m.service.execute
+
+
 def gone_after_discard(lost, monkeypatch):
-    monkeypatch.setattr(lost.m, "_wait", lambda env, starting: {"phase": "deleted"})
+    monkeypatch.setattr(lost.m, "_wait", lambda env, starting, **options: {"phase": "deleted"})
+
+
+@pytest.fixture
+def plain(tmp_path, monkeypatch):
+    """`env start --draft` whose create request got no reply, with the same handles as `lost`."""
+    from test_w3_c import Compute, FakeBackend
+
+    m = env_access.Environments(tmp_path, FakeBackend(), Compute())
+    config, calls = {"is_owner": True, "share_settings": SHARE_PRIVATE}, []
+    real = m.asb.unary
+
+    def unary(method, request=None, **options):
+        calls.append(method.rsplit("/", 1)[1])
+        if method.endswith("CreateOnboardingDraft"):
+            raise LOST
+        if method.endswith("ReadConfig"):
+            return {"config": {"id": request["environment_config_id"], **config}}
+        if method.endswith("ReadOnboardingDraft"):
+            if "draft" not in config:
+                raise AsbRpcError("gone", rpc_code="NOT_FOUND", status_code=404)
+            return {"config": {"id": request["environment_config_id"], **config}}
+        if method.endswith("DiscardOnboardingDraft"):
+            config.pop("draft")
+            return {}
+        return real(method, request, **options)
+
+    monkeypatch.setattr(m.asb, "unary", unary)
+    with pytest.raises(TimeoutError):
+        m.start(draft=True)
+    ((worker, row),) = m.records().items()
+    m.service.status = lambda env, **options: {"phase": "running" if "draft" in config else "deleted"}
+    inside(m)
+
+    def made(at):
+        created = datetime.fromtimestamp(at, UTC).isoformat()
+        config["draft"] = {"id": "draft", "environment_id": "env-id", "revision": "1", "created_at": created}
+
+    def later(seconds):
+        rows = m.records()
+        for key in ("create_at", "created", "create_ended_at"):
+            rows[worker][key] -= seconds
+        m._save(rows)
+
+    return SimpleNamespace(
+        m=m,
+        worker=worker,
+        made=made,
+        later=later,
+        config=config,
+        visit=lambda: m.gc(recheck=worker) if m.record(worker) else None,
+        discarded=lambda: calls.count("DiscardOnboardingDraft"),
+    )
+
+
+@pytest.fixture(params=["compute up", "env start --draft"])
+def start_of(request):
+    """One lost start of each kind, with the same handles."""
+    if request.param == "env start --draft":
+        return request.getfixturevalue("plain")
+    lost = request.getfixturevalue("lost")
+    monkeypatch = request.getfixturevalue("monkeypatch")
+    gone_after_discard(lost, monkeypatch)
+
+    def later(seconds):
+        row = lost.m.record(HANDLE)
+        for key in ("create_at", "created", "create_ended_at"):
+            row[key] -= seconds
+        lost.m._store(HANDLE, row)
+
+    return SimpleNamespace(
+        m=lost.m,
+        worker=HANDLE,
+        made=lambda at: made(lost, at),
+        later=later,
+        config=lost.lease.cfg,
+        visit=lambda: lifecycle.command(lost.m, "reap", HANDLE),
+        discarded=lambda: lost.calls().count("DISCARD_ONBOARDING"),
+    )
+
+
+# --- two PCs on one account ---------------------------------------------------------------------------------
+
+
+OTHER_PC = {
+    "its lease": dict(marks=["env-" + "b" * 32], late=3, changed=2),
+    "its lease, nothing running": dict(marks=["env-" + "b" * 32]),
+    "a program": dict(late=1),
+    "a new file": dict(changed=1),
+    "just started": dict(age=60.0),
+    "no answer": BridgeError("offline", code="cloud_env_offline"),
+    "a login text": {"exit_code": 0, "stdout": "motd"},
+    "no Python": {"exit_code": 127, "stdout": ""},
+}
+
+
+@pytest.mark.parametrize("state", OTHER_PC)
+def test_the_machine_of_another_pc_is_never_ended(start_of, state):
+    """The request of this PC went into a dead network. Within two minutes another PC of the same account started on
+    the same configuration. The timer of this PC runs again ten hours later."""
+    row = start_of.m.record(start_of.worker)
+    start_of.m._store(start_of.worker, {**row, "create_ended_at": row["create_at"] + 120})
+    start_of.made(row["create_at"] + 40 - 36_000)
+    start_of.later(36_000)
+    found = OTHER_PC[state]
+    if isinstance(found, BridgeError):
+        asked = start_of.m.service.execute = Mock(side_effect=found)
+    elif "exit_code" in found:
+        asked = start_of.m.service.execute = Mock(return_value=found)
+    else:
+        asked = inside(start_of.m, **found)
+    for _ in range(3):
+        start_of.visit()
+    assert not start_of.discarded() and asked.called
+    left = start_of.m.record(start_of.worker)
+    if state.startswith("its lease"):
+        assert left is None  # the one container of the configuration is not ours, so this start has none
+        return
+    text = env_access.cleanup_report(left, start_of.worker)["recovery"]
+    assert "draft_id" not in left and ("left alone" in text or "looks again" in text), text
+    start_of.config.pop("draft")  # the other PC ended it
+    start_of.visit()
+    assert start_of.m.record(start_of.worker) is None and not start_of.discarded()
+
+
+def test_the_user_reads_what_was_found_and_what_to_do(lost):
+    made(lost, lost.m.record(HANDLE)["create_at"] + 1)
+    lost.later()
+    inside(lost.m, late=1)
+    out, code = lifecycle.command(lost.m, "reap", HANDLE)
+    assert code == 1 and "somebody uses, so it is left alone" in out["detail"], out
+    assert "End it where it was started, or start with another name and configuration" in out["detail"]
+    assert "a container that is left alone" in lost.up()[0]["detail"]
+    inside(lost.m, marks=["env-" + "b" * 32])
+    out, code = lifecycle.command(lost.m, "reap", HANDLE)
+    assert code == 0 and out["state"] == "released" and "lease of another computer" in out["detail"], out
+    assert "env-" + "b" * 32 not in json.dumps(out)
+
+
+def test_an_unused_container_of_this_request_is_ended(start_of):
+    start_of.made(start_of.m.record(start_of.worker)["create_at"] + 1 - 3600)
+    start_of.later(3600)
+    asked = inside(start_of.m)
+    for _ in range(3):
+        start_of.visit()
+    assert start_of.discarded() == 1 and asked.called
+
+
+@pytest.mark.parametrize("ahead", [3600, -3600])
+def test_a_wrong_clock_of_the_pc_does_not_hide_its_own_container(start_of, ahead):
+    """The service writes its own time on the container."""
+    start_of.made(start_of.m.record(start_of.worker)["create_at"] + 1 - ahead - 7200)
+    start_of.later(7200)
+    inside(start_of.m)
+    runtime_env.note_clock_offset(-ahead, "test")
+    for _ in range(3):
+        start_of.visit()
+    assert start_of.discarded() == 1
+
+
+def test_a_container_that_was_taken_after_the_look_is_given_up(lost, monkeypatch):
+    """The discard fails, and the next try comes an hour later. Somebody can have used the container since then."""
+    gone_after_discard(lost, monkeypatch)
+    made(lost, lost.m.record(HANDLE)["create_at"] + 1)
+    lost.later()
+    inside(lost.m)
+    real = lost.service._call.side_effect
+
+    def call(name, request, **options):
+        if name == "DISCARD_ONBOARDING":
+            raise BridgeError("no route", code="upstream_unavailable")
+        return real(name, request, **options)
+
+    lost.service._call.side_effect = call
+    assert lifecycle.command(lost.m, "reap", HANDLE)[1] == 1
+    assert lost.calls().count("DISCARD_ONBOARDING") == 1 and lost.m.record(HANDLE)["draft_id"] == "draft"
+    clock = time.time()
+    monkeypatch.setattr(time, "time", lambda: clock + 3600)
+    lost.service._call.side_effect = real
+    inside(lost.m, late=1)
+    out, code = lifecycle.command(lost.m, "reap", HANDLE)
+    assert code == 1 and "somebody uses" in out["detail"], out
+    row = lost.m.record(HANDLE)
+    assert lost.calls().count("DISCARD_ONBOARDING") == 1 and draft.create_unconfirmed(row) and "draft_id" not in row
+
+
+@pytest.mark.parametrize("fault", [None, BridgeError("offline", code="cloud_env_offline")])
+def test_an_ordinary_draft_is_marked_and_a_failed_mark_costs_nothing(tmp_path, fault):
+    from test_w3_c import Compute, FakeBackend
+
+    m = env_access.Environments(tmp_path, FakeBackend(), Compute())
+    m.service.execute = Mock(side_effect=fault, return_value={"exit_code": 0, "stdout": ""})
+    worker = m.start(draft=True)["worker"]
+    ((_, argv), _) = m.service.execute.call_args_list[-1]
+    assert argv[-1] == worker and "dot-bridge-cloud-worker/leases" in argv[2]
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc")
+def test_the_look_on_linux(tmp_path):
+    from dot_bridge import found_container as found
+
+    home, work = tmp_path / "home", tmp_path / "workspace"
+    (home / ".local/state").mkdir(parents=True)
+    work.mkdir()
+    for path in (work, home, home / ".local", home / ".local/state"):
+        os.utime(path, (1, 1))
+
+    def run(program, *args):
+        env = {**os.environ, "HOME": str(home)}
+        done = subprocess.run([*program, *args], env=env, capture_output=True, text=True, check=True)
+        return done.stdout
+
+    def look():
+        return json.loads(run([sys.executable, "-IB", "-c", found.LOOK], "20", found.LEASES, str(work)))
+
+    assert not look()["marks"] and look()["age"] > 0
+    assert look()["late"]  # this test itself runs there
+    run(["/bin/sh", "-c", found.MARK, "sh"], HANDLE)
+    assert look()["marks"] == [HANDLE]
+    os.utime(home / found.LEASES / HANDLE, (1, 1))  # it came with the image
+    assert not look()["marks"]
+    (work / "a").mkdir()
+    (work / "a/file").write_text("x")
+    assert look()["changed"]
 
 
 def test_the_refusal_says_what_happens_next_and_when(lost):
@@ -68,7 +306,8 @@ def test_the_refusal_says_what_happens_next_and_when(lost):
 
 
 @pytest.mark.parametrize("way", ["timer", "reap", "sweep", "down", "up"])
-def test_a_request_that_made_nothing_frees_name_and_configuration(lost, way):
+def test_a_request_that_made_nothing_frees_name_and_configuration(lost, monkeypatch, way):
+    gone_after_discard(lost, monkeypatch)  # `up` starts a second container, which fails here later
     lost.later()
     if way == "timer":
         assert HANDLE in maintenance.Visits(lambda: lost.m).leases()
