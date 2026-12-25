@@ -572,12 +572,16 @@ def spawn_notice(pool, selection, *, offline):
     return creation_notice(OFFLINE_CONFIG_NAME, when="If it is missing, this spawn creates")
 
 
-def preflight(pool):
-    """Read before queueing. The slot holder prepares this selection and the fork rechecks it."""
+def preflight(pool, *, builds=False):
+    """Read before queueing. The slot holder prepares this selection and the fork rechecks it.
+
+    Only a caller that `builds` may go on while the own configuration is still open. For all others the base
+    configuration would be a silent replacement.
+    """
     try:
         result = pool._managed_resolution()
     except CloudEnvConfigError as exc:
-        if exc.details.get("state") != "publication_pending" or not _own_build_open(pool.home):
+        if not builds or exc.details.get("state") != "publication_pending" or not _own_build_open(pool.home):
             raise
         return Resolution(
             BASE_CONFIG_ID, WORKSPACE_CWD, "fallback:base", "the own configuration is not built yet", needs_setup=True

@@ -650,10 +650,13 @@ def test_spawn_publishes_only_what_its_own_create_made(snapshot, change):  # noq
     pool.home, pool.asb, pool.env_config_resolver = snapshot.home, asb, cloud.resolve
 
     def spawn():
-        selection = cloud.preflight(pool)
+        selection = cloud.preflight(pool, builds=True)
         return cloud.prepare(pool, selection, threading.Event(), offline=False, deadline=time.monotonic() + 60)
 
     assert isinstance(asb, Snapshot)
+    # A fork of the gateway and `env start` build nothing. They refuse until the configuration is published.
+    with pytest.raises(cloud.CloudEnvConfigError):
+        pool.resolve_environment_config()
     if change:
         with pytest.raises(cloud.CloudEnvConfigError):
             spawn()
@@ -662,6 +665,7 @@ def test_spawn_publishes_only_what_its_own_create_made(snapshot, change):  # noq
     else:
         assert not spawn()["fallback"]
         assert asb.names().count("BeginOnboardingDraftApproval") == 1 and not pending.exists()
+        assert not pool.resolve_environment_config()[1]["fallback"]
 
 
 def test_refusals_belong_to_their_client(agent, monkeypatch):

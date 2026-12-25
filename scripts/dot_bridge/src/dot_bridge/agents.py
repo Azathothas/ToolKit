@@ -10411,7 +10411,7 @@ class AgentTeam:
                             from .cloud_worker_env import preflight, spawn_notice
 
                             offline = bool(environment.get("offline"))
-                            selection = None if offline else preflight(pool)
+                            selection = None if offline else preflight(pool, builds=True)
                             creates_configuration = spawn_notice(pool, selection, offline=offline)
                     effort_source = effort_source or (
                         "catalog default"
