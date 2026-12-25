@@ -2,7 +2,7 @@
 name: dot-bridge-remote
 description: "Install, update or distribute the bridge. Connect Codex or Claude Code, wire a provider or remote HTTP MCP tunnel and verify client copies."
 ---
-<!-- bridge-sha256: PinnedSha256=3cd56afa6a4aaf46e6cfa756a77cc8e533737c78dd0146683b1c6063dd4cbb15 -->
+<!-- bridge-sha256: PinnedSha256=208a4f65844f0e0cf4d75a4cfbdd4e018ef245039e60fb10c9a09f4aae4c4df1 -->
 
 # dot-bridge-remote
 
@@ -397,6 +397,7 @@ dot_bridge serve --token-file FILE
 | `--idle-refresh-days N` | `at most one in group 1` | `Refresh only after N whole days of inactivity and credential age (default off).` |
 | `--no-idle-refresh` | `at most one in group 1` | `Disable idle refresh.` |
 | `--confirm-wait-seconds CONFIRM_WAIT_SECONDS` | `optional, default 8.0` | `Set the streaming confirmation wait in seconds (default 8). Use 0 to skip the wait.` |
+| `--limit-wait SECONDS` | `optional, default 4500.0` | `Hold a streaming request this long while a Dot usage limit lasts, then send it (default 4500). Use 0 to refuse it at once.` |
 | `--dot-pool DOT_POOL` | `optional` | `Profile pool this gateway may use to create Dot workers.` |
 | `--hedge-first-output N` | `optional` | `Race one eligible spare after N silent seconds. Can cost extra Dot usage.` |
 | `--echo-fixture {text,tool,media,summary,error,rate-limit,unavailable}` | `optional` | `Fixed offline response for --force-plane echo.` |
