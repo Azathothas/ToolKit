@@ -433,7 +433,9 @@ def proof(manager, worker, row, *, running=False):
     try:
         reply = service._call("READ_ONBOARDING", req)
     except AsbRpcError as exc:
-        ended = status["phase"] == "deleted" or (status["phase"] in PHASE_STOPPED and row.get("discard_ack"))
+        # A stopped machine whose grant is over never comes back, whoever dropped its draft.
+        gone = row.get("discard_ack") or grant_ended(row)
+        ended = status["phase"] == "deleted" or (status["phase"] in PHASE_STOPPED and gone)
         if (
             not running
             and ended
@@ -670,6 +672,8 @@ def stop(manager, worker, row):
             retire(manager, worker, row)
     row["draft_id"], row["environment_id"] = identities(row)
     row["state"] = "cleanup_pending"
+    if rev is None and status["phase"] in PHASE_STOPPED:
+        row["discard_ack"] = True  # Another computer or the web page of the service dropped the draft.
     manager._store(worker, row)
     stopped = status["phase"] in PHASE_STOPPED
     if status["phase"] != "deleted" or (status.get("inferred") and rev is not None):
