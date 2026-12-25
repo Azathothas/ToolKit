@@ -579,6 +579,28 @@ class Throttled(UsageLimitExceededError):
     code = "rate_limit_exceeded"
 
 
+class TurnFailedError(BridgeError):
+    """The service answered, and its answer says that the turn itself failed. No RPC failed here."""
+
+    code = "asb_rpc_error"
+
+
+class AnswerUnreadableError(BridgeError):
+    """The turn is known to be finished. No source could supply its final answer."""
+
+    code = "stream_lost"
+
+    def __init__(self, cause: BaseException | None = None) -> None:
+        super().__init__(
+            "The turn finished. Its answer could not be read. Retry the same request to read it again. "
+            "This does not start the turn again.",
+            details={"outcome": "answer_unreadable"},
+        )
+        # The cause is no RPC failure of the turn, so it stays out of the exception chain.
+        if cause is not None and not isinstance(cause, AnswerUnreadableError):
+            self.details["cause"] = getattr(cause, "code", type(cause).__name__)
+
+
 class AsbInvalidArgumentError(AsbRpcError):
     """The server rejected the request shape or a field value (gRPC INVALID_ARGUMENT / HTTP 400)."""
 
@@ -615,6 +637,45 @@ def _rpc_code(*values):
             if len(number) <= 2 and number.isascii() and number.isdigit() and int(number) < len(GRPC_NAMES):
                 return value
     return next((v for v in values if type(v) in (str, int) and v), None)
+
+
+_UNKNOWN_RPC = ("2", "UNKNOWN")
+_LIMIT_CODES = frozenset(
+    {
+        "USAGE_LIMIT_EXCEEDED",
+        "CODEX_ERROR_INFO_STRING_USAGE_LIMIT_EXCEEDED",
+        "INSUFFICIENT_QUOTA",
+        "CREDITS_DEPLETED",
+        "DOT_WORKER_LIMIT",
+    }
+)
+
+
+def _service_details(info: Any, text: str) -> dict[str, Any]:
+    """What the service said, for the log and typed details. `text` is already redacted."""
+    code = str(info or "").upper().removeprefix("CODEX_ERROR_INFO_STRING_")
+    return {
+        "service_code": code if re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}", code) else None,
+        "service_error": text[:240],
+    }
+
+
+def _turn_failure(method: str, error: dict[str, Any]) -> BridgeError:
+    """The cause of a turn that the service reports as failed. Specific refusals keep their own type."""
+    cause = _unwrap_asb_error(method, None, error)
+    if type(cause) is not AsbRpcError or cause.code != "asb_rpc_error":
+        return cause
+    if cause.rpc_code is not None and str(cause.rpc_code).upper() not in _UNKNOWN_RPC:
+        return cause
+    text = str(cause).removeprefix(f"ASB {method} error: ")
+    details = {"turn_failed": True, **_service_details(cause.codex_error_info, text)}
+    rpc_log.service_error("turn_failed", method, None, details)
+    # The service text can quote the conversation. The client gets the code only.
+    return TurnFailedError(
+        f"The service ended the turn with an error ({details['service_code'] or 'no service code'}, reported by "
+        f"{method.rsplit('/', 1)[-1]}). Check the original result before retrying.",
+        details=details,
+    )
 
 
 def _unwrap_asb_error(
@@ -693,7 +754,14 @@ def _unwrap_asb_error(
     clean_msg = redact_text(message or f"ASB RPC {method} failed (HTTP {status_code})")
     full_msg = f"ASB {method} error: {clean_msg}"
 
-    if _ambiguous_response(status_code, rpc_code):
+    limit = str(codex_error_info or rpc_code).upper()
+    verified = limit in _LIMIT_CODES
+    unknown = str(rpc_code).upper() in _UNKNOWN_RPC
+    details = None
+    if unknown or (rpc_code is None and (status_code or 0) >= 500):
+        details = _service_details(codex_error_info, clean_msg)
+        rpc_log.service_error("rpc_unknown", method, status_code, details)
+    if _ambiguous_response(status_code, rpc_code) and not (unknown and verified):
         return AsbRpcError(
             full_msg,
             method=method,
@@ -701,6 +769,7 @@ def _unwrap_asb_error(
             status_code=status_code,
             codex_error_info=codex_error_info,
             retry_after=retry_after,
+            details=details,
         )
 
     # Checked first: a managed container refusal arrives as HTTP 429 and is not a quota refusal.
@@ -727,14 +796,6 @@ def _unwrap_asb_error(
             codex_error_info=codex_error_info,
             retry_after=retry_after,
         )
-    limit = str(codex_error_info or rpc_code).upper()
-    verified = limit in {
-        "USAGE_LIMIT_EXCEEDED",
-        "CODEX_ERROR_INFO_STRING_USAGE_LIMIT_EXCEEDED",
-        "INSUFFICIENT_QUOTA",
-        "CREDITS_DEPLETED",
-        "DOT_WORKER_LIMIT",
-    }
     if status_code == 429 or verified:
         error_type = UsageLimitExceededError if verified else Throttled
         error = error_type(
@@ -2490,7 +2551,7 @@ class AsbClient:
                         if recovered and recovered[0] != "running":
                             rec_status, rec_text, rec_dur, rec_err = recovered
                             if rec_status == "failed":
-                                raise _unwrap_asb_error(RPC_METHODS["LIST_TURNS"], None, rec_err or {})
+                                raise _turn_failure(RPC_METHODS["LIST_TURNS"], rec_err or {})
                             status = rec_status
                             if status == "cancelled" and rec_text.strip():
                                 # An interrupted turn can still supply a longer partial answer.
@@ -2630,7 +2691,7 @@ class AsbClient:
                         )
                 elif ev_type == "notificationError":
                     if not ev_body.get("willRetry"):
-                        raise _unwrap_asb_error(RPC_METHODS["ATTACH"], None, ev_body)
+                        raise _turn_failure(RPC_METHODS["ATTACH"], ev_body)
                 elif ev_type in ("turnCompleted", "turn/completed", "completed"):
                     turn_meta = ev_body.get("turn") if isinstance(ev_body.get("turn"), dict) else ev_body
                     dur = turn_meta.get("durationMs")
@@ -2662,12 +2723,12 @@ class AsbClient:
                             next_probe = time.monotonic() + _recovery_delay(remaining)
                             continue
                         if rec_status == "failed":
-                            raise _unwrap_asb_error(RPC_METHODS["LIST_TURNS"], None, rec_err or {})
+                            raise _turn_failure(RPC_METHODS["LIST_TURNS"], rec_err or {})
                         status_class = "completed" if rec_status == "completed" else "interrupted"
                     if status_class == "failed":
                         images.snapshot(turn_meta, expected_turn_id, active_thread_id)
                         err_obj = turn_meta.get("error") or {"message": "Turn failed."}
-                        raise _unwrap_asb_error(RPC_METHODS["ATTACH"], None, err_obj)
+                        raise _turn_failure(RPC_METHODS["ATTACH"], err_obj)
                     status = "cancelled" if status_class == "interrupted" else "completed"
                     if status == "completed":
                         if not images.history_verified:
@@ -2685,7 +2746,7 @@ class AsbClient:
                     break
                 elif ev_type in ("turnFailed", "turn/failed", "failed"):
                     status = "failed"
-                    raise _unwrap_asb_error(RPC_METHODS["ATTACH"], None, ev_body)
+                    raise _turn_failure(RPC_METHODS["ATTACH"], ev_body)
                 elif ev_type in ("turnInterrupted", "turn/interrupted", "cancelled"):
                     status = "cancelled"
                     break
@@ -4294,7 +4355,7 @@ class AsbTurnDriver:
         if status == "completed":
             return self._complete_history()
         elif status == "failed":
-            self.upstream_error = _unwrap_asb_error(RPC_METHODS["LIST_TURNS"], None, error or {})
+            self.upstream_error = _turn_failure(RPC_METHODS["LIST_TURNS"], error or {})
             code, message = classify_turn_error(self.upstream_error)
             self._finish(TURN_FAILED, code=code, message=message)
         else:
@@ -4610,7 +4671,7 @@ class AsbTurnDriver:
                 )
         else:
             err = turn.get("error") if isinstance(turn.get("error"), dict) else {"message": "Turn failed."}
-            self.upstream_error = _unwrap_asb_error(RPC_METHODS["ATTACH"], None, err)
+            self.upstream_error = _turn_failure(RPC_METHODS["ATTACH"], err)
             code, message = classify_turn_error(self.upstream_error)
             self._finish(TURN_FAILED, code=code, message=message)
 
@@ -4619,7 +4680,7 @@ class AsbTurnDriver:
             self.signals["retries"] = self.signals.get("retries", 0) + 1
             return
         err = body.get("error") if isinstance(body.get("error"), dict) else body
-        self.upstream_error = _unwrap_asb_error(RPC_METHODS["ATTACH"], None, err)
+        self.upstream_error = _turn_failure(RPC_METHODS["ATTACH"], err)
         if body.get("willRetry") is not False and isinstance(self.upstream_error, UsageLimitExceededError):
             self._finish(TURN_FAILED, code="turn_failed", message="Attach did not confirm a terminal refusal.")
             return
