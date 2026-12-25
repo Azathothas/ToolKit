@@ -5731,7 +5731,9 @@ the relay accepts at most four connections at once. A new boot with the same lea
 a restart: the timer admits the lease again and status shows `restarted`. Another host key or workspace marks the
 lease `replaced`. It is never reconnected, and `next_argv` offers `compute down`, which copies the outputs, or says
 that the new container has none, and frees the configuration. After a restart status shows `lease_restarted` until all
-checks passed again. The timer repeats a pass that failed; `compute up --resume` starts one at once.
+checks passed again. The timer repeats a pass that failed, at first after about 2 minutes and then after longer waits.
+Bridge limit (fixed): 30 minutes. `compute up --resume` starts a pass at once. `compute down` also copies the outputs
+of a restarted lease that is not admitted again.
 `dot_bridge compute ssh-config` prints a `Host *.dbr` stanza for ssh_config. Its KnownHostsCommand,
 `dot_bridge compute known-host HANDLE.dbr`, prints the pinned key, so stock ssh, scp and rsync reach a
 lease as HANDLE.dbr without a known_hosts file. They get the same decision as `compute ssh`: nothing before
