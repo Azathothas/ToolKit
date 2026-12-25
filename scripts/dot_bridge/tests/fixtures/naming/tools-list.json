@@ -2012,11 +2012,11 @@
         "properties": {
           "config": {
             "type": "string",
-            "description": "Owned configuration name."
+            "description": "Configuration name."
           },
           "name": {
             "type": "string",
-            "description": "Alias: dev gives dev.dbr."
+            "description": "dev gives dev.dbr."
           },
           "plain": {
             "type": "boolean",
@@ -2142,7 +2142,7 @@
     },
     {
       "name": "compute_exec",
-      "description": "Run argv in a ready lease over SSH. Returns exit_code, stdout and stderr (capped).",
+      "description": "Run argv in a lease over SSH. Returns exit_code, stdout and stderr (capped).",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2290,7 +2290,7 @@
     },
     {
       "name": "compute_extend",
-      "description": "Extend a lease to ttl from now, or keep it renewed.",
+      "description": "Extend to ttl from now, or keep renewed.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2325,13 +2325,17 @@
     },
     {
       "name": "compute_down",
-      "description": "Checkpoint a lease, then delete and verify its draft, guest node and record.",
+      "description": "Copy the outputs and end the lease. Unsaved work needs yes.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "lease": {
             "type": "string",
             "description": "Handle, name or NAME.dbr."
+          },
+          "yes": {
+            "type": "boolean",
+            "description": "Stop anyway."
           },
           "verbose": {
             "type": "boolean",
@@ -2352,7 +2356,7 @@
     },
     {
       "name": "compute_checkpoint",
-      "description": "Copy the declared outputs to the profile as a verified ZIP.",
+      "description": "Copy the outputs to the profile as a verified ZIP.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -2379,7 +2383,7 @@
     },
     {
       "name": "compute_reap",
-      "description": "Finish pending cleanup of one lease (on stdio without lease: of all).",
+      "description": "Finish pending cleanup of one lease (stdio, no lease: of all).",
       "inputSchema": {
         "type": "object",
         "properties": {

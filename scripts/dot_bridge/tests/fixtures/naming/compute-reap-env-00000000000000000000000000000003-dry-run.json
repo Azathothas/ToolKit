@@ -7,6 +7,8 @@
   "reason": "would_recheck",
   "profile": "profile",
   "handle": "env-00000000000000000000000000000003",
+  "name": null,
+  "condition": "ending",
   "class": "dot_draft",
   "backend": "cloud",
   "route_requested": null,
@@ -22,7 +24,13 @@
   "expires_at": "2024-01-02T12:53:20Z",
   "remaining_seconds": 3200,
   "short_grant": false,
+  "lifetime": "expires in 53 min",
+  "kept_until": null,
+  "age_seconds": 800,
+  "machine": null,
+  "restarted": null,
   "timer": null,
+  "autostart": "not_registered",
   "checkpoint": null,
   "worker": null,
   "retry_after_s": null,
@@ -54,6 +62,5 @@
   "execution_target": "uml",
   "guest_name": "fixture",
   "guest_network": "passt",
-  "guest_engine": "inproc",
-  "lifetime": "expires in 53 min"
+  "guest_engine": "inproc"
 }
