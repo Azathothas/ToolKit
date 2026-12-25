@@ -52,7 +52,7 @@ QUEUE_TIMEOUT_DEFAULT_S = 300
 # A managed tool loop runs much longer than a text answer (QA round 3: slow turns died at 240 s).
 MANAGED_TIMEOUT_DEFAULT_S = 900
 SPAWN_TIMEOUT_MAX_S = 1800
-TIMEOUT_DESCRIPTION = "admission seconds"
+TIMEOUT_DESCRIPTION = "Model seconds from admission"
 TURN_CLOCK = (
     "The timeout starts at admission or after staging, whichever comes later. "
     "It sets an approximate limit on model time. Cancellation and cleanup can take longer."
@@ -369,10 +369,10 @@ def spawn_description() -> str:
     from .worker_plane import fork_concurrency
 
     return (
-        f"Start {'+'.join(SOLO_INPUTS)}/{BATCH_INPUT}: <first assignment>-batch. "
+        f"Start {'+'.join(SOLO_INPUTS)}/{BATCH_INPUT} <first assignment>-batch. "
         "Dot credits. "
         f"{MAX_ASSIGNMENTS}/spawn, {MAX_RUNNING_WORKERS} running/session, "
-        f"{fork_concurrency()} forking/profile. Lost reply? request_key"
+        f"{fork_concurrency()} forking/profile. Lost reply? Same key"
     )
 
 
@@ -387,7 +387,7 @@ def client_platform() -> str:
 
 
 TURN_RULE = "Turn numbers count across the batch."
-SEND_DESCRIPTION = "Send a batch turn [request_key]"
+SEND_DESCRIPTION = "Send a batch turn request_key"
 LIST_DESCRIPTION = "List workers & new turns"
 
 
@@ -396,7 +396,7 @@ WAIT_TEXT_DESCRIPTION = "false: UTF-8 total_bytes."
 
 
 def wait_description() -> str:
-    return "Read pending text pages. UTF-8 total_bytes"
+    return "Read pending text pages UTF-8 total_bytes"
 
 
 # These decisions must survive both structured and text-only compact projections.
@@ -536,12 +536,12 @@ QUESTION_RULE = (
     + "\n"
     + client_platform()
 )
-_RESULT_OPTIONS = "Read batch/member turn. last_completed=finished last_successful all ack=delivery. "
-RESULT_DESCRIPTION = _RESULT_OPTIONS + "full_answer/page_only. eof/hashes"
+_RESULT_OPTIONS = "Read batch/member turn last_completed=finished last_successful all ack=delivery "
+RESULT_DESCRIPTION = _RESULT_OPTIONS + "full_answer/page_only eof/hashes"
 REMOTE_RESULT_DESCRIPTION = _RESULT_OPTIONS + "file_output_disabled? extract_files->content. full_answer/page_only"
 ADOPT_DESCRIPTION = "Take ownership of an orphan"
 CLOSE_DESCRIPTION = "Close by name & archive"
-CAPABILITIES_DESCRIPTION = "List roots & models (refresh=true)"
+CAPABILITIES_DESCRIPTION = "List roots & models refresh=true"
 
 
 def fork_observations(ledger):
