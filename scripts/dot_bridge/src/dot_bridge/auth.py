@@ -482,7 +482,7 @@ _FLIGHTS: dict[str, _Flight] = {}
 _IDLE_WATCHES: dict[str, set[_IdleWatch]] = {}
 _COOLDOWN_UNTIL: dict[str, float] = {}
 _COOLDOWN_REVISION: dict[str, bytes] = {}
-_EXPIRED_FAILURES: dict[str, tuple[bytes, float, AuthError]] = {}
+_EXPIRED_FAILURES: dict[str, tuple[tuple[bytes, str | None, bool], float, AuthError]] = {}
 FLIGHT_WAIT_SECONDS = 120.0
 PROACTIVE_REFRESH_SECONDS = EXPIRY_SKEW_SECONDS
 FAILED_REFRESH_COOLDOWN_SECONDS = 60.0
@@ -789,7 +789,12 @@ class AuthManager:
         unless that result is the very token this caller was refused with.
         """
         self._note_use()
-        key = hashlib.sha256(previous_access_token.encode()).digest() if previous_access_token else None
+        # The same key and the same means to renew it. Another manager can have a program or a right that this lacks.
+        key = (
+            (hashlib.sha256(previous_access_token.encode()).digest(), self.codex_bin, self.allow_direct_refresh)
+            if previous_access_token
+            else None
+        )
         with _FLIGHTS_LOCK:
             failed = _EXPIRED_FAILURES.get(self._key)
         if (
