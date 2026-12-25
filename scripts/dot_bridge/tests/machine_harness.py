@@ -21,6 +21,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import pytest
 import tomli_w
 from conftest import write_auth_json
 from provider_harness import CATALOG
@@ -229,3 +230,127 @@ def end_host(folder):
         with contextlib.suppress(OSError, ValueError):
             if b"HOME=" + mark in entry.read_bytes() and int(entry.parent.name) != os.getpid():
                 os.kill(int(entry.parent.name), signal.SIGKILL)
+
+
+# --- a profile with machines and a session ---
+
+
+class Farm:
+    def __init__(self, folder, monkeypatch):
+        from test_worker_plane import FakeAsb, done, notif
+
+        from dot_bridge import machine_supervisor, machine_workers, machines
+
+        self.folder, self.gateway = folder, Gateway()
+        self.home = make_home(folder / "home", self.gateway)
+        self.ssh = make_ssh(folder)
+        monkeypatch.setattr(machines, "_ssh", lambda: self.ssh)
+        for name, value in dict(BEAT_S=0.3, SILENCE_S=2, START_GAP_S=0, GATEWAY_WAIT_S=5).items():
+            monkeypatch.setattr(machine_supervisor, name, value)
+        monkeypatch.setattr(machine_workers, "SUBMIT_S", 12)
+        monkeypatch.setenv("DOT_BRIDGE_WORKER_SPARES", "0")
+        self.asb = FakeAsb()
+        self.asb.script = lambda t, n, p: [
+            notif("itemAgentMessageDelta", threadId=t, turnId=n, delta="cloud " + p),
+            done(t, n),
+        ]
+        self.supervisor = None
+        self.session = self.connect()
+
+    def connect(self):
+        from test_fix_f import server
+        from test_qa_blind_fixes import make_bundle
+
+        self.session = server(self.folder, make_bundle(self.asb), result_root=self.folder)
+        return self.session
+
+    def add(self, *names, python=True, **options):
+        from dot_bridge import machines
+
+        for name in names:
+            home = make_host(self.folder, name, **options)
+            if not python:
+                (home / "bin" / "python3").unlink()
+                (home / "bin" / "python3").write_text("#!/bin/sh\nexit 127\n")
+                (home / "bin" / "python3").chmod(0o755)
+            config = self.folder / "ssh_config"
+            machines.add(self.home, name, ssh_config=config, directory="~/dir", client="~/bin/codex")
+        if self.supervisor is None:
+            self.supervisor = LocalSupervisor(self.home)
+        return self.folder / "hosts" / names[0]
+
+    def tool(self, _tool, **args):
+        msg = {"id": 7, "method": "tools/call", "params": {"name": "agent_" + _tool, "arguments": args}}
+        return self.session.handle_message(msg)["result"]["structuredContent"]
+
+    def good(self, _tool, **args):
+        data = self.tool(_tool, **args)
+        assert "code" not in data, data
+        return data
+
+    def spawn(self, name="w", machine="m1", prompt="hello", **args):
+        return self.good("spawn", environment="machine", machine=machine, name=name, prompt=prompt, **args)
+
+    def finish(self, *names, seconds=40, **args):
+        pages, end = {}, time.monotonic() + seconds
+        while set(names) - pages.keys():
+            assert time.monotonic() < end, self.tool("list")
+            for page in self.good("wait", names=list(names), timeout=2, **args)["ready"]:
+                pages[page["name"]] = page
+        return pages
+
+    def one(self, name="w", **args):
+        return self.finish(name, **args)[name]
+
+    def phase(self, name, phase):
+        until(lambda: self.good("list", name=name)["agents"][0]["phase"] == phase)
+
+    def runs(self, name):
+        path = self.folder / f"{name}.runs"
+        return len(path.read_text().splitlines()) if path.exists() else 0
+
+    def count(self, name):
+        return f"COUNT {self.folder / (name + '.runs')}\n"
+
+    def up(self, name="m1"):
+        return until(lambda: self.supervisor.value.states.get(name, {}).get("state") == "up")
+
+    def away(self, name="m1"):
+        """No connection works any more, neither the standing one nor a new one."""
+        host = self.folder / "hosts" / name
+        (host / "down").touch()
+        for pid in tunnel_pids(host):
+            os.kill(pid, signal.SIGKILL)
+        until(lambda: self.supervisor.value.states[name]["state"] != "up")
+
+    def back(self, name="m1"):
+        (self.folder / "hosts" / name / "down").unlink()
+        (self.supervisor.root / f"wake-{name}").touch()
+
+    def close(self):
+        self.session.close()
+        if self.supervisor:
+            self.supervisor.close()
+        self.gateway.close()
+        end_host(self.folder / "hosts")
+
+
+@pytest.fixture
+def farm(tmp_path, monkeypatch):
+    value = Farm(tmp_path, monkeypatch)
+    yield value
+    value.close()
+
+
+def stand_ins(farm, order):
+    """Processes of the stand-in client or its children on any host."""
+    found = []
+    for entry in Path("/proc").glob("[0-9]*/environ"):
+        try:
+            if b"DOT_BRIDGE_MACHINE_TURN=" in entry.read_bytes() and str(farm.folder).encode() in entry.read_bytes():
+                line = (entry.parent / "cmdline").read_bytes().replace(b"\0", b" ").decode()
+                if order in line and (entry.parent / "stat").read_text().rsplit(")", 1)[1].split()[0] != "Z":
+                    found.append(line)
+        except OSError:
+            continue
+    return found

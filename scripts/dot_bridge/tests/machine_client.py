@@ -97,7 +97,11 @@ def main():
             return 1
         out(type="item.completed", item=dict(id=str(number), type="agent_message", text=f"done {line[:40]}"))
     answer.write_text("\n".join([f"message {len(history)} in {os.getcwd()}", *said, f"last: {prompt.strip()[-200:]}"]))
-    out(type="turn.completed", usage=dict(input_tokens=10, cached_input_tokens=4, output_tokens=2))
+    count = len(history)  # like the real client: the numbers cover the whole conversation
+    out(
+        type="turn.completed",
+        usage=dict(input_tokens=10 * count, cached_input_tokens=4 * count, output_tokens=2 * count),
+    )
     return 0
 
 
