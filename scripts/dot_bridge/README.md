@@ -1999,7 +1999,7 @@ dot_bridge post-install --dry-run
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--yes` | `optional` | `Accept the private Codex CLI install or cleanup, and an offered worker configuration update (80 to 140 seconds).` |
+| `--yes` | `optional` | `Accept the private Codex CLI install or cleanup. The cloud worker configuration stays as it is.` |
 | `--dry-run` | `optional` | `Preview local setup only. Exit 11 if CLI installation needs confirmation.` |
 | `--uninstall` | `optional` | `Detach this command from the selected home.` |
 | `--force` | `optional` | `Back up and replace edited managed documents during setup.` |
