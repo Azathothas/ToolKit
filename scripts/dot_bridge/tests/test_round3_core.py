@@ -285,7 +285,7 @@ def test_timeout_alias_and_compact_help(dispatcher):
     tools = d.handle_message({"id": 5, "method": "tools/list"})["result"]["tools"]
     by_name = {t["name"]: t for t in tools}
     props = by_name["agent_spawn"]["inputSchema"]["properties"]
-    assert "timeout" not in props and "seconds" in props["timeout_s"]["description"]
+    assert "timeout" not in props and "Seconds" in props["timeout_s"]["description"]
     assert sum("Dot credits" in t["description"] for t in tools) == 1
     assert "=== FILE: hello.py ===\nprint(1)" in agent_spec.QUESTION_RULE
     assert tool(d, "spawn", name="w", prompt="x", timeout=0)["isError"]

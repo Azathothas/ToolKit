@@ -126,10 +126,8 @@ def test_economy(dispatcher):
 
 
 def test_description():
-    assert all(
-        "full_answer" in description and "page_only" in description
-        for description in (agent_spec.RESULT_DESCRIPTION, agent_spec.REMOTE_RESULT_DESCRIPTION)
-    )
+    fields = next(fields for name, _, fields, *_ in agents.specs(lambda *args: args, None) if name == "agent_result")
+    assert "offset or limit only that page" in fields["save_to"]["description"]
 
 
 def test_queued_default(dispatcher, tmp_path, monkeypatch):

@@ -307,7 +307,7 @@ def specs(spec, handler, *, allow_codex_credits=False, max_wait=spec_mod.DEFAULT
     root_index = {"type": "integer", "minimum": 0}
     request = {
         "force": told(BOOL, "Try once despite a known limit."),
-        "request_key": told(TEXT, "After a lost reply repeat with the same key."),
+        "request_key": told(TEXT, "Repeat it after a lost reply."),
         "queue_timeout_s": {"type": "number", "minimum": 1, "maximum": spec_mod.SPAWN_TIMEOUT_MAX_S},
         "root_index": root_index,
     }
@@ -438,12 +438,12 @@ def specs(spec, handler, *, allow_codex_credits=False, max_wait=spec_mod.DEFAULT
                 "all": BOOL,
                 "turn": {"type": "integer", "minimum": 1, "description": "Default: latest."},
                 "member_turn": {"type": "integer", "minimum": 1},
-                "offset": {"type": "integer", "minimum": 0, "description": "next_offset of the last page."},
+                "offset": {"type": "integer", "minimum": 0, "description": "next_offset of a page."},
                 "limit": {"type": "integer", "minimum": 1},
-                "save_to": told(TEXT, "New file for the answer."),
+                "save_to": told(TEXT, "New file. With offset or limit only that page."),
                 "root_index": root_index,
                 "extract_files": told(BOOL, "Write its FILE blocks to dest."),
-                "export_artifacts": told(BOOL, "Save the worker's files to dest."),
+                "export_artifacts": told(BOOL, "Save its files to dest."),
                 "unpublished_only": BOOL,
                 "snapshot": BOOL,
                 "inline_artifacts": BOOL,

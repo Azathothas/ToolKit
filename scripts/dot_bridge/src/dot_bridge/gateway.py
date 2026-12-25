@@ -2115,7 +2115,7 @@ def manage(
         deadline = time.monotonic() + START_TIMEOUT_SECONDS
         while proc.poll() is None and time.monotonic() < deadline:
             if _active(root) and _probe(settings.port, token, instance):
-                done = dict(out, running=True, healthy=True, settings_match=True, **extra)
+                done = dict(out, running=True, healthy=True, serving="gateway", settings_match=True, **extra)
                 done.update(
                     running_version=checkout_version,
                     crash_count=0,

@@ -43,7 +43,7 @@ def test_result_switches_and_budget():
         assert "finished" in fields["last_completed"]["description"] and "last_successful" in fields
         assert "read" in fields["ack"]["description"] and "next_offset" in fields["offset"]["description"]
         if "save_to" in fields:
-            assert "answer" in fields["save_to"]["description"]
+            assert "page" in fields["save_to"]["description"]
         caps = next(t for t in tools if t["name"] == "agent_capabilities")
         assert "refresh=true" in caps["description"]
 
