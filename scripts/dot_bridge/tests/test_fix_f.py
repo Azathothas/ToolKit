@@ -321,6 +321,7 @@ def test_capabilities_reports_backends_models_limits_and_slot_without_network(tm
     assert cap["models"] == [
         {
             "model": "gpt-6.2-astra",
+            "worker_status": "untested",
             "efforts": ["low", "high"],
             "catalog_effort_hint": "low",
             "max_context_window": spec_mod.CONTEXT_WINDOW_FALLBACK,

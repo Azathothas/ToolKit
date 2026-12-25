@@ -419,7 +419,6 @@ def status_text(screen):
             f"Managed        slot {managed.get('profile_slot', '?')}, {managed.get('active_forks', '?')} forks, "
             f"{managed.get('leases', '?')} leases, {managed.get('cleanup_pending', '?')} pending{holders}"
             "  [env preflight]",
-            f"Worker model   default {models.get('default', 'unknown')}  [models --workers]",
             *(notices(models) if "refused" in models else ()),
         ]
     )

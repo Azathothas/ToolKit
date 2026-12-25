@@ -1268,7 +1268,9 @@ ASB uses `medium` as a fallback.
 
 <!--fact:agents.effort_rule-->Check `defaults.model_status` for `gpt-6.2-astra`. After refusal, only omitted models use the next of its class. Explicit effort precedes `--default-effort`, then `DOT_BRIDGE_DEFAULT_EFFORT`, then `catalog_effort_hint`. Fresh `post-install` leaves effort unpinned but upgrades can keep pins. By default, `setup-profile` and remote setup pin `xhigh`. Fallback effort is `medium` when supported, otherwise the first supported effort.<!--/fact-->
 
-<!--fact:agents.model_rule-->The catalog can list a model that the service does not take for Dot workers. `worker_status` in `agent_capabilities` and `models --workers` gives `taken`, `refused` or `untested`. A refused model that you name fails with `model_unavailable`. The bridge never replaces it. After a refusal, `agent_capabilities(refresh=true)` and `dot_bridge doctor --live` can ask again with one small turn. The checks come 1, 3 and 6 hours apart, then 12. `dot_bridge workers probe --model MODEL` asks at once. Check `returned_models` for a model that works again. The default stays the same.<!--/fact-->
+<!--fact:agents.model_rule-->The catalog can list a model that the service does not take for Dot workers. `worker_status` in `agent_capabilities` and `models --workers` gives `taken`, `refused` or `untested`. A refused model that you name fails with `model_unavailable`. The bridge never replaces it.<!--/fact-->
+
+<!--fact:agents.return_rule-->After a refusal, `agent_capabilities(refresh=true)` and `dot_bridge doctor --live` can ask again with one small turn. The checks come 1, 3 and 6 hours apart, then 12. `dot_bridge workers probe --model MODEL` asks at once. Check `returned_models` for a model that works again. The default stays the same.<!--/fact-->
 
 Use `--context-window default` or `DOT_BRIDGE_CONTEXT_WINDOW=default` for the standard window. The catalog is the source of truth, so treat these numbers as measurements.
 

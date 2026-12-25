@@ -118,6 +118,7 @@ def facts(spec):
         "agents.default_model": a.DEFAULT_MODEL,
         "agents.effort_rule": a.EFFORT_RULE,
         "agents.model_rule": a.MODEL_RULE,
+        "agents.return_rule": a.RETURN_RULE,
         "agents.alias_rule": a.ALIAS_RULE,
         "agents.turn_rule": a.TURN_RULE,
         "agents.turn_clock": a.TURN_CLOCK,

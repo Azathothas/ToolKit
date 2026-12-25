@@ -782,7 +782,9 @@ EFFORT_RULE = (
 MODEL_RULE = (
     "The catalog can list a model that the service does not take for Dot workers. "
     "`worker_status` in `agent_capabilities` and `models --workers` gives `taken`, `refused` or `untested`. "
-    "A refused model that you name fails with `model_unavailable`. The bridge never replaces it. "
+    "A refused model that you name fails with `model_unavailable`. The bridge never replaces it."
+)
+RETURN_RULE = (
     "After a refusal, `agent_capabilities(refresh=true)` and `dot_bridge doctor --live` can ask again with one "
     "small turn. The checks come 1, 3 and 6 hours apart, then 12. "
     "`dot_bridge workers probe --model MODEL` asks at once. "
@@ -822,6 +824,8 @@ def _backends_block() -> str:
             "",
             MODEL_RULE,
             "",
+            RETURN_RULE,
+            "",
             WINDOW_POLICY,
             "",
             f"If the catalog lacks a maximum, Dot uses {CONTEXT_WINDOW_FALLBACK} tokens.",
@@ -841,7 +845,9 @@ def _backends_block() -> str:
             f'`{{"claude-*":{{"model":"{DEFAULT_MODEL}","effort":"high","context_window":128000}}}}`. '
             "The longest matching prefix wins after exact names. Alias settings override defaults. "
             "See `agent_capabilities(refresh=true)` for all models and `alias_patterns` for prefixes. "
-            "Check each worker's `settings.confirmed` for `model_alias`. " + ALIAS_RULE,
+            "Check each worker's `settings.confirmed` for `model_alias`.",
+            "",
+            ALIAS_RULE,
             "",
             "A `request_key` covers one submission within a spawn generation, shared across spawn, batch sends "
             "and assignment sends. Matching normalized arguments and input hashes return `replayed: true`. "
