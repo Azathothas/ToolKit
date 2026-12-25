@@ -1222,7 +1222,7 @@ def _slot_name(row):
 
 def held_by(owner, lease):
     """What a refusal says about the lease in the way: (who, its state, the command that ends it)."""
-    from .compute_draft import STOPPED_PATIENCE_S, other_build
+    from .compute_draft import STOPPED_PATIENCE_S, other_build, reply_lost
     from .compute_lifecycle import lifetime_text
     from .compute_session import alias_of
 
@@ -1232,6 +1232,10 @@ def held_by(owner, lease):
     command = f"dot_bridge compute down {owner}" if member else f"dot_bridge env stop --worker {owner}"
     if member and other_build(lease):
         state, command = "made by another build of dot_bridge", "the build that created it"
+    elif reply_lost(lease):
+        due = clock_text(lease.get("create_at", lease.get("created", 0)) + DRAFT_SETTLE_S)
+        state = f"a start that the service did not confirm, which the lease timer settles from {due} on"
+        command = f"dot_bridge compute reap {owner}"
     elif lease.get("state") == "cleanup_pending":
         state = "its retirement is not finished"
         command = f"dot_bridge compute reap {owner}" if member else f"dot_bridge env gc --recheck {owner}"
@@ -1315,20 +1319,21 @@ def paused_slot(home, root, row, slot, exc):
     )
 
 
-def free_ended(manager, config):
-    """An expired or stopped lease never blocks its configuration, even when its timer is gone."""
+def free_ended(manager, config=None, *, only=None):
+    """An expired or stopped lease never blocks its configuration or its name, even when its timer is gone."""
     from .compute_draft import grant_ended, undispatched
 
     for handle, prior in manager.records(errors={}).items():
         member = prior.get("compute")
-        if not isinstance(member, dict) or prior.get("environment_config_id") != config or undispatched(prior):
+        blocking = handle == only if only else prior.get("environment_config_id") == config
+        if not isinstance(member, dict) or not blocking or (undispatched(prior) and not only):
             continue
         if prior.get("state") == "running" and not grant_ended(prior, 0) and not member.get("stopped_since"):
             continue
         try:
             with request_deadline(time.monotonic() + ENDED_LEASE_BUDGET_S):
                 manager._check_lease(handle, prior, wait=5)
-        except Exception:  # noqa: BLE001 - the refusal of _claim names this lease and its state
+        except Exception:  # noqa: BLE001 - the refusal names this lease and its state
             pass
 
 
@@ -1546,7 +1551,10 @@ class Environments:
                 else:
                     res = create()
             except (BridgeError, TimeoutError, ConnectionError) as exc:
-                if not rejected_before_commit(exc) and getattr(exc, "status_code", None) != 409:
+                from .compute_draft import DispatchAuthorityChanged
+
+                sent = not isinstance(exc, DispatchAuthorityChanged) and not rejected_before_commit(exc)
+                if sent and getattr(exc, "status_code", None) != 409:
                     self._observe_lost_create(service, row, save)
                 raise
             if "compute" in row:
@@ -2189,11 +2197,11 @@ class Environments:
     def _observe_lost_create(self, service, row, save):
         # Pin a candidate while we still hold the configuration slot. A later GC must never guess
         # based only on the config name or adopt a replacement draft.
-        if "compute" in row:
-            return
         row["create_ended_at"] = time.time()
         try:
             save()
+            if "compute" in row:
+                return  # Only a draft whose own time lies within this request counts (_reconcile_draft).
             observed = self._draft_identity(service.read(row["environment_config_id"]), row)
             if observed:
                 row["observed_draft"] = observed
@@ -2206,11 +2214,7 @@ class Environments:
         """After the grace period verify absence, or recover the exact draft observed during creation."""
         from .cloud_worker_env import ConfigService, _field
 
-        if (
-            "compute" in row
-            or row["mode"] != "draft"
-            or any(row.get(k) for k in ("draft_id", "thread_id", "environment_id"))
-        ):
+        if row["mode"] != "draft" or any(row.get(k) for k in ("draft_id", "thread_id", "environment_id")):
             return False
         started = row.get("create_at", row["created"])
         if type(started) not in (int, float) or not math.isfinite(started) or started <= 0:
@@ -2237,12 +2241,18 @@ class Environments:
             from .fork_ledger import epoch_of
 
             created = epoch_of(_field(cfg["draft"], "created_at"))
-            ended = epoch_of(row.get("create_ended_at"))
-            if created is None or ended is None or not started <= created <= ended <= started + 120:
+            # The end is missing if the server closed or was killed during the request.
+            latest = started + DRAFT_SETTLE_S
+            ended = epoch_of(row.get("create_ended_at", latest))
+            if created is None or ended is None or not started <= created <= ended <= latest:
                 return False
             row["observed_draft"] = candidate
         # Use the normal revision-checked discard and verified stop path. Keep this evidence on retry.
         row.update(draft_id=candidate["draft_id"], environment_id=candidate["environment_id"])
+        if "compute" in row:
+            # The reply that was lost, in the same write. Its lease was never used, so it is only ended.
+            row["compute"]["response"] = {key: candidate[key] for key in ("draft_id", "environment_id")}
+            row["state"] = "cleanup_pending"
         self._store(worker, row)
         return False
 
@@ -2726,8 +2736,15 @@ class Environments:
             if not row or (row != expected and not compute):
                 return False
             if "compute" in row:
-                from .compute_draft import has_ended, retirement_proof, undispatched
+                from .compute_draft import (
+                    has_ended,
+                    retirement_proof,
+                    service_time,
+                    settle_lost_create,
+                    undispatched,
+                )
 
+                settle_lost_create(self, worker, row)
                 if undispatched(row):
                     self._stop(worker, row)
                     return True
@@ -2778,7 +2795,7 @@ class Environments:
                         record_failure(self, worker, row, exc)
                         raise
                     grant = AdmissionEvidence.partial(member, grant).apply(self, worker, row)
-                    if time.time() >= grant:
+                    if service_time() >= grant:
                         self._stop(worker, row)
                         return True
                 if member.get("checkpoint_required"):
@@ -3114,14 +3131,14 @@ class Environments:
 
     def gc(self, *, automatic=False, recheck=None, forget=None, dry_run=False, compute_only=False):
         if compute_only:
-            from .compute_draft import check_row, operation, undispatched
+            from .compute_draft import check_row, create_unconfirmed, operation, undispatched
 
             with operation(self, recheck, action="retirement"):
                 row = self.record(recheck)
                 if row is None:
                     return {"released": [], "absent": [recheck]}
                 check_row(self, recheck, row)
-                if row.get("state") != "cleanup_pending" and not undispatched(row):
+                if row.get("state") != "cleanup_pending" and not undispatched(row) and not create_unconfirmed(row):
                     return {"active": [recheck]}
                 return {"released": [recheck], "receipt": self._stop(recheck, row, recheck=True)}
         if forget is not None:
@@ -3562,6 +3579,11 @@ def add_env_commands(envsub, sub_globals):
     stop = envsub.add_parser("stop", parents=[sub_globals], help="Close and verify a standalone environment.")
     stop.add_argument("--worker", required=True, help="Lease handle (env-<32 hex>) returned by env start.")
     stop.add_argument("--recover", action="store_true", help="Stop a verified orphan after its MCP owner exits.")
+    stop.add_argument(
+        "--yes",
+        action="store_true",
+        help="Stop a compute lease without looking for unsaved work and without a question, as in compute down.",
+    )
     gc = envsub.add_parser("gc", parents=[sub_globals], help="Retry unfinished cleanup, preserving running leases.")
     action = gc.add_mutually_exclusive_group()
     action.add_argument(

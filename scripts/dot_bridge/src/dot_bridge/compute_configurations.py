@@ -20,6 +20,7 @@ from .cloud_worker_env import (
     compute_config_name,
 )
 from .compute_errors import ConfirmedRefusal
+from .compute_record import clock_text
 from .compute_repeat import steady
 from .errors import BridgeError
 
@@ -142,6 +143,25 @@ def add(manager, count, say):
     return name
 
 
+def tell_unconfirmed(manager, say):
+    """An earlier start whose outcome nobody knows holds its configuration. This start takes another one: say so.
+    Without the handle, because the start can belong to another session."""
+    from .compute_draft import reply_lost
+    from .env_access import DRAFT_SETTLE_S
+
+    try:
+        rows = manager.records(errors={})
+    except Exception:  # noqa: BLE001 - the start itself reports an unreadable map
+        return
+    for row in rows.values():
+        if reply_lost(row):
+            due = clock_text(row.get("create_at", row.get("created", 0)) + DRAFT_SETTLE_S)
+            say(
+                "The service did not confirm an earlier start, which still holds its configuration. From "
+                f"{due} on, the lease timer or dot_bridge compute reap settles it."
+            )
+
+
 def allocate(manager, start, *, name, named, adding, say):
     """Start a lease on `name`, or without a named configuration on the first free one: (configuration, allocation).
 
@@ -160,6 +180,8 @@ def allocate(manager, start, *, name, named, adding, say):
         return None, refused
 
     names, count = ([name], 1) if named else candidates(manager, name)
+    if not named:
+        tell_unconfirmed(manager, say)
     done, refused = attempt(names)
     if done:
         return done

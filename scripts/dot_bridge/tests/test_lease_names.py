@@ -3,8 +3,10 @@
 import json
 import shutil
 import subprocess
+import time
 from contextlib import nullcontext
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from test_compute_draft import HANDLE, lease  # noqa: F401
@@ -76,6 +78,21 @@ def test_a_taken_name_is_refused_with_its_holder_before_anything_is_allocated(li
         assert code == 1 and out["reason"] == "compute_name_taken", out
         assert HANDLE in out["detail"] and "running, expires in" in out["detail"]
         assert out["next_argv"][-2:] == ["status", HANDLE]
+
+
+@pytest.mark.parametrize("gone", [True, False], ids=["the service proves it", "the service is silent"])
+def test_the_name_of_an_ended_lease_is_free_without_its_timer(live, gone):  # noqa: F811
+    named(live)
+    row = live.m.record(HANDLE)
+    row["compute"].update(grant=time.time() - 3600, checkpoint_required=False)
+    live.m._store(HANDLE, row)
+    live.m.service.status.return_value = {"phase": "deleted"}
+    live.m.service.status.side_effect = None if gone else ConnectionError("no route")
+    live.m._stop = lambda worker, row, **options: live.m._store(worker, None) or {"state": "released"}
+    live.m.start = Mock(side_effect=BridgeError("reached", code="probe"))
+    out, code = up(live.m, plain=True, name="dev")
+    assert code == 1 and out["reason"] == ("probe" if gone else "compute_name_taken"), out
+    assert live.m.start.called == gone and (live.m.record(HANDLE) is None) == gone
 
 
 def test_two_starts_at_once_cannot_take_one_name(claim, lease):  # noqa: F811

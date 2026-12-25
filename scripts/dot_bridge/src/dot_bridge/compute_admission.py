@@ -39,11 +39,13 @@ from .compute_draft import (
     DispatchAuthorityChanged,
     LeaseRowChanged,
     check_row,
+    create_unconfirmed,
     local,
     operation,
     proof,
     require,
     state,
+    unconfirmed_text,
 )
 from .compute_errors import NO_ACTIVE_RECORD, ConfirmedRefusal, Outcome, classify_failure, stderr_detail
 from .compute_record import describe, step
@@ -1657,14 +1659,17 @@ def resume(manager, worker, args, kept, say):
 def new_name(manager, args):
     """The name of a new lease: `compute up NAME` and `--name NAME` mean the same. A taken one is refused here,
     before anything is allocated, and again under the lock that stores the lease (env_access._claim)."""
-    from .env_access import taken_name
+    from .env_access import free_ended, taken_name
 
     given = [value for value in (getattr(args, "lease_name", None), getattr(args, "name", None)) if value is not None]
     if not given:
         return None
     name = compute_session.lease_name(*given)
     if args.resume is None and (refusal := taken_name(manager.home, name, manager.records(errors={}))):
-        raise refusal
+        # The name of yesterday's lease is free as soon as that lease has ended, not when the timer notices.
+        free_ended(manager, only=refusal.details["holder"])
+        if refusal := taken_name(manager.home, name, manager.records(errors={})):
+            raise refusal
     return name
 
 
@@ -1674,6 +1679,15 @@ def publish_names(manager):
         compute_session.write_ssh_names(manager.home, manager.records(errors={}))
     except FAILURES:
         pass
+
+
+def unconfirmed_start(manager, worker):
+    """A request with a lost reply is never sent again. What happens to it, for the report, or None."""
+    try:
+        row = manager.record(worker)
+    except FAILURES:
+        return None
+    return unconfirmed_text(row, worker) if row and create_unconfirmed(row) else None
 
 
 def launch(manager, args):
@@ -1829,6 +1843,9 @@ def launch(manager, args):
             out["cause"] = cause  # A code that tells this fault from others with the same reason.
         if tries := getattr(exc, "compute_tries", None):
             out["detail"] = f"{(out['detail'] or reason).rstrip('.')}. Tried {tries} times."
+        if args.resume is None and worker and (lost := unconfirmed_start(manager, worker)):
+            out["detail"] = f"{(out['detail'] or reason).rstrip('.')}. {lost}"
+            compute_maintenance.ensure_for_leases(manager)
         if isinstance(exc, LeaseRowChanged):
             out.update(
                 error_class=Outcome.TRANSIENT.value,

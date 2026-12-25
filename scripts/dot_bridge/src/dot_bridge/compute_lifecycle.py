@@ -17,6 +17,7 @@ from filelock import Timeout
 from . import compute_autostart, compute_machine
 from .compute_draft import (
     check_row,
+    create_unconfirmed,
     field,
     grant_ended,
     has_ended,
@@ -24,7 +25,9 @@ from .compute_draft import (
     operation,
     other_build,
     proof,
+    reply_lost,
     require,
+    service_time,
     undispatched,
 )
 from .compute_errors import NO_ACTIVE_RECORD, Outcome, classify_failure
@@ -704,7 +707,7 @@ def maintain(manager, worker, row, *, now=None):
     deadline = grant
     local(manager, worker, row)
     now = time.time() if clock_override is None else clock_override
-    if now >= deadline:
+    if service_time(now) >= deadline:
         row["state"] = "cleanup_pending"
         manager._store(worker, row)
         manager._stop(worker, row)
@@ -806,7 +809,7 @@ def reap_running(manager, worker, *, dry_run):
         if "admission" in row["compute"]:
             deadline = shorten_grant(manager, worker, row, deadline)
         local(manager, worker, row)
-        if time.time() < deadline:
+        if service_time() < deadline:
             return False
         if not dry_run:
             row["state"] = "cleanup_pending"
@@ -991,7 +994,10 @@ def command(manager, action, worker, *, dry_run=False, visible=None, skip_copy=F
             if visible is not None and handle not in visible:
                 continue
             if isinstance(row.get("compute"), dict) and (
-                row.get("state") == "cleanup_pending" or undispatched(row) or row["compute"].get("checkpoint_required")
+                row.get("state") == "cleanup_pending"
+                or undispatched(row)
+                or reply_lost(row)
+                or row["compute"].get("checkpoint_required")
             ):
                 items.append(command(manager, action, handle, dry_run=dry_run))
         out.update(results=[item for item, _ in items], errors=errors)
@@ -1039,7 +1045,7 @@ def command(manager, action, worker, *, dry_run=False, visible=None, skip_copy=F
                 out["checkpoint"] = row["compute"].get("checkpoint")
                 return out, 0
         if action == "reap":
-            if row.get("state") != "cleanup_pending" and not undispatched(row):
+            if row.get("state") != "cleanup_pending" and not undispatched(row) and not create_unconfirmed(row):
                 if not reap_running(manager, worker, dry_run=dry_run):
                     return out, 0
                 out.update(state="pending", recovery_argv=out["next_argv"][:-2] + ["reap", worker])

@@ -19,6 +19,7 @@ from .cloud_worker_env import (
 from .compute_errors import ABSENT_RPC, ConfirmedRefusal
 from .compute_record import LeaseRow, clock_text, reconcile, step
 from .errors import AsbRpcError, BridgeError, ObservationConflict
+from .runtime_env import server_clock_offset
 
 # The record format of this build. Leases of the builds before it use other locks for the same record, so the two
 # builds must not manage one lease together.
@@ -234,6 +235,56 @@ def undispatched(row):
     )
 
 
+def create_unconfirmed(row):
+    """The reply to the request for this container was lost, or its start was killed. It may exist or not."""
+    receipt = row.get("compute")
+    return bool(
+        isinstance(receipt, dict)
+        and row.get("create_intent")
+        and "request" in receipt
+        and "response" not in receipt
+        and receipt.get("rejected") is not True
+        and not any(row.get(key) for key in ("draft_id", "environment_id", "thread_id"))
+    )
+
+
+def reply_lost(row):
+    """The same for people. While `compute up` still waits for the reply, its record looks alike."""
+    from .env_access import DRAFT_SETTLE_S
+
+    waiting = row.get("state") == "starting" and "create_ended_at" not in row
+    age = time.time() - row.get("create_at", row.get("created", 0))
+    return create_unconfirmed(row) and not (waiting and age < DRAFT_SETTLE_S)
+
+
+def unconfirmed_text(row, worker):
+    from .env_access import DRAFT_SETTLE_S
+
+    started = row.get("create_at", row.get("created", 0))
+    return (
+        "The service did not confirm the new container, so one may exist. "
+        f"From {clock_text(started + DRAFT_SETTLE_S)} on, the lease timer or dot_bridge compute reap {worker} settles "
+        "it: a container that this start made is ended, and the name and the configuration are free again."
+    )
+
+
+def settle_lost_create(manager, worker, row):
+    """The rule for every draft with a lost reply (Environments._reconcile_draft). Some minutes after the request the
+    configuration shows no draft, so none was made, or a draft from the time of this request. That one is taken over
+    only to end it: nobody has used it. Anything else stays open, and says until when."""
+    if not create_unconfirmed(row):
+        return
+    check_row(manager, worker, row)
+    if manager._reconcile_draft(worker, row):
+        row["create_intent"] = False
+        row["compute"]["rejected"] = True
+        manager._store(worker, row)
+    elif create_unconfirmed(row):
+        raise BridgeError(
+            unconfirmed_text(row, worker), code="cleanup_pending", details={"reason": "create_unconfirmed"}
+        )
+
+
 def identities(row):
     receipt = row["compute"]
     config_id = row["environment_config_id"]
@@ -264,10 +315,15 @@ def check_binding(obj, config, env, draft):
         require(field(obj, key, value) == value, "Conflicting draft identity.")
 
 
+def service_time(now=None):
+    """The time by the clock of the service, which alone ends a grant. The clock of this PC can be hours wrong."""
+    return (time.time() if now is None else now) + server_clock_offset()
+
+
 def grant_ended(row, slack=60):
-    """The end that the service granted has passed on this PC, with room for a small clock difference."""
+    """The end that the service granted has passed, with room for a small clock difference."""
     grant = (row.get("compute") or {}).get("grant")
-    return isinstance(grant, (int, float)) and time.time() > grant + slack
+    return isinstance(grant, (int, float)) and service_time() > grant + slack
 
 
 # The platform can stop a machine for minutes and start it again with all its files. Only a stop that lasts ends
@@ -501,6 +557,7 @@ def stop(manager, worker, row):
     from .compute_admission import authority_check
     from .env_access import lifecycle
 
+    settle_lost_create(manager, worker, row)
     if undispatched(row):
         slot = manager._reservation(row)
         with manager.lock, slot.mutex:
