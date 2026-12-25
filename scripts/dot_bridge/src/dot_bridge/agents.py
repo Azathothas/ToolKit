@@ -47,6 +47,7 @@ from .dots_workers import (
     fork_doubts,
     helper_settings,
     managed_retry_allowed,
+    read_call,
     receipt_evidence,
     record_preparation_failure,
     refuse_backend_fields,
@@ -1081,19 +1082,24 @@ def _turn_error(t, advice):
     return t.get("error")
 
 
-def _no_export_reason(t, args, advice):
-    state = t["status"] + (f", {t['error_code']}" if t.get("error_code") and t["error_code"] != t["status"] else "")
-    if not t.get("text"):
-        return f"Turn {t['turn']} has no answer text to save ({state}). " + advice.get(
-            "suggested_action", "Check agent_list."
-        )
+def _ended(t):
+    code = t.get("error_code")
+    return f"{t['status']}, {code}" if code and code != t["status"] else t["status"]
+
+
+def _no_export_reason(t, advice):
+    step = advice.get("suggested_action", "Check agent_list.")
+    return f"Turn {t['turn']} ended and has no answer text to save ({_ended(t)}). No file was written. {step}"
+
+
+def _unaccepted_draft(t, args):
     size = f"{len(t['text'])}-character partial draft"
     if args.get("extract_files"):
         return (
-            f"Turn {t['turn']} ended {state} with a {size}. "
+            f"Turn {t['turn']} ended {_ended(t)} with a {size}. "
             "Omit extract_files for incomplete answers. Call agent_result with save_to=path and allow_partial=true."
         )
-    return f"Turn {t['turn']} ended {state} with a {size}. Repeat agent_result with allow_partial=true to save it."
+    return f"Turn {t['turn']} ended {_ended(t)} with a {size}. Repeat agent_result with allow_partial=true to save it."
 
 
 def _batch_failure(row, number, parts, settings):
@@ -6561,6 +6567,13 @@ class AgentTeam:
             if row["owner"] != self.session:
                 raise self._not_owner(row)
             paths = row.get("captures", {}).get(key, {}).get(member, {}).get("paths")
+            if member not in row.get("inflight", {}).get(key, []):
+                ended = self._member_answer if helper else lambda t, _: t
+                for t in row["turns"]:
+                    if t["turn"] == number and (not helper or self._includes(row, t, helper)):
+                        # A poller that watched the running turn gets its end, not an argument error.
+                        page = self._page(row, ended(t, helper), full_settings=False)
+                        return dict(page, name=member, snapshot=False)
             if not paths or member not in row.get("inflight", {}).get(key, []):
                 raise ValidationError(
                     "No active output declaration matches. Call agent_result for the assignment and its running turn."
@@ -7054,12 +7067,22 @@ class AgentTeam:
                     (item for item in reversed(row["turns"]) if requested is None or item["turn"] == requested), None
                 )
                 if t is None:
-                    raise ValidationError("No completed result for that turn.")
+                    known = [item["turn"] for item in row["turns"]]
+                    raise ValidationError(
+                        f"{name!r} has no turn {requested}. Its latest turn is {row['turn']}. "
+                        f"Call agent_result with one of its turns {known}.",
+                        details={"available_turns": known},
+                    )
         if args.get("export_artifacts"):
             out = self._page(row, t, full_settings=False, verbose=args.get("verbose", False), ack=args.get("ack"))
             if out.get("phase") == "capture":
                 return dict(out, written=[])
-            if not out.get("assignments") and not out.get("artifacts") and rescue.rejected(t, helper or name):
+            ended = t["status"] not in ("completed", "needs_input") and not out.get("outputs_incomplete")
+            if (
+                not out.get("assignments")
+                and not out.get("artifacts")
+                and (ended or rescue.rejected(t, helper or name))
+            ):
                 return dict(out, written=[], available=False)
             if out.get("outputs_incomplete") and (snapshot := out.get("capture")) and "assignment" in snapshot:
                 old = before["captures"][str(snapshot["turn"])][snapshot["assignment"]]
@@ -7646,7 +7669,13 @@ class AgentTeam:
             if args.get("save_to"):
                 raise BridgeError(spec_mod.ERROR_CODES["file_output_disabled"], code="file_output_disabled")
         partial_save = False
-        if failure := _failure_fields(t):
+        failure = _failure_fields(t)
+        if not t.get("text") or (failure and not _has_answer_text(t)):
+            # The request is valid and the turn is over. Answer with its state, as a plain read does.
+            page = self._page(row, t, full_settings=False, verbose=args.get("verbose") is True, ack=args.get("ack"))
+            page["error"] = " ".join(filter(None, [page.get("error"), _no_export_reason(t, page)]))
+            return dict(page, written=[], available=False)
+        if failure:
             if not args.get("allow_partial"):
                 failure.update(self._guidance(row))
                 raise ValidationError(failure["error"], code=failure["error_code"], details=failure)
@@ -7656,17 +7685,10 @@ class AgentTeam:
                     f"Every assignment of turn {t['turn']} failed. There is nothing to extract. "
                     "Call agent_result without export options to inspect member_actions."
                 )
-            if args.get("save_to") and not _has_answer_text(t):
-                # Headings and failure labels only: refuse, and return the failure itself as the diagnostics.
-                raise ValidationError(
-                    f"No assignment of turn {t['turn']} produced answer text, so the draft would hold only "
-                    "headings and failure labels. Call agent_result without save_to to inspect member_actions.",
-                    details=failure,
-                )
         terminal = _complete_answer(t)
         if not failure and not terminal:
             partial_save = args.get("save_to") and args.get("allow_partial") and not args.get("extract_files")
-        if not t.get("text") or (not terminal and not partial_save):
+        if not terminal and not partial_save:
             advice = self._turn_advice(row, t, verbose=args.get("verbose", False))
             details = {
                 k: advice[k]
@@ -7680,10 +7702,13 @@ class AgentTeam:
                 )
                 if k in advice
             }
-            draft = advice.get("terminal_state") in ("timeout_draft", "stream_draft")
-            raise ValidationError(
-                _no_export_reason(t, args, advice), details=details if draft or not t.get("text") else None
-            )
+            if advice.get("terminal_state") not in ("timeout_draft", "stream_draft"):
+                # The draft is the only text this turn will ever have. Name the call that saves it.
+                save = dict(save_to=args["save_to"]) if args.get("save_to") else {}
+                call = read_call(row, t.get("assignment") or row["name"], t["turn"], allow_partial=True, **save)
+                details = dict(next_call=call, suggested_action="Accept the partial draft with allow_partial=true.")
+            details.update(status=t["status"], turn=t["turn"], generation_id=row["id"], written=[], retryable=False)
+            raise ValidationError(_unaccepted_draft(t, args), code=t.get("error_code") or t["status"], details=details)
         sliced = args.get("save_to") and ("limit" in args or args.get("offset", 0) > 0)
         offset = args.get("offset", 0) if sliced else 0
         page = self._page(

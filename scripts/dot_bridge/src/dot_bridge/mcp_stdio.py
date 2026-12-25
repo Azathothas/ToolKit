@@ -1166,7 +1166,7 @@ class McpDispatcher:
                 if exc.code == "recovering":
                     err_payload["status"] = "recovering"
                 if name == "agent_result" and "written" in exc.details:
-                    for key in ("written", "result_root", "status", "member_turns"):
+                    for key in ("written", "result_root", "status", "turn", "generation_id", "member_turns"):
                         if key in exc.details:
                             err_payload[key] = exc.details[key]
                 if "skipped_turns" in exc.details:
