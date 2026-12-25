@@ -1849,7 +1849,12 @@ class AgentTeam:
                 and delivery_ledger.cursor(row, t, h) not in collected
             ):
                 item["offset"] = 0
-            if item.get("question") or item.get("text_missing") or item.get("unsent", {}).get("tool") == "agent_send":
+            if (
+                item.get("question")
+                or item.get("text_missing")
+                or "damaged_blocks" in item
+                or item.get("unsent", {}).get("tool") == "agent_send"
+            ):
                 try:
                     refuse_missing_history(row, item["name"])
                 except BridgeError:
@@ -1996,6 +2001,10 @@ class AgentTeam:
         if provenance := self._substitution_receipt(row, page.get("turn"), member, page.get("member_turns")):
             page["settings"] = {**(page.get("settings") or {}), **provenance}
         facts = self._facts(row, member, collected=collected)
+        if not page.get("outputs_incomplete"):
+            # Damaged blocks that nobody declared concern only the page that shows them.
+            for item in facts["items"]:
+                item.pop("damaged_blocks", None)
         if row.get("helpers") != [row["name"]] and page.get("turn"):
             page["batch_turn"] = page["turn"]
         page.pop("first_read", None)
@@ -5437,6 +5446,7 @@ class AgentTeam:
             "next_offset": end if end < len(text) else None,
             "error": error,
             **capture,
+            **({"marker_warning": note} if (note := delivery_files.marker_warning(row, t)) else {}),
         }
         modes = []
         if self._artifact_validation(row, t, {"extract_files": True, "turn": t["turn"]}, page=page) in (
@@ -7440,7 +7450,9 @@ class AgentTeam:
             if page is not None and self.http and not self.result_root:
                 check_inline_size(parsed)
         except ResultFileError:
-            return "invalid"
+            # Quoted markers alone are text, not a damaged delivery.
+            quoted = not answer.get("parts") and delivery_files.marker_warning(row, answer)
+            return "no_files" if quoted else "invalid"
         return validation_scope(parsed) if parsed else "no_files"
 
     def _skip_reason(self, row, member, answer, args, batch):
@@ -7718,7 +7730,7 @@ class AgentTeam:
         if args.get("extract_files"):
             parsed, spans = self._parse_files(row, t, args, page=page)
             if not parsed:
-                if page.get("files_incomplete"):
+                if page.get("repair_call"):
                     raise ResultFileError(
                         page["error"],
                         details={

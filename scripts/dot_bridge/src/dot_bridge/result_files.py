@@ -628,6 +628,11 @@ def _marker_path(value: str) -> str:
     return value
 
 
+def _quoted_path(label: str) -> str | None:
+    """The path that a damaged label most likely names."""
+    return label.strip("`'\"").removesuffix(" (base64)").strip("`'\"") or None
+
+
 def file_marker(line: str) -> str | None:
     """The path of a `=== FILE: path ===` line, else None."""
     body = _marker_body(line)
@@ -761,10 +766,14 @@ def _fence_path(info):
     return name, False, "A file fence needs exactly one complete, nonempty path label."
 
 
-def file_block_spans(text: str, *, incomplete=None, diagnostics=None):
-    """Yield clean top-level blocks. Once damaged, a frame cannot publish a span."""
+def file_block_spans(text: str, *, incomplete=None, diagnostics=None, declared=None):
+    """Yield clean top-level blocks. Once damaged, a frame cannot publish a span.
+
+    With declared paths, a marker for any other path is quoted text: it opens no frame and reports no issue."""
 
     def issue(path, message):
+        if declared is not None and path not in declared:
+            return
         if incomplete is None:
             raise ResultFileError(message)
         incomplete.append(path)
@@ -828,6 +837,8 @@ def file_block_spans(text: str, *, incomplete=None, diagnostics=None):
         marker = _marker_body(bare)
         if marker is not None and marker.startswith(("FILE:", "FILE (base64):")):
             label = marker.split(":", 1)[1].strip()
+            if declared is not None and not frames and _quoted_path(label) not in declared:
+                continue
             if frames and publish:
                 issue(
                     frames[0],
@@ -845,7 +856,7 @@ def file_block_spans(text: str, *, incomplete=None, diagnostics=None):
                 if not path:
                     raise ResultFileError("A FILE marker needs a path.")
             except ResultFileError as error:
-                path = label.strip("`'\"").removesuffix(" (base64)") or None
+                path = _quoted_path(label)
                 issue(path, str(error))
                 publish = False
             else:
@@ -886,7 +897,9 @@ def file_block_spans(text: str, *, incomplete=None, diagnostics=None):
             publish = False
             opener = re.match(r"^=+\s*file\b(?:\s*:\s*(.*?)\s*=*$)?", bare, re.I)
             if opener:
-                name = (opener[1] or "").strip("`'\"") or None
+                name = _quoted_path(opener[1] or "")
+                if declared is not None and not frames and name not in declared:
+                    continue
                 issue(name, message)
                 frames.append(name)
             elif not frames:
@@ -897,12 +910,18 @@ def file_block_spans(text: str, *, incomplete=None, diagnostics=None):
         issue(path, f"Unterminated file fence for {path!r}. Extraction requires complete blocks.")
 
 
-def file_blocks(text: str, *, input_image=None, attachment=None, incomplete=None) -> list[FileBlock]:
-    """Extract and validate the bytes within the parser's complete spans."""
+def file_blocks(
+    text: str, *, input_image=None, attachment=None, incomplete=None, diagnostics=None, declared=None
+) -> list[FileBlock]:
+    """Extract and validate the bytes within the parser's complete spans, for declared paths only when given."""
     if len(text) > MAX_PARSE_CHARS:
         raise ResultFileError(f"The answer is over {MAX_PARSE_CHARS} characters. Request a smaller answer or page it.")
     blocks = []
-    for path, binary, start, stop in file_block_spans(text, incomplete=incomplete):
+    for path, binary, start, stop in file_block_spans(
+        text, incomplete=incomplete, diagnostics=diagnostics, declared=declared
+    ):
+        if declared is not None and path not in declared:
+            continue
         if len(blocks) >= MAX_FILES:
             raise ResultFileError(f"At most {MAX_FILES} files per call.")
         body = text[start:stop]
