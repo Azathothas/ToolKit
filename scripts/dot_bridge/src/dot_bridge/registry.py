@@ -1163,7 +1163,7 @@ FAILURES = {
     "pool_replay_required": Failure(
         "other", "pool", "Send the full history and portable media without previous_response_id."
     ),
-    "pool_uncertain": Failure("other", "pool", "Retry the same request to reattach."),
+    "pool_uncertain": Failure("other", "pool", "Retry the same request. The gateway ends this state by itself."),
     "echo_error": Failure("other", "echo", "Check the selected offline fixture."),
     "admission_denied": Failure("other", "asb", "Verify the selected profile and its permissions."),
     "admission_rejected": Failure("other", "asb", "Inspect the redacted cause and operation status before retrying."),

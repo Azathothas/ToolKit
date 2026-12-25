@@ -486,16 +486,18 @@ def test_replay_missing_emitted_history_cannot_move(config):
         run(pool, request(), submit=refuse)
 
 
-def test_pending_call_cannot_be_rehomed_by_changing_prefix(config):
+def test_changed_prefix_never_takes_a_pending_call(config):
     p = DotPool(config)
     first = run(p, request(None), pending=["c1"], output=[CALL])
-    altered = [*request(text="different history").items, CALL, RESULT]
+    altered = request(text="different history").items
     for conv in (None, "new-conversation"):
+        # A result without its call belongs to the pause.
         with pytest.raises(PoolError, match="complete client"):
-            run(DotPool(config), request(conv, items=altered), submit=lambda _: pytest.fail())
+            run(DotPool(config), request(conv, items=[*altered, RESULT]), submit=lambda _: pytest.fail())
+        # With its call it is separate work. The original pause stays with its owner.
+        other = run(DotPool(config), request(conv, items=[*altered, CALL, RESULT]), response="other")
+        assert other.attempt.fresh and other.attempt.request.conv_id != first.attempt.request.conv_id
     assert run(p, request(None, items=[RESULT], previous_response_id="resp")).member == first.member
-    # A closed pause releases the index.
-    assert run(p, request("new-conversation", items=altered)).attempt.fresh
 
 
 def test_concurrent_distinct_conversations_reserve_before_io(config):

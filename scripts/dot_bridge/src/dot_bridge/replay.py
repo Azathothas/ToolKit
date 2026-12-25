@@ -236,6 +236,8 @@ def _message_ids(row, thread, turn):
 
 def undispatched(saved):
     """Only the durable checkpoint before the dispatch hook proves local non-admission."""
+    if saved.get("state") == "frontier":
+        return True
     return (
         saved.get("state") == "submitting"
         and saved.get("phase") == "prepared"
@@ -818,11 +820,11 @@ class Receipt:
         return error
 
     def settle(self, home, asb, deadline):
-        """Only positive evidence permits a different request to advance the route."""
+        """Close this receipt if the service proves that its turn is over. Otherwise return the last lookup."""
         from .upstream import request_deadline
 
         if self.data.get("state") == "retired" and self.data.get("phase") in ("terminal", "not_admitted"):
-            return
+            return None
         saved = self.data.copy()
         if saved.get("phase") == "expired":
             saved["phase"] = saved.get("prior_phase")
@@ -831,12 +833,10 @@ class Receipt:
             while True:
                 result = _operator_lookup(home, asb, saved)
                 if self.retire(result, require_proof=True):
-                    return
-                if result.status != "in_progress":
-                    raise self.prior_error("could not be verified")
+                    return None
                 remaining = end - time.monotonic()
-                if remaining <= 0:
-                    raise self.prior_error("is still running")
+                if result.status != "in_progress" or remaining <= 0:
+                    return result
                 time.sleep(min(POLL_S, remaining))
 
     def retire(self, result=None, *, require_proof=False):
@@ -862,6 +862,10 @@ class Receipt:
             phase = "expired"
         else:
             return False
+        # The thread then lacks the last tool results of this request.
+        undelivered = "pause_verification" in (saved.get("phase"), saved.get("prior_phase")) or bool(
+            saved.get("submitted") and not (result and result.status == "completed")
+        )
         # A pool intent can outlive status cleanup. Keep enough hashes to reconcile
         # just that binding and input boundary, never a reusable submission.
         prefix = saved.get("prefix") or []
@@ -877,6 +881,7 @@ class Receipt:
             prefix_digest=saved.get("prefix_digest", _digest(prefix)),
             last_hash=saved.get("last_hash", prefix[-1] if prefix else None),
             previous_digest=saved.get("previous_digest", _digest(saved.get("previous_prefix") or [])),
+            undelivered=undelivered,
         )
         if phase == "expired":
             # The replay window closed offline. Keep only the lookup identity until
@@ -1085,11 +1090,16 @@ def claim(home, key, *, expire=True):
             # Never touch the locks of running work: each one costs a guard.
             remove_abandoned(root, age=TTL)
         receipt = Receipt(path)
+        if expire and receipt.data.get("phase") == "not_admitted":
+            # Settled as never submitted, so the request may still run.
+            receipt.rejected()
         if expire and (receipt.retire() or receipt.data.get("state") == "retired"):
-            raise BridgeError(
+            closed = BridgeError(
                 "The recovery window expired. Check the prior result before starting a new conversation.",
                 code="conversation_conflict",
             )
+            closed.reason = "receipt_closed"
+            raise closed
         if (
             expire
             and receipt.data.get("state") in ("complete", "frontier")
@@ -1285,11 +1295,10 @@ class WorkerQueue:
                 self.changed.notify_all()
 
 
-def _operator_lookup(home, asb, saved):
+def saved_thread(home, saved):
+    """The thread of a receipt, from the worker registry. The receipt itself keeps only a hash."""
     from .worker_plane import _parse_registry, short_hash
 
-    if undispatched(saved):
-        return Lookup("not_admitted")
     try:
         registry = home / ".dot_bridge" / "workers" / "registry.json"
         rows = _parse_registry(registry.read_text(encoding="utf8"))
@@ -1300,11 +1309,16 @@ def _operator_lookup(home, asb, saved):
             and row.get("thread_id")
             and short_hash(row["thread_id"], 32) == saved.get("thread_hash")
         }
-        if len(threads) == 1:
-            return lookup(asb, threads.pop(), saved)
+        return threads.pop() if len(threads) == 1 else None
     except (BridgeError, OSError, ValueError, TypeError, KeyError):
-        pass
-    return Lookup()
+        return None
+
+
+def _operator_lookup(home, asb, saved):
+    if undispatched(saved):
+        return Lookup("not_admitted")
+    thread = saved_thread(home, saved)
+    return lookup(asb, thread, saved) if thread else Lookup()
 
 
 def _pending_paths(home, prefix=""):
@@ -1386,7 +1400,8 @@ def resolve(home, ref, asb=None, *, confirm_not_admitted=False):
         if receipt.data.get("phase") == "expired":
             if confirm_not_admitted:
                 raise ValueError("An expired request cannot be resubmitted.")
-            receipt.settle(home, asb, time.monotonic() + PRIOR_WAIT_S)
+            if left := receipt.settle(home, asb, time.monotonic() + PRIOR_WAIT_S):
+                raise receipt.prior_error("is still running" if left.status == "in_progress" else "cannot be verified")
             return dict(status="retired", cleared=False, lookup=receipt.data["phase"])
         result = _operator_lookup(home, asb, receipt.data)
         saved = receipt.data
