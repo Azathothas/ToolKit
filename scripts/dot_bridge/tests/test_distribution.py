@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from dot_bridge import distribution, install_mcp, post_install, runtime_env
+from dot_bridge.build_info import source_commit
 from dot_bridge.errors import ValidationError
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -83,6 +84,8 @@ print(json.dumps([sys.path, str(hosts.SKILL), str(distribution.resource("cg_prof
     assert Path(profile).read_bytes() == (ROOT.parent / "cg_profile/cg_profile.ps1").read_bytes()
     version = json.loads(run(bridge, "version", "--json"))
     assert version["install"] == "tool" and Path(version["source"]) == wheel
+    # The wheel comes from an sdist, so the commit went through both builds.
+    assert version.get("commit") == source_commit(ROOT, version["version"])
     home = tmp_path / "profile"
     home.mkdir()
 

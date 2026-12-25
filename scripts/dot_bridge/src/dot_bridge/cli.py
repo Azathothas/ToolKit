@@ -1744,12 +1744,14 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
         )
 
     from .auth import load_refresh_report
+    from .distribution import build_commit
     from .runtime_env import clock_skew_report, codex_cli_version_info, codex_desktop_version_info, version_advisories
 
     cli_info = codex_cli_version_info()
     desktop_info = codex_desktop_version_info()
     checks: dict[str, Any] = {
         "version": __version__,
+        **({"commit": commit} if (commit := build_commit()) else {}),
         "profile": {
             "name": pctx.name,
             "codex_home": str(pctx.codex_home),
@@ -2362,7 +2364,11 @@ def main(argv: list[str] | None = None) -> int:
             from .distribution import version_info
 
             info = version_info()
-            _emit(info if args.as_json else "{version} ({install}, {source})".format(**info), as_json=args.as_json)
+            commit = f"commit {info['commit'][:12]}, " if "commit" in info else ""
+            if info.get("commit", "").endswith("+changes"):
+                commit = commit[:-2] + " with local changes, "
+            text = f"{info['version']} ({commit}{info['install']}, {info['source']})"
+            _emit(info if args.as_json else text, as_json=args.as_json)
             return 0
 
         if args.command == "update":

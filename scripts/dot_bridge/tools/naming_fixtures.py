@@ -447,6 +447,7 @@ def configured(stack):
         "dot_bridge.__version__": "1.2.3",
         "dot_bridge.cli.__version__": "1.2.3",
         "dot_bridge.distribution.__version__": "1.2.3",
+        "dot_bridge.distribution.source_commit": lambda *a: "c0" * 20,
         "dot_bridge.gateway._code_version": lambda: "1.2.3+" + "ab" * 32,
         # A loaded machine needs longer for the first capability read than a client may wait.
         "dot_bridge.capability_cache.COLD_WAIT_S": 60,
