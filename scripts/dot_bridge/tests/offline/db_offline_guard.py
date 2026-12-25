@@ -1,5 +1,6 @@
 """Offline guard for dot_bridge tests: fail loudly on any non-loopback network call, on the start of a real lease
-timer, which is a detached process that outlives the test run, and on its registration in the user's scheduler.
+timer, which is a detached process that outlives the test run, on its registration in the user's scheduler, and on
+the start of a client program that would open a real tunnel to a machine.
 
 SPDX-License-Identifier: 0BSD
 """
@@ -89,6 +90,9 @@ def replacements() -> dict[tuple[Any, str], Any]:
         # compute_autostart. Its scheduler entry would stay on the PC that runs the tests.
         if isinstance(args, (list, tuple)) and any(LEASE_ENTRY in str(word) for word in args):
             raise RuntimeError("dot_bridge tests register no lease timer: replace user_scheduler.run")
+        # compute_platform. The stand-ins have this word in their names.
+        if isinstance(args, (list, tuple)) and "tcp-tunnel" in str(args) and "standin" not in str(args):
+            raise RuntimeError("dot_bridge tests open no real tunnel: replace compute_platform.codex_candidates")
         _REAL["popen"](self, args, *rest, **kwargs)
 
     return {

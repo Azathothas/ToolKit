@@ -9,9 +9,9 @@ On the operator's PC, read `.tmp/t57/HANDOFF.md` for rollout and gateway details
 ```text
 session started 2026-12-25 UTC
 baseline        dot-bridge-v0.1.17 (released), 0.1.18 stamped again with the stability repairs
-head            d27bf889 plus the record commit
-entries         total 353  open 23  blocked 0  done 330
-this session    TOOL-107 0.1.18 record
+head            28388763 plus the record commit
+entries         total 354  open 23  blocked 0  done 331
+this session    TOOL-107 and TOOL-108, 0.1.18 record
 ```
 
 ## Baseline
@@ -21,11 +21,12 @@ this session    TOOL-107 0.1.18 record
 | Released baseline | 0.1.17 at b566a67 | Local tag and main checkout |
 | Installed 0.1.13 scores | Codex CLI 9.9/10 | QA28 report |
 | Installed 0.1.10 CLI audit | 7.8/10 | CLI round 2 report |
-| 0.1.18 checkout | MEASURED on 2026-12-25, docs coverage 100%, 124 released fixtures verified, full suite passed on Linux and Windows | TOOL-107 |
+| 0.1.18 checkout | MEASURED on 2026-12-25, docs coverage 100%, 124 released fixtures verified, full suite passed on Linux and Windows | TOOL-107, TOOL-108 |
 
 ## This session
 
 TOOL-107 records the stability repairs in the 0.1.18 stamp.
+TOOL-108 records the repairs of the live check. Its stamp replaces the stamp of TOOL-107, which was not published.
 The release recipe is in `.tmp/t58/release/v0118/`.
 
 ## In progress

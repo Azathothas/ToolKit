@@ -39,6 +39,7 @@ def recognize(argv):
     parser.add_argument("command", nargs="?")
     parser.add_argument("action", nargs="?")
     parser.add_argument("handle", nargs="?")
+    parser.add_argument("--route", choices=("auto", "portal", "platform"))
     parser.add_argument("--share")
     add_profile_arguments(parser)
     try:
@@ -47,7 +48,7 @@ def recognize(argv):
         return None
     if extra or args.command != "compute" or args.action not in VERBS or not args.handle:
         return None
-    if args.share and args.action != "proxy":
+    if (args.route or args.share) and args.action != "proxy" or args.route and args.share:
         return None
     return args
 
@@ -88,4 +89,4 @@ def quick(argv):
         from .compute_share import run_carry
 
         return run_carry(manager, args.handle, args.share)
-    return run_proxy(manager, args.handle)
+    return run_proxy(manager, args.handle, args.route or "auto")

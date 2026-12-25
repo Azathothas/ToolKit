@@ -458,9 +458,11 @@ def silent_timer(lease):
 
 
 def shared(lease):
+    from .compute_group import line as group_line
     from .compute_share import line
 
-    return [line(view) for view in lease.get("shares") or ()]
+    told = [line(view) for view in lease.get("shares") or ()]
+    return [*told, group_line(lease["group"])] if lease.get("group") else told
 
 
 def table(report):

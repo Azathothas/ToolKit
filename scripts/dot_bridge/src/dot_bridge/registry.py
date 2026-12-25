@@ -970,6 +970,9 @@ FILES = {
     "D/cloud_worker_env.json": FileFamily(
         "D/cloud_worker_env.json", "Workers and cloud", "cloud_worker_env", "Saved selection"
     ),
+    "D/cloud-pool.json": FileFamily(
+        "D/cloud-pool.json", "Workers and cloud", "cloud_worker_env", "Numbered configurations that this profile made"
+    ),
     "D/cloud-readiness.json": FileFamily(
         "D/cloud-readiness.json", "Workers and cloud", "capability_cache", "Last known configuration readiness"
     ),
@@ -995,8 +998,8 @@ FILES = {
     "D/env/env-{handle}.work": FileFamily(
         "D/env/env-{handle}.work", "Workers and cloud", "compute_record", "What the holder of a lease mutex does now"
     ),
-    "D/env/env-{handle}.{state|rendezvous}.lock": FileFamily(
-        "D/env/env-{handle}.{state|rendezvous}.lock",
+    "D/env/env-{handle}.{state|rendezvous|tunnel0-7}.lock": FileFamily(
+        "D/env/env-{handle}.{state|rendezvous|tunnel0-7}.lock",
         "Workers and cloud",
         "env_access",
         "Short lease mutexes for logins",
@@ -1023,6 +1026,12 @@ FILES = {
         "compute_configurations",
         "One added configuration at a time",
     ),
+    "D/tunnel/auth.json": FileFamily(
+        "D/tunnel/auth.json", "Workers and cloud", "compute_platform", "Access key for tunnels of the platform route"
+    ),
+    "D/compute-ssh/connections-off": FileFamily(
+        "D/compute-ssh/connections-off", "Workers and cloud", "compute_switch", "Present while connections are off"
+    ),
     "D/compute-ssh/names.conf": FileFamily(
         "D/compute-ssh/names.conf", "Workers and cloud", "compute_session", "Lease names for compute ssh-config"
     ),
@@ -1037,6 +1046,24 @@ FILES = {
         "Workers and cloud",
         "share_door",
         "On a shared lease: keys, ends and connections of its receivers",
+    ),
+    "{remote-home}/.local/state/dot-bridge-group/": FileFamily(
+        "{remote-home}/.local/state/dot-bridge-group/",
+        "Workers and cloud",
+        "group_door",
+        "On a lease in a group: its keys, the list of the others, podnet and its pair at the relay",
+    ),
+    "{remote-home}/.ssh/dot-bridge-group.conf": FileFamily(
+        "{remote-home}/.ssh/dot-bridge-group.conf",
+        "Workers and cloud",
+        "group_door",
+        "On a lease in a group: the names of the others for ssh, scp and rsync",
+    ),
+    "D/compute-ssh/{handle}.dbr/group-pair": FileFamily(
+        "D/compute-ssh/{handle}.dbr/group-pair",
+        "Workers and cloud",
+        "compute_group",
+        "What the relay asks of those who connect to this lease of a group",
     ),
     "{remote-parent}/.dot_bridge-partial.*": FileFamily(
         "{remote-parent}/.dot_bridge-partial.*", "Workers and cloud", "env_access", "Push/write staging"
