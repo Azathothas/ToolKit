@@ -2770,7 +2770,9 @@ class WorkerBridge:
         if handle.status not in ("failed", "interrupted") or handle.error_code in FINAL_TURN_CODES:
             return False
         cause = getattr(handle, "upstream_error", None)
-        info = str(getattr(cause, "codex_error_info", None) or "").replace("_", "").lower()
+        # A failure that recovery has already named carries the service's word in its details.
+        named = cause.details.get("service_code") if isinstance(cause, BridgeError) else None
+        info = str(getattr(cause, "codex_error_info", None) or named or "").replace("_", "").lower()
         info = info.removeprefix("codexerrorinfostring")
         if isinstance(cause, UsageLimitExceededError) or info in FINAL_SERVICE_ERRORS:
             return False
