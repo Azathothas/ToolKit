@@ -19,6 +19,7 @@ from test_w3_g import setup as race_setup  # noqa: F401
 from test_worker_plane import done, notif
 
 from dot_bridge import desktop, gateway, hedge, http_server, log_review, runtime_env, worker_plane
+from dot_bridge.agent_spec import DEFAULT_MODEL
 from dot_bridge.analytics import AnalyticsLedger
 from dot_bridge.anthropic import parse_messages
 from dot_bridge.cli import _build_parser
@@ -96,13 +97,14 @@ def test_claude_display_updates_signed_replay():
 
 @pytest.mark.parametrize("path", [COUNT, MESSAGES])
 def test_refusal_logged_once(h, path):
-    result = h.post(path + "?beta=true", dict(BODY, thinking={"type": "adaptive", "display": "wrong"}), VERSION)
+    body = dict(BODY, model=DEFAULT_MODEL, thinking={"type": "adaptive", "display": "wrong"})
+    result = h.post(path + "?beta=true", body, VERSION)
     assert result.status_code == 400
     message = result.json()["error"]["message"]
     assert all(s in message for s in ("thinking.display", "summarized", "updates", "omitted"))
     [entry] = rows(h)
     assert entry["path"] == path and entry["status"] == 400 and entry["route"] == "local"
-    assert entry["wire"] == "messages" and entry["requested_model"] == MODEL
+    assert entry["wire"] == "messages" and entry["requested_model"] == DEFAULT_MODEL
     assert entry["error_code"] == "validation_error"
     assert USER["content"] not in str(entry) and "beta=true" not in str(entry)
 

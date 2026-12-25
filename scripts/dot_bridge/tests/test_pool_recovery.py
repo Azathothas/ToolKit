@@ -851,13 +851,23 @@ def test_client_is_still_there_when_the_long_wait_ends(h, monkeypatch, cause):
     assert max(Counter(client.ran).values()) == 1 and len(h.asb.added) == 2
 
 
+def leave(h, client):
+    """The client leaves while its turn runs, and then the turn ends.
+
+    On a busy computer the client can leave before the gateway has submitted the turn. Then it asks again.
+    """
+    before = len(h.asb.added)
+    h.service.silent, client.patience = True, 1.0
+    while len(h.asb.added) == before:
+        assert client.post() is None
+    until(lambda: not h.service.running())
+    h.service.silent, client.patience = False, 6.0
+
+
 def test_receipt_that_an_older_version_closed(h):
     """The version before did not record whether the thread has the last tool results."""
     client = Client(h).say()
-    h.service.silent, client.patience = True, 1.0
-    assert client.post() is None
-    until(lambda: not h.service.running())
-    h.service.silent, client.patience = False, 6.0
+    leave(h, client)
     home = next(m.profile.codex_home for m in h.members if m.profile.name == h.where()[0])
     until(lambda: replay.status(home, h.asb)["retired"] == 1)
     assert intents(h)
@@ -932,10 +942,7 @@ def test_new_message_after_a_lost_result_with_a_long_history(h):
 def test_replaced_worker_gets_the_whole_history(h):
     """The client leaves, its turn ends, and then the worker of the conversation disappears."""
     client = long_conversation(h)
-    h.service.silent, client.patience = True, 1.0
-    assert client.say().post() is None
-    until(lambda: not h.service.running())
-    h.service.silent, client.patience = False, 6.0
+    leave(h, client.say())
     home = next(m.profile.codex_home for m in h.members if m.profile.name == h.where()[0])
     until(lambda: replay.status(home, h.asb)["retired"] == 1)
     assert intents(h)

@@ -838,6 +838,19 @@ class WorkerRegistry:
         finally:
             self.lock.release()
 
+    def move(self, khash: str, target: str) -> bool:
+        """Give the record of a failed archive another key. False when there is no such record."""
+        try:
+            with self.lock:
+                rows = self.load()
+                if rows.get(khash, {}).get("status") != "archive_failed":
+                    return False
+                rows[target] = rows.pop(khash)
+                self.save(rows)
+                return True
+        except Timeout:
+            return False  # The next acquisition reports the busy registry.
+
 
 # --- sessions and turns ---
 
@@ -940,6 +953,10 @@ class TurnHandle:
     @property
     def turn_id(self) -> str | None:
         return self._driver.turn_id
+
+    @property
+    def closed_by_service(self) -> bool:
+        return self._driver.closed_by_service
 
     @property
     def text(self) -> str:
@@ -1494,6 +1511,8 @@ class WorkerSession:
         with self._lock:
             if self._turn is not None and self._turn.status not in TERMINAL_TURN_STATES:
                 raise BridgeError("A turn is already running on this worker.", code="busy")
+            if self._turn is not None and self._turn.turn_id:
+                driver._pre_existing_turns.add(self._turn.turn_id)
             if self.pool._released(self):
                 raise BridgeError("Worker was released.", code="worker_released")
             fields = self._turn_fields(client_policy, handle=handle, override=developer_instructions)
@@ -1560,11 +1579,11 @@ class WorkerSession:
                     details=exc.details,
                 ) from exc
             raise
-        except ModelUnavailableError:
+        except ModelUnavailableError as exc:
             from . import model_health
 
             if self.route != ROUTE_CODEX_PREWARM:
-                model_health.observe(self.pool.home, driver.limit_scope, model, accepted=False)
+                model_health.observe_refusal(self.pool.home, driver.limit_scope, model, exc)
             raise
         except ThreadNotFoundError:
             self.pool._record(self, status="lost")
@@ -3385,6 +3404,16 @@ class WorkerPool:
                 yield
         finally:
             acquired()
+
+    def fork_slot_free(self) -> bool:
+        """Whether a fork could start now. Another start can still take the slot first."""
+        for index in range(self.fork_concurrency):
+            try:
+                with FileLock(str(self.root / f"fork-slot-{index}.lock"), timeout=0):
+                    return True
+            except Timeout:
+                pass
+        return False
 
     @contextmanager
     def _take_fork_slot(self, waiting):
@@ -5806,6 +5835,19 @@ class WorkerPool:
                 out["container"] = container
             return out
 
+    def replace_refused(self, key: str, binding: dict[str, Any]) -> None:
+        """Archive the worker of a refused turn and free its key for the next one. A failed archive never
+        stops the next worker: the record moves to a key of its own, and the janitor repeats the archive."""
+        try:
+            outcome = self.release(key, binding=binding)["remote_archive"]
+        except BridgeError as exc:
+            outcome = exc.code
+        if outcome in ("confirmed", "not_needed"):
+            return
+        with self._key_lock(key):
+            moved = self.registry.move(key_hash(key), key_hash("refused:" + secrets.token_hex(16)))
+        _log.warning("The fork of a refused turn is not archived yet (%s). Moved for the janitor: %s", outcome, moved)
+
     def _detach_idle(self, session, snapshot, threshold, *, dry_run):
         """Release an expired local binding without racing a turn start, key acquisition or capture."""
         key_lock = self._key_lock(session.key)
@@ -6204,6 +6246,64 @@ def probe_worker(
     return report
 
 
+# A check with its fork, its turn and the archive of its worker. The turn gets the first number.
+CHECK_TURN_S, CHECK_TIMEOUT_S = 30.0, 60.0
+CHECK_QUEUE_S = 2.0
+
+
+def recheck_model(pool: WorkerPool) -> dict[str, Any] | None:
+    """Ask the service with one small turn whether it takes a refused model again. None when no check is due.
+
+    Only a completed turn that ran on the model itself counts as a return. The default never changes, and a
+    check that fails never fails the view that asked for it."""
+    try:
+        return _recheck_model(pool)
+    except (BridgeError, OSError) as exc:
+        _log.warning("The check of a refused model failed: %s", getattr(exc, "code", type(exc).__name__))
+        return {"outcome": "unknown"}
+
+
+def _recheck_model(pool: WorkerPool) -> dict[str, Any] | None:
+    from . import model_health
+
+    home = pool.home
+    due = model_health.due_check(home)
+    if due is None:
+        return None
+    limit = dot_limits.health(home)
+    if dot_limits.blocked(limit) or limit.get("probe_due"):
+        return {"model": due, "outcome": "postponed", "reason": dot_limits.WORKER}
+    if not pool.fork_slot_free():
+        return {"model": due, "outcome": "postponed", "reason": "fork_queue"}  # The work of the user goes first.
+    model = model_health.claim_check(home)
+    if model is None:
+        return None  # Another process has it.
+    end = time.monotonic() + CHECK_TIMEOUT_S
+    # Another start can take the slot in this moment. The limits of a start also hold in the queue for a slot.
+    startup = WorkerStartup(end, threading.Event(), lambda stage, attempt: None, queue_timeout_s=CHECK_QUEUE_S)
+    with startup.activate(), request_deadline(end):
+        report = probe_worker(pool, model=model, effort="low", context_window=None, timeout=CHECK_TURN_S)
+    if report.error_code == "queue_timeout":
+        model_health.note_check(home, model, None)
+        return {"model": model, "outcome": "postponed", "reason": "fork_queue"}
+    ran = report.confirmed.get("model")
+    result = {"model": model, "outcome": "unknown"}
+    if report.error_code == "model_unavailable":
+        result["outcome"] = "refused"
+    elif report.checks.get("completed") and ran == model:
+        result["outcome"] = "taken"
+    elif report.checks.get("completed"):
+        result.update(outcome="rerouted", rerouted_to=ran)
+    elif report.error_code in (dot_limits.WORKER, dot_limits.DAILY) and "turn" in report.timings_ms:
+        # A refused model ended its turn with the model code also while the account was at its limit.
+        # So this code points to a return. Only a completed turn proves one.
+        result["outcome"] = "limit"
+    if report.error_code and result["outcome"] != "refused":
+        result["error_code"] = report.error_code
+    model_health.note_check(home, model, result["outcome"])
+    return result
+
+
 # --- operator surfaces (CLI `workers`, doctor) ---
 
 
@@ -6336,6 +6436,8 @@ def doctor_section(pool: WorkerPool, *, probe: bool = False) -> tuple[dict[str, 
     section["drift"] = read_drift(pool.root)
     if section["drift"]:
         advisories.append("ASB or room wire drift seen (unknown event or field names); see worker_plane.drift.")
+    if checked := recheck_model(pool):
+        section["model_check"] = checked
     if probe:
         report = probe_worker(pool, model="gpt-6.2-sol", effort="low", context_window=None).to_dict()
         section["probe"] = report

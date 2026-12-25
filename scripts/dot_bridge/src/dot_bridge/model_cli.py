@@ -110,6 +110,7 @@ def worker_view(home, discovery, worker_rows):
                 catalog[source],
                 id=worker["model"],
                 worker=worker,
+                worker_status=worker["worker_status"],
                 observation=observations.get(source, {"status": "unverified"}),
             )
         )
@@ -137,6 +138,7 @@ def worker_view(home, discovery, worker_rows):
         observed_at=datetime.now(UTC).isoformat(),
         observation_ttl_s=model_health.TTL_S,
         defaults=dict(model=agent_spec.DEFAULT_MODEL, **health),
+        worker_models=model_health.overview(home),
         profile_defaults=dict(model=state["model"], effort=state["effort"]),
         cost=dict(
             cost_evidence(home),
@@ -271,8 +273,9 @@ def render_models(view):
         f"Catalog checked {view['observed_at']}. Fresh observations last {view['observation_ttl_s']} seconds. "
         f"Default selection can retain a refusal for {model_health.DEFAULT_REPROBE_S} seconds."
     )
+    lines.extend(model_health.notices(view["worker_models"]) if "worker_models" in view else ())
     lines.append(
-        "Model | Catalog standard/max and efforts | Worker standard/max and efforts | "
+        "Model | Taken for Dot workers | Catalog standard/max and efforts | Worker standard/max and efforts | "
         "Estimated effective (omitted / explicit default) | Account observation"
     )
     for row in view["models"]:
@@ -286,13 +289,14 @@ def render_models(view):
         catalog_window = f"{row['context_window'] or '?'}/{row['max_context_window'] or '?'}"
         worker_window = f"{worker.get('context_window', '?')}/{worker.get('max_context_window', '?')}"
         if not worker:
-            worker_window = row["worker_status"]
+            worker_window = "none"
         standard = worker.get("context_window")
         estimated_standard = standard * 95 // 100 if standard else "?"
         lines.append(
             " | ".join(
                 (
                     row["id"],
+                    row["worker_status"],
                     catalog_window + " " + ", ".join(row["supported_efforts"]),
                     worker_window + " " + ", ".join(worker.get("efforts", [])),
                     f"{worker.get('estimated_effective_at_max', '?')}/{estimated_standard}",

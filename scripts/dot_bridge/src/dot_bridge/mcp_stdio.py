@@ -3131,6 +3131,8 @@ def _answer_content(name: str, structured: dict[str, Any]) -> list[dict[str, str
             for obs in structured["model_refusals"]:
                 alt = obs.get("accepted_alternative")
                 alternative = f" Accepted alternative: {alt}." if alt else " No accepted alternative observed."
+                if (use := obs.get("use")) and use != alt:
+                    alternative += f" The default is {use}."
                 warnings.append(f"Account refused {obs['model']} {obs['age_s']}s ago.{alternative}")
             text = " ".join(warnings) + "\n" + text
         return [{"type": "text", "text": text}]

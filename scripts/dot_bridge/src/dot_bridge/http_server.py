@@ -4079,6 +4079,7 @@ def create_http_server(
                     or self.headers.get("x-dot-bridge-preferred-model") != req.model
                 ):
                     return None
+                from .dots_workers import settled
                 from .model_health import refused_empty_turn, selected_default
 
                 handle = ex.handle
@@ -4096,6 +4097,8 @@ def create_http_server(
                     not getattr(handle, "session", None)
                     or ex._output_seen
                     or not refused_empty_turn(handle.session.pool.asb, handle.session, handle)
+                    # The next model uses the same thread, so the service must have ended this turn first.
+                    or not settled(handle.session, handle, threading.Event())
                 ):
                     return None
                 candidate = selected_default(pctx.codex_home, req.model)

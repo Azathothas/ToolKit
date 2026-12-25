@@ -240,7 +240,7 @@ def test_receipt_after_model_substitution(dispatcher, tmp_path):
     from unittest.mock import Mock
 
     from conftest import write_auth_json
-    from provider_harness import CATALOG
+    from provider_harness import WORKER_CATALOG as CATALOG
     from test_fix32_f5 import ALT, MODEL
 
     from dot_bridge import dot_limits, model_health

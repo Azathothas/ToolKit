@@ -7,7 +7,7 @@ from unittest.mock import Mock
 import pytest
 from conftest import write_auth_json
 from filelock import FileLock, Timeout
-from provider_harness import CATALOG
+from provider_harness import WORKER_CATALOG as CATALOG
 from test_fix20_g2b import call
 from test_fix32_f5 import ALT, MODEL
 from test_fix36_h7 import before_admission, refused
