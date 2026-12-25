@@ -4747,6 +4747,9 @@ class AgentTeam:
                 error_code = exc.code if isinstance(exc, BridgeError) else "worker_failed"
                 settings = getattr(exc, "settings", None)
                 text = getattr(exc, "partial", "") or ""
+                if status == "failed" and not getattr(exc, "limit_fields", None):
+                    # Usage limits carry their own absolute time.
+                    retry_after = retry_seconds(exc)
                 if error_code == "dots_incomplete":
                     parts = getattr(exc, "parts", None)
                 if error_code in ("cloud_env_offline", "cloud_env_connecting"):
