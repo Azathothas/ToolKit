@@ -1884,8 +1884,8 @@ Use an installed OpenSSH client for the SSH steps.
    returned deadline. If the lease changed during observation, request status again.
    On a warning or short grant, checkpoint immediately and retrieve remaining files.
 5. Always run `dot_bridge compute down HANDLE --json` in cleanup, even after a failed command or interrupted setup
-   that returned a lease. On `unsaved_work`, save what `unsaved` lists or add `--yes`; on success a direct cleanup
-   reports `retirement.lease_absent`. A delayed or repeated cleanup can
+   that returned a lease, and add `--yes` once you have saved what it lists as `unsaved`.
+   Direct cleanup reports `retirement.lease_absent`. A delayed or repeated cleanup can
    return `state=released` without that field. Confirm the handle is absent with
    `dot_bridge --profile PROFILE compute list --json` for the original profile. If cleanup is pending, keep the
    handle, respect the retry delay and follow the returned reap step. A failed or incomplete list cannot prove absence.
@@ -1902,8 +1902,8 @@ Use paths relative to the server's configured file root. For example, try
 and `compute_pull(lease="HANDLE", remote="/tmp/input.txt", local="copy.txt")` with a new destination.
 Use `compute_extend(lease="HANDLE", ttl="90m")` before expiry and check `expires_at`. Follow `next` on errors.
 Call `compute_checkpoint(lease="HANDLE")` for declared outputs. Always finish with `compute_down(lease="HANDLE")`
-and verify removal with `compute_list()`. If it refuses with `unsaved_work`, save what `unsaved` lists or repeat it
-with `yes=true`. If the session ends early or the list is partial, give the owner the
+(`yes=true` after saving its `unsaved` list) and verify removal with `compute_list()`.
+If the session ends early or the list is partial, give the owner the
 handle and original profile for CLI cleanup and verification.
 """
 
@@ -2108,7 +2108,7 @@ If work would be lost, `compute down` lists it and asks in a terminal. Without a
 the list under `unsaved`, unless you give `--yes`. A lease that ended, was replaced or does not answer needs no `--yes`.
 
 The home directory of a direct host (`--plain`) belongs to its user. Toolchains, packages and dotfiles never
-affect admission: a missing tool gives a line under `advice`. Only a new host also needs its network, clock and rootbox.
+affect admission: a missing tool gives a line under `advice`, and only a new host also needs network, clock and rootbox.
 The bridge attests only its own programs, sshd and the CA files. If one of them changed,
 connections are refused with its path. `dot_bridge compute repair HANDLE` shows what differs and `--apply`
 restores it from the installer of that lease. It works while SSH refuses and keeps a replaced file.
