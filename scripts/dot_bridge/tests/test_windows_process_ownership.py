@@ -146,6 +146,59 @@ def test_a_spared_process_is_reported_as_skipped(monkeypatch):
     assert out["killed_pids"] == [] and out["skipped"] == [{"pid": proc.pid, "reason": "already_gone"}]
 
 
+def test_the_scan_asks_only_a_match_for_its_start_time(monkeypatch):
+    # For a process of another user that question takes about 20 ms.
+    asked = []
+
+    def start(pid):
+        asked.append(pid)
+        return runtime_env.windows_start(pid)
+
+    monkeypatch.setattr(exec_store, "windows_start", start)
+    env = {**os.environ, "CODEX_THREAD_ID": "scan-thread", "CODEX_TOOL_CALL_ID": "call-1"}
+    with subprocess.Popen([PYTHON, "-c", "import time; time.sleep(30)"], env=env) as proc:
+        try:
+            started = runtime_env.windows_start(proc.pid)
+            assert exec_store._scan_windows_proc_env("scan-thread", "call-1", set()) == {proc.pid: started}
+            assert asked == [proc.pid]
+            assert exec_store._scan_windows_proc_env("scan-thread", "call-2", set()) == {}
+            # The PID passes to another process between the two looks.
+            real, looks = exec_store._read_windows_process_env, []
+
+            def reused(pid):
+                if pid != proc.pid:
+                    return real(pid)
+                looks.append(pid)
+                return real(pid) if len(looks) == 1 else {"CODEX_THREAD_ID": "other"}
+
+            monkeypatch.setattr(exec_store, "_read_windows_process_env", reused)
+            assert exec_store._scan_windows_proc_env("scan-thread", None, set()) == {}
+        finally:
+            proc.kill()
+
+
+def test_a_parent_that_ends_with_its_stopped_child_counts_as_killed(tmp_path, monkeypatch):
+    ready = tmp_path / "ready"
+    code = f"import subprocess, sys; subprocess.run([sys.executable, '-c', {LEAF!r}, sys.argv[1]])"
+    with subprocess.Popen([PYTHON, "-c", code, str(ready)]) as root:
+        try:
+            leaf = _leaf(ready)
+            starts = {p: runtime_env.windows_start(p) for p in (leaf.pid, root.pid)}
+            real = exec_store.terminate_process_tree
+
+            def stop(pid, *, started):
+                out = real(pid, started=started)
+                if pid == leaf.pid:
+                    root.wait(timeout=10)
+                return out
+
+            monkeypatch.setattr(exec_store, "terminate_process_tree", stop)
+            out = _kill(monkeypatch, starts)
+            assert out["killed_pids"] == [leaf.pid, root.pid] and "skipped" not in out
+        finally:
+            root.kill()
+
+
 def test_a_child_stopped_with_its_root_counts_as_killed(tmp_path, monkeypatch):
     ready = tmp_path / "ready"
     code = f"import subprocess, sys; subprocess.run([sys.executable, '-c', {LEAF!r}, sys.argv[1]])"

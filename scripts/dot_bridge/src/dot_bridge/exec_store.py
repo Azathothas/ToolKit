@@ -611,19 +611,23 @@ def _scan_windows_proc_env(thread_id: str, tool_call_id: str | None, excluded_pi
         if not psapi.EnumProcesses(ctypes.byref(pids), ctypes.sizeof(pids), ctypes.byref(needed)):
             return {}
         count = needed.value // ctypes.sizeof(ctypes.c_uint32)
+
+        def matches(pid: int) -> bool:
+            env_map = _read_windows_process_env(pid) or {}
+            return env_map.get("CODEX_THREAD_ID") == thread_id and (
+                tool_call_id is None or env_map.get("CODEX_TOOL_CALL_ID") == tool_call_id
+            )
+
         for i in range(count):
             pid = int(pids[i])
             if pid <= 4 or pid in excluded_pids:
                 continue
+            if not matches(pid):
+                continue
+            # The start time is slow to read for a process of another user, so only a match is asked.
+            # The second look proves that this start time belongs to a process that matches.
             started = windows_start(pid)
-            if started is None:
-                continue
-            env_map = _read_windows_process_env(pid)
-            if not env_map:
-                continue
-            if env_map.get("CODEX_THREAD_ID") == thread_id and (
-                tool_call_id is None or env_map.get("CODEX_TOOL_CALL_ID") == tool_call_id
-            ):
+            if started is not None and matches(pid):
                 matched[pid] = started
     except Exception:
         return matched
@@ -698,7 +702,9 @@ def find_and_kill_dot_processes(
     stopped: set[int] = set()
     errors: list[str] = []
     groups: dict[int, int] = {}
+    running: set[int] = set()
     if not dry_run:
+        running = {pid for pid in pids if _why_not_killed(pid, starts.get(pid)) == "not_stopped"}
         if os.name != "nt":
             for pid in pids:
                 try:
@@ -710,13 +716,17 @@ def find_and_kill_dot_processes(
                 stopped |= terminate_process_tree(pid, started=starts.get(pid))
             except Exception as exc:
                 errors.append(f"pid={pid}: {redact_text(str(exc))}")
-    # A match can go with the tree or the process group of an earlier one.
-    killed = [pid for pid in pids if pid in stopped or groups.get(pid) in stopped]
-    skipped = [
-        {"pid": pid, "reason": _why_not_killed(pid, starts.get(pid))}
-        for pid in pids
-        if not dry_run and pid not in killed
-    ]
+    killed: list[int] = []
+    skipped: list[dict[str, Any]] = []
+    for pid in pids if not dry_run else ():
+        reason = _why_not_killed(pid, starts.get(pid))
+        # A match can go with the tree or the process group of an earlier one, or end by itself
+        # because the process it waited for was stopped.
+        followed = bool(stopped) and pid in running and reason != "not_stopped"
+        if pid in stopped or groups.get(pid) in stopped or followed:
+            killed.append(pid)
+        else:
+            skipped.append({"pid": pid, "reason": reason})
 
     out: dict[str, Any] = {
         "thread_id": tid,
