@@ -20,6 +20,7 @@ import functools
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -186,7 +187,10 @@ FORK_SETTLE_S = 15.0
 FORK_PEER_GRACE_S = 90.0
 FORK_AMBIGUOUS_ADVICE = "The bridge could not identify this fork safely. It left the candidates untouched."
 FORK_UNKNOWN_ADVICE = "The bridge lacks a complete fork record. Check agent_list before starting another worker."
+# The wait after a seed that may still act (a room message, or a seeder that never reported back).
 SEED_RETRY_S = 300.0
+# The waits after consecutive failures of a seed that acts on nothing but its own thread.
+SEED_WAITS_S = (5, 10, 20, 40, 80, 160, 300)
 SEED_TASK = "Reply only READY. Do not use tools, read files, or take any other action."
 SOURCE_PAGE_LIMIT = 50  # the /tbo threads endpoint caps a page at 50
 MAX_SOURCE_PAGES = 10
@@ -3045,9 +3049,60 @@ class WorkerPool:
             "fork_seed": {"mode": self.fork_seed, "last": (outcomes or {}).get("fork_seed")},
         }
 
-    def _note_strategy(self, name: str, outcome: str, code: str | None, reasons: list[str]) -> None:
+    def _seed_wait(self) -> tuple[float, dict[str, Any]]:
+        """Seconds until the next seed may start, with the record of the last one."""
+        last = self.strategy_status()["fork_seed"]["last"] or {}
+        at = _parse_iso(last.get("at"))
+        if (
+            at is None
+            or last.get("outcome") not in ("failed", "starting")
+            or last.get("reasons", [])[:1] != [self.fork_seed]
+        ):
+            return 0, last
+        age = self.clock() - at
+        # The stored stamp is rounded, so it can lie just after the clock that wrote it.
+        age = round(age, 3)
+        wait = last.get("retry_after_s")
+        wait = wait if isinstance(wait, (int, float)) else SEED_RETRY_S
+        return (wait - age if 0 <= age < wait else 0), last
+
+    def _note_seed_failure(self, exc: BaseException, attempts: list[str], budget: WorkerStartup) -> None:
+        """Record the failure and its wait. A steady wait of minutes outlasts every client retry."""
+        failures = (self._seed_wait()[1].get("failures") or 0) + 1
+        wait = SEED_WAITS_S[min(failures, len(SEED_WAITS_S)) - 1]
+        code = getattr(exc, "code", type(exc).__name__)
+        extra = self._room_hold()
+        if "room" in attempts:
+            # A second room message could act twice. In `auto` only that message waits so long.
+            extra = {"room_after": self.clock() + SEED_RETRY_S}
+        if self.fork_seed == "room":
+            wait = SEED_RETRY_S
+        elif code == "worker_unavailable" or budget.thread_created is None or budget.turn_created is None:
+            # The lost seed can leave one idle thread behind.
+            wait = max(wait, 40)
+        final = isinstance(exc, (AuthError, UpstreamForbidden, UsageLimitExceededError))
+        if isinstance(exc, BridgeError) and not final and getattr(exc, "retry_after", None) is None:
+            exc.retry_after = wait
+        self._note_strategy("fork_seed", "failed", code, attempts, failures=failures, retry_after_s=wait, **extra)
+
+    def _room_hold(self) -> dict[str, float]:
+        """The time before which no new seed message may go to the room, while it lies ahead."""
+        until = (self.strategy_status()["fork_seed"]["last"] or {}).get("room_after")
+        held = isinstance(until, (int, float)) and 0 < until - self.clock() <= SEED_RETRY_S
+        return {"room_after": until} if held else {}
+
+    def _no_source(self) -> StrategyFailed:
+        wait, last = self._seed_wait() if self.fork_seed != "off" else (0, {})
+        if wait <= 0:
+            return StrategyFailed("No Dot worker thread is available.", code="no_source")
+        cause = f"seed_{last['outcome']}:{last.get('code') or 'unreported'}"
+        exc = StrategyFailed("No Dot worker thread is available.", code="no_source", reasons=["no_source", cause])
+        exc.retry_after = math.ceil(wait)
+        return exc
+
+    def _note_strategy(self, name: str, outcome: str, code: str | None, reasons: list[str], **extra: Any) -> None:
         path = self.root / "strategies.json"
-        entry = {"outcome": outcome, "code": code, "reasons": reasons[:8], "at": _iso(self.clock())}
+        entry = {"outcome": outcome, "code": code, "reasons": reasons[:8], "at": _iso(self.clock()), **extra}
         try:
             with self.registry.lock:
                 try:
@@ -3146,21 +3201,17 @@ class WorkerPool:
             sources = [s for s in sources if s.prewarm_seed]
         if sources or time.monotonic() >= deadline or self._closing:
             return sources
-        last = self.strategy_status()["fork_seed"]["last"] or {}
-        at = _parse_iso(last.get("at"))
-        if (
-            last.get("reasons", [])[:1] == [self.fork_seed]
-            and at is not None
-            and 0 <= self.clock() - at < SEED_RETRY_S
-            and last.get("outcome") in ("failed", "starting")
-        ):
+        wait, last = self._seed_wait()
+        if wait > 0:
             return []
+        hold = self._room_hold()
+        kept = hold | ({"failures": last["failures"]} if last.get("failures") else {})
 
         attempts.append(self.fork_seed)
         if self.fork_seed != "room":
             if self.fork_seed == "auto":
                 attempts.append("prewarm")
-            self._note_strategy("fork_seed", "starting", None, attempts)
+            self._note_strategy("fork_seed", "starting", None, attempts, **kept)
             try:
                 return self._prewarm_seed(model, deadline)
             except (AuthError, UpstreamForbidden, UsageLimitExceededError):
@@ -3171,6 +3222,7 @@ class WorkerPool:
                 if (
                     getattr(exc, "code", None) == "worker_unavailable"
                     or self.fork_seed != "auto"
+                    or hold
                     or self._closing
                     or time.monotonic() >= deadline
                 ):
@@ -3181,7 +3233,7 @@ class WorkerPool:
                     attempts.append("existing")
                     return sources
                 attempts.append("room")
-        self._note_strategy("fork_seed", "starting", None, attempts)
+        self._note_strategy("fork_seed", "starting", None, attempts, **kept)
         return self._room_seed(deadline)
 
     def _seed_sources(self, model: str, *, clean=False) -> list[WorkerSource]:
@@ -3208,12 +3260,7 @@ class WorkerPool:
                             self._note_strategy("fork_seed", "ok", None, attempts)
                     except Exception as exc:
                         failures.append(exc)
-                        self._note_strategy(
-                            "fork_seed",
-                            "failed",
-                            getattr(exc, "code", type(exc).__name__),
-                            attempts or [self.fork_seed],
-                        )
+                        self._note_seed_failure(exc, attempts or [self.fork_seed], budget)
             except Timeout:
                 return  # The active seeder owns the outcome.
             except (CancelledError, BridgeError) as exc:
@@ -3262,7 +3309,7 @@ class WorkerPool:
             sources = self._seed_sources(model)
         startup_timeout(FORK_QUEUE_TIMEOUT_S)
         if not sources:
-            raise StrategyFailed("No Dot worker thread is available.", code="no_source")
+            raise self._no_source()
         return sources
 
     @staticmethod
@@ -4014,6 +4061,7 @@ class WorkerPool:
     def _create_worker(self, request: CreateRequest) -> Created:
         reasons: list[str] = []
         last_error = None
+        retry_after = None
         fault = {}
         for name in self.strategies:
             startup_timeout(FORK_QUEUE_TIMEOUT_S)
@@ -4039,6 +4087,7 @@ class WorkerPool:
                 raise
             except StrategyFailed as exc:
                 last_error = exc
+                retry_after = getattr(exc, "retry_after", None) or retry_after
                 fault = network.failure(exc, "acquire") or fault
                 self._note_strategy(name, exc.outcome, exc.code, exc.reasons)
                 reasons.extend(f"{name}:{r}" for r in (exc.reasons or [exc.code]))
@@ -4078,9 +4127,15 @@ class WorkerPool:
                 if any(r.endswith(":no_source") for r in reasons)
                 else "Managed worker creation failed. Check agent_result for acquisition and cleanup details."
             )
-            raise BridgeError(reason, code="worker_unavailable") from last_error
+            failure = BridgeError(reason, code="worker_unavailable")
+            failure.retry_after = retry_after
+            raise failure from last_error
         # Disabled or unimplemented alternatives may follow a failed network strategy.
-        failure = WorkerUnavailable("No worker creation strategy succeeded.", reasons)
+        message = "No worker creation strategy succeeded."
+        if retry_after:
+            message += f" The bridge starts a new seed worker in {retry_after} seconds. Retry the request then."
+        failure = WorkerUnavailable(message, reasons)
+        failure.retry_after = retry_after
         failure.details.update(fault)
         raise failure from last_error
 

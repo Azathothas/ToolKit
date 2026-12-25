@@ -583,7 +583,8 @@ def test_recovery_separates_remote_completion_from_text(lookup):
     assert driver.error_code == "stream_lost" and driver.partial_text == "prefix"
     assert not driver.text_complete and driver.signals["remote_status"] == "completed"
     if lookup == "unavailable":
-        assert driver.upstream_error is error
+        # The client learns that the turn finished. The failed read is a detail of that outcome.
+        assert driver.upstream_error.details == {"outcome": "answer_unreadable", "cause": error.code}
 
 
 def test_managed_retry_keeps_server_minimum(client, managed, monkeypatch):

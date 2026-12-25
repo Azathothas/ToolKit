@@ -31,10 +31,13 @@ MAX_UNCERTAIN_S = 20
 MAX_OUTAGE_S = 15 * 60
 OUTAGE_RETRY_S = 4
 OUTAGE_HEARTBEAT_S = 15
+# After an outage outlived its window, one new lookup per interval may still settle the receipt.
+RECHECK_S = 60
 JOIN_IDLE_S = 60
 PRIOR_WAIT_S = 8
-TERMINAL_STATUSES = frozenset({"completed", "interrupted", "failed"})
-_CLOCK_FIELDS = ("checks", "first_seen", "outage_started", "outage_seconds")
+# `ended`: the service proves that the turn no longer runs, but not how it ended.
+TERMINAL_STATUSES = frozenset({"completed", "interrupted", "failed", "ended"})
+_CLOCK_FIELDS = ("checks", "first_seen", "outage_started", "outage_seconds", "blocked_until")
 READER_GRACE_S = 12
 SILENCE_S = 45
 POLL_S = 1
@@ -122,6 +125,12 @@ def fingerprint(req, body, headers, principal, plane, *, account=None, messages=
 
 @dataclass(frozen=True)
 class Lookup:
+    """What one lookup learnt about a submission.
+
+    `admitted`, `not_admitted` and `no_successor` are proof. `incomplete` can continue on the next call.
+    `unreachable` (no connection) and `unanswered` (the service answered UNKNOWN) say nothing about the
+    turn. `unknown` means that a readable history did not settle it."""
+
     outcome: str = "unknown"
     status: str | None = None
     turn_id: str | None = field(default=None, repr=False)
@@ -408,6 +417,8 @@ def transport_failure(exc):
         ):
             return True
         if isinstance(exc, BridgeError):
+            if exc.details.get("turn_failed"):
+                return False  # The service answered. Only the turn failed.
             if exc.code == "timeout" or (exc.details.get("circuit") and exc.details.get("local")):
                 return True
             # ASB retry budgets can re-raise the first disconnected read without its httpx cause.
@@ -430,6 +441,31 @@ def transport_failure(exc):
     return False
 
 
+def _unanswered(exc):
+    """The service replied, but with no usable status: UNKNOWN, INTERNAL or a bare HTTP 5xx."""
+    from .asb import _uncertain_limit
+    from .errors import AsbRpcError
+
+    exc = _uncertain_limit(exc)
+    if type(exc) is not AsbRpcError or transport_failure(exc):
+        return False
+    rpc = exc.rpc_code
+    return str(rpc).upper() in ("2", "UNKNOWN", "13", "INTERNAL") or (rpc is None and (exc.status_code or 0) >= 500)
+
+
+def _pinned(asb, thread, turn):
+    """The state of a known turn from the sources beside ListTurns."""
+    from .asb import AnswerUnreadableError, recover_without_turns
+
+    try:
+        found = recover_without_turns(asb, thread, turn)
+    except AnswerUnreadableError:
+        return Lookup("admitted", "ended", turn)
+    except Exception:
+        return None
+    return found and Lookup("admitted", "in_progress" if found[0] == "running" else found[0], turn)
+
+
 def lookup(asb, thread, saved):
     """A missing or truncated read is not proof that an upstream mutation failed."""
     from .upstream import request_deadline
@@ -439,7 +475,13 @@ def lookup(asb, thread, saved):
         if not thread or short_hash(thread, 32) != saved.get("thread_hash"):
             return Lookup()
         with request_deadline(time.monotonic() + 5):
-            return _lookup(asb, thread, saved)
+            try:
+                return _lookup(asb, thread, saved)
+            except BridgeError as exc:
+                if not _unanswered(exc):
+                    raise
+                turn = saved.get("turn_id")
+                return (turn and _pinned(asb, thread, turn)) or Lookup("unanswered")
     except ValueError:
         saved.pop("identity_scan", None)
         return Lookup()
@@ -682,7 +724,12 @@ class Receipt:
     def evidence(self, asb, thread):
         started = time.time()
         result = lookup(asb, thread, self.data)
-        if result.outcome == "unreachable":
+        # A known turn still has its replay, and a client-only turn may rebuild. Any other
+        # receipt waits for the service as it does for a lost connection.
+        rebuild = self.data.get("safe") and not self.data.get("rebuilt")
+        if result.outcome == "unreachable" or (
+            result.outcome == "unanswered" and not self.data.get("turn_id") and not rebuild
+        ):
             raise self.unavailable(started)
         self.answered()
         return result
@@ -691,11 +738,12 @@ class Receipt:
         if "outage_started" in self.data:
             self.data["outage_seconds"] = self.outage_seconds()
             del self.data["outage_started"]
+            self.data.pop("blocked_until", None)
             self.save(**self.data)
 
     def due(self):
         if "outage_started" in self.data:
-            return self.outage_seconds() >= MAX_OUTAGE_S
+            return self.outage_seconds() >= MAX_OUTAGE_S and time.time() < self.data.get("blocked_until", math.inf)
         return bool(
             self.data.get("resolve_requested")
             or self.data.get("checks", 0) >= MAX_CHECKS - 1
@@ -723,6 +771,8 @@ class Receipt:
 
     def blocked(self):
         if "outage_started" in self.data and self.outage_seconds() >= MAX_OUTAGE_S:
+            if time.time() >= self.data.get("blocked_until", 0):
+                self.save(**(self.data | {"blocked_until": time.time() + RECHECK_S}))
             action = f"dot_bridge replay resolve {self.reference()}"
             return BridgeError(
                 f"Outage recovery expired. Check the original result, then run {action}.",

@@ -245,6 +245,12 @@ def finish(row, start):
         logger.debug("rpc %s", json.dumps(row, separators=(",", ":")), extra={"bridge_safe": True})
 
 
+def service_error(kind, method, status, details):
+    """Keep the redacted text of an answer that names no usable status. The formatter redacts it again."""
+    row = dict(method=str(method).rsplit("/", 1)[-1], status=status, **details)
+    logger.warning("%s %s", kind, json.dumps(row, separators=(",", ":"), ensure_ascii=False))
+
+
 class Transport(httpx.BaseTransport):
     def __init__(self, inner):
         self.inner = inner

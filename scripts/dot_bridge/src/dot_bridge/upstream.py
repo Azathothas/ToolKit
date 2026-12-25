@@ -263,6 +263,15 @@ def backoff(attempt, retry_after=None, *, base=0.25, cap=10.0):
     return max(retry_after or 0.0, min(cap, delay))
 
 
+# Waits between two readings of a turn that no source could describe. The last value repeats
+# until the budget of the caller ends.
+RECOVERY_WAITS_S = (1, 2, 4, 8, 15, 30)
+
+
+def recovery_wait(attempt, waits=RECOVERY_WAITS_S):
+    return waits[min(attempt, len(waits) - 1)] * random.uniform(0.8, 1.2)
+
+
 _operation = ContextVar("retry_operation", default=None)
 
 
