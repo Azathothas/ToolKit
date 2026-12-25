@@ -486,8 +486,28 @@ def start_forward():
     )
 
 
+def record_router(proc=Path("/proc")):
+    """Record the passt process that this guest's installer started, for the listener proof (endpoint.py, PNT-1).
+
+    The installer wrote passt's PID in this namespace. This adds its start time and the listeners on the guest SSH
+    port while passt serves the guest."""
+    import endpoint
+
+    run_dir = VM / "run"
+    spawned = int((run_dir / "passt.pid").read_text())
+    text = (proc / str(spawned) / "stat").read_text()
+    if not text[text.index("(") + 1 : text.rindex(")")].startswith("passt"):
+        raise ValueError("guest router is not the spawned passt")
+    found = endpoint.listeners(proc / "net")
+    record = {"pid": spawned, "birth": endpoint.birth_of(text), "listeners": sorted(s[8:-1] for s in found)}
+    podnet.atomic_data(run_dir, Path(endpoint.SPAWN_RECORD).name, json.dumps(record).encode())
+    return record
+
+
 def check_guest(network, config, observed=None):
     step(f"router ({network})")
+    if network == "passt":
+        record_router()
     if network in ROUTES:
         router_pid = VM / "run/passt.pid"
         try:
@@ -610,6 +630,8 @@ def supervisor():
                             reply = {"state": "idle"}
                     elif action in ("status", "ident"):
                         reply = identity()
+                        if active == "passt":
+                            record_router()
                     elif action == "stop":
                         ssh("sync", timeout=30)
                         ssh("systemctl --no-block poweroff", timeout=30)
