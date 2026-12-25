@@ -2,6 +2,7 @@
 """Collect the existing sources once, including when uv builds through an sdist."""
 
 import json
+import runpy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -50,6 +51,13 @@ class ResourceHook(BuildHookInterface):
             if source.is_symlink() or not source.is_file():
                 raise ValueError(f"Expected a regular package resource: {name}")
             build_data["force_include"][str(source)] = f"{prefix}dot_bridge/data/{name}"
+        # Two builds of one version can hold different code. Name the commit when it is not the release.
+        source_commit = runpy.run_path(str(root / "src/dot_bridge/build_info.py"))["source_commit"]
+        if commit := source_commit(root, self.metadata.version):
+            self.stage = TemporaryDirectory()
+            record = Path(self.stage.name) / "build.json"
+            record.write_text(json.dumps({"commit": commit}), encoding="utf-8")
+            build_data["force_include"][str(record)] = f"{prefix}dot_bridge/data/build.json"
 
     def finalize(self, version, build_data, artifact_path):
         if hasattr(self, "stage"):

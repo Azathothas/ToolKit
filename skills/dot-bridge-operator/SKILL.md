@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=6e29719ddecad8be99aec22d19cc4ab6b576e82c4957ea8341e6b3dde34f7c79 -->
+<!-- bridge-sha256: PinnedSha256=eda436d5c9b2f19e1117553b4be6795dfdf983e03368489b08eb313821a98fe4 -->
 
 # dot-bridge-operator
 
@@ -2462,6 +2462,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | --- | --- | --- | --- |
 | `$PROFILE.CurrentUserAllHosts` | `Profile` | `PS` | `Managed alias and argument completion` |
 | `%LOCALAPPDATA%/Claude*/*/claude-code/*/*/claude.exe` | `Setup and client` | `hosts` | `Claude desktop app's bundled CLI, read-only; install-mcp runs the newest when claude is not on PATH` |
+| `%LOCALAPPDATA%/DotBridge/installs/*/` | `Install` | `upgrade_install` | `Verified Windows bootstrap generations, transaction owner and launcher rollback plan` |
 | `%LOCALAPPDATA%/DotBridge/tools/codex.exe` | `Install` | `runtime_env` | `Private Windows CLI` |
 | `%LOCALAPPDATA%/DotBridge/tools/codex.exe.lock` | `Install` | `post_install` | `Serialize private Windows CLI replacement and removal` |
 | `%LOCALAPPDATA%/Packages/OpenAI.Codex_*/LocalCache/Local/Codex/Logs/????/??/??/*.log` | `Profile` | `acceptance log_review` | `ChatGPT Desktop logs` |
@@ -2671,8 +2672,9 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `skills/dot-bridge/SKILL.md in checkout` | `Setup and client` | `agent_spec hosts` | `Source skill` |
 | `uv tool dir/dot-bridge/uv-receipt.toml` | `Tool installation` | `distribution` | `Verify public launchers against the selected installation before setup or removal` |
 | `uv/.dot-bridge-active` | `Install` | `upgrade_install` | `Current Windows bootstrap generation` |
-| `uv/.dot-bridge-install-*/` | `Install` | `upgrade_install` | `Verified Windows bootstrap generations` |
-| `uv/.dot-bridge-rollback/` | `Install` | `upgrade_install` | `Windows bootstrap transaction owner and launcher rollback plan` |
+| `uv/.dot-bridge-install-*/` | `Install` | `upgrade_install` | `Generation of an earlier installer. Moved when no program uses it.` |
+| `uv/.dot-bridge-rollback/` | `Install` | `upgrade_install` | `Transaction of an earlier installer. The next install finishes it.` |
+| `uv/.dot-bridge-store` | `Install` | `upgrade_install` | `Path of the Windows bootstrap generations` |
 | `uv/dot-bridge/.bridge-versions/` | `Install` | `updater` | `Verified release directories, selection and interrupted-update recovery` |
 | `{Claude config}.bridge.lock` | `Setup and client` | `hosts` | `Installer lock` |
 | `{Claude config}.dot_bridge-install.json` | `Setup and client` | `hosts` | `Installer record` |

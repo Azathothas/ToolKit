@@ -22,7 +22,7 @@ from .profiles import resolve_profile
 from .registry import process as bridge_env
 from .release_layout import TAG, VERSIONS, install_root, public_launcher, selected
 from .status import gateway_lease_active, lease_active
-from .upgrade_install import check_handles, process_users, remove_environment, retirement_due
+from .upgrade_install import EARLIER, check_handles, process_users, remove_environment, retirement_due
 
 REPO = "https://github.com/Azathothas/ToolKit"
 API = "https://api.github.com/repos/Azathothas/ToolKit/releases"
@@ -462,6 +462,12 @@ def update_release(args):
             previous_version=active or base_tag,
             mode="dry_run" if args.dry_run else "apply",
         )
+        if len(root.parts) > 3 and root.parts[-3].startswith(EARLIER):
+            # A running installation cannot move its own folder.
+            report["install_folder"] = (
+                "uv tool list fails while dot_bridge is in the uv tools folder. Close its clients and "
+                "run install.ps1 once to move it."
+            )
 
         if versions.is_dir():
             report["cleanup_at_start"] = [

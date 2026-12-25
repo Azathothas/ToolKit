@@ -294,8 +294,20 @@ FILES = {
         "user_scheduler",
         "Scheduled health check and registration receipt",
     ),
+    "%LOCALAPPDATA%/DotBridge/installs/*/": FileFamily(
+        "%LOCALAPPDATA%/DotBridge/installs/*/",
+        "Install",
+        "upgrade_install",
+        "Verified Windows bootstrap generations, transaction owner and launcher rollback plan",
+    ),
+    "uv/.dot-bridge-store": FileFamily(
+        "uv/.dot-bridge-store", "Install", "upgrade_install", "Path of the Windows bootstrap generations"
+    ),
     "uv/.dot-bridge-install-*/": FileFamily(
-        "uv/.dot-bridge-install-*/", "Install", "upgrade_install", "Verified Windows bootstrap generations"
+        "uv/.dot-bridge-install-*/",
+        "Install",
+        "upgrade_install",
+        "Generation of an earlier installer. Moved when no program uses it.",
     ),
     "uv/.dot-bridge-active": FileFamily(
         "uv/.dot-bridge-active", "Install", "upgrade_install", "Current Windows bootstrap generation"
@@ -304,7 +316,7 @@ FILES = {
         "uv/.dot-bridge-rollback/",
         "Install",
         "upgrade_install",
-        "Windows bootstrap transaction owner and launcher rollback plan",
+        "Transaction of an earlier installer. The next install finishes it.",
     ),
     "~/.cg_profiles.json": FileFamily(
         "~/.cg_profiles.json",

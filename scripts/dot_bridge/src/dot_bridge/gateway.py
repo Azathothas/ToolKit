@@ -952,11 +952,16 @@ def _port_free(port: int) -> bool:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        else:
+            # The gateway binds with this option too. Without it, the closed connections of an instance that
+            # just stopped keep the port "in use" for a minute (TIME_WAIT). A listener still refuses the bind.
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             sock.bind(("127.0.0.1", port))
         except OSError:
             return False
-    return True
+    # BSD and macOS accept the bind beside a listener on all addresses.
+    return sys.platform in ("win32", "linux") or _listener_pid(port) is None
 
 
 def _listener_pid(port: int, host: str | None = None) -> int | None:

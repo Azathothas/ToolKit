@@ -2,7 +2,7 @@
 name: dot-bridge-remote
 description: "Install, update or distribute the bridge. Connect Codex or Claude Code, wire a provider or remote HTTP MCP tunnel and verify client copies."
 ---
-<!-- bridge-sha256: PinnedSha256=3cd56afa6a4aaf46e6cfa756a77cc8e533737c78dd0146683b1c6063dd4cbb15 -->
+<!-- bridge-sha256: PinnedSha256=ce2c026f370d0a764ecb9a6baa49fd6d9031b6d21f44bbc1b5dde7d4b5118e20 -->
 
 # dot-bridge-remote
 
@@ -62,6 +62,8 @@ Check for local edits before replacement. Reconnect and compare tools/list.
 
 Run `dot_bridge remote-mcp operator@host` to print a plan. Review the host and port.
 Follow its preparation, loopback server, transfer and reverse SSH tunnel steps on the operator PC.
+Use `HOST:PORT` or `--ssh-port` for another SSH port, `--ssh-config FILE` for a separate client configuration and
+`--ssh-option KEY=VALUE` for one option. Raise `--connect-timeout` for a host that answers slowly.
 
 Updates keep Claude tool sets and refresh shared skills once.
 Unattended updates stop for edited skills.
@@ -233,7 +235,11 @@ dot_bridge remote-mcp operator@host
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `[TARGET]` | `optional, default tailnet-host` | `SSH destination [user@]host (default tailnet-host).` |
+| `[TARGET]` | `optional, default tailnet-host` | `SSH destination [user@]host[:port] (default tailnet-host).` |
+| `--ssh-config FILE` | `optional` | `OpenSSH client configuration file for this host.` |
+| `--ssh-port N` | `optional` | `SSH port of the host.` |
+| `--ssh-option KEY=VALUE` | `optional, repeatable` | `OpenSSH option, repeatable. Options that start a program work only from --ssh-config.` |
+| `--connect-timeout SECONDS` | `optional` | `SSH connect timeout (default 60 for the tunnel).` |
 | `--port N` | `optional` | `Free loopback port (default: first available from 18441).` |
 | `--prepare` | `optional` | `Create or reuse the dedicated local token.` |
 

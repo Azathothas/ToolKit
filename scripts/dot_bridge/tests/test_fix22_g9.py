@@ -124,7 +124,7 @@ def test_view_snapshots(tmp_path, case, flags):
 @pytest.mark.parametrize("columns", [80, 100, 140])
 @pytest.mark.parametrize("codec", ["utf-8", "cp1252", None])
 def test_terminal_modes(tmp_path, monkeypatch, columns, codec):
-    monkeypatch.setattr(shutil, "get_terminal_size", lambda *a: shutil.os.terminal_size((columns, 30)))
+    monkeypatch.setattr(shutil, "get_terminal_size", lambda *a, **kw: shutil.os.terminal_size((columns, 30)))
     monkeypatch.delenv("NO_COLOR", raising=False)
     populate(tmp_path)
     add(tmp_path, model="wide\u754c" * 30 + "\x1b[2J")
@@ -270,7 +270,7 @@ def test_unconfigured_pools_stay_separate(tmp_path):
 
 
 def test_full_overview_budget(tmp_path, monkeypatch):
-    monkeypatch.setattr(shutil, "get_terminal_size", lambda *a: shutil.os.terminal_size((100, 24)))
+    monkeypatch.setattr(shutil, "get_terminal_size", lambda *a, **kw: shutil.os.terminal_size((100, 24)))
     populate(tmp_path)
     for i in range(6):
         add(tmp_path, model="model-" + str(i), plane="gateway", estimated_tokens=True)
@@ -396,7 +396,7 @@ def test_health_families_and_input_exclusion(tmp_path):
 
 
 def test_columns_and_exact_labels(tmp_path, monkeypatch):
-    monkeypatch.setattr(shutil, "get_terminal_size", lambda *a: shutil.os.terminal_size((100, 30)))
+    monkeypatch.setattr(shutil, "get_terminal_size", lambda *a, **kw: shutil.os.terminal_size((100, 30)))
     add(tmp_path, model="gpt-6.3-astra@max", first_output_ms=None)
     text = report(tmp_path, "--by model --no-color", codec="utf-8")
     assert "gpt-6.3-astra@max" in text and "p50" not in text and "p95" not in text

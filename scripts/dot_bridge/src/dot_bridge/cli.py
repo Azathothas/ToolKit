@@ -361,7 +361,19 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
 
     remote = _add("remote-mcp", "Print a loopback gateway, reverse SSH tunnel and remote Codex setup.")
     remote.add_argument(
-        "target", nargs="?", default="tailnet-host", help="SSH destination [user@]host (default tailnet-host)."
+        "target", nargs="?", default="tailnet-host", help="SSH destination [user@]host[:port] (default tailnet-host)."
+    )
+    remote.add_argument("--ssh-config", metavar="FILE", help="OpenSSH client configuration file for this host.")
+    remote.add_argument("--ssh-port", type=int, help="SSH port of the host.")
+    remote.add_argument(
+        "--ssh-option",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="OpenSSH option, repeatable. Options that start a program work only from --ssh-config.",
+    )
+    remote.add_argument(
+        "--connect-timeout", type=int, metavar="SECONDS", help="SSH connect timeout (default 60 for the tunnel)."
     )
     remote.add_argument("--port", type=int, help="Free loopback port (default: first available from 18441).")
     remote.add_argument("--prepare", action="store_true", help="Create or reuse the dedicated local token.")
@@ -1732,12 +1744,14 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
         )
 
     from .auth import load_refresh_report
+    from .distribution import build_commit
     from .runtime_env import clock_skew_report, codex_cli_version_info, codex_desktop_version_info, version_advisories
 
     cli_info = codex_cli_version_info()
     desktop_info = codex_desktop_version_info()
     checks: dict[str, Any] = {
         "version": __version__,
+        **({"commit": commit} if (commit := build_commit()) else {}),
         "profile": {
             "name": pctx.name,
             "codex_home": str(pctx.codex_home),
@@ -2350,7 +2364,11 @@ def main(argv: list[str] | None = None) -> int:
             from .distribution import version_info
 
             info = version_info()
-            _emit(info if args.as_json else "{version} ({install}, {source})".format(**info), as_json=args.as_json)
+            commit = f"commit {info['commit'][:12]}, " if "commit" in info else ""
+            if info.get("commit", "").endswith("+changes"):
+                commit = commit[:-2] + " with local changes, "
+            text = f"{info['version']} ({commit}{info['install']}, {info['source']})"
+            _emit(info if args.as_json else text, as_json=args.as_json)
             return 0
 
         if args.command == "update":
@@ -2662,7 +2680,16 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "remote-mcp":
             from .remote_mcp import instructions, plan
 
-            data = plan(pctx.codex_home, args.target, args.port, prepare=args.prepare)
+            data = plan(
+                pctx.codex_home,
+                args.target,
+                args.port,
+                prepare=args.prepare,
+                ssh_config=args.ssh_config,
+                ssh_port=args.ssh_port,
+                ssh_options=args.ssh_option,
+                connect_timeout=args.connect_timeout,
+            )
             _emit(data if args.as_json else instructions(data), as_json=args.as_json)
             return 0
 

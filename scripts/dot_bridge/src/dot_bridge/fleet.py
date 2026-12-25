@@ -25,6 +25,7 @@ from .activity import preview
 from .analytics import _ensure_private_dir
 from .errors import BridgeError, ValidationError
 from .exec_wrapper import _Win32JobGuard
+from .fileio import atomic_replace
 from .runtime_env import codex_child_env, find_codex_binary
 from .sessions import _atomic_write_json
 from .watch_codex import render
@@ -471,7 +472,7 @@ def _publish(row):
     pending = Path(row["pending_report"])
     digest = _report_digest(pending)
     if digest and row.get("exit_code") == 0 and not row.get("teardown_error"):
-        pending.replace(row["report"])
+        atomic_replace(pending, row["report"])
         row["report_sha256"] = digest
         return "completed"
     row["error"] = REPORT_ERROR

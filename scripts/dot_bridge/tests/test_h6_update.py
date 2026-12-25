@@ -266,3 +266,13 @@ def test_busy_owned_gateway_returns_exact_retry(tmp_path, monkeypatch):
     result = updater.maintenance(tmp_path, tmp_path / "bin/dot_bridge", previous, "dot-bridge-v2.0.0")
     assert result["restart_pending"] and str(tmp_path) in result["command"] and "--if-idle" in result["command"]
     assert "start" in result["then"]
+
+
+def test_update_names_the_step_that_repairs_uv_tool_list(update, monkeypatch):
+    args, root, _, _ = update
+    args.dry_run = True
+    assert "install_folder" not in updater.update_release(args)
+    earlier = root.parent / (".dot-bridge-install-" + "1" * 32) / "tools/dot-bridge"
+    earlier.mkdir(parents=True)
+    monkeypatch.setattr(updater, "install_root", lambda: earlier)
+    assert "install.ps1" in updater.update_release(args)["install_folder"]

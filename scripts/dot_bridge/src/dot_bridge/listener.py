@@ -32,13 +32,14 @@ def _windows_listeners(port):
             check=True,
             creationflags=subprocess.CREATE_NO_WINDOW,
         ).stdout.splitlines()
+        table = [fields for fields in map(str.split, rows) if fields[:1] == ["TCP"]]
+        # Windows always has TCP listeners. Output that cannot be read must not look like a free port.
+        if not table or any(len(fields) < 5 or not fields[-1].isdecimal() for fields in table):
+            raise OSError("Unreadable netstat output") from None
         listeners = []
-        for line in rows:
-            fields = line.split()
-            if len(fields) != 5 or fields[0] != "TCP" or not fields[2].endswith(":0"):
-                continue
+        for fields in table:
             host, _, number = fields[1].rpartition(":")
-            if number == str(port):
+            if fields[2].endswith(":0") and number == str(port):
                 listeners.append((host.strip("[]"), int(fields[-1])))
         return listeners
 

@@ -19,11 +19,11 @@ from .agent_spec import DEFAULT_MODEL, SKILL_PATH, skill_stamp
 from .analytics import _ensure_private_dir
 from .documentation import LEGACY, LEGACY_HINT, bundle, reconcile
 from .errors import ValidationError
+from .fileio import atomic_write_bytes
 from .gateway import _port_free, _reusable_token
 from .install_mcp import (
     DEFAULT_STARTUP_TIMEOUT_SEC,
     DEFAULT_TOOL_TIMEOUT_SEC,
-    _atomic_write_text,
     build_model_provider_entry,
     launcher_command,
 )
@@ -36,6 +36,67 @@ def _quote(value: str) -> str:
     return shlex.quote(value)
 
 
+_HOST = r"[a-zA-Z0-9][a-zA-Z0-9.-]*"
+_USER = r"[\w][\w.-]*"
+# Options that cannot start a program or load a library on this PC. ProxyCommand, LocalCommand, Include, Match and
+# the provider options work only from the file that the user names with --ssh-config.
+_SSH_OPTIONS = """
+AddressFamily BatchMode BindAddress BindInterface CASignatureAlgorithms CertificateFile CheckHostIP Ciphers
+Compression ConnectionAttempts ConnectTimeout GlobalKnownHostsFile GSSAPIAuthentication
+HostbasedAuthentication HostKeyAlgorithms HostKeyAlias HostName IdentitiesOnly IdentityAgent IdentityFile
+IPQoS KbdInteractiveAuthentication KexAlgorithms LogLevel MACs NumberOfPasswordPrompts PasswordAuthentication
+Port PreferredAuthentications ProxyJump PubkeyAcceptedAlgorithms PubkeyAuthentication RekeyLimit
+ServerAliveCountMax ServerAliveInterval StrictHostKeyChecking TCPKeepAlive UpdateHostKeys User
+UserKnownHostsFile VerifyHostKeyDNS
+"""
+_SSH_OPTIONS = {key.lower(): key for key in _SSH_OPTIONS.split()}
+# Options with exactly one path. The known-hosts options accept several, so a space separates files there.
+_SSH_PATHS = {"CertificateFile", "IdentityAgent", "IdentityFile"}
+# ssh puts these values into the command line of a ProxyJump, or of a ProxyCommand from the user's file.
+_SSH_VALUES = {
+    "HostName": _HOST,
+    "HostKeyAlias": _HOST,
+    "User": _USER,
+    "ProxyJump": rf"none|(?:{_USER}@)?{_HOST}(?::\d{{1,5}})?(?:,(?:{_USER}@)?{_HOST}(?::\d{{1,5}})?)*",
+}
+
+
+def _ssh_arguments(config: str | None, port: int | None, options) -> list[str]:
+    """Checked OpenSSH arguments that select the machine. ssh and scp accept the same spelling."""
+    out = []
+    if config is not None:
+        path = Path(config).expanduser()
+        if not path.is_file():
+            raise ValidationError("--ssh-config needs an existing OpenSSH client configuration file.")
+        out += ["-F", str(path.resolve())]
+    if port is not None:
+        if not 1 <= port <= 65535:
+            raise ValidationError("The SSH port must be between 1 and 65535.")
+        out += ["-o", f"Port={port}"]
+    for option in options:
+        key, separator, value = option.partition("=")
+        name = _SSH_OPTIONS.get(key.strip().lower())
+        value = value.strip()
+        if not separator or not value or any(ord(c) < 32 or ord(c) == 127 for c in value):
+            raise ValidationError("Use --ssh-option KEY=VALUE.")
+        if name is None:
+            raise ValidationError(
+                f"--ssh-option does not accept {key.strip()[:40]!r}. Set it in a file and use --ssh-config FILE."
+            )
+        if name in _SSH_VALUES and not re.fullmatch(_SSH_VALUES[name], value):
+            raise ValidationError(f"Invalid value for --ssh-option {name}.")
+        if name in _SSH_PATHS and " " in value and '"' not in value:
+            value = f'"{value}"'  # ssh splits an option value at spaces.
+        out += ["-o", f"{name}={value}"]
+    return out
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    # A virus scan of a new token or key can take longer than the 3 seconds that state files wait. Only this
+    # target's own lock is held here, so a wait of about 10 seconds delays no other session.
+    atomic_write_bytes(path, text.encode("utf-8"), mode=0o600, attempts=20)
+
+
 def _prepare(path: Path) -> bool:
     _ensure_private_dir(path.parent)
     with FileLock(str(path) + ".lock", timeout=10):
@@ -45,7 +106,7 @@ def _prepare(path: Path) -> bool:
             if not _reusable_token(path):
                 raise ValidationError("Existing remote token is invalid. Choose a different port.")
             return False
-        _atomic_write_text(path, secrets.token_hex(32), mode=0o600)
+        _atomic_write_text(path, secrets.token_hex(32))
         return True
 
 
@@ -58,7 +119,7 @@ def _relay():
     from pathlib import Path
 
     directory = Path(__file__).parent
-    target, port = sys.argv[1:]
+    target, port, *options = sys.argv[1:]
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain(directory / "server.pem", directory / "server.key")
 
@@ -96,14 +157,18 @@ def _relay():
                     "-N",
                     "-R",
                     f"127.0.0.1:{port}:127.0.0.1:{local}",
+                    # ssh keeps the first value of an option. The user's file can clear all forwards.
+                    "-o",
+                    "ClearAllForwardings=no",
+                    "-o",
+                    "ExitOnForwardFailure=yes",
+                    *options,
                     "-o",
                     "ServerAliveInterval=15",
                     "-o",
                     "ServerAliveCountMax=3",
                     "-o",
-                    "ConnectTimeout=10",
-                    "-o",
-                    "ExitOnForwardFailure=yes",
+                    "ConnectTimeout=60",
                     target,
                 )
                 try:
@@ -211,10 +276,10 @@ def _prepare_tls(directory: Path):
                         "server.pem",
                     )
                     for name in names:
-                        _atomic_write_text(directory / name, (Path(tmp) / name).read_text(), mode=0o600)
+                        _atomic_write_text(directory / name, (Path(tmp) / name).read_text())
         except (OSError, subprocess.SubprocessError) as exc:
             raise ValidationError("TLS setup needs local OpenSSL with -addext support.") from exc
-        _atomic_write_text(directory / "relay.py", inspect.getsource(_relay) + "\n_relay()\n", mode=0o600)
+        _atomic_write_text(directory / "relay.py", inspect.getsource(_relay) + "\n_relay()\n")
 
 
 def _install_remote(
@@ -283,7 +348,8 @@ def _install_remote(
     # Prove possession on this tunnel before sending the bearer or changing the active home.
     import socket
 
-    for delay in (1, 2, 4, 8, 0):
+    # The tunnel can need more than a minute to connect.
+    for delay in (1, 2, 4, 8, 15, 30, 30, 0):
         try:
             with socket.create_connection(("127.0.0.1", port), timeout=2):
                 break
@@ -451,17 +517,39 @@ def documentation_payload():
     return payload, bundle_hash, LEGACY, LEGACY_HINT
 
 
-def plan(home: Path, target: str, port: int | None, *, prepare: bool) -> dict:
-    if not re.fullmatch(r"(?:[\w][\w.-]*@)?[a-zA-Z0-9][a-zA-Z0-9.-]*", target):
-        raise ValidationError("Use an SSH host alias or [user@]hostname.")
+def plan(
+    home: Path,
+    target: str,
+    port: int | None,
+    *,
+    prepare: bool,
+    ssh_config: str | None = None,
+    ssh_port: int | None = None,
+    ssh_options=(),
+    connect_timeout: int | None = None,
+) -> dict:
+    match = re.fullmatch(rf"((?:{_USER}@)?{_HOST})(?::(\d{{1,5}}))?", target)
+    if not match:
+        raise ValidationError("Use an SSH host alias or [user@]hostname[:port].")
+    target = match[1]
+    if match[2] is not None:
+        if ssh_port not in (None, int(match[2])):
+            raise ValidationError("The target and --ssh-port name different SSH ports.")
+        ssh_port = int(match[2])
+    if connect_timeout is not None and not 1 <= connect_timeout <= 3600:
+        raise ValidationError("--connect-timeout accepts 1 to 3600 seconds.")
+    machine = _ssh_arguments(ssh_config, ssh_port, ssh_options)
+    timeout = [] if connect_timeout is None else ["-o", f"ConnectTimeout={connect_timeout}"]
+    # Other SSH arguments can reach another machine under the same name. It gets its own token and remote home.
+    identity = "\0".join([target, *machine])
     if port is None:
         port = next((p for p in range(18441, 18541) if _port_free(p)), None)
     if port is None or not 1024 <= port <= 65535 or not _port_free(port):
         raise ValidationError("Choose a free loopback --port between 1024 and 65535.")
     root = home / ".dot_bridge"
-    target_id = hashlib.sha256(target.encode()).hexdigest()[:24]
+    target_id = hashlib.sha256(identity.encode()).hexdigest()[:24]
     token = root / f"remote-mcp-{port}-{target_id}.token"
-    profile_id = hashlib.sha256(f"{os.path.normcase(str(home.resolve()))}\0{target}".encode()).hexdigest()[:24]
+    profile_id = hashlib.sha256(f"{os.path.normcase(str(home.resolve()))}\0{identity}".encode()).hexdigest()[:24]
     remote = f".dot-bridge-remote-{port}-{profile_id}"
     stage = ".incoming-" + secrets.token_hex(12)
     stamp = skill_stamp([SKILL_PATH])
@@ -508,16 +596,27 @@ def plan(home: Path, target: str, port: int | None, *, prepare: bool) -> dict:
         f"--default-plane worker --fallback-plane none --mcp-tool-set agents --default-model {DEFAULT_MODEL} "
         f"--default-effort xhigh --log-file {_quote(str(root / 'gateway-access.jsonl'))}"
     )
+    options = "".join(
+        " " + (word if re.fullmatch(r"[\w=.:/-]+", word, re.ASCII) else _quote(word)) for word in [*timeout, *machine]
+    )
     transfer = (
-        f"ssh {target} 'umask 077 && test ! -L {remote} && mkdir -p {remote} "
+        # The first connection to a machine that just started can fail. ssh accepts options after the host.
+        f"ssh {target}{options} true || sleep 5 &&\n"
+        f"ssh {target}{options} 'umask 077 && test ! -L {remote} && mkdir -p {remote} "
         f"&& chmod 700 {remote} && test ! -L {remote}/{stage} && mkdir -p {remote}/{stage} "
         f"&& test ! -L {remote}/{stage}/ca.pem && test ! -L {remote}/{stage}/token "
         f"&& test ! -L {remote}/{stage}/SKILL.md' &&\n"
-        f"scp {_quote(str(tls / 'ca.pem'))} {target}:{remote}/{stage}/ca.pem &&\n"
-        f"scp {_quote(str(token))} {target}:{remote}/{stage}/token &&\n"
-        f"scp {_quote(str(SKILL_PATH))} {target}:{remote}/{stage}/SKILL.md"
+        f"scp{options} {_quote(str(tls / 'ca.pem'))} {target}:{remote}/{stage}/ca.pem &&\n"
+        f"scp{options} {_quote(str(token))} {target}:{remote}/{stage}/token &&\n"
+        f"scp{options} {_quote(str(SKILL_PATH))} {target}:{remote}/{stage}/SKILL.md"
     )
-    tunnel = f"{invoke}{_quote(sys.executable)} -I -B {_quote(str(tls / 'relay.py'))} {target} {port}"
+    tunnel = f"{invoke}{_quote(sys.executable)} -I -B {_quote(str(tls / 'relay.py'))} {target} {port}{options}"
+    again = f"{target}{'' if ssh_port is None else f':{ssh_port}'} --port {port}"
+    if ssh_config is not None:
+        again += f" --ssh-config {_quote(machine[1])}"
+    again += "".join(f" --ssh-option {_quote(option)}" for option in ssh_options)
+    if connect_timeout is not None:
+        again += f" --connect-timeout {connect_timeout}"
     payload, bundle_hash, legacy, old_hint = documentation_payload()
     args = (remote, stage, port, config, skill_hash, stamp, payload, bundle_hash, legacy, old_hint)
     remote_setup = f"""set +x
@@ -532,7 +631,7 @@ export CODEX_CA_CERTIFICATE="$CODEX_HOME/ca.pem" SSL_CERT_FILE="$CODEX_HOME/ca.p
     return {
         "port": port,
         "documentation_sha256": bundle_hash,
-        "prepare": f"{bridge} remote-mcp {target} --port {port} --prepare",
+        "prepare": f"{bridge} remote-mcp {again} --prepare",
         "token_status": "created" if created else "no change" if prepare else "preview",
         "serve": clear + "\n" + serve,
         "transfer": transfer,

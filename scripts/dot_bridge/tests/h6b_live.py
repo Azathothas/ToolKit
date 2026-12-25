@@ -101,7 +101,8 @@ def run_live():
                     assert tool_count(second) == before[0]
                     result = publication.result()
                     assert upgrade_install.RETRY_MESSAGE in result.stderr
-                    record = json.loads((stage / "pending.json").read_bytes())
+                    store = upgrade_install.store(old)
+                    record = json.loads((store / ".dot-bridge-rollback/pending.json").read_bytes())
                     assert record["status"] == "publication_deferred"
                     for name, child in ((exe.name, first), (alias.name, second)):
                         assert child.pid in record["blocked"][name]
@@ -114,7 +115,7 @@ def run_live():
     finally:
         first.communicate(timeout=20)
     assert json.loads(run([exe, "update", "--json"]).stdout)["status"] == "rolled_back"
-    assert not stage.exists() and version() == "0.1.13"
+    assert not (store / ".dot-bridge-rollback").exists() and version() == "0.1.13"
     print("two live MCP readers: mixed aliases reported, old selection served, public update rolled back", flush=True)
 
     children = []
@@ -173,7 +174,7 @@ def run_live():
         apply = pool.submit(run, installer, expected=(0, 10))
         deadline = time.monotonic() + 120
         try:
-            while not (tools / ".dot-bridge-rollback/plan.json").exists():
+            while not (store / ".dot-bridge-rollback/plan.json").exists():
                 if apply.done():
                     apply.result()
                     raise AssertionError("Did not overlap staging")
@@ -217,7 +218,7 @@ def run_live():
     )
     try:
         assert child.stdout.readline().strip() == b"ready"
-        for marker in tools.glob(".dot-bridge-retire-*/inactive-since"):
+        for marker in store.glob(".dot-bridge-retire-*/inactive-since"):
             marker.write_text("1")  # Exercise post-grace collection without a day-long test.
         assert version() == "0.1.14" and old.is_dir()
     finally:

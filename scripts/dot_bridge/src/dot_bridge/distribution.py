@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
 from . import __version__
+from .build_info import source_commit
 
 DIST = metadata.distribution("dot-bridge")
 CHECKOUT = json.loads(DIST.read_text("extra_metadata/checkout.json") or "{}")
@@ -79,6 +80,19 @@ def verify_tool(root: str, bin_dir: str) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
+def build_commit() -> str | None:
+    """The commit of an installation that is not the released tag of its version. No network."""
+    if CHECKOUT:
+        return source_commit(CHECKOUT["root"], __version__)
+    vcs = json.loads(DIST.read_text("direct_url.json") or "{}").get("vcs_info")
+    if vcs:
+        return None if vcs.get("requested_revision") == f"dot-bridge-v{__version__}" else vcs.get("commit_id")
+    try:
+        return json.loads(resource("build.json").read_text(encoding="utf-8"))["commit"]
+    except (OSError, ValueError, KeyError):
+        return None
+
+
 def version_info() -> dict[str, str]:
     direct = json.loads(DIST.read_text("direct_url.json") or "{}")
     vcs = direct.get("vcs_info", {})
@@ -86,8 +100,10 @@ def version_info() -> dict[str, str]:
     source = CHECKOUT.get("root") or vcs.get("requested_revision") or vcs.get("commit_id")
     if not source:
         source = url2pathname(url.path) if url.scheme == "file" else str(DIST.locate_file(""))
+    commit = build_commit()
     return {
         "version": __version__,
+        **({"commit": commit} if commit else {}),
         "source": source,
         "install": "checkout" if CHECKOUT else "tool",
         "launcher": str(installed_command().resolve()),

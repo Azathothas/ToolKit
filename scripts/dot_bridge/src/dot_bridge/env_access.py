@@ -985,7 +985,24 @@ def _computer_inventory(backend):
         raise BridgeError(
             "Incomplete computer inventory. Check connected computers before retrying.", code="environment_unverified"
         )
-    return listed[keys[0]]
+    return [row for row in listed[keys[0]] if not _unprovisioned_cloud(listed, row)]
+
+
+def _unprovisioned_cloud(listed, row):
+    """A Dot whose cloud workspace was never provisioned lists its `openai_cloud` row with a null id (#158).
+
+    It has no environment, so it cannot be an attachment or an account computer. Drop it only when the
+    listing's own `cloud_environment_id` agrees that there is none; any other row without an id still refuses."""
+    ids = [row[k] for k in ("environmentId", "environment_id") if isinstance(row, dict) and k in row]
+    return (
+        isinstance(row, dict)
+        and row.get("kind") == "openai_cloud"
+        and bool(ids)
+        and all(v is None for v in ids)
+        and "cloud_environment_id" in listed
+        and listed.get("cloud_environment_id") is None
+        and listed.get("cloudEnvironmentId") is None
+    )
 
 
 def _verified_computers(backend):

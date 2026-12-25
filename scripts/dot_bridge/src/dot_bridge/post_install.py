@@ -18,6 +18,7 @@ from pathlib import Path
 from filelock import FileLock, Timeout
 
 from .errors import AuthError, ValidationError
+from .fileio import atomic_replace
 from .install_mcp import config_lock, update_codex_config
 from .runtime_env import MIN_CODEX_CLI_VERSION, binary_stamp, codex_binary_version, private_codex, resolve_codex
 
@@ -194,7 +195,7 @@ def _publish_private(plan: _CodexPlan, target: Path, binary: Path | None = None)
             if binary is None:
                 target.unlink()
             else:
-                binary.replace(target)
+                atomic_replace(binary, target)
     except Timeout as exc:
         raise ValidationError("Another installer holds the Codex lock. Retry dot_bridge post-install.") from exc
 
