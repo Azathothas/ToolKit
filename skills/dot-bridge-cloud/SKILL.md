@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=5e08b8c64c5f67856c2941367d02fb0856145a62a2f648f8d1fbeddff8582ca8 -->
+<!-- bridge-sha256: PinnedSha256=3e0871ed1e92187afca32c645f35ebc41f1b299c03c147bef59a2aae261008bb -->
 
 # dot-bridge-cloud
 
@@ -1205,7 +1205,7 @@ dot_bridge cloudenv list --json
 
 ### cloudenv pool
 
-`Add numbered worker configurations or update their setup.`
+`Add numbered worker configurations or update their setup. Use cloudenv delete to remove one, and cloudenv select default to clear a selection.`
 
 ```sh
 dot_bridge cloudenv pool --help
