@@ -1740,3 +1740,24 @@ def test_private_ssh_config_include(lease, tmp_path, capsys, monkeypatch):  # no
     monkeypatch.setattr(fileio, "restrict_to_owner", lambda path: False)
     assert cli.main([*args, "--output", str(config)]) != 0
     assert config.read_text(encoding="utf-8") == "previous config"
+
+
+@pytest.mark.parametrize("action, streams", [("proxy", True), ("known-host", True), ("status", False)])
+def test_json_output_never_holds_back_an_ssh_stream(lease, monkeypatch, capsys, action, streams):  # noqa: F811
+    """Commands with one report print it after the clients closed. An OpenSSH helper needs the real stdout."""
+    import sys
+
+    from dot_bridge import compute_lifecycle
+
+    real, seen = sys.stdout, []
+
+    def body(*args, **kwargs):
+        seen.append(sys.stdout is real)
+        return {"proxy": 0, "known-host": "key"}.get(action, ({"state": "ready"}, 0))
+
+    monkeypatch.setattr(session, "proxy", body)
+    monkeypatch.setattr(session, "known_host", body)
+    monkeypatch.setattr(compute_lifecycle, "command", body)
+    assert cli.main(["--json", "--codex-home", str(lease.m.home), "compute", action, HANDLE]) == 0
+    assert seen == [streams]
+    assert ('"state": "ready"' in capsys.readouterr().out) is (action == "status")
