@@ -482,7 +482,7 @@ def test_no_answer_of_a_machine_gets_through_unchecked():
         poll=dict(workers=[worker], tunnel=True),
         start=dict(replayed=False, workdir="/w", worker=worker),
         lookup=dict(found=True, worker=worker),
-        stop=dict(stopped=True, processes_left=0, worker=worker),
+        stop=dict(stopped=True, processes_left=0),
         prepare=dict(ready=True, client="/c"),
         check=facts,
         install=dict(installed="/c", version="1"),

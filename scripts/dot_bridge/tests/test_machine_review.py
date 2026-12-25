@@ -73,7 +73,8 @@ def cut_start(farm, when, prompt):
 
 
 def look(farm):
-    return machines.call(farm.home, "m1", "poll", dict(workers=[dict(id="a" * 32)]))["workers"][0]["turns"]
+    asked = dict(id="a" * 32, open=["b" * 32])
+    return machines.call(farm.home, "m1", "poll", dict(workers=[asked]))["workers"][0]["turns"]
 
 
 @pytest.mark.parametrize("when", ["before", "after"])
@@ -167,7 +168,7 @@ def test_a_finished_turn_whose_state_was_never_written(tmp_path):
     agent.write(path / "state.json", json.dumps(dict(state="running", started_at=1.0)))
     (path / "events.jsonl").write_text('{"type":"turn.completed","usage":{"input_tokens":3}}\n')
     (path / "answer.md").write_text("the answer")
-    turn = agent.view(folder)["turns"][0]
+    turn = agent.view(folder, ["b" * 32])["turns"][0]
     assert (turn["state"], turn["terminal"], turn["answer"]) == ("finished", "completed", "the answer")
 
 

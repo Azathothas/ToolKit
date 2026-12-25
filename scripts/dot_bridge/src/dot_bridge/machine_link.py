@@ -247,7 +247,7 @@ def _stop(value, request):
     if type(value.get("stopped")) is not bool:
         raise Malformed
     left = whole(value.get("processes_left"), 0, 10**6) or 0
-    return dict(stopped=value["stopped"], processes_left=left, worker=_worker(value.get("worker"), request["worker"]))
+    return dict(stopped=value["stopped"], processes_left=left)
 
 
 def _prepare(value, request):

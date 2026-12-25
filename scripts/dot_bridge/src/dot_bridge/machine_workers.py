@@ -110,6 +110,11 @@ def _active(row):
     return [turn for turn in row["turns"] if turn["state"] in OPEN]
 
 
+def _open_ids(row):
+    """The turns whose end this PC still waits for. The machine answers for these and leaves out every other one."""
+    return [turn["id"] for turn in _active(row)]
+
+
 def _done(row):
     return [turn for turn in row["turns"] if turn["state"] == "done"]
 
@@ -326,6 +331,7 @@ class MachineWorkers:
                 workdir=row["workdir"],
                 prompt=text,
                 interrupt=interrupt,
+                open=_open_ids(row),
                 timeout=turn["timeout_s"],
                 force=force,
                 **{key: row[key] for key in ("model", "effort", "preferred")},
@@ -552,7 +558,8 @@ class MachineWorkers:
                     exc = BridgeError("The session ended before this was sent. Nothing ran.", code="not_submitted")
                     self._unsent(row, turn, exc)
                     continue
-                reply = machines.call(self.home, row["machine"], "lookup", dict(worker=row["id"], turn=turn["id"]))
+                asked = dict(worker=row["id"], turn=turn["id"], open=_open_ids(row))
+                reply = machines.call(self.home, row["machine"], "lookup", asked)
                 if reply["found"]:
                     self._merge(row["name"], row["id"], reply["worker"])
                 else:
@@ -581,13 +588,7 @@ class MachineWorkers:
             rows = [row for row in rows if any(t["state"] in ("queued", "running") for t in row["turns"])]
             if rows:
                 wanted = [
-                    dict(
-                        id=row["id"],
-                        known=[turn["id"] for turn in _done(row)],
-                        events=events,
-                        cursor=row.get("events"),
-                    )
-                    for row in rows
+                    dict(id=row["id"], open=_open_ids(row), events=events, cursor=row.get("events")) for row in rows
                 ]
                 reply = machines.call(self.home, machine, "poll", dict(workers=wanted, wait=wait), timeout=wait + 90)
                 for row, seen in zip(rows, reply["workers"], strict=True):

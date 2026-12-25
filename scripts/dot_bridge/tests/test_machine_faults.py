@@ -249,7 +249,8 @@ def test_a_slow_answer_does_not_lose_a_newer_turn(farm):
     farm.one()
     mine = machine_workers.MachineWorkers.of(farm.session.team)
     row = mine.find("w")
-    old = machines.call(farm.home, "m1", "poll", dict(workers=[dict(id=row["id"])]))["workers"][0]
+    asked = dict(id=row["id"], open=[row["turns"][0]["id"]])
+    old = machines.call(farm.home, "m1", "poll", dict(workers=[asked]))["workers"][0]
     farm.good("send", name="w", message="SLEEP 3")
     mine._merge("w", row["id"], old, asked=[row["turns"][0]["id"]])
     assert farm.good("list", name="w")["agents"][0]["status"] in ("queued", "running")
@@ -266,7 +267,7 @@ def test_a_look_waits_for_a_start_that_is_under_way(tmp_path):
     seen = []
     with open(folder / "lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        thread = threading.Thread(target=lambda: seen.append(agent.view(folder)))
+        thread = threading.Thread(target=lambda: seen.append(agent.view(folder, ["b" * 32])))
         thread.start()
         time.sleep(0.3)
         (folder / "turns" / ("0001-" + "b" * 32)).mkdir()

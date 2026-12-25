@@ -167,15 +167,15 @@ def table():
     return rows
 
 
-def marked(turn):
-    """Every live process that carries the random id of this turn in its environment."""
-    want = f"{TURN_ENV}={turn}".encode()
+def marked(*turns):
+    """Every live process that carries the random id of one of these turns in its environment."""
+    wanted = {f"{TURN_ENV}={turn}".encode() for turn in turns}
     found = []
     for pid, seen in table().items():
         if seen[0] in "ZX" or pid == os.getpid():
             continue
         try:
-            if want in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0"):
+            if wanted.intersection(Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")):
                 found.append(pid)
         except OSError:
             continue
@@ -537,22 +537,29 @@ def outcome(path, seq, name, running):
     return dict({key: state[key] for key in keys if key in state}, id=name, seq=seq)
 
 
-def view(folder, known=(), cursor=None, want_events=False, room=None):
+def view(folder, wanted, cursor=None, want_events=False, room=None):
     """One consistent look. Without the lock, a turn that starts meanwhile could seem to have no runner."""
     if not folder.is_dir():
         return dict(id=folder.name, exists=False, turns=[])
     with locked(folder):
-        return snapshot(folder, known, cursor, want_events, room)
+        return snapshot(folder, wanted, cursor, want_events, room)
 
 
-def snapshot(folder, known=(), cursor=None, want_events=False, room=None):
-    """Caller holds the lock. `room` is what is left for answers and for events in this reply."""
+def snapshot(folder, wanted, cursor=None, want_events=False, room=None):
+    """What became of the turns that the caller waits for, and only of those. Caller holds the lock.
+
+    A conversation can have any number of older turns, and their answers must not take the place of a new one.
+    `room` is what is left for answers and for events in this reply. The first answer always fits. A caller that names
+    only its open turns therefore gets on with every look.
+    """
     room = [ANSWER_CAP, EVENTS_ROOM] if room is None else room
     running = runs(folder)
     result = dict(id=folder.name, exists=True, turns=[], files=str(folder))
-    for seq, name, path in turns_of(folder):
-        turn = outcome(path, seq, name, running)
-        if turn["state"] in FINAL and name not in known:
+    rows = [(outcome(path, seq, name, running), path) for seq, name, path in turns_of(folder)]
+    for turn, path in rows:
+        if turn["id"] not in wanted:
+            continue
+        if turn["state"] in FINAL:
             answer = path / "answer.md"
             size = answer.stat().st_size if answer.is_file() else 0
             if min(size, ANSWER_CAP) > room[0]:
@@ -565,9 +572,9 @@ def snapshot(folder, known=(), cursor=None, want_events=False, room=None):
                 turn["answer_bytes"] = size
                 turn["log_tail"] = tail(path / "err.log", 1500)
         result["turns"].append(turn)
-    begun = [t["id"] for t in result["turns"] if "started_at" in t]
+    begun = [turn["id"] for turn, _ in rows if "started_at" in turn]
     if begun:
-        paths = {name: path for _, name, path in turns_of(folder)}
+        paths = {turn["id"]: path for turn, path in rows}
         last = (tail(paths[begun[-1]] / "events.jsonl", 8192).rstrip("\n").rsplit("\n", 1) or [""])[-1]
         result["last_event"] = last if last.startswith("{") else ""
         result["last_log"] = tail(paths[begun[-1]] / "err.log", 500).strip().rsplit("\n", 1)[-1]
@@ -612,12 +619,11 @@ def op_poll(request):
     while True:
         rows, news, room = [], False, [ANSWER_CAP, EVENTS_ROOM]
         for want in request["workers"]:
-            known = want.get("known", [])
-            row = view(worker_folder(root, want["id"]), known, want.get("cursor"), want.get("events"), room)
+            folder = worker_folder(root, want["id"])
+            row = view(folder, want.get("open", ()), want.get("cursor"), want.get("events"), room)
             rows.append(row)
-            open_turns = [t for t in row["turns"] if t["state"] not in FINAL]
-            news = news or not row["exists"] or not open_turns or bool(row.get("events", {}).get("data"))
-            news = news or any(t["state"] in FINAL and t["id"] not in known for t in row["turns"])
+            news = news or not row["turns"] or any(turn["state"] in FINAL for turn in row["turns"])
+            news = news or bool(row.get("events", {}).get("data"))
         left = end - time.monotonic()
         if news or left <= 0:
             return dict(workers=rows, tunnel=bool(tunnel_state(root).get("port")))
@@ -633,7 +639,7 @@ def op_lookup(request):
         if not found:
             private(folder / "fenced")
             (folder / "fenced" / request["turn"]).touch(mode=0o600)
-    return dict(found=found, worker=view(folder))
+    return dict(found=found, worker=view(folder, {request["turn"], *request.get("open", ())}))
 
 
 def op_start(request):
@@ -642,6 +648,7 @@ def op_start(request):
     turn = request["turn"]
     if not re.fullmatch("[0-9a-f]{32}", turn):
         raise Refusal("validation_error", "Invalid turn id.")
+    wanted = {turn, *request.get("open", ())}
 
     program = root / f"agent-{hashlib.sha256(SOURCE).hexdigest()[:16]}.py"
     if not program.is_file():
@@ -653,7 +660,7 @@ def op_start(request):
                 # A copy that was cut off before its runner started left the turn behind. Nothing of it ran yet.
                 if not (path / "state.json").exists() and not (folder / "closed").exists() and settle(folder, turn):
                     launch(root, folder, program)
-                return dict(replayed=True, worker=snapshot(folder))
+                return dict(replayed=True, worker=snapshot(folder, wanted))
         if (folder / "fenced" / turn).exists():
             raise Refusal("not_submitted", "This submission was given up before it reached the machine.")
         if (folder / "closed").exists():
@@ -700,10 +707,9 @@ def op_start(request):
     now = dict(id=folder.name, exists=True, turns=[dict(id=turn, seq=seq, state="queued")])
     # From here on the turn runs. A failed look must not turn the answer into a refusal.
     with contextlib.suppress(Exception):
-        others = [name for _, name, _ in turns_of(folder) if name != turn]
-        now = view(folder, others)
+        now = view(folder, wanted)
         while time.monotonic() < end:
-            now = view(folder, others)
+            now = view(folder, wanted)
             if now["turns"] and (now["turns"][-1]["state"] in FINAL or now.get("last_event")):
                 break
             time.sleep(0.1)
@@ -752,14 +758,12 @@ def op_stop(request):
     # Closing leaves a mark even before the first start arrived, so a late start finds a closed worker.
     folder = worker_folder(root, request["worker"], create=bool(request.get("close")))
     if not folder.is_dir():
-        return dict(stopped=False, worker=view(folder))
+        return dict(stopped=False, processes_left=0)
     if request.get("close"):
         with locked(folder):
             (folder / "closed").touch(mode=0o600)
     result = halt(folder)
-    names = [name for _, name, _ in turns_of(folder)]
-    result["processes_left"] = sum(len(marked(name)) for name in names)
-    return dict(result, worker=view(folder, request.get("known", [])))
+    return dict(result, processes_left=len(marked(*(name for _, name, _ in turns_of(folder)))))
 
 
 class Runner:
