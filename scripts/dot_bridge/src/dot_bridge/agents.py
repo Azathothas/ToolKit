@@ -91,7 +91,7 @@ CONTAINER_STOP_WAIT_S = 10.0
 # A closed name's record (`<hash>.closed`) keeps a repeated agent_close idempotent across sessions this long.
 CLOSED_NAME_TTL_S = 7 * 86400
 RELEASE_GRACE_S = 5
-# How long uncaptured outputs keep a finished worker's container while other work waits for it.
+# How long uncaptured outputs or a turn without a proven end keep a container while other work waits for it.
 RELEASE_CAPTURE_S = 600
 # A running turn without any stream event for this long is looked up at the service once.
 SILENCE_CHECK_S = 300
@@ -3272,12 +3272,25 @@ class AgentTeam:
             if self.gateway_activity:
                 self.gateway_activity.background(-1)
 
-    def _watch_idle(self, pool, name, job_id, turn):
+    def _watch_idle(self, name, job_id, turn):
         try:
-            self._watch_slot(pool, name, job_id, turn)
-        except (Timeout, OSError):
+            self._watch_slot(self._worker_pool(self.clients()), name, job_id, turn)
+        except (Timeout, OSError, BridgeError):
             # Preserve custody on storage failure. An explicit close can recheck the binding.
             return
+
+    def _keep_slot(self, row):
+        """Watch the container slot of a finished or adopted worker until other work needs it."""
+        if not row.get("slot_id") or (row.get("released") or {}).get("slot") == "released":
+            return
+        target = (row["name"], row["id"], row["turn"])
+        watching = self._idle_thread
+        if watching and watching.is_alive() and watching.target == target:
+            return
+        thread = threading.Thread(target=self._watch_idle, args=target, daemon=True)
+        thread.target = target
+        self._idle_thread = thread
+        thread.start()
 
     def _ledger_ids(self, row):
         """The remote thread and turn of a single-member turn. The ledger stores short hashes only."""
@@ -3298,13 +3311,16 @@ class AgentTeam:
             return None
 
     def _uncaptured(self, row):
-        """Declared files that exist only in the container: capture, uncaptured or None."""
+        """What releasing the container would lose: capture, uncaptured (files), unsettled (a turn) or None."""
         view = self._capture_view(row)
         if view.get("phase") == "capture":
             return "capture"
         failures = (view.get("capture") or {}).get("failures") or {}
         if view.get("status") and any(f.get("cause") != "missing_in_workspace" for f in failures.values()):
             return "uncaptured"
+        if any(t["status"] == "interrupted" and t.get("error_code") != "not_submitted" for t in row["turns"]):
+            # Nothing proves that this turn ended. It can still run in the container.
+            return "unsettled"
 
     def _yield_slot(self, row):
         """Fence new turns, and stop waiting for files that the container cannot supply."""
@@ -3312,7 +3328,8 @@ class AgentTeam:
         for plans in row.get("captures", {}).values():
             for plan in plans.values():
                 if absent := [p for p in plan["paths"] if p not in plan.get("items", {})]:
-                    plan["abandoned"] = absent
+                    # A retired plan starts no transfer, so the answer stays readable.
+                    plan.update(abandoned=absent, retired=True)
                     lost.extend(absent)
         if lost:
             row["abandoned_outputs"] = lost
@@ -3327,6 +3344,7 @@ class AgentTeam:
         shared = self._shared_slot(pool)
         delay = RELEASE_RETRY_S
         retry_at = 0.0
+        recollected = False
         while not self._shutdown.wait(0.5):
             if time.monotonic() < retry_at:
                 continue
@@ -3338,10 +3356,13 @@ class AgentTeam:
                     current["id"] != job_id
                     or current["owner"] != self.session
                     or current["turn"] != turn
-                    or current["status"] in (*ACTIVE, "archiving")
+                    or current["status"] == "archiving"
                     or current.get("yielding")
                 ):
                     return
+                if current["status"] in ACTIVE:
+                    # An adopted worker can still finish its turn.
+                    continue
                 recollect = False
                 if released := current.get("released"):
                     if released.get("slot") == "released":
@@ -3352,7 +3373,8 @@ class AgentTeam:
                 else:
                     queue = self._managed_queue()
                     waiting = queue[0]["id"] if queue and queue[0]["id"] != job_id else None
-                    if not waiting and shared and shared.wanted():
+                    asked = None if waiting or not shared else shared.wanted()
+                    if asked:
                         waiting = "another profile"
                     if not waiting:
                         if current.pop("release_warning", None):
@@ -3366,29 +3388,29 @@ class AgentTeam:
                             "release_after_s": time.time() + RELEASE_GRACE_S,
                         }
                         self._save(current)
+                        recollected = False
                         continue
                     late = time.time() - warning["release_after_s"]
-                    if late < 0:
+                    if late < 0 or (asked and asked < warning["release_after_s"]):
+                        # Another profile cannot withdraw its request. Only a new one proves that it still waits.
+                        continue
+                    if self._has_collectors(current):
                         continue
                     if state := self._uncaptured(current):
-                        # The container holds the only copy. Wait for it, but not for good.
+                        # The container holds the only copy or live work. Wait for it, but not for good.
                         if state == "capture" or late < RELEASE_CAPTURE_S:
                             continue
-                        recollect = True
+                        recollect = not recollected
                 if not recollect:
                     self._yield_slot(current)
             if recollect:
+                recollected = True
                 try:
                     self._recollect(current)
                 except (BridgeError, OSError):
                     pass
-                with self.lock.acquire(timeout=PERSIST_TIMEOUT_S):
-                    current = self._load(path)
-                    if (current["id"], current["owner"], current["turn"]) != (job_id, self.session, turn):
-                        return
-                    if current["status"] in ACTIVE or current.get("released") or self._has_collectors(current):
-                        continue
-                    self._yield_slot(current)
+                # The wait or the worker can have changed during the transfer. Check both again.
+                continue
             try:
                 released = self._release_managed(pool, current)
             except Exception as exc:
@@ -3421,12 +3443,19 @@ class AgentTeam:
     def _slot_holder(self, busy=None):
         """Who holds the managed slot, for how long, in which state, and the step that frees it."""
         gate = self._container_lock()
+        busy = busy or {}
         try:
             held = gate.holder()
+            if not held and busy.get("reason") != "standalone":
+                # The session that took the slot is gone, but its worker keeps the container.
+                left = gate._read(gate.path)
+                row = self._load(self._path(left["worker"])) if left and left.get("worker") else {}
+                done = (row.get("released") or {}).get("slot") == "released"
+                if left and not done and row.get("slot_id") == left.get("slot_id"):
+                    held = left
         except BridgeError:
             held = None
         if not held or not held.get("worker"):
-            busy = busy or {}
             if busy.get("state") not in ("held", "stopping"):
                 return None
             what = "a standalone environment" if busy.get("reason") == "standalone" else "another profile or session"
@@ -3449,11 +3478,15 @@ class AgentTeam:
             return dict(out, free_with="Its own session must call agent_close. If that session ended, run env gc.")
         target = dict(name=name, expected_generation_id=row["id"])
         out["state"] = row["status"]
+        if row["status"] in ACTIVE and not self._absent(row):
+            wait = "Call agent_wait. " if row["owner"] == self.session else ""
+            return dict(out, free_with=f"It still works. {wait}Queued work gets the slot after its turn.")
         if row["owner"] == self.session:
             return dict(out, free_with="Call agent_close.", free_call=dict(tool="agent_close", arguments=target))
         if self._absent(row):
             call = dict(tool="agent_adopt", arguments=target)
-            return dict(out, free_with="Its session ended. Call agent_adopt, then agent_close.", free_call=call)
+            step = "Its session ended. Call agent_adopt. Queued work gets the slot after its turn."
+            return dict(out, free_with=step, free_call=call)
         return dict(out, free_with="Its own session must call agent_close.")
 
     def _try_managed(self, row, pool, stop):
@@ -3489,7 +3522,9 @@ class AgentTeam:
                 else:
                     busy = pool.managed_slot_busy()
                 if busy:
-                    if shared := self._shared_slot(pool):
+                    # The holder in this profile sees the queue itself, and also when a job leaves it.
+                    own = busy.get("reason") in ("live_managed_worker", "container_stopping")
+                    if not own and (shared := self._shared_slot(pool)):
                         shared.want()
                     raise CloudEnvBusyError("Managed slot busy.", retry_after=busy["retry_after_s"])
             with self.lock.acquire(timeout=0.1, poll_interval=0.01):
@@ -5259,14 +5294,8 @@ class AgentTeam:
                     if self.gateway_activity:
                         self.gateway_activity.background(1)
                     retire.start()
-                held = current.get("slot_id") and (current.get("released") or {}).get("slot") != "released"
-                if managed and not running and held and current["status"] not in ACTIVE:
-                    self._idle_thread = threading.Thread(
-                        target=self._watch_idle,
-                        args=(self._pool, name, current["id"], current["turn"]),
-                        daemon=True,
-                    )
-                    self._idle_thread.start()
+                if not running and current["status"] not in ACTIVE:
+                    self._keep_slot(current)
                 if self.gateway_activity:
                     self.gateway_activity.background(-1)
                 return current
@@ -6182,6 +6211,9 @@ class AgentTeam:
                 self._drained.notify_all()
 
     def _repair_outputs(self, row, turn, helper=None, *, recheck=True):
+        if row.get("yielding") or row.get("discard_outputs") or row.get("abandoned_outputs"):
+            # _transfer refuses these workers. What was saved stays readable.
+            return
         number = turn["turn"]
         states = row.get("captures", {}).get(str(number), {})
         for member, state in states.items():
@@ -10646,6 +10678,7 @@ class AgentTeam:
                 for record in recovered.values():
                     if record["status"] == "running":
                         self._follow_recovery(row, record)
+                self._keep_slot(row)
             if action == "adopt":
                 view = self._view(row)
                 if not absent_before and not recovered:

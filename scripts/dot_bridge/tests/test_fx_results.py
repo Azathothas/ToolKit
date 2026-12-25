@@ -11,16 +11,15 @@ import pytest
 from conftest import write_auth_json
 from filelock import FileLock
 from test_fix20_g2b import call
-from test_fix21_k3 import until
 from test_fix22_g3 import clients as clients
-from test_fix22_g3 import snapshot, spawn
-from test_fix_f import finish_batch, tool, wait_ready
+from test_fix22_g3 import exit_at, snapshot, spawn
+from test_fix_f import finish_batch, server, tool, wait_ready
 from test_round3_core import dispatcher as dispatcher
 from test_round12_integrity import respond
 from test_w3_c import managed as managed
 from test_worker_plane import done, notif
 
-from dot_bridge import __version__, agents, dot_limits
+from dot_bridge import __version__, agents, container_lock, dot_limits, env_access, worker_plane
 from dot_bridge.analytics import AnalyticsLedger
 from dot_bridge.container_lock import ContainerLock, compute_root
 from dot_bridge.errors import BridgeError
@@ -28,6 +27,15 @@ from dot_bridge.usage_sources import hash_id
 from dot_bridge.worker_plane import DotWorkerLimitError, WorkerPool
 
 FENCE = chr(96) * 3
+# The managed fixture replaces this check. Tests of the queue need the real one.
+SLOT_CHECK = WorkerPool.managed_slot_busy
+
+
+def until(check, limit=20):
+    end = time.monotonic() + limit
+    while not check():
+        assert time.monotonic() < end
+        time.sleep(0.03)
 
 
 def run(dispatcher, body, **spawn):
@@ -82,6 +90,29 @@ def test_only_declared_paths_count(dispatcher, tmp_path, quote):
     saved = call(d, "result", name="job", extract_files=True, expected_files=["out.txt"])
     assert [item["path"] for item in saved["written"]] == ["out.txt"]
     assert (tmp_path / "out.txt").read_bytes() == b"body\n"
+
+
+EXAMPLE = "=== FILE: out.txt ===\nEXAMPLE\n=== END FILE: out.txt ===\n"
+
+
+@pytest.mark.parametrize("end", ["=== END FILE: doc.md ===", "=== END FILE ==="])
+@pytest.mark.parametrize("noise", ["", "=== FILE: ... ===\n", f"{FENCE}text\n=== END FILE: doc.md ===\n{FENCE}\n"])
+@pytest.mark.parametrize("real", [False, True])
+def test_an_example_inside_another_file_is_not_the_declared_file(dispatcher, tmp_path, end, noise, real):
+    if noise.startswith("===") and "doc.md" not in end:
+        pytest.skip("A bare end closes the innermost marker.")
+    body = f"=== FILE: doc.md ===\nWrite\n{noise}{EXAMPLE}{end}\n"
+    if real:
+        body += "=== FILE: out.txt ===\nbody\n=== END FILE ===\n"
+    d, ready = run(dispatcher, body, outputs=["out.txt"])
+    if real:
+        assert ready["status"] == "completed"
+        call(d, "result", name="job", extract_files=True, expected_files=["out.txt"])
+        assert (tmp_path / "out.txt").read_bytes() == b"body\n"
+        return
+    assert ready["status"] == "outputs_incomplete" and ready["missing_outputs"] == ["out.txt"]
+    tool(d, "result", name="job", extract_files=True)
+    assert not (tmp_path / "out.txt").exists()
 
 
 def test_damaged_declared_file_names_the_repair(dispatcher):
@@ -235,6 +266,21 @@ def test_busy_registry_answers_with_the_last_saved_state(dispatcher, working, fi
         assert wait_ready(d, ["job"])[0]["text"] == "answer"
 
 
+@pytest.mark.parametrize("action", ["result", "capabilities"])
+def test_busy_registry_is_a_named_state_for_reads(dispatcher, monkeypatch, action):
+    d, _ = run(dispatcher, "answer")
+    monkeypatch.setattr(d.team.lock, "timeout", 0.2)
+    options = dict(name="job") if action == "result" else {}
+    with FileLock(str(d.team.root / "team.lock"), timeout=5):
+        reply = d.handle_message(
+            {"id": 7, "method": "tools/call", "params": {"name": "agent_" + action, "arguments": options}}
+        )
+    page = reply["result"]["structuredContent"]
+    assert reply["result"]["isError"] and page["error_code"] == "busy"
+    assert page["retryable"] and page["retry_safe"] and page["next_call"]["tool"] == "agent_" + action
+    assert not tool(d, action, **page["next_call"]["arguments"])["isError"]
+
+
 def test_wait_gets_a_turn_among_many_writers(dispatcher):
     d, _ = run(dispatcher, "answer")
     call(d, "send", name="job", message="again")
@@ -296,7 +342,7 @@ def test_unconfirmed_release_is_retried_until_the_slot_is_free(clients, managed,
 
 
 @pytest.mark.parametrize("batch", [False, True])
-def test_files_that_were_never_written_do_not_hold_the_slot(clients, managed, monkeypatch, batch):
+def test_files_that_were_never_written_do_not_hold_the_slot(clients, managed, monkeypatch, tmp_path, batch):
     monkeypatch.setattr(agents, "RELEASE_GRACE_S", 0.1)
     execute = managed.asb._exec
 
@@ -316,6 +362,168 @@ def test_files_that_were_never_written_do_not_hold_the_slot(clients, managed, mo
     with first.team.lock:
         row = first.team._load(first.team._path("one"))
     assert row["released"]["slot"] == "released" and "held_workspace" not in row
+    # The finished answer stays readable without its container.
+    for options in ({}, {}, dict(save_to="answer", allow_partial=True), dict(export_artifacts=True)):
+        page = tool(first, "result", name="one", **options)["structuredContent"]
+        assert page.get("error_code") != "not_owner" and "changed during capture" not in str(page), page
+        if "save_to" in options:
+            assert page["written"] and (tmp_path / "answer").read_text(encoding="utf-8")
+        elif not options:
+            assert page["text"] or page["assignments"]
+
+
+@pytest.mark.parametrize("recovers", [False, True])
+def test_uncaptured_files_hold_the_slot_for_a_limited_time(clients, managed, monkeypatch, recovers):
+    monkeypatch.setattr(agents, "RELEASE_GRACE_S", 0.1)
+    monkeypatch.setattr(agents, "RELEASE_CAPTURE_S", 2.5)
+    execute = managed.asb._exec
+    broken = True
+    reads = []
+
+    def flaky(fs, argv, req):
+        if argv[0] == "/usr/bin/python3" and "/workspace/state" in fs:
+            reads.append(time.monotonic())
+            if broken:
+                return {"exitCode": 1, "stdout": ""}
+        return execute(fs, argv, req)
+
+    monkeypatch.setattr(managed.asb, "_exec", flaky)
+    first, second = clients(), clients()
+    call(
+        first,
+        "spawn",
+        name="one",
+        environment="managed",
+        prompt="run",
+        allow_writes=True,
+        files=[dict(path="state", content="only copy")],
+        outputs=["state"],
+    )
+    wait_ready(first, ["one"])
+    assert call(first, "list", name="one")["agents"][0]["outputs_incomplete"]
+    broken = not recovers
+    call(second, "spawn", name="two", environment="managed", prompt="run")
+    until(lambda: call(first, "list", name="one")["agents"][0].get("release_warning"))
+    warned, before = time.monotonic(), len(reads)
+    time.sleep(1.2)
+    assert not call(first, "list", name="one")["agents"][0].get("released")
+    assert wait_ready(second, ["two"])[0]["status"] == "completed"
+    # One last try at the only copy, after the limit and before the release.
+    assert len(reads) > before and reads[before] - warned > 1.5
+    page = tool(first, "result", name="one")["structuredContent"]
+    assert page["answer_status"] == "completed" and page.get("missing_outputs", []) == ([] if recovers else ["state"])
+
+
+@pytest.fixture
+def real_queue(monkeypatch, managed, tmp_path):
+    """The admission check of the product, with one compute account for every profile of the test."""
+    monkeypatch.setattr(WorkerPool, "managed_slot_busy", SLOT_CHECK)
+    for module in (container_lock, worker_plane, env_access):
+        monkeypatch.setattr(module, "compute_root", lambda *args: tmp_path / "compute")
+
+
+def released(client):
+    return call(client, "list", name="one")["agents"][0].get("released")
+
+
+@pytest.mark.parametrize("other_profile", [False, True])
+def test_a_spawn_gets_the_slot_of_a_finished_worker(clients, managed, monkeypatch, tmp_path, real_queue, other_profile):
+    monkeypatch.setattr(agents, "RELEASE_GRACE_S", 0.5)
+    first, second = managed_pair(clients)
+    if other_profile:
+        (tmp_path / "other").mkdir()
+        second = server(tmp_path / "other", managed)
+    try:
+        call(second, "spawn", name="two", environment="managed", prompt="run")
+        assert wait_ready(second, ["two"])[0]["status"] == "completed"
+        assert released(first)["slot"] == "released"
+    finally:
+        second.close()
+
+
+@pytest.mark.parametrize("other_profile", [False, True])
+def test_a_closed_job_leaves_the_idle_worker_alone(clients, managed, monkeypatch, tmp_path, real_queue, other_profile):
+    monkeypatch.setattr(agents, "RELEASE_GRACE_S", 1.5)
+    first, second = managed_pair(clients)
+    if other_profile:
+        (tmp_path / "other").mkdir()
+        second = server(tmp_path / "other", managed)
+    try:
+        call(second, "spawn", name="two", environment="managed", prompt="run")
+        until(lambda: call(first, "list", name="one")["agents"][0].get("release_warning"))
+        call(second, "close", name="two", discard_unread=True)
+        time.sleep(3.5)
+        assert not released(first)
+        assert call(first, "send", name="one", message="again")["turn"] == 2
+        wait_ready(first, ["one"])
+    finally:
+        second.close()
+
+
+def leave(client, name="one"):
+    """The process of a client ends without a close."""
+    client.team._shutdown.set()
+    with client.team.lock:
+        row = client.team._load(client.team._path(name))
+        # Its threads live on in this test, but a process that ended writes nothing.
+        client.team._save = lambda row: None
+        exit_at(client, row)
+
+
+@pytest.mark.parametrize("adopted", [False, True])
+def test_a_restart_does_not_lose_the_slot(clients, managed, monkeypatch, real_queue, adopted):
+    monkeypatch.setattr(agents, "RELEASE_GRACE_S", 0.3)
+    first, second = managed_pair(clients)
+    leave(first)
+    if adopted:
+        call(second, "adopt", name="one")
+    call(second, "spawn", name="two", environment="managed", prompt="run", queue_timeout_s=60)
+    if not adopted:
+        until(lambda: "queue_holder" in call(second, "list", name="two")["agents"][0])
+        holder = call(second, "list", name="two")["agents"][0]["queue_holder"]
+        assert holder["worker"] == "one" and holder["state"] == "completed" and holder["age_s"] >= 0
+        assert holder["free_call"]["tool"] == "agent_adopt" and "agent_adopt" in holder["free_with"]
+        assert call(second, "capabilities", slot_only=True)["managed_slot"]["queue_holder"]["worker"] == "one"
+        call(second, "adopt", **holder["free_call"]["arguments"])
+    assert wait_ready(second, ["two"])[0]["status"] == "completed"
+    assert released(second)["slot"] == "released"
+
+
+# The stopped client is still a thread of this process and finds its turn taken over.
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+@pytest.mark.parametrize("known", [True, False])
+def test_a_worker_adopted_at_work_gives_the_slot_back_later(clients, managed, monkeypatch, real_queue, known):
+    monkeypatch.setattr(agents, "RELEASE_GRACE_S", 0.3)
+    monkeypatch.setattr(agents, "RELEASE_CAPTURE_S", 5)
+    asb, finish = managed.asb, managed.asb.script
+    asb.script = lambda thread, turn, text: [notif("itemAgentMessageDelta", threadId=thread, turnId=turn, delta="x")]
+    first, second = clients(), clients()
+    call(first, "spawn", name="one", environment="managed", prompt="run")
+    until(lambda: call(first, "list", name="one")["agents"][0]["phase"] == "working")
+    state = "running"
+
+    def lookup(*args, **kwargs):
+        if not known:
+            raise BridgeError("offline", code="upstream_unavailable")
+        return (state, "answer" if state == "completed" else "", 1, None)
+
+    monkeypatch.setattr(asb, "_try_recover_completed_turn", lookup)
+    leave(first)
+    for stop, *_ in first.team.jobs.values():
+        stop.set()
+    call(second, "adopt", name="one")
+    asb.script = finish
+    call(second, "spawn", name="two", environment="managed", prompt="run")
+    until(lambda: not known or call(second, "list", name="two")["agents"][0]["status"] == "queued")
+    time.sleep(2)
+    # Without a proven end the turn can still run in its container. That holds the slot for a limited time.
+    row = call(second, "list", name="one")["agents"][0]
+    assert row["status"] == ("recovering" if known else "interrupted") and not row.get("released")
+    state = "completed"
+    assert wait_ready(second, ["two"])[0]["status"] == "completed"
+    assert released(second)["slot"] == "released"
+    if known:
+        assert call(second, "result", name="one")["text"] == "answer"
 
 
 def test_another_profile_can_ask_for_the_slot(clients, managed, monkeypatch):
@@ -329,7 +537,11 @@ def test_another_profile_can_ask_for_the_slot(clients, managed, monkeypatch):
     with pytest.raises(BridgeError) as refusal:
         slot.acquire(client="other", session="b" * 32, worker="c" * 64)
     assert "held by" in str(refusal.value) and "agent_close" in str(refusal.value)
-    until(lambda: call(first, "list", name="one")["agents"][0].get("released"))
+    # One refusal is not a queue. The caller must still be there when the warning has run out.
+    until(lambda: call(first, "list", name="one")["agents"][0].get("release_warning"))
+    time.sleep(1)
+    assert not released(first)
+    until(lambda: slot.want() or released(first))
     assert not slot.holder()
 
 
@@ -346,6 +558,25 @@ def test_a_refusal_names_the_holder_and_the_call_that_frees_it(clients, managed,
     slot = call(second, "capabilities", slot_only=True)["managed_slot"]
     assert slot["queue_holder"]["worker"] == "one" and "free_call" not in slot["queue_holder"]
     call(first, "close", **holder["free_call"]["arguments"], discard_unread=True)
+
+
+def test_no_step_ends_a_holder_that_still_works(clients, managed):
+    first, second = clients(), clients()
+    finish = managed.asb.script
+    managed.asb.script = lambda thread, turn, text: [
+        notif("itemAgentMessageDelta", threadId=thread, turnId=turn, delta="x")
+    ]
+    call(first, "spawn", name="one", environment="managed", prompt="run")
+    until(lambda: call(first, "list", name="one")["agents"][0]["phase"] == "working")
+    managed.asb.script = finish
+    try:
+        for client in (first, second):
+            holder = call(client, "capabilities", slot_only=True)["managed_slot"]["queue_holder"]
+            assert holder["worker"] == "one" and holder["state"] == "running"
+            assert "free_call" not in holder and "agent_close" not in holder["free_with"]
+        assert "agent_wait" in call(first, "capabilities", slot_only=True)["managed_slot"]["queue_holder"]["free_with"]
+    finally:
+        call(first, "close", name="one", discard_unread=True)
 
 
 # --- a silent worker ---
@@ -379,6 +610,8 @@ def test_long_silence_is_checked_once_and_only_reported(working, monkeypatch, re
         agent = page["agents"][0]
         assert agent["status"] == "running" and agent["silent_s"] >= agents.SILENCE_CHECK_S
         assert agent["silence_check"]["status"] == ("unknown" if remote == "lost" else remote)
+    # The state at the service alone does not tell the caller what to do.
+    assert ("agent_wait" in agent["silence_check"].get("suggested_action", "")) is (remote == "completed")
     assert agent["silence_check"].get("error_code") == ("upstream_unavailable" if remote == "lost" else None)
     assert len(lookups) == 1 and len(asb.added) == submissions
     stream.add("job", "event", "usage")

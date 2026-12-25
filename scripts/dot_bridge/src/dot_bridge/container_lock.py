@@ -153,16 +153,16 @@ class ContainerLock:
             # The refusal stands without the request.
             return
 
-    def wanted(self) -> bool:
-        """Whether a caller asked in the last seconds, after the current holder took the slot."""
+    def wanted(self) -> float | None:
+        """When a caller last asked, if that was in the last seconds and after the current holder took the slot."""
         try:
             asked = self._cooldown().get("wanted_at")
             since = (self._read(self.path) or {}).get("since")
         except BridgeError:
-            return False
+            return None
         if type(asked) not in (int, float) or type(since) not in (int, float):
-            return False
-        return asked > since and 0 <= self.clock() - asked < WANTED_S
+            return None
+        return asked if asked > since and 0 <= self.clock() - asked < WANTED_S else None
 
     def owns(self, worker):
         rec = self.holder()
@@ -236,12 +236,12 @@ class ContainerLock:
         elif self.durable:
             what = (
                 f"{SLOT_HELD_BY} {who} for {held} s, possibly in another profile. "
-                "Close that worker with agent_close in its own session. "
+                "If that worker is done, close it with agent_close in its own session. "
                 "If its process is gone, run dot_bridge env gc."
             )
         else:
             what = (
-                f"{SLOT_HELD_BY} {who} for {held} s. Close that worker with agent_close, "
+                f"{SLOT_HELD_BY} {who} for {held} s. If that worker is done, close it with agent_close, "
                 f"or retry in about {HELD_RETRY_S} s."
             )
         err = CloudEnvBusyError(what, retry_after=HELD_RETRY_S)
