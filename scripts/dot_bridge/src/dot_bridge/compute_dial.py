@@ -1,0 +1,84 @@
+# SPDX-License-Identifier: 0BSD
+"""The short way into `compute proxy` and `compute known-host`, which OpenSSH starts for every connection.
+
+The complete command line imports the gateway and builds every parser first, which takes longer than the connection.
+This recognizes only the plain form of the two commands and leaves everything else to the complete parser. Both run
+the same functions of compute_session, so the checks, the exit codes and the messages are the same.
+"""
+
+import argparse
+import os
+import sys
+
+from .registry import process as bridge_env
+from .status import add_profile_arguments
+
+VERBS = ("proxy", "known-host")
+
+
+class Clients:
+    """The signed-in service client, made when a check needs the service. A login on a standing proof needs none."""
+
+    def __init__(self, auth, make):
+        self.auth, self._make = auth, make
+
+    def __getattr__(self, name):
+        made = self.__dict__.get("_made")
+        if made is None:
+            made = self._made = self._make(self.auth)
+        return getattr(made, name)
+
+
+def recognize(argv):
+    from .msys_paths import MARKER_ENV
+
+    converts = os.name == "nt" and bridge_env.get("MSYSTEM") and any(word.startswith("/") for word in argv)
+    if "--" in argv or bridge_env.get(MARKER_ENV) or converts:
+        return None
+    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False, exit_on_error=False)
+    parser.add_argument("command", nargs="?")
+    parser.add_argument("action", nargs="?")
+    parser.add_argument("handle", nargs="?")
+    add_profile_arguments(parser)
+    try:
+        args, extra = parser.parse_known_args(argv)
+    except argparse.ArgumentError:
+        return None
+    if extra or args.command != "compute" or args.action not in VERBS or not args.handle:
+        return None
+    return args
+
+
+def quick(argv):
+    """The exit code, or None for a command that is not one of ours."""
+    if not {"compute", *VERBS}.intersection(argv) > {"compute"}:
+        return None
+    if (args := recognize(argv)) is None:
+        return None
+    from . import rpc_log
+
+    rpc_log.configure(None, bridge_env.get("DOT_BRIDGE_LOG_FILE"))
+    from .compute_session import UNUSABLE, run_known_host, run_proxy
+    from .errors import BridgeError, redact_text
+    from .profiles import resolve_profile
+
+    try:
+        home = resolve_profile(codex_home=args.codex_home, profile=args.profile, config_path=args.cg_config).codex_home
+    except (BridgeError, OSError, ValueError) as exc:
+        why = " ".join(redact_text(str(exc)).split())
+        print(
+            f"dot_bridge compute {args.action}: profile_unavailable: {why} Trying again does not help.", file=sys.stderr
+        )
+        return UNUSABLE
+    from .asb import AsbClient
+    from .auth import AuthManager
+    from .backend import DotsBackendClient
+    from .compute_maintenance import ensure_for_leases
+    from .env_access import Environments
+
+    auth = AuthManager(home)
+    manager = Environments(home, Clients(auth, DotsBackendClient), Clients(auth, AsbClient))
+    if args.action == "known-host":
+        return run_known_host(manager, args.handle)
+    ensure_for_leases(manager)
+    return run_proxy(manager, args.handle)

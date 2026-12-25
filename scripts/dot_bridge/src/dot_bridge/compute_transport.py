@@ -45,7 +45,7 @@ def port_number(row):
     return port
 
 
-def portal_socket(asb, origin, token, *, connector=None, host_plane=False):
+def portal_socket(asb, origin, token, *, connector=None, host_plane=False, kept=None):
     """One WebSocket to the lease relay. The portal session uses only the account bearer."""
     if connector is None:
         from .compute_socket import PortalSocket as connector
@@ -65,7 +65,16 @@ def portal_socket(asb, origin, token, *, connector=None, host_plane=False):
             close_timeout=2,
         )
 
-    return opened(session_cookie(asb, origin))
+    if kept is None:
+        return opened(session_cookie(asb, origin))
+    if cookie := kept.read(asb, origin):
+        try:
+            return opened(cookie)
+        except Exception as exc:
+            if not kept.outlived(exc):
+                raise
+            # The portal can have ended the session early. One new sign-in decides.
+    return opened(session_cookie(asb, origin, kept=kept))
 
 
 def pump(ws, source, sink):

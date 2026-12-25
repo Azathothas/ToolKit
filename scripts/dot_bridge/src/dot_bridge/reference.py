@@ -1920,8 +1920,12 @@ readiness checks over the owner portal. Check `core_checks` for guest admission 
 running optional guest tools. R8 needs a current tick of the profile timer. The result includes the handle,
 the checks and a profile-qualified `next_argv`. Without --json a ready lease prints one READY line.
 Open a shell or run a command with `dot_bridge compute ssh HANDLE -- id -un`, or attach to tmux `main`
-with `dot_bridge compute attach HANDLE`. Each call proves the lease live first. A recent proof is used only
-when the service cannot be reached. Each call then starts a fresh OpenSSH process whose ProxyCommand is
+with `dot_bridge compute attach HANDLE`. A login needs a live proof of the lease: owner, machine, host key, portal
+and grant. A complete proof that the timer or another login made in the last 3 minutes stands for a new one. Bridge
+limit (fixed): 180 s. A refusal, a restart or a replacement that anybody saw ends it. If the portal does not take the
+connection, the lease is proven again before the next try, so a replaced machine is named. Programs (`--json`, MCP)
+always make a new proof. The pinned host key is checked on every connection. The portal's session is kept beside the
+keys of the lease for at most an hour, readable by you alone. Each call starts a fresh OpenSSH process whose ProxyCommand is
 `dot_bridge compute proxy HANDLE.dbr`. It opens one owner-portal WebSocket with the per-lease token, and
 the relay accepts at most four connections at once. A new boot with the same lease host key and workspace is
 a restart: the timer admits the lease again and status shows `restarted`. Another host key or workspace marks the
@@ -1933,8 +1937,8 @@ of a restarted lease that is not admitted again.
 `dot_bridge compute ssh-config` prints a `Host *.dbr` stanza for ssh_config. Its KnownHostsCommand,
 `dot_bridge compute known-host HANDLE.dbr`, prints the pinned key, so stock ssh, scp and rsync reach a
 lease as HANDLE.dbr without a known_hosts file. They get the same decision as `compute ssh`: nothing before
-the first full admission or after the proof is dropped. Each connection's ProxyCommand makes a live proof,
-and its KnownHostsCommand accepts that proof for 60 s. While the service cannot be reached, a proof up to
+the first full admission or after the proof is dropped. The KnownHostsCommand of a connection accepts the proof that
+its ProxyCommand used for another 60 s. While the service cannot be reached, a proof up to
 300 s old is used, but only if it matches this lease, portal, host key and boot.
 Logins, status, extend and keep never wait for a repair, a checkpoint or a timer visit of the lease. A command that
 must wait, such as `compute down`, names the holder and since when. `compute up --resume` joins a running repair and

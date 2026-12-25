@@ -15,7 +15,7 @@ from contextlib import contextmanager
 from . import compute_keys, compute_transport
 from .compute_draft import access, field, local, require
 from .compute_errors import NO_ACTIVE_RECORD, ConfirmedRefusal
-from .compute_portal import lease_token
+from .compute_portal import KeptSession, lease_token
 from .errors import BridgeError
 
 # The platform's own sshd listens on 0.0.0.0:22 and [::]:22 with no authentication in the sampled guests
@@ -708,6 +708,27 @@ def open_portal(connect_once, deadline):
         delay = min(8, delay * 2)
 
 
+JUST_PROVEN_S = 15
+
+
+def dial(manager, worker, row, connect, deadline, caller_ticket):
+    """Open the portal. A login on a proof of the last minutes asks what became of the machine if that fails."""
+    from .compute_admission import proof_age, prove, standing_proof, ticket_entry
+    from .upstream import request_deadline
+
+    member = row["compute"]
+    entry = ticket_entry(member, caller_ticket)
+    old = proof_age(member) > JUST_PROVEN_S and standing_proof(member, worker)
+    if not old or (entry and entry["kind"] != "session"):
+        return open_portal(connect, deadline)
+    try:
+        return connect()
+    except Exception:
+        with request_deadline(deadline):
+            prove(manager, worker, row)  # Raises what a proof before the dial had raised, and records it.
+    return open_portal(connect, deadline)
+
+
 def proxy(manager, host, route="portal", *, host_plane=False):
     """Body of `compute proxy HOST`: bridge this process's stdio to the lease relay over the portal."""
     from contextlib import nullcontext
@@ -747,10 +768,13 @@ def proxy(manager, host, route="portal", *, host_plane=False):
         token = portal_token(directory)
     try:
         require(not host_plane or row["compute"].get("host_ssh"), "Container plane has no certified listener.")
-        connect = compute_transport.portal_socket
-        if host_plane:
-            connect = functools.partial(connect, host_plane=True)
-        ws = open_portal(lambda: connect(manager.asb, info["origin"], token), deadline)
+        options = {"kept": KeptSession(manager.home, worker), **({"host_plane": True} if host_plane else {})}
+        connect = functools.partial(compute_transport.portal_socket, manager.asb, info["origin"], token, **options)
+        ws = (
+            open_portal(connect, deadline)
+            if host_plane
+            else dial(manager, worker, row, connect, deadline, caller_ticket)
+        )
     except Exception as exc:
         from .compute_admission import AdmissionEvidence, ticket_entry
         from .compute_errors import Outcome, classify_failure
@@ -804,6 +828,8 @@ def ssh_config(home, rows=None, route="auto"):
             *aliases,
             f"Host *{SUFFIX}",
             "    User agent",
+            # A lease has one key of this kind. Without the choice OpenSSH starts KnownHostsCommand twice.
+            "    HostKeyAlgorithms ssh-ed25519",
             f'    IdentityFile "{keys}/%n/client"',
             "    IdentitiesOnly yes",
             "    IdentityAgent none",
@@ -876,11 +902,16 @@ def ssh_invocation(manager, worker, row, route, command, *, tty=False, identity=
     proxy = [*base, "compute", "proxy"]
     if route == "rendezvous":
         proxy.extend(["--route", route])
+    if host_plane:
+        require(route == "portal", "Container sessions require the owner portal.")
+        proxy = [*base, "compute", "proxy", "--host"]
+    path = (client.parent / "known_hosts").as_posix()
+    require('"' not in path, "Cannot quote the local SSH pin file.")
     options = [
         "ProxyCommand=" + proxy_command([*proxy, host]),
-        # The per-lease pin is the source of truth; no known_hosts file is read or written.
-        "KnownHostsCommand=" + proxy_command([*base, "compute", "known-host", host]),
-        "UserKnownHostsFile=none",
+        # The pin of this lease, compared with its record above. No other known_hosts file is read, and none written.
+        f'UserKnownHostsFile="{path.replace("%", "%%")}"',
+        "HostKeyAlias=" + alias,
         "GlobalKnownHostsFile=none",
         "StrictHostKeyChecking=yes",
         "CheckHostIP=no",
@@ -902,19 +933,11 @@ def ssh_invocation(manager, worker, row, route, command, *, tty=False, identity=
         "UpdateHostKeys=no",
         "LogLevel=ERROR",
     ]
-    if host_plane:
-        require(route == "portal", "Container sessions require the owner portal.")
-        options[0] = "ProxyCommand=" + proxy_command([*base, "compute", "proxy", host, "--host"])
-    if enrolled or host_plane:
+    if enrolled:
         from .compute_guest_tailnet import ssh_target
 
-        if enrolled:
-            host = ssh_target(manager, row["compute"])
-        path = (client.parent / "known_hosts").as_posix()
-        require('"' not in path, "Cannot quote the local SSH pin file.")
-        direct_options = [f'UserKnownHostsFile="{path.replace("%", "%%")}"', "HostKeyAlias=" + alias]
-        direct_options.append("Port=2222" if enrolled else options[0])
-        options = [*direct_options, *options[3:]]
+        host = ssh_target(manager, row["compute"])
+        options[0] = "Port=2222"
     argv = [compute_keys.binary("ssh"), "-F", "none", "-tt" if tty else "-T"]
     for option in options:
         argv.extend(["-o", option])

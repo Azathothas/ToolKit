@@ -368,7 +368,7 @@ class _PinnedParent:
         self.verify()
 
     @contextmanager
-    def stage(self, leaf: str, data: bytes | BinaryIO, overwrite: bool):
+    def stage(self, leaf: str, data: bytes | BinaryIO, overwrite: bool, mode: int | None = None):
         """Keep the temporary file and its directory pinned until commit or cleanup."""
         try:
             previous = self.inspect(leaf)
@@ -389,7 +389,7 @@ class _PinnedParent:
                 stream.flush()
                 os.fsync(fd)
             if sys.platform != "win32":
-                os.fchmod(fd, stat.S_IMODE(previous.st_mode) if previous else NEW_FILE_MODE)
+                os.fchmod(fd, mode or (stat.S_IMODE(previous.st_mode) if previous else NEW_FILE_MODE))
 
             def publish():
                 nonlocal published

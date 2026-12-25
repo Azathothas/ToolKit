@@ -55,6 +55,9 @@ ENABLED = compute_transport.ENABLED
 # Authority adapters and local ledgers may raise arbitrary Exception subclasses.
 FAILURES = (Exception,)
 PROOF_WINDOW_S = 300
+# The timer proves each lease again when its proof is 120 s old, and looks every 30 s. The host key that the bridge
+# pinned stays the lock of every connection, however old the proof is.
+STANDING_PROOF_S = 180
 TIMER_FRESH_S = 60
 # Every further lease of the profile shares the timer's process, its connections and the account's request limits.
 TIMER_FRESH_PER_LEASE_S = 15
@@ -942,7 +945,9 @@ def authorize(manager, host, *, purpose):
     - Never before the first full admission, except for the admission pass's own certification ticket.
     - Never for a replaced lease or after the proof was invalidated.
     - A wrapper session ticket stands for the live proof `compute ssh` just made, until that proof changes.
-    - known-host also accepts the live proof its own connection's ProxyCommand made within FRESH_LIVE_S.
+    - A complete live proof of the last STANDING_PROOF_S stands for a new one, whoever made it (standing_proof). The
+      caller then proves the lease itself if the portal does not take it, so a replaced machine is named as before.
+    - known-host accepts the proof that its own connection's ProxyCommand used, FRESH_LIVE_S later.
     - Otherwise a live proof now; a cached proof only while the authority is unavailable.
 
     Nothing is relayed or printed before this returns, so while the lease timer holds the lease lock (a checkpoint
@@ -1076,13 +1081,8 @@ def _authorize(manager, host, purpose):
     if entry and entry["kind"] == "certify" and member.get("admission") in ("certifying", "admitted"):
         return worker, row
     require(session_admitted(member), "Lease admission incomplete.")
-    proof_ = member.get("proof") or {}
-    if (entry and entry["kind"] == "session") or (
-        purpose == "known-host"
-        and proof_.get("live")
-        and 0 <= time.time() - proof_.get("wall", 0) <= FRESH_LIVE_S
-        and recent(member, worker, time.time(), time.monotonic())
-    ):
+    limit = STANDING_PROOF_S + (FRESH_LIVE_S if purpose == "known-host" else 0)
+    if (entry and entry["kind"] == "session") or standing_proof(member, worker, limit):
         require(member["grant"] > time.time() + compute_lifecycle.checkpoint_margin(row), "Lease is nearing expiry.")
         return worker, row
     # The live proof runs outside the handle lock, so parallel stock connections (scp, rsync, several
@@ -1090,6 +1090,23 @@ def _authorize(manager, host, purpose):
     evidence = AdmissionEvidence.read(manager, worker, row)
     current, _ = evidence.commit_read(manager, worker, row, session=True)
     return worker, current
+
+
+def proof_age(member):
+    return time.time() - (member.get("proof") or {}).get("wall", 0)
+
+
+def standing_proof(member, worker, limit=None):
+    """The timer or another login proved this machine in the last minutes, and nothing was refused since.
+
+    Every refusal, replacement and restart that anybody observes removes the proof (AdmissionEvidence.apply)."""
+    limit = STANDING_PROOF_S if limit is None else limit
+    return (
+        (member.get("proof") or {}).get("live") is True
+        and not member.get("restart")
+        and 0 <= proof_age(member) <= limit
+        and recent(member, worker, time.time(), time.monotonic())
+    )
 
 
 def recent(member, worker, now, monotonic):
@@ -1875,7 +1892,11 @@ def connect(manager, args, *, attempt=0):
         if member.get("replaced"):
             raise replaced_error(member)
         require(session_admitted(member), "Lease admission incomplete.")
-        grant = prove(manager, worker, row)
+        # A program gets a refusal before anything runs, with its reason in the report. In a terminal the login itself
+        # finds out: its ProxyCommand proves the lease again when the portal does not take it, and says why.
+        program = getattr(args, "as_json", False) or getattr(args, "capture", None) is not None
+        standing = not program and standing_proof(member, worker)
+        grant = member["grant"] if standing else prove(manager, worker, row)
         with state(manager, worker):
             row = manager.record(worker)
             local(manager, worker, row)
