@@ -49,6 +49,8 @@ PREVIOUS_KIT = {
         "f0d1442572acdce2ead937f402633ff52307414281ff4e9198c3ebd50924762b",
         *PREVIOUS_SUPERVISORS,
     ),
+    "portal.py": ("6bc882142790959bb3ecceec0ee1bd6cfcd376e623bcc9910d721a0019771880",),
+    "ssh_client.py": ("859bee2c6182528b3c97c661dd62e9dd5347aa5ebebcb260652781b7ab006940",),
     "trust.py": ("c446cc5f1238e591c72e006ca0e88ce4a7cf86fef94097ca6fc933d4d941150e",),
     "verify.py": ("29bd8b6e284d961551777f4fc191803647f0af1cc322981b3524591a5c809403",),
     "podnet.py": (
