@@ -363,8 +363,8 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     remote.add_argument(
         "target", nargs="?", default="tailnet-host", help="SSH destination [user@]host[:port] (default tailnet-host)."
     )
-    remote.add_argument("--ssh-config", metavar="FILE", help="OpenSSH client configuration file for this machine.")
-    remote.add_argument("--ssh-port", type=int, help="SSH port of the machine.")
+    remote.add_argument("--ssh-config", metavar="FILE", help="OpenSSH client configuration file for this host.")
+    remote.add_argument("--ssh-port", type=int, help="SSH port of the host.")
     remote.add_argument(
         "--ssh-option",
         action="append",
