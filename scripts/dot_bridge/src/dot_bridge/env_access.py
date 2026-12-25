@@ -1326,6 +1326,8 @@ class Environments:
                 )
             envs, config = pool.resolve_environment_config()
             row["configuration"] = {k: config[k] for k in ("source", "fallback", "detail") if k in config}
+            # Separate from environment_config_id, which names a draft slot. A selection can change under a lease.
+            row["fork_config_id"] = envs[0]["managed"]["environment_config_id"]
             from .asb import rejected_before_commit
 
             for source in sources:

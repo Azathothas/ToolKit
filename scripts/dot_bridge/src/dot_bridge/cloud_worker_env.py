@@ -980,6 +980,22 @@ def draft_refusal(configs, home, retry, busy_until):
     return text
 
 
+def configured_uses():
+    """Names and ids that this profile takes without a lease or a saved selection, each with the reason."""
+    uses = {
+        CONFIG_NAME: "Default for managed workers and drafts.",
+        OFFLINE_CONFIG_NAME: "Default for workers without network access.",
+    }
+    for value, reason in (
+        (_wire_choice(), f"Chosen by {WIRE_KEY} in wire.json."),
+        (bridge_env.get(ENV_OVERRIDE), f"Chosen by {ENV_OVERRIDE}."),
+        (bridge_env.get(OFFLINE_ENV_OVERRIDE), f"Chosen by {OFFLINE_ENV_OVERRIDE}."),
+    ):
+        if value and value.strip():
+            uses[value.strip()] = reason
+    return uses
+
+
 # --- which config a worker forks onto ---
 
 
