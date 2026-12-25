@@ -8,6 +8,7 @@ import time
 from . import compute_session
 from . import tailnet_worker as tw
 from .compute_draft import local, require
+from .errors import BridgeError
 
 # The owned guest serializes handoff and cancellation through the single armed
 # entry. A persistent receipt distinguishes a cancelled handoff from a lost disk.
@@ -33,6 +34,35 @@ if action=="join":
                  "--advertise-tags="+sys.argv[4],"--ssh","--accept-dns=false","--accept-routes=false","--timeout=120s"])
 print(marker+" "+action)
 """
+
+
+# Does Tailscale work from the guest without our own relay? The platform's proxy takes the upgrade to DERP away, so 101
+# from a DERP server of the public map says that the connection is end to end. No proxy settings are used here.
+DERP_PROBE = """
+import http.client, itertools, json, ssl
+def get(host, path, **headers):
+    connection = http.client.HTTPSConnection(host, timeout=8, context=ssl.create_default_context())
+    connection.request("GET", path, headers=headers)
+    return connection.getresponse()
+def direct():
+    try:
+        regions = json.loads(get("controlplane.tailscale.com", "/derpmap/default").read(1 << 20))["Regions"].values()
+    except (OSError, ValueError, LookupError, http.client.HTTPException):
+        return False
+    for region in itertools.islice(regions, 4):
+        try:
+            if get(region["Nodes"][0]["HostName"], "/derp", Upgrade="DERP", Connection="Upgrade").status == 101:
+                return True
+        except (OSError, LookupError, http.client.HTTPException):
+            continue
+    return False
+print("direct" if direct() else "relayed")
+"""
+NODE_WAIT_S = 30
+RESTART_NODE = (
+    'sh "$HOME/.dtn-tailbridge" cloud stop --prefix "$HOME/.dtn"; '
+    'sh "$HOME/.dtn-tailbridge" cloud start --prefix "$HOME/.dtn"'
+)
 
 
 def owned_devices(api, record):
@@ -67,6 +97,7 @@ def enroll(manager, worker, row, route):
         return "unconfigured"
     cfg = service.config
     host = member["uml_identity"]["name"]
+    confirmed = bool((member.get("guest_node") or {}).get("node_sha"))
 
     def ssh(argv, *, data=None, timeout=180):
         result = compute_session.ssh(
@@ -74,6 +105,14 @@ def enroll(manager, worker, row, route):
         )
         if result.returncode == 255:
             raise ConnectionError("Guest enrollment SSH transport unavailable.")
+        if result.returncode and confirmed:
+            # The user changed or removed something that the node needs. That closes this route, not the lease.
+            raise BridgeError(
+                "A step for the guest's tailnet node failed in the guest. The tailnet route is out; the portal route "
+                "is not affected.",
+                code="upstream_unavailable",
+                details={"reason": "guest_node_step_failed"},
+            )
         require(result.returncode == 0, "Guest tailnet operation failed.")
         return result.stdout
 
@@ -93,14 +132,69 @@ def enroll(manager, worker, row, route):
         return receipts
 
     status = '"$HOME/.dtn/bin/tailscale" status --json'
+
+    def facts_now(wait=0):
+        """The node's own view, waiting up to `wait` seconds for it to run."""
+        until = time.monotonic() + wait
+        while True:
+            result = compute_session.ssh(
+                manager, worker, row, route, ["sh", "-c", status], capture_output=True, timeout=180
+            )
+            if result.returncode == 255:
+                raise ConnectionError("Guest enrollment SSH transport unavailable.")
+            facts = tw._self_facts(json.loads(result.stdout) if result.returncode == 0 else {})
+            if facts["backend"] == "Running" or time.monotonic() >= until:
+                return facts
+            time.sleep(3)
+
+    def relay():
+        """Our own control relay is the fallback: empty while Tailscale works from the guest without it."""
+        if not cfg.control_relay or ssh(["/usr/bin/python3", "-I", "-c", DERP_PROBE]).strip() == b"direct":
+            return ""
+        return cfg.control_relay
+
+    def install_node(control_relay):
+        script = tw.INSTALL_SCRIPT
+        if persistent:
+            script = script.replace("--ephemeral --persistence none", "--persistence required")
+        fallback = cfg.fallback
+        argv = [
+            "sh",
+            "-c",
+            script,
+            "_",
+            cfg.tailbridge_url,
+            cfg.tailbridge_sha256,
+            host,
+            cfg.tag,
+            control_relay,
+            "1" if cfg.derp_ws_stock else "0",
+            *((fallback[1], fallback[2]) if fallback else ("", "")),
+            "compute",
+        ]
+        # Compute reconciles compatibility files through verified atomic replacements.
+        result = compute_session.ssh(manager, worker, row, route, argv, input=None, capture_output=True, timeout=360)
+        if result.returncode == 255:
+            raise ConnectionError("Guest enrollment SSH transport unavailable.")
+        if missing := re.search(rb"^REASON=missing_([a-z0-9]+)$", result.stdout, re.M):
+            name = missing[1].decode()
+            require(False, f"The tailnet node needs {name} in the guest: sudo apt-get install {name}.")
+        require(result.returncode == 0, "Guest tailnet operation failed.")
+        return result.stdout
+
     record = member.get("guest_node")
     if record and record.get("node_sha"):
-        result = compute_session.ssh(
-            manager, worker, row, route, ["sh", "-c", status], capture_output=True, timeout=180
-        )
-        if result.returncode:
-            raise ConnectionError("Guest tailnet status is unavailable.")
-        current = tw._self_facts(json.loads(result.stdout))
+        current = facts_now()
+        if current["backend"] != "Running":
+            # A node whose first try met a network that was not up yet can stay in NoState for good (#160).
+            ssh(["sh", "-c", RESTART_NODE])
+            current = facts_now(NODE_WAIT_S)
+        if current["backend"] != "Running" and persistent and not record.get("relayed", True) and relay():
+            # It was enrolled without our relay, and the way it used is gone.
+            install_node(cfg.control_relay)
+            record["relayed"] = True
+            manager._store(worker, row)
+            current = facts_now(NODE_WAIT_S)
         if current["node_id"] and tw.sha(current["node_id"]) != record["node_sha"]:
             raise compute_session.Replaced(
                 "UML tailnet identity changed.",
@@ -108,7 +202,12 @@ def enroll(manager, worker, row, route):
                 details={"reason": "replaced", "changed": ["tailnet_node"]},
             )
         if current["backend"] != "Running" or not current["node_id"]:
-            raise ConnectionError("Guest tailnet daemon is offline.")
+            raise BridgeError(
+                f"The guest's tailnet node is in state {current['backend'] or 'unknown'} after a restart of the node. "
+                "The tailnet route is out; the portal route is not affected.",
+                code="upstream_unavailable",
+                details={"reason": "guest_node_offline"},
+            )
         require(
             current["tags"] == [cfg.tag] and service._confirm_owned(current["node_id"], host, cfg.tag),
             "UML tailnet ownership changed.",
@@ -145,42 +244,15 @@ def enroll(manager, worker, row, route):
     require(not any(d.get("hostname") == host for d in devices), "Guest tailnet hostname already exists.")
     if persistent:
         ssh(["sudo", "loginctl", "enable-linger", "agent"])
-    fallback = cfg.fallback
-    install = tw.INSTALL_SCRIPT
-    if persistent:
-        install = install.replace("--ephemeral --persistence none", "--persistence required")
-    # Compute reconciles compatibility files through verified atomic replacements.
-    installed = ssh(
-        [
-            "sh",
-            "-c",
-            install,
-            "_",
-            cfg.tailbridge_url,
-            cfg.tailbridge_sha256,
-            host,
-            cfg.tag,
-            cfg.control_relay or "",
-            "1" if cfg.derp_ws_stock else "0",
-            *((fallback[1], fallback[2]) if fallback else ("", "")),
-            "compute",
-        ],
-        timeout=360,
-    )
+    control_relay = relay()
+    installed = install_node(control_relay)
     native = re.search(rb"^NATIVE=stock:([01]),ids:([01])$", installed, re.M)
     require(native, "Unverified tailbridge capabilities.")
     native_ids = native[2] == b"1"
     stock = cfg.derp_ws_stock and native[1] == b"0"
     receipts = managed({}, native_ids, stock)
     if not native_ids or stock:
-        ssh(
-            [
-                "sh",
-                "-ec",
-                'sh "$HOME/.dtn-tailbridge" cloud stop --prefix "$HOME/.dtn"; '
-                'sh "$HOME/.dtn-tailbridge" cloud start --prefix "$HOME/.dtn"',
-            ]
-        )
+        ssh(["sh", "-c", RESTART_NODE])
     local(manager, worker, row)
     record = {
         "enrollment_id": secrets.token_hex(16) if persistent else None,
@@ -188,6 +260,7 @@ def enroll(manager, worker, row, route):
         "host_sha": tw.sha(host),
         "tag": cfg.tag,
         "persistent": persistent,
+        "relayed": bool(control_relay),
         "managed": receipts,
         "native_ids": native_ids,
         "stock": stock,
