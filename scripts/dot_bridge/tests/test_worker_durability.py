@@ -1,22 +1,27 @@
 # SPDX-License-Identifier: 0BSD
 """Worker turns keep their answers, producer delays and cleanup when something beside them fails."""
 
-import json
-import threading
+import sys
 import time
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 import test_bridge_qa as bridge_qa
+from filelock import Timeout
+from test_acquisition_diagnostics import workers as workers
 from test_agent_tools import call as agent_call
 from test_agent_tools import client as agent_client
+from test_cloud_review import client as managed_client
 from test_ephemeral_history import wire_client as wire_client
+from test_fix_f import tool, wait_ready
+from test_zero_setup import managed as managed
 
 from dot_bridge import asb, delegate, sessions
 from dot_bridge.errors import AsbRpcError, BridgeError
 
 clients = bridge_qa.clients
+managed_client = managed_client
 
 
 def ready(server, name, tries=5):
@@ -160,3 +165,75 @@ def test_uncertain_delegation_never_advises_a_repeat(clients, wire_client):
     result = clients.delegates.delegate("work", mode="subagent")
     assert result["status"] == "failed" and result["error_code"] == "asb_rpc_error"
     assert "Do not submit it again" in result["error"] and "Retry" not in result["error"]
+
+
+# --- a busy registry never costs a running turn its answer ---
+
+
+def refuse_registry(team, admitted, *functions):
+    """Time out the registry lock for these callers once `admitted` holds."""
+    reload, hits = team._reload, []
+
+    def read(path, generation):
+        caller = sys._getframe(1).f_code.co_name
+        if caller in functions and admitted():
+            hits.append(caller)
+            raise Timeout("team.lock")
+        return reload(path, generation)
+
+    team._reload = read
+    return hits
+
+
+def test_registry_contention_keeps_direct_answer(workers):
+    d, upstream, _ = workers
+    hits = refuse_registry(d.team, lambda: upstream.added, "progress")
+    tool(d, "spawn", name="helper", prompt="test")
+    page = wait_ready(d, ["helper"])[0]
+    assert hits and page["status"] == "completed" and "echo:" in page["text"]
+    assert len(upstream.added) == 1
+
+
+@pytest.mark.parametrize("batch", [False, True])
+def test_registry_contention_keeps_managed_answer(managed_client, managed, batch):
+    d = managed_client
+    # The write that binds a new worker stays strict, so contend only while each member's turn is admitted.
+    hits = refuse_registry(
+        d.team,
+        lambda: 0 < len(managed.asb.forks) == len(managed.asb.added),
+        *("progress", "_show_phase", "_post_provision", "_tailnet_join"),
+    )
+    work = {"assignments": [{"name": n, "prompt": n} for n in ("left", "right")]} if batch else {"prompt": "x"}
+    files = {} if batch else {"files": [{"path": "one", "content": "one"}]}
+    tool(d, "spawn", name="ci", environment="managed", **work, **files)
+    until(lambda: not d.team.jobs, 20)
+    turn = d.team._load(d.team._path("ci"))["turns"][0]
+    assert hits and turn["status"] == "completed", turn
+    assert len(managed.asb.added) == (2 if batch else 1)
+
+
+def test_registry_contention_fails_only_the_next_member(managed_client, managed):
+    d = managed_client
+    hits = refuse_registry(d.team, lambda: len(managed.asb.added) == 1, "publish")
+    tool(d, "spawn", name="ci", environment="managed", assignments=[{"name": n, "prompt": n} for n in ("left", "right")])
+    until(lambda: not d.team.jobs, 20)
+    turn = d.team._load(d.team._path("ci"))["turns"][0]
+    confirmed = turn["settings"]["confirmed"]
+    assert hits and turn["status"] == "partial_failure", turn
+    assert confirmed["left"]["status"] == "completed" and turn["parts"]["left"]
+    assert confirmed["right"]["error_code"] == "registry_unavailable"
+    assert confirmed["right"]["diagnostics"]["submission"] == "rejected"
+
+
+def test_registry_contention_keeps_credit_answer(clients, wire_client):
+    client, _ = wire_client
+    bundle = Mock(asb=client)
+    bundle.sessions.model_resolver = clients.delegates.model_resolver
+    server = agent_client(clients.backend.auth.codex_home, "test", bundle)
+    try:
+        hits = refuse_registry(server.team, lambda: True, "mark_turn")
+        agent_call(server, "spawn", name="unit", prompt="work")
+        page = ready(server, "unit")
+        assert hits and page["status"] == "completed" and page["text"] == "answer"
+    finally:
+        server.close()

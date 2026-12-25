@@ -140,7 +140,12 @@ class StagingPool:
     def progress(self, *args, **kwargs):
         if kwargs.get("inputs_ready"):
             self.published.set()
-        self._progress(*args, **kwargs)
+        try:
+            self._progress(*args, **kwargs)
+        except OSError:
+            # Only transfer progress is optional. A lost worker binding must still stop the start.
+            if not kwargs.get("staging"):
+                raise
 
     def facts(self):
         facts = {}

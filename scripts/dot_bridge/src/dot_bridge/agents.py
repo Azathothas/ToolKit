@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import os
 import re
@@ -85,6 +86,7 @@ WINDOW = {
     "oneOf": [{"type": "integer", "minimum": spec_mod.CONTEXT_WINDOW_MIN}, {"const": "default"}],
 }
 ACTIVE = {"queued", "running", "stopping"}
+_log = logging.getLogger(__name__)
 CONTAINER_STOP_WAIT_S = 10.0
 # A closed name's record (`<hash>.closed`) keeps a repeated agent_close idempotent across sessions this long.
 CLOSED_NAME_TTL_S = 7 * 86400
@@ -3349,6 +3351,15 @@ class AgentTeam:
                 one.pop("_admitted_at", None)
 
             def update(status, helper=helper, files=files, **extra):
+                try:
+                    publish(status, helper, files, **extra)
+                except OSError as exc:
+                    if status not in MEMBER_DONE:
+                        raise BridgeError("Worker registry busy.", code="registry_unavailable") from exc
+                    # The final commit still holds this member's answer.
+                    _log.warning("Member status not saved (%s). The batch continues.", type(exc).__name__)
+
+            def publish(status, helper, files, **extra):
                 with self.lock:
                     current = self._reload(self._path(row["name"]), row["id"])
                     if current["status"] != "stopping":
@@ -3575,16 +3586,23 @@ class AgentTeam:
             retry = busy["retry_after_s"]
         return {"free": False, "error_code": "cloud_env_busy", "retry_after_s": int(retry), **detail}
 
+    def _show_phase(self, row, phase):
+        """The turn already has its answer here. A busy registry must not discard it."""
+        try:
+            with self.lock:
+                current = self._reload(self._path(row["name"]), row["id"])
+                current["phase"] = phase
+                self._save(current)
+        except OSError as exc:
+            _log.warning("Worker phase not saved (%s). The turn continues.", type(exc).__name__)
+
     def _post_provision(self, bundle, row):
         """After a managed worker's first turn: the cloud worker config's bootstrap and start hook (a
         safety net; the snapshot normally has both). Recorded, never fatal."""
         pool = self._worker_pool(bundle)
         if not hasattr(pool, "post_provision"):
             return None
-        with self.lock:
-            current = self._reload(self._path(row["name"]), row["id"])
-            current["phase"] = "checking container setup"
-            self._save(current)
+        self._show_phase(row, "checking container setup")
         try:
             from .upstream import request_deadline
 
@@ -3608,10 +3626,7 @@ class AgentTeam:
         """Join the managed worker's container to the tailnet. Failures are recorded, never fatal."""
         from .tailnet_worker import join_agent_worker
 
-        with self.lock:
-            current = self._reload(self._path(row["name"]), row["id"])
-            current["phase"] = "joining tailnet"
-            self._save(current)
+        self._show_phase(row, "joining tailnet")
         try:
             return join_agent_worker(self._worker_pool(bundle), worker_key(row, row["helpers"][0]))
         except BridgeError as exc:
@@ -4604,12 +4619,16 @@ class AgentTeam:
                 self._save(current)
 
         def mark_turn(turn_id, helper):
-            with self.lock:
-                current = self._reload(self._path(name), row["id"])
-                current["submissions"][number_key][helper].update(state="admitted", turn_id=turn_id)
-                if helper == name:
-                    current.update(remote_turn=turn_id)
-                self._save(current)
+            try:
+                with self.lock:
+                    current = self._reload(self._path(name), row["id"])
+                    current["submissions"][number_key][helper].update(state="admitted", turn_id=turn_id)
+                    if helper == name:
+                        current.update(remote_turn=turn_id)
+                    self._save(current)
+            except OSError as exc:
+                # The turn runs. The saved thread and dispatching state still identify it after an owner exit.
+                _log.warning("Turn identity not saved (%s). The turn continues.", type(exc).__name__)
 
         finished = threading.Event()
 

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import secrets
 import threading
 import time
@@ -31,6 +32,8 @@ from .errors import BridgeError, ValidationError
 from .sessions import _utc_now_iso
 from .upstream import request_deadline
 from .ws import wait_for_dot_reply
+
+_log = logging.getLogger(__name__)
 
 
 def room_lock(home: Path, timeout: float):
@@ -1077,6 +1080,13 @@ def run_dot_workers(
     stages: dict[str, str] = {}
     stage_lock = threading.Lock()
 
+    def observe(*args, **kwargs):
+        """Publish live progress. A busy or failing registry never costs a running turn its answer."""
+        try:
+            progress(*args, **kwargs)
+        except OSError as exc:
+            _log.warning("Live progress not saved (%s). The turn continues.", type(exc).__name__)
+
     def report(name, phase, attempt):
         if not row.get("_kind"):
             return
@@ -1095,7 +1105,7 @@ def run_dot_workers(
                 )
             else:
                 label = batch_phase(stages, helpers)
-            progress(label, None, helper_phase=(name, phase, attempt))
+            observe(label, None, helper_phase=(name, phase, attempt))
 
     import secrets
 
@@ -1280,7 +1290,7 @@ def run_dot_workers(
         elapsed = max(0, int((ready_at - mark["admitted"]) * 1000)) if startup.staging_s else 0
         startup.timings["staging_ms"] = elapsed or mark.get("upload_ms", 0)
         if row.get("_checkpoint"):
-            progress(None, None, model_clock=(name, end, startup.timings["staging_ms"]))
+            observe(None, None, model_clock=(name, end, startup.timings["staging_ms"]))
 
     def upload(name: str, cancel: threading.Event, deadline: float) -> None:
         mark = marks[name]
@@ -1299,7 +1309,7 @@ def run_dot_workers(
                 if startups[name].staging_s:
                     model_clock(name, time.monotonic())
                 uploads[name] = result
-                progress("inputs ready", None, inputs_ready=True)
+                observe("inputs ready", None, inputs_ready=True)
                 return
         except CloudEnvBusyError as exc:
             startups[name].cause = exc
@@ -1420,17 +1430,17 @@ def run_dot_workers(
                     "modelContextWindow",
                     "usage",
                 ):
-                    progress(None, None, confirmed_update=(name, ev.kind, ev.data or {}))
+                    observe(None, None, confirmed_update=(name, ev.kind, ev.data or {}))
                 warning = settings_warning(session.requested, ev)
                 if ev.kind == "configurationUpdate" and (ev.data or {}).get("model"):
-                    progress(None, None, settings_warning=(name, "model", warning))
+                    observe(None, None, settings_warning=(name, "model", warning))
                 field, key = {
                     "modelContextWindow": ("context_window", "model_context_window"),
                     "configurationUpdate": ("effort", "effort"),
                     "modelRerouted": ("model", "to_model"),
                 }.get(ev.kind, (None, None))
                 if field and (ev.data or {}).get(key) is not None:
-                    progress(None, None, settings_warning=(name, field, warning))
+                    observe(None, None, settings_warning=(name, field, warning))
                 if (
                     control
                     and control.boundary.is_set()
@@ -1463,7 +1473,7 @@ def run_dot_workers(
                 if files and name not in uploads:
                     phase += ", staging inputs"
                 if phase != last_phase:
-                    progress(phase, None, retry_after_s=retry_after_s)
+                    observe(phase, None, retry_after_s=retry_after_s)
                     last_phase = phase
         timed_out = False
         if handle.status not in ("completed", "failed", "interrupted"):
@@ -1480,7 +1490,7 @@ def run_dot_workers(
                     "modelContextWindow",
                     "usage",
                 ):
-                    progress(None, None, confirmed_update=(name, ev.kind, ev.data or {}))
+                    observe(None, None, confirmed_update=(name, ev.kind, ev.data or {}))
                 _publish_activity(activity, name, ev)
         elapsed = getattr(handle, "run_ms", None)
         startup.timings["run_ms"] = elapsed if isinstance(elapsed, int) else _elapsed_ms(started)
@@ -1496,7 +1506,7 @@ def run_dot_workers(
             fresh[name] = session.confirmed
         if row.get("_checkpoint") and handle.status == "completed":
             details = dict(fresh.get(name, {}), run_ms=marks[name]["run_ms"])
-            progress(None, None, confirmed_update=(name, "model_finished", details))
+            observe(None, None, confirmed_update=(name, "model_finished", details))
             if activity:
                 activity(name, "status", "model completed, collecting result")
         if (steered_at_boundary or stop.is_set()) and handle.status != "completed":
