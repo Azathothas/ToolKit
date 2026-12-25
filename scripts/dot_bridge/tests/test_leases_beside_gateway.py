@@ -30,7 +30,7 @@ def test_a_usage_limit_holds_no_command_or_copy_of_a_lease(gateway, lease, monke
     dot_limits.remember_worker(home, typed("limit"), turn="t")
     assert dot_limits.health(home)["state"] == "refused"
     waits = gateway.http.state.limit_waits
-    tests = []
+    tests, payload = [], zip_bytes()
     monkeypatch.setattr(waits, "_probe", tests.append)
     held = limit_wait.Wait([gateway.dispatcher.profile_ctx], 4500)
     assert waits.accepts(held)
@@ -47,13 +47,13 @@ def test_a_usage_limit_holds_no_command_or_copy_of_a_lease(gateway, lease, monke
                 ("compute_down", {"lease": HANDLE}),
             ):
                 if name == "compute_checkpoint":
-                    collection(lease, zip_bytes())
+                    collection(lease, payload)
                     monkeypatch.setattr(lease.m, "_wait", lambda *a, **k: {"phase": "deleted"})
                 out, failed = post(client, name, **args)
                 assert not failed, (name, out)
             assert out["state"] == "released" and lease.m.record(HANDLE) is None
             copies = [c.read_bytes() for c in (home / ".dot_bridge/compute-output").rglob("checkpoint-*.zip")]
-            assert copies and set(copies) == {zip_bytes()}
+            assert copies and set(copies) == {payload}
             assert time.monotonic() - began < 30
         assert waits.snapshot()["waiting"] == 1 and not held.go.is_set() and not tests
     finally:
