@@ -2208,7 +2208,18 @@ the lease with mode 0600. `--ram-percent 80` is the default and `--ram-percent 9
 
 CPU count follows affinity and quota. Disk is 90% of free workspace bytes, rounded down to whole decimal GB.
 `--size 4v24g53d` requests four vCPUs, 24 GiB RAM and 53 GB disk. The saved allocation and UTC millisecond name
-survive restarts. Run tls_drill.sh inside the guest to check curl, Python, requests, Node, pip, uv and a Docker
+survive restarts.
+
+`dot_bridge compute grow HANDLE 80` makes the disk of a guest larger while it runs, to 80 GB in all. No program ends and
+no file changes. A disk never gets smaller. The new size has to fit into the container, whose size the platform sets,
+with 2 GB to spare. The default disk already takes most of that room, so this helps a guest that was started with a
+smaller `--size`. A size without room is refused with the largest one that fits.
+
+It works for guests of the present image and kernel. An older guest is refused and nothing changes: start a second
+lease with a larger `--size`, copy the files and end the first one. If only the kernel is an older one, `--at-restart`
+makes the disk longer now, and the guest takes it at its next start. The MCP tool `compute_extend` takes `disk`.
+
+Run tls_drill.sh inside the guest to check curl, Python, requests, Node, pip, uv and a Docker
 registry pull.
 
 Measured on the tested route: IPv6 curl, ping, QUIC and git-over-SSH to ports 22 and 443 failed. DNS over UDP returned
@@ -2253,8 +2264,58 @@ Use `dot_bridge compute reap HANDLE --dry-run` to inspect pending cleanup, then
 
 In a terminal `dot_bridge compute ls` prints a table of the leases: size, disk, processes, age, end, kernel and
 profile. A program gets the JSON report. Size, disk, processes and kernel are what the lease timer last saw, and the
-column SEEN tells how long ago, so ls opens no connection. Status and ls warn above 90 percent of the disk and from 60
-percent of the process limit.
+column SEEN tells how long ago, so ls opens no connection.
+
+`dot_bridge compute top` shows every lease of every profile on this PC: processors, load, memory, disk, processes and
+network, and below the table the reasons to act before one fails. It reads what the lease timers stored and needs no
+sign-in. `--this-profile` leaves out the other profiles, `--watch` shows it again every 10 seconds, and `--json` has
+the same keys for each lease, with `null` for an unknown value.
+
+The timer looks every 4 minutes, and every minute if there is a warning. A value older than 15 minutes has a `?`, and
+its warning says "was". CPU and network are the mean between the last two looks.
+
+Each entry of `warnings` has a `reason` for programs and a `text`. Status and ls show the texts of the first group too:
+- `disk_high` and `memory_high` from 85 percent, `processes_high` from 60 percent of the limit
+- `disk_filling`, full within 45 minutes if the disk goes on to fill as in the last minutes
+- `host_disk_high`, less than 2 GB left in the container below a guest
+- `busy`, `no_answer` and `relay_down`
+- only in top: `ends_soon`, `timer_silent`, `timer_hindered` and `other_build`
+
+`dot_bridge compute share dev --to bob --for 8h` hands a lease to another agent, tool or person for ordinary SSH. It
+writes the folder `dot-bridge-shares/bob` in your home (`--out DIR` for another one) with an ssh_config, a
+key of bob's own, the pinned host key and a README. Give bob the folder. Bob needs only ssh:
+`ssh -F DIR/ssh_config dev`, also with scp, sftp, rsync and `-L`. Nothing in it names your profile's sign-in, the key
+of the lease or another lease.
+
+One folder is for one receiver. Leases of several profiles and builds can go into it, each under a name of its own
+(`--as NAME`). The same command again moves the end. After you replaced a lease under the same name, it points that name
+at the new one, and bob changes nothing. With `--key FILE.pub` bob gives you a public key, and no private key is made.
+
+`compute share` lists who has what: the end, the sessions that run now and the last login. Status, ls and top show it
+too. `compute share dev --off` takes it back: every connection of bob through this PC ends within 2 seconds, and all
+programs that bob started on the lease end. If it does not answer, the lease timer repeats that part.
+`--off --to bob` takes back everything that bob has. Without `--for` a share lasts 24 hours. Bridge limit (fixed): 30
+days.
+
+Bob cannot move that end, extend or end the lease, log in to another lease or use your sign-in. But know what you hand
+over:
+- On a plain lease bob has everything on it, as you have. In a guest bob has the whole guest, with sudo, and the
+  network keeps the guest away from the container around it.
+- Everybody who has the same lease can read the files of the others there.
+- A guest that has joined your tailnet is a node of it, and bob has that node. So the tag of the guest must have no
+  access in your tailnet policy.
+- Bob can change what he has, so something of bob's can stay on it: files, containers, services, a key of bob's own. No
+  way through this PC is left after the end. If you do not trust bob, end the lease afterwards and start a new one.
+- While this PC is off, no way through it is open, and a session ends at its time. A program that bob left in the
+  background goes on until the lease timer looks at the lease again.
+- A share that you make again uses the key in the folder. If somebody else may have that key, delete the folder first.
+- On this PC bob's ssh runs `dot_bridge compute proxy --share bob dev` with your profile. Every program that
+  runs as you can read your files, also without a share. Somebody whom you do not trust needs another PC.
+- The connections of bob count with yours for the limit of the relay.
+
+For a receiver on another PC of your tailnet add `--tailnet`. It needs a guest that has joined the tailnet, and the
+rules of the tailnet must let the receiver through to the port in the ssh_config. This way works while your PC is off.
+Then the guest alone keeps the end, and whoever has a guest can change that.
 
 The lease timer also comes back by itself. The first `compute up` on the command line says so on stderr and registers a
 check in the user's scheduler: a scheduled task on Windows, a systemd user timer on Linux, a launch agent on macOS. It
@@ -2291,6 +2352,17 @@ marked or used within 10 minutes is ended.
 That look sees /workspace, the visible part of the home directory, `.ssh`, `.bash_history` and `.local/state`. It does
 not see other hidden folders or /tmp. Every start marks its container with a lease folder, but older versions of the
 bridge do not mark an `env start --draft`. Update the bridge on all your computers, or keep work in /workspace.
+
+In each container the platform runs an SSH server of its own on port 22 of every address, and it asks for no key. So
+every program that reaches the network of the container gets a shell in it. On a plain lease this includes each program
+of a nested container, for example of Docker or rootbox: run no image there that you do not trust.
+
+A guest is kept away from it. Both of its networks close all private, shared, link-local and loopback addresses, and
+podnet gets a rule for any other address of the container. The admission asks the guest whether that holds. If not,
+`advice` has a line `container`. Containers inside the guest use the network of the guest, so the same holds for them.
+
+This closes the network. It is no wall against somebody who attacks the guest kernel: that kernel is a program of the
+container's user, and whoever takes it over has the container.
 
 The home directory of a direct host (`--plain`) belongs to its user. Toolchains, packages and dotfiles never affect
 admission: a missing tool gives a line under `advice`, and only a new host also needs network, clock and rootbox.

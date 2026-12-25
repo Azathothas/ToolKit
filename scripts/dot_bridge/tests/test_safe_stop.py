@@ -91,6 +91,43 @@ def test_a_stop_without_a_terminal_refuses_with_the_list(box, capsys):
     assert box.m.record(HANDLE)["state"] == "running" and report["next_argv"][-2:] == ["ssh", "dev"]
 
 
+def test_the_names_on_a_machine_give_the_terminal_no_orders(box, capsys):
+    """Whoever can write a file there chooses its name: one that clears the screen would hide what is lost."""
+    name = "/workspace/caf\u00e9\x1b[2J\nStop\x07\u202e"
+    repo = {**WORK["repositories"][0], "files": [name], "branch": name, "problem": name}
+    left = dict(complete=False, unfinished=[name], repositories=[repo], data=[{**WORK["data"][0], "path": name}])
+    box.reply = {"exit_code": 0, "stdout": json.dumps({**WORK, **left})}
+    assert box.main() == 1
+    out, err = capsys.readouterr()
+    assert err.count("/workspace/caf\u00e9?[2J?Stop??") == 5 and not set("\x1b\x07\u202e") & set(err), err
+    assert json.loads(out)["unsaved"]["data"][0]["path"] == "/workspace/caf\u00e9?[2J?Stop??"
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        json.dumps({**WORK, "data": [{"path": "/w", "files": 1, "bytes": float("inf")}]}),
+        json.dumps({**WORK, "data": [{"path": "/w", "files": 1, "bytes": float("nan")}]}),
+        json.dumps({**WORK, "data": [{"path": 7, "files": "x", "bytes": None}]}),
+        json.dumps({**WORK, "data": [5]}),
+        json.dumps({**WORK, "repositories": [{"uncommitted": 1}]}),
+        "[" * 100_000,
+        "[]",
+    ],
+)
+def test_a_senseless_answer_is_an_unknown_state_and_never_a_crash(box, capsys, answer):
+    box.reply = {"exit_code": 0, "stdout": answer}
+    assert box.main() == 1 and not box.stopped
+    report = json.loads(capsys.readouterr().out)
+    assert (report["reason"], report["cause"]) == ("unsaved_unknown", "search_failed")
+    assert box.main("--yes") == 0
+
+
+def test_a_file_that_claims_to_be_huge_is_still_a_file(box, capsys):
+    box.reply = {"exit_code": 0, "stdout": json.dumps({**WORK, "data": [dict(path="/w", files=1, bytes=10**400)]})}
+    assert box.main() == 1 and json.loads(capsys.readouterr().out)["reason"] == "unsaved_work"
+
+
 def test_yes_stops_without_a_look(box):
     assert box.main("--yes") == 0
     assert box.stopped == [("dev", {})] and not box.asked

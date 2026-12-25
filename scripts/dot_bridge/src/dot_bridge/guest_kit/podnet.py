@@ -84,6 +84,16 @@ domain:.tailscale.com=warp
 cidr:198.18.0.0/15=out
 cidr:0.0.0.0/0=warp
 """
+# In the container the platform runs an SSH server on port 22 of every address, and it asks for no key. So a guest must
+# not reach an address of its container. Every router build closes these ranges for a guest by itself, before any rule
+# (podnet's default blocks, passt's --fence). An address of the container outside of them gets a rule of its own.
+CLOSED = tuple(
+    map(
+        ipaddress.ip_network,
+        ("0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12")
+        + ("192.0.0.0/24", "192.168.0.0/16", "224.0.0.0/3"),
+    )
+)
 READY, WAIT, TRIAL = "podnet-ready.json", "podnet-wait", "podnet-trial"
 START_S = 60
 # The builds before `optional:`, `tailscale:` and `user_rules:`. Any other pin (PIN_PODNET in pins.env, podnet= in
@@ -99,6 +109,12 @@ ASKED = "tailnet-asked"
 # file has the end of the tailnet's names. By name only: the router closes 100.64.0.0/10 before it reads a rule, and it
 # opens that net only together with every private one, also with the addresses of this container.
 ROAD, NODE = "tailnet-road", ("proxy", 8088)
+
+
+def open_addresses(trie=Path("/proc/net/fib_trie")):
+    """The addresses of this container that no router closes by itself. Usually there are none."""
+    own = set(re.findall(r"\|-- (\S+)\n\s+/32 host LOCAL", trie.read_text()))
+    return sorted(ip for ip in own if not any(ipaddress.ip_address(ip) in net for net in CLOSED))
 
 
 def is_layered(digest):
@@ -141,9 +157,10 @@ def road(folder, address=NODE, tries=5):
     return None, ""
 
 
-def route(argv, run, via="out", state=None, *, tailscale=False, previous=False, layered=False, node=None):
+def route(argv, run, via="out", state=None, *, tailscale=False, previous=False, layered=False, closed=(), node=None):
     """The route file. `previous` leaves out what the build before the current pin does not know; `layered` uses what
-    only the builds after TRIAL_BUILDS know. The state folder of this guest is kept on its disk."""
+    only the builds after TRIAL_BUILDS know. The state folder of this guest is kept on its disk. `closed`: addresses
+    that route.rules closes. `node`: the direct road into the tailnet."""
     parser = argparse.ArgumentParser(allow_abbrev=False)
     for option in ("-f", "--seqpacket", "--no-namespaces", "--fence", "-4", "--no-map-gw", "--no-dhcp", "-q"):
         parser.add_argument(option, action="store_true")
@@ -182,8 +199,6 @@ def route(argv, run, via="out", state=None, *, tailscale=False, previous=False, 
     if mtu > 9000:
         guest["tcp_buffer"] = 1048576
     networks, extra = {"out": "process"}, {}
-    if node or tailscale and not layered:
-        guest["rules"] = f"{run}/route.rules"
     if tailscale:
         networks["warp"] = "warp"
         if layered:
@@ -195,6 +210,8 @@ def route(argv, run, via="out", state=None, *, tailscale=False, previous=False, 
         networks = {"warp": "warp" if previous else "warp:lanes=4", **networks}
     if node:
         networks["road"] = node
+    if closed or node or tailscale and not layered:
+        guest["rules"] = f"{run}/route.rules"
     if layered:
         guest["user_rules"] = str(run.parent / "user.rules")
     # The state folder keeps the WARP device (warp.json) and the middlebox leg record across restarts: no new
@@ -261,21 +278,27 @@ def prepare(run, argv, via, *, previous=False, waits=True, layered=False):
     trial = run / TRIAL
     failed = trial.exists()
     tailscale = via == "out" and waits and (layered or not failed) and tailnet_asked(run.parent)
-    node, rules = road(run.parent) if waits and not failed else (None, "")
+    node, names = road(run.parent) if waits and not failed else (None, "")
+    closed = open_addresses()
+    # The first rule that matches wins, so the closed addresses come first.
+    rules = "".join(f"cidr:{ip}/32=reject\n" for ip in closed) + names
     if layered and not (run.parent / "user.rules").exists():
         atomic_data(run.parent, "user.rules", USER_RULES)
     if tailscale and not layered:
         rules += TAILSCALE_RULES
-    if rules:
-        atomic_data(run, "route.rules", rules.encode())
+    if node or tailscale and not layered:
         atomic_data(run, TRIAL, b"")
     else:
         trial.unlink(missing_ok=True)
+    if rules:
+        atomic_data(run, "route.rules", rules.encode())
     state = run / "podnet-state"
     state.mkdir(mode=0o700, exist_ok=True)
     private_directory(state)
     cfg = run / "podnet-route.yml"
-    spec = route(argv, run, via, state, tailscale=tailscale, previous=previous, layered=layered, node=node)
+    spec = route(
+        argv, run, via, state, tailscale=tailscale, previous=previous, layered=layered, closed=closed, node=node
+    )
     atomic_data(run, cfg.name, block_yaml(spec).encode())
     if not waits:
         return ["route", "--config", str(cfg)]

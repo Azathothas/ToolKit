@@ -28,6 +28,7 @@
   "kept_until": null,
   "age_seconds": 800,
   "machine": null,
+  "shares": null,
   "restarted": null,
   "timer": null,
   "direct_tailnet": {

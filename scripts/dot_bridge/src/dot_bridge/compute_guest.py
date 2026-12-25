@@ -403,18 +403,73 @@ os.execv("/usr/bin/ssh",["ssh","-F","/dev/null","-T","-o","StrictHostKeyChecking
 """
 
 
-def direct(manager, row, argv, **kwargs):
+# The disk of the guest is a file with holes on the disk of its container. Asked in the same call, before the login.
+ROOM = """
+import json
+disk,room=(root/"vm/root.ext4").stat(),os.statvfs(root)
+print(json.dumps(dict(host_free_bytes=room.f_bavail*room.f_frsize,image_bytes=disk.st_size,
+    image_used_bytes=disk.st_blocks*512)),flush=True)
+"""
+
+
+def room_of(output, mark):
+    """What ROOM printed, before the mark of the guest's own output."""
+    line = (output or "").partition(mark + "\n")[0].partition("\n")[0]
+    try:
+        return json.loads(line)
+    except ValueError:
+        return None
+
+
+def direct(manager, row, argv, *, room=False, **kwargs):
     worker = row["compute"]["generation"]
     local(manager, worker, row)
     host = row["compute"]["uml_identity"]["host_key"]
     compute_keys.fingerprint(host)
     mark = secrets.token_hex(16)
+    program = DIRECT.replace("os.execv(", ROOM + "os.execv(", 1) if room else DIRECT
     reply = manager.service.execute(
-        row["environment_id"], ["python3", "-IB", "-c", DIRECT, worker, host, mark, *argv], **kwargs
+        row["environment_id"], ["python3", "-IB", "-c", program, worker, host, mark, *argv], **kwargs
     )
     if isinstance(reply.get("stdout"), str):
+        if room:
+            reply["room"] = room_of(reply["stdout"], mark)
         reply["stdout"] = after_mark(reply["stdout"], mark)
     return reply
+
+
+# In the container the platform runs an SSH server on port 22 of every address, and it asks for no key (measured
+# 2026-12-25). The router closes these addresses for the guest (guest_kit/podnet.py, `--fence` of passt). This asks a
+# running guest whether that holds.
+ADDRESSES = """
+import re
+from pathlib import Path
+text=Path("/proc/net/fib_trie").read_text()
+print(*sorted(ip for ip in set(re.findall(r"\\|-- (\\S+)\\n\\s+/32 host LOCAL",text)) if not ip.startswith("127.")))
+"""
+# An address that the guest has too, such as that of a Docker bridge, is the guest itself.
+REACH = """
+command -v bash >/dev/null && command -v timeout >/dev/null || exit 3
+for ip in "$@"; do
+  ! grep -qE "\\|-- $ip\\$" /proc/net/fib_trie || continue
+  ! timeout 5 bash -c 'exec 3<>"/dev/tcp/$1/22" && read -r -n 4 -t 4 -u 3 b && [ "$b" = SSH- ]' _ "$ip" 2>/dev/null ||
+    echo "$ip"
+done
+echo asked
+"""
+
+
+def wall(manager, row, in_guest):
+    """The guest must not reach the SSH server of its container. `in_guest` runs a command there."""
+    own = execute(manager, row, ["python3", "-IB", "-c", ADDRESSES], 30).split()
+    require(own, "The addresses of the container are unknown, so its wall to the guest was not checked.")
+    *reached, last = in_guest(["sh", "-c", REACH, "_", *own]).split() or [""]
+    require(last == "asked", "The wall between the guest and its container was not checked.")
+    require(
+        not reached,
+        "A program in the guest reaches the SSH server of the container, which asks for no key. Run nothing in this "
+        "guest that you do not trust, and do not share it.",
+    )
 
 
 def router_only(listener, observed):

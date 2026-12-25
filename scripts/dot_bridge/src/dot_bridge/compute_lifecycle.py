@@ -80,6 +80,7 @@ def result(home, worker=None, *, state="observed", reason="lease_observed"):
         "kept_until": None,
         "age_seconds": None,
         "machine": None,
+        "shares": None,
         "restarted": None,
         "timer": None,
         "direct_tailnet": None,
@@ -737,6 +738,10 @@ def maintain(manager, worker, row, *, now=None):
             from .direct_tailnet import observe as observe_road
 
             observe_road(manager, worker, row)
+        if member.get("shares"):
+            from .compute_share import tend
+
+            tend(manager, worker, row)
     if due <= now and (previous < deadline - checkpoint_margin(row) or previous + 300 <= now):
         try:
             step("copying the declared outputs")
@@ -885,13 +890,17 @@ def projection(home, worker, row):
     if isinstance(row.get("create_at"), (int, float)):
         out["age_seconds"] = max(0, int(now - row["create_at"]))
     out.update(machine=compute_machine.report(member, now), restarted=compute_machine.restarts(member))
+    if member.get("shares"):
+        from .compute_share import views
+
+        out["shares"] = views(member) or None
     out["autostart"] = compute_autostart.state(home)
     out["direct_tailnet"] = {"state": "off"}
     if member.get("direct_tailnet"):
         from .direct_tailnet import report as road_report
 
         out["direct_tailnet"] = road_report(row)
-    if found := compute_machine.warnings(out["machine"]):
+    if found := compute_machine.warnings(out["machine"], out["name"] or worker):
         out["warning"] = " ".join(filter(None, (out.get("warning"), *found)))
     if work := holder(home / ".dot_bridge" / "env" / (worker + ".lock")):
         out["work"] = {**work, "since": utc(work["since"])}

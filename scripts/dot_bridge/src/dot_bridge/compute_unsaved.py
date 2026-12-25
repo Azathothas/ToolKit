@@ -14,7 +14,7 @@ import json
 import time
 
 from .compute_draft import STOPPED_PATIENCE_S, environment_status, has_ended, other_build, require
-from .compute_errors import Outcome
+from .compute_errors import Outcome, printable
 from .compute_record import clock_text
 from .errors import BridgeError
 
@@ -192,12 +192,25 @@ def look(manager, row, outputs):
         why = "Python is missing there" if reply.get("exit_code") in (126, 127) else "the command did not finish"
         raise Undecided("search_failed", f"it could not be searched: {why}")
     try:
-        found = json.loads(reply["stdout"])
+        found = sane(json.loads(reply["stdout"]))
         require(isinstance(found["repositories"], list) and isinstance(found["data"], list), "Invalid answer.")
         require(found["complete"] in (True, False), "Invalid answer.")
-    except (BridgeError, ValueError, KeyError, TypeError) as exc:
+        lines(found, ""), summary(found, False)  # What cannot be told is no answer.
+    except Exception as exc:  # noqa: BLE001
         raise Undecided("search_failed", "its list of files could not be read") from exc
     return found
+
+
+def sane(value):
+    """The answer with names that a terminal can show and counts that have an end. The names are those of files, and
+    somebody else can have the machine (compute_share)."""
+    if isinstance(value, dict):
+        return {key: sane(one) for key, one in value.items()}
+    if isinstance(value, list):
+        return [sane(one) for one in value]
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return max(0, min(int(value), 2**63))
+    return printable(value) if isinstance(value, str) else value
 
 
 def size_text(count):
