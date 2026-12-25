@@ -66,7 +66,8 @@ foreach ($target in 'dots','codex') {
 
     It 'reports the own-token default and the independent usage relay setting' {
         $help = pwsh -NoProfile -File "$PSScriptRoot/../cg_profile.ps1" help | Out-String
-        $help | Should Match 'dots: own-token.*passthrough off'
-        $help | Should Match 'gateway.usagePassthrough'
+        $help | Should Match 'dots: -OwnToken \(default\).*passthrough off'
+        $help | Should Match '-SignedIn.*independent and off by default'
+        $help | Should Match 'gateway\.usagePassthrough = true.*experimental.*block Send'
     }
 }

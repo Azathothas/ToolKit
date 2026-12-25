@@ -30,7 +30,7 @@ from dot_bridge.profiles import ProfileContext
 
 def _make_fake_dispatcher(codex_home: Path, *, wham_models: list[dict[str, Any]] | None = None) -> MagicMock:
     pctx = ProfileContext(
-        name="polaris0xff",
+        name="fixture-member",
         codex_home=codex_home,
         source="test",
         email="polaris@example.test",

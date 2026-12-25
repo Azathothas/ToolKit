@@ -1103,6 +1103,13 @@ def test_released_fixture_keys_follow_applied_renames(tree):
 def test_released_golden_outputs():
     # The fixtures of this checkout describe its own tree: released on main, rel020 on release/0.2.0.
     assert C.main(["fixtures"]) == 0
+    # A refresh must never pin the current package digest or skill stamp again.
+    folder = Path(__file__).parent / "fixtures" / "naming"
+    gateway = json.loads((folder / "gateway-status-port-18426.json").read_text(encoding="utf-8"))
+    assert gateway["checkout_version"] == "1.2.3+" + "ab" * 32
+    agents = json.loads((folder / "agent_list.json").read_text(encoding="utf-8"))["success"]
+    assert agents["structuredContent"]["server_version"] == "1.2.3+" + "ab" * 6
+    assert json.loads(agents["content"][0]["text"]) == agents["structuredContent"]
 
 
 def test_fixture_writer_requires_matching_applied_rename_at_same_depth(tmp_path):
@@ -1123,7 +1130,8 @@ def test_fixture_writer_requires_matching_applied_rename_at_same_depth(tmp_path)
     assert C.compare_fixtures(tmp_path, {}, registry, True) == 1
 
 
-def test_one_gateway_pool_cannot_lose_its_command(tmp_path):
+@pytest.mark.parametrize("replacement", ["removed", None, [], ["dot_bridge"], "dot_bridge"])
+def test_one_gateway_pool_cannot_lose_its_command(tmp_path, replacement):
     name = "compute-ls-offline"
     fixture = Path(__file__).parent / "fixtures" / "naming" / f"{name}.json"
     prior = json.loads(fixture.read_text(encoding="utf-8"))
@@ -1131,16 +1139,20 @@ def test_one_gateway_pool_cannot_lose_its_command(tmp_path):
     command = prior.pop("_fixture")["command"]
     pool, other = [row for row in prior["resources"] if row["kind"] == "gateway_pool"]
     assert pool["action_argv"] and other["action_argv"]
+    assert pool["name"] == "sample" and other["name"] == "team"
     pool["renamed_argv"] = pool.pop("action_argv")
+    if replacement != "removed":
+        pool["action_argv"] = replacement
     current = {name: {"command": command, "value": prior}}
     target = tmp_path / fixture.name
     target.write_bytes(fixture.read_bytes())
-    assert C.compare_fixtures(tmp_path, current, {}, committed=committed) == 1
-    assert C.compare_fixtures(tmp_path, current, {}, write=True, committed=committed) == 1
+    assert C.compare_fixtures(tmp_path, current, {}) == 1
+    assert C.compare_fixtures(tmp_path, current, {}, write=True) == 1
     assert target.read_bytes() == fixture.read_bytes()
     # Even a manually refreshed working copy must fail against the committed contract.
     target.write_text(json.dumps({"_fixture": {"command": command}, **prior}), encoding="utf-8")
     assert C.compare_fixtures(tmp_path, current, {}, committed=committed) == 1
+    assert C.compare_fixtures(tmp_path, current, {}, write=True, committed=committed) == 1
 
 
 def test_replacing_snapshot_with_changed_formatter_still_checks_committed_fields(tmp_path):
@@ -1243,3 +1255,30 @@ def test_compute_line_fixtures_cover_the_deferred_read_commands():
         assert any(c.startswith(f"dot_bridge {prefix} ") for c in commands), prefix
     assert {"guest-up", "status", "ident"} <= {w for c in commands if "guest-up" in c for w in c.split()}
     assert {"compute_list", "compute_status", "compute_reap"} <= commands
+
+
+def test_removing_a_boolean_input_constraint_preserves_the_option():
+    def listing(schema):
+        return {"tools": [{"name": "dot_delegate", "inputSchema": {"properties": {"ephemeral": schema}}}]}
+
+    prior = listing({"type": "boolean", "const": True})
+    assert not C.missing_fixture_fields(prior, listing({"type": "boolean"}), {})
+    assert C.missing_fixture_fields(prior, listing({"type": "string"}), {})
+    assert C.missing_fixture_fields(prior, {"tools": []}, {})
+    assert C.missing_fixture_fields({"data": {"type": "boolean", "const": True}}, {"data": {"type": "boolean"}}, {})
+
+
+@pytest.mark.parametrize(
+    "tool, prop, flag",
+    [
+        ("unrelated", "ephemeral", True),
+        ("dot_delegate", "unrelated", True),
+        ("dot_delegate", "ephemeral", False),
+        ("unrelated", "unrelated", False),
+    ],
+)
+def test_other_removed_boolean_constants_are_reported(tool, prop, flag):
+    def listing(schema):
+        return {"tools": [{"name": tool, "inputSchema": {"properties": {prop: schema}}}]}
+
+    assert C.missing_fixture_fields(listing({"type": "boolean", "const": flag}), listing({"type": "boolean"}), {})

@@ -52,7 +52,7 @@ QUEUE_TIMEOUT_DEFAULT_S = 300
 # A managed tool loop runs much longer than a text answer (QA round 3: slow turns died at 240 s).
 MANAGED_TIMEOUT_DEFAULT_S = 900
 SPAWN_TIMEOUT_MAX_S = 1800
-TIMEOUT_DESCRIPTION = "admission seconds"
+TIMEOUT_DESCRIPTION = "Post-admission model seconds"
 TURN_CLOCK = (
     "The timeout starts at admission or after staging, whichever comes later. "
     "It sets an approximate limit on model time. Cancellation and cleanup can take longer."
@@ -157,6 +157,7 @@ ERROR_CODES: dict[str, str] = {
     "codex_credits_disabled": "backend=codex spends Codex credits, which this server does not allow. Use "
     "backend=dots (Dot credits). To allow Codex credits: " + CODEX_OPT_IN_HOW + ".",
     "out_of_credits": "Codex credits are exhausted until reset_at. Use backend=dots (Dot credits).",
+    "out_of_workspace_credits": "Members share the workspace's Codex credits. Add credits or use Dot credits.",
     "usage_limit_exceeded": "The Codex quota refused the turn. Use backend=dots or wait for the reset.",
     "recovering": "Observe recovery with the generation-pinned wait call, then check permitted actions.",
     "model_unavailable": "Dot refused this model for the account. Choose another model in agent_capabilities.",
@@ -169,7 +170,8 @@ ERROR_CODES: dict[str, str] = {
     # arguments and names
     "validation_error": "An argument or combination is invalid. Check the named fields and retry.",
     "edge_blocked": "Upstream edge challenge. Check egress, VPN and client version before retrying.",
-    "forbidden": "Access denied. Check permissions and workspace sharing.",
+    "forbidden": "Access denied by the service. Check that this member may use the Dot, project or file named in "
+    "the call.",
     "account_restricted": "Check plan, subscription and regional eligibility.",
     "unsupported_effort": "The model or worker cannot use that effort. Dot workers refuse ultra and persistent. "
     "Call agent_capabilities with refresh=true for supported efforts.",
@@ -211,8 +213,8 @@ ERROR_CODES: dict[str, str] = {
     "cloud_env_busy": "The requested fork or draft slot is busy or cooling down. "
     "Check agent_list and dot_bridge doctor. "
     "Close an idle worker with agent_close or follow the recovery advice. Wait retry_after_s seconds before retrying.",
-    "cloud_env_expired": "The lease is unavailable or has ended. Check env status in the original session. "
-    "Start a new environment for fresh compute.",
+    "cloud_env_expired": "The lease ended or is unavailable to this caller. Check env status from the owner "
+    "process. Start a new lease with env start.",
     "cloud_env_connecting": "The cloud environment is connecting. Retry in 5 seconds.",
     "cloud_env_config_error": "Run `dot_bridge cloudenv verify`. For stale content run `dot_bridge cloudenv update` "
     "(usually 80 to 140 seconds).",
@@ -320,9 +322,17 @@ ERROR_ALIASES = {
 }
 
 
-def error_text(code: str) -> str:
+# Only a Codex worker can choose a history-backed thread. Dot workers are always ephemeral and refuse
+# ephemeral=false, so only codex workers get this advice.
+HISTORY_ROUTE = "For new Codex worker work, use the history-backed default or ephemeral=false with workspace off."
+
+
+def error_text(code: str, model_provider: str | None = None) -> str:
     code = ERROR_ALIASES.get(code, code)
-    return ERROR_CODES.get(code) or UNLISTED_MESSAGE.format(code=code)
+    text = ERROR_CODES.get(code) or UNLISTED_MESSAGE.format(code=code)
+    if code == "stream_lost" and model_provider == "codex":
+        text = text.replace(DRAFT_RECOVERY, HISTORY_ROUTE + " " + DRAFT_RECOVERY)
+    return text
 
 
 # --- tool descriptions ---
@@ -341,9 +351,10 @@ def spawn_description() -> str:
     from .worker_plane import fork_concurrency
 
     return (
-        f"Start {'+'.join(SOLO_INPUTS)} or {BATCH_INPUT} (<first assignment>-batch). Dot credits. "
-        f"{MAX_ASSIGNMENTS} assignments per spawn, {MAX_RUNNING_WORKERS} running, "
-        f"{fork_concurrency()} forking (fork_capacity). Lost reply? Reuse request_key."
+        f"Start {'+'.join(SOLO_INPUTS)}/{BATCH_INPUT}: <first assignment>-batch. "
+        "Dot credits; opt-in Codex workers. "
+        f"{MAX_ASSIGNMENTS}/spawn, {MAX_RUNNING_WORKERS} running/session, "
+        f"{fork_concurrency()} forking/profile. Lost reply? Reuse request_key"
     )
 
 
@@ -358,8 +369,8 @@ def client_platform() -> str:
 
 
 TURN_RULE = "Turn numbers count across the batch."
-SEND_DESCRIPTION = "Send batch turn. Optional request_key."
-LIST_DESCRIPTION = "List workers and unread turns."
+SEND_DESCRIPTION = "Send a batch turn [request_key]"
+LIST_DESCRIPTION = "List workers & unread turns"
 
 
 WAIT_PREVIEW_CHARS = 160
@@ -367,7 +378,7 @@ WAIT_TEXT_DESCRIPTION = "false: UTF-8 total_bytes."
 
 
 def wait_description() -> str:
-    return "Collect pending text pages. UTF-8 total_bytes."
+    return "Read pending text pages. UTF-8 total_bytes"
 
 
 # These decisions must survive both structured and text-only compact projections.
@@ -507,14 +518,14 @@ QUESTION_RULE = (
     + "\n"
     + client_platform()
 )
-_RESULT_OPTIONS = "Read batch turn/member_turn. last_completed=finished last_successful all ack=delivery. "
-RESULT_DESCRIPTION = _RESULT_OPTIONS + "Save full_answer/page_only. Check eof/hashes."
+_RESULT_OPTIONS = "Read batch/member turn. last_completed=finished last_successful all ack=delivery. "
+RESULT_DESCRIPTION = _RESULT_OPTIONS + "Save full_answer/page_only. eof/hashes"
 REMOTE_RESULT_DESCRIPTION = (
-    _RESULT_OPTIONS + "file_output_disabled? Get extract_files content. Save full_answer/page_only."
+    _RESULT_OPTIONS + "file_output_disabled? extract_files -> content. Save full_answer/page_only"
 )
-ADOPT_DESCRIPTION = "Take ownership of an orphan."
-CLOSE_DESCRIPTION = "Close and archive by name."
-CAPABILITIES_DESCRIPTION = "Check models and roots. refresh=true."
+ADOPT_DESCRIPTION = "Take ownership of an orphan"
+CLOSE_DESCRIPTION = "Close by name to archive"
+CAPABILITIES_DESCRIPTION = "List roots & models (refresh=true)"
 
 
 def fork_observations(ledger):
@@ -584,15 +595,15 @@ def server_instructions(
         else "Check roots before writing. "
     )
     guide = (
-        "For Dot delegation only. Dot credits are the default. "
+        "Dot worker delegation or opt-in Codex workers. Dot credits are the default. "
         + codex
         + "Check agent_capabilities (managed: refresh=true). "
         + files
-        + f"agent_spawn: {MAX_ASSIGNMENTS} assignments max. "
-        f"agent_list: {MAX_RUNNING_WORKERS} running workers max. "
-        f"{fork_concurrency()} forks/profile across processes. Queue ranks per session. ETA needs samples. "
+        + f"Bridge limits: {MAX_ASSIGNMENTS}/agent_spawn. "
+        f"agent_list: {MAX_RUNNING_WORKERS} running/MCP session. "
+        f"{fork_concurrency()} forks/profile across processes. Session queue ranks. Sampled ETA. "
         f"agent_wait \u2264{max_wait}s. needs_input: agent_send. "
-        f"agent_result: {page_chars} characters/page. "
+        f"agent_result: {page_chars} chars/page. "
         "Verify route, fallback and settings. agent_adopt after exit. Export before agent_close."
     )
     return INDEX + "\n" + guide if tool_set == "full" else guide
@@ -927,8 +938,9 @@ def _limits_block() -> str:
             f"That includes about {o['fork_ours_tokens']} for the bridge. "
             f"Managed workers used {o['managed_input_tokens']} input tokens. "
             "Check `usage` and `context` with `agent_result(verbose=true, name='review')`. |",
-            "| Managed container | The bridge reserves one fork per account and one draft per owned configuration. "
-            "Account reservations in `managed-container.json` span profiles. Allow about "
+            "| Managed container | Bridge limit: one container fork per workspace for the bridge host's OS user "
+            "and one draft per owned configuration. "
+            "Workspace reservations in `managed-container.json` span profiles. Allow about "
             f"{MANAGED_FIRST_TURN_S} s for startup. Capacity refusals can delay a slot for "
             f"{MANAGED_COOL_DOWN_S} s. Managed assignments queue in order. |",
             f"| Host timeout | Codex defaults to `tool_timeout_sec = {DEFAULT_TOOL_TIMEOUT_SEC}`. "

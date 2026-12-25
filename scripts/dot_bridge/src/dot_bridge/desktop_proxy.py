@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: 0BSD
-"""Loopback Desktop API relay. One fixed origin, no redirect following, cookie jar or ambient auth."""
+"""Loopback backend-api relay. One fixed origin, no redirect following, cookie jar or ambient auth."""
 
 from __future__ import annotations
 
@@ -54,7 +54,9 @@ def upstream_base(url: str) -> str:
         or port == 0
         or (parts.scheme != "https" and not (parts.scheme == "http" and host in ("127.0.0.1", "::1")))
     ):
-        raise ValidationError("Desktop upstream requires HTTPS or loopback HTTP, without user info, query or fragment.")
+        raise ValidationError(
+            "The backend-api upstream requires HTTPS or loopback HTTP, without user info, query or fragment."
+        )
     return url.rstrip("/")
 
 
@@ -212,7 +214,7 @@ def forward(
         if not ip_address(handler.client_address[0]).is_loopback:
             return reply(403, b"Loopback clients only")
         if handler.headers.get("Upgrade") or method == "CONNECT":
-            return reply(502, b"Desktop passthrough does not support WebSocket upgrades or tunnels")
+            return reply(502, b"The signed-in relay does not support WebSocket upgrades or tunnels")
         parts = urlsplit(base)
         connection = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
         handler.connection.settimeout(600)
@@ -274,7 +276,7 @@ def forward(
             if responding:
                 return
             if not patch:
-                return reply(502, b"Desktop API upstream unavailable")
+                return reply(502, b"The backend-api upstream is unavailable")
         finally:
             if token is not None:
                 network.observation.reset(token)

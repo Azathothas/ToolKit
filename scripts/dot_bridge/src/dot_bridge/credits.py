@@ -12,7 +12,9 @@ process with the explicit opt-in `--allow-codex-credits` (gateway key `allowCode
 
 from __future__ import annotations
 
-from .errors import CodexCreditsDisabledError, ValidationError
+import re
+
+from .errors import CodexCreditsDisabledError, ValidationError, WorkspaceCreditsExhaustedError
 
 OPT_IN_FLAG = "--allow-codex-credits"
 GATEWAY_OPT_IN_KEY = "allowCodexCredits"
@@ -20,6 +22,64 @@ RULING = "Dot credits are the default and the only automatic choice; Codex credi
 # Planes, routes and backends whose turns spend Codex credits. Everything else spends Dot credits.
 CODEX_CREDIT_NAMES = frozenset({"subagent", "codex", "codex_prewarm", "prewarm"})
 DOT_FALLBACKS = ("none", "room")
+
+
+def workspace_exhausted(value, depth=0):
+    """Only explicit workspace refusals count. Ignore balances and individual window usage."""
+    if depth > 5:
+        return False
+    if isinstance(value, Exception):
+        return (
+            isinstance(value, WorkspaceCreditsExhaustedError)
+            or workspace_exhausted(getattr(value, "code", None))
+            or workspace_exhausted(str(value))
+        )
+    if isinstance(value, dict):
+        return any(
+            workspace_exhausted(value.get(key), depth + 1)
+            for key in (
+                "code",
+                "type",
+                "message",
+                "detail",
+                "error",
+                "workspace_credits",
+                "rate_limit_reached_type",
+                "rateLimitReachedType",
+                "rateLimits",
+                "rate_limit",
+            )
+        )
+    if not isinstance(value, str):
+        return False
+    text = " ".join(value.lower().split())
+    refusal = re.match(
+        r"^(?:your |the )?workspace is out of credits(?:$|[.!](?: |$)| \(codex credits shared by members\)\.?$)", text
+    )
+    return bool(refusal) or text in {
+        WorkspaceCreditsExhaustedError.code,
+        "workspace_out_of_credits",
+        "workspace_credits_exhausted",
+    }
+
+
+def workspace_credits(*sources):
+    exhausted = any(workspace_exhausted(source) for source in sources)
+    return dict(
+        scope="workspace",
+        shared_by_members=True,
+        state="exhausted" if exhausted else "unknown",
+        code=WorkspaceCreditsExhaustedError.code if exhausted else None,
+    )
+
+
+def workspace_text(summary):
+    if workspace_exhausted(summary):
+        return WorkspaceCreditsExhaustedError.message
+    text = "Workspace balance unknown (Codex credits shared by members)."
+    if previous := (summary.get("workspace_credits") or {}).get("last_refusal"):
+        text += f" Last workspace credit refusal at {previous['observed_at']}."
+    return text
 
 
 def billing_of(plane_or_route: str | None) -> str:

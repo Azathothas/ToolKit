@@ -46,7 +46,8 @@ BACKEND = {
     "get_daily_workspace_user_token_usage_breakdown": {"items": [{"tokens": 12}]},
     "get_account_plan_flags": {"plan_type": "pro"},
 }
-CLI = """
+FIXTURE_LEASE = "env-00000000000000000000000000000001"  # PinnedRef: synthetic dry-run lease.
+CLI = f"""
 version
 profiles
 backups list
@@ -102,7 +103,7 @@ quota --breakdown
 exec kill thread-1 --dry-run
 exec watch --all --max-events 1 --timeout 1
 tailnet status
-env gc --forget env-00000000000000000000000000000001 --dry-run
+env gc --forget {FIXTURE_LEASE} --dry-run
 env preflight --target pc
 workers list
 workers gc --dry-run
@@ -304,7 +305,14 @@ def configured(stack):
     assert remote_mcp.reconcile is reconcile
     abspath = os.path.abspath
 
-    def preview_documents(*args, **kwargs):
+    def preview_documents(home, documents, *args, **kwargs):
+        # Keep the real document names and reconciliation. Only the packaged text
+        # (and hence its expected digest) varies with documentation edits.
+        documents = {
+            key: documentation.stamped(f"<!-- dot_bridge:begin -->\n{key}\n<!-- dot_bridge:end -->\n")
+            for key in documents
+        }
+
         def document_path(path):
             result = abspath(path)
             if os.path.normcase(result).startswith(root + os.sep):
@@ -312,7 +320,7 @@ def configured(stack):
             return result
 
         with patch("os.path.abspath", document_path):
-            return reconcile(*args, **kwargs)
+            return reconcile(home, documents, *args, **kwargs)
 
     class FixedDateTime(dt.datetime):
         @classmethod
@@ -437,7 +445,13 @@ def configured(stack):
         "dot_bridge.cli.resolve_iana_timezone": lambda: "UTC",
         "dot_bridge.contract.default_checks": lambda: checks,
         "dot_bridge.worker_plane.WorkerPool.janitor_pass": lambda self: None,
+        # Pin build inputs before formatting, including MCP's text and structured copies.
+        "dot_bridge.__version__": "1.2.3",
+        "dot_bridge.cli.__version__": "1.2.3",
         "dot_bridge.distribution.__version__": "1.2.3",
+        "dot_bridge.gateway._code_version": lambda: "1.2.3+" + "ab" * 32,
+        "dot_bridge.agents.spec_hash": lambda: "ab" * 6,
+        "dot_bridge.agent_spec.skill_stamp": lambda: "ab" * 6,
         "dot_bridge.distribution.DIST": Mock(read_text=lambda name: "{}"),
         "dot_bridge.cli.resolve_profile": lambda **kw: ctx,
         "dot_bridge.cli.discover_profiles": lambda *a, **kw: [ProfileInfo(ctx.name, home)],

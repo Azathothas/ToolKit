@@ -959,8 +959,30 @@ def _port_free(port: int) -> bool:
     return True
 
 
-def _listener_pid(port: int) -> int | None:
+def _listener_pid(port: int, host: str | None = None) -> int | None:
     """Best effort only. Inspect listeners without signalling any process."""
+    if host is not None:
+        import psutil
+
+        ipv6 = ":" in host
+        wildcard = "::" if ipv6 else "0.0.0.0"
+        try:
+            address = socket.getaddrinfo(
+                host or wildcard, port, socket.AF_INET6 if ipv6 else socket.AF_INET, socket.SOCK_STREAM
+            )[0][4][0]
+            owners = {
+                conn.pid
+                for conn in psutil.net_connections(kind="tcp6" if ipv6 else "tcp4")
+                if conn.status == psutil.CONN_LISTEN
+                and conn.laddr.port == port
+                and (address == wildcard or conn.laddr.ip in (address, wildcard))
+            }
+            if len(owners) == 1 and (pid := owners.pop()):
+                return pid
+        except (OSError, psutil.Error):
+            pass
+        if host not in ("127.0.0.1", "localhost"):
+            return None
     windows = os.name == "nt"
     if windows:
         cmd = ["netstat.exe", "-ano", "-p", "tcp"]
@@ -1848,7 +1870,7 @@ def manage(
                     out.update(fork_queue=waits, queue_scope="gateway")
                 if rejected := proof.get("refused_desktop_version"):
                     out["advisories"].append(
-                        f"Codex Desktop version {rejected} was refused. "
+                        f"ASB client version {rejected} was refused. "
                         "Set DOT_BRIDGE_CODEX_DESKTOP_VERSION to a supported version and restart the gateway."
                     )
             running_version = record.get("code_version")
@@ -2049,8 +2071,17 @@ def add_idle_refresh_argument(parser: argparse.ArgumentParser) -> None:
 
 def add_gateway_arguments(parser: argparse.ArgumentParser) -> None:
     """`dot_bridge gateway` options, mirroring the settings cg_profile passes."""
-    parser.add_argument("action", choices=("start", "status", "stop", "token", "configure", "autostart"))
-    parser.add_argument("registration", nargs="?", choices=("enable", "disable", "status", "check"))
+    parser.add_argument(
+        "action",
+        choices=("start", "status", "stop", "token", "configure", "autostart"),
+        help="Profile gateway operation, including token management and autostart registration.",
+    )
+    parser.add_argument(
+        "registration",
+        nargs="?",
+        choices=("enable", "disable", "status", "check"),
+        help="Autostart registration operation.",
+    )
     parser.add_argument("--dry-run", action="store_true", help="Preview autostart registration changes.")
     guard = parser.add_mutually_exclusive_group()
     guard.add_argument("--if-unused", action="store_true", help="Stop only an unused, unchanged managed gateway.")
@@ -2068,25 +2099,34 @@ def add_gateway_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--mode",
         choices=(*GATEWAY_PLANES, *DEPRECATED_MODES),
-        help=f"Plane before client overrides (saved mode, otherwise {DEFAULT_MODE}, Dot credits). "
+        help=f"Turn route before client overrides: saved mode or {DEFAULT_MODE}. worker and room spend Dot credits. "
         "subagent spends Codex credits and needs --allow-codex-credits.",
     )
     parser.add_argument(
         "--port", type=int, help="Configure requires a port unless changing the pool on a configured gateway."
     )
     pools = parser.add_mutually_exclusive_group()
-    pools.add_argument("--dot-pool", help="Configure a consented worker pool for the next gateway start.")
+    pools.add_argument("--dot-pool", help="Profile pool this profile gateway uses from its next start.")
     pools.add_argument("--no-dot-pool", action="store_true", help="Configure single-profile routing.")
     # subagent stays a choice so its refusal can explain the ruling instead of argparse's "invalid choice".
-    parser.add_argument("--fallback", choices=(*FALLBACK_PLANES, "subagent"), help="none (default) or room.")
+    parser.add_argument(
+        "--fallback",
+        choices=(*FALLBACK_PLANES, "subagent"),
+        help="Fallback turn route: none (default) or room (Dot credits). subagent is refused because Codex "
+        "credits are never a fallback.",
+    )
     parser.add_argument(
         "--allow-codex-credits",
         action="store_true",
         default=None,
         help="Allow --mode subagent (Codex credits; cg_profile gateway key allowCodexCredits). Never a fallback.",
     )
-    parser.add_argument("--max-body-mib", type=int)
-    parser.add_argument("--rate-limit-per-minute", type=int)
+    parser.add_argument(
+        "--max-body-mib", type=int, help="Bridge limit for request bodies in MiB (default 64, range 1-256)."
+    )
+    parser.add_argument(
+        "--rate-limit-per-minute", type=int, help="Bridge limit on requests per minute per principal (default 600)."
+    )
     add_idle_refresh_argument(parser)
     add_confirm_wait_argument(parser, managed=True)
     parser.add_argument(
@@ -2094,11 +2134,13 @@ def add_gateway_arguments(parser: argparse.ArgumentParser) -> None:
         type=float,
         help=f"Worker turn limit in seconds, excluding client tool waits (default {DEFAULT_TURN_TIMEOUT_S:g}).",
     )
-    parser.add_argument("--default-model")
-    parser.add_argument("--default-effort")
+    parser.add_argument("--default-model", help="Model used when the client omits it.")
+    parser.add_argument("--default-effort", help="Reasoning effort used when the client omits it.")
     from .sessions import cli_window
 
-    parser.add_argument("--default-context-window", type=cli_window)
+    parser.add_argument(
+        "--default-context-window", type=cli_window, help="Context window used when the client omits it."
+    )
     parser.add_argument(
         "--codex-bin", help="codex binary tried first for token refresh (then the packaged app, then PATH)."
     )
@@ -2108,25 +2150,50 @@ def add_gateway_arguments(parser: argparse.ArgumentParser) -> None:
         help="start: mint a new managed token (the gateway must be stopped).",
     )
     parser.add_argument(
-        "--worker-strategy", action="append", choices=WORKER_STRATEGIES, help="serve --worker-strategy."
+        "--worker-strategy",
+        action="append",
+        choices=WORKER_STRATEGIES,
+        help="Worker strategies to try in order. Repeat as for serve --worker-strategy.",
     )
-    parser.add_argument("--worker-max", type=int, help="serve --worker-max.")
-    parser.add_argument("--worker-environment", choices=("none", "managed"), help="serve --worker-environment.")
+    parser.add_argument(
+        "--worker-max",
+        type=int,
+        help="Bridge limit on concurrent Dot worker turns per profile (default 16). See serve --worker-max.",
+    )
+    parser.add_argument(
+        "--worker-environment",
+        choices=("none", "managed"),
+        help="Choose client tools only or tools in the Dot worker container. For pc_readonly use serve.",
+    )
     parser.add_argument(
         "--log-model-name",
         dest="log_model_names",
         action="append",
         help="Allow this exact public label in access logs even on refusal. Repeat for multiple names.",
     )
-    parser.add_argument("--expose-cloud-models", action="store_true", default=None, help="serve --expose-cloud-models.")
-    parser.add_argument("--usage-passthrough", action=argparse.BooleanOptionalAction, default=None)
+    parser.add_argument(
+        "--expose-cloud-models",
+        action="store_true",
+        default=None,
+        help="Also list <slug>-cloud models in /v1/codex/models for container Dot worker turns (Dot credits). "
+        "See serve --expose-cloud-models.",
+    )
+    parser.add_argument(
+        "--usage-passthrough",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Relay signed-in ChatGPT Desktop /backend-api/* requests and patch the usage response "
+        "(experimental, off by default).",
+    )
     parser.add_argument("--no-max-models", action="store_true", help="Hide -max picker entries.")
     parser.add_argument("--worker-spares", type=int, help="Warm spare workers (DOT_BRIDGE_WORKER_SPARES, 0..4).")
     parser.add_argument(
         "--worker-subagents", choices=WORKER_SUBAGENT_POLICIES, help="Sub-agent policy (DOT_BRIDGE_WORKER_SUBAGENTS)."
     )
     parser.add_argument("--codex-cli-version", help="Claimed Codex CLI version (DOT_BRIDGE_CODEX_CLI_VERSION).")
-    parser.add_argument("--desktop-version", help="Claimed Codex Desktop version (DOT_BRIDGE_CODEX_DESKTOP_VERSION).")
+    parser.add_argument(
+        "--desktop-version", help="ASB client version in the user agent (DOT_BRIDGE_CODEX_DESKTOP_VERSION)."
+    )
     parser.add_argument("--client-version", help="Catalog client_version (DOT_BRIDGE_OAI_CLIENT_VERSION).")
 
 

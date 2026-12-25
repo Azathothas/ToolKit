@@ -32,7 +32,16 @@ import httpx
 
 from . import faults, upstream, wire
 from .auth import AccountPin, AuthManager
-from .errors import AuthError, BackendError, BridgeError, UpstreamClientError, UsageLimitExceededError, ValidationError
+from .credits import workspace_exhausted
+from .errors import (
+    AuthError,
+    BackendError,
+    BridgeError,
+    UpstreamClientError,
+    UsageLimitExceededError,
+    ValidationError,
+    WorkspaceCreditsExhaustedError,
+)
 from .fileio import atomic_replace
 from .messages import normalize_message, visible_messages
 from .registry import process as bridge_env
@@ -724,6 +733,12 @@ class DotsBackendClient:
                     status_code=resp.status_code,
                 )
 
+            if 400 <= resp.status_code < 500 and workspace_exhausted(_json_or_none(resp) or resp.text[:1024]):
+                raise WorkspaceCreditsExhaustedError(
+                    WorkspaceCreditsExhaustedError.message,
+                    status_code=resp.status_code,
+                    retry_after=_parse_retry_after(resp.headers.get("Retry-After")),
+                )
             if resp.status_code in RETRYABLE_STATUS:
                 retry_after = _parse_retry_after(resp.headers.get("Retry-After"))
                 if resp.status_code == 429:

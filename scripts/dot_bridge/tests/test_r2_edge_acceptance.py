@@ -88,6 +88,7 @@ def test_no_implicit_paid_turns(tmp_path, managed, monkeypatch, change):
         data = json.loads(path.read_text())
         data.update({"mode": "subagent"} if change == "subagent" else {"instance": "c" * 32})
         path.write_text(json.dumps(data))
+    monkeypatch.setattr(acc, "windows_image_problem", lambda path: None)
     monkeypatch.setattr(acc, "cli_codex", lambda _: "codex")
     monkeypatch.setattr(acc, "ACCEPTANCE_ROOT", tmp_path / "work")
     run = Mock(return_value=subprocess.CompletedProcess([], 0, stdout="", stderr=""))
@@ -105,6 +106,7 @@ def test_no_implicit_paid_turns(tmp_path, managed, monkeypatch, change):
 
 
 def test_pin_cli(tmp_path, managed, monkeypatch):
+    monkeypatch.setattr(acc, "windows_image_problem", lambda path: None)
     monkeypatch.setattr(acc, "cli_codex", lambda _: "codex")
     monkeypatch.setattr(acc, "ACCEPTANCE_ROOT", tmp_path / "work")
     run = Mock(return_value=subprocess.CompletedProcess([], 0, stdout="", stderr=""))

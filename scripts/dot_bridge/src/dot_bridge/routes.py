@@ -49,14 +49,14 @@ ROUTES = (
         "/backend-api/*",
         "relay",
         "Optional loopback relay before method lookup. Reject CONNECT and upgrades.",
-        "Desktop",
+        "ChatGPT Desktop",
     ),
     Route(
         "GET",
         "/backend-api/wham/usage",
         "usage",
         "Add the Dot estimate when the signed-in relay is available.",
-        "Desktop",
+        "ChatGPT Desktop",
     ),
 )
 DISPATCH = {(r.method, r.path): r.handler for r in ROUTES}

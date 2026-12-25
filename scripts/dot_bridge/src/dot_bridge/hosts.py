@@ -25,6 +25,7 @@ from .install_mcp import (
     inspect_server,
     launcher_directory,
 )
+from .native_exe import windows_image_problem
 from .registry import process as bridge_env
 
 # Written beside a Claude config at first install: what the document looked like before
@@ -67,7 +68,7 @@ def checkout_moves(plan, source_root):
 def claude_host_dir(target, config_dir, desktop_dir):
     """One folder per target. Returns (folder, deprecations).
 
-    --claude-desktop-dir names the Chat-tab folder (the one Desktop Edit Config opens).
+    --claude-desktop-dir names the Chat-tab folder (the one Edit Config opens in Claude Desktop).
     --claude-config-dir names a Claude Code folder; for the Chat tab it is a deprecated alias.
     """
     notes = []
@@ -87,9 +88,9 @@ def claude_host_dir(target, config_dir, desktop_dir):
 def claude_path(target, directory, scope="user"):
     if target == "claude-desktop":
         if scope != "user":
-            raise ValidationError("Desktop Chat uses user scope.")
+            raise ValidationError("Claude Desktop Chat uses user scope.")
         if not directory:
-            raise ValidationError("Use --claude-desktop-dir with the folder opened by Desktop Edit Config.")
+            raise ValidationError("Use --claude-desktop-dir with the folder opened by Edit Config in Claude Desktop.")
         return Path(directory).expanduser().resolve() / "claude_desktop_config.json"
     if scope == "project":
         return Path.cwd() / ".mcp.json"
@@ -236,6 +237,12 @@ def find_claude_cli(explicit=None):
         raise ValidationError(f"Claude CLI file {path} is not executable. {retry}")
 
     # A permitted suffix or execute bit alone cannot tell us whether the OS can load the file.
+    # On Windows, read the image header first: running a file that is not a Windows program
+    # can open a modal "Unsupported 16-Bit Application" dialog on the user's desktop.
+    if problem := windows_image_problem(path):
+        raise ValidationError(
+            f"The bridge cannot run {path} as the Claude CLI because the header check failed ({problem}). {retry}"
+        )
     try:
         probe = subprocess.run(
             [str(path), "--version"],

@@ -49,7 +49,7 @@ def bundle():
     b.sessions.model_resolver.get_catalog.return_value = []
 
     def run(prompt, **kw):
-        assert kw["ephemeral"] and not kw["archive_after"]
+        assert not kw["archive_after"]
         kw["on_thread_ready"]("worker-thread")
         return SimpleNamespace(
             status="completed", text="A" * 100000 if prompt == "one" else "two", usage={}, turn_id="t"
@@ -72,6 +72,7 @@ def test_shared_inbox_archive_retry_and_restart(tmp_path, bundle):
         assert result["content"][0]["text"] == "A" * 3000
         assert not call(server, "wait", names=["alpha"], timeout=0)["structuredContent"]["ready"]
     assert bundle.asb.run_turn.call_count == 1
+    assert bundle.asb.run_turn.call_args.kwargs["ephemeral"] is True
     a.close()
     assert not call(b, "adopt", name="alpha")["isError"]
     assert call(b, "result", name="alpha", offset=99000)["content"][0]["text"] == "A" * 1000
@@ -158,10 +159,11 @@ def test_cancel_wait_only_and_validate(tmp_path, bundle):
         return orig(prompt, **kwargs)
 
     bundle.asb.run_turn.side_effect = run
-    for invalid in (dict(workspace="write"), dict(ephemeral=False), dict(profile="other"), dict(effort="bogus")):
+    for invalid in (dict(workspace="write"), dict(profile="other"), dict(effort="bogus")):
         assert call(a, "spawn", name="alpha", prompt="one", **invalid)["isError"]
-    call(a, "spawn", name="alpha", prompt="one")
+    call(a, "spawn", name="alpha", prompt="one", ephemeral=False)
     assert started.wait(2)
+    assert bundle.asb.run_turn.call_args.kwargs["ephemeral"] is False
     notified = threading.Event()
     result = []
 

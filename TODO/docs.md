@@ -849,7 +849,7 @@ Prove: `check.sh skills` exits 0. The three copies the skills manager installed 
 
 ## Problem
 
-`tcp.ts.relay.ajam.dev` runs commands as root in the jobs base through `wsl.exe -d
+The TCP relay runs commands as root in the jobs base through `wsl.exe -d
 wsl-toolkit` and is not in `docs/consumers.md`, so a change to that base is never checked
 against it. The register describes agent-box's call without the flags it really passes:
 `--command-base64`, five `--exclude`, `--env`, `--container-lifecycle`, `--timeout`, and
@@ -879,9 +879,9 @@ Exit 0.
 
 ## Closing
 
-**Closed 2026-10-26, merged from `r8/docs`.** The register is read again, row by row. It adds tcp.ts.relay.ajam.dev, whose build script runs each binary with `wsl.exe -d`, and one row for the four projects that carry TEMPLATE's pages. It corrects agent-box's flags, names podbox's lane proof and pg-toolkit's exit contract under the 125 break, and says what a packaged app is refused. The Problem's "as root" is wrong: `wsl.exe -d wsl-toolkit -- id` answered uid 1000, the base's default account.
+**Closed 2026-10-26, merged from `r8/docs`.** The register is read again, row by row. It adds the TCP relay, whose build script runs each binary with `wsl.exe -d`, and one row for the four projects that carry TEMPLATE's pages. It corrects agent-box's flags, names podbox's lane proof and pg-toolkit's exit contract under the 125 break, and says what a packaged app is refused. The Problem's "as root" is wrong: `wsl.exe -d wsl-toolkit -- id` answered uid 1000, the base's default account.
 
-⚠ The Approach asked for each row's file and line. For the three private repositories, pg-toolkit, dash.vpn.ajam.dev and tcp.ts.relay.ajam.dev, the public register keeps the name, the commands and what each must do, and leaves their file paths, lines and commits out. agent-box and cross-libc-dlopen were read through GitHub, with no local copy.
+⚠ The Approach asked for each row's file and line. For the three private repositories, pg-toolkit, the VPN dashboard and the TCP relay, the public register keeps the descriptions, the commands and what each must do, and leaves their file paths, lines and commits out. agent-box and cross-libc-dlopen were read through GitHub, with no local copy.
 
 ## DOC-16. Two configuration examples in the manual are refused as whole files
 

@@ -48,10 +48,10 @@ tool's do not, so a step that must change the operator's real state runs from
 PowerShell. `wsl-toolkit config` says which side a shell is on.
 
 ⚠ **One instance on this host is still tied to a terminal**: the operator's
-`avalyn` profile, started from a Windows Terminal tab on 2026-10-10, and not by
+`example-profile` profile, started from a Windows Terminal tab on 2026-10-10, and not by
 `cc_profile`. `cc_profile av -Restart -Force` replaces it with a detached one, and
 closing that tab first ends it. Its email is a placeholder; `cc_profile set
-avalyn -Email ADDRESS` sets the real one.
+example-profile -Email ADDRESS` sets the real one.
 
 ### The work order, set by the operator on 2026-09-14
 
@@ -2657,9 +2657,9 @@ undo each.**
   own `install`, with `cc_profile.ps1.previous` beside them, the build it replaced.
   `%USERPROFILE%\bin` is on the user `PATH`. The undo is to delete the three files.
 - ⭐ **`~/.cc_profiles.json` and `~/.cc_profiles.d`** hold the operator's one profile,
-  `avalyn`, whose folders are under `~/claude-profiles/avalyn`. ⚠ **Its email is a
-  placeholder**, set before the operator named one; `cc_profile set avalyn -Email
-  ADDRESS` corrects it. The undo is `cc_profile remove avalyn`, which keeps the data.
+  `example-profile`, whose folders are under `~/claude-profiles/example-profile`. ⚠ **Its email is a
+  placeholder**, set before the operator named one; `cc_profile set example-profile -Email
+  ADDRESS` corrects it. The undo is `cc_profile remove example-profile`, which keeps the data.
 - ⚠ **That profile's running instance was started from a Windows Terminal tab** on
   2026-10-10, and not by `cc_profile`: the tool's launch log has no entry for it. So it
   is attached to that tab and ends with it. `cc_profile av -Restart -Force` replaces

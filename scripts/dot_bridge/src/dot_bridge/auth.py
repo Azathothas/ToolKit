@@ -453,7 +453,7 @@ PROACTIVE_REFRESH_SECONDS = EXPIRY_SKEW_SECONDS
 FAILED_REFRESH_COOLDOWN_SECONDS = 60.0
 # A cold MSIX codex.exe under Defender can take well over 20 s to answer.
 APP_SERVER_TIMEOUT_SECONDS = 45.0
-# How long an expired token waits for a running Codex Desktop to rotate auth.json itself.
+# How long an expired token waits for a running ChatGPT Desktop to rotate auth.json itself.
 DESKTOP_ROTATION_WAIT_SECONDS = 20.0
 DESKTOP_ROTATION_POLL_SECONDS = 0.5
 REFRESH_REPORT_NAME = "refresh-last.json"
@@ -605,7 +605,7 @@ class AuthManager:
     `.dot_bridge/refresh-last.json`:
     1. `codex app-server` account/read {refreshToken: true} with the explicit CLI or newest detected CLI,
        the reply parsed and the rotation of auth.json verified;
-    2. when the token is already expired, a bounded wait for a running Codex Desktop to
+    2. when the token is already expired, a bounded wait for a running ChatGPT Desktop to
        rotate auth.json itself;
     3. the same handshake with every other discovered codex binary;
     4. direct OAuth refresh, only with --allow-direct-refresh.
@@ -1054,7 +1054,7 @@ class AuthManager:
     def _wait_for_external_rotation(
         self, previous_access_token: str | None, attempts: list[dict[str, Any]], *, idle: _IdleAttempt | None = None
     ) -> AuthCredentials | None:
-        """Codex Desktop refreshes the shared auth.json on its own; give it a bounded chance."""
+        """ChatGPT Desktop refreshes the shared auth.json on its own; give it a bounded chance."""
         if self.desktop_wait_seconds <= 0:
             return None
         before = _auth_stamp(self.codex_home)

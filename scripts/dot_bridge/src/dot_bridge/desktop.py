@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: 0BSD
-"""What the Codex Desktop sees in a profile, and the one-command backend switch (`dot_bridge use`).
+"""What the ChatGPT Desktop sees in a profile, and the one-command backend switch (`dot_bridge use`).
 
 Measured against the app's bundled codex 0.177.4 (app 26.1209.5187):
 

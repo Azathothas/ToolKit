@@ -738,7 +738,9 @@ class ProjectSessionManager:
                     service_tier=effective_tier,
                     status="refused" if fallback_plane == "room" else "failed",
                     response_id=None if fallback_plane == "room" else response_id,
-                    error_code=exc.codex_error_info or exc.code,
+                    error_code=(
+                        exc.code if exc.code == "out_of_workspace_credits" else exc.codex_error_info or exc.code
+                    ),
                     wall_ms=int((time.monotonic() - started) * 1000),
                 )
                 if fallback_plane == "room":

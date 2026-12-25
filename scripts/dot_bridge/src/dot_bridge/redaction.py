@@ -143,6 +143,9 @@ def redact_output(value: Any, *, include_personal: bool = False, parent: str = "
                 out[safe_key] = _recovery(code)
             else:
                 out[safe_key] = "Operation failed. Check its status before retrying."
+        elif parent == "workspacecredits" and field == "sharedbymembers" and type(item) is bool:
+            # A scope flag, never a list of member identities.
+            out[safe_key] = item
         elif personal and not include_personal:
             continue
         elif personal and isinstance(item, str):

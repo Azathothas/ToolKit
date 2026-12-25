@@ -53,7 +53,9 @@ def add_parser(parser, parent):
             p.add_argument("name", metavar="NAME")
         if action in ("run", "send"):
             p.add_argument(
-                "--force", action="store_true", help="Try the first request despite this account's recorded Dot limit."
+                "--force",
+                action="store_true",
+                help="Try the first request even though the bridge has recorded a Dot worker limit for this member.",
             )
             p.add_argument(
                 "--brief" if action == "run" else "--message",
@@ -63,9 +65,13 @@ def add_parser(parser, parent):
                 dest="fleet_file",
                 help="UTF-8 instructions.",
             )
-            p.add_argument("--account", help="Provider profile or absolute Codex home. Keep the session home.")
             p.add_argument(
-                "--effort", help="Use a worker effort offered by the model. Default xhigh, inherited on send."
+                "--account",
+                help="Profile whose profile gateway the fleet session uses: a cg_profile name or an absolute "
+                "profile home. Keep it for the life of the fleet session.",
+            )
+            p.add_argument(
+                "--effort", help="Reasoning effort, if the model offers it. Default xhigh; fleet send reuses it."
             )
             p.add_argument("--model", help="Default gpt-6.3-astra, inherited on send.")
         if action == "run":
@@ -108,7 +114,7 @@ def provider(home):
             raise ValueError
         if (auth.get("args") or [])[-2:] == ["gateway", "token"] and config.get("model_provider") != "dot_bridge":
             raise ValidationError(
-                "This account has disabled the gateway helper. Run dot_bridge use dots for that account."
+                "This profile has disabled the gateway helper. Run dot_bridge use dots for that profile."
             )
         settings = {
             "name": "Dot Bridge",

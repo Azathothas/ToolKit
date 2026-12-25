@@ -12,7 +12,8 @@
     "five_hour_window": {
       "used_percent": 20.0,
       "window_seconds": null,
-      "reset_at": null
+      "reset_at": null,
+      "source": "wham_usage"
     },
     "weekly_window": null,
     "rate_limit_reached_type": null
@@ -99,6 +100,28 @@
       "primary": {
         "usedPercent": 20
       }
+    }
+  },
+  "codex": {
+    "limit_reached": null,
+    "asb_nulls": false,
+    "workspace_credits": {
+      "scope": "workspace",
+      "shared_by_members": true,
+      "state": "unknown",
+      "code": null
+    },
+    "window_5h": {
+      "used_percent": 20.0,
+      "resets_at": null,
+      "limit_reached": false,
+      "source": "wham_usage"
+    },
+    "window_week": {
+      "used_percent": null,
+      "resets_at": null,
+      "limit_reached": null,
+      "source": null
     }
   },
   "reset_credits": {

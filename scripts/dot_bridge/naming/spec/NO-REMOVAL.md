@@ -1,14 +1,14 @@
 # No removal: features, fallbacks, redundancies and alternate routes that stay
 
-Stage: naming round 6 (spec v3). Date: 2026-12-19. Operator rule (2026-12-18, restated for this work): never remove a
+Stage: naming round 6 (spec v3). Operator rule: never remove a
 feature, fallback, redundancy, route or option, even if it bloats the code. Everything must exist **and** be
 documented. Renaming is fine; removing capability is not. A changed default names the kept alternative and how to
-select it (DESIGN.md:266-273). Operator rule 2026-12-19: no backward compatibility for old names (no aliases, no
+select it (DESIGN.md:266-273). Operator rule in round 6: no backward compatibility for old names (no aliases, no
 legacy readers), but never remove a capability, fallback, route or redundant path, and document each one.
 
 The tables are generated from `[fallbacks]` and `[aliases]` in `terms.toml`. "Documented today" counts mentions in the
-three READMEs (R, D, A), the five installed skills (SK) and the cg_profile README (CGR), from a read-only grep on
-2026-12-19, or cites the line. "Gap" says what is missing; every gap is a documentation or help task, never a reason
+three READMEs (R, D, A), the five installed skills (SK) and the cg_profile README (CGR), from a read-only grep in
+round 6, or cites the line. "Gap" says what is missing; every gap is a documentation or help task, never a reason
 to drop the feature.
 
 ## 1. Inventory

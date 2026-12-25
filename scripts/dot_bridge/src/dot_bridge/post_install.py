@@ -262,6 +262,8 @@ def plan_post_install(home: Path, *, yes: bool, uninstall: bool, no_agents_md=Fa
         "documents": None,
         "sign_in": None if uninstall else {"action": "check", "detail": "After setup, doctor checks sign-in."},
     }
+    if mcp.get("provider_advice"):
+        plan["provider_advice"] = mcp["provider_advice"]
     if not uninstall and plan["codex_cli"]["error"]:
         plan["mcp"].update(status="blocked", action="blocked", changed=False, switching=None)
         plan["sign_in"] = {
@@ -289,6 +291,8 @@ def _render_document(key, row):
 
 
 def _render(plan: dict) -> None:
+    if plan.get("provider_advice"):
+        print(plan["provider_advice"])
     if plan["mcp"]["switching"]:
         print(plan["mcp"]["switching"])
     codex = plan.get("codex_cli")
@@ -387,6 +391,8 @@ def post_install(
         result = update_codex_config(home, bootstrap=True)
         plan["mcp"] = {key: result[key] for key in plan["mcp"]}
         plan["documents"] = _documents(refresh(home, no_agents_md=no_agents_md, force=force))
+    if result.get("provider_advice") and not as_json:
+        print(result["provider_advice"])
     if result["switching"] and not as_json:
         print(result["switching"])
     plan["codex_cli"]["used"] = str(codex)

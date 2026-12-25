@@ -47,6 +47,7 @@ from .analytics import _ensure_private_dir
 from .errors import BridgeError, ValidationError, redact_text
 from .exec_recorder import DailyJsonlWriter, ExecPolicyGuard, ExecProtocolDecoder, utc_now_ms_iso
 from .fileio import atomic_write_bytes
+from .listener import checked_bind
 
 MAX_WS_MESSAGE_BYTES = 64 * 1024 * 1024  # 64 MiB
 HALF_CLOSE_DRAIN_SECONDS = 0.25
@@ -549,17 +550,24 @@ class ExecWsProxy:
             if isinstance(data, dict) and hmac.compare_digest(str(data.get("token") or ""), self._control_token):
                 self.control_file.unlink()
 
-    async def _serve_async(self) -> None:
+    async def _serve_async(self, on_ready=None) -> None:
         loop = asyncio.get_running_loop()
         self._loop = loop
         self._stop_future = loop.create_future()
-        server: Server = await ws_async_serve(
-            self._handle_client,
-            self.listen_host,
-            self.listen_port,
-            process_request=self._process_request,
-            **_WS_TRANSPORT_OPTS,
-        )
+        address = (self.listen_host, self.listen_port)
+        family = socket.AF_INET6 if ":" in self.listen_host else socket.AF_INET
+        sock = socket.socket(family, socket.SOCK_STREAM)
+        try:
+            if os.name != "nt":
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            with checked_bind(sock, address):
+                sock.bind(address)
+            server: Server = await ws_async_serve(
+                self._handle_client, sock=sock, process_request=self._process_request, **_WS_TRANSPORT_OPTS,
+            )
+        except BaseException:
+            sock.close()
+            raise
         try:
             for sock in server.sockets or ():
                 addr = sock.getsockname()
@@ -578,6 +586,8 @@ class ExecWsProxy:
                 start_ev.setdefault(key, val)
             self.writer.write(start_ev)
             self._ready_ev.set()
+            if on_ready is not None:
+                on_ready()
             if not self._stop_requested.is_set():
                 await self._stop_future
         finally:
@@ -643,10 +653,10 @@ class ExecWsProxy:
             self._thread.join(timeout=timeout)
             self._thread = None
 
-    def serve_forever(self) -> None:
+    def serve_forever(self, on_ready=None) -> None:
         """Run the proxy in the foreground until KeyboardInterrupt."""
         try:
-            asyncio.run(self._serve_async())
+            asyncio.run(self._serve_async(on_ready))
         except KeyboardInterrupt:
             pass
 

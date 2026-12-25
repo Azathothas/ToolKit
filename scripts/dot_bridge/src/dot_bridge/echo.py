@@ -12,7 +12,7 @@ import socketserver
 import sys
 import threading
 import zlib
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from typing import Any
 
 from .anthropic import MessagesEncoder, error_response, parse_messages
@@ -20,6 +20,7 @@ from .errors import ValidationError
 from .http_server import (
     LOOPBACK_HOSTS,
     MAX_CONFIGURABLE_BODY_BYTES,
+    BridgeHTTPServer,
     HttpGatewayConfig,
     SlidingWindowLimiter,
     _decompress_body_bounded,
@@ -161,13 +162,15 @@ def _openai(path: str, body: dict, events: list[Out], fixture: str) -> tuple[dic
     )
 
 
-class EchoServer(ThreadingHTTPServer):
+class EchoServer(BridgeHTTPServer):
     """No reverse DNS on bind. Doctor observes only successful local writes."""
 
     delivered: threading.Event
 
+    _bind_address = socketserver.TCPServer.server_bind
+
     def server_bind(self) -> None:
-        socketserver.TCPServer.server_bind(self)
+        super().server_bind()
         self.server_name, self.server_port = self.server_address[:2]
         self.delivered = threading.Event()
         self.first_refusal = None

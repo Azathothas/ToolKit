@@ -673,7 +673,7 @@ From "⚠ Can a native Windows agent run its commands in the base instead?":
 | driven | result |
 | --- | --- |
 | a relative command | exit 0. `pwd` answered `/workspaces/proj` and `uname -s` answered `Linux` |
-| a command carrying a Windows absolute path | ⛔ exit 1, and the path arrived as `C:UsersAjamX...` with every backslash eaten as a shell escape |
+| a command carrying a Windows absolute path | ⛔ exit 1, and the path arrived as `C:UsersUSER...` with every backslash eaten as a shell escape |
 ```
 
 From "⛔ The one sharp edge: the agent cannot commit":

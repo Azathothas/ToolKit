@@ -360,6 +360,7 @@ class FakeRpc:
 
 def _run_desktop(monkeypatch, tmp_path, home, rpc, *, live=False, effort="xhigh"):
     monkeypatch.setattr(acceptance, "_running_composer", lambda _: (True, "empty composer"))
+    monkeypatch.setattr(acceptance, "windows_image_problem", lambda path: None)
     monkeypatch.setattr(acceptance, "desktop_codex", lambda explicit=None: "codex.exe")
     monkeypatch.setattr(acceptance, "StdioRpc", lambda *a, **k: rpc)
     monkeypatch.setattr(acceptance, "ACCEPTANCE_ROOT", tmp_path / "acc")

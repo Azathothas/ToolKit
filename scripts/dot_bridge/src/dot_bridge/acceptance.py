@@ -4,7 +4,7 @@
 Unit tests prove the bridge's own logic; this proves what a person sees. Each client is driven
 through its real entry point against a profile's home and its gateway:
 
-- desktop: the ChatGPT/Codex app's own bundled `codex.exe app-server` (found dynamically), spoken to
+- desktop: the ChatGPT Desktop's own bundled `codex.exe app-server` (found dynamically), spoken to
   over stdio JSON-RPC exactly as the app does (`initialize` as `codex_desktop` with `experimentalApi`).
   Checks the model picker (`model/list`), the configured model and its efforts, the context window,
   and the running app's composer log alongside `account/rateLimits/read`. `--live` runs one ephemeral thread whose turn
@@ -44,6 +44,7 @@ from typing import Any
 from .catalog import local_catalog_path, read_local_catalog, resolve_alias, supported_efforts
 from .desktop_usage import blocked, rpc_blocked
 from .gateway import _reusable_token, gateway_refusal, managed_request, verified_gateway
+from .native_exe import windows_image_problem
 from .profiles import ProfileContext
 from .registry import process as bridge_env
 from .worker_plane import short_hash
@@ -505,7 +506,10 @@ def _desktop(
         )
     exe = desktop_codex(codex_bin)
     if not exe:
-        report.run(client, "bundled_codex", lambda: (False, "the ChatGPT/Codex app's bundled codex was not found"))
+        report.run(client, "bundled_codex", lambda: (False, "the ChatGPT Desktop's bundled codex was not found"))
+        return
+    if problem := windows_image_problem(exe):
+        report.run(client, "bundled_codex", lambda: (False, problem))
         return
     report.run(client, "bundled_codex", lambda: (True, "found the app's bundled codex"))
     work = disposable_dir(home)
@@ -779,6 +783,10 @@ def _codex_cli(
     exe = cli_codex(codex_bin)
     if not exe:
         report.run(client, "codex_binary", lambda: (False, "no codex binary on PATH or in the app"))
+        return
+
+    if problem := windows_image_problem(exe):
+        report.run(client, "codex_binary", lambda: (False, problem[:80]))
         return
 
     def version() -> tuple[bool, str]:
@@ -1549,6 +1557,8 @@ def _wire_client(client, case, timeout, binary, evidence):
                     return result
 
             if not evidence.get("version") and Path(binary).is_file():
+                if problem := windows_image_problem(binary):
+                    return False, f"The installed client failed the header check: {problem}."
                 version = run([binary, "--version"], probe=True)
                 match = re.search(rb"\b\d{1,4}\.\d{1,4}\.\d{1,6}\b", version.stdout or b"")
                 if version.returncode or not match:

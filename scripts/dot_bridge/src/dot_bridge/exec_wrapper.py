@@ -160,7 +160,7 @@ def format_wiring_instructions(
         "# Terminal 3: stock Codex exec-server forwarder (registers PC with cloud)",
         f"codex exec-server forward --remote {remote_url} --environment-id {environment_id} --connect ws://127.0.0.1:{listen_port}",
         "",
-        "# Or automatic Desktop integration (set before launching ChatGPT/Codex Desktop):",
+        "# Or automatic Desktop integration (set before launching ChatGPT Desktop):",
         "#   CODEX_TPP_LOCAL_EXECUTOR_CLI_PATH=<path-to-dot_executor-launcher>",
     ]
     return "\n".join(lines)

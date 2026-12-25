@@ -1,6 +1,6 @@
 # Naming rules
 
-Stage: naming round 6 (spec v3). Date: 2026-12-19. These rules say how a concept in `terms.toml` becomes a name on
+Stage: naming round 6 (spec v3). These rules say how a concept in `terms.toml` becomes a name on
 every surface. `CHECKER-SPEC.md` says how each rule is checked. The examples use proposed names.
 
 ## 1. Core rules
@@ -13,8 +13,7 @@ every surface. `CHECKER-SPEC.md` says how each rule is checked. The examples use
 - **N3. Qualify overloaded nouns.** These never stand alone in our text: account (retired), route, relay, session,
   pool, home, window, owner, provider, node, host, environment, backend, machine, Codex. Use the qualified term:
   turn route, SSH route, portal relay, MCP session, profile pool, profile home, context window, owner process, model
-  provider, guest node, gateway host, Codex CLI. Bare "handle" is allowed only in a sentence that already names the
-  lease.
+  provider, guest node, gateway host, Codex CLI. See [lease handle](GLOSSARY.md#7-canonical-entries) for the short form.
 - **N4. Name the layer.** A bridge object gets a bridge word: lease, lease handle, slot, profile gate, profile queue,
   cooldown, admission, compute record, owner lock. A service object keeps the service word: thread, fork, onboarding
   draft, draft, configuration, snapshot, container. Never cross them: a refusal of a bridge lock is never named with
@@ -170,8 +169,8 @@ closed key list `[checker].forms_keys`; the validator rejects any other key.
   exempt (CODEX_*, CLAUDE_*, ANTHROPIC_*, OPENAI_*, proxy and CA variables, XDG_*, GIT_*, TMUX, SSH_AUTH_SOCK, HOME);
   RDV_* belong to the separate rdv.py operator tool. Variables the bridge sets for its own child (rendezvous) are
   still bridge-owned.
-- One setting has one stem across flag, environment variable, cg_profile key, config key and JSON field
-  (`[settings]`); `validate.py` checks it, and an exception needs `stem_exception` with a reason.
+- One setting has one stem across flag, environment variable, cg_profile key, configuration key and JSON field
+  (`[settings]`). `validate.py` checks the stem. An exception needs `stem_exception` with a reason.
 - A rename target must not already exist (`[inventory]`, or another row's old name); `validate.py` checks it (RT-07).
 - State files are kebab case. Owner locks end in `.owner`; slot locks in `.lock` or a slot-named `.json`.
 - Profile state is `$CODEX_HOME/.dot_bridge` (path key D); shared state is `~/.dot_bridge`. Never say "the .dot_bridge

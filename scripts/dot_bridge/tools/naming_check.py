@@ -315,7 +315,7 @@ def detect_tree(reg: dict, root: Path) -> str:
     else its folder name ([checker].tree_folders), else released (red team L7)."""
     for key, value in reg.get("roots", {}).items():
         try:
-            if key in TREE_NAMES and Path(value).resolve() == root:
+            if key in TREE_NAMES and Path(value).expanduser().resolve() == root:
                 return key
         except (OSError, ValueError):
             continue
@@ -1065,12 +1065,12 @@ def cmd_dump(args) -> int:
 
 
 def fixture_fields(value, prefix=()):
-    """Return key paths at every depth, including all members of heterogeneous arrays."""
-    paths = set()
+    """Map field paths to values, including all members of heterogeneous arrays."""
+    paths = {}
     if isinstance(value, dict):
         for key, child in value.items():
             path = (*prefix, key)
-            paths.add(path)
+            paths[path] = child
             paths.update(fixture_fields(child, path))
     elif isinstance(value, list):
         # Match named tools/resources even when their display order changes. Duplicate
@@ -1090,6 +1090,20 @@ def fixture_fields(value, prefix=()):
     return paths
 
 
+def preserves_fixture_value(key, old, new):
+    """A refresh may change wording, but must preserve populated fields on fixed inputs."""
+    if type(old) is not type(new):
+        return False
+    if key.endswith("_argv") and isinstance(old, list):
+        # Commands must still perform the same action on the same resource.
+        return old == new
+    if isinstance(old, str):
+        return not old.strip() or bool(new.strip())
+    if isinstance(old, (list, dict)):
+        return not old or bool(new)
+    return True
+
+
 def missing_fixture_fields(old, new, reg):
     before, after = fixture_fields(old), fixture_fields(new)
     pairs = {}
@@ -1100,12 +1114,26 @@ def missing_fixture_fields(old, new, reg):
             if source.isidentifier() and target.isidentifier():
                 pairs.setdefault(source, set()).add(target)
     missing = []
-    for path in sorted(before - after):
+    for path, value in sorted(before.items()):
+        if path in after and preserves_fixture_value(path[-1], value, after[path]):
+            continue
+        # Removing a boolean constant from an MCP input schema admits both values.
+        # Require the original named property, the same type and no replacement constraint.
+        if (
+            path == ("tools", '[[null, "dot_delegate"]]', "inputSchema", "properties", "ephemeral", "const")
+            and value is True
+            and before[path[:-1]] == {"type": "boolean", "const": value}
+            and after.get(path[:-1]) == {"type": "boolean"}
+        ):
+            continue
         # Preserve the parent and the array depth. A target elsewhere cannot explain a loss.
         candidates = [()]
         for part in path:
             candidates = [(*parent, key) for parent in candidates for key in (part, *pairs.get(part, ()))]
-        if not any(candidate in after for candidate in candidates):
+        if not any(
+            candidate in after and preserves_fixture_value(path[-1], value, after[candidate])
+            for candidate in candidates
+        ):
             missing.append(".".join(path))
     return missing
 
@@ -1115,7 +1143,7 @@ def committed_fixture_changes(root, folder, reg, tree="released"):
     baseline ref ([checker].tree_baseline_base, else baseline_base)."""
     relative = folder.resolve().relative_to(root).as_posix()
     # main first receives these contracts after their initial capture on the naming branch.
-    revisions = {"HEAD", "4d7506ee7312254c4c477ffc1dfd21387c388c90"}
+    revisions = {"HEAD", "4d7506ee7312254c4c477ffc1dfd21387c388c90"}  # PinnedCommit: original fixture contract.
     base = git(root, "merge-base", "HEAD", R.baseline_base(reg, tree))
     if base.returncode == 0:
         revisions.add(base.stdout.strip())
@@ -1147,7 +1175,7 @@ def compare_fixtures(folder, outputs, reg, write=False, committed=()):
             continue
         old_fields = {k: v for k, v in prior.items() if k != "_fixture"}
         for field in missing_fixture_fields(old_fields, expected[name], reg):
-            problems.append(f"{name}: committed {field} disappeared without an applied field rename")
+            problems.append(f"{name}: committed {field} missing or incompatible without an applied field rename")
     for path in folder.glob("*.json"):
         if path.stem not in expected:
             problems.append(f"{path.name}: fixture lost its producer")
@@ -1156,7 +1184,7 @@ def compare_fixtures(folder, outputs, reg, write=False, committed=()):
         if path.exists():
             old = json.loads(path.read_text(encoding="utf-8"))
             for field in missing_fixture_fields({k: v for k, v in old.items() if k != "_fixture"}, document, reg):
-                problems.append(f"{name}: {field} disappeared without an applied field rename")
+                problems.append(f"{name}: {field} missing or incompatible without an applied field rename")
             if json.dumps(old, sort_keys=True) == json.dumps(document, sort_keys=True):
                 continue
         if not write:

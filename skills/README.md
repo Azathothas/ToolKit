@@ -4,7 +4,7 @@ Choose a skill by task. Read the [bridge capabilities](CAPABILITIES.md) before s
 
 | skill | what it is for |
 | --- | --- |
-| [`dot-bridge/`](dot-bridge/SKILL.md) | Run, follow up, recover or close named MCP workers over stdio or HTTP. Check credits, assignments, file results and route evidence. |
+| [`dot-bridge/`](dot-bridge/SKILL.md) | Run, follow up, recover or close Dot workers or opt-in Codex workers over stdio or HTTP. Check credits, assignments, file results and route evidence. |
 | [`dot-bridge-operator/`](dot-bridge-operator/SKILL.md) | Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients. |
 | [`dot-bridge-cloud/`](dot-bridge-cloud/SKILL.md) | Run compute without a Dot worker. Manage cloud workers and snapshots. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check slot lifetime. |
 | [`dot-bridge-remote/`](dot-bridge-remote/SKILL.md) | Install, update or distribute the bridge. Connect Codex or Claude Code, wire a provider or remote HTTP MCP tunnel and verify client copies. |

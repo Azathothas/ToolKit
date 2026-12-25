@@ -4,6 +4,11 @@ Describe 'Install preview and stale gateway cleanup' {
         . (Join-Path $PSScriptRoot '../cg_profile.ps1')
     }
 
+    It 'explains which homes and providers install updates' {
+        $help = pwsh -NoProfile -File "$PSScriptRoot/../cg_profile.ps1" help | Out-String
+        $help | Should Match 'install .*selected signed-in profiles.*provider only for profiles using the Dot gateway'
+    }
+
     It 'previews selected signed-in profiles once with either switch' {
         foreach ($flag in 'DryRun', 'WhatIf') {
             $options = @{ $flag = $true; Destination = (Join-Path $TestDrive 'bin') }
@@ -64,7 +69,7 @@ Describe 'Install preview and stale gateway cleanup' {
         . (Join-Path $PSScriptRoot '../cg_profile.ps1') -ConfigPath (Join-Path $TestDrive 'alternate.json')
         $cfg = New-DefaultConfig
         function Invoke-DotBridgeJson { throw 'Unexpected bridge call' }
-        { Invoke-ProfileSetup (Get-ProfileView $cfg default) -Confirm:$false } | Should Throw 'must include default'
+        { Invoke-ProfileSetup (Get-ProfileView $cfg default) -Confirm:$false } | Should Throw 'must include the default profile'
         $cfg.profiles.default = @{}
         (Get-ProfileView $cfg default).UnmanagedDefault | Should Be $false
     }

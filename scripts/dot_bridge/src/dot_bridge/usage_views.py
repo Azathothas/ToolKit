@@ -89,11 +89,11 @@ class Display:
         for line in textwrap.wrap(_text(value), self.width):
             self.line(line, tone)
 
-    def table(self, headers, rows, *, optional=(), label_min=12, highlight=False, sections=False):
+    def table(self, headers, rows, *, optional=(), label_min=12, highlight=False, sections=False, keep_unknown=False):
         """Budget for complete numeric fields. Only the leading label can shrink."""
         rows = [headers, *rows]
         widths = [max(_width(_text(s)) for s in column) for column in zip(*rows, strict=True)]
-        keep = [0] + [i for i in range(1, len(headers)) if any(r[i] != UNKNOWN for r in rows[1:])]
+        keep = [0] + [i for i in range(1, len(headers)) if keep_unknown or any(r[i] != UNKNOWN for r in rows[1:])]
         if "Write" in headers:
             index = headers.index("Write")
             if index in keep and all(r[index] in (UNKNOWN, "0") for r in rows[1:]):
@@ -284,7 +284,66 @@ class Display:
             elif not data["gateway_tokens"]:
                 self.line("Older or incomplete rows lack a verified billing route.", "dim")
 
+    def token_table(self, title, rows):
+        headers = [title, "Input", "Cached", "Write", "Output", "Reasoning", "Calls", "Tokens", "USD"]
+        cells = []
+        for row in rows:
+            calls = ("~" if row["estimated_calls"] else "") + _count(row["calls"])
+            cost = (
+                format_usd(row["cost_usd"]) + ("+" if row["partial_cost"] else "")
+                if row["cost_usd"] is not None
+                else "Unpriced"
+            )
+            cells.append(
+                [
+                    row["label"],
+                    _number(row["input"]),
+                    _number(row["cached_input"]),
+                    _number(row["cache_write"]),
+                    _number(row["output"]),
+                    _number(row["reasoning"]),
+                    calls,
+                    ("~" if row["estimated_tokens"] else "") + _number(row["total"]),
+                    cost,
+                ]
+            )
+        if not cells:
+            return
+        widths = [max(_width(value) for value in column) for column in zip(headers, *cells, strict=True)]
+        if sum(widths) + len(headers) - 1 <= self.width:
+            self.table(headers, cells, label_min=widths[0], keep_unknown=True)
+        else:
+            for label, *values in cells:
+                self.line(label, "bold")
+                self.paragraph("  ".join(f"{k} {v}" for k, v in zip(headers[1:], values, strict=True)))
+
+    def window_detail(self, data):
+        rows = data["usage_rows"]
+        if not rows:
+            self.line("No usage recorded in this window.")
+            return
+        title = "/".join(level.title() for level in data["levels"] if level != "window") or "Usage"
+        previous = None
+        batch = []
+        for row in rows:
+            window = row.get("window")
+            if window != previous:
+                self.token_table(title, batch)
+                batch = []
+                self.paragraph(f"UTC {window['start']} to {window['end']}  [{window['alignment']}]", "bold")
+                self.paragraph(f"Local {window['start_local']} to {window['end_local']}")
+                previous = window
+            batch.append(row)
+        self.token_table(title, batch)
+        self.token_table("Overall", [data["usage_total"]])
+        self.paragraph(
+            "Input excludes cache. Output includes reasoning. ~ estimated calls or tokens. USD at list prices."
+        )
+
     def detail(self, data, by, limit, *, plain=False):
+        if "usage_rows" in data:
+            self.window_detail(data)
+            return
         items = data["details"]
         shown = items[:limit] if limit else items
         if not items:
@@ -501,6 +560,11 @@ class Display:
             self.paragraph(f"Gateway   {_number(tokens)} tokens unassigned ({reason}).")
 
     def bridge(self, data):
+        if data.get("member_totals"):
+            self.line("Member totals", "bold")
+            self.token_table(
+                "Member", [dict(row, label=f"{row['account']} / {row['label']}") for row in data["member_totals"]]
+            )
         if data["cross_home_tokens"]:
             self.paragraph(f"Matched {_number(data['cross_home_tokens'])} gateway tokens using other profile ledgers.")
         ledger = data["ledger"]

@@ -1,15 +1,15 @@
 ---
 name: dot-bridge-cloud
-description: "Manage cloud workers and snapshots. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check slot lifetime."
+description: "Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
 <!-- bridge-sha256: PinnedSha256=069bb9d0d0c728c3b3177d07c9baab7cf53336ce7d19db1559612aae1895215b -->
 
 # dot-bridge-cloud
 
 Skip these skills for ordinary local work.
-Use dot-bridge for agent_spawn. Choose dot-bridge-operator for gateways. Choose dot-bridge-cloud for containers. Use dot-bridge-remote for remote setup. Choose cg-profile for Windows profiles.
+Use dot-bridge for agent_spawn. Choose dot-bridge-operator for gateways. Choose dot-bridge-cloud for leases, configurations and the tailnet. Use dot-bridge-remote for remote setup. Choose cg-profile for Windows profiles.
 
-Before delegation, check tools/list and agent_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. Workers use their own shell.
+Before delegation, check tools/list and agent_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. A Dot worker with a container uses its shell.
 
 Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.2.0#subdirectory=scripts/dot_bridge"`. Preview the upgrade and repairs with `dot_bridge update --dry-run`. Run `dot_bridge update` to upgrade and repair managed profiles. This includes Codex and Claude profiles. Forwarding PATH wrappers identify their launcher with `version --json`.
 
@@ -36,7 +36,7 @@ dot_bridge needs Codex CLI 0.177.4 or newer. Check with `codex --version`. Packa
 
 Setup downloads Codex CLI 0.177.4 from GitHub (`openai/codex`). It verifies the SHA-256 digest. Windows uses `%LOCALAPPDATA%/DotBridge/tools/codex.exe`. Unix uses `~/.local/share/dot-bridge/tools/codex` by default. If you set `XDG_DATA_HOME`, Unix uses `$XDG_DATA_HOME/dot-bridge/tools/codex`.
 
-The default provider display name is "Dot Bridge". Monthly estimates use the API list price for the same tokens. Each measured prompt is priced at its context tier. `DOT_BRIDGE_PRICING_BASIS=base` restores the original Desktop rate basis. This estimate is for display only. Dot credits pay for Dot work. The estimate gives no remaining balance.
+The default provider display name is "Dot Bridge". Monthly estimates use the API list price for the same tokens. Each measured prompt is priced at its context tier. `DOT_BRIDGE_PRICING_BASIS=base` restores the original ChatGPT Desktop rate basis. This estimate is for display only. Dot credits pay for Dot work. The estimate gives no remaining balance.
 
 ## Managed worker on the gateway host
 
@@ -45,10 +45,15 @@ Use Dot credits. Check the route. Wait for the first turn.
 
 inputs_ready covers file staging only. It can be true before startup when you send no files. Before execution, check agent_list. Wait for exec_ready=true and inputs_ready=true.
 
-The bridge reserves one managed fork slot per account and one draft slot per owned configuration.
-Profiles on the account share these slots. A capacity refusal delays only the affected slot.
+Bridge limit: one container fork per workspace for the bridge host's OS user and one draft slot per owned configuration.
+MEASURED (forkprobe, DOGF:93): four no-turn forks ran together across two members of one workspace.
+A capacity refusal delays only the affected slot.
 
-Each profile allows 8 live managed jobs and 64 MiB of input.
+Bridge limit: 8 running workers per MCP session.
+The gateway request body limit defaults to 64 MiB (--max-body-mib).
+The profile queue separately allows 8 managed jobs and 64 MiB,
+including queued follow-ups.
+
 Queued follow-ups count towards both limits. Check `queue_reason` and `queued_s` in `agent_list`.
 Set `queue_timeout_s` for queueing. The default is 300 seconds.
 
@@ -147,8 +152,9 @@ Call `env_start(adopt_worker="HANDLE")` in that session. HTTP clients cannot ado
 
 Prefer the originating session. Normal shutdown tries to stop the lease. A crash can leave compute running.
 
-Local stdio can adopt a supported lease after its previous stdio process exits.
-CLI stop cannot stop a running MCP lease. Use a new managed worker after release.
+Stop a live MCP lease from its owning session. If a local stdio owner exits and its lease is still
+running, another local stdio session can adopt it with `env_start(adopt_worker="HANDLE")`. For a
+verified orphan from an HTTP session, use `dot_bridge env stop --recover --worker HANDLE`.
 Attachment and inventory times overlap. For writes, `rpc_ms` measures transfer.
 `staging_ms` covers preparation, verification, rename and cleanup.
 
@@ -239,7 +245,7 @@ ASSUMED for planning. One inventory sample reports no GPU (date and call unverif
 The bridge offers no GPU selector. Check the devices in the selected guest.
 For CPU PyTorch in a virtual environment, run `uv pip install torch --index-url https://download.pytorch.org/whl/cpu`.
 
-Check `docker info` inside the guest. Without a daemon, ask for a prepared image.
+Check `docker info` inside the container. Without a daemon, ask for a prepared image.
 MEASURED on a fork and draft with `ExecuteCommand`. Both ran rootless Docker `29.9.2` and Compose `v2.40.3`.
 Its socket linked `/var/run/docker.sock` to `/run/codex-docker/docker.sock`.
 
@@ -279,7 +285,7 @@ rootbox --image mcr.microsoft.com/playwright:v1.55.0-noble sh -ec 'npm ci && npx
 ```
 
 `--image` changes only the inner container. `--keep` retains a stopped container. Later calls still start fresh.
-Installed packages stay inside the box. Export workspace results before releasing the guest.
+Installed packages stay inside the box. Export results from /workspace before stopping the lease.
 
 ## Command reference
 
@@ -356,7 +362,7 @@ dot_bridge replay resolve REF
 
 ### computer
 
-`Opt in to headless Local Work on a Linux host.`
+`Serve Local Work from this Linux computer for a Dot, without a desktop app.`
 
 ```sh
 dot_bridge computer --help
@@ -436,7 +442,7 @@ dot_bridge computer status
 
 ### compute
 
-`Inspect compute owned by this profile.`
+`List this profile's leases and the other cloud resources and bridge records it can see.`
 
 ```sh
 dot_bridge compute ls --offline
@@ -549,7 +555,7 @@ dot_bridge compute ssh-config
 
 ### compute ls
 
-`List profile resources, reservations and their management commands.`
+`List this profile's leases, Dot workers, held slots, configurations and gateway pools with their management commands. Inspect the gateway with gateway status.`
 
 ```sh
 dot_bridge compute ls --json
@@ -642,7 +648,7 @@ dot_bridge compute down HANDLE --json
 
 ### env
 
-`Direct, agent-free access to a cloud environment: a managed worker's container (--worker) or the Dot's own workspace (--target dot-workspace). Every call is audited locally (env history).`
+`Run commands and move files without a model turn. Use --worker for a lease or container Dot worker, or --target dot-workspace for the Dot cloud computer. For linked PC status and info use --target pc. See env history for the local audit.`
 
 ```sh
 dot_bridge env --help
@@ -650,7 +656,7 @@ dot_bridge env --help
 
 ### env start
 
-`Start managed compute without a model turn.`
+`Start a lease without a model turn. A fork needs a source thread and holds the container fork slot. Use --draft for a draft. Container quota usage is unmeasured. Inspect with compute ls or env status and stop with env stop.`
 
 ```sh
 dot_bridge env start
@@ -658,7 +664,7 @@ dot_bridge env start
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--draft` | `optional` | `Start a VM in the separate draft slot of a configuration you own. Stop it with env stop.` |
+| `--draft` | `optional` | `Start a draft instead of a no-turn fork: a container with no thread on your worker configuration (or a numbered worker configuration). Bridge limit: one draft per configuration (draft slot). Stop it with env stop.` |
 | `--allow-adoption` | `optional` | `Let a local stdio session take ownership with env_start(adopt_worker=HANDLE).` |
 | `--proxy` | `optional` | `Install guest shell proxy and trusted CA settings.` |
 
@@ -685,7 +691,7 @@ dot_bridge env stop --worker HANDLE
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--worker WORKER` | `required` | `Handle returned by env start.` |
+| `--worker WORKER` | `required` | `Lease handle (env-<32 hex>) returned by env start.` |
 | `--recover` | `optional` | `Stop a verified orphan after its MCP owner exits.` |
 
 ### env gc
@@ -712,8 +718,8 @@ dot_bridge env status --worker NAME
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--worker WORKER` | `optional` | `An agent_spawn name, a worker key, or a key-hash prefix from workers list.` |
-| `--target {dot-workspace,pc}` | `optional` | `dot-workspace: the Dot's own cloud workspace (explicit opt-in; every verb). pc: this account's connected PC, status and info only: exec, read and write there would run through the cloud relay, outside the desktop app's guard and the Plane 3 recorder, so they are refused.` |
+| `--worker WORKER` | `optional` | `Lease handle from env start, or a container Dot worker's agent_spawn name, worker key or key-hash prefix from workers list.` |
+| `--target {dot-workspace,pc}` | `optional` | `dot-workspace: the Dot cloud computer (explicit opt-in, all verbs). pc: linked PC status and info only. The bridge refuses exec, read and write because the relay is outside the desktop guard and exec recorder.` |
 
 ### env info
 
@@ -725,8 +731,8 @@ dot_bridge env info --worker NAME
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--worker WORKER` | `optional` | `An agent_spawn name, a worker key, or a key-hash prefix from workers list.` |
-| `--target {dot-workspace,pc}` | `optional` | `dot-workspace: the Dot's own cloud workspace (explicit opt-in; every verb). pc: this account's connected PC, status and info only: exec, read and write there would run through the cloud relay, outside the desktop app's guard and the Plane 3 recorder, so they are refused.` |
+| `--worker WORKER` | `optional` | `Lease handle from env start, or a container Dot worker's agent_spawn name, worker key or key-hash prefix from workers list.` |
+| `--target {dot-workspace,pc}` | `optional` | `dot-workspace: the Dot cloud computer (explicit opt-in, all verbs). pc: linked PC status and info only. The bridge refuses exec, read and write because the relay is outside the desktop guard and exec recorder.` |
 | `--docker` | `optional` | `Probe daemon driver, disk usage and available workspace space.` |
 
 ### env exec
@@ -739,8 +745,8 @@ dot_bridge env exec --worker NAME -- hostname
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--worker WORKER` | `optional` | `An agent_spawn name, a worker key, or a key-hash prefix from workers list.` |
-| `--target {dot-workspace,pc}` | `optional` | `dot-workspace: the Dot's own cloud workspace (explicit opt-in; every verb). pc: this account's connected PC, status and info only: exec, read and write there would run through the cloud relay, outside the desktop app's guard and the Plane 3 recorder, so they are refused.` |
+| `--worker WORKER` | `optional` | `Lease handle from env start, or a container Dot worker's agent_spawn name, worker key or key-hash prefix from workers list.` |
+| `--target {dot-workspace,pc}` | `optional` | `dot-workspace: the Dot cloud computer (explicit opt-in, all verbs). pc: linked PC status and info only. The bridge refuses exec, read and write because the relay is outside the desktop guard and exec recorder.` |
 | `--output-bytes-cap N` | `optional` | `Bytes of stdout/stderr or file data returned (default 65536).` |
 | `--cwd CWD` | `optional` | `Absolute working directory (worker default /workspace).` |
 | `--timeout-ms N` | `optional` | `Command timeout, 1000..600000 (default 60000).` |
@@ -756,8 +762,8 @@ dot_bridge env read --worker NAME /workspace/in
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--worker WORKER` | `optional` | `An agent_spawn name, a worker key, or a key-hash prefix from workers list.` |
-| `--target {dot-workspace,pc}` | `optional` | `dot-workspace: the Dot's own cloud workspace (explicit opt-in; every verb). pc: this account's connected PC, status and info only: exec, read and write there would run through the cloud relay, outside the desktop app's guard and the Plane 3 recorder, so they are refused.` |
+| `--worker WORKER` | `optional` | `Lease handle from env start, or a container Dot worker's agent_spawn name, worker key or key-hash prefix from workers list.` |
+| `--target {dot-workspace,pc}` | `optional` | `dot-workspace: the Dot cloud computer (explicit opt-in, all verbs). pc: linked PC status and info only. The bridge refuses exec, read and write because the relay is outside the desktop guard and exec recorder.` |
 | `--output-bytes-cap N` | `optional` | `Bytes of stdout/stderr or file data returned (default 65536).` |
 | `PATH` | `required` | `path` |
 | `--out OUT` | `optional` | `Download the whole file. Omit --output-bytes-cap in this mode.` |
@@ -773,8 +779,8 @@ dot_bridge env write --worker NAME /workspace/in --text data
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--worker WORKER` | `optional` | `An agent_spawn name, a worker key, or a key-hash prefix from workers list.` |
-| `--target {dot-workspace,pc}` | `optional` | `dot-workspace: the Dot's own cloud workspace (explicit opt-in; every verb). pc: this account's connected PC, status and info only: exec, read and write there would run through the cloud relay, outside the desktop app's guard and the Plane 3 recorder, so they are refused.` |
+| `--worker WORKER` | `optional` | `Lease handle from env start, or a container Dot worker's agent_spawn name, worker key or key-hash prefix from workers list.` |
+| `--target {dot-workspace,pc}` | `optional` | `dot-workspace: the Dot cloud computer (explicit opt-in, all verbs). pc: linked PC status and info only. The bridge refuses exec, read and write because the relay is outside the desktop guard and exec recorder.` |
 | `PATH` | `required` | `path` |
 | `--from FROM_FILE` | `choose one in group 1` | `Local file to upload.` |
 | `--text TEXT` | `choose one in group 1` | `Text to write (UTF-8).` |
@@ -789,8 +795,8 @@ dot_bridge env ls --worker NAME /workspace
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--worker WORKER` | `optional` | `An agent_spawn name, a worker key, or a key-hash prefix from workers list.` |
-| `--target {dot-workspace,pc}` | `optional` | `dot-workspace: the Dot's own cloud workspace (explicit opt-in; every verb). pc: this account's connected PC, status and info only: exec, read and write there would run through the cloud relay, outside the desktop app's guard and the Plane 3 recorder, so they are refused.` |
+| `--worker WORKER` | `optional` | `Lease handle from env start, or a container Dot worker's agent_spawn name, worker key or key-hash prefix from workers list.` |
+| `--target {dot-workspace,pc}` | `optional` | `dot-workspace: the Dot cloud computer (explicit opt-in, all verbs). pc: linked PC status and info only. The bridge refuses exec, read and write because the relay is outside the desktop guard and exec recorder.` |
 | `PATH` | `required` | `path` |
 
 ### env push
@@ -803,8 +809,8 @@ dot_bridge env push --worker NAME input.txt /workspace/in
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--worker WORKER` | `optional` | `An agent_spawn name, a worker key, or a key-hash prefix from workers list.` |
-| `--target {dot-workspace,pc}` | `optional` | `dot-workspace: the Dot's own cloud workspace (explicit opt-in; every verb). pc: this account's connected PC, status and info only: exec, read and write there would run through the cloud relay, outside the desktop app's guard and the Plane 3 recorder, so they are refused.` |
+| `--worker WORKER` | `optional` | `Lease handle from env start, or a container Dot worker's agent_spawn name, worker key or key-hash prefix from workers list.` |
+| `--target {dot-workspace,pc}` | `optional` | `dot-workspace: the Dot cloud computer (explicit opt-in, all verbs). pc: linked PC status and info only. The bridge refuses exec, read and write because the relay is outside the desktop guard and exec recorder.` |
 | `LOCAL` | `required` | `local` |
 | `REMOTE` | `required` | `remote` |
 
@@ -818,8 +824,8 @@ dot_bridge env pull --worker NAME /workspace/in output.txt
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--worker WORKER` | `optional` | `An agent_spawn name, a worker key, or a key-hash prefix from workers list.` |
-| `--target {dot-workspace,pc}` | `optional` | `dot-workspace: the Dot's own cloud workspace (explicit opt-in; every verb). pc: this account's connected PC, status and info only: exec, read and write there would run through the cloud relay, outside the desktop app's guard and the Plane 3 recorder, so they are refused.` |
+| `--worker WORKER` | `optional` | `Lease handle from env start, or a container Dot worker's agent_spawn name, worker key or key-hash prefix from workers list.` |
+| `--target {dot-workspace,pc}` | `optional` | `dot-workspace: the Dot cloud computer (explicit opt-in, all verbs). pc: linked PC status and info only. The bridge refuses exec, read and write because the relay is outside the desktop guard and exec recorder.` |
 | `REMOTE` | `required` | `remote` |
 | `LOCAL` | `required` | `local` |
 | `--force` | `optional` | `Replace an existing local file.` |
@@ -838,7 +844,7 @@ dot_bridge env history
 
 ### workers
 
-`Inspect and manage forked Dot workers (backend=dots, worker plane).`
+`List, probe, clean up or close Dot workers tracked across processes for this profile. Use agent_list for the named workers in one MCP session.`
 
 ```sh
 dot_bridge workers list
@@ -941,7 +947,7 @@ dot_bridge tailnet reap --tailscale-credential-file FILE --dry-run
 
 ### tailnet ssh
 
-`OpenSSH as agent to the worker's node (-- ARGS).`
+`Open OpenSSH to the container Dot worker's worker node as the agent login (pass OpenSSH arguments after --).`
 
 ```sh
 dot_bridge tailnet ssh --worker NAME -- hostname
@@ -969,7 +975,7 @@ dot_bridge tailnet scp --worker NAME -- input.txt :/workspace/input.txt
 
 ### cloudenv
 
-`The private Codex Cloud environment config managed workers fork onto (toolchains, a logged-out tailnet node, rootbox, skills; no secrets). Sources: scripts/dot_bridge/cloud_worker/.`
+`Manage worker configurations, including offline and numbered configurations. Inspect local sources in scripts/dot_bridge/cloud_worker/. This CLI never deletes configurations.`
 
 ```sh
 dot_bridge cloudenv --help
@@ -985,7 +991,7 @@ dot_bridge cloudenv list --json
 
 ### cloudenv pool
 
-`Persistent configurations cannot be deleted by this CLI. Use cloudenv select default to clear a selection. Use env stop for standalone compute.`
+`Create N numbered worker configurations, each with its own draft slot. This CLI never deletes configurations. Use cloudenv select default to clear a selection and env stop to release a lease.`
 
 ```sh
 dot_bridge cloudenv pool --help
@@ -993,7 +999,7 @@ dot_bridge cloudenv pool --help
 
 ### cloudenv pool add
 
-`Persistent configurations cannot be deleted by this CLI. Use cloudenv select default to clear a selection. Use env stop for standalone compute.`
+`Create N numbered worker configurations, each with its own draft slot. This CLI never deletes configurations. Use cloudenv select default to clear a selection and env stop to release a lease.`
 
 ```sh
 dot_bridge cloudenv pool add 1
@@ -1005,7 +1011,7 @@ dot_bridge cloudenv pool add 1
 
 ### cloudenv show
 
-`Local spec, live config and the worker resolution.`
+`Show local sources, the published configuration revision and how the worker configuration resolves, including its base configuration fallback.`
 
 ```sh
 dot_bridge cloudenv show
@@ -1034,7 +1040,7 @@ dot_bridge cloudenv create
 
 ### cloudenv update
 
-`Draft the current sources and approve them.`
+`Upload the current sources as a new configuration revision and publish it.`
 
 ```sh
 dot_bridge cloudenv update
@@ -1089,7 +1095,7 @@ dot_bridge cloudenv offline
 
 ### cloudenv select
 
-`Choose the config workers fork onto.`
+`Choose the worker configuration by name or asenvcfg_ id. Use base for the base configuration or default to clear the choice.`
 
 ```sh
 dot_bridge cloudenv select base

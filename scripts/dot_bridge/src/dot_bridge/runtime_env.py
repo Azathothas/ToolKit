@@ -23,6 +23,7 @@ from typing import Any
 
 import httpx
 
+from .native_exe import windows_image_problem
 from .registry import process as bridge_env
 
 MIN_CODEX_CLI_VERSION = "0.177.4"
@@ -209,6 +210,9 @@ def codex_binary_version(path: str) -> str | None:
             cached = _BINARY_VERSIONS.get(key)
             if cached and cached[0] == stamp:
                 return cached[1]
+        # Never run a file Windows cannot load: it can open a modal 16-bit dialog.
+        if windows_image_problem(path):
+            return None
         res = run_subprocess_tree_safe([path, "--version"], timeout=5.0)
         if res.returncode or stamp != binary_stamp(path):
             return None

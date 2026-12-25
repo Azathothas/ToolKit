@@ -360,7 +360,7 @@ def test_m10_ssh_spaces_percent(tmp_path, scp):
 
     workers = SimpleNamespace(
         home=tmp_path / "home 50%",
-        config=SimpleNamespace(ssh=r"C:\Program Files\Git\usr\bin\ssh.exe"),
+        config=SimpleNamespace(ssh="C:/Program Files/Git/usr/bin/ssh.exe"),
         _row=lambda key: {"tailnet": {"status": "joined", "node_sha": "a" * 64}},
         pc=SimpleNamespace(peer=lambda k: {"TailscaleIPs": ["100.64.0.1"]}),
     )

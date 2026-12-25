@@ -1,6 +1,6 @@
 # Naming checker specification
 
-Stage: naming round 6 (spec v3). Date: 2026-12-19. This is the spec for the drift-free naming checker. The parts that
+Stage: naming round 6 (spec v3). This is the spec for the drift-free naming checker. The parts that
 exist today as prototypes in `checks/` are marked **built (prototype)**; the rest is the build plan.
 
 ## 1. Purpose and placement
@@ -46,12 +46,12 @@ exist today as prototypes in `checks/` are marked **built (prototype)**; the res
 
 ### 3.1 Scope (RT-17)
 
-- **Scanned:** `scripts/dot_bridge/**`, `scripts/cg_profile/**`, the five bridge skills (repo and installed copies)
-  and `.tmp/t57/**` design docs. Nothing else in the repo: the whole `docs/` folder is out of scope (357 of 2445 error
+- **Scanned:** `scripts/dot_bridge/**`, `scripts/cg_profile/**`, the five bridge skills (repository and installed copies)
+  and `.tmp/t57/**` design docs. Nothing else in the repository: the whole `docs/` folder is out of scope (357 of 2445 error
   findings sat there in the round 5 run, report-main.txt, for example WSL docs where "VM" and "account" are right).
 - **Evidence, info only:** `docs/HISTORY*`, ledgers, friction logs, results, reports, and the naming rounds `r1`-`r5`.
 - **Read-only, info only:** the operator's global CLAUDE.md
-  (`C:/Users/AjamX/claude-profiles/avalyn/.claude/CLAUDE.md`). Stale names there (`agent_spawn`, `agent_capabilities`,
+  (`<profile>/.claude/CLAUDE.md`). Stale names there (`agent_spawn`, `agent_capabilities`,
   `dot-bridge-cloud`) are reported with the replacement lines of RENAME-PLAN.md section 9 (RT-18). The checker never
   writes that file.
 - **JSON fields:** golden JSON fixtures of read-only commands are a prerequisite (dependency `golden-fixtures`) of
@@ -182,7 +182,7 @@ evidence is info.
 - Allow markers (`# naming: allow <word> -- <reason>`, `<!-- naming: allow ... -->`, `<!-- naming: off/on -->`) are
   counted per file and baselined like hits, so a new marker shows in review.
 - Today's scale on the released tree (prototype `baseline_v2.py`, `checks/baseline-released-v2.txt`): 963 baseline,
-  57 after and 514 review hits over 8,444 unique identifiers and 3,200 paragraphs of the READMEs and repo skills. The
+  57 after and 514 review hits over 8,444 unique identifiers and 3,200 paragraphs of the READMEs and repository skills. The
   largest: retired `managed` 205, `account` 117, bare `Codex` 90, bare `backend` 72, `plane` 57, `environment` 53.
   Help strings (all three lines): 150 distinct strings flagged by strict, baseline or after entries
   (`CLI-HELP-AUDIT.md` appendix A), 129 distinct options with no help.
@@ -220,7 +220,7 @@ file, symbol or heading, text, suggested ids.
 
 ## 9. Tests (built: `checks/test_validate.py`)
 
-32 tests, all passing on 2026-12-19 (run time a few minutes because the self-ban loop runs over 4,385 strings):
+32 tests, all passing in round 6 (run time a few minutes because the self-ban loop runs over 4,385 strings):
 
 | Group | Tests |
 | --- | --- |
@@ -260,6 +260,6 @@ OK
 | `help_audit.toml` | The 115 judged help findings (current text, proposed text, `requires`) behind CLI-HELP-AUDIT.md section 3 |
 | `scan_help.py` | Prototype help scan over parser and MCP dumps (CLI-HELP-AUDIT.md appendix A) |
 | `baseline_v2.py` | Prototype context-aware baseline over one tree |
-| `baseline-released-v2.txt` | Raw output of `baseline_v2.py` on the released tree, 2026-12-19 |
+| `baseline-released-v2.txt` | Raw output of `baseline_v2.py` on the released tree, round 6 |
 | `dump_cli.py`, `dump_tools.py` | Read-only extractors run inside a tree's venv (from round 1) |
 | `test_validate.py` | The tests above |
