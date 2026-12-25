@@ -135,30 +135,86 @@ def test_the_timer_opens_the_portal_again_without_a_certification(lease, monkeyp
         admit.assert_called_once()
 
 
+NODE = {"node_sha": "x"}
+KEY = tailnet.tw.TailnetUnavailable("oauth_file_not_configured", "none")
+REFUSED = tailnet.tw.TailnetUnavailable("api_devices", "HTTP 403")
+
+
+@pytest.mark.parametrize("persistent", [True, False])
 @pytest.mark.parametrize(
-    "member, credential, asked",
+    "node, failure, asked",
     [
-        ({"guest_options": {"persistent": True}}, False, True),
-        ({"guest_options": {"persistent": False}, "guest_node": {"node_sha": "x"}}, False, True),
-        ({"guest_options": {"persistent": False, "enrollment_optional": True}}, True, True),
-        ({"guest_options": {"persistent": False, "enrollment_optional": True}}, False, False),
+        (NODE, KEY, True),  # It is in the tailnet, whatever became of the credential.
+        (None, None, True),
+        (None, KEY, False),
+        (None, REFUSED, False),
+        ({"marker": "armed"}, REFUSED, False),  # An enrollment that never came to a node.
     ],
 )
-def test_a_guest_is_asked_for_a_tailnet_or_its_router_opens_no_warp_session(monkeypatch, member, credential, asked):
-    def require_api():
-        if not credential:
-            raise tailnet.tw.TailnetUnavailable("oauth_file_not_configured", "none")
-
-    monkeypatch.setattr(tailnet, "workers", lambda *a: SimpleNamespace(require_api=require_api))
+def test_warp_opens_only_for_a_guest_that_is_or_can_be_in_a_tailnet(monkeypatch, persistent, node, failure, asked):
+    api = SimpleNamespace(tagged_devices=Mock(side_effect=failure, return_value=[]))
+    service = SimpleNamespace(require_api=lambda: api, config=SimpleNamespace(tag="tag:x"))
+    monkeypatch.setattr(tailnet, "workers", lambda *a: service)
+    member = {"guest_options": {"persistent": persistent}, **({"guest_node": node} if node else {})}
     assert tailnet.asked(None, member) is asked
+
+
+@pytest.mark.parametrize(
+    "wish, node, said",
+    [
+        ("yes", None, "no"),
+        ("yes", {"marker": "armed"}, "no"),
+        ("yes", NODE, None),
+        ("no", None, None),
+        ("no", NODE, "yes"),
+    ],
+)
+@pytest.mark.parametrize("new_router", [True, False])
+def test_warp_is_closed_when_the_guest_did_not_join(monkeypatch, wish, node, said, new_router):
+    member = {"ssh": {**LISTENER, "origin": "https://lease.chatgpt.site"}, "tailnet_wish": wish}
+    if node:
+        member["guest_node"] = node
+    observed = {**LISTENER, **({"pid": 11, "birth": "200"} if new_router else {})}
+    calls, portal, manager = [], Mock(), Mock()
+    monkeypatch.setattr(guest, "seen", lambda *a, **env: calls.append((a[3], env)) or observed)
+    monkeypatch.setattr(session, "start_portal", portal)
+    tailnet.settle(manager, HANDLE, {"compute": member})
+    assert calls == ([("up", {"DOT_BRIDGE_GUEST_TAILNET": said})] if said else [])
+    assert member["tailnet_wish"] == (said or wish)
+    assert portal.call_count == int(bool(said) and new_router)
+    if portal.call_count:
+        assert member["ssh"]["pid"] == 11 and member["ssh"]["origin"] == "https://lease.chatgpt.site"
+
+
+@pytest.mark.parametrize("outcome", ["unconfigured", "refused"])
+def test_an_admission_without_a_tailnet_ends_with_warp_closed(lease, monkeypatch, outcome):  # noqa: F811
+    """The real certification: the enrollment is skipped or refused, and then the router hears it."""
+    row = admitted_row(lease, admission="certifying", guest_options={"persistent": False, "enrollment_optional": True})
+    row["compute"].update(tailnet_wish="yes", ssh={**LISTENER, "origin": "https://lease.chatgpt.site"})
+    lease.m._store(HANDLE, row)
+    enroll = Mock(return_value="unconfigured", side_effect=None if outcome == "unconfigured" else REFUSED)
+    said = []
+    monkeypatch.setattr(tailnet, "enroll", enroll)
+    monkeypatch.setattr(guest, "seen", lambda *a, **env: said.append(env) or dict(LISTENER))
+    monkeypatch.setattr(admission, "owner_check", lambda *a: {"ok": True})
+    monkeypatch.setattr(admission, "certify", lambda *a: None)
+    monkeypatch.setattr(admission, "guest_checks", lambda *a, **k: {})
+    monkeypatch.setattr(admission, "remote", lambda *a, **k: "")
+    monkeypatch.setattr(admission.subprocess, "run", Mock())
+    admission.certification(lease.m, HANDLE, row)
+    assert said == [{"DOT_BRIDGE_GUEST_TAILNET": "no"}] and row["compute"]["tailnet_wish"] == "no"
 
 
 # --- in the kit --------------------------------------------------------------------------------------------------
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX files")
-@pytest.mark.parametrize("before, answer, again", [("no", "yes", True), ("yes", "yes", False), ("no", "no", False)])
-def test_a_guest_that_joins_later_gets_a_new_router_and_no_new_start(tmp_path, monkeypatch, before, answer, again):
+@pytest.mark.parametrize(
+    "before, answer, again", [("no", "yes", True), ("yes", "yes", False), ("no", "no", False), ("yes", "no", True)]
+)
+def test_a_guest_that_joins_or_declines_later_gets_a_new_router_and_no_new_start(
+    tmp_path, monkeypatch, before, answer, again
+):
     (tmp_path / "vm").mkdir(mode=0o700)
     (tmp_path / "vm/tailnet-asked").write_text(before)
     calls = []

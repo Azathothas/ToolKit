@@ -109,11 +109,11 @@ def tailnet_asked(folder):
 
 
 def ask_tailnet(folder, answer):
-    """Note the wish. A guest that was asked once stays asked. True: the router has to start again for it."""
+    """Note what the bridge says now: joined or about to join, or not. True: the router has to start again for it."""
     before = tailnet_asked(folder)
-    if not (folder / ASKED).exists() or (answer == "yes" and not before):
+    if not (folder / ASKED).exists() or before != (answer == "yes"):
         atomic_data(folder, ASKED, answer.encode())
-    return tailnet_asked(folder) and not before
+    return before != (answer == "yes")
 
 
 def route(argv, run, via="out", state=None, *, tailscale=False, previous=False, layered=False):

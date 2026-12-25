@@ -1021,8 +1021,8 @@ def chain(config, failed=None):
     return networks
 
 
-def newly_asked(root, action):
-    """The bridge says at each start whether this guest was asked to join a tailnet (podnet.ASKED)."""
+def tailnet_changed(root, action):
+    """The bridge says whether this guest is in a tailnet or about to join one (podnet.ASKED)."""
     answer = os.environ.get("DOT_BRIDGE_GUEST_TAILNET")
     if action != "up" or answer not in ("yes", "no"):
         return False
@@ -1032,7 +1032,7 @@ def newly_asked(root, action):
 
 def lifecycle(root, args):
     action = args.action
-    join = newly_asked(root, action)
+    changed = tailnet_changed(root, action)
     failed = None
     failures = []
     try:
@@ -1047,8 +1047,8 @@ def lifecycle(root, args):
                 check_settings(json.loads(saved.read_bytes()), args)
             result = call(root, "check")
             if result.get("state") != "idle":
-                # Its router runs without a WARP session until now.
-                return call(root, "router") if join and result.get("route") == "out" else result
+                # Its router has to open a WARP session, or to give up the one it has.
+                return call(root, "router") if changed and result.get("route") == "out" else result
             call(root, "kill")
     except GuestStopped:
         if action != "up":

@@ -16,7 +16,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -1330,7 +1330,7 @@ def certification(manager, worker, row):
         checks.update(guest_checks(manager, worker, row, available[0], observe_check=observed_check))
         if "guest_options" in member:
             from .compute_guest import KIT
-            from .compute_guest_tailnet import enroll
+            from .compute_guest_tailnet import enroll, settle
 
             verified_clients = []
 
@@ -1362,6 +1362,8 @@ def certification(manager, worker, row):
                 for name in ("node", "uv")
             }
             checks["guest_tailnet"] = observed_check(lambda: enroll(manager, worker, row, available[0]))
+            with suppress(*FAILURES):
+                settle(manager, worker, row)
             if (
                 checks["guest_tailnet"]["ok"]
                 and not routes["tailnet"]["ok"]

@@ -102,16 +102,15 @@ def test_the_pin_decides_between_the_two_route_files(tmp_path, build, asked):
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX files")
-def test_a_guest_that_was_asked_once_stays_asked(tmp_path):
+def test_the_router_follows_what_the_bridge_says_about_the_tailnet(tmp_path):
     assert podnet.tailnet_asked(tmp_path) is True  # A guest from before this file.
-    assert podnet.ask_tailnet(tmp_path, "yes") is False
-    other = tmp_path / "other"
-    other.mkdir()
-    assert podnet.ask_tailnet(other, "no") is False and podnet.tailnet_asked(other) is False
-    assert podnet.ask_tailnet(other, "no") is False
-    assert podnet.ask_tailnet(other, "yes") is True  # Joined later: the router has to start again.
-    assert podnet.ask_tailnet(other, "yes") is False and podnet.ask_tailnet(other, "no") is False
-    assert podnet.tailnet_asked(other) is True
+    steps = [("yes", False), ("yes", False), ("no", True), ("no", False), ("yes", True), ("yes", False), ("no", True)]
+    for answer, again in steps:
+        assert podnet.ask_tailnet(tmp_path, answer) is again
+        assert podnet.tailnet_asked(tmp_path) is (answer == "yes")
+    before = tmp_path / "before"
+    before.mkdir()
+    assert podnet.ask_tailnet(before, "no") is True  # Its router can hold a WARP session.
 
 
 @pytest.mark.parametrize("via,state", [("warp", None), ("out", None), ("tor", RUN / "s"), ("relay", RUN / "s")])

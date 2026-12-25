@@ -2043,7 +2043,8 @@ gets a WARP session for Tailscale's names and for connections to bare addresses,
 tailscaled then works in the guest, and a configured control relay is used only where that fails. If the session does
 not come up, the router starts without it.
 
-A guest that was not asked to join, with `--ephemeral-tailnet` and no
+The credential is tried first. If the guest does not join, because it is skipped or refused, its router starts again
+without the session. A guest that was not asked to join, with `--ephemeral-tailnet` and no
 credentials, opens no WARP session and registers no device. To join later, configure the credentials and run
 `compute up --resume HANDLE`: its router starts again with the session, and the guest goes on.
 

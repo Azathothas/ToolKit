@@ -504,7 +504,8 @@ def start_portal(manager, worker, row):
             *host_options,
             *relay_pin(),
         ]
-        response = execute(manager, row, argv, 30)
+        # A relay that hangs is replaced within this call, and that alone takes up to 25 s.
+        response = execute(manager, row, argv, 60)
         if legacy and response == "legacy-first-use":
             local(manager, worker, row)
             response = execute(manager, row, argv, 30, environment={"DBRELAY_FIRST_USE": token})

@@ -480,6 +480,7 @@ def setup(manager, worker, row, platform_key):
         member.pop("routes", None)
     member["uml_identity"] = {k: data[k] for k in ("name", "machine_id", "host_key")}
     member["ssh"] = listener
+    member["tailnet_wish"] = wish
     member["guest_engine"] = data.get("engine", "inproc")
     member["guest_net"] = data["network"]
     if end := guest_end(data.get("guest_end")):
