@@ -129,16 +129,16 @@ Describe 'Windows profile test cleanup' {
             $last = @($ast.EndBlock.Statements | Where-Object { $_.Extent.Text -match '^(if \(\$Live\) \{ Stop-ProfileApp|\$leftover = )' })
             $last.Count | Should Be 2
             $exe = @{ cg = 'ChatGPT.exe'; cc = 'Claude.exe'; ag = 'Antigravity.exe' }[$tool]
-            $Live = $true
+            $script:Live = $true
             $script:RunRoot = 'C:\run\r1'
             $apps = [Collections.Generic.List[object]]::new()
             foreach ($dir in 'C:\run\r1\live-case\t-a', 'C:\run\r12\t-a', 'C:\else\t-a') {
                 $apps.Add([pscustomobject]@{ ProcessId = $apps.Count + 1; ParentProcessId = 0; Name = $exe
                         CreationDate = [datetime]::Now; CommandLine = "$exe --user-data-dir=$dir" })
             }
-            function Get-CimInstance { $apps.ToArray() }
+            Mock Get-CimInstance { $apps.ToArray() }
             function Stop-SnapshotProcess {}
-            function Start-Sleep {}
+            Mock Start-Sleep {}
             . ([scriptblock]::Create($last[1].Extent.Text))
             $leftover | Should Be 1
             function Stop-SnapshotProcess($Row) { [void]$apps.Remove($Row) }
@@ -156,7 +156,7 @@ Describe 'Windows profile test cleanup' {
             . (Join-Path $PSScriptRoot '../../common/process-tree.ps1')
             . ([scriptblock]::Create($def.Extent.Text))
             $exe = @{ cg = 'ChatGPT.exe'; cc = 'Claude.exe'; ag = 'Antigravity.exe' }[$tool]
-            function Get-CimInstance {
+            Mock Get-CimInstance {
                 foreach ($n in 1, 2) {
                     [pscustomobject]@{ ProcessId = $n; ParentProcessId = 0; Name = $exe; CreationDate = [datetime]::Now
                         CommandLine = "$exe --user-data-dir=C:\run\t-a$(if ($n -eq 2) { '2' })" }
