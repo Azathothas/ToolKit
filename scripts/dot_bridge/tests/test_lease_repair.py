@@ -1154,7 +1154,7 @@ def test_a_failed_login_says_why_and_whether_to_try_again(live, monkeypatch, cap
     monkeypatch.setattr(cli, "resolve_profile", lambda **kwargs: SimpleNamespace(codex_home=live.m.home))
     for verb, name in (("proxy", "proxy"), ("known-host", "known_host")):
         monkeypatch.setattr(session, name, Mock(side_effect=error))
-        assert cli.main(["--codex-home", str(live.m.home), "compute", verb, HANDLE + ".dbr"]) in (1, 255)
+        assert cli.main(["--codex-home", str(live.m.home), "compute", verb, HANDLE + ".dbr"]) == (75 if again else 77)
         captured = capsys.readouterr()
         assert not captured.out and captured.err.count("\n") == 1
         assert captured.err.startswith(f"dot_bridge compute {verb}: {code}: ") and text in captured.err

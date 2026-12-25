@@ -1941,6 +1941,11 @@ must wait, such as `compute down`, names the holder and since when. `compute up 
 shows its steps. On an admitted lease it returns at once. A failed `compute proxy`, `known-host` or `ssh` prints one
 line on stderr with a reason code. The proxy repeats the portal handshake through a short failure. Bridge limit
 (fixed): 60 s, within its setup budget. Nothing reaches the SSH stream before that decision.
+Any program can use `dot_bridge compute proxy NAME` as its connection. Its stdin and stdout carry the SSH bytes and
+nothing else. It ends with 0, or with the reason as the last line of stderr and one of these codes:
+75, try again soon. 77, the account, the portal or the machine refused, for example a replaced machine.
+78, the name, the profile or this PC is wrong. After 77 and 78 another try fails too, until somebody changes something.
+A connection that is lost later also ends with 75.
 Forward ports with `dot_bridge compute ssh HANDLE -L 8080:127.0.0.1:80`, also `-R`, `-D` and `-N`. With the
 generated stanza, stock ssh takes the same options.
 A guest busy with heavy disk or CPU work can answer its checks late. Status then reports `degraded` with the

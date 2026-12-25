@@ -612,8 +612,14 @@ def http_status(exc):
     return status if type(status) is int else None
 
 
-def failure_line(verb, exc, home=None, host=None):
-    """One line for stderr: a reason code, what happened, and whether another try can help."""
+# How `compute proxy` and `compute known-host` end, for a client that keeps its connection (README, "Connections").
+RETRY, REFUSED, UNUSABLE = 75, 77, 78
+# Nothing on this PC or in the command can work until somebody changes it. Every other refusal is about the lease.
+LOCAL_REASONS = {"local_io", "invalid_input", "lease_from_other_build", "profile_unavailable", NO_ACTIVE_RECORD}
+
+
+def failure(exc):
+    """(reason code, what happened, the exit code) of a connection that did not come about."""
     from .compute_admission import LeaseRowChanged
     from .compute_errors import Outcome, classify_failure, stderr_detail
 
@@ -632,7 +638,13 @@ def failure_line(verb, exc, home=None, host=None):
         or isinstance(exc, LeaseRowChanged)
         or code in ("invalid_registry", "lease_busy", "lease_restarted")
     )
-    if transient:
+    return code, what, RETRY if transient else UNUSABLE if code in LOCAL_REASONS else REFUSED
+
+
+def failure_line(verb, exc, home=None, host=None):
+    """One line for stderr: a reason code, what happened, and whether another try can help."""
+    code, what, ending = failure(exc)
+    if ending == RETRY:
         advice = "Try again."
     else:
         from .install_mcp import launcher_command
@@ -645,6 +657,32 @@ def failure_line(verb, exc, home=None, host=None):
                 [launcher_command(), "--codex-home", str(home.resolve()), "compute", action, name]
             )
     return f"dot_bridge compute {verb}: {code}: {' '.join(what.split())} {advice}"
+
+
+def helper(verb, manager, host, body):
+    """Run an OpenSSH helper. Its stdout is not ours, so a failure is the last line of stderr and the exit code."""
+    import sys
+
+    try:
+        return body()
+    except Exception as exc:
+        sys.stderr.write(failure_line(verb, exc, manager.home, host) + "\n")
+        return failure(exc)[2]
+
+
+def run_proxy(manager, host, route="portal", *, host_plane=False):
+    options = {"host_plane": True} if host_plane else {}
+    return helper("proxy", manager, host, lambda: proxy(manager, host, route, **options))
+
+
+def run_known_host(manager, host):
+    import sys
+
+    def body():
+        sys.stdout.write(known_host(manager, host) + "\n")
+        return 0
+
+    return helper("known-host", manager, host, body)
 
 
 def open_portal(connect_once, deadline):
@@ -727,7 +765,13 @@ def proxy(manager, host, route="portal", *, host_plane=False):
                 evidence.commit_read(manager, worker, row)
         raise
     with warnings:
-        compute_transport.pump(ws, *compute_transport.stdio())
+        lost = compute_transport.pump(ws, *compute_transport.stdio())
+    if not lost:
+        return 0
+    import sys
+
+    print(f"dot_bridge compute proxy: connection_lost: {lost}. Try again.", file=sys.stderr)
+    return RETRY
 
 
 def known_host(manager, host):
