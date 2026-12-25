@@ -4797,6 +4797,25 @@ class AgentTeam:
 
         row["_substitute"] = substitute
         row["_checkpoint"] = checkpoint
+        if dots and row["turn"] > 1 and not recover and row.get("omitted_models"):
+            # The receipt names the model that this turn runs on, so choose it now and not at dispatch.
+            row["_kind"] = kind or "send"
+            refused = model_health.refused_models(self.root.parent.parent)
+            chosen = []
+            try:
+                for helper in sorted(targets):
+                    if (selected := helper_settings(row, helper)["model"]) in refused:
+                        chosen.append(substitute(helper, selected, None))
+            except (BridgeError, OSError):
+                pass  # The turn meets the same refusal, and its result reports it.
+            if any(chosen):
+                saved = self._load(self._path(name))
+                row.update({k: saved[k] for k in ("substitutions", "generation_substitutions", "windows")})
+                receipt = saved.get("send_receipts", {}).get(reserved)
+                if receipt and "settings" in receipt:
+                    member = only[0] if only and len(only) == 1 else None
+                    receipt.update(self._queued_selection(saved, row["turn"], member))
+                    self._save(saved)
 
         def remember(tid, helper=None):
             with self.lock:

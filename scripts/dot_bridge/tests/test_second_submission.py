@@ -19,7 +19,7 @@ from test_fix_f import finish_batch, server, tool
 from test_qa_blind_fixes import make_bundle
 from test_worker_plane import FakeAsb, done, notif
 
-from dot_bridge import dots_workers, model_health
+from dot_bridge import dot_limits, dots_workers, model_health
 from dot_bridge.agent_spec import DEFAULT_MODEL
 from dot_bridge.analytics import AnalyticsLedger
 
@@ -175,6 +175,12 @@ def test_a_follow_up_ends_with_the_refusal_while_the_turn_stays_open(team, monke
     finish_batch(d, "job", 2)
     result = tool(d, "result", name="job", turn=2)["structuredContent"]
     assert result["error_code"] == "model_unavailable" and models(asb) == [DEFAULT_MODEL, DEFAULT_MODEL]
+    # The next message goes to the model that its receipt names.
+    service.closing = 0
+    receipt = call(d, "send", name="job", message="once more")
+    finish_batch(d, "job", 3)
+    ran = call(d, "result", name="job", turn=3)
+    assert receipt["model"] == receipt["effective_model"] == ran["effective_model"] == models(asb)[-1] == SECOND
 
 
 def test_a_refusal_for_another_model_is_never_stored(team):
@@ -193,3 +199,18 @@ def test_a_refusal_for_another_model_is_never_stored(team):
     call(d, "spawn", name="own", prompt="work", model=SECOND)
     finish_batch(d, "own")
     assert refused(home) == {SECOND}
+
+
+def test_a_follow_up_runs_on_the_model_of_its_receipt(team):
+    d, asb, home = team
+    call(d, "spawn", name="job", prompt="work")
+    finish_batch(d, "job")
+    key = dot_limits.scope(home)
+    model_health.observe(home, key, DEFAULT_MODEL, accepted=False)
+    receipt = call(d, "send", name="job", message="again", request_key="two")
+    finish_batch(d, "job", 2)
+    ran = call(d, "result", name="job", turn=2)
+    assert receipt["model"] == receipt["effective_model"] == ran["effective_model"] == models(asb)[-1] == SECOND
+    assert receipt["requested_model"] == ran["requested_model"] == DEFAULT_MODEL
+    again = call(d, "send", name="job", message="again", request_key="two")
+    assert again["replayed"] and again["turn"] == 2
