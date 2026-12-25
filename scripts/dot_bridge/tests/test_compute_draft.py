@@ -2,6 +2,7 @@
 
 import base64
 import hashlib
+import importlib
 import json
 from contextlib import nullcontext
 from copy import deepcopy
@@ -21,6 +22,10 @@ from dot_bridge.cloud_worker_env import ConfigService
 from dot_bridge.errors import BridgeError
 
 HANDLE = "env-" + "a" * 32
+# `lease` replaces compute_root. A module that is imported for the first time meanwhile would keep the replacement, and
+# later tests of other files would fail.
+for name in ("owned_compute", "worker_plane"):
+    importlib.import_module("dot_bridge." + name)
 
 
 @pytest.fixture
