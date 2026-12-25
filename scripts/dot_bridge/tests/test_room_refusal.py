@@ -255,6 +255,23 @@ def test_a_failed_read_does_not_hide_a_pushed_refusal(tmp_path, path, status, st
     assert _call(tmp_path, path, room, sock) == DAILY
 
 
+@pytest.mark.parametrize("event", [ws.EV_MESSAGE_ADD, ws.EV_HEARTBEAT])
+def test_a_failed_read_does_not_hide_a_refusal_pushed_to_the_coordinator(tmp_path, event):
+    room = FakeRoom(tmp_path)
+    post = room.add("u-me", "sent")["id"]
+    room.read_all_after = Mock(side_effect=[[], *[BackendError("history unavailable", status_code=502)] * 50])
+    sock = SimpleNamespace(stream_events=lambda **_: iter(_events(_push(post, DAILY, event=event))))
+    assert _coordinate(room, sock, post) == DAILY
+
+
+def test_a_failed_read_still_fails_the_coordinator_without_a_refusal(tmp_path):
+    room = FakeRoom(tmp_path)
+    post = room.add("u-me", "sent")["id"]
+    room.read_all_after = Mock(side_effect=[[], *[BackendError("history unavailable", status_code=502)] * 50])
+    sock = SimpleNamespace(stream_events=lambda **_: iter(_events(_push(post, THROUGHPUT), _push("other", DAILY))))
+    assert _coordinate(room, sock, post) == "backend_error"
+
+
 def test_a_seen_refusal_ends_the_turn_before_a_later_read_can_fail(tmp_path):
     room, sock = FakeRoom(tmp_path), ScriptedWs()
     sock.ready()

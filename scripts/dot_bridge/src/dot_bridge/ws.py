@@ -713,7 +713,13 @@ def wait_for_dot_reply(
         options = {} if probe else {"deadline": deadline}
         if reply_root_message_id is not None:
             options["reply_root_message_id"] = reply_root_message_id
-        raw_items = backend.read_all_after(room_id, after, **options)
+        try:
+            raw_items = backend.read_all_after(room_id, after, **options)
+        except Exception:
+            # A failed read does not hide a refusal that the stream already delivered.
+            if refusal_ends and evidence.refused:
+                return True, current
+            raise
         raw_items = evidence.select(
             raw_items,
             lambda m: is_from_dot(m, author_map, dot_name),
