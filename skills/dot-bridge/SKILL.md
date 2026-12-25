@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close Dot workers or opt-in Codex workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=35c44d795f639fa8047be8bddaab2f1a5814a757f5b93a6724f65bcb2ff922d8 -->
+<!-- bridge-sha256: PinnedSha256=e05cc1c6950a018b3a34114cc1d5bfd844dd9a5c3ae90bdd8f1bfda8d54348c7 -->
 
 # dot-bridge
 
@@ -11,15 +11,15 @@ Use dot-bridge for agent_spawn. Choose dot-bridge-operator for gateways. Choose 
 
 Before delegation, check tools/list and agent_capabilities if available. Verify profile, credits and file roots. Check the confirmed route, fallback, model and effort. Run operator commands on the gateway host. A Dot worker with a container uses its shell.
 
-Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.18#subdirectory=scripts/dot_bridge"`. Preview the upgrade and repairs with `dot_bridge update --dry-run`. Run `dot_bridge update` to upgrade and repair managed profiles. This includes Codex and Claude profiles. Forwarding PATH wrappers identify their launcher with `version --json`.
+Install the release with `uv tool install --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.19#subdirectory=scripts/dot_bridge"`. Preview the upgrade and repairs with `dot_bridge update --dry-run`. Run `dot_bridge update` to upgrade and repair managed profiles. This includes Codex and Claude profiles. Forwarding PATH wrappers identify their launcher with `version --json`.
 
-Older Windows installs upgrade with the release's `install.ps1 -Ref dot-bridge-v0.1.18`. For a checkout, start at the ToolKit root. Run `uv tool install --python 3.13 ./scripts/dot_bridge`.
+Older Windows installs upgrade with the release's `install.ps1 -Ref dot-bridge-v0.1.19`. For a checkout, start at the ToolKit root. Run `uv tool install --python 3.13 ./scripts/dot_bridge`.
 
 Upgrading from 0.1.15? Run `dot_bridge update` again for profile repairs. Register older custom Claude profiles again with `install-mcp`.
 
 On Windows, stop gateways and close Codex and Claude Code first. Close the programs named by a deferred update. Rerun it. `dot_bridge version --json` reports any mixed launchers during rollback.
 
-Failed forced installs can report `ModuleNotFoundError` or `Connection closed`. Close clients. Reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.18#subdirectory=scripts/dot_bridge"`.
+Failed forced installs can report `ModuleNotFoundError` or `Connection closed`. Close clients. Reinstall with `uv tool install --force --python 3.13 "git+https://github.com/Azathothas/ToolKit@dot-bridge-v0.1.19#subdirectory=scripts/dot_bridge"`.
 
 Put the directory from `uv tool dir --bin` first on PATH. Check `dot_bridge version`. Run `dot_bridge post-install --dry-run` for each CLI home. Review the plan. Run `dot_bridge post-install`. Restart running gateways and affected clients.
 
@@ -348,7 +348,7 @@ agent_list()
 | Machine | Check `cw-session-start --status` on the named worker. The base runs as `agent` without sudo. Use `uv` or install packages in a virtual environment. |
 | Configuration | The operator's cloud worker provides `cw-session-start`, `rootbox`, `/workspace/AGENTS.md` and skills in `~/.agents/skills`. Check `settings.confirmed.*.environment_config`. Check `source` and `fallback`. An unavailable explicit selection blocks admission. |
 | Direct commands | If the fork is busy, try `dot_bridge env start --draft` on the operator host. Check the returned handle and stop it with `dot_bridge env stop --worker HANDLE`. |
-| First turn | Allow 50 to 201 s for provisioning. Stale content can block admission. Run `dot_bridge cloudenv update`. Run `dot_bridge cloudenv verify` before retrying. |
+| First turn | Allow 50 to 201 s for provisioning. A setup of an unknown version blocks admission. Run `dot_bridge cloudenv update`. Run `dot_bridge cloudenv verify` before retrying. |
 | Writes | With `allow_writes=false`, the whole file system stays read-only, including `/workspace`, `/tmp` and `~`. Use `allow_writes=true` for builds. Check `environment_config.thread_sandbox` for `workspace_write` or a refusal. |
 | Lost writes | If `/workspace` becomes read-only, the worker ends with `WRITE_ACCESS_LOST`. Check `write_access_lost`. Close the worker. Spawn again. |
 | Network | On by default through the proxy. `network=false` uses the offline configuration with networking disabled and a blank installer by default. Overrides can add setup and skills. The server creates it on first use and refuses to run if verification fails. The bridge verifies the disabled network policy at fork time. Check the guest environment for inherited variables. Keep credentials private. File transfers use the platform control service. The bridge does not independently measure egress on each run. `connecting` means the container is still starting. |
