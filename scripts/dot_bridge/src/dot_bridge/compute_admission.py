@@ -1001,6 +1001,7 @@ def lease_busy(cause=None):
 # What the timer, a checkpoint and other sessions store while a session decides. None of it concerns that decision.
 PARALLEL = (
     "timer",
+    "machine",
     "checkpoint",
     "copy_progress",
     "proof",

@@ -27,6 +27,11 @@ def _profiles():
         return None
 
 
+def account_name(home):
+    """The name that the user gave the profile of these leases, which stands for its account."""
+    return (_profiles() or {}).get(home) or "current"
+
+
 def unknown_holder():
     return dict(handle=None, profile=None, kind="unverified")
 

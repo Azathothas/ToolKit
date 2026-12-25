@@ -1,0 +1,189 @@
+"""`compute ls` and status tell the size, disk, processes, kernel and restarts of a machine without a login."""
+
+import json
+import subprocess
+import sys
+import time
+from unittest.mock import Mock
+
+import pytest
+from test_compute_draft import HANDLE, lease  # noqa: F401
+from test_lease_locks import live  # noqa: F401
+from test_lease_repair import machine  # noqa: F401
+
+from dot_bridge import cli, compute_guest, mcp_compute, owned_compute
+from dot_bridge import compute_lifecycle as lifecycle
+from dot_bridge import compute_session as session
+from dot_bridge.errors import BridgeError
+
+GIB, GB = 2**30, 10**9
+SEEN = dict(
+    cpus=8,
+    memory_bytes=32 * GIB,
+    disk_bytes=100 * GB,
+    disk_used_bytes=50 * GB,
+    disk_free_bytes=50 * GB,
+    processes=120,
+    process_limit=4_194_304,
+    kernel="6.12.8",
+    portal=True,
+)
+
+
+def watched(m, monkeypatch, **change):
+    """The machine answers the one command of the timer's observation."""
+    calls = []
+
+    def execute(env, argv, **options):
+        calls.append(argv)
+        return {"exit_code": 0, "stdout": json.dumps({**SEEN, **change})}
+
+    monkeypatch.setattr(m.service, "execute", Mock(side_effect=execute))
+    return calls
+
+
+def listing(m, backend=None):
+    report = owned_compute.inventory(m.home, backend, m.asb, offline=True)
+    return report, next(r for r in report["resources"] if r["kind"] == "lease")
+
+
+def test_the_visit_of_the_timer_observes_the_machine_and_ls_asks_nobody(machine, monkeypatch):  # noqa: F811
+    calls = watched(machine.m, monkeypatch)
+    assert not machine.visit() and len(calls) == 1
+    for name in ("execute", "status"):
+        monkeypatch.setattr(machine.m.service, name, Mock(side_effect=AssertionError("ls asked the machine")))
+    _, row = listing(machine.m)
+    seen = row["compute"]["machine"]
+    assert (seen["size"], seen["disk_used_percent"], seen["kernel"]) == ("8v32g100d", 50, "6.12.8")
+    assert (seen["process_limit"], seen["process_percent"]) == (32_000, 0) and seen["observed_seconds_ago"] < 60
+    assert row["compute"]["age_seconds"] < 60 and row["compute"]["expires_at"] and row["compute"]["lifetime"]
+    assert row["compute"]["condition"] == "running" and row["account"] == "current"
+    assert "warning" not in row["compute"]
+
+
+def test_the_observation_has_its_own_pace_and_never_fails_a_visit(machine, monkeypatch):  # noqa: F811
+    calls = watched(machine.m, monkeypatch)
+    for _ in range(3):
+        machine.visit()
+    assert len(calls) == 1
+    before = machine.compute()["machine"]
+    row = machine.m.record(HANDLE)
+    row["compute"]["machine"]["at"] -= 1000
+    machine.m._store(HANDLE, row)
+    for broken in (Mock(side_effect=BridgeError("offline", code="cloud_env_offline")), Mock(return_value={})):
+        monkeypatch.setattr(machine.m.service, "execute", broken)
+        assert not machine.visit() and broken.called
+    assert machine.compute()["machine"]["kernel"] == before["kernel"]
+    out, code = lifecycle.command(machine.m, "status", HANDLE)
+    assert code == 0 and out["machine"]["observed_seconds_ago"] >= 1000
+
+
+def test_the_gateways_short_check_does_not_observe(machine, monkeypatch):  # noqa: F811
+    from dot_bridge.upstream import request_deadline
+
+    calls = watched(machine.m, monkeypatch)
+    with request_deadline(time.monotonic() + 10):
+        machine.visit()
+    assert not calls
+
+
+@pytest.mark.parametrize(
+    "change,words",
+    [
+        (dict(disk_used_bytes=91 * GB, disk_free_bytes=9 * GB), "The disk is 91 percent full"),
+        (dict(processes=19_200), "19200 of about 32000 processes exist"),
+        (dict(disk_used_bytes=90 * GB, disk_free_bytes=10 * GB, processes=19_100), None),
+    ],
+)
+def test_warnings_start_above_90_percent_disk_and_at_60_percent_processes(machine, monkeypatch, change, words):  # noqa: F811
+    watched(machine.m, monkeypatch, **change)
+    machine.visit()
+    warning = listing(machine.m)[1]["compute"].get("warning")
+    assert (words in warning) if words else warning is None
+
+
+def test_status_of_a_plain_machine_warns_once_about_processes(machine, monkeypatch):  # noqa: F811
+    watched(machine.m, monkeypatch, processes=20_000, disk_used_bytes=95 * GB, disk_free_bytes=5 * GB)
+    machine.visit()
+    monkeypatch.setattr(session, "shell", lambda *a: json.dumps({"count": 21_000, "zombies": 0, "reaped": True}))
+    out, _ = lifecycle.command(machine.m, "status", HANDLE)
+    assert "21000 of about 32000" in out["warning"] and "20000 of" not in out["warning"]
+    assert "disk is 95 percent full" in out["warning"]
+
+
+def test_a_guest_is_observed_inside_with_the_limit_of_its_kernel(live, monkeypatch):  # noqa: F811
+    from dot_bridge import compute_machine
+
+    row = live.m.record(HANDLE)
+    row["compute"]["guest_options"] = {}
+    live.m._store(HANDLE, row)
+    reply = {"exit_code": 0, "stdout": json.dumps({**SEEN, "process_limit": 32_768, "processes": 20_000})}
+    direct = Mock(return_value=reply)
+    monkeypatch.setattr(compute_guest, "direct", direct)
+    compute_machine.observe(live.m, HANDLE, row)
+    assert direct.call_args.args[2][0] == "/usr/bin/python3" and not live.m.service.execute.called
+    out = listing(live.m)[1]["compute"]
+    assert out["machine"]["process_limit"] == 32_768 and "20000 of about 32768" in out["warning"]
+
+
+def test_a_dead_relay_of_a_plain_machine_starts_again_without_a_command(machine, monkeypatch):  # noqa: F811
+    started = Mock()
+    monkeypatch.setattr(session, "start_portal", started)
+    watched(machine.m, monkeypatch, portal=False)
+    machine.visit()
+    assert started.call_count == 1 and machine.compute()["machine"]["cpus"] == 8
+
+
+def test_a_restart_is_told_in_one_sentence_with_its_time(machine, monkeypatch):  # noqa: F811
+    watched(machine.m, monkeypatch)
+    machine.restart("boot-2")
+    lifecycle.command(machine.m, "status", HANDLE)
+    pending = listing(machine.m)[1]["compute"]
+    assert pending["condition"] == "repairing" and pending["restarted"]["count"] == 1
+    machine.visit()
+    out, code = lifecycle.command(machine.m, "status", HANDLE)
+    text = out["restarted"]["detail"]
+    assert code == 0 and out["restarted"]["at"] in text and text.count(".") <= 3, text
+    assert "/dev/shm are gone; its files, its SSH key and the lease are unchanged" in text
+    assert listing(machine.m)[1]["compute"]["restarted"]["detail"] == text
+    row = machine.m.record(HANDLE)
+    row["compute"]["guest_options"] = {}
+    assert (
+        "all its sessions and programs ended"
+        in lifecycle.projection(machine.m.home, HANDLE, row)["restarted"]["detail"]
+    )
+
+
+def test_ls_is_a_table_for_a_person_and_json_for_a_program(machine, monkeypatch, capsys):  # noqa: F811
+    watched(machine.m, monkeypatch, disk_used_bytes=95 * GB, disk_free_bytes=5 * GB)
+    row = machine.m.record(HANDLE)
+    row["compute"].update(alias="dev", keep={"until": None, "set_at": time.time()})
+    machine.m._store(HANDLE, row)
+    machine.visit()
+    argv = ["--codex-home", str(machine.m.home), "compute", "ls", "--offline"]
+    cli.main(argv)
+    assert json.loads(capsys.readouterr().out)["resources"]
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True, raising=False)
+    cli.main(argv)
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].split() == ["NAME", "STATE", "SIZE", "DISK", "PROCS", "AGE", "ENDS", "KERNEL", "ACCOUNT"]
+    assert lines[1].split()[:5] == ["dev", "running", "8v32g100d", "95%", "0%"] and "kept until turned off" in lines[1]
+    assert "6.12.8" in lines[1] and any(line.startswith("dev: The disk is 95 percent full") for line in lines)
+    cli.main([*argv, "--json"])
+    assert json.loads(capsys.readouterr().out)["resources"]
+
+
+def test_http_clients_see_the_machine_of_their_lease(machine, monkeypatch):  # noqa: F811
+    watched(machine.m, monkeypatch)
+    machine.visit()
+    out = mcp_compute.compact(listing(machine.m)[1]["compute"], 0, http=True)
+    assert out["machine"]["size"] == "8v32g100d" and out["age_seconds"] >= 0
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux /proc")
+def test_the_program_runs_on_linux():
+    from dot_bridge.compute_machine import NUMBERS, OBSERVE
+
+    seen = json.loads(subprocess.check_output([sys.executable, "-IB", "-c", OBSERVE], text=True))
+    assert all(isinstance(seen[name], int) and seen[name] > 0 for name in NUMBERS) and seen["kernel"]
+    assert isinstance(seen["portal"], bool)

@@ -97,6 +97,10 @@ HTTP_FIELDS = (
     "remaining_seconds",
     "lifetime",
     "kept_until",
+    "age_seconds",
+    "condition",
+    "machine",
+    "restarted",
     "short_grant",
     "retry_after_s",
     "timer",
@@ -113,6 +117,20 @@ HTTP_NESTED = {
     "checkpoint": ("sha256", "bytes", "files", "copied_at"),
     "retirement": ("phase", "lease_absent"),
     "guest_end": ("at", "lived_s", "cause", "console", "evidence"),
+    "machine": (
+        "size",
+        "cpus",
+        "memory_bytes",
+        "disk_bytes",
+        "disk_used_percent",
+        "processes",
+        "process_limit",
+        "process_percent",
+        "kernel",
+        "observed_at",
+        "observed_seconds_ago",
+    ),
+    "restarted": ("at", "count", "detail"),
 }
 HTTP_ROW_FIELDS = ("kind", "name", "state", "mode")
 HTTP_HISTORY_FIELDS = (

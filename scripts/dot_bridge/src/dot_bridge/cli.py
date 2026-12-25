@@ -3361,6 +3361,7 @@ def main(argv: list[str] | None = None) -> int:
                     _emit(report, as_json=args.as_json)
                 return code
             if args.command == "compute" or (args.command == "cloudenv" and args.cloudenv_verb == "list"):
+                from .compute_machine import table, wants_table
                 from .owned_compute import inventory
 
                 report = inventory(
@@ -3370,7 +3371,9 @@ def main(argv: list[str] | None = None) -> int:
                     offline=getattr(args, "offline", False),
                     configurations_only=args.command == "cloudenv",
                 )
-                _emit(report, as_json=args.as_json)
+                _emit(
+                    table(report) if args.command == "compute" and wants_table(args) else report, as_json=args.as_json
+                )
                 return int(bool(report["errors"]))
             if args.command == "contract":
                 from .contract import run_checks

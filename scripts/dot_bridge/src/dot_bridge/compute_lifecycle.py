@@ -14,6 +14,7 @@ from pathlib import Path
 
 from filelock import Timeout
 
+from . import compute_machine
 from .compute_draft import (
     check_row,
     field,
@@ -55,6 +56,7 @@ def result(home, worker=None, *, state="observed", reason="lease_observed"):
         "profile": str(home.resolve()),
         "handle": worker,
         "name": None,
+        "condition": None,
         "class": None,
         "backend": None,
         "route_requested": None,
@@ -70,6 +72,11 @@ def result(home, worker=None, *, state="observed", reason="lease_observed"):
         "expires_at": None,
         "remaining_seconds": None,
         "short_grant": None,
+        "lifetime": None,
+        "kept_until": None,
+        "age_seconds": None,
+        "machine": None,
+        "restarted": None,
         "timer": None,
         "checkpoint": None,
         "worker": None,
@@ -705,6 +712,8 @@ def maintain(manager, worker, row, *, now=None):
         member["timer"] = dict(last_tick=now, next_due=min(deadline, now + RECHECK_S))
         manager._store(worker, row)
         return False
+    if member.get("admission") == "admitted":
+        compute_machine.observe(manager, worker, row)
     if due <= now and (previous < deadline - checkpoint_margin(row) or previous + 300 <= now):
         try:
             step("copying the declared outputs")
@@ -808,7 +817,7 @@ def projection(home, worker, row):
     from .slot_holders import lease_holds_slot
 
     out = result(home, worker)
-    out["name"] = alias_of(row["compute"])
+    out.update(name=alias_of(row["compute"]), condition=compute_machine.condition(row))
     if row["compute"].get("reservation") and lease_holds_slot(home, worker, row):
         out["holder"] = slot_holder(home, worker, "draft")
     out.update({"class": "dot_draft", "backend": "cloud", "observed_at": utc(time.time())})
@@ -835,8 +844,12 @@ def projection(home, worker, row):
             out["kept_until"] = "until turned off" if until == FOREVER else clock_text(until)
         if warning := expiry_warning(row, deadline, now):
             out["warning"] = warning
-    if restarted := member.get("restarted"):
-        out["restarted"] = {"at": utc(restarted["at"]), "count": restarted["count"]}
+    now = time.time()
+    if isinstance(row.get("create_at"), (int, float)):
+        out["age_seconds"] = max(0, int(now - row["create_at"]))
+    out.update(machine=compute_machine.report(member, now), restarted=compute_machine.restarts(member))
+    if found := compute_machine.warnings(out["machine"]):
+        out["warning"] = " ".join(filter(None, (out.get("warning"), *found)))
     if work := holder(home / ".dot_bridge" / "env" / (worker + ".lock")):
         out["work"] = {**work, "since": utc(work["since"])}
     out["checkpoint"] = member.get("checkpoint")

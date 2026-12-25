@@ -61,6 +61,10 @@ def observe_processes(manager, row, out):
     except Exception:
         out["processes"] = {"reason": "process_count_unavailable", "limit": PROCESS_LIMIT}
         return
+    from .compute_machine import PROCESSES_HIGH
+
+    # This count is newer than the one that the timer stored.
+    out["warning"] = PROCESSES_HIGH.sub("", out.get("warning") or "").strip() or None
     percent = 100 * count // PROCESS_LIMIT
     out["processes"] = {"count": count, "zombies": zombies, "limit": PROCESS_LIMIT, "percent": percent}
     if seen.get("reaped") is False:

@@ -980,7 +980,7 @@ def test_the_timer_renews_a_kept_lease_even_beside_a_repair(running):
     assert m.record(HANDLE)["compute"]["grant"] == 31_600
     assert not lifecycle.renew(m, HANDLE)  # six hours are left
     out, code = lifecycle.keep(m, HANDLE, off=True)
-    assert out["reason"] == "keep_off" and "kept_until" not in out and out["lifetime"] == "expires in 6 h 0 min"
+    assert out["reason"] == "keep_off" and out["kept_until"] is None and out["lifetime"] == "expires in 6 h 0 min"
     running.now[0] = 31_000
     assert not lifecycle.renew(m, HANDLE) and m.asb.unary.call_count == 2
 
