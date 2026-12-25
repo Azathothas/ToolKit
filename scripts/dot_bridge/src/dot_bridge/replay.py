@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 import re
+import shlex
 import socket
 import ssl
 import threading
@@ -658,8 +659,8 @@ class Receipt:
             for key in ("rebuilt", "safe", *_CLOCK_FIELDS):
                 if key in self.data:
                     data.setdefault(key, self.data[key])
-            if self.pooled or self.data.get("pooled"):
-                data.setdefault("pooled", True)
+            if pooled := self.pooled or self.data.get("pooled"):
+                data.setdefault("pooled", pooled)
             if self.safe:
                 data.setdefault("safe", True)
             if self.attempt_id:
@@ -698,6 +699,12 @@ class Receipt:
         # Backoff changes are not new submissions. All admission evidence remains versioned.
         stable = {k: v for k, v in self.data.items() if k not in (*_CLOCK_FIELDS, "reconcile_at", "identity_scan")}
         return self.path.stem[:12] + "-" + _digest(stable)[:16]
+
+    def command(self):
+        """The way out for an operator. The receipt of a pooled request is in the home of its member."""
+        member = self.pooled or self.data.get("pooled")
+        profile = f"--profile {shlex.quote(member)} " if isinstance(member, str) else ""
+        return f"dot_bridge {profile}replay resolve {self.reference()}"
 
     def age(self):
         created = self.data.get("created_at") or self.data.get("first_seen") or self.path.stat().st_mtime
@@ -775,7 +782,7 @@ class Receipt:
         if "outage_started" in self.data and self.outage_seconds() >= MAX_OUTAGE_S:
             if time.time() >= self.data.get("blocked_until", 0):
                 self.save(**(self.data | {"blocked_until": time.time() + RECHECK_S}))
-            action = f"dot_bridge replay resolve {self.reference()}"
+            action = self.command()
             return BridgeError(
                 f"Outage recovery expired. Check the original result, then run {action}.",
                 code="conversation_conflict",
@@ -804,13 +811,13 @@ class Receipt:
         exc = BridgeError(
             f"{stage} outcome unknown. Retry the same request after {delay} seconds.",
             code="upstream_unavailable",
-            details={"reconcile_after": delay, "operator_action": f"dot_bridge replay resolve {self.reference()}"},
+            details={"reconcile_after": delay, "operator_action": self.command()},
         )
         exc.retry_after = delay
         return exc
 
     def prior_error(self, cause):
-        action = f"dot_bridge replay resolve {self.reference()}"
+        action = self.command()
         error = BridgeError(
             f"Prior request ({self.age()} seconds old) {cause}. Check the result and run {action}.",
             code="upstream_unavailable",
@@ -1369,7 +1376,7 @@ def status(home, asb):
                 remote_status=result.status,
                 blocked=blocked,
                 reconcile_after=receipt.delay(),
-                suggested_action=MANUAL_ACTION if blocked else f"dot_bridge replay resolve {receipt.reference()}",
+                suggested_action=MANUAL_ACTION if blocked else receipt.command(),
                 recovery_requested=not blocked and bool(saved.get("resolve_requested")),
             )
         )
@@ -1378,6 +1385,40 @@ def status(home, asb):
     if blocked_count:
         state = "blocked" if blocked_count == len(entries) else "partial"
     return {"status": state, "pending": entries, "retired": retired}
+
+
+def pool_status(base):
+    """The conversations of the pools of this gateway home that have an open turn."""
+    from .affinity import open_intents
+    from .profiles import _pool_entries, _resolve_pool
+
+    folder = base.codex_home / ".dot_bridge"
+    entries = _pool_entries(folder / "dot-pools.json") if (folder / "dot-pools.json").is_file() else ()
+    rows = []
+    for entry in entries:
+        name = str(entry.get("id"))
+        intents = open_intents(folder / "pools" / hashlib.sha256(name.encode()).hexdigest())
+        try:
+            homes = {m.account: m.profile for m in _resolve_pool(base, name, [entry]).members} if intents else {}
+        except BridgeError:
+            homes = {}  # A member without a login still leaves its open turns visible.
+        for owner, key, since in intents:
+            member = homes.get(owner)
+            row = dict(pool=name, member=member and member.name, waiting_s=int(time.time() - since) if since else 0)
+            receipt = member and Receipt(member.codex_home / ".dot_bridge" / "replay" / (key + ".json"))
+            if receipt and receipt.data and not undispatched(receipt.data):
+                receipt.pooled = member.name
+                row.update(phase=receipt.data.get("phase"), age_s=receipt.age(), suggested_action=receipt.command())
+            elif member:
+                action = "Send the request again. Nothing runs for it, and the gateway starts it anew."
+                row.update(phase="unsent", suggested_action=action)
+            else:
+                action = (
+                    "Sign in to the members of this pool, or send the request again until the gateway starts it anew."
+                )
+                row.update(phase="unknown", suggested_action=action)
+            rows.append(row)
+    return rows
 
 
 @contextmanager

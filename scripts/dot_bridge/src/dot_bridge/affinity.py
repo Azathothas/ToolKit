@@ -130,6 +130,20 @@ class Conversation:
         self.route, self.response, self.prefix = route, response, prefix
 
 
+def open_intents(root: Path) -> list[tuple[str, str, float]]:
+    """Member account, receipt key and start of the wait for each unfinished turn. Reads only."""
+    path = root / "affinity.sqlite3"
+    if not path.is_file():
+        return []
+    try:
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
+            found = db.execute("SELECT data FROM routes WHERE expires > ?", (time.time(),))
+            rows = [json.loads(raw) for (raw,) in found]
+    except sqlite3.Error:
+        raise PoolError() from None
+    return [(r["intent"]["account"], r["intent"]["receipt_key"], r.get("open_since", 0)) for r in rows if r["intent"]]
+
+
 @dataclass(frozen=True)
 class Health:
     success: float = 0
