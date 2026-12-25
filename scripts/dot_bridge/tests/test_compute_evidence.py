@@ -76,6 +76,9 @@ class LeaseStore:
     def _leaving(self, worker, row):
         return False
 
+    def _stop_request(self, worker):
+        return self.home / "no.stop"
+
     def record(self, worker):
         return json.loads(self.path.read_bytes() if self.path else self.disk[worker])
 
