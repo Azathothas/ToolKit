@@ -13,12 +13,14 @@ from __future__ import annotations
 
 import base64
 import datetime as dt
+import errno
 import hashlib
 import json
 import math
 import os
 import queue
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -471,14 +473,101 @@ FLIGHT_WAIT_SECONDS = 120.0
 PROACTIVE_REFRESH_SECONDS = EXPIRY_SKEW_SECONDS
 FAILED_REFRESH_COOLDOWN_SECONDS = 60.0
 # A cold MSIX codex.exe under Defender can take well over 20 s to answer.
-APP_SERVER_TIMEOUT_SECONDS = 45.0
+APP_SERVER_TIMEOUT_SECONDS = 60.0
 # How long an expired token waits for a running ChatGPT Desktop to rotate auth.json itself.
 DESKTOP_ROTATION_WAIT_SECONDS = 20.0
 DESKTOP_ROTATION_POLL_SECONDS = 0.5
 REFRESH_REPORT_NAME = "refresh-last.json"
+# A refresh key is good for one renewal. If the official program ends while its request is under way, the new key is
+# lost, and the next try sends a used one, which can end the whole sign-in. So the program gets the time that its own
+# request can take. With a key that has run out it renews before it answers `initialize`, and once more when asked.
+RENEWAL_ANSWER_SECONDS = 60.0
+# A program that another process left behind and that still runs then hangs.
+RENEWAL_LIMIT_SECONDS = 120.0
+# The steps of one renewal go on this long. No caller waits longer than FLIGHT_WAIT_SECONDS for them.
+LADDER_SECONDS = 200.0
+STARTER_SECONDS = 30.0
+OPEN_RENEWAL_NAME = "refresh-open.json"
 JSONRPC_METHOD_NOT_FOUND = -32601
 # A rotated token issued more than this far from the local clock says the clock is off.
 IAT_SKEW_MIN_SECONDS = 60.0
+
+
+def _born(pid: int) -> float | None:
+    """What tells a running process from a later one with its PID. None: it does not run.
+
+    On Linux in ticks since the start of the system: a start time as a date moves when the clock is set."""
+    import psutil
+
+    try:
+        if sys.platform == "linux":
+            fields = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace").rpartition(")")[2].split()
+            return None if fields[0] in ("Z", "X") else float(fields[19])
+        return psutil.Process(pid).create_time()
+    except (psutil.Error, OSError, ValueError, IndexError):
+        return None
+
+
+# Starts the program from a process that ends at once and says its PID. So it is in no process tree of ours, and whoever
+# ends our tree does not end it.
+_DETACH = """
+import json, subprocess, sys
+ways = [{"start_new_session": True}]
+if sys.platform == "win32":  # No window, a group of its own, and out of the job if the job allows it.
+    ways = [{"creationflags": 0x09000200}, {"creationflags": 0x08000200}]
+for way in ways:
+    try:
+        program = subprocess.Popen(sys.argv[1:], stdin=0, stdout=1, stderr=subprocess.DEVNULL, **way)
+        said = {"pid": program.pid}
+        break
+    except OSError as exc:
+        said = {"error": exc.strerror or str(exc)}
+if "pid" in said and sys.platform == "win32":
+    try:  # Of several jobs around us an outer one can hold the program although Windows accepted the first way.
+        import ctypes
+        held = ctypes.c_int()
+        ctypes.windll.kernel32.IsProcessInJob(ctypes.c_void_p(int(program._handle)), None, ctypes.byref(held))
+        said["in_job"] = bool(held.value)
+    except Exception:
+        pass
+sys.stderr.write("\\n" + json.dumps(said))
+"""
+
+
+def _start_app_server(argv: list[str], env: dict[str, str]) -> tuple[subprocess.Popen, int, bool]:
+    """The pipes, the PID, and whether a Windows job of the caller holds the program and can end it."""
+    pipes: dict[str, Any] = {"stdin": subprocess.PIPE, "stdout": subprocess.PIPE, "env": env}
+    pipes.update({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True})
+    try:
+        starter = subprocess.Popen([sys.executable, "-I", "-S", "-c", _DETACH, *argv], stderr=subprocess.PIPE, **pipes)
+    except OSError:
+        starter = None
+    if starter is not None:
+        assert starter.stderr is not None
+        late = threading.Event()
+        limit = threading.Timer(STARTER_SECONDS, lambda: (late.set(), starter.kill()))
+        limit.daemon = True
+        limit.start()
+        with starter.stderr:
+            lines = starter.stderr.read().splitlines()
+        code = starter.wait()
+        limit.cancel()
+        # The system can write warnings of its own around the answer, for example about LD_PRELOAD.
+        for line in reversed(lines):
+            try:
+                said = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(said, dict) and isinstance(said.get("pid"), int):
+                return starter, said["pid"], said.get("in_job") is True
+            if isinstance(said, dict) and "error" in said:
+                raise OSError(said["error"])
+        if code == 0 or late.is_set():
+            # The program perhaps runs, and a second one would use the same key.
+            raise OSError("no answer from the process that starts it")
+    # No help from the starter, for example after an update that removed its Python. The program itself may be fine.
+    proc = subprocess.Popen(argv, stderr=subprocess.DEVNULL, **pipes)
+    return proc, proc.pid, False
 
 
 def run_app_server_rpc(
@@ -487,6 +576,7 @@ def run_app_server_rpc(
     env: dict[str, str],
     requests: list[dict[str, Any]],
     timeout: float,
+    opened: Callable[[int, bool], None] | None = None,
 ) -> dict[Any, dict[str, Any]]:
     """Speak JSON-RPC to `codex app-server` over stdio and return the replies by id.
 
@@ -494,24 +584,18 @@ def run_app_server_rpc(
     open until the last reply (a server that exits on EOF cannot drop a pending refresh).
     Notifications (no id) are written without waiting. Typed AuthError codes:
     refresh_spawn_failed, refresh_timeout, refresh_app_server_exited.
+
+    When its input closes, also at the end of this process, the program finishes a renewal, stores the key and exits.
+    Before the first request `opened` gets its PID and whether a Windows job of the caller holds it.
     """
     deadline = time.monotonic() + timeout
-    kwargs: dict[str, Any] = (
-        {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {"start_new_session": True}
-    )
     try:
-        proc = subprocess.Popen(
-            argv,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            env=env,
-            **kwargs,
-        )
+        proc, pid, in_job = _start_app_server(argv, env)
     except OSError as exc:
         raise AuthError(
             f"Could not start `{Path(argv[0]).name} app-server`: {exc.strerror or exc}.", code="refresh_spawn_failed"
         ) from exc
+    born = _born(pid)
     lines: queue.Queue[bytes | None] = queue.Queue()
 
     def pump() -> None:
@@ -524,7 +608,10 @@ def run_app_server_rpc(
 
     threading.Thread(target=pump, daemon=True).start()
     replies: dict[Any, dict[str, Any]] = {}
+    asked = None
     try:
+        if opened is not None:
+            opened(pid, in_job)
         for message in requests:
             if time.monotonic() >= deadline:
                 raise AuthError("The app-server request deadline expired.", code="refresh_timeout")
@@ -537,12 +624,16 @@ def run_app_server_rpc(
                     "codex app-server closed its input before the refresh.", code="refresh_app_server_exited"
                 ) from exc
             want = message.get("id")
+            if (message.get("params") or {}).get("refreshToken"):
+                asked = want
+                deadline = max(deadline, time.monotonic() + RENEWAL_ANSWER_SECONDS)
             while want is not None and want not in replies:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise AuthError(
                         f"codex app-server did not answer {message.get('method')} within {timeout:.0f} s.",
                         code="refresh_timeout",
+                        details={"unanswered": asked is not None},
                     )
                 try:
                     raw = lines.get(timeout=remaining)
@@ -566,14 +657,11 @@ def run_app_server_rpc(
                 proc.stdin.close()
         except OSError:
             pass  # already gone: nothing left to tell it
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            terminate_process_tree(proc)
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                pass  # terminate_process_tree already forced it; never block the caller on a zombie
+        end = time.monotonic() + 5
+        while (runs := born is not None and _born(pid) == born) and time.monotonic() < end:
+            time.sleep(0.05)
+        if runs:
+            terminate_process_tree(pid, started=born)  # No request can be under way any more.
 
 
 def _account_reply_outcome(replies: dict[Any, dict[str, Any]]) -> str:
@@ -665,6 +753,41 @@ class AuthManager:
     def _now(self) -> float:
         """The server's idea of now, as far as it was measured; the local clock otherwise."""
         return self._clock() + server_clock_offset()
+
+    def _open_renewal(self) -> dict[str, Any]:
+        """The last program that was asked to renew a key: PID, start and the time since the start of the system."""
+        try:
+            data = json.loads((self.codex_home / ".dot_bridge" / OPEN_RENEWAL_NAME).read_text(encoding="utf-8"))
+        except (OSError, ValueError, RecursionError):
+            return {}
+        good = isinstance(data, dict) and isinstance(data.get("pid"), int) and data["pid"] > 0
+        return data if good and all(isinstance(data.get(k), (int, float)) for k in ("born", "asked")) else {}
+
+    def _note_renewal(self, pid: int = 0) -> None:
+        """Lets other processes wait for the program after the end of this one. PID 0: before its start."""
+        record = {"pid": pid, "born": pid and _born(pid), "asked": time.monotonic()}
+        try:
+            atomic_write_text(self.codex_home / ".dot_bridge" / OPEN_RENEWAL_NAME, json.dumps(record) + "\n")
+        except OSError as exc:
+            if not pid and exc.errno in (errno.ENOSPC, errno.EDQUOT, errno.EROFS):
+                # The program could not store the new key either.
+                raise AuthError(
+                    "The key was not renewed, because the disk is full or read-only.",
+                    code="refresh_failed",
+                    details={"disk": True},
+                ) from exc
+
+    def _wait_for_open_renewal(self, idle: _IdleAttempt | None) -> bool:
+        """A program that another process started can still have the only copy of the new key. Wait for its end."""
+        while (record := self._open_renewal()) and _born(record["pid"]) == record["born"]:
+            if idle:
+                return False
+            if not 0 <= time.monotonic() - record["asked"] < RENEWAL_LIMIT_SECONDS:
+                terminate_process_tree(record["pid"], started=record["born"])
+                return True
+            self._remaining()
+            time.sleep(0.2)
+        return True
 
     @contextmanager
     def _watch_idle(self, stop: threading.Event):
@@ -764,17 +887,19 @@ class AuthManager:
             if leader:
                 # Callers can leave while the owner finishes persisting a single-use rotation.
                 try:
-                    until = flight.started + FLIGHT_WAIT_SECONDS
+                    # The end of the caller's budget ends its wait below, never the renewal. Without direct OAuth a
+                    # program does the work, and it goes on after the end of this process.
+                    until = flight.started + LADDER_SECONDS
                     thread = threading.Thread(
                         target=self._bounded_lead,
                         args=(
                             flight,
                             previous_access_token,
                             refresh_reason,
-                            min(until, deadline) if deadline else until,
+                            until,
                         ),
                         name="bridge-refresh",
-                        daemon=False,
+                        daemon=not self.allow_direct_refresh,
                     )
                     thread.start()
                 except (RuntimeError, OSError) as exc:
@@ -892,6 +1017,8 @@ class AuthManager:
         try:
             with FileLock(str(coord_lock), timeout=0 if idle else self._remaining()):
                 self._remaining()
+                if not self._wait_for_open_renewal(idle):
+                    return None
                 return self._refresh_strategies(previous_access_token, refresh_reason, idle=idle)
         except FileLockTimeout as exc:
             if idle:
@@ -914,7 +1041,13 @@ class AuthManager:
 
         attempts: list[dict[str, Any]] = []
         candidates, unavailable = self._codex_candidates()
-        urgent = refresh_reason != "proactive_expiry" or current.claims.is_expired(now=self._now(), skew_seconds=0.0)
+        # A program that did not answer the last time goes last. Otherwise it could keep the others away for days.
+        last = (load_refresh_report(self.codex_home) or {}).get("attempts")
+        silent = [a.get("binary_source") for a in last if a.get("unanswered")] if isinstance(last, list) else []
+        candidates = sorted(candidates, key=lambda candidate: candidate.source in silent)
+        expired = current.claims.is_expired(now=self._now(), skew_seconds=0.0)
+        urgent = refresh_reason != "proactive_expiry" or expired
+        unanswered = False
         for index, candidate in enumerate(candidates):
             self._remaining()
             if index == 1 and urgent:
@@ -928,8 +1061,11 @@ class AuthManager:
             refreshed = self._try_app_server(candidate, previous_access_token, attempts)
             if refreshed is not None:
                 return self._succeeded(refreshed, "app_server", candidate.source, attempts)
+            unanswered = attempts[-1].get("unanswered", False) and not expired
+            if unanswered:
+                break  # The refresh key is perhaps used up, so no second program asks at once.
         self._remaining()
-        if len(candidates) <= 1 and urgent:
+        if (len(candidates) <= 1 or unanswered) and urgent:
             waited = self._wait_for_external_rotation(previous_access_token, attempts, idle=idle)
             if waited is not None:
                 return self._succeeded(waited, "desktop_rotation", None, attempts)
@@ -939,7 +1075,7 @@ class AuthManager:
             return None
         # Direct OAuth requires explicit opt-in even if `codex` is absent, preventing
         # accidental consumption of Codex CLI's rotating refresh_token.
-        if not self.allow_direct_refresh:
+        if unanswered or not self.allow_direct_refresh:
             self._report("failed", None, None, attempts)
             if not candidates:
                 raise AuthError(
@@ -1015,7 +1151,14 @@ class AuthManager:
         env = codex_child_env()
         env["CODEX_HOME"] = str(self.codex_home)
         before = _auth_stamp(self.codex_home)
+
+        def opened(pid: int, in_job: bool = False) -> None:
+            if in_job:
+                attempt["in_job"] = True
+            self._note_renewal(pid)
+
         try:
+            self._note_renewal()
             replies = run_app_server_rpc(
                 [candidate.path, "app-server"],
                 env=env,
@@ -1028,20 +1171,23 @@ class AuthManager:
                     {"method": "initialized"},
                     {"id": 2, "method": "account/read", "params": {"refreshToken": True}},
                 ],
-                timeout=self._remaining(self.app_server_timeout),
+                # Not less at the end of the ladder. A program that is ended early can lose the new key.
+                timeout=self.app_server_timeout,
+                opened=opened,
             )
+            outcome = _account_reply_outcome(replies)
         except AuthError as exc:
-            attempts.append(dict(attempt, outcome=exc.code))
-            if exc.code == "reauth_required":
+            if exc.code == "reauth_required" or exc.details.get("disk"):
+                attempts.append(dict(attempt, outcome=exc.code))
                 self._report("failed", None, None, attempts)
                 raise
-            return None
-        outcome = _account_reply_outcome(replies)
-        if outcome != "ok":
-            attempts.append(dict(attempt, outcome=outcome))
-            return None
+            outcome = exc.code
+            if exc.details.get("unanswered"):
+                attempt["unanswered"] = True
+        # The disk decides. The program can store a new key and still answer with an error, or not at all.
         rotated = self._rotated(previous_access_token, before)
-        attempts.append(dict(attempt, outcome="rotated" if rotated is not None else "not_rotated"))
+        outcome = "rotated" if rotated is not None else "not_rotated" if outcome == "ok" else outcome
+        attempts.append(dict(attempt, outcome=outcome))
         return rotated
 
     def _rotated(self, previous_access_token: str | None, before: tuple[int, int] | None) -> AuthCredentials | None:

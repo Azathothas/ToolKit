@@ -430,6 +430,7 @@ FILES = {
         "H/dot_bridge_refresh.lock", "Setup and client", "auth", "Refresh coordination"
     ),
     "D/refresh-last.json": FileFamily("D/refresh-last.json", "Setup and client", "auth", "Refresh report"),
+    "D/refresh-open.json": FileFamily("D/refresh-open.json", "Setup and client", "auth", "Last started renewal"),
     "D/circuit-*.json": FileFamily("D/circuit-*.json", "Setup and client", "upstream", "Open circuit expiry"),
     "D/computer.json": FileFamily(
         "D/computer.json",

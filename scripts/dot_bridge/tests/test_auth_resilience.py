@@ -38,7 +38,7 @@ class FakeClock:
 
 
 def _codex_rotates(home: Path, calls: list[str], *, exp: int, gate: threading.Event | None = None, iat=None):
-    def fake_rpc(argv: list[str], *, env: dict[str, str], requests: list[dict[str, Any]], timeout: float):
+    def fake_rpc(argv: list[str], *, env: dict[str, str], requests: list[dict[str, Any]], timeout: float, **_: Any):
         calls.append(argv[0])
         assert argv[1:] == ["app-server"] and env["CODEX_HOME"] == str(home)
         assert requests[-1] == {"id": 2, "method": "account/read", "params": {"refreshToken": True}}
