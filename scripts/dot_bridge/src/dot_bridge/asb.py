@@ -3700,6 +3700,9 @@ class AsbTurnDriver:
         self.idle_timeout_s = float(replay.SILENCE_S if idle_timeout_s is None else idle_timeout_s)
         self._last_probe_at = 0.0
         self._missing_checks = 0
+        # An error without a turn ID, and the quick checks that are left to learn whose it is.
+        self._unscoped: tuple[str, dict[str, Any]] | None = None
+        self._quick_checks = 0
         self._running_seen = False
         self._pinned_running = False
         self._reader_lost = False
@@ -4247,6 +4250,7 @@ class AsbTurnDriver:
 
                 key = getattr(self, "limit_scope", None)
                 model = getattr(self, "requested_model", None)
+                self.upstream_error.proven = self._unscoped is None
                 self.upstream_error = model_health.refusal(self.drift_home, key, model, self.upstream_error)
                 message = str(self.upstream_error)
             self._status = status
@@ -4346,6 +4350,8 @@ class AsbTurnDriver:
             self._on_stream_end(payload if kind == "error" else None)
 
     def _probe_interval(self):
+        if self._quick_checks:
+            return min(self.idle_timeout_s, _REOPEN_S)
         if "recovery" not in self.signals and not self._history_failures:
             return self.idle_timeout_s
         remaining = self.turn_timeout_s - self.busy_s
@@ -4367,6 +4373,11 @@ class AsbTurnDriver:
                 return
         if self._interrupt_reason or not self._raw.empty():
             return
+        if self._quick_checks:
+            # These checks are extra. An empty one says nothing about a stalled turn.
+            self._quick_checks -= 1
+            if not self._reader_lost:
+                return
         if self._pinned_running:
             if self._readers and (self._reader_lost or not self._readers[-1].is_alive()):
                 self._reopen_delay = min(_MAX_REOPEN_S, self._reopen_delay * 2)
@@ -4396,6 +4407,11 @@ class AsbTurnDriver:
             if self.turn_id:
                 with request_deadline(time.monotonic() + 2):
                     self._safe_interrupt_remote()
+            if self._unscoped:
+                # No list ever named this turn. The error on its thread says more than a stalled turn.
+                handler, body = self._unscoped
+                getattr(self, "_on_" + handler)(body)
+                return
             self._finish(
                 TURN_FAILED,
                 code="turn_stalled",
@@ -4615,6 +4631,8 @@ class AsbTurnDriver:
         if report:
             report["last"] = status
         self._missing_checks = 0
+        if status != "running":
+            self._unscoped = None  # This answer names the turn.
         self.upstream_error = None
         if status == "running":
             self._pinned_running = self._running_seen = True
@@ -4726,11 +4744,14 @@ class AsbTurnDriver:
             # A stream replays earlier turns of its thread. An error counts only for the turn that it names,
             # so ListTurns decides, which knows this turn by its ID.
             self.signals["unscoped_errors"] = self.signals.get("unscoped_errors", 0) + 1
-            self._recover(probe=True)
+            self._unscoped, self._quick_checks = (NOTIFICATION_HANDLERS.get(key), body), 5
+            if (now := self._clock()) - self._last_probe_at >= 1:
+                self._last_probe_at = now
+                self._recover(probe=True)
             return
         self.events_count += 1
-        self._running_at = None
-        self._missing_checks = 0
+        self._running_at = self._unscoped = None
+        self._missing_checks = self._quick_checks = 0
         self._last_event_at = self._clock()
         if self.first_event_ms is None:
             self.first_event_ms = max(0, int((self._last_event_at - self._admitted_at) * 1000))

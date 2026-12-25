@@ -21,8 +21,10 @@ from test_qa_blind_fixes import make_bundle
 from test_worker_plane import FakeAsb, done, notif
 
 from dot_bridge import agent_spec, dot_limits, dots_workers, model_health
+from dot_bridge import asb as asb_module
 from dot_bridge.agent_spec import DEFAULT_MODEL
 from dot_bridge.analytics import AnalyticsLedger
+from dot_bridge.asb import AsbTurnDriver
 from dot_bridge.errors import AsbRpcError
 
 SECOND = "gpt-6.4-astra"
@@ -344,3 +346,77 @@ def test_the_refused_turn_is_no_queue_time(team):
     finish_batch(d, "job")
     result = tool(d, "result", name="job", turn=1, verbose=True)["structuredContent"]
     assert result["queue_ms"] < 900 and result["latency"]["setup_ms"] >= 900, result["latency"]
+
+
+USAGE_LIMIT = {
+    "codexErrorInfo": {"string": "CODEX_ERROR_INFO_STRING_USAGE_LIMIT_EXCEEDED"},
+    "message": "You have hit your usage limit.",
+}
+
+
+def drive(asb, home, events, listed, *, idle, limit=20):
+    """One turn on the driver alone. `listed(turn, age)` is its row in the list of turns, or None."""
+    looks, start = [], time.monotonic()
+
+    def list_turns(thread, **kwargs):
+        looks.append(time.monotonic() - start)
+        row = listed(asb.added[-1]["turn"], looks[-1])
+        return {"data": {"values": [row] if row else []}}
+
+    asb.list_turns = list_turns
+    asb.script = events
+    driver = AsbTurnDriver(asb, "fork-x", drift_home=home, turn_timeout_s=limit, idle_timeout_s=idle)
+    driver.limit_scope = dot_limits.scope(home)
+    driver.start("hi", model=SECOND, effort="low")
+    driver.wait(limit)
+    return driver, time.monotonic() - start, looks
+
+
+def failed_turn(turn, error):
+    return dict(id=turn, status="TURN_STATUS_FAILED", error=error)
+
+
+def test_an_error_without_a_turn_id_is_checked_again_soon(team, monkeypatch):
+    d, asb, home = team
+    monkeypatch.setattr(asb_module, "_REOPEN_S", 0.3)
+    driver, took, _ = drive(
+        asb,
+        home,
+        lambda thread, turn, text: [notif("error", threadId=thread, willRetry=False, error=USAGE_LIMIT)],
+        lambda turn, age: failed_turn(turn, USAGE_LIMIT) if age > 1 else None,
+        idle=8,
+    )
+    assert driver.error_code == "usage_limit_exceeded" and took < 4
+
+
+def test_an_error_that_no_list_confirms_keeps_its_code(team, monkeypatch):
+    d, asb, home = team
+    monkeypatch.setattr(asb_module, "_REOPEN_S", 0.1)
+    for error, code in (
+        (USAGE_LIMIT, "usage_limit_exceeded"),
+        (dict(error_for("m"), message="no"), "model_unavailable"),
+    ):
+        driver, _, _ = drive(
+            asb,
+            home,
+            lambda thread, turn, text, error=error: [notif("error", threadId=thread, willRetry=False, error=error)],
+            lambda turn, age: None,
+            idle=0.3,
+        )
+        assert driver.error_code == code
+    assert not driver.upstream_error.proven and refused(home) == set()
+
+
+def test_a_burst_of_errors_without_a_turn_id_makes_one_lookup(team):
+    d, asb, home = team
+
+    def events(thread, turn, text):
+        noise = [notif("error", threadId=thread, willRetry=False, error=USAGE_LIMIT)] * 20
+        return [*noise, notif("itemAgentMessageDelta", threadId=thread, turnId=turn, delta="ok"), done(thread, turn)]
+
+    def running(turn, age):
+        time.sleep(0.1)
+        return dict(id=turn, status="TURN_STATUS_IN_PROGRESS")
+
+    driver, _, looks = drive(asb, home, events, running, idle=8)
+    assert (driver.status, driver.text) == ("completed", "ok") and len(looks) == 1

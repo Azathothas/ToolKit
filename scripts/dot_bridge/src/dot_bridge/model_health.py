@@ -62,7 +62,7 @@ def observe(home, key, model, *, accepted):
 def observe_refusal(home, key, model, cause):
     """Store a refusal only for the model that the service refused."""
     cause.asked = model
-    if not cause.foreign:
+    if not cause.foreign and (cause.proven or cause.named == model):
         observe(home, key, model, accepted=False)
 
 
@@ -263,7 +263,7 @@ def _refusal(cause, message):
         status_code=cause.status_code,
         codex_error_info=cause.codex_error_info,
     )
-    result.asked, result.named = cause.asked, cause.named
+    result.asked, result.named, result.proven = cause.asked, cause.named, cause.proven
     return result
 
 

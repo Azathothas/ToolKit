@@ -542,6 +542,8 @@ class ModelUnavailableError(AsbRpcError):
     retryable = False
     asked: str | None = None
     named: str | None = None
+    # False for an error without a turn ID that the list of turns never confirmed.
+    proven = True
 
     @property
     def foreign(self) -> bool:

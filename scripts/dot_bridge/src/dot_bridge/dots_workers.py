@@ -383,6 +383,7 @@ def _refused_without_output(handle) -> bool:
         and handle.error_code == "model_unavailable"
         and isinstance(getattr(handle, "upstream_error", None), ModelUnavailableError)
         and not handle.upstream_error.foreign
+        and handle.upstream_error.proven
         and getattr(handle, "first_output_ms", 0) is None
         and not handle.partial_text
         and not getattr(handle, "usage", None)
