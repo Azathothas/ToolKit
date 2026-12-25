@@ -17,7 +17,6 @@ from . import __version__
 from .cloud_worker_env import (
     CONFIG_NAME,
     OFFLINE_CONFIG_NAME,
-    POOL_FILE,
     CloudEnvConfigError,
     ConfigService,
     _field,
@@ -35,15 +34,11 @@ from .cloud_worker_env import (
     configured_uses,
     name_update_error,
     numbered_config_name,
-    own_pool,
-    owns_config,
     read_selection,
-    remember_pool,
     verify,
 )
 from .container_lock import ContainerLock, compute_root, draft_mutex
 from .errors import AsbRpcError, BridgeError, CloudEnvBusyError, ValidationError
-from .fileio import atomic_write_text
 from .upstream import check_status, request_deadline, require_identity
 
 BUILD_SECONDS = "80 to 140 seconds for each"
@@ -92,29 +87,32 @@ def _finish_cleanup(asb, home, backend, idents):
                 continue
 
 
-def update(asb, home, names=(), *, backend=None, every=False, dry_run=False, timeout_s=1800.0, say=lambda text: None):
-    """Give numbered configurations the setup of this version. Returns (report, exit code)."""
+def update(
+    asb,
+    home,
+    names=(),
+    *,
+    backend=None,
+    dry_run=False,
+    yes=False,
+    ask=None,
+    timeout_s=1800.0,
+    say=lambda text: None,
+):
+    """Give numbered configurations the setup of this version: the named ones, or after a question every one with an
+    older setup and no draft. Returns (report, exit code)."""
     names = list(dict.fromkeys(names))
-    if names and every:
-        raise ValidationError("Give names or --all, not both.")
     for name in names:
         if name == CONFIG_NAME:
             raise ValidationError(f"{name!r} is the default configuration. Run dot_bridge cloudenv update.")
         if not numbered_config_name(name):
             raise ValidationError(f"{name!r} is no numbered configuration such as 'dot-bridge vm-pool 2'.")
     service = ConfigService(asb)
-    root = compute_root(home, asb)
-    own = own_pool(home, root.name)
     owned = [cfg for cfg in _owned(service) if numbered_config_name(cfg.get("name"))]
     found = [cfg["name"] for cfg in owned]
     if missing := [name for name in names if name not in found]:
         raise CloudEnvConfigError(f"No numbered configuration of yours is named {_some(missing)}.")
-    chosen, others = [], []
-    for cfg in sorted(owned, key=lambda cfg: _order(cfg["name"])):
-        if cfg["name"] in names or every or (not names and owns_config(cfg, own)):
-            chosen.append(cfg)
-        else:
-            others.append(cfg["name"])
+    chosen = sorted((cfg for cfg in owned if not names or cfg["name"] in names), key=lambda cfg: _order(cfg["name"]))
     if not dry_run:
         _finish_cleanup(asb, home, backend, {cfg["id"] for cfg in chosen})
     rows = []
@@ -132,13 +130,14 @@ def update(asb, home, names=(), *, backend=None, every=False, dry_run=False, tim
             build_time=BUILD_SECONDS,
             warning=f"Releases before {__version__} cannot use a configuration after its update.",
         )
-    if others and not names:
-        report["not_included"] = (
-            f"Not made by this profile: {_some(others)}. They can belong to other computers. "
-            f"Run {UPDATE} with a name, or with --all for every one of them."
-        )
     if dry_run:
         return report, 0
+    if todo and not (names or yes):
+        if ask is None:
+            return {**report, "status": "needs_confirmation", "next_call": f"{UPDATE} --yes"}, NEEDS_CONFIRMATION
+        listed = ", ".join(repr(row["name"]) for row in todo)
+        if not ask(f"Update {listed}? It takes {BUILD_SECONDS}. {report['warning']}"):
+            return {**report, "status": "declined", "detail": "Nothing was changed."}, 1
     by_name = {cfg["name"]: cfg["id"] for cfg in chosen}
     code = 0
     for index, row in enumerate(todo, 1):
@@ -146,7 +145,7 @@ def update(asb, home, names=(), *, backend=None, every=False, dry_run=False, tim
         say(f"{index} of {len(todo)}: {name!r}, {BUILD_SECONDS.removesuffix(' for each')}")
         started = time.monotonic()
         try:
-            _update_one(asb, home, service, root, by_name[name], name, row, timeout_s)
+            _update_one(asb, home, service, by_name[name], name, row, timeout_s)
         except KeyboardInterrupt:
             row.update(action="stopped", reason="The next call finishes this build.")
             code = 130
@@ -163,14 +162,14 @@ def update(asb, home, names=(), *, backend=None, every=False, dry_run=False, tim
             break
     report["updated"] = sum(row["action"] == "updated" for row in rows)
     if code:
-        again = [json.dumps(name) for name in names] or (["--all"] if every else [])
+        again = [json.dumps(name) for name in names] or ["--yes"]
         report.update(status="stopped" if code == 130 else "failed", next_call=" ".join([UPDATE, *again]))
     elif names and any(row["action"] == "skip" for row in rows):
         code = 1
     return report, code
 
 
-def _update_one(asb, home, service, root, ident, name, row, timeout_s):
+def _update_one(asb, home, service, ident, name, row, timeout_s):
     spec = replace(build_spec(), name=name)
     pending = _snapshot_pending(home, name)
     pending.parent.mkdir(parents=True, exist_ok=True)
@@ -187,8 +186,6 @@ def _update_one(asb, home, service, root, ident, name, row, timeout_s):
             row.update(action=action, reason=reason)
             return
         out = _update_snapshot(asb, service, spec, pending, True, timeout_s, False, revision)
-    with draft_mutex(root):
-        remember_pool(home, root.name, ident)
     row.update(action="updated", reason="has the setup of this version")
     if out.get("cleanup"):
         row["cleanup"] = out["cleanup"].get("state", "pending")
@@ -272,7 +269,7 @@ def delete(asb, home, names, *, default=False, dry_run=False, yes=False, ask=Non
                 row.update(action="keep", reason=reason)
                 return {**report, "status": "stopped"}, 1
             _delete(asb, service, cfg["id"])
-            _forget(home, root.name, row["name"], cfg["id"])
+            _forget(home, row["name"], cfg["id"])
             row["action"] = "deleted"
             report["deleted"] += 1
     return report, 0
@@ -302,17 +299,9 @@ def _delete(asb, service, ident):
         raise AsbRpcError(f"{method} failed (HTTP {reply.status_code}).", method=method, status_code=reply.status_code)
 
 
-def _forget(home, account, name, ident):
+def _forget(home, name, ident):
     """Nothing local may point at a configuration that is gone."""
     clear_resolution_cache()
     pending = _snapshot_pending(home, name)
     if _pending_record(pending).get("config") == ident:
         pending.unlink(missing_ok=True)
-    path = home / ".dot_bridge" / POOL_FILE
-    try:
-        record = json.loads(path.read_text(encoding="utf8"))
-        made = record[account]
-    except (OSError, ValueError, KeyError, TypeError):
-        return
-    if isinstance(made, list) and ident in made:
-        atomic_write_text(path, json.dumps({**record, account: [one for one in made if one != ident]}))

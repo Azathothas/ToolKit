@@ -3063,8 +3063,8 @@
       "--asb-url",
       "--timeout",
       "names",
-      "--all",
-      "--dry-run"
+      "--dry-run",
+      "--yes"
     ]
   },
   "sources": {
@@ -3085,7 +3085,7 @@
     "claim worker_plane._inherited_turns": "6/Okq5IhSkIJuWQmxe5XNK+FwxdKuZmE6Pttxy37/7w=",
     "claim worker_plane._strategy_fork_full": "QtSxU+e3fg2ErZsubld08f5ffPIAMHSaG8zasBdiewM=",
     "registry.ENVIRONMENT": "BvaUyopvHkuZsIlLzCON2d4tNrlEdCbIzrN27LjuopI=",
-    "registry.FILES": "H6E0ZUNkTYsJv0VncsXg0QVcfiyAza/+dt2DAYJIr6U=",
+    "registry.FILES": "SQJSZstYh9MnvM9VduxPQfZGmv3LZxHpU7vNzJ2azdA=",
     "registry.RPC_ERRORS": "6M93cpFm3qErxw0xqCz+n3c2N8s72TgNWsTVDy6BCjk=",
     "scripts/cg_profile/cg_profile.ps1 names": "RyYGuh1pHfAaAE6qu5fCnPTE/tam5SCay8EtkZx48sc=",
     "scripts/cg_profile/cg_profile.ps1 providers": "vTc/rjrUuN6sVDzdOTViYYp1lakKMpBvLm0I43OCPn0=",
@@ -3169,14 +3169,14 @@
     "scripts/dot_bridge/src/dot_bridge/cloud_env.py names": "bCHWmttokkECD3Rc4PavcXhBBmSCFzyHctZ2h1h/TBM=",
     "scripts/dot_bridge/src/dot_bridge/cloud_slots.py errors": "mtN+4c2wfHcfgs2hWzIi4tz6W0Moo0GM19KpPUhIdGI=",
     "scripts/dot_bridge/src/dot_bridge/cloud_slots.py routes": "POAjnIKiNFBBkxnKijLkyuSPr80kZstgP4VEBfPBHyU=",
-    "scripts/dot_bridge/src/dot_bridge/cloud_slots.py state": "D7YWEWcnGReuVaLBpdH+MdqMhPh6/qRtomur/5RG4N8=",
+    "scripts/dot_bridge/src/dot_bridge/cloud_slots.py state": "aBuDDiDrobkgTng1Ub1iTdrvVWFDWgneHmU76nxGTuc=",
     "scripts/dot_bridge/src/dot_bridge/cloud_vpn.py errors": "LhB0vq6fYHkD+haPfz6dnq8oYRG0zrCMcdbnarTu8ZQ=",
     "scripts/dot_bridge/src/dot_bridge/cloud_vpn.py routes": "edgDFHrcn8v6B8ucIuY9FjfgkFdif9uYo5c6u5+3RW0=",
     "scripts/dot_bridge/src/dot_bridge/cloud_worker_env.py environment": "nM24Wkr+dT5oKsTUrsiuU5w7txaI8ic3I3o2JAbfgoY=",
     "scripts/dot_bridge/src/dot_bridge/cloud_worker_env.py errors": "T2vHoGM+fUfUOsZpxUPydlxWEZDTa/JiJ596Ti+FLyQ=",
     "scripts/dot_bridge/src/dot_bridge/cloud_worker_env.py names": "ARCCNqpWCQmhsmin98kKk/fOBscjCuQX4ppI0D8Jiac=",
     "scripts/dot_bridge/src/dot_bridge/cloud_worker_env.py routes": "DiCzapM0df6m8DcKxg1oPhRTUiaNaivLc0ZMtUKn7O0=",
-    "scripts/dot_bridge/src/dot_bridge/cloud_worker_env.py state": "/MOFQMi7ftZ1x+pHWhzTtwDhLIkFY4pDiYfmlk8O34w=",
+    "scripts/dot_bridge/src/dot_bridge/cloud_worker_env.py state": "RiWQNjCufyBh8lWIodtKM9qxvfMNhcFpuOF4g8EBW+c=",
     "scripts/dot_bridge/src/dot_bridge/compute_admission.py environment": "r8IMg14VAbR3IaDxwLrSlsE0s3ssOAwG10u5KeSfxA4=",
     "scripts/dot_bridge/src/dot_bridge/compute_admission.py errors": "a2MGCM20alx9ZB92fPiHGmh22DNUQtB/dfq9RhtAWZU=",
     "scripts/dot_bridge/src/dot_bridge/compute_admission.py names": "kqs7E6q71RwrcZh+RVdvFHNoSeNJIr2L7dCf9GVHOjw=",

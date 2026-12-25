@@ -412,7 +412,7 @@ Use `dot_bridge cloudenv pool add 1` only if you want another configuration. It 
 `dot_bridge cloudenv pool update --dry-run` shows which numbered configurations have an older setup.
 Without `--dry-run` it updates them one after the other, 80 to 140 seconds each.
 Press Ctrl+C to stop. Run it again to go on.
-Without a name it takes the configurations that this profile made or selected. `--all` takes every one that you own.
+Without a name it takes every numbered one with an older setup and no draft. It names them and asks first.
 Releases before this one cannot use an updated configuration.
 
 `dot_bridge cloudenv delete NAME` deletes a configuration for good and asks first.

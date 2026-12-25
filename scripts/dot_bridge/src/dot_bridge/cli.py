@@ -1329,13 +1329,12 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         "again after a break. Earlier releases cannot use an updated configuration.",
     )
     ce_renew.add_argument(
-        "names", nargs="*", metavar="NAME", help="Only these. Without a name, those that this profile made or selected."
+        "names",
+        nargs="*",
+        metavar="NAME",
+        help="Only these. Without a name, every one with an older setup and no draft.",
     )
-    ce_renew.add_argument(
-        "--all",
-        action="store_true",
-        help="Every numbered configuration that you own, also those of other profiles and computers.",
-    )
+    ce_renew.add_argument("--yes", action="store_true", help="Update without a question.")
     ce_renew.add_argument("--dry-run", action="store_true", help="Show what the update would do. Change nothing.")
     ce_delete = cesub.add_parser(
         "delete",
@@ -3722,10 +3721,9 @@ def main(argv: list[str] | None = None) -> int:
                 from . import cloud_slots
                 from .cloud_worker_env import cloudenv_command
                 from .compute_guest_bake import requested
+                from .compute_unsaved import terminal_question
 
                 if args.cloudenv_verb == "delete":
-                    from .compute_unsaved import terminal_question
-
                     payload, code = cloud_slots.delete(
                         asb,
                         pctx.codex_home,
@@ -3743,8 +3741,9 @@ def main(argv: list[str] | None = None) -> int:
                         pctx.codex_home,
                         args.names,
                         backend=backend,
-                        every=args.all,
                         dry_run=args.dry_run,
+                        yes=args.yes,
+                        ask=None if args.as_json else terminal_question(),
                         timeout_s=args.timeout,
                         say=lambda text: print(text, file=sys.stderr, flush=True),
                     )

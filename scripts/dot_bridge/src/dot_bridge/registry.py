@@ -966,9 +966,6 @@ FILES = {
     "D/cloud_worker_env.json": FileFamily(
         "D/cloud_worker_env.json", "Workers and cloud", "cloud_worker_env", "Saved selection"
     ),
-    "D/cloud-pool.json": FileFamily(
-        "D/cloud-pool.json", "Workers and cloud", "cloud_worker_env", "Numbered configurations that this profile made"
-    ),
     "D/cloud-readiness.json": FileFamily(
         "D/cloud-readiness.json", "Workers and cloud", "capability_cache", "Last known configuration readiness"
     ),

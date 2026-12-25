@@ -81,12 +81,8 @@ def make(one_snapshot, monkeypatch):  # noqa: F811
     home = one_snapshot.home
     cloud._snapshot_pending(home).unlink()
 
-    def build(*configs, own=()):
-        asb = Service(home, *configs)
-        account = compute_root(home, asb).name
-        for ident in own:
-            cloud.remember_pool(home, account, "asenvcfg_" + ident)
-        return home, asb
+    def build(*configs):
+        return home, Service(home, *configs)
 
     return build
 
@@ -117,49 +113,62 @@ def pool(make, releases):
         config(f"{POOL} 7", "seven", is_owner=False, **old),
         config("dot-bridge compute 2", "compute2", **old),
         FOREIGN,
-        own=("two", "three", "four", "five"),
     )
+
+
+PLAN = {
+    f"{POOL} 2": "update",
+    f"{POOL} 3": "skip",
+    f"{POOL} 4": "current",
+    f"{POOL} 5": "skip",
+    f"{POOL} 6": "update",
+}
 
 
 def test_dry_run_names_each_step_and_changes_nothing(pool):
     home, asb = pool
     report, code = slots.update(asb, home, dry_run=True)
-    assert code == 0 and report["to_update"] == 1 and "80 to 140 seconds" in report["build_time"]
-    assert actions(report) == {f"{POOL} 2": "update", f"{POOL} 3": "skip", f"{POOL} 4": "current", f"{POOL} 5": "skip"}
-    assert [row["reason"] for row in report["configurations"]] == [
+    assert code == 0 and report["to_update"] == 2 and "80 to 140 seconds" in report["build_time"]
+    assert actions(report) == PLAN and "cannot use" in report["warning"]
+    assert [row["reason"] for row in report["configurations"]][:4] == [
         "has an older setup",
         "has a draft",
         "has the setup of this version",
         "setup of an unknown version",
     ]
-    assert f"'{POOL} 6'" in report["not_included"] and "cannot use" in report["warning"]
     assert set(asb.names()) == {"ListConfigs"}
+
+
+def test_without_a_name_the_question_names_every_one(pool):
+    home, asb = pool
+    asked = []
+    report, code = slots.update(asb, home, ask=lambda text: asked.append(text) or False)
+    assert code == 1 and report["status"] == "declined" and actions(report) == PLAN
+    (question,) = asked
+    assert f"'{POOL} 2', '{POOL} 6'?" in question and f"{POOL} 3" not in question
+    assert "80 to 140 seconds" in question and "cannot use" in question
+    # Nobody can answer.
+    report, code = slots.update(asb, home)
+    assert code == 11 and report["next_call"] == f"{slots.UPDATE} --yes" and set(asb.names()) == {"ListConfigs"}
 
 
 def test_all_updates_one_after_the_other_and_only_what_it_may(pool):
     home, asb = pool
     said = []
-    report, code = slots.update(asb, home, every=True, say=said.append)
+    report, code = slots.update(asb, home, ask=lambda text: True, say=said.append)
     assert code == 0 and report["updated"] == 2 and builds(asb) == 2
     assert [text.split(":")[0] for text in said] == ["1 of 2", "2 of 2"]
-    assert actions(report) == {
-        f"{POOL} 2": "updated",
-        f"{POOL} 3": "skip",
-        f"{POOL} 4": "current",
-        f"{POOL} 5": "skip",
-        f"{POOL} 6": "updated",
-    }
+    assert actions(report) == {name: action.replace("update", "updated") for name, action in PLAN.items()}
     done = {name for name, present in setups(asb).items() if present}
     assert done == {f"{POOL} 2", f"{POOL} 4", f"{POOL} 6"}
-    # From now on this profile takes both for a draft, and nothing is left to do.
-    assert cloud.own_pool(home, compute_root(home, asb).name) >= {"asenvcfg_two", "asenvcfg_six"}
-    assert slots.update(asb, home, every=True)[0]["to_update"] == 0 and builds(asb) == 2
+    # Nothing is left to do, so nothing is asked.
+    assert slots.update(asb, home)[0]["to_update"] == 0 and builds(asb) == 2
 
 
 def test_a_name_updates_exactly_that_one(pool):
     home, asb = pool
     report, code = slots.update(asb, home, [f"{POOL} 6"])
-    assert code == 0 and actions(report) == {f"{POOL} 6": "updated"} and "not_included" not in report
+    assert code == 0 and actions(report) == {f"{POOL} 6": "updated"}
     report, code = slots.update(asb, home, [f"{POOL} 3"])
     assert code == 1 and actions(report) == {f"{POOL} 3": "skip"} and builds(asb) == 1
 
@@ -181,7 +190,7 @@ def test_a_shared_configuration_is_not_found(pool):
 def test_an_unconfirmed_container_is_left_to_the_cleanup(pool):
     home, asb = pool
     asb.fail["CreateOnboardingDraft", "asenvcfg_two"] = KeyboardInterrupt()
-    assert slots.update(asb, home)[1] == 130
+    assert slots.update(asb, home, yes=True)[1] == 130
     report, code = slots.update(asb, home, [f"{POOL} 2"])
     assert code == 1 and "env gc" in report["configurations"][0]["reason"] and builds(asb) == 0
 
@@ -190,14 +199,14 @@ def test_an_unconfirmed_container_is_left_to_the_cleanup(pool):
 def test_a_break_costs_one_build_and_the_next_call_goes_on(pool, step):
     home, asb = pool
     asb.fail[step, "asenvcfg_two"] = KeyboardInterrupt()
-    report, code = slots.update(asb, home, every=True)
-    assert code == 130 and report["status"] == "stopped" and report["next_call"] == f"{slots.UPDATE} --all"
+    report, code = slots.update(asb, home, yes=True)
+    assert code == 130 and report["status"] == "stopped" and report["next_call"] == f"{slots.UPDATE} --yes"
     assert actions(report)[f"{POOL} 2"] == "stopped" and actions(report)[f"{POOL} 6"] == "not started"
     # The default configuration and the managed workers on it are not held up.
     assert cloud.resolve(asb, home, use_cache=False).name == cloud.CONFIG_NAME
     next(cfg for cfg in asb.configs if cfg["id"] == "asenvcfg_two").pop("draft", None)
     asb.gone = {f"env{n}" for n in range(1, asb.count + 1)}
-    report, code = slots.update(asb, home, every=True)
+    report, code = slots.update(asb, home, yes=True)
     assert code == 0, report
     assert report["updated"] == 2, report["configurations"]
     assert all(setups(asb)[f"{POOL} {n}"] for n in (2, 6))
@@ -207,7 +216,7 @@ def test_a_break_costs_one_build_and_the_next_call_goes_on(pool, step):
 def test_a_fault_stops_the_run_and_names_the_same_command(pool):
     home, asb = pool
     asb.fail["UpdateConfigDraft", "asenvcfg_two"] = AsbRpcError("broken", status_code=500)
-    report, code = slots.update(asb, home, every=True)
+    report, code = slots.update(asb, home, yes=True)
     assert code == 1 and actions(report)[f"{POOL} 2"] == "failed" and actions(report)[f"{POOL} 6"] == "not started"
     assert "cloudenv update" not in json.dumps(report)
 
@@ -223,8 +232,8 @@ def test_a_draft_that_appears_meanwhile_is_left_alone(pool, monkeypatch):
         return out
 
     monkeypatch.setattr(slots, "_owned", then_a_draft)
-    report, code = slots.update(asb, home)
-    assert code == 0 and actions(report)[f"{POOL} 2"] == "skip" and "UpdateConfigDraft" not in asb.names()
+    report, code = slots.update(asb, home, [f"{POOL} 2"])
+    assert code == 1 and actions(report)[f"{POOL} 2"] == "skip" and "UpdateConfigDraft" not in asb.names()
 
 
 def test_delete_asks_and_then_deletes(pool):
@@ -235,7 +244,6 @@ def test_delete_asks_and_then_deletes(pool):
     report, code = slots.delete(asb, home, [f"{POOL} 2", f"{POOL} 6"], ask=lambda text: asked.append(text) or True)
     assert code == 0 and report["deleted"] == 2 and "cannot be restored" in asked[1] and f"'{POOL} 6'" in asked[1]
     assert asb.deleted == [("DELETE", f"/v1/environment-configs/asenvcfg_{one}") for one in ("two", "six")]
-    assert "asenvcfg_two" not in cloud.own_pool(home, compute_root(home, asb).name)
 
 
 @pytest.mark.parametrize("options", [{"dry_run": True}, {}])
@@ -291,15 +299,15 @@ def test_a_delete_is_believed_only_with_proof(pool, answers, gone):
     else:
         with pytest.raises(AsbRpcError):
             slots.delete(asb, home, [f"{POOL} 2"], yes=True)
-        assert "asenvcfg_two" in cloud.own_pool(home, compute_root(home, asb).name)
+        assert f"{POOL} 2" in setups(asb)
 
 
 def test_the_command_line_reaches_both(tmp_path, capsys, monkeypatch, services):
     seen = {}
     monkeypatch.setattr(slots, "update", lambda asb, home, names, **kw: (seen.update(kw, names=names) or {}, 0))
     monkeypatch.setattr(slots, "delete", lambda asb, home, names, **kw: (seen.update(kw, names=names) or {}, 0))
-    assert invoke(tmp_path, capsys, "cloudenv", "pool", "update", "--all", "--dry-run")[0] == 0
-    assert seen["every"] and seen["dry_run"] and seen["names"] == [] and seen["timeout_s"] == 1800
+    assert invoke(tmp_path, capsys, "cloudenv", "pool", "update", "--yes", "--dry-run")[0] == 0
+    assert seen["yes"] and seen["dry_run"] and seen["names"] == [] and seen["timeout_s"] == 1800
     assert invoke(tmp_path, capsys, "cloudenv", "delete", f"{POOL} 2", "--yes")[0] == 0
     assert seen["names"] == [f"{POOL} 2"] and seen["yes"] and not seen["default"]
 
