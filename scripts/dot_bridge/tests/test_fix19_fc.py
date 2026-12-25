@@ -516,7 +516,12 @@ def test_daily_coordinator(dispatcher, tmp_path, monkeypatch):
     bundle.backend.resolve_dot = Mock(return_value=({"id": "dot"}, "room"))
     bundle.backend.send_message = Mock(return_value={"message_id": "m"})
     notice = {"is_from_dot": True, "server_notice": dot_limits.DAILY, "text": "Try again at 12:13 PM."}
-    monkeypatch.setattr("dot_bridge.dots_workers.wait_for_dot_reply", Mock(side_effect=[[notice], RuntimeError()]))
+
+    def wait_reply(*args, evidence, **kwargs):
+        evidence.push(dot_limits.DAILY, {"reply_to": "m"})
+        return [notice]
+
+    monkeypatch.setattr("dot_bridge.dots_workers.wait_for_dot_reply", wait_reply)
     tool(d, "spawn", name="limited", prompt="check")
     wait = tool(d, "wait", names=["limited"], timeout=2)
     page = wait["structuredContent"]["ready"][0]

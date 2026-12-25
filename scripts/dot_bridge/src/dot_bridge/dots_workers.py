@@ -14,7 +14,7 @@ from pathlib import Path
 from filelock import FileLock
 
 from . import agent_spec as spec
-from . import dot_limits, room_outcome
+from . import dot_limits
 from .activity import preview
 from .analytics import _ensure_private_dir, action_for, diagnosis, estimate_tokens, model_hidden, worker_label
 from .arguments import assignment_setting, check_assignment_names
@@ -28,6 +28,7 @@ from .asb import (
     retry_rpc,
 )
 from .errors import BridgeError, ValidationError
+from .room_outcome import TurnEvidence
 from .sessions import _utc_now_iso
 from .upstream import request_deadline
 from .ws import wait_for_dot_reply
@@ -510,44 +511,30 @@ def run_dots(bundle, home, row, prompt, assignments, stop, progress):
             receipt = {"room": room, "after": cursor, "run": run, "input_tokens": estimate_tokens(task)}
         deadline = time.monotonic() + _turn_seconds(row)
         progress("waiting for Dot helpers", receipt)
-        # The post identity stays the receipt's post while the pagination cursor advances.
-        evidence = room_outcome.TurnEvidence(receipt["after"])
+        # The turn stays the turn of our post while the read position moves past Dot's progress messages.
+        evidence = TurnEvidence(receipt["after"])
         while not stop.is_set():
             left = deadline - time.monotonic()
             if left <= 0:
                 raise BridgeError(
                     "No matching Dot report before deadline. Inspect the room.", code="execution_deadline"
                 )
-            telemetry = {}
-            try:
-                replies = wait_for_dot_reply(
-                    bundle.backend,
-                    dot=dot,
-                    room_id=room,
-                    after=cursor,
-                    wait_seconds=min(20, left),
-                    cancel_event=stop,
-                    ws_client=bundle.ws,
-                    telemetry_out=telemetry,
-                    turn_post_id=receipt["after"],
-                    evidence=evidence,
-                )
-            except Exception as exc:
-                # A failed read never discards a refusal already seen, including on its delivered pages.
-                if evidence.outcome().kind == room_outcome.REFUSED:
-                    raise BridgeError(dot_limits.DAILY_MESSAGE, code=dot_limits.DAILY) from exc
-                raise
-            # A cancellation stays a cancellation (room_outcome precedence). Then the shared verdict comes
-            # before any report: a refusal or contradictory copies end the run.
-            if stop.is_set():
-                raise CancelledError
-            evidence.add_messages(replies)
-            room_outcome.raise_for(evidence.outcome())
+            replies = wait_for_dot_reply(
+                bundle.backend,
+                dot=dot,
+                room_id=room,
+                after=cursor,
+                wait_seconds=min(20, left),
+                cancel_event=stop,
+                ws_client=bundle.ws,
+                evidence=evidence,
+            )
+            if evidence.refused:
+                raise BridgeError(dot_limits.DAILY_MESSAGE, code=dot_limits.DAILY)
             for msg in replies:
                 if msg.get("id"):
                     cursor = msg["id"]
-                # A system row is notice evidence only; it never supplies the report.
-                if not msg.get("is_from_dot") or msg.get("role") == "system":
+                if not msg.get("is_from_dot"):
                     continue
                 text = msg.get("text") or ""
                 workers = parse_report(text, run, names)

@@ -101,7 +101,9 @@ def test_d1_cold_replay_after_later_post(tmp_path, corrected):
     assert again.reconciled and again.messages == first.messages
     assert again.text == first.text and again.request_id == first.request_id
     assert len(room.posts) == 1 + corrected
-    state = (tmp_path / ".dot_bridge" / "room-replies.json").read_text()
+    receipts = sorted((tmp_path / ".dot_bridge" / "room-replies").glob("*.json"))
+    assert len(receipts) == 1 + corrected
+    state = "".join(path.read_text() for path in receipts)
     for value in [ROOM, first.message_id, first.text, first.request_id, "fixture-key", "keyed-turn"]:
         assert value not in state
 
@@ -119,7 +121,7 @@ def test_d1_ambiguous_history_cannot_be_returned_or_reposted(tmp_path, damage):
     elif damage == "deleted":
         room.messages.pop()
     elif damage == "no-proof":
-        (tmp_path / ".dot_bridge" / "room-replies.json").write_text("{}")
+        next((tmp_path / ".dot_bridge" / "room-replies").glob("*.json")).write_text("{}")
     elif damage == "first-missing":
         room.messages.pop(0)
     else:
@@ -346,7 +348,7 @@ def test_d1_replay_ignores_unrelated_live_telemetry(tmp_path, monkeypatch):
     first = run(room, protocol())
     room.add("u-dot", "unrelated")
     watcher = Mock()
-    watcher.snapshot.return_value = ws.LiveSnapshot(server_notice="later", is_throttled=True)
+    watcher.snapshot.return_value = ws.LiveSnapshot(notices=(("later", {}),), is_throttled=True)
     monkeypatch.setattr(delegate, "RoomLiveWatcher", Mock(return_value=Mock(start=Mock(return_value=watcher))))
     monkeypatch.setattr(delegate, "settle_room", Mock(return_value=(frozenset(), False, False)))
     turn = protocol()
