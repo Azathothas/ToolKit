@@ -182,7 +182,7 @@ class AuthCredentials:
         }
 
 
-_ACCOUNT_KEYS = frozenset({"account_id", "chatgpt_account_id", "chatgpt_user_id"})
+_IDENTITY_KEYS = frozenset({"account_id", "chatgpt_account_id", "chatgpt_user_id"})
 
 
 def hide_identity(data: Any) -> Any:
@@ -195,7 +195,7 @@ def hide_identity(data: Any) -> Any:
     for key, value in data.items():
         if key == "email" and isinstance(value, str) and value:
             value = value[0] + "***@***"
-        elif key in _ACCOUNT_KEYS and isinstance(value, str) and value:
+        elif key in _IDENTITY_KEYS and isinstance(value, str) and value:
             value = "hidden-" + hashlib.sha256(value.encode()).hexdigest()[:8]
         out[key] = hide_identity(value)
     return out

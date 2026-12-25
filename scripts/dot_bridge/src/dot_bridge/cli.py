@@ -761,7 +761,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         action="store_true",
         help="Also inspect ~/.claude and every ~/claude-profiles/*/.claude.",
     )
-    p_doc.add_argument("--show-ids", action="store_true", help="Print the e-mail address and account IDs in full.")
+    p_doc.add_argument(
+        "--show-ids", action="store_true", help="Print the e-mail address and the IDs of the login in full."
+    )
     p_doc.add_argument("--docs-only", action="store_true", help="Inspect installed documents without login or probes.")
     p_doc.add_argument(
         "--live",
@@ -1101,7 +1103,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         "--env-key",
         metavar="NAME",
         help="Let the client read the gateway bearer token from the environment variable NAME, for example for "
-        "dot_bridge serve. Default for the dot provider on 127.0.0.1: the token command of the managed gateway.",
+        "dot_bridge serve. The local provider uses dot_bridge gateway token by default.",
     )
     p_iprov.add_argument(
         "--bearer-token",

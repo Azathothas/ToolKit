@@ -297,8 +297,8 @@ Use live acceptance only with permission to spend credits. Compare route, fallba
 Ask for `agent_spawn(name="review", prompt="Print the hostname", environment="managed")` on the client.
 Use Dot credits. Check the route. Wait for the first turn.
 
-The first managed spawn creates the private configuration `dot-bridge cloud worker` on your account.
-It stays there. Only the web page of the service can delete it. The receipt says so in `account_change`.
+The first container Dot worker creates the private configuration `dot-bridge cloud worker` at the service.
+It stays there. Only the web page of the service can delete it. The receipt says so in `creates_configuration`.
 
 {fact:agents.readiness_rule}
 

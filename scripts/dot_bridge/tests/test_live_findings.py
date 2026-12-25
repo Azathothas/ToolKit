@@ -197,23 +197,25 @@ def test_managed_spawn_names_the_configuration_that_it_creates(first_use):
     d, bundle, _ = first_use
     before = tool(d, "capabilities", refresh=True)["structuredContent"]
     for text in (
-        before["account_change"],
-        tool(d, "spawn", name="box", environment="managed", prompt="Work")["structuredContent"]["account_change"],
+        before["creates_configuration"],
+        tool(d, "spawn", name="box", environment="managed", prompt="Work")["structuredContent"][
+            "creates_configuration"
+        ],
     ):
         assert f"creates the private configuration '{cloud.CONFIG_NAME}' on your account" in text
         assert "stays" in text and "Only the web page" in text and "delete" in text
     wait_ready(d, ["box"])
     assert bundle.service.names().count("CreateConfig") == 1
     # The configuration exists now.
-    assert "account_change" not in tool(d, "capabilities", refresh=True)["structuredContent"]
+    assert "creates_configuration" not in tool(d, "capabilities", refresh=True)["structuredContent"]
 
 
 def test_ready_configuration_gives_no_notice(tmp_path, managed):  # noqa: F811
     d = server(tmp_path, managed)
     try:
-        assert "account_change" not in tool(d, "capabilities", refresh=True)["structuredContent"]
+        assert "creates_configuration" not in tool(d, "capabilities", refresh=True)["structuredContent"]
         receipt = tool(d, "spawn", name="box", environment="managed", prompt="Work")["structuredContent"]
-        assert "account_change" not in receipt
+        assert "creates_configuration" not in receipt
         wait_ready(d, ["box"])
     finally:
         d.close()
@@ -226,7 +228,7 @@ def test_offline_spawn_names_the_configuration_that_it_may_create(tmp_path, mana
         receipt = tool(d, "spawn", name="box", environment="managed", network=False, prompt="Work")
         assert (
             f"creates the private configuration '{cloud.OFFLINE_CONFIG_NAME}'"
-            in (receipt["structuredContent"]["account_change"])
+            in (receipt["structuredContent"]["creates_configuration"])
         )
         wait_ready(d, ["box"])
     finally:

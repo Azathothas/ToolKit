@@ -249,7 +249,7 @@ In this mode the app normally checks Codex account limits for Send. See [ChatGPT
 | `--provider-id`, `--provider-name` | Table id (default `dot_bridge`) and display name |
 | `--port` | Gateway port (default 18426) |
 | `--provider-base-url` | Override `base_url` (default `http://127.0.0.1:PORT/v1`) |
-| `--env-key NAME` | Variable that holds the gateway token, for example for `dot_bridge serve`. Without it the local provider asks the managed gateway for its token. |
+| `--env-key NAME` | Variable that holds the gateway token, for example for `dot_bridge serve`. Without it the local provider uses `dot_bridge gateway token`. |
 | `--bearer-token` | Write `experimental_bearer_token` into `config.toml`. Local testing only. |
 | `--requires-openai-auth` | Signed-in mode. No `usage_url` (Codex refuses one without the provider's own authentication). |
 | `--usage-url`, `--no-usage-url` | Override, or leave out, the own-token `usage_url` |
@@ -963,7 +963,7 @@ Managed assignments queue in order across batches and spawns. Each profile allow
 
 The queue is shared across processes. `agent_list` shows `assignment_status`, `queue_position` and `retry_after_s`. Set `queue_timeout_s` for the managed queue and fork capacity waits. Startup can reach its own deadline first. Check `queue_reason` and `queued_s` in `agent_list`.
 
-A missing cloud configuration builds in the background during `preparing cloud environment`. This creates the private configuration `dot-bridge cloud worker` on your account, and only the web page of the service can delete it. A failed build reports `cloud_env_config_error`. <!--fact:agents.turn_clock-->The timeout starts at admission or after staging, whichever comes later. It sets an approximate limit on model time. Cancellation and cleanup can take longer.<!--/fact-->
+A missing cloud configuration builds in the background during `preparing cloud environment`. This creates the private configuration `dot-bridge cloud worker`. It outlives the worker, and only the web page of the service can delete it. A failed build reports `cloud_env_config_error`. <!--fact:agents.turn_clock-->The timeout starts at admission or after staging, whichever comes later. It sets an approximate limit on model time. Cancellation and cleanup can take longer.<!--/fact-->
 
 Each managed batch assignment can release its container after the bridge verifies its required outputs. A single worker keeps the container for follow-ups until another job needs the slot or you close it. After release, read saved results with `agent_result` and spawn a fresh worker for more work. Busy managed requests through the provider API can return HTTP 429. The MCP queue also applies to `/mcp` over HTTP.
 

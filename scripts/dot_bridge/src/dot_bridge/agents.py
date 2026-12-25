@@ -5562,7 +5562,11 @@ class AgentTeam:
                 and any(r["owner"] == holder["session"] and r["name"] == holder["worker"] for r in self._rows())
                 else {}
             ),
-            **({"account_change": row["account_change"]} if row["turn"] == 1 and row.get("account_change") else {}),
+            **(
+                {"creates_configuration": row["creates_configuration"]}
+                if row["turn"] == 1 and row.get("creates_configuration")
+                else {}
+            ),
             **identity,
             **_window_view(row, identity["name"] if identity.get("batch") else None),
             "generation_id": row["id"],
@@ -9799,7 +9803,7 @@ class AgentTeam:
             + (" Check env_status before env_exec." if self.tool_set == "full" else " Call agent_wait for the answer."),
             "cloud_config_state": cloud_state,
             **(
-                {"account_change": creation_notice(name, when="The next managed spawn creates")}
+                {"creates_configuration": creation_notice(name, when="The next managed spawn creates")}
                 if (name := snapshot["cloud_configs"].get("creates"))
                 else {}
             ),
@@ -10348,7 +10352,7 @@ class AgentTeam:
 
                     # Fail fast on configuration; the join itself runs after the first turn.
                     TailnetConfig.from_env().credentials()
-                selection = account_change = None
+                selection = creates_configuration = None
                 substitution = {}
                 per_helper = {}
                 effort_source = "requested" if args.get("effort") else None
@@ -10407,7 +10411,7 @@ class AgentTeam:
 
                             offline = bool(environment.get("offline"))
                             selection = None if offline else preflight(pool)
-                            account_change = spawn_notice(pool, selection, offline=offline)
+                            creates_configuration = spawn_notice(pool, selection, offline=offline)
                     effort_source = effort_source or (
                         "catalog default"
                         if catalog_default_effort(home, model, catalog)
@@ -10775,8 +10779,8 @@ class AgentTeam:
                     row["environment"] = environment
                 if args.get("tailnet") is True:
                     row["tailnet"] = {"status": "requested"}
-                if account_change:
-                    row["account_change"] = account_change
+                if creates_configuration:
+                    row["creates_configuration"] = creates_configuration
                 self._own(row, ctx.http_client)
                 return self._start(
                     row, args.get("prompt") or "", bundle, args.get("assignments"), files=files, selection=selection
