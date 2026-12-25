@@ -87,7 +87,7 @@ def test_free_configurations_have_a_name_and_a_reason(tmp_path):
     free = text.split("Free, but not usable by this version: ")[1]
     assert [(m[1], m[2]) for m in re.finditer(r"'([^']+)' \(([^)]+)\)", free)] == [
         ("dot-bridge compute 3", "this version does not use that name"),
-        ("vm-pool 3", "another setup"),
+        ("vm-pool 3", "setup of an unknown version"),
         ("vm-pool 4", "not ready"),
         ("vm-pool 5", "changed access, network or secret settings"),
     ]
@@ -118,34 +118,19 @@ def test_a_configuration_that_is_still_building_ends_the_advice_too(tmp_path):
     assert "'dot-bridge vm-pool 2' (not ready)" in text and POOL_ADD not in text
 
 
-@pytest.fixture
-def old(monkeypatch):
-    """The default configuration with the setup of a published release."""
-    cfg = config(cloud.CONFIG_NAME, "main", start_skill="old")
-    monkeypatch.setitem(cloud.RELEASE_FINGERPRINTS, "test", cloud.config_view(cfg)["fingerprint"])
-    return cfg
-
-
-def test_update_makes_exactly_that_configuration_usable(tmp_path, old):
-    manager, _ = busy(tmp_path, old)
+def test_the_setup_of_an_older_release_is_one_more_slot(tmp_path, monkeypatch):
+    old = config(cloud.CONFIG_NAME, "main", start_skill="old")
+    monkeypatch.setitem(cloud.RELEASE_FINGERPRINTS, "test", cloud.config_view(old)["fingerprint"])
+    manager, first = busy(tmp_path, old)
+    second = manager.start(draft=True)["worker"]
     text = refused(manager)
-    assert f"'{cloud.CONFIG_NAME}' (setup of an older release, run dot_bridge cloudenv update)" in text
-    old.update(config(cloud.CONFIG_NAME, "main"))
-    lease = manager.start(draft=True)["worker"]
-    after = refused(manager)
-    assert "cloudenv update" not in after and lease in after
+    assert first in text and second in text and "not usable" not in text and "cloudenv update" not in text
 
 
-def test_update_needs_a_unique_name(tmp_path, old):
-    manager, _ = busy(tmp_path, old, config(cloud.CONFIG_NAME, "twin", start_skill="old"))
-    text = refused(manager)
-    assert "cloudenv update" not in text and text.count(f"'{cloud.CONFIG_NAME}' (another setup)") == 2
-
-
-def test_update_never_replaces_custom_content(tmp_path):
+def test_unknown_content_is_never_sent_to_an_update(tmp_path):
     manager, _ = busy(tmp_path, config(cloud.CONFIG_NAME, "main", start_skill="my own"))
     text = refused(manager)
-    assert "cloudenv update" not in text and f"'{cloud.CONFIG_NAME}' (another setup)" in text
+    assert "cloudenv update" not in text and f"'{cloud.CONFIG_NAME}' (setup of an unknown version)" in text
 
 
 def test_unfinished_snapshot_names_its_command(tmp_path):

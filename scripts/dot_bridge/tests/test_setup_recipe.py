@@ -1,0 +1,232 @@
+# SPDX-License-Identifier: 0BSD
+"""The setup of the cloud configurations over all releases (GitHub issue 192).
+
+A configuration keeps the setup of the release that made it. Only an update of the default configuration changes it,
+and no command changes the others. So a release has to accept the setups of all releases before it.
+"""
+
+import io
+import json
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+from pathlib import Path
+
+import pytest
+from test_cloud_worker_env import ready_config
+from test_config_listing import config
+from test_config_listing import isolate as isolate
+from test_draft_slot_refusal import Listed
+from test_fix22_g7 import snapshot as snapshot
+from test_w3_c import FakeBackend
+
+from dot_bridge import __version__
+from dot_bridge import cloud_worker_env as cloud
+from dot_bridge import env_access as env
+
+PACKAGE = Path(__file__).resolve().parents[1]
+TAG = "dot-bridge-v"
+HELP = """
+The setup of the cloud configurations is not the one of the last release.
+It consists of cloud_worker/install.sh, start-skill.md and each file in PAYLOAD_FILES, AGENTS.md included.
+One changed word makes a new setup. The releases before this one then refuse each configuration that gets it.
+1. Better: take the change back. Put a fact for people in cloud_worker/README.md or the manual, not in the setup.
+2. If containers need the change: set SETUP_CHANGE in cloud_worker_env.py to ("{version}", "the reason").
+3. In both cases RELEASE_FINGERPRINTS needs this line: "dot-bridge-v{version}": "{present}",
+Never change or remove the line of a release that has a tag. If {version} has one, raise __version__ first."""
+
+
+def number(tag):
+    return [int(part) for part in tag.removeprefix(TAG).split(".")]
+
+
+def fault(table, version, present, change):
+    """What is wrong with the setup of this version, or None."""
+    text = HELP.format(version=version, present=present)
+    if table.get(TAG + version) != present:
+        return f"RELEASE_FINGERPRINTS has {table.get(TAG + version)} for {version}, the files give {present}." + text
+    last = max((tag for tag in table if number(tag) < number(TAG + version)), key=number)
+    if table[last] != present and not (change and change[0] == version and change[1].strip()):
+        return f"{last} has the setup {table[last]}, the files give {present}. SETUP_CHANGE does not name it." + text
+    return None
+
+
+def test_the_setup_changes_only_on_purpose():
+    problem = fault(cloud.RELEASE_FINGERPRINTS, __version__, cloud.build_spec().fingerprint, cloud.SETUP_CHANGE)
+    assert not problem, problem
+
+
+@pytest.mark.parametrize(
+    "table, present, change, wrong",
+    [
+        ({"0.1.1": "a", "0.1.2": "a"}, "a", None, False),
+        # A changed sentence, then the same with an entry only, a reason for another version and an empty reason.
+        ({"0.1.1": "a", "0.1.2": "a"}, "b", None, True),
+        ({"0.1.1": "a", "0.1.2": "b"}, "b", None, True),
+        ({"0.1.1": "a", "0.1.2": "b"}, "b", ("0.1.1", "why"), True),
+        ({"0.1.1": "a", "0.1.2": "b"}, "b", ("0.1.2", " "), True),
+        ({"0.1.1": "a", "0.1.2": "b"}, "b", ("0.1.2", "why"), False),
+        ({"0.1.1": "a"}, "a", None, True),
+        ({"0.1.1": "a"}, "b", ("0.1.2", "why"), True),
+        # The newest release before this one counts, not the last line.
+        ({"0.1.0": "b", "0.1.1": "a", "0.1.2": "b"}, "b", None, True),
+    ],
+)
+def test_the_rule(table, present, change, wrong):
+    problem = fault({TAG + version: value for version, value in table.items()}, "0.1.2", present, change)
+    assert bool(problem) == wrong
+    assert not wrong or ('("0.1.2", "the reason")' in problem and f'"dot-bridge-v0.1.2": "{present}",' in problem)
+
+
+def tags():
+    if not shutil.which("git"):
+        return []
+    found = subprocess.run(["git", "tag", "-l", TAG + "*"], cwd=PACKAGE, capture_output=True, text=True).stdout.split()
+    return sorted((tag for tag in found if re.fullmatch(TAG + r"\d+\.\d+\.\d+", tag)), key=number)
+
+
+def test_each_release_has_its_entry():
+    assert list(cloud.RELEASE_FINGERPRINTS) == sorted(cloud.RELEASE_FINGERPRINTS, key=number)
+    published = tags()
+    if not published:
+        pytest.skip("release tags unavailable")
+    assert not set(published) - set(cloud.RELEASE_FINGERPRINTS)
+
+
+@pytest.mark.parametrize("tag", cloud.RELEASE_FINGERPRINTS)
+def test_published_fingerprint_from_git(tmp_path, tag):
+    if tag not in tags():
+        pytest.skip("release tag unavailable")
+    data = subprocess.check_output(
+        ["git", "archive", "--format=tar", tag, "src/dot_bridge", "cloud_worker"], cwd=PACKAGE
+    )
+    with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+        archive.extractall(tmp_path, filter="data")
+    code = """import json,sys
+from pathlib import Path
+sys.path.insert(0, str(Path("src").resolve()))
+from dot_bridge import cloud_worker_env as c
+s=c.build_spec(Path("cloud_worker"))
+print(json.dumps([s.install_script,s.start_skill,s.cwd]))"""
+    parts = json.loads(subprocess.check_output([sys.executable, "-IB", "-c", code], cwd=tmp_path))
+    assert cloud.content_fingerprint(*parts) == cloud.RELEASE_FINGERPRINTS[tag]
+
+
+@pytest.fixture
+def releases(monkeypatch):
+    """The setups "older" and "later" belong to releases before and after the first one with the present setup."""
+    older, later = ({"start_skill": name} for name in ("older", "later"))
+    prints = [cloud.config_view(ready_config(**over))["fingerprint"] for over in (older, later)]
+    table = {"older": prints[0], **cloud.RELEASE_FINGERPRINTS, "later": prints[1]}
+    monkeypatch.setattr(cloud, "RELEASE_FINGERPRINTS", table)
+    return {"older": older, "later": later}
+
+
+@pytest.mark.parametrize("release", ["older", "later"])
+@pytest.mark.parametrize("name", [cloud.CONFIG_NAME, "dot-bridge vm-pool 2"])
+def test_each_released_setup_is_usable(tmp_path, releases, release, name):
+    cfg = config(name, "one", **releases[release])
+    asb = Listed(cfg)
+    assert cloud.resolve(asb, tmp_path, environ={cloud.ENV_OVERRIDE: name}, use_cache=False).config_id == cfg["id"]
+    assert cloud.ConfigService(asb).draft_candidates(tmp_path) == [cfg["id"]]
+    manager = env.Environments(tmp_path, FakeBackend(), asb)
+    manager.start(draft=True)
+    assert [row["environment_config_id"] for row in manager.records().values()] == [cfg["id"]]
+
+
+def test_the_present_setup_comes_first(tmp_path, releases):
+    asb = Listed(
+        config(cloud.CONFIG_NAME, "main", **releases["older"]),
+        config("dot-bridge vm-pool 2", "two", **releases["later"]),
+        config("dot-bridge vm-pool 3", "three"),
+    )
+    assert cloud.ConfigService(asb).draft_candidates(tmp_path) == ["asenvcfg_three", "asenvcfg_main", "asenvcfg_two"]
+
+
+@pytest.mark.parametrize(
+    "over, reason",
+    [
+        ({"share_settings": "public"}, "changed access, network or secret settings"),
+        ({"network_policy": {"disabled": {}}}, "changed access, network or secret settings"),
+        ({"secrets": {"values": ["one"]}}, "changed access, network or secret settings"),
+        ({"status": "building"}, "not ready"),
+        ({"cwd": "/other"}, "setup of an unknown version"),
+        ({"start_skill": "mine"}, "setup of an unknown version"),
+    ],
+)
+def test_every_other_check_stays(tmp_path, releases, over, reason):
+    cfg = config("dot-bridge vm-pool 2", "two", **(releases["older"] | over))
+    with pytest.raises(cloud.CloudEnvConfigError) as error:
+        cloud.ConfigService(Listed(cfg)).draft_candidates(tmp_path)
+    assert f"({reason}: 'dot-bridge vm-pool 2')" in str(error.value)
+    with pytest.raises(cloud.CloudEnvConfigError):
+        cloud.resolve(Listed(cfg), tmp_path, environ={cloud.ENV_OVERRIDE: cfg["name"]}, use_cache=False)
+
+
+def test_a_configuration_of_someone_else_is_never_a_candidate(tmp_path, releases):
+    asb = Listed(config("dot-bridge vm-pool 2", "two", is_owner=False, **releases["older"]))
+    with pytest.raises(cloud.CloudEnvConfigError, match="No worker configuration on this account"):
+        cloud.ConfigService(asb).draft_candidates(tmp_path)
+
+
+def test_the_refusal_names_the_reason_and_stays_short(tmp_path):
+    pool = [config(f"dot-bridge vm-pool {n}", f"pool{n}", start_skill="mine") for n in range(2, 40)]
+    with pytest.raises(cloud.CloudEnvConfigError) as error:
+        cloud.ConfigService(Listed(*pool)).draft_candidates(tmp_path)
+    text = str(error.value)
+    assert "setup of an unknown version: 'dot-bridge vm-pool 10', " in text and " and 33 more)" in text
+    assert text.endswith("Run dot_bridge cloudenv create for a new one.") and len(text) < 400
+
+
+def test_an_unknown_pool_setup_is_not_sent_to_a_command_that_cannot_change_it(tmp_path):
+    cfg = config("dot-bridge vm-pool 2", "two", start_skill="mine")
+    cloud.write_selection(tmp_path, cfg["name"])
+    with pytest.raises(cloud.CloudEnvConfigError) as error:
+        cloud.resolve(Listed(cfg), tmp_path, use_cache=False)
+    assert "Setup of an unknown version: 'dot-bridge vm-pool 2'" in str(error.value) and "cloudenv update" not in str(
+        error.value
+    )
+    assert error.value.details["next_call"] == "dot_bridge cloudenv select default"
+
+
+@pytest.mark.parametrize("release, offered", [("older", True), ("later", False)])
+def test_verify_offers_an_update_and_never_asks_for_it(tmp_path, releases, release, offered):
+    asb = Listed(config(cloud.CONFIG_NAME, "main", **releases[release]))
+    report, code = cloud.cloudenv_command(asb, tmp_path, "verify")
+    assert code == 0 and report["ok"] and report["resolves_to"]["source"] == "default:named"
+    assert report["checks"]["content_known"] and not report["checks"]["content_current"]
+    assert "status" not in report and "next_call" not in report and "action" not in report
+    assert report.get("upgrade_available", False) == offered == ("Optional" in report.get("upgrade_note", ""))
+
+
+def test_an_approval_that_another_release_began_is_finished(snapshot, releases, monkeypatch):  # noqa: F811
+    """The approval was sent, then the program was replaced. The build that it paid for is taken over."""
+    asb, home = snapshot.asb, snapshot.home
+    present = cloud.build_spec
+    old = cloud.ConfigSpec(install_script=present().install_script, start_skill="later")
+    asb.configs[0].update(releases["later"])
+    with monkeypatch.context() as patch:
+        patch.setattr(cloud, "build_spec", lambda *a: old)
+        patch.setattr(cloud.ConfigService, "wait_operation", lambda *a, **kw: (_ for _ in ()).throw(KeyboardInterrupt))
+        with pytest.raises(KeyboardInterrupt):
+            cloud.cloudenv_command(asb, home, "update")
+    record = json.loads(cloud._snapshot_pending(home).read_text())
+    assert record["operation"] and record["fingerprint"] == cloud.RELEASE_FINGERPRINTS["later"]
+    out, code = cloud.cloudenv_command(asb, home, "update")
+    assert code == 0 and out["published"] and not cloud._snapshot_pending(home).exists()
+    assert asb.names().count("BeginOnboardingDraftApproval") == 1
+
+
+@pytest.mark.parametrize("setup, accepted", [("later", True), ("unknown", False)])
+def test_a_create_that_another_release_did_not_start(tmp_path, releases, setup, accepted):
+    pending = cloud._snapshot_pending(tmp_path)
+    pending.parent.mkdir(parents=True)
+    pending.write_text(json.dumps({"fingerprint": cloud.RELEASE_FINGERPRINTS.get(setup, "f" * 16)}))
+    if accepted:
+        cloud._bind_pending(pending, cloud.build_spec(), None)
+        assert json.loads(pending.read_text()) == {"fingerprint": cloud.build_spec().fingerprint}
+    else:
+        with pytest.raises(cloud.CloudEnvConfigError):
+            cloud._bind_pending(pending, cloud.build_spec(), None)
