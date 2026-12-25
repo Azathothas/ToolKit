@@ -3278,6 +3278,9 @@ def create_http_server(
                             break
                         cancelled.wait(min(remaining, 0.2))
                     if time.monotonic() >= end:
+                        # The receipt counts on the wall clock, which can lag by some milliseconds.
+                        while receipt.outage_seconds() < replay.MAX_OUTAGE_S and time.monotonic() < end + 1:
+                            time.sleep(0.01)
                         raise receipt.blocked()
                     try:
                         self.server.check_admission()
