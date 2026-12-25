@@ -51,5 +51,9 @@ def test_the_reaper_outlives_the_daemon_only_for_running_jobs(seen):
     assert seen["reaper"] == {"pid1": False, "with_job": True, "after_job": False}
 
 
+def test_the_server_of_a_restarted_machine_comes_back_with_its_key_port_and_reaper(seen):
+    assert seen["again"] == {"same": True, "login": "agent", "parent": "dbr-reaper"}
+
+
 def test_local_and_remote_tcp_forwards_work_and_agent_forwarding_does_not(seen):
     assert (seen["-L"], seen["-R"], seen["agent"]) == ("forwarded", "forwarded", "none")

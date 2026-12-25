@@ -37,6 +37,7 @@ from dot_bridge import compute_draft as draft
 from dot_bridge import compute_lifecycle as lifecycle
 from dot_bridge import compute_maintenance as maintenance
 from dot_bridge import compute_session as session
+from dot_bridge.cloud_worker_env import CloudEnvConfigError
 from dot_bridge.errors import AsbRpcError, BridgeError, CloudEnvBusyError, ValidationError
 from dot_bridge.upstream import current_deadline, request_deadline
 
@@ -527,6 +528,41 @@ def test_resume_returns_early_only_if_a_login_would_pass(machine, monkeypatch):
     monkeypatch.setattr(session, "origin", lambda *a: "https://other.chatgpt.site")
     out, code = admission.launch(machine.m, args)
     assert code == 1 and out["detail"] == "certified again" and certified.called
+
+
+CHANGED = CloudEnvConfigError("Changed since the bake: rootbox (content). Run compute repair.")
+
+
+def test_a_restarted_plain_machine_with_a_changed_program_is_admitted_after_the_repair(machine, monkeypatch):
+    whole = session.access
+    monkeypatch.setattr(session, "access", Mock(side_effect=CHANGED))
+    monkeypatch.setattr(maintenance, "_in_timer", True)
+    machine.restart("boot-2")
+    visits = maintenance.Visits(lambda: machine.m)
+    for _ in range(2):
+        visits.visit(HANDLE, machine.m.record(HANDLE))
+    saved = machine.compute()
+    assert saved["restart"] and not saved.get("replaced") and "compute repair" in saved["timer"]["failed"]["detail"]
+    assert lifecycle.keep(machine.m, HANDLE, duration="48h")[1] == 0
+    monkeypatch.setattr(session, "access", whole)  # compute repair --apply
+    visits.visit(HANDLE, machine.m.record(HANDLE))
+    out, code = lifecycle.command(machine.m, "status", HANDLE)
+    assert code == 0 and out["state"] == "ready" and out["restarted"]["count"] == 1 and out["kept_until"], out
+
+
+def test_a_plain_machine_with_a_changed_program_still_gives_its_files_at_the_end(lease, monkeypatch):  # noqa: F811
+    _, payload = retirable(lease, **RESTARTED)
+    monkeypatch.setattr(draft, "lease_manifest", Mock(side_effect=CHANGED))
+    out, code = lifecycle.command(lease.m, "down", HANDLE)
+    assert code == 0 and out["state"] == "released" and copies(lease.m) == [payload], out
+
+
+def test_the_status_of_a_plain_machine_has_its_lifetime_and_its_processes(live, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(session, "shell", lambda *a: json.dumps({"count": 20_000, "zombies": 3, "reaped": True}))
+    monkeypatch.setattr(maintenance, "alive", lambda home: True)
+    out, code = lifecycle.command(live.m, "status", HANDLE)
+    assert code == 0 and out["processes"]["percent"] == 62 and "expires in" in out["lifetime"], out
+    assert "20000 of about 32000 processes" in out["warning"] and out["holder"]["handle"] == HANDLE
 
 
 def test_the_timer_process_knows_that_it_is_the_timer(tmp_path, monkeypatch):

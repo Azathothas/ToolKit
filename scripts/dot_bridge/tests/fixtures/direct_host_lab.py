@@ -158,6 +158,11 @@ def check(folder, sessions):
     time.sleep(2.5)
     stat = Path(f"/proc/{parent}/stat")
     result["reaper"]["after_job"] = stat.exists() and stat.read_text().rsplit(")", 1)[1].split()[0] != "Z"
+    # The admission after a restart of the machine finds the lease's files and none of its processes.
+    again = json.loads(subprocess.check_output(start))
+    login = subprocess.run([*ssh, "agent@127.0.0.1", "id -un"], capture_output=True, timeout=60)
+    name = Path(f"/proc/{parent_of(HANDLE)}/comm").read_text().strip()
+    result["again"] = {"same": again == receipt, "login": login.stdout.decode().strip(), "parent": name}
     # A second daemon whose reaper is gone.
     other = "env-" + "f" * 32
     subprocess.run([*start[:-2], other, public], check=True, stdout=subprocess.DEVNULL)
