@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import os
 import re
@@ -19,6 +20,7 @@ from contextvars import ContextVar, copy_context
 from datetime import UTC, datetime
 from pathlib import Path
 from statistics import median
+from types import SimpleNamespace
 
 from filelock import FileLock, Timeout
 
@@ -42,6 +44,7 @@ from .dots_workers import (
     admission_action,
     batch_phase,
     batch_text,
+    beside_answer,
     catalog_default_effort,
     catalog_window,
     fork_doubts,
@@ -54,6 +57,7 @@ from .dots_workers import (
     release_dot_workers,
     requested_settings,
     result_diagnostics,
+    retry_seconds,
     run_dot_workers,
     run_dots,
     turn_diagnostics,
@@ -85,7 +89,18 @@ WINDOW = {
     "oneOf": [{"type": "integer", "minimum": spec_mod.CONTEXT_WINDOW_MIN}, {"const": "default"}],
 }
 ACTIVE = {"queued", "running", "stopping"}
+_log = logging.getLogger(__name__)
 CONTAINER_STOP_WAIT_S = 10.0
+SENT_REFUSED = (
+    "The fork or draft slot or its container was unavailable (session limit or connection) after this turn was "
+    "submitted. Do not submit the work again before you check what the turn did. "
+    "View capacity with agent_capabilities(slot_only=true)."
+)
+# Pending cleanup is retried in the background after these waits, then at the last interval.
+CLEANUP_RETRY_S = (20, 45, 120, 300, 600)
+# After this time a record stops waiting for proof and reports what is known.
+CLEANUP_GIVE_UP_S = 86400
+CLEANUP_GIVEN_UP = "Cleanup stayed unconfirmed for a day. The bridge stopped checking and left remote work untouched."
 # A closed name's record (`<hash>.closed`) keeps a repeated agent_close idempotent across sessions this long.
 CLOSED_NAME_TTL_S = 7 * 86400
 RELEASE_GRACE_S = 5
@@ -96,6 +111,13 @@ def _reported_calls(settings):
     confirmed = (settings or {}).get("confirmed") or {}
     counts = [(value.get("context") or {}).get("requests") for value in confirmed.values() if isinstance(value, dict)]
     return sum(counts) if counts and all(isinstance(n, int) for n in counts) else None
+
+
+def _cleanup_since(row, member=None):
+    """When the oldest unfinished cleanup of this record, or of one closing member, first ran."""
+    states = row.get("member_cleanup", {})
+    times = [state["since"] for name, state in states.items() if member in (None, name)]
+    return row.get("cleanup_since") or min(times, default=None)
 
 
 def _since_queue(row):
@@ -252,7 +274,7 @@ def specs(spec, handler, *, allow_codex_credits=False, max_wait=spec_mod.DEFAULT
     ephemeral = {"type": "boolean", "default": True}
     member_ephemeral = ephemeral
     if allow_codex_credits:
-        ephemeral = {**BOOL, "description": "Default true unless Codex worker, callbacks off"}
+        ephemeral = {**BOOL, "description": "Default true unless Codex worker"}
         member_ephemeral = BOOL
     window = WINDOW
     if not allow_codex_credits:
@@ -1322,6 +1344,10 @@ class AgentTeam:
         self.closed = False
         self._shutdown = threading.Event()
         self._idle_thread = None
+        self._cleaner = None
+        self._cleaner_lock = threading.Lock()
+        self._cleanup_due = threading.Event()
+        self._cleanup_retries = {}
         # Tests inject a factory; production builds one WorkerPool per team on first backend=dots use.
         self.pool_factory = None
         self._pool = None
@@ -1584,6 +1610,10 @@ class AgentTeam:
                     for key in options.keys() - kept.keys():
                         group.setdefault("_omitted", {})[key] = _digest(group.pop(key))
         rescue.prune_replay_arguments(row)
+        if row["status"] in ("cleanup_pending", "archiving"):
+            row.setdefault("cleanup_since", time.time())
+        else:
+            row.pop("cleanup_since", None)
         row["heartbeat_at"] = _utc_now_iso()
         # Delivery receipts are reusable. Keep the original operation identity independently.
         for key, receipt in row.get("send_receipts", {}).items():
@@ -1597,6 +1627,9 @@ class AgentTeam:
         # after obtaining the registry lock, and release it before any RPC.
         with row.pop("_dispatch_guard", nullcontext()):
             _atomic_write_json(self._path(row["name"]), row)
+        if row["status"] == "cleanup_pending":
+            self._start_cleaner()
+            self._cleanup_due.set()
         self._changes.wake()
         if row.get("helpers") and row["helpers"] != [row["name"]]:
             self.batch_members[row["name"]] = tuple(row["helpers"])
@@ -2502,6 +2535,7 @@ class AgentTeam:
             "status": "orphaned"
             if row["status"] != "cleanup_pending" and absent
             else live.get("status", row["status"]),
+            **({"cleanup_age_s": max(0, int(time.time() - since))} if (since := _cleanup_since(row, member)) else {}),
             **({"dropped_turns": row["dropped_turns"]} if row.get("dropped_turns") else {}),
             **_routing(row),
             **(fork_doubts(self.root.parent / "workers", row) if row.get("backend") == "dots" else {}),
@@ -2703,6 +2737,7 @@ class AgentTeam:
                         janitor_interval_s=JANITOR_INTERVAL_S,
                         **pool_options_from_env(),
                     )
+                    self._start_cleaner()
             return self._pool
 
     def _run_dots(self, bundle, row, prompt, assignments, stop, progress, files=None):
@@ -3040,13 +3075,18 @@ class AgentTeam:
             )
         except (OSError, Timeout):
             return False
-        if outcome == "not_held" and row.get("slot_id") and states == {"not_provisioned"}:
+        if outcome == "not_held" and row.get("slot_id"):
             # A release may have committed before its local receipt. Check the
             # exact lease under the gate mutex, never touch a successor's slot.
             try:
                 with gate.mutex:
                     holder = gate._read(gate.path)
-                    return holder.get("slot_id") != row["slot_id"] if holder else not gate.path.exists()
+                    if not holder:
+                        return not gate.path.exists()
+                    # A second lease of this same generation does not settle a stopped container.
+                    return holder.get("slot_id") != row["slot_id"] and (
+                        states == {"not_provisioned"} or holder.get("generation_id") != row["id"]
+                    )
             except (OSError, Timeout):
                 return False
         if outcome == "not_held" and row.get("slot_owner", self.session) != self.session:
@@ -3349,6 +3389,32 @@ class AgentTeam:
                 one.pop("_admitted_at", None)
 
             def update(status, helper=helper, files=files, **extra):
+                if status in MEMBER_DONE:
+                    # The final commit still holds this member's answer.
+                    with beside_answer("Member status"):
+                        publish(status, helper, files, **extra)
+                    return
+                try:
+                    publish(status, helper, files, **extra)
+                except OSError as exc:
+                    raise BridgeError("Worker registry busy.", code="registry_unavailable") from exc
+
+            def publish(status, helper, files, **extra):
+                if batch and status not in ("queued", "running"):
+                    # A later assignment may spend minutes in cooldown or be cancelled.
+                    if helper in confirmed:
+                        confirmed[helper]["member_ready_ms"] = _since_queue(row)
+                    row["_partial_batch"] = {
+                        "turn": row["turn"],
+                        "parts": parts,
+                        "environment_setup": {"assignments": setups},
+                        "partial": True,
+                        "settings": settings,
+                        "status": status,
+                        "error": None,
+                        "text": "",
+                        **{key: settings[key] for key in ("note", "guarantees") if key in settings},
+                    }
                 with self.lock:
                     current = self._reload(self._path(row["name"]), row["id"])
                     if current["status"] != "stopping":
@@ -3363,20 +3429,7 @@ class AgentTeam:
                         if status in ("queued", "running"):
                             current.update(status=status, phase=extra.get("phase", status))
                         elif batch:
-                            # A later assignment may spend minutes in cooldown or be cancelled.
-                            if helper in confirmed:
-                                confirmed[helper]["member_ready_ms"] = _since_queue(row)
-                            current["partial_batch"] = {
-                                "turn": row["turn"],
-                                "parts": parts,
-                                "environment_setup": {"assignments": setups},
-                                "partial": True,
-                                "settings": settings,
-                                "status": status,
-                                "error": None,
-                                "text": "",
-                                **{key: settings[key] for key in ("note", "guarantees") if key in settings},
-                            }
+                            current["partial_batch"] = row["_partial_batch"]
                         self._save(current)
 
             for attempt in range(3):
@@ -3391,10 +3444,15 @@ class AgentTeam:
                 retry = None
                 preparing = True
                 try:
-                    update("running", phase="preparing cloud environment")
                     # The snapshot selects a new fork. An existing session uses its
                     # bound environment and pool.acquire verifies its generation.
                     resume = row["turn"] > 1 and helper in (one.get("workers") or {})
+                    if not row["_force_limit"] and row.get("route") != ROUTE_COORDINATOR:
+                        # A refusal gives a new slot back in the cleanup below. An existing container stays.
+                        keep = resume and not batch
+                        dot_limits.admit(self.root.parent.parent)
+                        keep = False
+                    update("running", phase="preparing cloud environment")
                     config = {}
                     if not resume and hasattr(pool, "prepare_managed"):
                         config = prepare(
@@ -3431,16 +3489,12 @@ class AgentTeam:
                         if setup is not None:
                             setups[helper] = setup
                         if info["confirmed"][helper].get("environment_activity"):
-                            self._container_lock().note_provisioned(started)
+                            with beside_answer("Slot cooldown"):
+                                self._container_lock().note_provisioned(started)
                         if row.get("tailnet"):
                             tailnet = self._tailnet_join(bundle, one)
                     if not batch:
                         keep = info["route"] != ROUTE_COORDINATOR
-                        if keep and attempt:
-                            with self.lock:
-                                current = self._reload(self._path(row["name"]), row["id"])
-                                current.pop("released", None)
-                                self._save(current)
                         if settings.get("note") and not info.get("note"):
                             info["note"] = settings["note"]
                         return (text, info, counts, workers, answers), setup, tailnet
@@ -3512,11 +3566,13 @@ class AgentTeam:
                     usage = _batch_usage(observations.values()) if batch else observations[helper]
                     row["_observed_usage"] = usage
                     if batch and keep and getattr(files, "outputs", ()):
-                        with self.lock:
+                        # The final commit repeats this write.
+                        row["_held_workspace"] = dict(name=helper, turn=str(row["turn"]))
+                        with beside_answer("Held workspace"), self.lock:
                             current = self._reload(self._path(row["name"]), row["id"])
                             if current["owner"] != self.session:
                                 raise CancelledError
-                            current["held_workspace"] = dict(name=helper, turn=str(row["turn"]))
+                            current["held_workspace"] = row["_held_workspace"]
                             self._save(current)
                     if not keep:
                         settled = self._finish_managed_attempt(pool, one, helper, retry, stop, files)
@@ -3575,16 +3631,19 @@ class AgentTeam:
             retry = busy["retry_after_s"]
         return {"free": False, "error_code": "cloud_env_busy", "retry_after_s": int(retry), **detail}
 
+    def _show_phase(self, row, phase):
+        with beside_answer("Worker phase"), self.lock:
+            current = self._reload(self._path(row["name"]), row["id"])
+            current["phase"] = phase
+            self._save(current)
+
     def _post_provision(self, bundle, row):
         """After a managed worker's first turn: the cloud worker config's bootstrap and start hook (a
         safety net; the snapshot normally has both). Recorded, never fatal."""
         pool = self._worker_pool(bundle)
         if not hasattr(pool, "post_provision"):
             return None
-        with self.lock:
-            current = self._reload(self._path(row["name"]), row["id"])
-            current["phase"] = "checking container setup"
-            self._save(current)
+        self._show_phase(row, "checking container setup")
         try:
             from .upstream import request_deadline
 
@@ -3608,15 +3667,14 @@ class AgentTeam:
         """Join the managed worker's container to the tailnet. Failures are recorded, never fatal."""
         from .tailnet_worker import join_agent_worker
 
-        with self.lock:
-            current = self._reload(self._path(row["name"]), row["id"])
-            current["phase"] = "joining tailnet"
-            self._save(current)
+        self._show_phase(row, "joining tailnet")
         try:
             return join_agent_worker(self._worker_pool(bundle), worker_key(row, row["helpers"][0]))
-        except BridgeError as exc:
-            reason = exc.details.get("reason") or exc.details.get("step")
-            return {"status": "failed", "error_code": exc.code, **({"reason": reason} if reason else {})}
+        except Exception as exc:  # The turn already has its answer.
+            details = getattr(exc, "details", None) or {}
+            reason = details.get("reason") or details.get("step")
+            code = getattr(exc, "code", type(exc).__name__)
+            return {"status": "failed", "error_code": code, **({"reason": reason} if reason else {})}
 
     def _run_codex(self, bundle, row, prompt, assignments, stop, files, remember, mark_turn):
         """backend=codex: one ASB thread per assignment (Codex credits), the same result shape as dots:
@@ -3886,7 +3944,7 @@ class AgentTeam:
                 timeout = spec_mod.SPAWN_TIMEOUT_DEFAULT_S
             payload["assignments"] = [dict(a) for a in args.get("assignments", [])]
             old_default = current is not None and "ephemeral_helpers" not in current
-            default = payload["backend"] != "codex" or payload["workspace"] != "off" or old_default
+            default = payload["backend"] != "codex" or old_default
             for settings in [payload, *payload["assignments"]]:
                 settings.setdefault("ephemeral", payload.get("ephemeral", default))
                 if "effort" in settings:
@@ -4604,7 +4662,8 @@ class AgentTeam:
                 self._save(current)
 
         def mark_turn(turn_id, helper):
-            with self.lock:
+            # The saved thread and dispatching state still identify the turn after an owner exit.
+            with beside_answer("Turn identity"), self.lock:
                 current = self._reload(self._path(name), row["id"])
                 current["submissions"][number_key][helper].update(state="admitted", turn_id=turn_id)
                 if helper == name:
@@ -4624,7 +4683,12 @@ class AgentTeam:
 
         def work():
             start = time.monotonic()
-            row.update(_kind=kind or ("spawn" if row["turn"] == 1 else "send"), _queued_at=queued_at, _diagnostics={})
+            row.update(
+                _kind=kind or ("spawn" if row["turn"] == 1 else "send"),
+                _queued_at=queued_at,
+                _diagnostics={},
+                _acquisition=threading.Event(),
+            )
             failure = None
             started_at = _utc_now_iso()
             try:
@@ -4647,7 +4711,13 @@ class AgentTeam:
             try:
                 if admission_error is not None:
                     raise admission_error
-                if dots and not recover and not row["_force_limit"] and row.get("route") != ROUTE_COORDINATOR:
+                if (
+                    dots
+                    and not managed
+                    and not recover
+                    and not row["_force_limit"]
+                    and row.get("route") != ROUTE_COORDINATOR
+                ):
                     dot_limits.admit(self.root.parent.parent)
                 if managed:
                     outcome, setup, tailnet = self._run_managed(
@@ -4684,11 +4754,20 @@ class AgentTeam:
                 error_code = exc.code if isinstance(exc, BridgeError) else "worker_failed"
                 settings = getattr(exc, "settings", None)
                 text = getattr(exc, "partial", "") or ""
+                if status == "failed" and not getattr(exc, "limit_fields", None):
+                    # Usage limits carry their own absolute time.
+                    retry_after = retry_seconds(exc)
                 if error_code == "dots_incomplete":
                     parts = getattr(exc, "parts", None)
                 if error_code in ("cloud_env_offline", "cloud_env_connecting"):
-                    error_code, retry_after = "cloud_env_connecting", 5
+                    error_code, retry_after = "cloud_env_connecting", retry_seconds(exc, 5)
                 error = error_message(exc, error_code, row.get("backend", "codex"))
+                sent = any(
+                    receipt.get("error_code") and receipt.get("submission") in ("admitted", "unknown")
+                    for receipt in row["_diagnostics"].values()
+                )
+                if error_code == "cloud_env_connecting":
+                    error = SENT_REFUSED if sent else error.replace("retry_after_s seconds", f"{retry_after} seconds")
                 if error_code == "cloud_env_busy":
                     value = getattr(exc, "retry_after", None)
                     retry_after = math.ceil(value) if isinstance(value, (int, float)) and value > 0 else 120
@@ -4698,7 +4777,21 @@ class AgentTeam:
                     error = spec_mod.error_text(error_code).replace("retry_after_s seconds", f"{retry_after} seconds")
                     if managed:
                         error += " " + spec_mod.DRAFT_HINT
+                    if sent:
+                        error = SENT_REFUSED
             members = row.get("turn_helpers") or row.get("helpers") or [name]
+            if (
+                status == "failed"
+                and failure is not None
+                and dots
+                and not recover
+                and row.get("route") != ROUTE_COORDINATOR
+                and not row["_acquisition"].is_set()
+                and not row["_diagnostics"]
+            ):
+                # Refused before any fork. Record that nothing remote exists, or close reports an unknown archive.
+                for helper in members:
+                    record_preparation_failure(row, helper, failure, stop, error_code)
             if status == "cancelled":
                 error_code = "cancelled"
                 error = spec_mod.error_text(error_code)
@@ -4781,7 +4874,8 @@ class AgentTeam:
             # still settle its receipt and preserve any measured counters.
             try:
                 json.dumps(
-                    [text, parts, settings, error, usage, diagnostics, setup, tailnet, refs], ensure_ascii=False
+                    [text, parts, settings, error, usage, diagnostics, setup, tailnet, refs, row.get("_partial_batch")],
+                    ensure_ascii=False,
                 ).encode()
             except (TypeError, ValueError):
                 status, error_code = "failed", "worker_failed"
@@ -4790,6 +4884,7 @@ class AgentTeam:
                 text, parts, settings, setup, tailnet, refs = "", None, None, None, None, None
                 usage = _batch_usage([usage])
                 row["_diagnostics"] = {}
+                row.pop("_partial_batch", None)
                 diagnostics = {"error_code": error_code}
             try:
                 bundle.ledger.record_turn(
@@ -4823,9 +4918,11 @@ class AgentTeam:
             def commit(text=text, parts=parts, settings=settings, setup=setup):
                 current = self._reload(self._path(name), row["id"])
                 reported = (settings or {}).get("dot_reported")
-                partial = current.get("partial_batch")
+                if held := row.get("_held_workspace"):
+                    current["held_workspace"] = held
+                partial = row.get("_partial_batch") or current.get("partial_batch")
                 if partial and partial["turn"] == row["turn"]:
-                    current.pop("partial_batch")
+                    current.pop("partial_batch", None)
                     setup = setup or partial.get("environment_setup")
                     if parts:
                         # Early publication is a delivery contract, even if a later failure
@@ -8120,6 +8217,7 @@ class AgentTeam:
                             "mine",
                             "owner_host",
                             "age_s",
+                            "cleanup_age_s",
                             "recovery",
                             "next_call",
                             "next_call_template",
@@ -8190,7 +8288,7 @@ class AgentTeam:
                         if row["owner"] != self.session:
                             peer = roster[index]
                             if not targeted:
-                                fields = ("owner_host", "name", "status", "age_s")
+                                fields = ("owner_host", "name", "status", "age_s", "cleanup_age_s")
                                 out["agents"][index] = {k: peer[k] for k in fields if k in peer}
                             elif peer.get("owner_lost") or peer.get("phase") == "capture":
                                 fields = ("owner_lost", "phase", "available", "next_call")
@@ -8596,9 +8694,9 @@ class AgentTeam:
                 for event in members.values():
                     event.set()
 
-    def _release_name(self, row, name, status, archive="not_needed"):
+    def _release_name(self, row, name, status, archive="not_needed", **warning):
         """Keep the batch history, but never target a later owner of this name."""
-        receipt = dict(name=name, batch=row["name"], status=status, generation_id=row["id"], name_free=True)
+        receipt = dict(name=name, batch=row["name"], status=status, generation_id=row["id"], name_free=True, **warning)
         if status == "closed":
             receipt["remote_archive"] = archive
         self._bury(dict(name=name, id=row["id"]), receipt)
@@ -8606,17 +8704,19 @@ class AgentTeam:
         row.setdefault("released_names", []).append(name)
         row.get("threads", {}).pop(name, None)
         row.get("closing_members", {}).pop(name, None)
+        row.get("member_cleanup", {}).pop(name, None)
         self._save(row)
         retained_inputs.reclaim(self.root, plan.obsolete)
         self.close_receipts[name] = dict(receipt, status="closed", remote_archive=archive)
         return receipt
 
-    def _close_member(self, batch, name, args):
+    def _close_member(self, batch, name, args, *, exited=None):
+        """`exited` names an owner whose requested close this session finishes after it is gone."""
         path = self._path(batch)
         with self.lock:
             row = self._load(path)
             self._check_generation(row, args)
-            if row["owner"] != self.session:
+            if row["owner"] != self.session and not (row["owner"] == exited and self._absent(row)):
                 raise self._not_owner(row)
             if row.get("closing") or name not in row["helpers"] or name in row.get("released_names", ()):
                 raise BridgeError("Batch changed. Check agent_list.", code="worker_closing")
@@ -8667,49 +8767,66 @@ class AgentTeam:
                         else "Read remaining results, then repeat agent_close to free the name."
                     ),
                 )
+            row.setdefault("member_cleanup", {}).setdefault(name, {"since": time.time()})
             self._save(row)
             self._archiving_members.add((row["id"], name))
+        archive, settled = "failed", False
         try:
             bundle = self.clients()
             if row.get("backend") == "dots":
                 result = release_dot_workers(self._worker_pool(bundle), {**row, "helpers": [name]})
                 archive = result["remote_archive"]
             else:
-                archive = "not_needed"
-                if thread := row.get("threads", {}).get(name):
+                thread = row.get("threads", {}).get(name)
+                if thread:
                     bundle.asb.archive_thread(thread)
-                    archive = "confirmed"
+                archive = "confirmed" if thread else "not_needed"
             if archive not in ("confirmed", "not_needed"):
                 return dict(
                     receipt,
                     status="cleanup_pending",
                     remote_archive=archive,
                     error_code="cleanup_pending",
-                    retry_advice="Name held. Retry agent_close to verify archive.",
+                    retry_advice="Name held. The bridge retries. Repeat agent_close to verify the archive.",
                 )
             with self.lock:
                 current = self._reload(path, row["id"])
-                if current["owner"] != self.session:
+                if name in current.get("released_names", ()):
+                    # Another session finished the same close of an exited owner.
+                    receipt.update(status="closed", name_free=True, remote_archive=archive)
+                elif current["owner"] != row["owner"]:
                     raise self._not_owner(current)
-                return self._release_name(current, name, "closed", archive)
+                else:
+                    receipt = self._release_name(current, name, "closed", archive)
+                settled = True
+                return receipt
         finally:
-            with self.lock:
-                self._archiving_members.discard((row["id"], name))
+            self._archiving_members.discard((row["id"], name))
+            if not settled:
+                self._start_cleaner()
+                self._cleanup_due.set()
+                with beside_answer("Member cleanup"), self.lock:
+                    current = self._load(path) if path.exists() else {}
+                    if current.get("id") == row["id"] and (state := current.get("member_cleanup", {}).get(name)):
+                        state["remote_archive"] = archive
+                        self._save(current)
 
     def _finish_closes(self, row, members):
         """Terminal publication can precede batch completion by minutes."""
+        for member, discard in row.get("closing_members", {}).items():
+            if member in members and not row.get("closing"):
+                args = dict(expected_generation_id=row["id"], discard_unread=discard)
+                try:
+                    self._close_member(row["name"], member, args, exited=row["owner"])
+                except (BridgeError, OSError, CancelledError):
+                    # The closing reservation survives failures so a repeated close can retry safely.
+                    continue
         try:
-            for member, discard in row.get("closing_members", {}).items():
-                if member in members and not row.get("closing"):
-                    self._close_member(
-                        row["name"], member, dict(expected_generation_id=row["id"], discard_unread=discard)
-                    )
             if not row.get("inflight") and (ctx := self._discard_closes.pop(row["id"], None)):
                 self._dispatch(
                     "close", dict(name=row["name"], expected_generation_id=row["id"], discard_unread=True), ctx
                 )
-        except (BridgeError, OSError, Timeout, CancelledError):
-            # The closing reservation survives failures so a repeated close can retry safely.
+        except (BridgeError, OSError, CancelledError):
             return
 
     def _release_rejected(self, name, args):
@@ -9391,6 +9508,8 @@ class AgentTeam:
                     result["fork_cleanup"] = cleanup
                     if self._pool is None and not ctx.http_client:
                         self._worker_pool(self.clients())
+            if any(a.get("status") == "cleanup_pending" or "cleanup_age_s" in a for a in result.get("agents", ())):
+                self._start_cleaner()
         if action == "spawn":
             if (
                 args.get("backend", spec_mod.DEFAULT_BACKEND) == "dots"
@@ -9824,11 +9943,8 @@ class AgentTeam:
                 if self.default_effort and "effort" not in args:
                     args = {**args, "effort": self.default_effort}
                     effort_source = "server default"
-                if args.get("ephemeral") is False or any(a.get("ephemeral") is False for a in tasks):
-                    if backend == "dots":
-                        raise ValidationError(EPHEMERAL_REFUSAL)
-                    if root is not None:
-                        raise ValidationError("Local file callbacks require ephemeral=true.")
+                if backend == "dots" and any(a.get("ephemeral") is False for a in (args, *tasks)):
+                    raise ValidationError(EPHEMERAL_REFUSAL)
                 if backend == "dots":
                     home = self.root.parent.parent
 
@@ -10219,7 +10335,7 @@ class AgentTeam:
                     row["ephemeral_helpers"] = [
                         item["name"]
                         for item in args.get("assignments") or [args]
-                        if row["workspace"] != "off" or item.get("ephemeral", args.get("ephemeral", False))
+                        if item.get("ephemeral", args.get("ephemeral", False))
                     ]
                 if substitution:
                     row["substitutions"] = {"1": substitution}
@@ -10781,6 +10897,17 @@ class AgentTeam:
                     if not rechecked and not (released.get("settled_forks") and earlier in ("unknown", "pending")):
                         archive = earlier
                     container = row["released"].get("container")
+                    pool = self._worker_pool(bundle)
+                    if (
+                        managed
+                        and earlier == "confirmed"
+                        and not released.get("reservation")
+                        and hasattr(pool, "_row")
+                        and not any(pool._row(key_hash(worker_key(row, helper))) for helper in row["helpers"])
+                    ):
+                        # The pool forgets an archived container worker only after it verified the stop and
+                        # returned the account reservation. The state saved here predates that.
+                        container = "stopped"
                 if (
                     managed
                     and not container
@@ -10968,6 +11095,7 @@ class AgentTeam:
                         "owner_recovery",
                         "owner_version",
                         "owner_started_at",
+                        "cleanup_since",
                         "request_hashes",
                         "request_fields",
                     }
@@ -10989,14 +11117,169 @@ class AgentTeam:
                     )
                     self._save(current)
                     raise
-                path.unlink()
-                self._activity.pop(name, None)
-                self.artifacts.drop(row["id"])
-                self._changes.wake()
-                self.batch_members.pop(name, None)
-                self.closed_names.update([name, *(row.get("helpers") or [])])
-                self.close_receipts[name] = receipt
+                self._forget(row, receipt)
             return dict(receipt)
+
+    def _forget(self, row, receipt):
+        """Drop a buried record. Its tombstone and this receipt answer a repeated close."""
+        name = row["name"]
+        self._path(name).unlink()
+        self._activity.pop(name, None)
+        self.artifacts.drop(row["id"])
+        self._changes.wake()
+        self.batch_members.pop(name, None)
+        self.closed_names.update([name, *(row.get("helpers") or [])])
+        self.close_receipts[name] = receipt
+
+    # --- pending cleanup ---
+
+    def _start_cleaner(self):
+        with self._cleaner_lock:
+            if self._cleaner is None and self.pool_factory is None and not self._shutdown.is_set():
+                self._cleaner = threading.Thread(target=self._cleanup_loop, name="worker-cleanup", daemon=True)
+                self._cleaner.start()
+
+    def _cleanup_loop(self):
+        while not self._shutdown.is_set():
+            self._cleanup_due.clear()
+            try:
+                wait = self._reconcile_cleanup()
+            except Exception as exc:  # noqa: BLE001 - one failed pass must not end the checks
+                _log.warning("Worker cleanup pass failed (%s).", getattr(exc, "code", type(exc).__name__))
+                wait = CLEANUP_RETRY_S[-1]
+            if not self._shutdown.is_set():
+                self._cleanup_due.wait(wait)
+
+    def _reconcile_cleanup(self):
+        """Repeat due cleanups of this session and of exited owners. Returns the wait until the next one."""
+        now = time.monotonic()
+        retries, self._cleanup_retries = self._cleanup_retries, {}
+        for row in self._rows():
+            if row["owner"] == self.session:
+                if row["status"] != "cleanup_pending" and not row.get("closing_members"):
+                    continue
+            elif (
+                (row["status"] not in ("cleanup_pending", "archiving") and not row.get("closing_members"))
+                or not self._absent(row)
+                or self._adoption_pending(row)
+            ):
+                continue
+            due, attempt = retries.get(row["id"], (now + CLEANUP_RETRY_S[0], 0))
+            if now >= due and not self._shutdown.is_set():
+                attempt += 1
+                # A process that starts after a long pause first gives the service its chance.
+                last = attempt >= len(CLEANUP_RETRY_S)
+                due = time.monotonic() + CLEANUP_RETRY_S[min(attempt, len(CLEANUP_RETRY_S) - 1)]
+                try:
+                    self._retry_cleanup(row, last)
+                except (BridgeError, OSError, CancelledError) as exc:
+                    _log.info("Worker cleanup pending (%s).", getattr(exc, "code", type(exc).__name__))
+            self._cleanup_retries[row["id"]] = due, attempt
+        waits = [due - time.monotonic() for due, _ in self._cleanup_retries.values()]
+        return max(0.05, min([*waits, CLEANUP_RETRY_S[-1]]))
+
+    def _retry_cleanup(self, row, last):
+        name = row["name"]
+        if row["status"] not in ("cleanup_pending", "archiving"):
+            # Members of an open batch that a caller asked to close.
+            if not row.get("inflight"):
+                self._finish_closes(row, list(row["closing_members"]))
+                if last:
+                    self._give_up_members(row)
+            return
+        if self._running(name) or row["id"] in self._retirements:
+            return
+        since = row.get("cleanup_since")
+        if since is None:
+            # Saved by an earlier release. Its time to give up starts now.
+            with self.lock:
+                current = self._reload(self._path(name), row["id"])
+                if current == row:
+                    current["cleanup_since"] = time.time()
+                    _atomic_write_json(self._path(name), current)
+            return
+        expired = last and time.time() - since >= CLEANUP_GIVE_UP_S
+        # Only a caller's close may end a record, and never one with an answer nobody read.
+        if row.get("closing") and (row.get("discard_outputs") or not self._delivery_state(row)["unread"]):
+            ctx = SimpleNamespace(
+                http_client=(self.host, self.version) if self.http else None,
+                cancel_event=self._shutdown,
+                progress_token=None,
+            )
+            args = dict(name=name, expected_generation_id=row["id"])
+            if row.get("discard_outputs"):
+                args["discard_unread"] = True
+            try:
+                self._dispatch("close", args, ctx)
+            except (BridgeError, OSError):
+                if not expired:
+                    raise
+            if expired and self._path(name).exists():
+                self._give_up_close(row)
+        elif row["owner"] == self.session or expired:
+            self._settle_release(row, expired)
+
+    def _give_up_members(self, row):
+        with self.lock:
+            current = self._reload(self._path(row["name"]), row["id"])
+            if current["owner"] != row["owner"] or current.get("closing") or current.get("inflight"):
+                return
+            for name, state in list(current.get("member_cleanup", {}).items()):
+                if (
+                    time.time() - state["since"] < CLEANUP_GIVE_UP_S
+                    or name not in current.get("closing_members", {})
+                    or (row["id"], name) in self._archiving_members
+                    or (not current["closing_members"][name] and self._delivery_state(current, name)["unread"])
+                ):
+                    continue
+                archive = state.get("remote_archive", "unknown")
+                self._release_name(current, name, "closed", archive, fork_final=True, fork_warning=CLEANUP_GIVEN_UP)
+                _log.warning("Member cleanup ended without proof after %s s.", CLEANUP_GIVE_UP_S)
+
+    def _give_up_close(self, row):
+        with self.lock:
+            current = self._reload(self._path(row["name"]), row["id"])
+            if current["status"] != "cleanup_pending" or current["owner"] not in (row["owner"], self.session):
+                return
+            released = current.get("released") or {}
+            receipt = {
+                "name": row["name"],
+                "generation_id": row["id"],
+                **self._closed_followups(current),
+                "status": "closed",
+                "name_free": True,
+                **_routing(current),
+                "remote_archive": released.get("remote_archive") or "unknown",
+                **({"container": released["container"]} if released.get("container") else {}),
+                "fork_final": True,
+                "fork_warning": CLEANUP_GIVEN_UP,
+            }
+            retained_inputs.drop(self.root, current)
+            self._bury(current, receipt)
+            self._forget(current, receipt)
+        _log.warning("Worker cleanup ended without proof after %s s.", CLEANUP_GIVE_UP_S)
+
+    def _settle_release(self, row, expired):
+        """Finish the release of a worker that nobody asked to close. Its answers stay readable."""
+        released = row.get("released") or {}
+        if row["owner"] == self.session:
+            try:
+                released = self._release_managed(self._worker_pool(self.clients()), row)
+            except BridgeError as exc:
+                if exc.code != "cleanup_pending":
+                    raise
+                released = {**exc.details, "slot": "cleanup_pending"}
+        if released.get("slot") != "released" and not expired:
+            return
+        with self.lock:
+            current = self._reload(self._path(row["name"]), row["id"])
+            if any(current.get(k) != row.get(k) for k in ("owner", "turn", "workers", "status")):
+                return
+            status = current["turns"][-1]["status"] if current["turns"] else "interrupted"
+            current.update(status=status, phase=status, released=released, released_s=time.time())
+            if released.get("slot") != "released":
+                current["note"] = CLEANUP_GIVEN_UP
+            self._save(current)
 
     @staticmethod
     def _stop_advice(container, missing_target=False):
@@ -11043,6 +11326,10 @@ class AgentTeam:
                 self._drained.wait_for(lambda: not self._capturing)
             if self._idle_thread:
                 self._idle_thread.join()
+            self._cleanup_due.set()
+            if self._cleaner:
+                # A late attempt finds the session closed. The next session repeats it.
+                self._cleaner.join(CONTAINER_STOP_WAIT_S + 5)
             for transfer in self._transfers.values():
                 transfer.join()
             with self._pool_lock:

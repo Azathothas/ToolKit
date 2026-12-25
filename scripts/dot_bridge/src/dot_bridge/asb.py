@@ -1244,11 +1244,8 @@ def _verified_history(client, thread_id: str, turn_id: str, images: GeneratedIma
         except GenerationError:
             raise
         except Exception as exc:
-            raise BridgeError(
-                "Completed turn answer unverified. For new work with workspace off, "
-                "use the history-backed default or ephemeral=false.",
-                code="stream_lost",
-            ) from exc
+            # Dot workers share this path and refuse ephemeral=false. The caller adds advice for its own route.
+            raise BridgeError("Completed turn answer unverified.", code="stream_lost") from exc
     images.finish(emit_text)
     images.history_verified = True
     return images.text
@@ -1435,6 +1432,8 @@ def archive_after_turn(client, thread_id):
     try:
         Context().run(cleanup)
         return True
+    except ThreadNotFoundError:
+        return True  # Nothing is left to archive, for example after a lost acknowledgement.
     except Exception as exc:
         _log.warning("Turn archive failed (%s). Check agent_list.", type(exc).__name__)
         return False

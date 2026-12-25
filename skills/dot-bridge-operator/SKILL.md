@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=7c0b34bf25327ceddd95130b496f2b9b4697aa26cd523b609ec23ec9cbc427f4 -->
+<!-- bridge-sha256: PinnedSha256=b4c12649a6241e53df75cf15acfff04e22e27fa66acd58c709c2d2ac20a77232 -->
 
 # dot-bridge-operator
 
@@ -1234,7 +1234,7 @@ dot_bridge delegate review
 | `--approval-policy APPROVAL_POLICY` | `optional, default ASK_FOR_APPROVAL_STRING_ON_REQUEST` | `approval policy` |
 | `--allow-danger-sandbox` | `optional` | `allow danger sandbox` |
 
-Use `dot_delegate_list` for `wait=false` room jobs. Server exit or history pruning removes them. Only saved background subagent jobs survive a restart.
+Use `dot_delegate_list` for `wait=false` room jobs. Server exit or history pruning removes them. Only saved background subagent jobs survive a restart. If such a job still shows `remote_archive=unconfirmed`, a later `delegate` command or a server with `--tool-set full` retries the archive for a day. `cleanup_retry_at` shows the next attempt.
 
 The CLI window minimum applies to `delegate`. Dot workers need at least 56000 tokens in `agent_spawn`.
 
@@ -2739,7 +2739,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `closed_generation` | `agent_spec` | `This worker closed. You cannot reuse a closed worker's key for seven days. This applies to request_key under the same spawn name. Check key_expires_at when present. Call agent_spawn with a fresh request_key.` |
 | `cloud_env_busy` | `agent_spec` | `The requested fork or draft slot is busy or cooling down. Check agent_list and dot_bridge doctor. Close an idle worker with agent_close or follow the recovery advice. Wait retry_after_s seconds before retrying.` |
 | `cloud_env_config_error` | `agent_spec` | `Run dot_bridge cloudenv verify. For stale content run dot_bridge cloudenv update (usually 80 to 140 seconds).` |
-| `cloud_env_connecting` | `agent_spec` | `The cloud environment is connecting. Retry in 5 seconds.` |
+| `cloud_env_connecting` | `agent_spec` | `The cloud environment is connecting. Wait retry_after_s seconds before retrying.` |
 | `cloud_env_expired` | `agent_spec` | `The lease ended or is unavailable to this caller. Check env status from the owner process. Start a new lease with env start.` |
 | `cloud_env_offline` | `agent_spec errors` | `Inspect the redacted cause and operation status before retrying.` |
 | `codex_credits_disabled` | `agent_spec` | `backend=codex spends Codex credits, which this server does not allow. Use backend=dots (Dot credits). To allow Codex credits: start the MCP server with --allow-codex-credits (for example dot_bridge mcp --tool-set agents --allow-codex-credits), then restart the host. The install-mcp command does not accept this flag.` |

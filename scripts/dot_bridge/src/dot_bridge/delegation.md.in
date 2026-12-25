@@ -61,7 +61,7 @@ A profile with no fork source seeds one once under a profile lock. The default `
 
 A batch takes 1 to {fact:agents.assignments} assignments. Each has a worker and can override the default `model`, `effort` and `context_window` for that spawn. With `assignments`, the optional top-level `prompt` gives all workers the same preamble.
 
-Named workers keep their thread for follow-ups until `agent_close`. A Codex worker with workspace access off uses a history-backed thread by default. Set `ephemeral=true` to request an ephemeral thread. Local file callbacks still use ephemeral threads.
+Named workers keep their thread for follow-ups until `agent_close`. A Codex worker uses a history-backed thread by default, also with workspace access. Set `ephemeral=true` to request an ephemeral thread.
 
 Use top-level `files` for common inputs. Put private inputs in `assignments[].files`.
 Check `assignment_files` on the receipt. For example, share `files=["brief.md"]` and give only `edge` its own `files=["limits.py"]`.

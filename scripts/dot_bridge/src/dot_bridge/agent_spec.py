@@ -215,7 +215,7 @@ ERROR_CODES: dict[str, str] = {
     "Close an idle worker with agent_close or follow the recovery advice. Wait retry_after_s seconds before retrying.",
     "cloud_env_expired": "The lease ended or is unavailable to this caller. Check env status from the owner "
     "process. Start a new lease with env start.",
-    "cloud_env_connecting": "The cloud environment is connecting. Retry in 5 seconds.",
+    "cloud_env_connecting": "The cloud environment is connecting. Wait retry_after_s seconds before retrying.",
     "cloud_env_config_error": "Run `dot_bridge cloudenv verify`. For stale content run `dot_bridge cloudenv update` "
     "(usually 80 to 140 seconds).",
     "environment_unverified": "The bridge could not verify the cloud environment's identity or receipt, so it did "
@@ -324,7 +324,7 @@ ERROR_ALIASES = {
 
 # Only a Codex worker can choose a history-backed thread. Dot workers are always ephemeral and refuse
 # ephemeral=false, so only codex workers get this advice.
-HISTORY_ROUTE = "For new Codex worker work, use the history-backed default or ephemeral=false with workspace off."
+HISTORY_ROUTE = "For new Codex worker work, use the history-backed default or ephemeral=false."
 
 
 def error_text(code: str, model_provider: str | None = None) -> str:

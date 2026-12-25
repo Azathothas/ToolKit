@@ -363,5 +363,5 @@ def test_stream_lost_advice_matches_the_worker_backend():
         agent_spec.error_text("stream_lost", "codex"),
         agents.error_message(BridgeError("lost", code="stream_lost"), "stream_lost", "codex"),
     ):
-        assert "history-backed default or ephemeral=false with workspace off" in text
+        assert "history-backed default or ephemeral=false." in text
         assert text.endswith(agent_spec.DRAFT_RECOVERY)

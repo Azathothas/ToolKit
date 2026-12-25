@@ -420,7 +420,10 @@ def cli_text(spec, owner=None):
         if key == "delegate":
             out.append(
                 "Use `dot_delegate_list` for `wait=false` room jobs. Server exit or history pruning removes them. "
-                "Only saved background subagent jobs survive a restart.\n\n"
+                "Only saved background subagent jobs survive a restart. "
+                "If such a job still shows `remote_archive=unconfirmed`, a later `delegate` command or a server with "
+                "`--tool-set full` retries the archive for a day. "
+                "`cleanup_retry_at` shows the next attempt.\n\n"
                 "The CLI window minimum applies to `delegate`. "
                 f"Dot workers need at least {agent_spec.DOTS_CONTEXT_WINDOW_MIN} tokens in `agent_spawn`.\n\n"
                 "Use `dot_bridge delegate list`, `dot_bridge delegate "
@@ -454,7 +457,8 @@ def cli_text(spec, owner=None):
             out.append(
                 "Use `dot_bridge workers probe` to test a fork. Review "
                 "idle entries with `dot_bridge workers gc --dry-run`. Apply with `dot_bridge workers gc`.\n\n"
-                "Direct forks expire after an idle hour. Managed forks expire after 30 minutes. "
+                "Direct forks expire after an idle hour. A direct fork of an agent worker that is not closed is "
+                "kept for 24 idle hours. Managed forks expire after 30 minutes. "
                 "Live owners clear their own idle forks and retain configured spares. "
                 "Failed archives retry with backoff. "
                 "Use `dot_bridge workers close KEY` for one worker."
@@ -623,6 +627,9 @@ def worker_help(name):
             "Only use `discard_unread=true` if you accept losing those files.\n\n"
             "During recovery, `remote_cancel=unavailable` means the bridge cannot cancel remote work. "
             "With `discard_unread=true` it stops local observation.\n\n"
+            "A close that stays `cleanup_pending` is retried in the background. `agent_list` shows `cleanup_age_s`. "
+            "After one day without proof the bridge ends the record, frees the name and reports the last known state. "
+            "It keeps a record that holds an unread answer. One closing member of a batch follows the same rules.\n\n"
             "After close, `agent_list.fork_cleanup` shows direct fork checks. "
             "They stop after one hour or four attempts. "
             "The bridge archives only with a creation receipt. A source and timestamp alone leave "

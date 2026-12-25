@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close Dot workers or opt-in Codex workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=876ff036ca9a193eb703e5bbf3bc0fd1b45aebf00c819c936148ab4e898c6879 -->
+<!-- bridge-sha256: PinnedSha256=d12d5c27beaa4e47f5a5b187c042985c3f6c08433856b5dbca597fea4ed86f12 -->
 
 # dot-bridge
 
@@ -164,7 +164,7 @@ A profile with no fork source seeds one once under a profile lock. The default `
 
 A batch takes 1 to 4 assignments. Each has a worker and can override the default `model`, `effort` and `context_window` for that spawn. With `assignments`, the optional top-level `prompt` gives all workers the same preamble.
 
-Named workers keep their thread for follow-ups until `agent_close`. A Codex worker with workspace access off uses a history-backed thread by default. Set `ephemeral=true` to request an ephemeral thread. Local file callbacks still use ephemeral threads.
+Named workers keep their thread for follow-ups until `agent_close`. A Codex worker uses a history-backed thread by default, also with workspace access. Set `ephemeral=true` to request an ephemeral thread.
 
 Use top-level `files` for common inputs. Put private inputs in `assignments[].files`.
 Check `assignment_files` on the receipt. For example, share `files=["brief.md"]` and give only `edge` its own `files=["limits.py"]`.
@@ -453,7 +453,7 @@ Check `status` on short receipts. Detailed failures give `error_code`. Refusals 
 | `file_type_mismatch` | The bytes do not match the file extension. Call agent_send to request the correct file in a base64 FILE block. |
 | `cloud_env_busy` | The requested fork or draft slot is busy or cooling down. Check agent_list and dot_bridge doctor. Close an idle worker with agent_close or follow the recovery advice. Wait retry_after_s seconds before retrying. |
 | `cloud_env_expired` | The lease ended or is unavailable to this caller. Check env status from the owner process. Start a new lease with env start. |
-| `cloud_env_connecting` | The cloud environment is connecting. Retry in 5 seconds. |
+| `cloud_env_connecting` | The cloud environment is connecting. Wait retry_after_s seconds before retrying. |
 | `cloud_env_config_error` | Run `dot_bridge cloudenv verify`. For stale content run `dot_bridge cloudenv update` (usually 80 to 140 seconds). |
 | `environment_unverified` | The bridge could not verify the cloud environment's identity or receipt, so it did not use it. Run `dot_bridge cloudenv verify`. Check pending items after `dot_bridge env gc`. |
 | `environment_unsupported` | That environment is not available to workers. Use environment=managed or none. |
@@ -507,7 +507,7 @@ Check `status` on short receipts. Detailed failures give `error_code`. Refusals 
 ## Version
 
 <!-- agent_spec:begin stamp -->
-Tool spec `724f08065169`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
+Tool spec `74f60744ce12`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
 <!-- agent_spec:end stamp -->
 
 By default, `agent_wait` includes answer pages, which can consume thousands of characters of context. Pass `include_text=false` for a short preview and read the answer with `agent_result`. If a receipt lists `files_incomplete`, use `allow_partial=true` with `extract_files` to recover files that open and close cleanly at the top level. Content inside a malformed or incomplete block is skipped. Execute `repair_call` to request the rest.
@@ -617,6 +617,8 @@ Resolve questions and read each answer. Follow the proposed partial export witho
 Collect outstanding results with `agent_wait` before closing the batch. For `unread_results`, read all pages with `ack=true` and export outstanding files. For `outputs_incomplete`, follow `next_call` before closing. The last copy may still live in the workspace. Only use `discard_unread=true` if you accept losing those files.
 
 During recovery, `remote_cancel=unavailable` means the bridge cannot cancel remote work. With `discard_unread=true` it stops local observation.
+
+A close that stays `cleanup_pending` is retried in the background. `agent_list` shows `cleanup_age_s`. After one day without proof the bridge ends the record, frees the name and reports the last known state. It keeps a record that holds an unread answer. One closing member of a batch follows the same rules.
 
 After close, `agent_list.fork_cleanup` shows direct fork checks. They stop after one hour or four attempts. The bridge archives only with a creation receipt. A source and timestamp alone leave candidates untouched. To stop checking a closed generation, use `agent_close` with its name, `expected_generation_id` and `clear_fork_cleanup=true`.
 

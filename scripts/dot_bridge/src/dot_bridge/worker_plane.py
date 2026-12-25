@@ -204,6 +204,8 @@ HARD_CAP_FACTOR = 2
 # Janitor: rows of dead owners unused this long are archived; a managed row sooner (it holds the
 # account's managed fork slot). At most JANITOR_MAX_ARCHIVES archive RPCs per pass.
 JANITOR_IDLE_S = 3600.0
+# agent_send must still find its worker. While the agent record is open, a direct fork is kept this long.
+OPEN_WORKER_IDLE_S = 86400.0
 JANITOR_MANAGED_IDLE_S = 1800.0
 JANITOR_INTERVAL_S = 600.0
 JANITOR_MAX_ARCHIVES = 8
@@ -694,6 +696,13 @@ def _check_fork_publication(directory, threads, *, local=None, rows=None):
             raise ForkArchiving()
 
 
+def _same_archive(current, row):
+    """Both are the archived row of one container worker. The other check may only have added its result."""
+    return bool(current) and all(
+        current.get(k) == row.get(k) for k in ("status", "thread_id", "generation", "compute_owner")
+    )
+
+
 class WorkerRegistry:
     """`registry.json` with a schema version, written atomically under a file lock.
 
@@ -1145,7 +1154,9 @@ class WorkerSession:
             return {"status": "disconnected", "phase": "failed", "error": exc.code, "retry_after_s": exc.retry_after}
         except BridgeError as exc:
             if exc.code == "cloud_env_offline":
-                return {"status": "connecting", "phase": "starting", "retry_after_s": 5}
+                from .dots_workers import retry_seconds
+
+                return {"status": "connecting", "phase": "starting", "retry_after_s": retry_seconds(exc, 5)}
             return {"status": "unreadable", "phase": None, "error": exc.code}
 
     def upload_files(
@@ -2549,7 +2560,12 @@ class WorkerPool:
         try:
             # reconcile also prunes archived rows past retention, so a long-lived registry stays small.
             pruned = self.reconcile()["pruned"]
-            out = self.gc(older_than_s=JANITOR_IDLE_S, managed_older_than_s=JANITOR_MANAGED_IDLE_S, limit=limit)
+            out = self.gc(
+                older_than_s=JANITOR_IDLE_S,
+                managed_older_than_s=JANITOR_MANAGED_IDLE_S,
+                limit=limit,
+                open_older_than_s=OPEN_WORKER_IDLE_S,
+            )
             if pruned:
                 out["pruned"] = pruned
         except Exception as exc:  # noqa: BLE001 - the janitor must outlive one failed pass
@@ -3851,6 +3867,11 @@ class WorkerPool:
             return "pending"
         except Exception as exc:
             _log.info("Fork lookup pending (%s)", getattr(exc, "code", type(exc).__name__))
+            try:
+                # Count the attempt, so that a check that always fails still ends.
+                self.forks.record(ref, [])
+            except OSError:
+                pass
             return "pending"
 
     def _release_fork_claim(self, claim):
@@ -4930,16 +4951,18 @@ class WorkerPool:
         claim = _ForkReservation(ContainerLock.compute(root), khash, row["compute_owner"])
 
         def settle(current):
-            if current == row and (claim.slot.released(claim.owner, khash) or claim.release()):
+            if (
+                _same_archive(current, row)
+                and not current.get("compute_released")
+                and (claim.slot.released(claim.owner, khash) or claim.release())
+            ):
                 current["compute_released"] = True
             return current
 
         saved = self.registry.update(khash, settle)
-        return (
-            state
-            if saved and saved.get("compute_owner") == claim.owner and saved.get("compute_released")
-            else "unverified"
-        )
+        if saved is None:
+            return state  # The janitor returned the slot and forgot the row.
+        return state if _same_archive(saved, row) and saved.get("compute_released") else "unverified"
 
     def post_provision(self, key: str) -> dict[str, Any] | None:
         """After a managed worker's first turn: the cloud worker config's bootstrap and start hook, as a
@@ -5425,7 +5448,8 @@ class WorkerPool:
                 or saved.get("generation", 1) != session.generation
                 or saved.get("status") != status
             ):
-                return "unknown", "unverified"
+                # The registry changed, but the outcome of this archive request stands.
+                return outcome, "unverified"
             container = self._finish_reservation(session.key_hash, saved, container)
         return outcome, container
 
@@ -5608,6 +5632,7 @@ class WorkerPool:
             return self._sessions.get(key)
 
     def _recheck_stop(self, khash, row, timeout_s):
+        """The container of a row whose archive is already confirmed. The janitor can check it at the same time."""
         self._check_compute_owner(khash, row)
         state = row["container"]
         if state in ("stopping", "still_running", "unverified"):
@@ -5622,7 +5647,8 @@ class WorkerPool:
             state = wait_stopped(EnvService(self.asb), env_id, timeout_s=timeout_s) if env_id else "unverified"
 
             def record(current):
-                if current == row:
+                # A stop that the other check verified is final.
+                if _same_archive(current, row) and current.get("container") not in ("stopped", "not_provisioned"):
                     current["container"] = state
                     if state == "stopped":
                         current.pop("stop_environment_id", None)
@@ -5631,14 +5657,12 @@ class WorkerPool:
                 return current
 
             saved = self.registry.update(khash, record)
-            if (
-                not saved
-                or saved.get("generation") != row.get("generation")
-                or saved.get("thread_id") != row.get("thread_id")
-                or saved.get("container") != state
-            ):
-                return {"remote_archive": "unknown", "container": "unverified"}
-            row = saved
+            if saved is None:
+                # The janitor forgets a row only after it verified the stop and returned the slot.
+                return {"remote_archive": "confirmed", "container": "stopped" if row.get("compute_owner") else state}
+            if not _same_archive(saved, row):
+                return {"remote_archive": "confirmed", "container": "unverified"}
+            row, state = saved, saved["container"]
         state = self._finish_reservation(khash, row, state)
         return {"remote_archive": "confirmed", "container": state}
 
@@ -5729,9 +5753,11 @@ class WorkerPool:
         managed_older_than_s: float | None = None,
         limit: int | None = None,
         dry_run: bool = False,
+        open_older_than_s: float | None = None,
     ) -> dict[str, Any]:
         """Archive idle forks unused for `older_than_s` (managed: `managed_older_than_s`) whose owner is
         gone; retry failed archives. At most `limit` archive RPCs (the rest wait for the next pass).
+        With `open_older_than_s`, a direct fork of an open agent record is kept that long instead.
 
         Ages come from stored UTC stamps. A stamp in the future (the clock stepped back, or another
         host's clock) never ages a row: it is kept and counted as `clock_skew`."""
@@ -5755,6 +5781,11 @@ class WorkerPool:
                 would_recheck=[],
             )
         budget = limit
+        opened: set[str] | None = set()
+        if open_older_than_s is not None:
+            from .dots_workers import open_worker_keys
+
+            opened = open_worker_keys(self.root.parent / "agents")
         for khash, row in rows.items():
             status = row.get("status")
             if status == "archived" and row.get("compute_owner") and not row.get("compute_released"):
@@ -5786,6 +5817,8 @@ class WorkerPool:
             age = now - last
             managed = (row.get("environment") or {}).get("mode") == "managed"
             threshold = managed_older_than_s if managed and managed_older_than_s is not None else older_than_s
+            if not managed and open_older_than_s is not None and (opened is None or khash in opened):
+                threshold = max(threshold, open_older_than_s)
             owner_alive = self._owner_alive(row.get("owner")) and row.get("owner") != self.owner
             # A spare is useless to anyone but its owner, so a dead owner's spare is archived at once.
             orphan_spare = status == "spare" and not self._owner_alive(row.get("owner"))
@@ -6166,6 +6199,7 @@ def workers_command(
     if action == "gc":
         receipt = pool.gc(
             older_than_s=JANITOR_IDLE_S if older_than_s is None else older_than_s,
+            open_older_than_s=OPEN_WORKER_IDLE_S if older_than_s is None else None,
             managed_older_than_s=JANITOR_MANAGED_IDLE_S if older_than_s is None else older_than_s,
             dry_run=dry_run,
         )
