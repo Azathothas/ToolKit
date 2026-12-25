@@ -421,7 +421,8 @@ def cli_text(spec, owner=None):
             out.append(
                 "Use `dot_delegate_list` for `wait=false` room jobs. Server exit or history pruning removes them. "
                 "Only saved background subagent jobs survive a restart. "
-                "If such a job still shows `remote_archive=unconfirmed`, the next server retries the archive for a day. "
+                "If such a job still shows `remote_archive=unconfirmed`, a later `delegate` command or a server with "
+                "`--tool-set full` retries the archive for a day. "
                 "`cleanup_retry_at` shows the next attempt.\n\n"
                 "The CLI window minimum applies to `delegate`. "
                 f"Dot workers need at least {agent_spec.DOTS_CONTEXT_WINDOW_MIN} tokens in `agent_spawn`.\n\n"
