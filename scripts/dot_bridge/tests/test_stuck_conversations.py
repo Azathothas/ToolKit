@@ -4,22 +4,26 @@
 import copy
 import json
 import socket
+import threading
 import time
 from unittest.mock import Mock
 
+import httpx
 import pytest
 from provider_harness import TOKEN, Harness, sse_events
+from test_cloud_env import EnvAsb
 from test_fix32_g1 import setup_pool
 from test_provider_bridge import codex_turn_script, completed, fixture, follow_up
 from test_worker_plane import done, notif, tool_req
 
-from dot_bridge import __version__, http_server, provider_bridge, replay
+from dot_bridge import __version__, http_server, provider_bridge, replay, worker_plane
 from dot_bridge.asb import RPC_METHODS
 from dot_bridge.errors import AsbRpcError, BridgeError, ThreadNotFoundError, refusal_reason
 
 PATH = "/v1/responses"
 CAP = fixture("codex_turn_request.json")
 IDENTITY = {"keyed": CAP["headers"], "header": {"thread-id": "conversation"}, "anonymous": {}}
+MANAGED = {"x-dot-bridge-environment": "managed"}
 
 
 @pytest.fixture
@@ -597,6 +601,360 @@ def test_receipt_lock_of_another_request_is_retryable(h, monkeypatch):
     assert reply.status_code == 503 and int(reply.headers["Retry-After"]) > 0
     assert h.log(2)[-1]["reason"] == "receipt_lock"
     assert h.post(PATH, CAP["body"], CAP["headers"]).status_code == 200
+
+
+# --- one closed call of a batch ---
+
+
+def request(thread, turn, rid):
+    return tool_req(thread, turn, rid, "exec", {"input": rid}, ns="local__functions")
+
+
+def show_open_calls(asb, thread, *rids):
+    """Every new Attach shows the tool calls that still wait, as the service does."""
+    attach = asb.attach
+    answered = lambda: {rid for rid, _, _ in asb.responses}  # noqa: E731
+
+    def replay_open(t, **kwargs):
+        if t == thread:
+            yield from [request(t, "turn-1", rid) for rid in rids if rid not in answered()]
+        yield from attach(t, **kwargs)
+
+    asb.attach = replay_open
+
+
+def post_within(h, body, headers, seconds=10):
+    """Return status and events. A stream that outlives `seconds` fails the test."""
+    end = time.monotonic() + seconds
+    lines = []
+    auth = {"Authorization": f"Bearer {TOKEN}", **headers}
+    with httpx.stream("POST", h.base + PATH, json=body, headers=auth, timeout=15) as reply:
+        for line in reply.iter_lines():
+            lines.append(line)
+            assert time.monotonic() < end, "The stream never ends."
+    return reply.status_code, sse_events("\n".join(lines))
+
+
+@pytest.mark.parametrize("plane", ["worker", "subagent"])
+@pytest.mark.parametrize("identity", ["header", "anonymous"])
+@pytest.mark.parametrize("first", ["reply_lost", "not_found"])
+def test_closed_call_does_not_hide_the_open_calls(tmp_path, plane, identity, first):
+    """NOT_FOUND names one tool request. The service still waits for the other call of the batch."""
+    h = Harness(tmp_path, confirm_wait_seconds=0, force_plane=plane, allow_codex_credits=plane == "subagent")
+    headers = IDENTITY[identity]
+    try:
+        h.asb.script = lambda t, u, _: [request(t, u, "one"), request(t, u, "two")]
+        h.asb.on_tool = lambda t, u, rid, *_: (
+            [notif("itemAgentMessageDelta", threadId=t, turnId=u, delta="both"), done(t, u)] if rid == "two" else []
+        )
+        body = CAP["body"]
+        for index, call in enumerate(completed(h.post(PATH, body, headers))["output"]):
+            body = follow_up(body, call, f"parallel {index}")
+        old = h.asb.added[0]["thread"]
+        h.asb.listed_turns[old] = [dict(id="turn-1", status="TURN_STATUS_IN_PROGRESS")]
+        send, sent = h.asb.respond_server_request, []
+
+        def deliver(t, rid, **kwargs):
+            sent.append(rid)
+            if rid == "one":
+                if first == "reply_lost" and sent.count("one") == 1:
+                    raise lost()
+                raise not_found()
+            return send(t, rid, **kwargs)
+
+        h.asb.respond_server_request = deliver
+        show_open_calls(h.asb, old, "two")
+        status, events = post_within(h, body, headers)
+        if first == "reply_lost":
+            assert status == 503
+            status, events = post_within(h, body, headers)
+        assert status == 200 and events[-1]["response"]["output_text"] == "both"
+        assert sent.count("two") == 1 and [text for _, _, text in h.asb.responses] == ["parallel 1"]
+        assert threads(h.asb) == {old} and not h.asb.interrupts
+    finally:
+        h.stop()
+
+
+def test_closed_call_that_stays_open_is_bounded(h, monkeypatch):
+    """The service answers NOT_FOUND, yet it keeps showing the same call."""
+    headers = IDENTITY["header"]
+    body, old = pause(h, headers)
+    h.asb.listed_turns[old] = [dict(id="turn-1", status="TURN_STATUS_IN_PROGRESS")]
+    on_thread(h.asb, "respond_server_request", old, not_found)
+    show_open_calls(h.asb, old, "r1")
+    answer_with(h.asb, "rebuilt")
+    assert post_within(h, body, headers)[0] == 503
+    assert h.log(2)[-1]["reason"] == "tool_delivery_unknown" and len(h.asb.added) == 1
+    advance(monkeypatch, h, replay.MAX_UNCERTAIN_S + 1)
+    assert completed(h.post(PATH, body, headers))["output_text"] == "rebuilt"
+    assert len(threads(h.asb)) == 2 and "turn-1" in h.asb.interrupts
+
+
+def test_silent_turn_after_a_closed_call_is_bounded(h, monkeypatch):
+    """The service lists the turn as running, but it never shows anything again."""
+    headers = IDENTITY["header"]
+    body, old = pause(h, headers)
+    h.asb.listed_turns[old] = [dict(id="turn-1", status="TURN_STATUS_IN_PROGRESS")]
+    on_thread(h.asb, "respond_server_request", old, not_found)
+    monkeypatch.setattr(replay, "MAX_OUTAGE_S", 1)
+    status, events = post_within(h, body, headers)
+    assert status == 200 and events[-1]["type"] == "response.failed"
+    assert h.log(2)[-1]["error_code"] == "turn_stalled" and "turn-1" in h.asb.interrupts
+    answer_with(h.asb, "rebuilt")
+    assert completed(h.post(PATH, body, headers))["output_text"] == "rebuilt"
+    assert len(threads(h.asb)) == 2
+
+
+def test_silent_turn_after_a_closed_call_can_finish(h):
+    headers = IDENTITY["header"]
+    body, old = pause(h, headers)
+    h.asb.listed_turns[old] = [dict(id="turn-1", status="TURN_STATUS_IN_PROGRESS")]
+    on_thread(h.asb, "respond_server_request", old, not_found)
+
+    def finish():
+        for event in (notif("itemAgentMessageDelta", threadId=old, turnId="turn-1", delta="late"), done(old, "turn-1")):
+            h.asb.feed(old).put(event)
+
+    timer = threading.Timer(4, finish)
+    timer.start()
+    try:
+        assert completed(h.post(PATH, body, headers))["output_text"] == "late"
+    finally:
+        timer.cancel()
+    assert len(h.asb.added) == 1 and not h.asb.interrupts
+
+
+@pytest.mark.parametrize("rid", ["two", "two-again"])
+def test_open_call_that_shows_late_gets_its_result(h, rid):
+    """The new Attach shows the open call only after the wait. The client must not run the tool again."""
+    headers = IDENTITY["header"]
+    h.asb.script = lambda t, u, _: [request(t, u, "one"), request(t, u, "two")]
+    h.asb.on_tool = lambda t, u, answered, *_: (
+        [notif("itemAgentMessageDelta", threadId=t, turnId=u, delta="both"), done(t, u)] if answered == rid else []
+    )
+    body = CAP["body"]
+    for index, call in enumerate(completed(h.post(PATH, body, headers))["output"]):
+        body = follow_up(body, call, f"parallel {index}")
+    old = h.asb.added[0]["thread"]
+    h.asb.listed_turns[old] = [dict(id="turn-1", status="TURN_STATUS_IN_PROGRESS")]
+    send = h.asb.respond_server_request
+
+    def deliver(t, request_id, **kwargs):
+        if request_id == "one":
+            raise not_found()
+        return send(t, request_id, **kwargs)
+
+    h.asb.respond_server_request = deliver
+    late = request(old, "turn-1", rid)
+    late["result"]["serverRequest"]["itemToolCall"]["params"]["callId"] = "c-two"
+    timer = threading.Timer(provider_bridge.ATTACH_WAIT_S + 1.5, lambda: h.asb.feed(old).put(late))
+    timer.start()
+    try:
+        status, events = post_within(h, body, headers)
+    finally:
+        timer.cancel()
+    assert status == 200 and events[-1]["response"]["output_text"] == "both"
+    assert [(r, text) for r, _, text in h.asb.responses] == [(rid, "parallel 1")]
+    assert threads(h.asb) == {old} and not h.asb.interrupts
+
+
+def test_late_call_that_takes_no_result_ends_the_stream(h):
+    """The call shows late, and the service refuses its result. The repeat starts a new worker."""
+    headers = IDENTITY["header"]
+    body, old = pause(h, headers)
+    h.asb.listed_turns[old] = [dict(id="turn-1", status="TURN_STATUS_IN_PROGRESS")]
+    on_thread(h.asb, "respond_server_request", old, not_found)
+    timer = threading.Timer(
+        provider_bridge.ATTACH_WAIT_S + 1.5, lambda: h.asb.feed(old).put(request(old, "turn-1", "r1"))
+    )
+    timer.start()
+    try:
+        status, events = post_within(h, body, headers)
+    finally:
+        timer.cancel()
+    assert status == 200 and events[-1]["type"] == "response.failed" and "turn-1" in h.asb.interrupts
+    answer_with(h.asb, "rebuilt")
+    assert completed(h.post(PATH, body, headers))["output_text"] == "rebuilt"
+    assert len(threads(h.asb)) == 2
+
+
+# --- turns in a worker environment ---
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    monkeypatch.setenv("DOT_BRIDGE_CLOUD_ENV_CONFIG", "base")
+    # Other test runs on this machine use the same thread IDs.
+    monkeypatch.setattr(worker_plane, "_registry_directory", lambda: tmp_path / "registries")
+    server = Harness(tmp_path, confirm_wait_seconds=0, allow_environment_header=True)
+    server.asb = EnvAsb()
+    try:
+        yield server
+    finally:
+        server.stop()
+
+
+def turn_headers(turn, environment="managed"):
+    return {**CAP["headers"], "x-codex-turn-id": turn, "turn-id": turn, "x-dot-bridge-environment": environment}
+
+
+def on_new_worker(h, body, headers):
+    """The account has one container slot. The janitor frees it after the old container stopped."""
+    reply = h.post(PATH, body, headers)
+    if reply.status_code == 429:
+        assert "cloud_env_busy" in reply.text and int(reply.headers["Retry-After"]) > 0
+        h.pools[-1].janitor_pass()
+        reply = h.post(PATH, body, headers)
+    return completed(reply)["output_text"]
+
+
+def start_and_leave(h, headers):
+    raw = json.dumps(CAP["body"]).encode()
+    head = "".join(f"{k}: {v}\r\n" for k, v in {**headers, "Authorization": f"Bearer {TOKEN}"}.items())
+    with socket.create_connection(h.server.server_address[:2]) as client:
+        client.sendall(f"POST {PATH} HTTP/1.1\r\nHost: 127.0.0.1\r\n{head}Content-Length: {len(raw)}\r\n\r\n".encode())
+        client.sendall(raw)
+        client.recv(64)
+        while not h.asb.added:
+            time.sleep(0.01)
+    return h.asb.added[0]["thread"]
+
+
+@pytest.mark.parametrize("environment", ["none", "managed"])
+@pytest.mark.parametrize(("status", "bound"), [("IN_PROGRESS", "MAX_OUTAGE_S"), (None, "MAX_UNCERTAIN_S")])
+def test_abandoned_environment_turn_is_never_replaced_unseen(env, environment, status, bound):
+    """The old turn can run commands. The environment of the next message says nothing about it."""
+    h, bound = env, getattr(replay, bound)
+    h.asb.script = lambda t, u, _: []
+    old = start_and_leave(h, turn_headers("first"))
+    if status:
+        h.asb.listed_turns[old] = [dict(id="turn-1", status="TURN_STATUS_" + status)]
+    answer_with(h.asb, "next")
+    body = dict(CAP["body"], input=[*CAP["body"]["input"], user("next question")])
+    headers = turn_headers("next", environment)
+    start = time.time()
+    for seconds in (0, bound - 5):
+        h.server.bridge.clock = lambda now=start + seconds: now
+        assert h.post(PATH, body, headers).status_code == 503
+    h.server.bridge.clock = lambda: start + bound + 5
+    reply = h.post(PATH, body, headers)
+    assert reply.status_code == 409 and reply.headers["x-should-retry"] == "false"
+    # The refusal also ends the request that lost its client. Its row can come before or after this one.
+    refusal = next(row for row in h.log(4) if row["status"] == 409)
+    assert refusal["reason"] == "environment_effects" and "Check them" in reply.json()["error"]["message"]
+    assert len(h.asb.added) == 1 and not h.asb.interrupts
+    # The refusal comes once. The user decided to go on.
+    assert on_new_worker(h, body, headers) == "next"
+    assert h.asb.added[-1]["thread"] != old
+    # The request that lost its client has its own row.
+    assert 499 in [row["status"] for row in h.log(6)]
+
+
+def test_lost_environment_worker_is_refused_once(env):
+    h = env
+    answer_with(h.asb, "first")
+    first = completed(h.post(PATH, CAP["body"], turn_headers("first")))
+    old = h.asb.added[0]["thread"]
+    on_thread(h.asb, "add_user_message", old, not_found)
+    answer_with(h.asb, "next")
+    body = dict(CAP["body"], input=[*CAP["body"]["input"], *first["output"], user("next question")])
+    reply = h.post(PATH, body, turn_headers("next"))
+    message = reply.json()["error"]["message"]
+    assert reply.status_code == 409 and "worker of this conversation is gone" in message, message
+    assert "earlier turn" not in message
+    assert on_new_worker(h, body, turn_headers("next")) == "next"
+    assert len(threads(h.asb)) == 2
+
+
+@pytest.mark.parametrize("repeat", ["managed", "none"])
+def test_unanswered_environment_submission_is_not_repeated(env, repeat):
+    """Nobody knows whether the commands run. Only another message may start a second worker."""
+    h = env
+    send = h.asb.add_user_message
+
+    def accepted_without_a_reply(*args, **kwargs):
+        send(*args, **kwargs)
+        raise lost("ADD_USER_MESSAGE")
+
+    h.asb.add_user_message = accepted_without_a_reply
+    headers = {**IDENTITY["header"], **MANAGED}
+    assert h.post(PATH, CAP["body"], headers).status_code >= 500
+    for _ in range(3):
+        reply = h.post(PATH, CAP["body"], {**headers, "x-dot-bridge-environment": repeat})
+        assert reply.status_code == 409 and reply.headers["x-should-retry"] == "false"
+    assert len(h.asb.added) == 1 and h.log(4)[-1]["reason"] == "environment_effects"
+    h.asb.add_user_message = send
+    answer_with(h.asb, "next")
+    message = dict(CAP["body"], input=[*CAP["body"]["input"], user("go on")])
+    assert on_new_worker(h, message, headers) == "next"
+
+
+@pytest.mark.parametrize("environment", ["managed", "none"])
+def test_late_copy_of_a_lost_request_leaves_the_conversation_alone(env, monkeypatch, environment):
+    """The next message waits at a tool call. The old request comes again."""
+    h = env
+    send = h.asb.add_user_message
+    h.asb.add_user_message = Mock(side_effect=lambda *a, **kw: (_ for _ in ()).throw(lost("ADD_USER_MESSAGE")))
+    old = turn_headers("first", environment)
+    assert h.post(PATH, CAP["body"], old).status_code >= 500
+    h.asb.add_user_message = send
+    codex_turn_script(h.asb)
+    advance(monkeypatch, h, replay.MAX_UNCERTAIN_S + 1)
+    message = dict(CAP["body"], input=[*CAP["body"]["input"], user("go on")])
+    follow, thread = pause(h, turn_headers("next", "none"), message)
+    replies = [h.post(PATH, CAP["body"], old) for _ in range(replay.MAX_CHECKS + 1)]
+    assert replies[-1].status_code == 409 and h.log(6)[-1]["reason"] == "receipt_mismatch"
+    reply = h.post(PATH, follow, turn_headers("next", "none"))
+    assert completed(reply)["output_text"] == "Done: CAPTURE-OK"
+    assert [a["thread"] for a in h.asb.added] == [thread] and not h.asb.interrupts
+
+
+# --- limits of a repeat ---
+
+
+def test_rebuilds_without_a_receipt_are_limited(h, monkeypatch):
+    headers = IDENTITY["header"]
+    body, old = pause(h, headers)
+    vanish(h.asb, old)
+    send = h.asb.add_user_message
+    h.asb.add_user_message = Mock(side_effect=lambda *a, **kw: (_ for _ in ()).throw(lost("ADD_USER_MESSAGE")))
+    replies = [h.post(PATH, body, headers) for _ in range(6)]
+    assert h.asb.add_user_message.call_count == provider_bridge.MAX_REBUILDS
+    assert [r.status_code for r in replies[-3:]] == [409] * 3 and replies[-1].headers["x-should-retry"] == "false"
+    assert h.log(7)[-1]["reason"] == "rebuild_limit"
+    h.asb.add_user_message = send
+    answer_with(h.asb, "continued")
+    message = dict(body, input=[*body["input"], user("go on")])
+    assert completed(h.post(PATH, message, headers))["output_text"] == "continued"
+
+
+def test_repeat_limit_without_a_receipt_expires(h):
+    headers = IDENTITY["header"]
+    h.asb.add_user_message = Mock(side_effect=lambda *a, **kw: (_ for _ in ()).throw(lost("ADD_USER_MESSAGE")))
+    for _ in range(provider_bridge.MAX_REBUILDS + 1):
+        reply = h.post(PATH, CAP["body"], headers)
+    assert reply.status_code == 409
+    h.asb.add_user_message = type(h.asb).add_user_message.__get__(h.asb)
+    answer_with(h.asb, "back")
+    now = time.time() + replay.MAX_OUTAGE_S + 1
+    h.server.bridge.clock = lambda: now
+    assert completed(h.post(PATH, CAP["body"], headers))["output_text"] == "back"
+
+
+@pytest.mark.parametrize(
+    "info", ["contextWindowExceeded", {"string": "CODEX_ERROR_INFO_STRING_CONTEXT_WINDOW_EXCEEDED"}, "badRequest"]
+)
+def test_permanent_turn_failure_is_not_repeated(h, info):
+    error = {"message": "refused", "codexErrorInfo": info}
+
+    def fail(t, u, _):
+        h.asb.listed_turns[t] = [dict(id=u, status="TURN_STATUS_FAILED", error=error)]
+        return [notif("turnCompleted", threadId=t, turn=dict(id=u, status="TURN_STATUS_FAILED", error=error))]
+
+    h.asb.script = fail
+    for _ in range(4):
+        assert sse_events(h.post(PATH, CAP["body"], CAP["headers"]).text)[-1]["type"] == "response.failed"
+    assert len(h.asb.added) == 1
 
 
 # --- access log ---
