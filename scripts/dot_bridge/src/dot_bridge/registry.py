@@ -574,6 +574,12 @@ FILES = {
         "D/gateway-settings.json", "Managed gateway, remote plan and logs", "gateway", "Saved settings"
     ),
     "D/managed.json": FileFamily("D/managed.json", "Managed gateway, remote plan and logs", "gateway", "Active record"),
+    "D/serve-{port}.json": FileFamily(
+        "D/serve-{port}.json",
+        "Managed gateway, remote plan and logs",
+        "gateway",
+        "Process ID of a running serve command",
+    ),
     "D/managed-token.txt": FileFamily(
         "D/managed-token.txt", "Managed gateway, remote plan and logs", "gateway", "Private provider credential"
     ),

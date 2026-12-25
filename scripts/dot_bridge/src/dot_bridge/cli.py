@@ -1097,8 +1097,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     p_iprov.add_argument("--catalog-url", help="Override model_catalog_url (default BASE_URL/codex/models).")
     p_iprov.add_argument(
         "--env-key",
-        default=DEFAULT_MODEL_PROVIDER_ENV_KEY,
-        help="Environment variable name holding the gateway bearer token.",
+        metavar="NAME",
+        help="Let the client read the gateway bearer token from the environment variable NAME, for example for "
+        "dot_bridge serve. Default for the dot provider on 127.0.0.1: the token command of the managed gateway.",
     )
     p_iprov.add_argument(
         "--bearer-token",
@@ -1295,7 +1296,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         "serve",
         "Run a gateway in the foreground: a model API at /v1 (Responses, Chat Completions, Anthropic "
         "Messages) and an MCP endpoint at /mcp. Spends the credits of its turn route (Dot credits by "
-        "default).",
+        "default). Stop it with Ctrl-C or Ctrl-Break. Idle workers stay for the next server of this profile.",
     )
     for alias_parser in (p_use, p_serve):
         alias_parser.add_argument(
@@ -2544,7 +2545,8 @@ def main(argv: list[str] | None = None) -> int:
                 name=args.provider_name,
                 base_url=prov_base,
                 model_catalog_url=args.catalog_url,
-                env_key=None if args.bearer_token else args.env_key,
+                env_key=None if args.bearer_token else args.env_key or DEFAULT_MODEL_PROVIDER_ENV_KEY,
+                own_env_key=bool(args.env_key),
                 bearer_token=args.bearer_token,
                 requires_openai_auth=args.requires_openai_auth,
                 expose_hidden_models=args.expose_hidden_models,
@@ -3023,9 +3025,11 @@ def main(argv: list[str] | None = None) -> int:
                 if args.log_file
                 else pctx.codex_home / ".dot_bridge" / "gateway-access.jsonl",
             )
+            from .gateway import clean_stop, serving
             from .idle_refresh import IdleRefresh
 
             with ExitStack() as stack:
+                stack.enter_context(clean_stop())
                 stack.callback(dispatcher.close)
                 server = create_http_server(dispatcher, cfg)
                 stack.callback(server.server_close)
@@ -3048,6 +3052,8 @@ def main(argv: list[str] | None = None) -> int:
                 server.prime_local_catalog()
                 sys.stderr.write(f"dot_bridge HTTP gateway listening on http://{cfg.host}:{server.server_port}\n")
                 sys.stderr.flush()
+                if server.gateway_activity is None:
+                    stack.enter_context(serving(pctx.codex_home, server.server_port))
                 try:
                     server.serve_forever()
                 except KeyboardInterrupt:

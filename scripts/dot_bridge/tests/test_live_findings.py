@@ -2,29 +2,40 @@
 """Regression tests for the findings of the live test of 0.1.18."""
 
 import json
+import os
+import signal
+import socket
+import subprocess
+import sys
 import threading
 import time
+import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import httpx
 import pytest
+from conftest import write_auth_json
 from provider_harness import CATALOG, TOKEN, Harness
 from test_attach_circuit_cancel import FakeAsb as RpcClient
 from test_cloud_worker_env import FakeAsb as ConfigAsb
 from test_cloud_worker_env import ready_config
 from test_fix_f import server, tool, wait_ready
+from test_qa_blind_fixes import answer_script, make_bundle
 from test_r17_p6 import base as base
 from test_r17_p6 import config as config
 from test_r17_p6 import gateway as pooled  # noqa: F401
 from test_receipt_locks import held
+from test_worker_plane import FakeAsb, FakeBackend, make_pool
 from test_zero_setup import managed as managed
 
+from dot_bridge import analytics, cli, env_access, gateway, owned_compute, replay
 from dot_bridge import cloud_worker_env as cloud
-from dot_bridge import env_access, replay
 from dot_bridge.env_access import Environments
 from dot_bridge.errors import AsbRpcError
+from dot_bridge.fork_ledger import ForkLedger
+from dot_bridge.install_mcp import DEFAULT_MODEL_PROVIDER_ID
 from dot_bridge.worker_plane import WorkerPool
 
 RESPONSES = "/v1/responses"
@@ -141,7 +152,7 @@ def first_use(tmp_path, managed, monkeypatch):  # noqa: F811
     d.close()
 
 
-def test_managed_spawn_with_a_lost_create_says_the_outcome_is_unknown(first_use, monkeypatch):
+def test_managed_spawn_with_a_lost_create_says_the_outcome_is_unknown(first_use):
     d, bundle, home = first_use
     tool(d, "spawn", name="box", environment="managed", prompt="Work")
     page = wait_ready(d, ["box"])[0]
@@ -267,3 +278,122 @@ def test_show_reads_an_unfinished_publication(tmp_path):
     pending.write_text("no json")
     report, code = cloud.cloudenv_command(service, tmp_path, "show")
     assert code == 0 and report["publication"]["state"] == "unreadable"
+
+
+# --- C2 to C4: a server that the user started with `dot_bridge serve` ---
+
+
+def free_port():
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+@pytest.fixture
+def serve(tmp_path):
+    """A real `dot_bridge serve` process. Its upstream addresses are closed loopback ports."""
+    home = tmp_path / "home"
+    write_auth_json(home)
+    token = tmp_path / "token.txt"
+    token.write_text(TOKEN)
+    port = free_port()
+    nowhere = f"http://127.0.0.1:{free_port()}"
+    log = tmp_path / "serve.log"
+    argv = ["--codex-home", home, "--base-url", nowhere, "--asb-url", nowhere, "serve", "--port", port]
+    with log.open("wb") as out:
+        process = subprocess.Popen(
+            [sys.executable, "-m", "dot_bridge", *map(str, argv), "--token-file", str(token)],
+            stdout=out,
+            stderr=subprocess.STDOUT,
+            env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path), "USERPROFILE": str(tmp_path)},
+            creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+        )
+    try:
+        end = time.monotonic() + 40
+        while b"listening" not in log.read_bytes():
+            assert process.poll() is None and time.monotonic() < end, log.read_text()
+            time.sleep(0.05)
+        yield SimpleNamespace(process=process, home=home, port=port, log=log)
+    finally:
+        if process.poll() is None:
+            process.kill()
+        process.wait()
+
+
+def test_break_ends_serve_with_its_cleanup(serve):
+    record = serve.home / ".dot_bridge" / f"serve-{serve.port}.json"
+    assert record.exists()
+    started = time.monotonic()
+    serve.process.send_signal(signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT)
+    assert serve.process.wait(gateway.STOP_TIMEOUT_SECONDS + 5) == 0, serve.log.read_text()
+    assert time.monotonic() - started < gateway.STOP_TIMEOUT_SECONDS
+    assert not record.exists() and "Traceback" not in serve.log.read_text()
+
+
+def test_status_recognises_the_own_server(serve):
+    if gateway._listener_pid(serve.port) is None:
+        pytest.skip("this system cannot name the process of a listener")
+    out = gateway.manage(serve.home, "status", port=serve.port)
+    assert not out["running"] and "foreign_listener" not in out and "error" not in out
+    assert out["own_serve"]["pid"] == gateway._listener_pid(serve.port)
+    assert "own dot_bridge serve" in out["advisories"][-1] and "Ctrl-C" in out["advisories"][-1]
+    assert gateway.provider_listener(serve.home, f"http://127.0.0.1:{serve.port}/v1") == {}
+
+
+def test_status_does_not_trust_a_record_alone(tmp_path):
+    with socket.socket() as other:
+        other.bind(("127.0.0.1", 0))
+        other.listen()
+        port = other.getsockname()[1]
+        with gateway.serving(tmp_path, port):
+            record = gateway._serve_record(tmp_path, port)
+            record.write_text(json.dumps({"pid": os.getpid() + 1}))
+            assert gateway._port_in_use(port, tmp_path).details.keys() == {"foreign_listener"}
+
+
+def test_hanging_cleanup_of_serve_has_an_end(tmp_path):
+    code = (
+        "import signal, time\n"
+        "from dot_bridge import gateway\n"
+        "gateway.STOP_TIMEOUT_SECONDS = 0.5\n"
+        "with gateway.clean_stop():\n"
+        "    try:\n        signal.raise_signal(signal.SIGINT)\n"
+        "    except KeyboardInterrupt:\n        time.sleep(30)\n"
+    )
+    started = time.monotonic()
+    done = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        timeout=25,
+        env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
+    )
+    assert done.returncode == 1 and "cleanup takes too long" in done.stderr and time.monotonic() - started < 20
+
+
+def provider(home, *args):
+    config = home / "config.toml"
+    if not config.exists():
+        home.mkdir(parents=True, exist_ok=True)
+        config.write_text("")
+    assert cli.main(["--codex-home", str(home), "install-provider", *args]) == 0
+    return tomllib.loads(config.read_text(encoding="utf8")).get("model_providers", {}).get(DEFAULT_MODEL_PROVIDER_ID)
+
+
+@pytest.mark.parametrize("name", ["DOT_BRIDGE_HTTP_TOKEN", "MY_TOKEN"])
+def test_provider_honours_an_explicit_variable(tmp_path, name):
+    entry = provider(tmp_path / "home", "--port", str(free_port()), "--env-key", name)
+    assert entry["env_key"] == name and "auth" not in entry
+    entry = provider(tmp_path / "home", "--port", str(free_port()))
+    assert "env_key" not in entry and entry["auth"]["command"]
+
+
+def test_provider_preview_works_while_a_server_runs(tmp_path, capsys):
+    with socket.socket() as other:
+        other.bind(("127.0.0.1", 0))
+        other.listen()
+        port = str(other.getsockname()[1])
+        assert provider(tmp_path / "home", "--port", port, "--dry-run") is None
+        assert "needs this port free" in capsys.readouterr().out
+        assert cli.main(["--codex-home", str(tmp_path / "home"), "install-provider", "--port", port]) == 1
+    assert "in use" in capsys.readouterr().err

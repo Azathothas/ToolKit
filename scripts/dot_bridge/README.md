@@ -249,7 +249,7 @@ In this mode the app normally checks Codex account limits for Send. See [ChatGPT
 | `--provider-id`, `--provider-name` | Table id (default `dot_bridge`) and display name |
 | `--port` | Gateway port (default 18426) |
 | `--provider-base-url` | Override `base_url` (default `http://127.0.0.1:PORT/v1`) |
-| `--env-key` | Variable that holds the gateway token |
+| `--env-key NAME` | Variable that holds the gateway token, for example for `dot_bridge serve`. Without it the local provider asks the managed gateway for its token. |
 | `--bearer-token` | Write `experimental_bearer_token` into `config.toml`. Local testing only. |
 | `--requires-openai-auth` | Signed-in mode. No `usage_url` (Codex refuses one without the provider's own authentication). |
 | `--usage-url`, `--no-usage-url` | Override, or leave out, the own-token `usage_url` |
