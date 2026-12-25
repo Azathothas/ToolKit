@@ -8,9 +8,9 @@ import random
 import re
 import threading
 import time
-from concurrent.futures import CancelledError
+from concurrent.futures import CancelledError, Future, wait
 from contextlib import ExitStack, contextmanager, nullcontext
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 from functools import wraps
 from pathlib import Path
 
@@ -175,21 +175,50 @@ _cancel = ContextVar("upstream_cancel", default=None)
 
 # Set while a cancelled operation still has to learn what its last change did at the service.
 _await_changes: ContextVar[bool] = ContextVar("await_changes", default=False)
+# Set by a server that closes. From then on it waits for a change no longer than for a read.
+_closing = ContextVar("server_closing", default=None)
+SHORT_REQUEST_S = 5.0
+
+
+def give_up_on_close(send, closing, unanswered):
+    """Run one change in its own thread. If the server closes, raise `unanswered` and leave the change to itself."""
+    reply = Future()
+
+    def work():
+        _closing.set(None)
+        try:
+            reply.set_result(send())
+        except BaseException as exc:
+            reply.set_exception(exc)
+
+    began = time.monotonic()
+    threading.Thread(target=copy_context().run, args=(work,), name="service-change", daemon=True).start()
+    while not reply.done():
+        if closing.is_set() and time.monotonic() - began >= SHORT_REQUEST_S:
+            raise unanswered
+        wait([reply], timeout=0.1)
+    return reply.result()
 
 
 @contextmanager
-def request_deadline(deadline: float, *, cancel=None, await_changes=False):
+def request_deadline(deadline: float, *, cancel=None, await_changes=False, closing=None):
     """Carry an operation's budget and cancellation through nested lookups and retries."""
     outer = _deadline.get()
     marker = _deadline.set(min(deadline, outer) if outer is not None else deadline)
     cancellation = _cancel.set(cancel if cancel is not None else _cancel.get())
     changes = _await_changes.set(await_changes or _await_changes.get())
+    server = _closing.set(closing if closing is not None else _closing.get())
     try:
         yield
     finally:
+        _closing.reset(server)
         _await_changes.reset(changes)
         _cancel.reset(cancellation)
         _deadline.reset(marker)
+
+
+def closing_server():
+    return _closing.get()
 
 
 def current_deadline() -> float | None:
@@ -247,7 +276,7 @@ class RetryBudget:
         # An in-flight synchronous request can only stop at its transport timeout.
         # Giving up a change early does not cancel it. It only hides what the service did.
         short = cancel is not None and not (change and _await_changes.get())
-        return min(left, 5.0 if short else self.timeout)
+        return min(left, SHORT_REQUEST_S if short else self.timeout)
 
     def retry(self, error: BridgeError, delay: float, sleep) -> None:
         status = getattr(error, "status_code", None)

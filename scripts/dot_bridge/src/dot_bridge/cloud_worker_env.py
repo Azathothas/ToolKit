@@ -574,7 +574,14 @@ def spawn_notice(pool, selection, *, offline):
 
 def preflight(pool):
     """Read before queueing. The slot holder prepares this selection and the fork rechecks it."""
-    result = pool._managed_resolution()
+    try:
+        result = pool._managed_resolution()
+    except CloudEnvConfigError as exc:
+        if exc.details.get("state") != "publication_pending" or not _own_build_open(pool.home):
+            raise
+        return Resolution(
+            BASE_CONFIG_ID, WORKSPACE_CWD, "fallback:base", "the own configuration is not built yet", needs_setup=True
+        )
     # A custom pool resolver can report a transport failure as a fallback.
     if (result.detail or "").startswith("lookup failed:"):
         raise CloudEnvConfigError("Cloud configuration lookup failed. Retry the spawn.")
@@ -583,7 +590,7 @@ def preflight(pool):
     return result
 
 
-def prepare(pool, selection, stop, *, offline, deadline=None, owner=None):
+def prepare(pool, selection, stop, *, offline, deadline=None, owner=None, closing=None):
     # Only reuse the admission read in this thread, for the first resolution.
     # After first-use setup, prepare_managed and the fork must both read fresh.
     cleanup = _cleanup_context.set(copy_context())
@@ -591,7 +598,8 @@ def prepare(pool, selection, stop, *, offline, deadline=None, owner=None):
     cancellation = _preparing.set(stop)
     session = _setup_owner.set(owner)
     try:
-        with request_deadline(deadline, cancel=stop, await_changes=True) if deadline is not None else nullcontext():
+        budget = dict(cancel=stop, await_changes=True, closing=closing)
+        with request_deadline(deadline, **budget) if deadline is not None else nullcontext():
             _check_cancelled()
             result = pool.prepare_managed(offline=offline)
             _check_cancelled()
@@ -1390,7 +1398,7 @@ def ensure_config(
                     _bind_pending(pending, spec, None)
                 cfg = service.create(spec)
                 if not offline:
-                    _bind_pending(pending, spec, str(cfg["id"]))
+                    _bind_pending(pending, spec, str(cfg["id"]), own=True)
             if error := _identity_error(cfg):
                 raise CloudEnvConfigError(f"Cannot use this config ({error}). Run dot_bridge cloudenv verify.")
             config_id = str(cfg["id"])
@@ -1469,7 +1477,11 @@ def _publication_view(home, live):
         record, state, action, call = {}, "unreadable", str(exc), None
     effect = (
         "dot_bridge cloudenv update builds the snapshot in a container. Then it publishes the snapshot to this private "
-        "configuration on your account. Until then no managed worker starts with it."
+        "configuration on your account. "
+    ) + (
+        "The next managed worker also does this."
+        if record.get("own_create")
+        else "Until then no managed worker starts with it."
     )
     return {
         "name": CONFIG_NAME,
@@ -1478,6 +1490,21 @@ def _publication_view(home, live):
         "since": dt.datetime.fromtimestamp(record.get("created") or since, dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "explanation": effect if call else action,
         "next_call": call,
+    }
+
+
+def _marker(pending):
+    """The pending configuration and content, without the note that our own create made it."""
+    return {k: v for k, v in _pending_record(pending).items() if k != "own_create"}
+
+
+def _own_build_open(home):
+    """True only if the reply to our create named this configuration, and nothing was approved since."""
+    record = _pending_record(_snapshot_pending(home))
+    return record.get("own_create") is True and record == {
+        "fingerprint": build_spec().fingerprint,
+        "config": record.get("config"),
+        "own_create": True,
     }
 
 
@@ -1910,8 +1937,10 @@ def _update_snapshot(asb, service, spec, pending, wait, timeout_s, show_ids, exp
     return out
 
 
-def _bind_pending(pending: Path, spec: ConfigSpec, config_id: str | None) -> None:
-    """Record intent before create. Bind an interrupted create only after a verified read."""
+def _bind_pending(pending: Path, spec: ConfigSpec, config_id: str | None, *, own: bool = False) -> None:
+    """Record intent before create. Bind an interrupted create only after a verified read.
+
+    `own`: the service named this configuration in its reply to our create. A later spawn may build it."""
     from .sessions import _atomic_write_json
 
     intended = {"fingerprint": spec.fingerprint}
@@ -1922,9 +1951,11 @@ def _bind_pending(pending: Path, spec: ConfigSpec, config_id: str | None) -> Non
             record = json.loads(data) if data else intended
         except ValueError as exc:
             raise CloudEnvConfigError("Unreadable pending cloud update.") from exc
+        if isinstance(record, dict):
+            own = record.pop("own_create", False) is True or own
         if record not in (intended, bound):
             raise CloudEnvConfigError("Pending snapshot differs from the live config. Retry cloudenv update.")
-    _atomic_write_json(pending, bound)
+    _atomic_write_json(pending, {**bound, "own_create": True} if own and config_id else bound)
     clear_resolution_cache()
 
 
@@ -1941,13 +1972,20 @@ def _publish(service, config_id, spec, pending, timeout_s):
         return resumed
     if hasattr(service.asb, "auth"):
         from .container_lock import ContainerLock, compute_root
-        from .env_access import Environments
+        from .env_access import Environments, cleanup_report, create_unknown
 
         home = pending.parent.parent
         root = compute_root(home, service.asb)
         held = ContainerLock.compute(root, config_id).holder()
         if held and not Environments(home, None, service.asb).retiring(held, config_id, root):
-            raise CloudEnvBusyError("The draft slot is occupied. Run dot_bridge env gc.", retry_after=120)
+            row = Environments(home, None, None).records().get(held.get("session"), {})
+            busy = CloudEnvBusyError("The draft slot is occupied. Run dot_bridge env gc.", retry_after=120)
+            if create_unknown(row):
+                # The next step of this spawn is the open request of an earlier one.
+                left = cleanup_report(row, held["session"])
+                busy = CloudEnvBusyError(f"The draft slot is occupied. {left['recovery']}", retry_after=120)
+                busy.details = {**busy.details, "cleanup": dict(left, worker=held["session"], outcome="unknown")}
+            raise busy
     checked()
     _bind_pending(pending, spec, config_id)
     _check_cancelled()
@@ -1956,7 +1994,7 @@ def _publish(service, config_id, spec, pending, timeout_s):
     result = build_snapshot(service.asb, config_id, timeout_s=timeout_s)
     cfg = checked()
     expected = {"config": config_id, "fingerprint": spec.fingerprint}
-    if json.loads(pending.read_text(encoding="utf-8")) != expected:
+    if _marker(pending) != expected:
         raise CloudEnvConfigError("Pending snapshot changed during publication.")
     pending.unlink()
     clear_resolution_cache()
@@ -2565,7 +2603,7 @@ def _build_snapshot(
         spec = build_spec()
         if lease:
             marker = {"config": config_id, "fingerprint": spec.fingerprint}
-            if _pending_record(_snapshot_pending(asb.auth.codex_home)) != marker or not verify(before, spec)["ok"]:
+            if _marker(_snapshot_pending(asb.auth.codex_home)) != marker or not verify(before, spec)["ok"]:
                 raise CloudEnvConfigError("Snapshot content changed. Check dot_bridge cloudenv verify.")
             _check_onboarding(
                 lease, service._call("READ_ONBOARDING", {"environment_config_id": config_id, "draft_id": draft_id})
@@ -2608,7 +2646,7 @@ def _build_snapshot(
                 or _field(cfg, "environment_id") not in (None, env_id)
                 or _field(info, "base_version_id") != base
                 or _field(info, "environment_id") not in (None, env_id)
-                or _pending_record(pending) != marker
+                or _marker(pending) != marker
             ):
                 raise CloudEnvConfigError("Snapshot draft changed. Check dot_bridge cloudenv verify.")
             record = dict(

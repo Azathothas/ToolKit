@@ -33,6 +33,7 @@ from concurrent.futures import CancelledError
 from contextlib import contextmanager, nullcontext
 from contextvars import Context, ContextVar
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -1720,6 +1721,12 @@ class AsbClient:
         AddUserMessage, ...) is retried only on 429, which the server sends before doing any work: a 5xx
         may come after the work ran, and running it again would repeat it."""
         full_method = normalize_rpc_method(method)
+        safe = is_idempotent_method(full_method) if idempotent is None else bool(idempotent)
+        if not safe and (closing := upstream.closing_server()):
+            unanswered = AsbRpcError(f"ASB {full_method} timed out.", method=full_method, status_code=504)
+            unanswered.still_running = True
+            send = partial(self.unary, method, request, timeout=timeout, deadline=deadline, idempotent=idempotent)
+            return upstream.give_up_on_close(send, closing, unanswered)
         payload = {"method": full_method, "request": request or {}}
         refreshed = False
         attempt = 0
@@ -1733,7 +1740,6 @@ class AsbClient:
             deadline = min(deadline or startup.deadline, startup.deadline)
             startup.remaining(self.timeout)
         budget = RetryBudget(timeout or self.timeout, deadline)
-        safe = is_idempotent_method(full_method) if idempotent is None else bool(idempotent)
         while True:
             budget.remaining()
             with request_deadline(budget.deadline):

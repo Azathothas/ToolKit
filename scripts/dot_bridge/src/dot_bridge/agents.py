@@ -3731,6 +3731,7 @@ class AgentTeam:
                             offline=bool(row["environment"].get("offline")),
                             deadline=_startup_deadline(one),
                             owner=self.session,
+                            closing=self._shutdown,
                         )
                         selection = None
                         if config.get("fallback"):

@@ -21,7 +21,7 @@ from .cloud_worker_env import (
 )
 from .container_lock import ContainerLock, compute_root
 from .dots_workers import worker_key
-from .env_access import Environments
+from .env_access import Environments, cleanup_report, create_unknown
 from .errors import BridgeError
 from .fork_ledger import ForkLedger
 from .gateway import _saved_settings
@@ -268,7 +268,7 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
         command = ["env", "stop", "--worker", handle]
         if lease.get("owner"):
             command += ["--recover"]
-        if state == "cleanup_pending":
+        if state == "cleanup_pending" or create_unknown(lease):
             command = ["env", "gc", "--recheck", handle]
         elif state == "unverified_stopped":
             command = ["env", "gc", "--forget", handle]
@@ -281,6 +281,8 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
         item = entry("lease", handle, state, command, mode=lease["mode"], source="profile journal", **custody)
         if state == "unverified":
             item["reason"] = "Lease journal omitted state."
+        elif create_unknown(lease):
+            item["reason"] = cleanup_report(lease, handle)["recovery"]
         phase = lease.get("last_phase")
         current = False
         if not offline and lease.get("environment_id") and account and lease.get("account") == account.name:

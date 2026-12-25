@@ -1339,7 +1339,7 @@ class Environments:
                 from .asb import rejected_before_commit
 
                 if not rejected_before_commit(exc) and getattr(exc, "status_code", None) != 409:
-                    self._observe_lost_create(service, row, save)
+                    self._observe_lost_create(service, row, save, ended=not getattr(exc, "still_running", False))
                 raise
             if not _field(res, "draft_id") and not _field(res, "environment_id"):
                 self._observe_lost_create(service, row, save)
@@ -1895,10 +1895,11 @@ class Environments:
             return None
         return {"draft_id": ident, "environment_id": _environment_id(draft), "revision": _field(draft, "revision")}
 
-    def _observe_lost_create(self, service, row, save):
+    def _observe_lost_create(self, service, row, save, *, ended=True):
         # Pin a candidate while we still hold the configuration slot. A later GC must never guess
         # based only on the config name or adopt a replacement draft.
-        row["create_ended_at"] = time.time()
+        if ended:
+            row["create_ended_at"] = time.time()
         try:
             save()
             observed = self._draft_identity(service.read(row["environment_config_id"]), row)
@@ -1940,8 +1941,10 @@ class Environments:
             from .fork_ledger import epoch_of
 
             created = epoch_of(_field(cfg["draft"], "created_at"))
-            ended = epoch_of(row.get("create_ended_at"))
-            if created is None or ended is None or not started <= created <= ended <= started + 120:
+            # The end is missing if the server closed or was killed during the request.
+            latest = started + DRAFT_SETTLE_S
+            ended = epoch_of(row.get("create_ended_at", latest))
+            if created is None or ended is None or not started <= created <= ended <= latest:
                 return False
             row["observed_draft"] = candidate
         # Use the normal revision-checked discard and verified stop path. Keep this evidence on retry.
@@ -2493,6 +2496,9 @@ class Environments:
                 age = max(0, int(expires - self.legacy_slot.cooldown_left(record)))
             elif scope == "snapshot" and record.get("generation") and not record.get("operation"):
                 reason = "approval_receipt_pending"
+            unknown = scope == "lease" and create_unknown(record)
+            if unknown:
+                reason = "create_unconfirmed"
             out.append(
                 dict(
                     scope=scope,
@@ -2505,6 +2511,7 @@ class Environments:
                     expires_in_s=max(0, expires - age) if age is not None else None,
                     fenced=scope != "cooldown" and age is not None and age >= FENCE_AFTER_S,
                     command=f'dot_bridge --codex-home "{self.home}" env gc --recheck {ref} --json',
+                    **({"suggested_action": _unknown_create_action(record, key)} if unknown else {}),
                 )
             )
         return out
@@ -2694,7 +2701,8 @@ class Environments:
             return dict(status="owner_unverified", recovery="Draft reservation changed. List it again.")
         if recheck is not None and (
             not isinstance(recheck, str)
-            or rows.get(recheck, {}).get("state") not in ("cleanup_pending", "unverified_stopped")
+            # A killed server leaves `starting`. The operation lock protects the lease of a live one.
+            or rows.get(recheck, {}).get("state") not in ("starting", "cleanup_pending", "unverified_stopped")
         ):
             raise ValidationError("Choose a pending lease from dot_bridge env gc.")
         stopped = {}
