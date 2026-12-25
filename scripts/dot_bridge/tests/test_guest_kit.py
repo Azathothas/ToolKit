@@ -50,15 +50,35 @@ def test_podnet_only_publishes_guest_ssh(tmp_path):
     ]
     spec = podnet.route(args, tmp_path)
     assert spec["guests"][0]["wire"] == f"unix-eth:{tmp_path / 'net.sock'}"
-    assert json.loads(json.dumps(spec))["guests"][0]["publish"] == ["127.0.0.1:2022=192.168.127.2:22"]
+    assert json.loads(json.dumps(spec))["guests"][0]["publish"] == [
+        "127.0.0.1:2022=192.168.127.2:22",
+        "udp:127.0.0.1:41641=192.168.127.2:41641",
+    ]
     args[4] = "0.0.0.0/2022:22"
     with pytest.raises(ValueError):
         podnet.route(args, tmp_path)
 
 
 def test_podnet_route_file_is_block_yaml(tmp_path):
-    args = ["--fence", "-s", str(tmp_path / "net.sock"), "-t", "127.0.0.1/2022:22", "-u", "41641", "-m", "65520",
-            "-a", "192.168.127.2", "-n", "255.255.255.0", "-g", "192.168.127.1", "--dns-forward", "192.168.127.1"]
+    args = [
+        "--fence",
+        "-s",
+        str(tmp_path / "net.sock"),
+        "-t",
+        "127.0.0.1/2022:22",
+        "-u",
+        "41641",
+        "-m",
+        "65520",
+        "-a",
+        "192.168.127.2",
+        "-n",
+        "255.255.255.0",
+        "-g",
+        "192.168.127.1",
+        "--dns-forward",
+        "192.168.127.1",
+    ]
     spec = podnet.route(args, tmp_path)
     run = "/workspace/env-0/vm/run"  # the guest's real, POSIX run directory
     spec["control"] = f"unix:{run}/podnet-route.ctl"

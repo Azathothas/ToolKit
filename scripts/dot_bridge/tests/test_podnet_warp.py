@@ -26,7 +26,7 @@ def test_warp_route_declares_both_networks_and_a_per_vm_state_dir(posix_paths):
     assert text.splitlines()[:4] == [
         "state_dir: /workspace/lease/vm/run/podnet-state",
         "networks:",
-        "  warp: warp",
+        "  warp: warp:lanes=4",
         "  out: process",
     ]
     assert "    via: warp" in text.splitlines()

@@ -40,6 +40,28 @@ PREVIOUS_SUPERVISORS = (
     "e15f9d73be92ea69a70feef56e3a4b44a6e1e17ad7da9f10e13be551d6207bfc",
 )
 
+# The kit of the machines that run the previous router pin. Such a guest keeps it until its next start (stage.py).
+PREVIOUS_KIT = {
+    "endpoint.py": ("9cb754fc00db3a1b73a51d8605aeb8ad3c2f617acbb614affe01d69ee9167943",),
+    "guest_up.py": (
+        "6a109f131b6b1c904562a1ebe642a21e36158874de7bf27f378f355f911f3554",
+        "f0d1442572acdce2ead937f402633ff52307414281ff4e9198c3ebd50924762b",
+        *PREVIOUS_SUPERVISORS,
+    ),
+    "trust.py": ("c446cc5f1238e591c72e006ca0e88ce4a7cf86fef94097ca6fc933d4d941150e",),
+    "verify.py": ("29bd8b6e284d961551777f4fc191803647f0af1cc322981b3524591a5c809403",),
+    "podnet.py": (
+        "871e73cbcbd1a8a9f468f8ff8ded1ab1b75b36b56d287e49fc4992c18e05d380",
+        "5c44db60e58cfc3789460c015c7e43c9e70b204076b01fd3251a4ec3f375f43a",
+    ),
+    "pins.env": ("96ed0c6f9e5355d4c74ede4e26dbd521fe7355e0588853e6d8fab1877f7b2fd0",),
+    "release_cache.py": ("2567f4e5b4d89ea6adccc16dee431435c921bc05279fcf818d12a8b2a2be4cad",),
+    "tls_drill.sh": (
+        "5009d941b4941c3b108e50539a916702a59c6d22b4c3b6887667fa5183f9eb1f",
+        "d43dbef10cd5fe1cb5987842572a58f5bb55b3dfb597c693cf1ff9fde8dd0ee5",
+    ),
+}
+
 # The kit's exit status when a guest step timed out while the guest was saturated (EX_TEMPFAIL, CMP-40).
 GUEST_BUSY_EXIT = 75
 
@@ -57,6 +79,30 @@ def route_option():
 
 def payload():
     return {name: (KIT / name).read_bytes().replace(b"\r\n", b"\n") for name in FILES}
+
+
+def known_digests(member):
+    """The digests that the bridge accepts for each staged kit file of this lease."""
+    from .compute_draft import DUAL_PLANE_RECIPE, prior_recipe
+
+    known = {name: [hashlib.sha256(data).hexdigest(), *PREVIOUS_KIT.get(name, ())] for name, data in payload().items()}
+    older = {}
+    if prior_recipe(member):
+        # Existing published leases can still carry the preceding staged kit.
+        # Fresh bakes and the TLS admission command use the current release pins.
+        older = {
+            "guest_up.py": "30732bed0808fe632a2fe6bbe4c822b6894dba6810a4420d78243659af6f5c93",
+            "pins.env": "bbea52de7e3002a88ae86f444ffad4f1c249022b56e9d56d770389116ede1506",
+            "release_cache.py": "9a5b7217b763d035da1fedf5582b766f75b61ccc1676bf2e11d7373ea16e43d8",
+            "tls_drill.sh": "0aa05fb70064723b2546003bcaa9e6665f052b59afaf36054754c8be73ed2244",
+            "verify.py": "383045d7f4b53790dc0d65852d618b1ad88d2d455826ea85e02b2ec97522be9d",
+        }
+    for name, digest in older.items():
+        known[name].append(digest)
+    if (member.get("publication") or {}).get("recipe") == DUAL_PLANE_RECIPE:
+        known["portal.py"].append("4eb1bc2e99eb4eb8a604db95db36a4c47432b8cee1d595ea57e1063db2b354c9")
+        known["guest_up.py"].append("d51aa911eb96c9df262400016f23ac30b380e4c00dbd7b11d0db9591f29c067e")
+    return known
 
 
 def execute(manager, row, argv, timeout, **kwargs):
@@ -105,7 +151,17 @@ print(pin.decode("ascii").strip())
     fingerprint = execute(
         manager,
         row,
-        ["python3", "-IB", "-c", (KIT / "stage.py").read_text(encoding="utf8"), worker, public, json.dumps(data), net],
+        [
+            "python3",
+            "-IB",
+            "-c",
+            (KIT / "stage.py").read_text(encoding="utf8"),
+            worker,
+            public,
+            json.dumps(data),
+            net,
+            json.dumps(known_digests(row["compute"])),
+        ],
         180,
     )
     require(re.fullmatch("[a-f0-9]{64}", fingerprint), "Guest CA fingerprint unavailable.")
@@ -181,8 +237,7 @@ for name,digest in json.loads(sys.argv[2]).items():
     info=path.lstat()
     if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o022 or info.st_uid != os.getuid():
         raise ValueError("invalid guest kit file")
-    allowed = digest if isinstance(digest, list) else [digest]
-    if hashlib.sha256(path.read_bytes()).hexdigest() not in allowed: raise ValueError("guest kit changed")
+    if hashlib.sha256(path.read_bytes()).hexdigest() not in digest: raise ValueError("guest kit changed")
 import runpy
 sys.argv=[str(root/"guest_up.py"),*sys.argv[3:],"--lease",sys.argv[1]]
 runpy.run_path(str(root/"guest_up.py"))["main"](receipt=True)
@@ -195,39 +250,7 @@ def control(manager, worker, row, action, *options):
         "Invalid guest operation.",
     )
     local(manager, worker, row)
-    hashes = {name: hashlib.sha256(data).hexdigest() for name, data in payload().items()}
-    from .compute_draft import DUAL_PLANE_RECIPE, prior_recipe
-
-    # This staged file is checked during lifecycle operations. Certification sends the
-    # current TLS drill over SSH, including for leases staged by the preceding release.
-    hashes["tls_drill.sh"] = [
-        hashes["tls_drill.sh"],
-        "d43dbef10cd5fe1cb5987842572a58f5bb55b3dfb597c693cf1ff9fde8dd0ee5",
-    ]
-    # Leases staged before the diagnostic supervisor (CMP-17) keep the preceding guest_up.py.
-    # It differs only in error detail, so stop, kill and status still reach it.
-    hashes["guest_up.py"] = [hashes["guest_up.py"], *PREVIOUS_SUPERVISORS]
-    if prior_recipe(row["compute"]):
-        # Existing published leases can still carry the preceding staged kit.
-        # Fresh bakes and the TLS admission command use the current release pins.
-        for name, previous in {
-            "guest_up.py": "30732bed0808fe632a2fe6bbe4c822b6894dba6810a4420d78243659af6f5c93",
-            "pins.env": "bbea52de7e3002a88ae86f444ffad4f1c249022b56e9d56d770389116ede1506",
-            "release_cache.py": "9a5b7217b763d035da1fedf5582b766f75b61ccc1676bf2e11d7373ea16e43d8",
-            "tls_drill.sh": "0aa05fb70064723b2546003bcaa9e6665f052b59afaf36054754c8be73ed2244",
-            "verify.py": "383045d7f4b53790dc0d65852d618b1ad88d2d455826ea85e02b2ec97522be9d",
-        }.items():
-            allowed = hashes[name]
-            hashes[name] = [*(allowed if isinstance(allowed, list) else [allowed]), previous]
-
-    if (row["compute"].get("publication") or {}).get("recipe") == DUAL_PLANE_RECIPE:
-        for name, digest in {
-            "portal.py": "4eb1bc2e99eb4eb8a604db95db36a4c47432b8cee1d595ea57e1063db2b354c9",
-            "guest_up.py": "d51aa911eb96c9df262400016f23ac30b380e4c00dbd7b11d0db9591f29c067e",
-        }.items():
-            allowed = hashes[name]
-            hashes[name] = [*(allowed if isinstance(allowed, list) else [allowed]), digest]
-    argv = ["python3", "-IB", "-c", VERIFY, worker, json.dumps(hashes), action, *options]
+    argv = ["python3", "-IB", "-c", VERIFY, worker, json.dumps(known_digests(row["compute"])), action, *options]
     data = json.loads(execute(manager, row, argv, 2100 if action in {"up", "restart"} else 180))
     require(isinstance(data, dict), "Invalid guest kit response.")
     local(manager, worker, row)
