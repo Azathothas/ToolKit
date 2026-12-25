@@ -1,0 +1,726 @@
+# SPDX-License-Identifier: 0BSD
+"""A Dot usage limit pauses the clients of a gateway and does not end them."""
+
+import argparse
+import json
+import socket
+import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from unittest.mock import Mock
+
+import httpx
+import pytest
+from conftest import write_auth_json
+from provider_harness import TOKEN, Harness, sse_events
+from test_fix29_m4b import typed
+from test_provider_bridge import EXEC_INPUT, completed, fixture, follow_up
+from test_worker_plane import done, notif, tool_req
+
+from dot_bridge import dot_limits, gateway
+from dot_bridge.asb import RPC_METHODS, _unwrap_asb_error
+from dot_bridge.errors import ThreadNotFoundError, UsageLimitExceededError
+
+PATH = "/v1/responses"
+CAP = fixture("codex_turn_request.json")
+START = datetime(2026, 12, 25, 12, 0, tzinfo=UTC).timestamp()
+SIMPLE = {"model": "gpt-6.2-sol", "stream": True, "input": "check"}
+
+
+class Service:
+    """The Dot service: it serves turns, or it ends each turn at the usage limit."""
+
+    def __init__(self, asb, clock):
+        self.asb, self.clock = asb, clock
+        self.limited = False
+        self.message = "You've hit your limit."
+        self.tools = False
+        self.log = []
+        asb.script, asb.on_tool = self.script, self.on_tool
+
+    def refuse(self, thread, turn):
+        info = {"string": "CODEX_ERROR_INFO_STRING_USAGE_LIMIT_EXCEEDED"}
+        return [_unwrap_asb_error(RPC_METHODS["ATTACH"], None, {"codexErrorInfo": info, "message": self.message})]
+
+    def script(self, thread, turn, text):
+        kind = "test" if str(text).startswith("Synthetic probe") else "turn"
+        self.log.append((kind, self.clock(), self.limited))
+        if self.limited:
+            return self.refuse(thread, turn)
+        if self.tools and kind == "turn":
+            return [tool_req(thread, turn, f"r-{turn}", "exec", {"input": EXEC_INPUT}, ns="local__functions")]
+        return self.answer(thread, turn)
+
+    def on_tool(self, thread, turn, rid, out, ok):
+        self.log.append(("tool", self.clock(), self.limited))
+        return self.refuse(thread, turn) if self.limited else self.answer(thread, turn)
+
+    @staticmethod
+    def answer(thread, turn):
+        return [
+            notif("itemAgentMessageDelta", threadId=thread, turnId=turn, delta="DONE", itemId="m"),
+            done(thread, turn),
+        ]
+
+    def count(self, kind, limited=None):
+        return sum(k == kind and limited in (None, state) for k, _, state in self.log)
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    now = Mock(return_value=START)
+    monkeypatch.setattr(dot_limits, "time", Mock(time=now))
+    return now
+
+
+class Gateway(Harness):
+    tool_deadline_s = 900
+
+    def _pool(self, pctx, bundle):
+        pool = super()._pool(pctx, bundle)
+        pool.max_workers = 32
+        pool.tool_deadline_s = self.tool_deadline_s
+        return pool
+
+
+def make(tmp_path, monkeypatch, clock, **config):
+    # The base has no such module. Its tests then fail on the answer, not on the import.
+    try:
+        from dot_bridge import limit_wait
+
+        monkeypatch.setattr(limit_wait, "POLL_S", 0.02)
+        monkeypatch.setattr(limit_wait, "SPACING_S", 0.02)
+    except ImportError:
+        pass
+    h = Gateway(tmp_path, confirm_wait_seconds=0.2, **config)
+    write_auth_json(h.home)
+    h.service = Service(h.asb, clock)
+    return h
+
+
+@pytest.fixture
+def h(tmp_path, monkeypatch, clock):
+    server = make(tmp_path, monkeypatch, clock)
+    try:
+        yield server
+    finally:
+        server.stop()
+
+
+def person(number):
+    """The headers of one coding client."""
+    raw = json.dumps(CAP["headers"]).replace("4000-8000-0000000000", f"4000-8000-0000000{number:03d}")
+    return json.loads(raw)
+
+
+def waits(h):
+    held = getattr(h.server.state, "limit_waits", None)
+    return held and held.snapshot() or {}
+
+
+def held(h, *replies):
+    """Until all these requests wait. An early answer fails with its text."""
+
+    def check():
+        early = [r.result() for r in replies if r.done()]
+        assert not early, f"answered: {early[0].status_code} {early[0].text[-700:]}"
+        return waits(h).get("waiting") == len(replies)
+
+    until(check)
+
+
+def until(check, seconds=8):
+    end = time.monotonic() + seconds
+    while not (value := check()):
+        assert time.monotonic() < end, "timed out"
+        time.sleep(0.01)
+    return value
+
+
+@contextmanager
+def clients(h, count=1):
+    """Threads for the clients. A failed check stops the gateway, or its held requests would keep the test open."""
+    with ThreadPoolExecutor(count) as pool:
+        try:
+            yield pool
+        except BaseException:
+            h.stop()
+            raise
+
+
+def limit(h, message=None):
+    h.service.limited = True
+    if message:
+        h.service.message = message
+
+
+# --- acceptance ---
+
+
+@pytest.mark.parametrize("missed", [0, 1], ids=["first-check", "second-check"])
+def test_ten_running_workers_survive_a_limit(h, clock, missed):
+    service = h.service
+    service.tools = True
+    bodies = [
+        follow_up(CAP["body"], completed(h.post(PATH, CAP["body"], person(n)))["output"][-1], f"r{n}")
+        for n in range(10)
+    ]
+    service.log.clear()
+    limit(h)
+    with clients(h, 10) as pool:
+        replies = [pool.submit(h.post, PATH, body, person(n)) for n, body in enumerate(bodies)]
+        held(h, *replies)
+        assert service.count("test") == 0
+        sent = len(service.log)
+        clock.return_value = START + 599
+        time.sleep(0.3)
+        assert len(service.log) == sent, "a waiting client sends nothing"
+        for _ in range(missed):
+            clock.return_value = START + 601
+            until(lambda: service.count("test", limited=True) == 1)
+            time.sleep(0.3)
+            clock.return_value = START + 1700
+            time.sleep(0.2)
+            assert waits(h)["waiting"] == 10 and service.count("test") == 1
+        service.limited, service.tools = False, False
+        clock.return_value = START + (1900 if missed else 601)
+        results = [completed(r.result(15)) for r in replies]
+    assert [r["output_text"] for r in results] == ["DONE"] * 10
+    assert service.count("test", limited=False) == 1 and service.count("test", limited=True) == missed
+    # The limit ended the turns. Each request ran once more, and no other submission exists.
+    # A result that was held before its delivery goes to the turn that still waits for it.
+    assert service.count("turn", limited=False) + service.count("tool", limited=False) == 10
+    assert service.count("turn", limited=True) == 0
+    rows = h.log(20)[10:]
+    assert [r["status"] for r in rows] == [200] * 10 and len({r["req_id"] for r in rows}) == 10
+    assert all(r["reason"] == "worker_limit_wait" and r["limit_wait_ms"] > 0 for r in rows)
+
+
+@pytest.mark.parametrize("identity", ["keyed", "anonymous"])
+@pytest.mark.parametrize("late", [False, True], ids=["turn", "submission"])
+def test_one_request_is_submitted_once_after_the_wait(h, clock, identity, late):
+    headers = person(1) if identity == "keyed" else {}
+    limit(h)
+    if late:
+        h.asb.add_error = UsageLimitExceededError(
+            "limit", method=RPC_METHODS["ADD_USER_MESSAGE"], status_code=429, codex_error_info="USAGE_LIMIT_EXCEEDED"
+        )
+    with clients(h, 1) as pool:
+        reply = pool.submit(h.post, PATH, CAP["body"], headers)
+        held(h, reply)
+        h.service.limited, h.asb.add_error = False, None
+        clock.return_value = START + 601
+        response = reply.result(15)
+    assert completed(response)["output_text"] == "DONE"
+    assert h.service.count("turn", limited=False) == 1 and h.service.count("test") == 1
+    if identity == "keyed":
+        # The stored answer of a held stream is complete: a repeat costs no new turn.
+        again = h.post(PATH, CAP["body"], headers)
+        assert completed(again)["output_text"] == "DONE" and h.service.count("turn", limited=False) == 1
+
+
+def test_refusal_that_is_recorded_late(h, clock, monkeypatch):
+    """The turn shows its end before the finish hook of the worker records the refusal."""
+    from dot_bridge.worker_plane import WorkerSession
+
+    finish = WorkerSession._on_finish
+
+    def late(session, driver):
+        time.sleep(0.4 if h.service.limited else 0)
+        finish(session, driver)
+
+    monkeypatch.setattr(WorkerSession, "_on_finish", late)
+    limit(h)
+    with clients(h) as pool:
+        reply = pool.submit(h.post, PATH, CAP["body"], person(1))
+        held(h, reply)
+        time.sleep(0.8)
+        assert h.service.count("turn", limited=True) == 1 and dot_limits.health(h.home)["count"] == 1
+        h.service.limited = False
+        clock.return_value = START + 601
+        assert completed(reply.result(15))["output_text"] == "DONE"
+
+
+def test_ledger_keeps_both_attempts(h, clock):
+    limit(h)
+    with clients(h) as pool:
+        reply = pool.submit(h.post, PATH, CAP["body"], person(1))
+        held(h, reply)
+        h.service.limited = False
+        clock.return_value = START + 601
+        completed(reply.result(15))
+    h.log(1)
+    rows = [
+        c.kwargs for c in h.bundle.ledger.record_turn.call_args_list if c.kwargs["status"] in ("failed", "completed")
+    ]
+    assert [r["status"] for r in rows] == ["failed", "completed"]
+    assert rows[0]["response_id"] == rows[1]["response_id"] and rows[0]["attempt_id"] != rows[1]["attempt_id"]
+
+
+def test_stream_shows_signs_of_life_that_the_client_counts(h, clock, monkeypatch):
+    """Comments do not reset the idle clock of the coding client. Events do."""
+    monkeypatch.setattr(h.server.state.config, "sse_keepalive_seconds", 0.1)
+    limit(h)
+    kinds = []
+    with httpx.stream(
+        "POST", h.base + PATH, json=SIMPLE, headers={"Authorization": f"Bearer {TOKEN}"}, timeout=15
+    ) as response:
+        assert response.status_code == 200
+        for line in response.iter_lines():
+            if line.startswith("event: "):
+                kinds.append(line[7:])
+            if len(kinds) == 5:
+                h.service.limited = False
+                clock.return_value = START + 601
+    assert kinds[:5] == ["response.created"] + ["response.in_progress"] * 4
+    assert kinds.count("response.created") == 1 and kinds[-1] == "response.completed"
+
+
+@pytest.mark.parametrize("route", ["messages", "chat/completions"])
+def test_other_protocols_wait_too(h, clock, monkeypatch, route):
+    monkeypatch.setattr(h.server.state.config, "sse_keepalive_seconds", 0.05)
+    limit(h)
+    body = {
+        "model": "gpt-6.2-sol",
+        "stream": True,
+        "max_tokens": 64,
+        "messages": [{"role": "user", "content": "check"}],
+    }
+    with clients(h, 1) as pool:
+        reply = pool.submit(h.post, "/v1/" + route, body, {"anthropic-version": "2023-06-01"})
+        held(h, reply)
+        time.sleep(0.4)
+        h.service.limited = False
+        clock.return_value = START + 601
+        text = reply.result(15).text
+    assert "DONE" in text and text.count('"message_start"') == (route == "messages")
+    assert '"error"' not in text and h.service.count("turn", limited=False) == 1
+    assert ('"type": "ping"' in text) if route == "messages" else ('"choices": []' in text)
+
+
+# --- the end of the wait ---
+
+
+def test_time_over_is_one_final_error(tmp_path, monkeypatch, clock):
+    h = make(tmp_path, monkeypatch, clock, limit_wait_seconds=900)
+    try:
+        limit(h)
+        with clients(h, 1) as pool:
+            reply = pool.submit(h.post, PATH, CAP["body"], person(1))
+            held(h, reply)
+            clock.return_value = START + 899
+            until(lambda: dot_limits.health(h.home)["count"] == 2)
+            assert h.service.count("test") == 1 and not reply.done()
+            clock.return_value = START + 901
+            response = reply.result(15)
+        assert response.status_code == 200
+        [failed] = [e for e in sse_events(response.text) if e["type"] == "response.failed"]
+        error = failed["response"]["error"]
+        # The coding client repeats dot_worker_limit five times. It takes invalid_prompt as final and shows the text.
+        assert error["code"] == "invalid_prompt" and error["reason"] == dot_limits.WORKER
+        assert error["retry_after"] == "2026-12-25T12:34:59+00:00"
+        assert "15 min" in error["message"] and error["retry_after"] in error["message"]
+        [row] = h.log(1)
+        assert (row["status"], row["reason"], row["error_code"]) == (400, "worker_limit_wait_over", dot_limits.WORKER)
+        assert not waits(h)
+    finally:
+        h.stop()
+
+
+@pytest.mark.parametrize("clock_text, held", [("Try again at 12:30 PM.", True), ("Try again at 2:00 PM.", False)])
+def test_named_reset_decides(h, clock, clock_text, held):
+    limit(h, "You've hit your limit. " + clock_text)
+    with clients(h, 1) as pool:
+        reply = pool.submit(h.post, PATH, CAP["body"], person(1))
+        if held:
+            until(lambda: waits(h).get("next_try") == "2026-12-25T12:30:00+00:00")
+            h.service.limited = False
+            clock.return_value = START + 1801
+            assert completed(reply.result(15))["output_text"] == "DONE"
+            return
+        response = reply.result(15)
+    assert response.status_code == 400 and response.headers["X-Should-Retry"] == "false"
+    error = response.json()["error"]
+    assert error["code"] == dot_limits.WORKER and error["reset_at"] == "2026-12-25T14:00:00+00:00"
+
+
+@pytest.mark.parametrize("case", ["off", "buffered", "forced"])
+def test_refused_at_once(tmp_path, monkeypatch, clock, case):
+    h = make(tmp_path, monkeypatch, clock, limit_wait_seconds=0 if case == "off" else 4500)
+    try:
+        limit(h)
+        headers = {"x-dot-bridge-force": "1"} if case == "forced" else {}
+        response = h.post(PATH, SIMPLE | {"stream": case != "buffered"}, headers)
+        assert response.status_code == 400 and response.json()["error"]["code"] == dot_limits.WORKER
+        assert not waits(h)
+    finally:
+        h.stop()
+
+
+def test_worker_with_its_own_tools_is_not_sent_again(tmp_path, monkeypatch, clock):
+    """Commands of a managed worker may have run before the limit ended its turn."""
+    from test_cloud_env import EnvAsb
+
+    monkeypatch.setenv("DOT_BRIDGE_CLOUD_ENV_CONFIG", "base")
+    h = make(tmp_path, monkeypatch, clock, worker_environment="managed", environment_allow_writes=True)
+    h.asb = EnvAsb()
+    h.service = Service(h.asb, clock)
+    try:
+        limit(h)
+        response = h.post(PATH, SIMPLE)
+        failed = sse_events(response.text)[-1] if response.status_code == 200 else response.json()
+        assert dot_limits.WORKER in json.dumps(failed), response.text
+        assert h.service.count("turn") == 1 and not waits(h)
+    finally:
+        h.stop()
+
+
+@pytest.mark.parametrize("identity", ["keyed", "anonymous"])
+def test_limit_after_the_first_output(h, clock, identity):
+    """The client has half an answer. It gets a repeatable failure, and its repeat waits."""
+    headers = person(1) if identity == "keyed" else {}
+    refuse = h.service.refuse
+
+    def half(thread, turn):
+        return [
+            notif("itemAgentMessageDelta", threadId=thread, turnId=turn, delta="HALF", itemId="m"),
+            *refuse(thread, turn),
+        ]
+
+    h.service.refuse = half
+    limit(h)
+    first = sse_events(h.post(PATH, CAP["body"], headers).text)[-1]
+    assert first["type"] == "response.failed" and first["response"]["error"]["code"] == dot_limits.WORKER
+    with clients(h) as pool:
+        reply = pool.submit(h.post, PATH, CAP["body"], headers)
+        held(h, reply)
+        h.service.limited = False
+        clock.return_value = START + 601
+        assert completed(reply.result(15))["output_text"] == "DONE"
+    assert h.service.count("turn", limited=True) == 1 and h.service.count("turn", limited=False) == 1
+
+
+def test_tool_result_waits_longer_than_the_paused_turn(h, clock, monkeypatch):
+    """A tool result is held before its delivery. The service gives up its turn. The history replaces it."""
+    service = h.service
+    service.tools = True
+    body = follow_up(CAP["body"], completed(h.post(PATH, CAP["body"], person(1)))["output"][-1], "result")
+    limit(h)
+    other = h.post(PATH, SIMPLE | {"stream": False})
+    assert other.status_code == 400
+    with clients(h) as pool:
+        reply = pool.submit(h.post, PATH, body, person(1))
+        held(h, reply)
+        assert service.count("tool") == 0
+        [thread] = [a["thread"] for a in h.asb.added if "Synthetic" not in str(a["text"])][:1]
+
+        def gone(tid, *args, **kwargs):
+            raise ThreadNotFoundError("gone", method=RPC_METHODS["RESPOND_SERVER_REQUEST"], status_code=404)
+
+        monkeypatch.setattr(h.asb, "respond_server_request", gone)
+        h.asb.listed_turns[thread] = [{"id": h.asb.added[0]["turn"], "status": "TURN_STATUS_INTERRUPTED"}]
+        service.limited = service.tools = False
+        clock.return_value = START + 601
+        assert completed(reply.result(15))["output_text"] == "DONE"
+    assert service.count("turn", limited=False) == 2
+
+
+def test_tool_result_waits_longer_than_the_tool_deadline(h, clock, monkeypatch):
+    """The gateway gives up the call at its own deadline. The held result still reaches the model once."""
+    monkeypatch.setattr(Gateway, "tool_deadline_s", 0.5)
+    service = h.service
+    service.tools = True
+    body = follow_up(CAP["body"], completed(h.post(PATH, CAP["body"], person(1)))["output"][-1], "tool result 1")
+    limit(h)
+    assert h.post(PATH, SIMPLE | {"stream": False}).status_code == 400
+    with clients(h) as pool:
+        reply = pool.submit(h.post, PATH, body, person(1))
+        held(h, reply)
+        time.sleep(1.5)
+        first = h.asb.added[0]
+        h.asb.listed_turns[first["thread"]] = [{"id": first["turn"], "status": "TURN_STATUS_FAILED"}]
+        service.limited = service.tools = False
+        clock.return_value = START + 601
+        assert completed(reply.result(15))["output_text"] == "DONE"
+    sent = [str(a["text"]) for a in h.asb.added] + [text for _, _, text in h.asb.responses]
+    assert sum("tool result 1" in text for text in sent) == 1
+
+
+def test_repeat_of_a_held_request_joins_the_same_turn(h, clock):
+    limit(h)
+    with clients(h, 2) as pool:
+        replies = [pool.submit(h.post, PATH, CAP["body"], person(1)) for _ in range(2)]
+        held(h, *replies)
+        h.service.limited = False
+        clock.return_value = START + 601
+        assert all("DONE" in r.result(15).text for r in replies)
+    assert h.service.count("turn", limited=False) == 1
+
+
+# --- the time ---
+
+
+def test_refusals_within_the_wait_do_not_move_it(tmp_path, clock):
+    write_auth_json(tmp_path)
+    for n in range(8):
+        clock.return_value = START + n
+        dot_limits.remember_worker(tmp_path, typed("limit"), turn=f"t{n}")
+    state = dot_limits.health(tmp_path)
+    assert state["retry_after"] == "2026-12-25T12:10:00+00:00" and state["count"] == 8
+    clock.return_value = START + 601
+    dot_limits.remember_worker(tmp_path, typed("limit"), turn="due")
+    assert dot_limits.health(tmp_path)["retry_after"] == "2026-12-25T12:30:01+00:00"
+    # A named reset within the wait is new evidence.
+    clock.return_value = START + 660
+    dot_limits.remember_worker(tmp_path, typed("Try again at 12:20 PM."), turn="named")
+    clock.return_value = START + 670
+    dot_limits.remember_worker(tmp_path, typed("limit"), turn="unnamed")
+    assert dot_limits.health(tmp_path)["retry_after"] == "2026-12-25T12:20:00+00:00"
+
+
+def test_waiting_requests_go_on_in_order_and_apart(h, clock, monkeypatch):
+    from dot_bridge import limit_wait
+
+    monkeypatch.setattr(limit_wait, "SPACING_S", 0.2)
+    released = []
+    step = limit_wait.LimitWaits._step
+
+    def watched(waiting, homes):
+        before = list(waiting._waiting)
+        went = step(waiting, homes)
+        released.extend((w.order, time.monotonic()) for w in before if w not in waiting._waiting)
+        return went
+
+    monkeypatch.setattr(limit_wait.LimitWaits, "_step", watched)
+    limit(h)
+    with clients(h, 4) as pool:
+        replies = []
+        for n in range(4):
+            replies.append(pool.submit(h.post, PATH, SIMPLE | {"input": f"client {n}"}))
+            held(h, *replies)
+        h.service.limited = False
+        clock.return_value = START + 601
+        assert [completed(r.result(15))["output_text"] for r in replies] == ["DONE"] * 4
+    assert [order for order, _ in released] == [0, 1, 2, 3]
+    assert all(b - a >= 0.19 for (_, a), (_, b) in zip(released, released[1:], strict=False))
+
+
+def test_nobody_waits_no_test_turn(h, clock):
+    limit(h)
+    assert h.post(PATH, SIMPLE | {"stream": False}).status_code == 400
+    clock.return_value = START + 700
+    time.sleep(0.3)
+    assert h.service.count("test") == 0
+
+
+# --- the client goes, the gateway goes ---
+
+
+def test_a_client_that_goes_frees_everything(tmp_path, monkeypatch, clock):
+    h = make(tmp_path, monkeypatch, clock, max_concurrent=1)
+    try:
+        limit(h)
+        state = h.server.state
+        raw = json.dumps(SIMPLE).encode()
+        head = f"POST {PATH} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {TOKEN}\r\n"
+        head += "Content-Type: application/json\r\n"
+        socks = []
+        for n in range(3):
+            sock = socket.create_connection(("127.0.0.1", h.server.server_address[1]))
+            sock.sendall(head.encode() + f"Content-Length: {len(raw)}\r\n\r\n".encode() + raw)
+            socks.append(sock)
+            until(lambda n=n: waits(h).get("waiting") == n + 1)
+        # A waiting request holds no slot, even with one slot for all.
+        assert state.concurrency_sem.acquire(blocking=False)
+        state.concurrency_sem.release()
+        for sock in socks:
+            sock.close()
+        until(lambda: not waits(h), 2)
+        until(lambda: not h.server._connections, 2)
+        rows = h.log(3)
+        assert [(r["status"], r["reason"]) for r in rows] == [(499, "worker_limit_wait")] * 3
+        clock.return_value = START + 700
+        time.sleep(0.2)
+        assert h.service.count("test") == 0
+    finally:
+        h.stop()
+
+
+def test_restart_of_the_gateway(h, clock):
+    limit(h)
+    with clients(h, 1) as pool:
+        reply = pool.submit(h.post, PATH, CAP["body"], person(1))
+        held(h, reply)
+        began = time.monotonic()
+        h.stop()
+        try:
+            assert "response.completed" not in reply.result(10).text
+        except httpx.HTTPError:
+            pass  # A reset is as good as an early end of the stream.
+        assert time.monotonic() - began < 5
+        h.start()
+        # The client repeats the request by itself.
+        reply = pool.submit(h.post, PATH, CAP["body"], person(1))
+        held(h, reply)
+        h.service.limited = False
+        clock.return_value = START + 601
+        assert completed(reply.result(15))["output_text"] == "DONE"
+    assert h.service.count("turn", limited=False) == 1
+
+
+# --- pools ---
+
+
+def pooled(h, monkeypatch, tmp_path):
+    """Two accounts behind one gateway. Both use the scripted service, each with its own state."""
+    from dot_bridge import http_server
+    from dot_bridge.pool import Member, PoolConfig
+    from dot_bridge.profiles import ProfileContext
+
+    h.stop()
+    members, bundles = [], {}
+    limited = {}
+    for name in ("a", "b"):
+        home = tmp_path / name
+        write_auth_json(home, account_id="acct-" + name, user_id="user-" + name)
+        ctx = ProfileContext(
+            name=name, codex_home=home, source="test", email=None, locked_codex_home=home, allow_cross_profile=False
+        )
+        bundle = Mock()
+        bundle.backend.auth.read.return_value.account_id = "acct-" + name
+        bundle.backend.get_wham_models = h.bundle.backend.get_wham_models
+        bundles[home] = bundle
+        members.append(Member(ctx, http_server.hash_token("acct-" + name)))
+        limited[name] = False
+    h.dispatcher._get_clients.side_effect = lambda ctx=None: bundles.get(getattr(ctx, "codex_home", None), h.bundle)
+    cfg = PoolConfig(
+        "fixture", "rev", tuple(members), frozenset([h.config["principals"][0].principal_id]), False, tmp_path / "pool"
+    )
+    monkeypatch.setattr(http_server, "load_dot_pool", lambda *_: cfg)
+    h.config["dot_pool"] = "fixture"
+    owners = {}
+    build = h._pool
+
+    def factory(ctx, bundle):
+        pool = build(ctx, bundle)
+        acquire = pool.acquire
+
+        def named(*args, **kwargs):
+            session = acquire(*args, **kwargs)
+            owners[session.thread_id] = ctx.name
+            return session
+
+        pool.acquire = named
+        return pool
+
+    h.config["worker_pool_factory"] = factory
+    served = []
+
+    def script(thread, turn, text):
+        name = owners[thread]
+        kind = "test" if str(text).startswith("Synthetic probe") else "turn"
+        served.append((name, kind, limited[name]))
+        return h.service.refuse(thread, turn) if limited[name] else h.service.answer(thread, turn)
+
+    h.asb.script = script
+    h.start()
+    return limited, served
+
+
+def test_pool_uses_the_other_account_before_anybody_waits(h, clock, monkeypatch, tmp_path):
+    limited, served = pooled(h, monkeypatch, tmp_path)
+    limited["a"] = True
+    replies = [h.post(PATH, CAP["body"], person(n)) for n in range(4)]
+    assert [completed(r)["output_text"] for r in replies] == ["DONE"] * 4
+    assert not [s for s in served if s[1] == "test"] and sum(s == ("b", "turn", False) for s in served) == 4
+    assert sum(s[0] == "a" for s in served) <= 1
+
+
+def test_pool_waits_only_when_all_accounts_are_limited(h, clock, monkeypatch, tmp_path):
+    limited, served = pooled(h, monkeypatch, tmp_path)
+    limited.update(a=True, b=True)
+    with clients(h, 3) as pool:
+        replies = [pool.submit(h.post, PATH, CAP["body"], person(n)) for n in range(3)]
+        held(h, *replies)
+        time.sleep(0.3)
+        assert waits(h)["waiting"] == 3
+        served.clear()
+        limited["b"] = False
+        clock.return_value = START + 620
+        assert [completed(r.result(15))["output_text"] for r in replies] == ["DONE"] * 3
+    assert [s for s in served if s[1] == "turn"] == [("b", "turn", False)] * 3
+    assert len([s for s in served if s[1] == "test"]) <= 2
+
+
+@pytest.mark.parametrize("names", ["ab", "a"], ids=["all", "one"])
+def test_pool_member_that_is_limited_during_the_choice(h, clock, monkeypatch, tmp_path, names):
+    from dot_bridge.pool import DotPool, PoolError
+
+    _, served = pooled(h, monkeypatch, tmp_path)
+    for name in names:
+        dot_limits.remember_worker(tmp_path / name, typed("limit"), turn="earlier")
+    dispatch, calls = DotPool.dispatch, []
+
+    def crossed(*args, **kwargs):
+        calls.append(1)
+        if len(calls) <= 2:
+            raise PoolError()
+        return dispatch(*args, **kwargs)
+
+    monkeypatch.setattr(DotPool, "dispatch", crossed)
+    with clients(h) as pool:
+        reply = pool.submit(h.post, PATH, CAP["body"], person(1))
+        if names == "ab":
+            held(h, reply)
+            clock.return_value = START + 620
+        # With a free member the request goes on at once.
+        assert completed(reply.result(15))["output_text"] == "DONE"
+    assert len(calls) == 3 and sum(kind == "turn" for _, kind, _ in served) == 1
+
+
+# --- status and settings ---
+
+
+def test_status_shows_who_waits(h, clock):
+    limit(h)
+    with clients(h, 1) as pool:
+        reply = pool.submit(h.post, PATH, SIMPLE)
+        until(lambda: waits(h).get("next_try"))
+        assert waits(h) == dict(waiting=1, since="2026-12-25T12:00:00+00:00", next_try="2026-12-25T12:10:00+00:00")
+        h.service.limited = False
+        clock.return_value = START + 601
+        reply.result(15)
+    assert not waits(h)
+
+
+def test_status_reads_it_from_the_running_gateway(tmp_path, monkeypatch, clock):
+    instance = "a" * 32
+    h = make(tmp_path, monkeypatch, clock, instance=instance)
+    try:
+        limit(h)
+        with clients(h) as pool:
+            reply = pool.submit(h.post, PATH, SIMPLE)
+            held(h, reply)
+            proof = gateway._probe(h.server.server_address[1], TOKEN, instance)
+            assert proof["limit_wait"]["waiting"] == 1 and proof["limit_wait"]["since"] == "2026-12-25T12:00:00+00:00"
+            h.service.limited = False
+            clock.return_value = START + 601
+            reply.result(15)
+        assert "limit_wait" not in gateway._probe(h.server.server_address[1], TOKEN, instance)
+    finally:
+        h.stop()
+
+
+def test_setting_reaches_the_managed_gateway(tmp_path):
+    settings, _ = gateway.gateway_settings("worker", 18999, environ={}, limit_wait_s=0)
+    argv = gateway.serve_argv(settings, tmp_path)
+    assert argv[argv.index("--limit-wait") + 1] == "0.0"
+    default, _ = gateway.gateway_settings("worker", 18999, environ={})
+    assert "--limit-wait" not in gateway.serve_argv(default, tmp_path)
+    parser = argparse.ArgumentParser()
+    gateway.add_limit_wait_argument(parser, default=gateway.DEFAULT_LIMIT_WAIT)
+    assert parser.parse_args([]).limit_wait == gateway.DEFAULT_LIMIT_WAIT
+    for bad in ("-1", "nan", "1e9"):
+        with pytest.raises(SystemExit):
+            parser.parse_args(["--limit-wait", bad])

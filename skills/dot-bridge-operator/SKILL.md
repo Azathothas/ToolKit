@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=e44328c0c8d1496bd17899140eba8df5fe54f04989b3d5dff278432f530ab4f3 -->
+<!-- bridge-sha256: PinnedSha256=7dc40c1036e383feaa364d73268c04ab69ffe46be9255be8820e1a366c6bff23 -->
 
 # dot-bridge-operator
 
@@ -173,8 +173,19 @@ Worker and room records are separate. Success clears the corresponding refusal.
 Evidence expires after a day. `local_active_workers` counts local active forks.
 
 The bridge checks the stream and `ListTurns` for structured `USAGE_LIMIT_EXCEEDED` errors.
-Tool output alone cannot trigger a refusal. Before streaming, `dot_worker_limit` gives HTTP 400.
+Tool output alone cannot trigger a refusal. Without a wait, `dot_worker_limit` gives HTTP 400 before streaming.
 During streaming, check the error event. Codex quota refusals use `insufficient_quota`.
+
+The gateway holds a streaming request while the limit lasts. Protocol events keep the client connected.
+When a check is due, the gateway sends one small test turn for all waiting requests. This turn can spend Dot credits.
+After the limit ends, the waiting requests continue in order, one per second.
+Set `--limit-wait SECONDS` on `serve`, `gateway start` or `gateway configure --port PORT`. The default is 4500.
+Zero gives the refusal at once. A named reset after the end of the wait also gives the refusal at once.
+Requests without streaming and forced requests do not wait. A started turn that runs its own tools does not wait.
+After the wait, a Responses stream ends with `response.failed`. Its code is `invalid_prompt`, so the client stops.
+Check `reason` in that error for `dot_worker_limit`, and `retry_after` for the next check.
+Check `limit_wait` in `gateway status` for `waiting`, `since` and `next_try`.
+The access log records `limit_wait_ms` for each request that waited. Each test turn has a `limit_test` event.
 
 A zone-less worker clock is read in UTC.
 A zone-less room clock uses this PC time zone.
@@ -182,7 +193,8 @@ Check `reset_at`, `reset_source` and `reset_precision`.
 A probe becomes eligible at that time or after one hour.
 Eligible pool requests can move to another member.
 
-Without a clock, the delay starts at 10 minutes. Repeated typed refusals double the local delay to 60 minutes.
+Without a clock, the delay starts at 10 minutes. A refusal after the due time doubles it. The longest delay is 60 minutes.
+A refusal before the due time does not move that time.
 Check `retry_after` and `probe_due`. Homes with the same account and user share one probe.
 
 After one hour without fresh evidence, check for `probe_due`. Run `dot_bridge workers probe` in that profile.
@@ -1338,6 +1350,7 @@ dot_bridge gateway status --owner-only
 | `--idle-refresh-days N` | `at most one in group 3` | `Refresh only after N whole days of inactivity and credential age (default off).` |
 | `--no-idle-refresh` | `at most one in group 3` | `Disable idle refresh.` |
 | `--confirm-wait-seconds CONFIRM_WAIT_SECONDS` | `optional` | `Set the streaming confirmation wait in seconds (default 8). Use 0 to skip the wait.` |
+| `--limit-wait SECONDS` | `optional` | `Hold a streaming request this long while a Dot usage limit lasts, then send it (default 4500). Use 0 to refuse it at once.` |
 | `--worker-turn-timeout N` | `optional` | `Worker turn limit in seconds, excluding client tool waits (default 14400).` |
 | `--default-model DEFAULT_MODEL` | `optional` | `Model used when the client omits it.` |
 | `--default-effort DEFAULT_EFFORT` | `optional` | `Reasoning effort used when the client omits it.` |

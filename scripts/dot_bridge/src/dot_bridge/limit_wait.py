@@ -1,0 +1,191 @@
+# SPDX-License-Identifier: 0BSD
+"""Hold gateway requests while a Dot usage limit lasts, and let them go on in order when it ends.
+
+One thread per gateway watches the evidence of the accounts that somebody waits for. It sends one small test
+turn when the next check is due. The waiting requests send nothing.
+"""
+
+import itertools
+import logging
+import threading
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from . import dot_limits
+from .errors import BridgeError
+
+POLL_S = 2.0
+# Two waiting requests never go on in the same second.
+SPACING_S = 1.0
+# An account that serves, but refused this request, gets it again after this time.
+AGAIN_S = 60.0
+MAX_WAITING = 256
+PROBE_TIMEOUT_S = 90.0
+
+_log = logging.getLogger(__name__)
+
+
+class Held(Exception):
+    """Unwinds a refused request, so that it waits without any lock. Not a BridgeError: nobody answers it."""
+
+
+class Wait:
+    """One client request. It keeps its place, its time and its open stream over several refusals."""
+
+    def __init__(self, contexts, seconds):
+        self.homes = {ctx.codex_home: ctx for ctx in contexts}
+        self.since = dot_limits.time.time()
+        self.end = self.since + seconds
+        self.started = time.monotonic()
+        self.waited = 0.0
+        self.order = None
+        self.go = threading.Event()
+        self.response_id = None
+        self.tried = set()
+        self.released = 0.0
+        self.attempts = 0
+
+    def over(self):
+        return dot_limits.time.time() >= self.end
+
+
+def _seconds(stamp):
+    return datetime.fromisoformat(stamp).timestamp()
+
+
+def usable(evidence):
+    """This account takes requests. A due check is not enough: the test turn decides."""
+    return not dot_limits.blocked(evidence) and not evidence.get("probe_due")
+
+
+def recorded(handle, seconds=2.0):
+    """The state of a turn is visible before its finish hook records the refusal. Wait for the hook."""
+    end = time.monotonic() + seconds
+    while getattr(getattr(handle, "_driver", None), "terminal_pending", False) is True and time.monotonic() < end:
+        # Nobody streams a refused turn. Its last event comes after the hook.
+        for _ in handle.events(timeout=0.05):
+            pass
+
+
+def member_limit(contexts):
+    """The refusal of the limited pool member with the earliest check. None if no member is limited."""
+    states = [dot_limits.member_evidence(ctx.codex_home) for ctx in contexts]
+    states = [s for s in states if s.get("retry_after") and not usable(s)]
+    return dot_limits.refusal(min(states, key=lambda s: s["retry_after"])) if states else None
+
+
+class LimitWaits:
+    """All requests of one gateway that wait for a Dot usage limit."""
+
+    def __init__(self, seconds, probe):
+        self.seconds = seconds
+        self._probe = probe
+        self._changed = threading.Lock()
+        self._waiting = []
+        self._order = itertools.count()
+        self._thread = None
+        self._closed = False
+        self._next = None
+        # The due time that a test turn already used, for each account.
+        self._tested = {}
+
+    def accepts(self, wait):
+        """False if waiting cannot help: no verified login, too many, or a named reset after the wait."""
+        states = [dot_limits.member_evidence(home) for home in wait.homes]
+        if self._closed or not states or not all(states) or wait.over():
+            return False
+        if len(self._waiting) >= MAX_WAITING:
+            return False
+        return any(usable(s) or not s.get("reset_at") or _seconds(s["reset_at"]) <= wait.end for s in states)
+
+    def join(self, wait):
+        # An account that is limited again counts as untried when it returns.
+        wait.tried = {home for home in wait.tried if usable(dot_limits.member_evidence(home))}
+        with self._changed:
+            if wait.order is None:
+                wait.order = next(self._order)
+            wait.go.clear()
+            self._waiting.append(wait)
+            self._waiting.sort(key=lambda w: w.order)
+            if self._thread is None and not self._closed:
+                self._thread = threading.Thread(target=self._run, name="dot-bridge-limit-wait", daemon=True)
+                self._thread.start()
+
+    def leave(self, wait):
+        with self._changed:
+            if wait in self._waiting:
+                self._waiting.remove(wait)
+
+    def close(self):
+        with self._changed:
+            self._closed = True
+
+    def snapshot(self):
+        """For `gateway status`: how many wait, since when, and the next check. None if nobody waits."""
+        with self._changed:
+            if not self._waiting:
+                return None
+            since = min(w.since for w in self._waiting)
+            return dict(waiting=len(self._waiting), since=dot_limits._stamp(since), next_try=self._next)
+
+    def _run(self):
+        while True:
+            with self._changed:
+                if self._closed or not self._waiting:
+                    self._thread = self._next = None
+                    return
+                homes = {home: ctx for w in self._waiting for home, ctx in w.homes.items()}
+            try:
+                pause = SPACING_S if self._step(homes) else POLL_S
+            except Exception as exc:  # noqa: BLE001 - one unreadable account file must not strand the others
+                _log.warning("limit wait check failed: %s", type(exc).__name__)
+                pause = POLL_S
+            time.sleep(pause)
+
+    def _step(self, homes: dict[Path, Any]) -> bool:
+        """Test one due account, then let the first request go that an account can take."""
+        states = {home: dot_limits.member_evidence(home) for home in homes}
+        for home, state in states.items():
+            if state.get("probe_due") and self._tested.get(home) != state["retry_after"]:
+                self._tested[home] = state["retry_after"]
+                self._probe(homes[home])
+                states[home] = dot_limits.member_evidence(home)
+        # A test that ended without evidence leaves the account due. The first request then decides.
+        ready = {
+            home
+            for home, state in states.items()
+            if usable(state) or state.get("probe_due") and self._tested.get(home) == state["retry_after"]
+        }
+        due = [s["retry_after"] for home, s in states.items() if home not in ready and s.get("retry_after")]
+        now = time.monotonic()
+        with self._changed:
+            self._next = min(due, default=None)
+            for wait in self._waiting:
+                able = ready.intersection(wait.homes)
+                wait.tried &= able
+                if able - wait.tried or able and now - wait.released >= AGAIN_S:
+                    wait.tried, wait.released = able, now
+                    self._waiting.remove(wait)
+                    wait.go.set()
+                    return True
+        return False
+
+
+def probe(pool, model):
+    """One small turn on its own worker. The outcome of the account is recorded by the worker."""
+    from .worker_plane import probe_worker
+
+    try:
+        dot_limits.admit(pool.home)
+        with dot_limits.request():
+            report = probe_worker(pool, model=model, effort="low", context_window=None, timeout=PROBE_TIMEOUT_S)
+    except BridgeError as exc:
+        return exc.code
+    return report.error_code or ("completed" if report.checks.get("completed") else "failed")
+
+
+def over_text(wait, message):
+    minutes = max(1, round((dot_limits.time.time() - wait.since) / 60))
+    return f"The gateway held this request for {minutes} min. The limit did not end. {message}"

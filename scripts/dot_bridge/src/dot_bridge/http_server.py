@@ -57,6 +57,7 @@ from . import (
     desktop_proxy,
     dot_limits,
     hedge,
+    limit_wait,
     pool,
     replay,
     room_protocol,
@@ -106,7 +107,7 @@ from .errors import (
     refusal_reason,
     upstream_status,
 )
-from .gateway import DEFAULT_CONFIRM_WAIT, WORKER_TIMEOUT_LIMITS_S, confirm_wait
+from .gateway import DEFAULT_CONFIRM_WAIT, DEFAULT_LIMIT_WAIT, WORKER_TIMEOUT_LIMITS_S, confirm_wait, limit_wait_seconds
 from .listener import checked_bind
 from .mcp_stdio import McpDispatcher, _rpc_error, client_identity, delivers
 from .media import MediaError
@@ -131,6 +132,7 @@ from .provider_bridge import (
     ProviderRequest,
     RequestDefaults,
     WorkerBridge,
+    _whole_history,
     chat_to_responses,
     parse_request,
     parse_turn_metadata,
@@ -468,6 +470,8 @@ class HttpGatewayConfig:
     allow_codex_credits: bool = False
     dot_pool: str | None = None
     hedge_first_output: float = 0
+    # Seconds that a streaming request waits here for the end of a Dot usage limit. 0 answers at once.
+    limit_wait_seconds: float = DEFAULT_LIMIT_WAIT
     default_dot: str | None = None
     expose_hidden_models: bool = False
     # Keep each model's standard catalog window instead of advertising the max one.
@@ -692,6 +696,7 @@ class _ServerState:
     files: artifacts.ArtifactStore = field(default_factory=artifacts.ArtifactStore)
     dot_pool: pool.DotPool | None = None
     worker_queues: dict = field(default_factory=dict)
+    limit_waits: limit_wait.LimitWaits | None = None
     history: ResponseHistory = field(default_factory=ResponseHistory)
     bridge: WorkerBridge | None = None
     catalog: ModelCatalog = field(default_factory=ModelCatalog)
@@ -992,13 +997,14 @@ class _ServerState:
             "models_count",
             "error_code",
             "outcome",
+            "limit_wait_ms",
         ):
             val = entry.get(key)
             if val is not None:
                 safe_entry[key] = redact_text(val) if isinstance(val, str) else val
         code, outcome = entry.get("error_code"), entry.get("outcome")
         failed = entry.get("status", 200) >= 400 or code or outcome in ("failed", "interrupted")
-        if failed:
+        if failed or entry.get("limit_wait_ms") is not None:
             safe_entry["reason"] = entry.get("reason") or code or outcome or f"http_{entry['status']}"
         if failed or "wire" in entry:
             safe_entry["version"] = __version__
@@ -1033,10 +1039,20 @@ class _SseWriter:
         self.receipt = receipt
         self.headers = headers
         self.seq = itertools.count()
+        # The signs of life before any output. A held stream carries them into its next attempt.
+        self.opening: list[tuple[str, str]] = []
+
+    def reopen(self, receipt) -> None:
+        """Continue an open stream with the receipt of its next attempt."""
+        if receipt and self.receipt is not receipt:
+            receipt.events[:] = self.opening
+        self.receipt = receipt
 
     def emit(self, kind: str, data: dict[str, Any]) -> None:
         payload = {"type": kind, "sequence_number": next(self.seq), **data}
         encoded = json.dumps(payload)
+        if kind in ("response.created", "response.in_progress"):
+            self.opening.append((kind, encoded))
         if self.receipt:
             self.receipt.events.append((kind, encoded))
             if kind == "response.completed":
@@ -1120,6 +1136,8 @@ class GatewayServer(BridgeHTTPServer):
             self.bridge.begin_shutdown()
         if self.state and self.state.dot_pool:
             self.state.dot_pool.close()
+        if self.state and self.state.limit_waits:
+            self.state.limit_waits.close()
         # Wake body reads, keep-alive clients and blocked writers without holding admission locks.
         for connection in connections:
             try:
@@ -1217,6 +1235,7 @@ def create_http_server(
 ) -> ThreadingHTTPServer:
     """Create a hardened ThreadingHTTPServer without starting its serve_forever loop."""
     confirm_wait(config.confirm_wait_seconds)
+    limit_wait_seconds(config.limit_wait_seconds)
     if config.hedge_first_output and not all(
         callable(getattr(Exchange, name, None)) for name in ("open_spare", "adopt_spare")
     ):
@@ -1353,6 +1372,12 @@ def create_http_server(
         _local_wire: str | None = None
         _requested_model: str | None = None
         _producer = False
+        _slot = None
+        _limit: limit_wait.Wait | None = None
+        _limit_request: tuple | None = None
+        _holding = False
+        _opened = None
+        _message_started = False
         _route = _Route.OTHER
         _messages: anthropic.MessagesRequest | None = None
 
@@ -1533,6 +1558,7 @@ def create_http_server(
             exc = classify_upstream(exc)
             if on_refusal is not None:
                 on_refusal(exc)
+            self._hold_limit(exc)
             status = self._wire_status(_status_for(exc), exc)
             if status == 499 and self._held_writer:
                 fields["outcome"] = "client_disconnected"
@@ -1543,6 +1569,9 @@ def create_http_server(
 
         def _send_classified_error(self, exc: BridgeError, headers: dict[str, str] | None = None) -> None:
             self._pool_error = exc
+            if self._limit and self._stream_started:
+                self._write_held_error(exc)
+                return
             if self._held_writer is not None:
                 if not isinstance(exc, _GenerationCancelled):
                     status = _status_for(exc)
@@ -1658,6 +1687,13 @@ def create_http_server(
             self.end_headers()
 
         def _start_sse(self, extra_headers: dict[str, str] | None = None) -> None:
+            if self._limit and self._stream_started:
+                # The wait for a usage limit opened this stream. New readers need its first events too.
+                if self._live:
+                    self._live.start(extra_headers)
+                    for kind, data in self._held_writer.opening if self._held_writer else ():
+                        self._live.append(kind, data)
+                return
             self._stream_started = True
             self._last_frame = time.monotonic()
             if self._live:
@@ -1995,14 +2031,21 @@ def create_http_server(
                     return
                 self._server_busy()
                 return
+            self._slot = slot
             try:
                 product = self.headers.get("User-Agent", "").partition(" ")[0].partition("/")[0]
                 with analytics.client_context(product):
                     fn()
             finally:
-                if self._producer:
-                    state.concurrency_sem.release()
-                slot.release()
+                self._release_slots()
+
+        def _release_slots(self) -> None:
+            if self._producer:
+                state.concurrency_sem.release()
+                self._producer = False
+            if self._slot:
+                self._slot.release()
+                self._slot = None
 
         def _admit_producer(self, wire):
             if self._producer or self._route == _Route.COUNT:
@@ -2027,6 +2070,9 @@ def create_http_server(
             self._local_wire = None
             self._requested_model = None
             self._producer = False
+            self._limit = self._limit_request = None
+            self._holding = self._message_started = False
+            self._opened = None
             self._body_consumed = False
             self._req_id_cached = None
             self._model_alias = None
@@ -2122,6 +2168,8 @@ def create_http_server(
                         home = dispatcher.profile_ctx.codex_home
                         if waits := fork_waiters(home / ".dot_bridge" / "workers"):
                             stats["fork_queue"] = waits
+                        if waits := state.limit_waits.snapshot():
+                            stats["limit_wait"] = waits
                         if rejected := desktop_refused(home):
                             stats["refused_desktop_version"] = rejected
                         health["activity"] = stats
@@ -2813,12 +2861,19 @@ def create_http_server(
             return state.config.default_plane
 
         def _log_generation(self, base: dict[str, Any], started: float, **fields: Any) -> None:
+            if self._holding:
+                # One client request is one row, however often it waits.
+                return
             entry = {
                 **base,
                 **fields,
                 "req_id": self._request_id(),
                 "wall_ms": int((time.monotonic() - started) * 1000),
             }
+            if self._limit:
+                entry["limit_wait_ms"] = int(self._limit.waited * 1000)
+                entry["wall_ms"] = int((time.monotonic() - self._limit.started) * 1000)
+                entry["reason"] = entry.get("reason") or "worker_limit_wait"
             attempts = entry.pop("_attempts", [])
             if attempts:
                 for _, spans in attempts:
@@ -2942,8 +2997,149 @@ def create_http_server(
             once = self.headers.get("x-dot-bridge-force-once")
             if once and re.fullmatch("[0-9a-f]{32}", once) and self._route != _Route.COUNT and not state.dot_pool:
                 force = dot_limits.fleet_force(self._resolve_principal_profile(principal).codex_home, once)
-            with dot_limits.request(force=force):
-                self._generate(principal, body, wire=wire)
+            while True:
+                try:
+                    with dot_limits.request(force=force):
+                        return self._generate(principal, body, wire=wire)
+                except limit_wait.Held as held:
+                    if not self._await_limit(held.args[0], wire):
+                        return
+
+        def _hold_limit(self, exc, *, response_id=None, admitted=False):
+            """Raise Held if this refusal can wait here for the end of the limit. Otherwise the caller answers."""
+            if not self._limit_request or dot_limits.forced():
+                return
+            req, contexts, _ = self._limit_request
+            crossed = exc.code == "pool_unavailable"
+            if crossed:
+                # A member can reach its limit, or start its test turn, between its choice and its reservation.
+                exc = limit_wait.member_limit(contexts) or exc
+            if exc.code != dot_limits.WORKER and not (crossed and self._limit):
+                return
+            if not (config.limit_wait_seconds and req.stream) or self.server.closing.is_set():
+                return
+            if exc.details.get("unkeyed_submission"):
+                return
+            if (admitted or getattr(exc, "submission", None) == "started") and not self._continuable(req):
+                return
+            wait = self._limit or limit_wait.Wait(contexts, config.limit_wait_seconds)
+            if not state.limit_waits.accepts(wait):
+                return
+            if self._limit is None:
+                wait.response_id = response_id or (
+                    ("chatcmpl-" if req.wire == "chat" else "resp_") + secrets.token_hex(12)
+                )
+                self._limit = wait
+            if crossed:
+                # No member refused this request. The next free one may take it at once.
+                self._limit.tried.clear()
+            self._holding = True
+            raise limit_wait.Held(exc)
+
+        def _continuable(self, req):
+            """A turn that the limit ended may run again: no tools of its own, and its whole history is here.
+
+            A client that does not stream keeps the final answer of its request key."""
+            return (
+                bool(config.limit_wait_seconds and req.stream)
+                and state.bridge.environment_for(req).mode == "none"
+                and _whole_history(req)
+            )
+
+        def _await_limit(self, exc, wire) -> bool:
+            """Wait without a lock or a slot. True: send the request again. False: the request is answered."""
+            wait, (req, _, log) = self._limit, self._limit_request
+            self._holding = False
+            began = time.monotonic()
+            interval = min(state.keepalive_seconds(), replay.HEARTBEAT_S)
+            self._release_slots()
+            state.limit_waits.join(wait)
+            outcome = None
+            try:
+                beat = self._open_held(wait, req, wire, exc)
+                while outcome is None:
+                    if self.server.closing.is_set() or self._disconnected():
+                        outcome = "client_disconnected"
+                    elif wait.go.wait(0.2):
+                        # The limit is over. Only the usual capacity is missing.
+                        if not self._slot and generation_slots.acquire(timeout=0.2):
+                            self._slot = generation_slots
+                        if self._slot and state.concurrency_sem.acquire(timeout=0.2):
+                            self._producer = True
+                            outcome = "go"
+                    elif wait.over():
+                        outcome = "over"
+                    if time.monotonic() - self._last_frame >= interval:
+                        beat()
+            except OSError:
+                outcome = "client_disconnected"
+            finally:
+                state.limit_waits.leave(wait)
+                wait.waited += time.monotonic() - began
+            if outcome == "go":
+                wait.attempts += 1
+                return True
+            log = {k: v for k, v in log.items() if k != "_attempts"}
+            log.update(route="local", error_code=dot_limits.WORKER)
+            if outcome == "over":
+                self._log_generation(log, wait.started, status=400, reason="worker_limit_wait_over")
+                try:
+                    self._write_held_error(exc)
+                except OSError:
+                    pass
+            else:
+                self.close_connection = True
+                self._log_generation(log, wait.started, status=499, outcome=outcome, reason="worker_limit_wait")
+            return False
+
+        def _open_held(self, wait, req, wire, exc):
+            """Open the stream, or go on with the open one. Return the sign of life of this protocol."""
+            if not self._stream_started:
+                fields = _limit_fields(exc, {})
+                self._start_sse({"x-dot-bridge-limit": "waiting; next check " + str(fields.get("retry_after"))})
+            if wire == "responses":
+                if self._held_writer is None:
+                    if self._opened:
+                        self._held_encoder, self._held_writer = self._opened
+                    else:
+                        self._held_encoder = ResponsesEncoder(
+                            wait.response_id, req.model, reasoning=config.reasoning_summaries
+                        )
+                        self._held_writer = _SseWriter(self)
+                        self._held_writer.emit("response.created", {"response": self._held_encoder.base()})
+                writer, enc = self._held_writer, self._held_encoder
+                # The receipt of the refused attempt is closed.
+                writer.receipt = None
+                return lambda: writer.emit("response.in_progress", {"response": enc.base()})
+            if wire == "messages":
+                return lambda: self._write_sse('{"type": "ping"}', event="ping")
+            chunk = {"id": wait.response_id, "object": "chat.completion.chunk", "model": req.model, "choices": []}
+            return lambda: self._write_sse(json.dumps(chunk))
+
+        def _write_held_error(self, exc):
+            """The error of a request whose stream the wait already opened."""
+            status, fields, message = _status_for(exc), {}, redact_text(str(exc))
+            code = exc.code
+            if code == dot_limits.WORKER:
+                homes = list(self._limit.homes)
+                fields = dot_limits.member_evidence(homes[0]) if len(homes) == 1 else {}
+                fields = _limit_fields(SimpleNamespace(limit_fields=fields or dot_limits.retry_fields(exc)), {})
+                message = dot_limits.refusal_text(fields, option="x-dot-bridge-force: 1", pooled=bool(state.dot_pool))
+                message = limit_wait.over_text(self._limit, message)
+            if self._route == _Route.MESSAGES:
+                body = anthropic.error_response(self._wire_status(status, exc), message)
+                body["error"].update(fields, code=code)
+                self._write_sse(json.dumps(body), event="error")
+            elif self._held_writer:
+                # The coding client repeats every code of a failed response, except a few. This one is final
+                # and shows the message. `reason` keeps the code of the bridge.
+                final = permanent_client_status(status)
+                events, result = self._held_encoder.failed("invalid_prompt" if final else code, message)
+                result["error"].update(fields, reason=code)
+                for kind, data in events:
+                    self._held_writer.emit(kind, data)
+            else:
+                self._write_sse(json.dumps({"error": {"message": message, "type": code, "code": code, **fields}}))
 
         def _generate(self, principal, body, *, wire):
             started = time.monotonic()
@@ -2989,6 +3185,11 @@ def create_http_server(
                 # also append an effort to an already advertised cloud slug.
                 pctx = self._resolve_principal_profile(principal)
                 self._client_home = pctx.codex_home
+                self._limit_request = (
+                    req,
+                    [m.profile for m in state.dot_pool.config.members] if state.dot_pool else [pctx],
+                    log,
+                )
                 # Reject before any catalog fetch, preserving keyed recovery and local-only routes.
                 if (
                     not (
@@ -3174,6 +3375,7 @@ def create_http_server(
                         if receipt and _account_id(bundle) != req.account_scope:
                             raise ProfileIsolationError("Account changed during retry.")
                         req.receipt = receipt
+                        self._forget_limited(receipt, req)
                         if receipt and (receipt.data.get("state") == "complete" or "terminal_limit" in receipt.data):
                             self._replay(receipt, log, started)
                             return
@@ -3186,6 +3388,11 @@ def create_http_server(
                         )
             except BridgeError as exc:
                 self._generation_error(exc, log, started)
+
+        def _forget_limited(self, receipt, req):
+            """The service ended this turn at the limit. A new turn may take its place on the same thread."""
+            if receipt and "terminal_limit" in receipt.data and self._continuable(req):
+                receipt.rejected()
 
         def _log_join(self, log, started):
             self._log_generation(
@@ -3224,12 +3431,17 @@ def create_http_server(
         def _hold_reconciliation(self, req, reopen):
             """Keep one receipt owner. Only this request thread may reopen the pinned turn."""
             receipt = req.receipt
-            enc = self._held_encoder = ResponsesEncoder(
-                receipt.response_id, req.model, reasoning=state.config.reasoning_summaries, files=req.files
-            )
-            writer = self._held_writer = _SseWriter(self, receipt)
-            receipt.send(self._start_sse)
-            writer.emit("response.created", {"response": enc.base()})
+            if self._held_writer:
+                enc, writer = self._held_encoder, self._held_writer
+                receipt.send(self._start_sse)
+                writer.reopen(receipt)
+            else:
+                enc = self._held_encoder = ResponsesEncoder(
+                    receipt.response_id, req.model, reasoning=state.config.reasoning_summaries, files=req.files
+                )
+                writer = self._held_writer = _SseWriter(self, receipt)
+                receipt.send(self._start_sse)
+                writer.emit("response.created", {"response": enc.base()})
             done = threading.Event()
             cancelled = threading.Event()
 
@@ -3320,7 +3532,7 @@ def create_http_server(
 
         def _serve_pool(self, principal, req, log, started, environment, body):
             router = state.dot_pool
-            response_id = ("chatcmpl-" if req.wire == "chat" else "resp_") + secrets.token_hex(12)
+            response_id = self._response_id(req)
             deadline = started + config.worker_turn_timeout_s
             refused = []
             window = req.context_window
@@ -3415,8 +3627,9 @@ def create_http_server(
                     request.receipt = receipt
                     receipt.pooled = True
                     member.verify_account(_account_id(bundle, member))
+                    self._forget_limited(receipt, request)
                     saved = receipt.data
-                    response_id = saved.get("response_id") or response_id
+                    response_id = (not self._limit and saved.get("response_id")) or response_id
                     receipt.response_id = response_id
                     if saved.get("state") == "complete" or "terminal_limit" in saved:
                         claims.enter_context(claim.pop_all())
@@ -3443,7 +3656,7 @@ def create_http_server(
                         account=member.account,
                         pool=router.config.id,
                         surface=req.wire,
-                        attempt_id=member.account,
+                        attempt_id=self._attempt_id(member.account),
                         reason="failover" if attempt.failover else "primary",
                     )
                     if not saved:
@@ -3524,7 +3737,7 @@ def create_http_server(
                         {},
                         account=turn.member.account,
                         retry=bool(turn.attempt.failover or ex.mode == "resume"),
-                        attempt_id=turn.member.account,
+                        attempt_id=self._attempt_id(turn.member.account),
                         turn=turn,
                     )
                     if not turn.attempt.keyed:
@@ -3582,12 +3795,12 @@ def create_http_server(
                 self._generation_error(exc, log, started, route="local")
                 return
             fallback: dict[str, str] = {}
-            response_id = ("chatcmpl-" if req.wire == "chat" else "resp_") + secrets.token_hex(12)
+            response_id = self._response_id(req)
             reattaching = bool(req.receipt and req.receipt.data and req.receipt.data.get("state") != "frontier")
             if req.receipt:
-                response_id = req.receipt.data.get("response_id") or response_id
+                response_id = (not self._limit and req.receipt.data.get("response_id")) or response_id
                 req.receipt.response_id = response_id
-            attempt_id = (req.receipt.data.get("attempt_id") if req.receipt else None) or "primary"
+            attempt_id = (req.receipt.data.get("attempt_id") if req.receipt else None) or self._attempt_id("primary")
             meta = dict(account=account, surface=req.wire, attempt_id=attempt_id, winner=True)
             if not reattaching:
                 self._record_ledger(
@@ -3737,6 +3950,15 @@ def create_http_server(
             finally:
                 queue.released()
 
+        def _response_id(self, req):
+            if self._limit:
+                return self._limit.response_id
+            return ("chatcmpl-" if req.wire == "chat" else "resp_") + secrets.token_hex(12)
+
+        def _attempt_id(self, name):
+            """Attempts of one response need their own names, or the ledger keeps only the last one."""
+            return f"{name}-wait{self._limit.attempts}" if self._limit else name
+
         def _disconnected(self):
             try:
                 return bool(select.select([self.connection], [], [], 0)[0]) and not self.connection.recv(
@@ -3816,6 +4038,9 @@ def create_http_server(
                     self._rpc = _rpc_fields(early)
                     failure = classify_upstream(early)
                     status = self._wire_status(_status_for(failure), failure)
+                    if failure.code == dot_limits.WORKER:
+                        limit_wait.recorded(ex.handle)
+                    self._hold_limit(failure, response_id=response_id, admitted=True)
                     self._send_classified_error(failure, {**extra, **hedge.queue_headers(ex.timings)})
                     return
                 hdrs["x-dot-bridge-usage"] = "pending"
@@ -3836,7 +4061,7 @@ def create_http_server(
                 failure = classify_upstream(exc)
                 status = self._wire_status(_status_for(failure), failure)
                 client_gone = failure.code != "model_unavailable"
-                if not self._stream_started:
+                if not self._stream_started or self._limit:
                     self._send_classified_error(failure, extra)
                 elif req.wire == "messages":
                     message = _rpc_message(self._rpc) if self._rpc else "Message interrupted. Check the prior result."
@@ -3877,6 +4102,7 @@ def create_http_server(
                         if status == 200
                         else None,
                         error_code=ex.error_code or ("client_disconnected" if client_gone else None),
+                        repeatable=ex.error_code == dot_limits.WORKER and self._continuable(req),
                     )
 
         def _finish_worker_log(
@@ -3957,6 +4183,15 @@ def create_http_server(
                     yield Out("keepalive")
                 if out.kind == "keepalive":
                     continue
+                if (
+                    out.kind == "end"
+                    and out.status == "failed"
+                    and _client_error_code(out.code, ex.route) == dot_limits.WORKER
+                    and not ex._output_seen
+                ):
+                    refusal = BridgeError(out.message or "Dot usage limit reached.", code=dot_limits.WORKER)
+                    refusal.__cause__ = getattr(ex.handle, "upstream_error", None)
+                    self._hold_limit(refusal, response_id=ex.response_id, admitted=True)
                 yield out
                 if out.kind == "end":
                     return
@@ -3969,6 +4204,10 @@ def create_http_server(
             receipt = getattr(req, "receipt", None)
             writer = self._held_writer or (_SseWriter(self, receipt, hdrs) if req.stream else None)
             if self._held_writer:
+                if self._limit:
+                    self._start_sse(hdrs)
+                writer.reopen(receipt)
+                enc.model, enc.files = req.model, req.files
                 writer.headers = hdrs
                 writer.emit("response.in_progress", {"response": enc.base()})
             usage: dict[str, Any] = {}
@@ -3991,6 +4230,7 @@ def create_http_server(
                     writer.emit("response.created", {"response": enc.base()})
                     writer.emit("response.in_progress", {"response": enc.base()})
                     pending_headers = False
+                    self._opened = enc, writer
                 events: list[tuple[str, dict[str, Any]]] = []
                 if out.kind == "keepalive":
                     if writer is not None:
@@ -4081,7 +4321,8 @@ def create_http_server(
                             if enc.cancel:
                                 ex.binding.hash_version = 0
                             receipt.publish(hdrs, None if req.stream else enc.message, output_items=self._output_items)
-                    if req.stream:
+                    if req.stream and not (event["type"] == "message_start" and self._message_started):
+                        self._message_started = True
                         send(self._write_sse, encoded, event=event["type"])
             finally:
                 if enc.cancel:
@@ -4613,6 +4854,16 @@ def create_http_server(
         if pool_config.probe and config.worker_environment != "none":
             raise ValidationError("Canaries require environment-free Dot workers.")
         state.dot_pool = pool.DotPool(pool_config, probe=probe, verify_login=verify_login)
+
+    def test_limit(ctx):
+        started = time.monotonic()
+        code = limit_wait.probe(state.bridge.state(ctx, dispatcher._get_clients(ctx)).pool, "gpt-6.2-sol")
+        row = {"event": "limit_test", "outcome": "completed" if code == "completed" else "failed"}
+        if code != "completed":
+            row["error_code"] = code
+        state.emit_access_log(row | {"wall_ms": int((time.monotonic() - started) * 1000)})
+
+    state.limit_waits = limit_wait.LimitWaits(config.limit_wait_seconds, test_limit)
     server = GatewayServer((config.host, config.port), GatewayHandler)
     server.gateway_activity = activity if instance else None
     if instance:
