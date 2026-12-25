@@ -21,7 +21,7 @@ from .backend import DotsBackendClient
 from .compute_record import clock_text, describe
 from .env_access import Environments
 from .errors import BridgeError
-from .upstream import own_deadline, request_deadline
+from .upstream import current_deadline, own_deadline, request_deadline
 
 PASS_S = 5  # Pause between two looks at the due leases.
 LOCK_WAIT_S = 20
@@ -62,6 +62,11 @@ def ensure_for_leases(manager):
     except Exception:  # noqa: BLE001
         pass  # The command itself reports what is wrong with the lease.
     return None
+
+
+def time_for_repair():
+    """A certification takes minutes. A short check of another process, such as the gateway's, never starts one."""
+    return _in_timer or current_deadline() is None
 
 
 @contextmanager
@@ -238,4 +243,7 @@ def run(home):
 
 
 if __name__ == "__main__":
-    run(Path(sys.argv[1]))
+    # The other modules import this one by its name. Run that copy, or they never see `_in_timer`.
+    from dot_bridge.compute_maintenance import run as run_timer
+
+    run_timer(Path(sys.argv[1]))

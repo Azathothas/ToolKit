@@ -1,8 +1,10 @@
 """The lease timer, restarts, retirement and the reasons that a user reads."""
 
+import errno
 import json
 import os
 import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -17,10 +19,10 @@ import httpx
 import pytest
 from test_compute_draft import HANDLE, lease  # noqa: F401
 from test_compute_lifecycle import OTHER, collection, spec, zip_bytes
-from test_compute_routes import admitted_row, parse
+from test_compute_routes import ORIGIN, admitted_row, args_for, parse, with_pin
 from test_lease_locks import SRC, live, work_lock_elsewhere  # noqa: F401
 
-from dot_bridge import cli, container_lock, env_access, owned_compute
+from dot_bridge import cli, compute_checkpoint, compute_portal, container_lock, env_access, owned_compute
 from dot_bridge import compute_admission as admission
 from dot_bridge import compute_draft as draft
 from dot_bridge import compute_lifecycle as lifecycle
@@ -260,8 +262,184 @@ def test_setup_accepts_the_new_boot_and_opens_the_portal_again(live, monkeypatch
     session.setup_container(m, HANDLE, row, "platform-pin")
     saved = m.record(HANDLE)["compute"]
     assert (saved["ssh"]["boot_id"], saved["ssh"]["pid"], saved["ssh"]["host_key"]) == ("boot-2", 9, host)
-    assert "origin" not in saved["ssh"] and "restart" not in saved
-    assert saved["restarted"] == {"at": 5.0, "count": 1} and saved["portal_host_key"] == "platform-pin"
+    assert "origin" not in saved["ssh"] and saved["portal_host_key"] == "platform-pin"
+    assert saved["restart"] == {"at": 5.0} and "restarted" not in saved  # until the new boot is admitted
+
+
+@pytest.fixture
+def machine(lease, monkeypatch):  # noqa: F811
+    """A machine behind the real admission, proof, timer visit, status and login. Only its replies are stand-ins."""
+    m = lease.m
+    row, host = with_pin(lease)
+    row["compute"]["publication"]["name"] = lease.cfg["name"] = "dot-bridge compute"
+    client = session.compute_keys.fingerprint(session.compute_keys.identity(m.home, HANDLE))
+    row["compute"]["ssh"].update(client_pin=client, pid=7, birth="1", port=20480, origin=ORIGIN)
+    row["compute"].update(
+        workspace_id=MARK,
+        portal_host_key="platform-pin",
+        checkpoint_required=True,
+        checkpoint={"verified_at": time.time(), "files": 1},
+    )
+    m._store(HANDLE, row)
+    grant = row["compute"]["grant"]
+    pin = session.compute_keys.fingerprint(host)
+    seen = {"boot_id": "boot-1", "host_fingerprint": pin, "workspace": MARK, "pid": 7, "birth": "1"}
+    state = SimpleNamespace(m=m, seen=seen, outages=0, passes=0, failing=(), service=lease.service)
+    real_proof = admission.proof
+
+    def proof(*args, **options):
+        if state.outages and seen["boot_id"] == m.record(HANDLE)["compute"]["ssh"]["boot_id"]:
+            state.outages -= 1  # the service goes away after the setup of the new boot
+            raise httpx.ConnectError("no route")
+        return real_proof(*args, **options)
+
+    def shell(manager, sampled, argv):
+        if argv[2:3] == [session.HOST]:
+            return "256 " + pin
+        if argv[2:3] == [session.START]:
+            return json.dumps(dict(handle=HANDLE, host_key=host, fingerprint=pin, port=20480, boot_id=seen["boot_id"]))
+        return ""
+
+    def certify(manager, worker, sampled, route, wrong, prepare):
+        state.passes += 1
+        prepare()
+
+    def guest_checks(*args, **options):
+        return {f"R{n}": {"ok": f"R{n}" not in state.failing, "reason": "stand-in"} for n in range(3, 8)}
+
+    def identity(manager, sampled, worker=None):
+        session.same_machine(sampled["compute"], seen)
+        return dict(seen)
+
+    for module, name, value in (
+        (admission, "proof", proof),
+        (admission, "certify", certify),
+        (admission, "guest_checks", guest_checks),
+        (admission, "R1_WAIT_S", 0),
+        (lifecycle, "grant_deadline", lambda *a: grant),
+        (draft, "lease_manifest", lambda *a: None),
+        (compute_portal, "host_key_pin", lambda *a: "platform-pin"),
+        (session, "access", lambda *a, **k: "platform-pin"),
+        (session, "shell", shell),
+        (session, "identity", identity),
+        (session, "origin", lambda *a: ORIGIN),
+        (session, "guest_home", lambda *a: "/home/agent"),
+        (session, "write_guest", lambda *a: None),
+        (session, "ssh", Mock(return_value=subprocess.CompletedProcess([], 0, b"", b""))),
+        (compute_checkpoint, "copy_outputs", lambda *a, **k: {"verified_at": time.time(), "files": 1}),
+        (maintenance, "spawn", lambda home: None),
+        (maintenance, "alive", lambda home: True),
+    ):
+        monkeypatch.setattr(module, name, value)
+    monkeypatch.delenv(session.TICKET_ENV, raising=False)
+    state.compute = lambda: m.record(HANDLE)["compute"]
+    state.visit = lambda: m._check_lease(HANDLE, m.record(HANDLE))
+    state.restart = lambda boot: seen.update(boot_id=boot, pid=seen["pid"] + 2, birth=boot)
+    return state
+
+
+def test_an_interrupted_admission_of_a_restarted_machine_is_repeated(machine):
+    machine.restart("boot-2")
+    machine.outages = admission.R1_TRIES
+    with pytest.raises(httpx.ConnectError):
+        machine.visit()
+    assert machine.passes == 0 and machine.compute()["ssh"]["boot_id"] == "boot-2"
+    out, code = lifecycle.command(machine.m, "status", HANDLE)
+    assert code == 1 and out["reason"] == "lease_restarted" and out["ssh_argv"] is None, out
+    out, code = admission.connect(machine.m, args_for())
+    assert code == 1 and out["reason"] == "lease_restarted" and "portal is not open again" in out["detail"], out
+    assert not machine.visit()
+    assert machine.passes == 1
+    out, code = lifecycle.command(machine.m, "status", HANDLE)
+    assert code == 0 and out["state"] == "ready" and out["restarted"]["count"] == 1, out
+    assert "restart" not in machine.compute() and admission.connect(machine.m, args_for()) == (None, 0)
+    assert not machine.visit() and machine.passes == 1
+
+
+def test_resume_repeats_an_interrupted_admission(machine, monkeypatch):
+    machine.restart("boot-2")
+    machine.outages = admission.R1_TRIES
+    with pytest.raises(httpx.ConnectError):
+        machine.visit()
+
+    def timer(manager, worker, process):
+        assert not machine.visit()  # the timer ticks, and leaves the waiting pass to its owner
+        return manager.record(worker)
+
+    monkeypatch.setattr(admission, "wait_for_timer", timer)
+    out, code = admission.launch(machine.m, SimpleNamespace(resume=HANDLE, config_name=None))
+    assert code == 0 and out["state"] == "ready" and machine.passes == 1, out
+    assert admission.connect(machine.m, args_for()) == (None, 0)
+
+
+def test_the_gateway_leaves_a_repair_to_the_timer(machine):
+    machine.restart("boot-2")
+    recovery = env_access.ManagedRecovery(machine.m, threading.Event())
+    for _ in range(2):
+        for task in recovery.tick():
+            task.join(30)
+    saved = machine.compute()
+    assert machine.passes == 0 and saved["restart"] and saved["ssh"]["boot_id"] == "boot-1"
+    assert not machine.visit() and machine.passes == 1 and "restart" not in machine.compute()
+
+
+def test_a_restarted_machine_that_fails_a_check_is_admitted_again_later(machine):
+    machine.failing = ("R4",)
+    machine.restart("boot-2")
+    assert not machine.visit() and not machine.visit()
+    assert machine.passes == 1  # not again at once
+    out, code = lifecycle.command(machine.m, "status", HANDLE)
+    assert code == 1 and out["reason"] == "lease_restarted" and out["ssh_argv"], out
+    row = machine.m.record(HANDLE)
+    for record, key in ((row["compute"]["restart"], "at"), (row["compute"], "checks_completed_at")):
+        record[key] -= 1000
+    machine.m._store(HANDLE, row)
+    machine.failing = ()
+    assert not machine.visit() and machine.passes == 2 and "restart" not in machine.compute()
+
+
+def test_a_second_restart_during_the_admission_is_not_lost(machine):
+    machine.failing = ("R4",)
+    machine.restart("boot-2")
+    machine.visit()
+    machine.failing = ()
+    machine.restart("boot-3")
+    assert not machine.visit()
+    saved = machine.compute()
+    assert machine.passes == 2 and saved["ssh"]["boot_id"] == "boot-3" and "restart" not in saved
+
+
+def test_outputs_that_cannot_be_copied_do_not_hold_back_the_admission(machine, monkeypatch):
+    row = machine.m.record(HANDLE)
+    row["compute"]["checkpoint"]["verified_at"] -= 1000
+    machine.m._store(HANDLE, row)
+    broken = BridgeError("Guest checkpoint collection failed.", code="environment_unverified")
+    monkeypatch.setattr(compute_checkpoint, "copy_outputs", Mock(side_effect=broken))
+    machine.restart("boot-2")
+    with pytest.raises(BridgeError, match="collection failed"):
+        machine.visit()
+    assert machine.passes == 1 and "restart" not in machine.compute()
+
+
+def test_resume_returns_early_only_if_a_login_would_pass(machine, monkeypatch):
+    certified = Mock(side_effect=BridgeError("certified again", code="environment_unverified"))
+    monkeypatch.setattr(admission, "admit", certified)
+    args = SimpleNamespace(resume=HANDLE, config_name=None)
+    out, code = admission.launch(machine.m, args)
+    assert code == 0 and out["state"] == "ready" and not certified.called
+    monkeypatch.setattr(session, "origin", lambda *a: "https://other.chatgpt.site")
+    out, code = admission.launch(machine.m, args)
+    assert code == 1 and out["detail"] == "certified again" and certified.called
+
+
+def test_the_timer_process_knows_that_it_is_the_timer(tmp_path, monkeypatch):
+    """`python -m` loads the module as __main__. The repairs ask the imported module."""
+    ran = Mock()
+    monkeypatch.setattr(maintenance, "run", ran)
+    monkeypatch.setattr(sys, "argv", ["compute_maintenance", str(tmp_path)])
+    (tmp_path / ".dot_bridge/env").mkdir(parents=True)
+    runpy.run_module("dot_bridge.compute_maintenance", run_name="__main__")
+    ran.assert_called_once_with(tmp_path)
 
 
 def test_the_workspace_keeps_its_first_name(tmp_path):
@@ -304,9 +482,32 @@ def test_a_replaced_machine_without_readable_files_is_retired_and_said_so(lease)
     assert "earlier.zip" in out["detail"] and out["retirement"]["incomplete_copy"]["reason"] == "environment_replaced"
 
 
-def test_an_empty_new_workspace_never_replaces_the_last_copy(lease, monkeypatch):  # noqa: F811
-    from dot_bridge import compute_checkpoint
+def discards(lease):  # noqa: F811
+    return [c for c in lease.service._call.call_args_list if c.args[0] == "DISCARD_ONBOARDING"]
 
+
+@pytest.mark.parametrize("failure", ["damaged transfer", "full disk here", "a file that cannot be copied"])
+def test_a_failed_copy_keeps_a_replaced_machine_with_its_files(lease, monkeypatch, failure):  # noqa: F811
+    m = replaced_lease(lease)
+    collection(lease, zip_bytes())
+    if failure == "damaged transfer":
+        m.service.read_file.return_value = b"damaged"
+    elif failure == "full disk here":
+        full = OSError(errno.ENOSPC, "No space left on device")
+        monkeypatch.setattr(compute_checkpoint, "copy_outputs", Mock(side_effect=full))
+    else:
+        answer = m.service.execute.side_effect
+        m.service.execute.side_effect = lambda env, argv, **k: (
+            {"exit_code": 1, "stdout": "", "stderr": ""} if argv[0] == "python3" else answer(env, argv, **k)
+        )
+    out, code = lifecycle.command(m, "down", HANDLE)
+    assert code == 1 and "--skip-copy" in out["detail"] and m.record(HANDLE), out
+    assert not discards(lease)
+    out, code = lifecycle.command(m, "down", HANDLE, skip_copy=True)
+    assert code == 0 and out["state"] == "released" and discards(lease)
+
+
+def test_an_empty_new_workspace_never_replaces_the_last_copy(lease, monkeypatch):  # noqa: F811
     m = replaced_lease(lease, checkpoint={"path": "earlier.zip", "files": 3, "verified_at": 5})
     empty = Mock(return_value={"path": "new.zip", "files": 0, "verified_at": 9})
     monkeypatch.setattr(compute_checkpoint, "copy_outputs", empty)
@@ -353,6 +554,67 @@ def test_a_short_stop_of_the_platform_ends_nothing(lease, monkeypatch):  # noqa:
     m._store(HANDLE, row)
     m.service.status.return_value = {"phase": "stopped", "status": "offline"}
     assert m._check_lease(HANDLE, m.record(HANDLE)) and m.record(HANDLE) is None
+
+
+def test_the_sweep_keeps_a_machine_that_is_stopped_for_a_moment(lease):  # noqa: F811
+    m = lease.m
+    admitted_row(lease, checkpoint_required=True)
+    m.service.status.return_value = {"phase": "stopped", "status": "offline"}
+    m.asb.unary.return_value = spec(m.record(HANDLE), int(time.time()) + 9000)
+    for worker in (None, HANDLE):
+        for dry_run in (True, False):
+            assert lifecycle.command(m, "reap", worker, dry_run=dry_run)[1] == 0
+            assert m.record(HANDLE)["state"] == "running" and not discards(lease)
+    row = m.record(HANDLE)
+    row["compute"]["stopped_since"] -= draft.STOPPED_PATIENCE_S
+    m._store(HANDLE, row)
+    out, code = lifecycle.command(m, "reap", None)
+    assert code == 0 and m.record(HANDLE) is None and discards(lease)
+    assert "already stopped the machine" in out["results"][0]["detail"]
+
+
+def test_down_waits_for_the_files_of_a_stopped_machine(lease, monkeypatch):  # noqa: F811
+    m = lease.m
+    started = Mock()
+    monkeypatch.setattr(maintenance, "spawn", started)
+    admitted_row(lease, checkpoint_required=True)
+    collection(lease, zip_bytes())
+    m.service.status.return_value = {"phase": "stopped", "status": "offline"}
+    out, code = lifecycle.down(m, HANDLE, lambda text: None)
+    assert code == 1 and out["state"] == "pending" and out["reason"] == "cloud_env_offline", out
+    assert "can start it again with its files" in out["detail"] and "--skip-copy" in out["detail"]
+    assert m.record(HANDLE)["state"] == "cleanup_pending" and not discards(lease)
+    started.assert_called_once_with(m.home)  # the timer completes it
+    m.service.status.return_value = {"phase": "running", "status": "connected"}
+    m._wait = Mock(return_value={"phase": "deleted"})
+    monkeypatch.setattr(session, "identity", lambda *a: {})
+    assert m._check_lease(HANDLE, m.record(HANDLE)) and m.record(HANDLE) is None
+    copies = list((m.home / ".dot_bridge/compute-output").rglob("checkpoint-*.zip"))
+    assert [c.read_bytes() for c in copies] == [zip_bytes()]
+
+
+@pytest.mark.parametrize("how", ["skip", "later"])
+def test_a_stopped_machine_can_be_ended_without_a_copy(lease, how):  # noqa: F811
+    m = lease.m
+    row = admitted_row(lease, checkpoint_required=True)
+    m.service.status.return_value = {"phase": "stopped", "status": "offline"}
+    if how == "later":
+        row["compute"]["stopped_since"] = time.time() - draft.STOPPED_PATIENCE_S
+        m._store(HANDLE, row)
+    out, code = lifecycle.command(m, "down", HANDLE, skip_copy=how == "skip")
+    assert code == 0 and out["state"] == "released" and discards(lease), out
+
+
+def test_a_stopped_machine_is_not_checked_on_every_pass(lease, monkeypatch):  # noqa: F811
+    admitted_row(lease, checkpoint_required=True)
+    lease.m.service.status.return_value = {"phase": "stopped", "status": "offline"}
+    visits = maintenance.Visits(lambda: lease.m)
+    checked = Mock(wraps=lease.m._check_lease)
+    monkeypatch.setattr(lease.m, "_check_lease", checked)
+    for _ in range(5):
+        assert visits.look()
+        visits.threads[HANDLE].join(30)
+    assert checked.call_count == 1
 
 
 def test_down_without_a_copy(lease):  # noqa: F811

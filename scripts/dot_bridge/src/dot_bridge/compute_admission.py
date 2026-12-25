@@ -534,18 +534,24 @@ def derive(manager, worker, row):
         # No session before one admission pass verified all core checks.
         out.update(state="degraded", reason="admission_incomplete", next_argv=pre + ["up", "--resume", worker])
     elif chosen:
+        restart = member.get("restart")
         ok = (
-            guest_checks_pass(member, checks)
+            not restart
+            and guest_checks_pass(member, checks)
             and all(checks.get(key, {}).get("ok") for key in GUEST_CORE_CHECKS)
             and ("guest_options" in member or checks.get("R5", {}).get("ok"))
             and all(r in available for r in ENABLED)
         )
         out.update(
             state="ready" if ok else "degraded",
-            reason="ready" if ok else "readiness_stale",
-            ssh_argv=pre + ["ssh", out.get("guest_name") or worker, "--route", chosen],
-            attach_argv=pre + ["attach", out.get("guest_name") or worker, "--route", chosen],
+            reason="ready" if ok else "lease_restarted" if restart else "readiness_stale",
         )
+        if not restart or (member.get("ssh") or {}).get("origin"):
+            # After a restart logins work as soon as the portal is open: each one proves the machine itself.
+            out.update(
+                ssh_argv=pre + ["ssh", out.get("guest_name") or worker, "--route", chosen],
+                attach_argv=pre + ["attach", out.get("guest_name") or worker, "--route", chosen],
+            )
         out["next_argv"] = out["ssh_argv"] if ok else pre + ["up", "--resume", worker]
     else:
         out.update(state="degraded", reason="no_verified_route", next_argv=pre + ["up", "--resume", worker])
@@ -557,6 +563,11 @@ def derive(manager, worker, row):
         else:
             out.update(reason="lease_timer_down", next_argv=pre + ["up", "--resume", worker])
             checks["R8"]["detail"] = TIMER_DOWN
+    if out["reason"] == "lease_restarted":
+        out.update(
+            error_class=Outcome.TRANSIENT.value,
+            detail="The machine restarted and is not completely admitted again. The lease timer repeats the admission.",
+        )
     if out["reason"] in {"admission_incomplete", "readiness_stale", "no_verified_route", "lease_timer_down"}:
         causes = [
             {
@@ -737,7 +748,9 @@ class AdmissionEvidence:
             raise replaced_error(member)
         replacement = isinstance(exc, compute_session.Replaced)
         restart = isinstance(exc, compute_session.Restarted)
-        if exc is not None and (member.get("replaced") or (restart and member.get("restart"))):
+        if exc is not None and (
+            member.get("replaced") or (restart and member.get("restart") and "proof" not in member)
+        ):
             # Already recorded, and nothing is proven any more. The caller reports its own failure.
             exc.admission_recorded_for = worker
             return member.get("grant")
@@ -1102,6 +1115,12 @@ def live_proof(manager, worker, row):
         if "pin" in results:
             require(member.get("portal_host_key") == results["pin"], "Portal SSH host key changed.")
         if "origin" in results:
+            if member.get("restart") and not (member.get("ssh") or {}).get("origin"):
+                raise compute_session.Restarted(
+                    "The machine restarted and its portal is not open again yet. The lease timer admits it again.",
+                    code="lease_restarted",
+                    details={"reason": "restarted"},
+                )
             require(results["origin"] == (member.get("ssh") or {}).get("origin"), "Portal changed.")
         failure = observation_failure(errors)
         if failure is not None:
@@ -1305,9 +1324,19 @@ def certification(manager, worker, row):
     return True
 
 
+def tick_wait(manager):
+    return R8_WAIT_S + TIMER_FRESH_PER_LEASE_S * (timer_leases(manager) - 1)
+
+
+def awaiting_commit(manager, member, now):
+    """A complete pass of the restarted machine waits for the timer's tick and its commit. Do not repeat it yet."""
+    done = member.get("checks_completed_at", 0)
+    return done > member["restart"]["at"] and 0 <= now - done <= tick_wait(manager) + 60
+
+
 def wait_for_timer(manager, worker, timer):
     """R8 needs a profile-timer tick after the checks completed. Returns the row, or None when fenced."""
-    until = time.monotonic() + R8_WAIT_S + TIMER_FRESH_PER_LEASE_S * (timer_leases(manager) - 1)
+    until = time.monotonic() + tick_wait(manager)
     while True:
         current = manager.record(worker)
         if not current or current.get("state") != "running" or current["compute"].get("generation") != worker:
@@ -1342,6 +1371,8 @@ def commit(manager, worker, before):
             raise evidence.failure
         member["admission"] = "admitted"
         member.setdefault("admitted_at", time.time())
+        if note := member.pop("restart", None):
+            compute_session.count_restart(member, note["at"])
     elif not guest_passed:
         # The route probes ran in place of the guest checks if no route survived.
         if not checks.get("R2", {}).get("ok") and "guest_tls" not in checks:
@@ -1421,6 +1452,20 @@ FIRST_TICK_S = 20
 ADMISSION_WAIT_S = compute_maintenance.VISIT_BUDGET_S + 30
 
 
+def login_refusal(manager, worker):
+    """Why a login would be refused now, by the same proof, or None. An outage of the service is no refusal."""
+    for attempt in range(compute_lifecycle.ROW_CHANGE_TRIES):
+        try:
+            prove(manager, worker, manager.record(worker))
+            return None
+        except FAILURES as exc:
+            if not isinstance(exc, LeaseRowChanged):
+                return None if unavailable(exc) else exc
+            refusal = exc
+        time.sleep(0.2 * (attempt + 1))
+    return refusal
+
+
 def resume(manager, worker, args, kept, say):
     """`up --resume` beside other work. A report for an admitted lease or a joined repair; None to certify here."""
     from .compute_draft import other_build
@@ -1448,6 +1493,7 @@ def resume(manager, worker, args, kept, say):
         work = manager.work_holder(worker)
         if session_admitted(member) and not member.get("restart") and not member.get("guest_repair_pending"):
             started = ensure(manager.home) == "started"
+            refusal = login_refusal(manager, worker)
             report, code = compute_lifecycle.command(manager, "status", worker)
             if started and report.get("reason") in ("lease_timer_down", "readiness_stale"):
                 first = time.monotonic() + FIRST_TICK_S
@@ -1456,7 +1502,9 @@ def resume(manager, worker, args, kept, say):
                         break
                     time.sleep(1)
                 report, code = compute_lifecycle.command(manager, "status", worker)
-            if report.get("ssh_argv") or report.get("error_class") == Outcome.TRANSIENT.value and not work:
+            if refusal is None and (
+                report.get("ssh_argv") or (report.get("error_class") == Outcome.TRANSIENT.value and not work)
+            ):
                 # Admitted and proven now, or the service gives no answer: a new certification helps neither.
                 failing = [k for k, c in report["core_checks"].items() if not c.get("ok") and k != "R8"]
                 if not failing or not report.get("ssh_argv"):

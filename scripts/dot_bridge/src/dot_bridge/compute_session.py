@@ -320,6 +320,10 @@ def mark_workspace(manager, row):
         row["compute"]["workspace_id"] = name
 
 
+def count_restart(member, at):
+    member["restarted"] = {"at": at, "count": (member.get("restarted") or {}).get("count", 0) + 1}
+
+
 def setup_container(manager, worker, row, platform_key, *, host_plane=False):
     public = compute_keys.identity(manager.home, worker)
     from .compute_draft import prior_recipe
@@ -388,10 +392,11 @@ def setup_container(manager, worker, row, platform_key, *, host_plane=False):
     if not host_plane:
         row["compute"]["portal_host_key"] = platform_key
     mark_workspace(manager, row)
-    if restarted or row["compute"].get("restart"):
-        note = row["compute"].pop("restart", None) or {"at": time.time()}
-        count = (row["compute"].get("restarted") or {}).get("count", 0) + 1
-        row["compute"]["restarted"] = {"at": note["at"], "count": count}
+    if restarted and host_plane:
+        count_restart(row["compute"], time.time())
+    elif restarted:
+        # Kept until the new boot is admitted (compute_admission.commit).
+        row["compute"].setdefault("restart", {"at": time.time()})
     manager._store(worker, row)
 
 

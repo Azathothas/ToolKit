@@ -8,7 +8,7 @@ import re
 import sys
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -586,7 +586,8 @@ def guest_deadline(manager, worker, row, grant, clock):
 
 
 def busy_tick(manager, worker, row):
-    """Record a timer tick whose guest work could not finish because the guest or its route was busy (CMP-40).
+    """Record a timer tick whose work could not finish: the guest or its route was busy (CMP-40), or the platform
+    has stopped the machine for now.
 
     The proof is kept (the failure was transient). The tick keeps the timer visibly live and makes the next attempt
     wait RECHECK_S, instead of asking a saturated guest again at once while holding the lease lock. It never
@@ -603,12 +604,13 @@ def busy_tick(manager, worker, row):
 def maintain(manager, worker, row, *, now=None):
     """Run under this lease's operation lock after fresh ownership checks."""
     from .compute_checkpoint import copy_outputs
-    from .compute_maintenance import long_work
+    from .compute_maintenance import long_work, time_for_repair
+    from .compute_session import Restarted
 
     clock_override = now
     now = time.time() if now is None else now
     member = row["compute"]
-    from .compute_admission import FAILURES, AdmissionEvidence, record_failure
+    from .compute_admission import FAILURES, AdmissionEvidence, awaiting_commit, record_failure
 
     clock = time.time if clock_override is None else lambda: clock_override
     cached = member.get("grant") if "guest_options" in member else None
@@ -634,10 +636,13 @@ def maintain(manager, worker, row, *, now=None):
             now < grant
             and (member["admission"] == "admitted" or member.get("guest_repair_pending"))
             and not member.get("replaced")
-            and now - proof_wall >= 120
+            and (now - proof_wall >= 120 or (member.get("restart") and "guest_options" not in member))
         ):
             step("checking the machine")
-            if member.get("restart") and "guest_options" not in member:
+            plain = "guest_options" not in member
+            if plain and member.get("restart") and not awaiting_commit(manager, member, now):
+                if not time_for_repair():
+                    return False  # The timer has the time for it.
                 readmit(manager, worker, row)
             if "guest_options" in member and member.get("uml_identity") and not member.get("guest_stopped"):
                 from . import compute_guest, compute_session
@@ -654,6 +659,8 @@ def maintain(manager, worker, row, *, now=None):
                     ):
                         member["guest_repair_pending"] = True
                         manager._store(worker, row)
+                        if not time_for_repair():
+                            return False
                         step("the guest restarted; admitting it again", repairing=True)
                         with long_work():
                             admitted = admit(manager, worker, row)
@@ -676,7 +683,9 @@ def maintain(manager, worker, row, *, now=None):
                     raise
             evidence = AdmissionEvidence.read(manager, worker, row)
             grant = evidence.apply(manager, worker, row, grant_cap=grant)
-            if member.get("restart") and "guest_options" not in member:
+            if plain and isinstance(evidence.failure, Restarted):
+                if not time_for_repair():
+                    return False
                 readmit(manager, worker, row)
         elif grant != member.get("grant"):
             AdmissionEvidence.partial(member, grant).apply(manager, worker, row, renew_grant=True)
@@ -707,6 +716,11 @@ def maintain(manager, worker, row, *, now=None):
 
             if unavailable(exc):
                 busy_tick(manager, worker, row)
+            if member.get("recovery_certifying") and "guest_options" not in member:
+                # The admission of a restarted machine does not depend on outputs that cannot be copied.
+                with suppress(*FAILURES):
+                    busy_tick(manager, worker, row)
+                    commit_recovery(manager, worker, row)
             raise
     else:
         checkpoint = member.get("checkpoint")
@@ -721,16 +735,21 @@ def maintain(manager, worker, row, *, now=None):
         next_due = min(next_due, margin_at)
     member["timer"] = dict(last_tick=tick, next_due=next_due)
     manager._store(worker, row)
-    if member.pop("recovery_certifying", False):
-        from .compute_admission import commit
-
-        manager._store(worker, row)
-        commit(manager, worker, row)
+    commit_recovery(manager, worker, row)
     return False
 
 
+def commit_recovery(manager, worker, row):
+    from .compute_admission import commit
+
+    if row["compute"].pop("recovery_certifying", False):
+        manager._store(worker, row)
+        commit(manager, worker, row)
+
+
 def readmit(manager, worker, row):
-    """Admit a restarted machine again. The next timer tick commits it (recovery_certifying)."""
+    """Admit a restarted machine again. This visit commits it after its tick (recovery_certifying). `restart` stays
+    until then, so a pass that fails or ends early is repeated by a later visit."""
     from .compute_admission import FAILURES, admit, record_failure, unavailable
     from .compute_maintenance import long_work
 
@@ -1028,6 +1047,8 @@ def command(manager, action, worker, *, dry_run=False, skip_copy=False):
                 if (out.get("work") or {}).get("repairing") and getattr(exc, "code", None) in REPAIRED:
                     return repair_report(manager, worker, out, exc), 1
                 raise
+            if out["reason"] == "lease_restarted" and (out.get("work") or {}).get("repairing"):
+                return repair_report(manager, worker, out, out["detail"]), 1
             return out, int(out["state"] != "ready")
         if "admission" in row["compute"]:
             row = status_observation(manager, worker, row)
