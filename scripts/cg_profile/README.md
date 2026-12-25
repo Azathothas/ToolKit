@@ -581,6 +581,14 @@ Save a profiles file backup. `backup`.
 cg_profile backup -WhatIf
 ```
 
+### Profile check
+
+Ask the service whether each sign-in is valid. Exit codes: 3 sign in, 4 limit, 5 no network. `check [PROFILE...] [-Json]`.
+
+```powershell
+cg_profile check demo -Json
+```
+
 ### Profile discover
 
 Find existing profile folders (adopt is the same command). `discover [-Register]`. Aliases include `adopt`.
@@ -591,7 +599,7 @@ cg_profile discover
 
 ### Profile doctor
 
-Check isolation, bridge wiring, skills and the instruction block, profile gateway health, model provider, sign-in and plan expiry. `doctor`. Aliases include `check`.
+Check isolation, bridge wiring, skills and the instruction block, profile gateway health, model provider, sign-in and plan expiry. `doctor`.
 
 ```powershell
 cg_profile doctor
@@ -603,6 +611,14 @@ Validate edits before saving. `edit`.
 
 ```powershell
 cg_profile edit -WhatIf
+```
+
+### Profile env
+
+Print the line that selects the profile home in PowerShell. `env PROFILE [-Json]`.
+
+```powershell
+cg_profile env demo -Json
 ```
 
 ### Profile help
@@ -623,7 +639,7 @@ cg_profile install -Profile demo -DryRun
 
 ### Profile launch
 
-Start the profile's instance: run setup if due, start the configured gateway when the profile selects dots, then the app. `launch PROFILE [-Restart [-Force]] [-DryRun] [-NoVerify] [-NoSetup] [-AppArgs ARGS] [-AllowElevated] [-FromShortcut]`. Aliases include `open, run, start`.
+Start the profile's instance: run setup if due, start the configured gateway when the profile selects dots, then the app. `launch PROFILE [-Restart [-Force]] [-DryRun] [-NoVerify] [-NoSetup] [-AppArgs ARGS] [-AllowElevated] [-FromShortcut]`. Aliases include `open, start`.
 
 ```powershell
 cg_profile launch demo -DryRun
@@ -635,6 +651,14 @@ Show profiles and running instances. `list [-Json]`. Aliases include `ls`.
 
 ```powershell
 cg_profile list -Json
+```
+
+### Profile login
+
+Sign in without the app, in a separate browser window. The old sign-in stays until the new one is complete. `login PROFILE [-DeviceAuth \| -Browser EXE] [-CodexExe EXE] [-Force]`.
+
+```powershell
+cg_profile login demo -WhatIf
 ```
 
 ### Profile path
@@ -667,6 +691,14 @@ List profiles file backups, or restore one. `restore [N \| FILE] (list if omitte
 
 ```powershell
 cg_profile restore
+```
+
+### Profile run
+
+Run a program with the profile's home and variables. Returns its exit code. Without a command it starts the app. `run PROFILE -- COMMAND [ARGS]`.
+
+```powershell
+cg_profile run demo -- codex --version
 ```
 
 ### Profile seed
@@ -773,6 +805,8 @@ cg_profile version
 | `-InstallProfile` | `[Alias('Profile')][string[]]$InstallProfile` |
 | `-FunctionName` | `[string]$FunctionName = 'cgp'` |
 | `-AppExe` | `[string]$AppExe` |
+| `-CodexExe` | `[string]$CodexExe` |
+| `-Browser` | `[string]$Browser` |
 | `-ConfigPath` | `[string]$ConfigPath` |
 | `-Restart` | `[switch]$Restart` |
 | `-Force` | `[switch]$Force` |
@@ -789,6 +823,7 @@ cg_profile version
 | `-SignedIn` | `[switch]$SignedIn` |
 | `-OwnToken` | `[switch]$OwnToken` |
 | `-NoRestart` | `[switch]$NoRestart` |
+| `-DeviceAuth` | `[switch]$DeviceAuth` |
 | `-FromShortcut` | `[switch]$FromShortcut` |
 
 Common parameters include `-Verbose, -Debug, -ErrorAction, -WarningAction, -InformationAction, -ProgressAction, -ErrorVariable, -WarningVariable, -InformationVariable, -OutVariable, -OutBuffer, -PipelineVariable, -WhatIf, -Confirm`.
@@ -820,5 +855,5 @@ Common parameters include `-Verbose, -Debug, -ErrorAction, -WarningAction, -Info
 | `workerSpares` | `--worker-spares` |
 | `workerSubagents` | `--worker-subagents` |
 
-All forwarded bridge options include `--allow-codex-credits, --codex-home, --default-context-window, --default-effort, --default-model, --dest, --docs-only, --dry-run, --expected-owner, --expose-cloud-models, --fallback, --if-unused, --json, --max-body-mib, --mode, --no-max-models, --no-usage-passthrough, --owner-only, --port, --rate-limit-per-minute, --setup-plan, --signed-in, --tool-set, --usage-passthrough, --worker-environment, --worker-max, --worker-spares, --worker-strategy, --worker-subagents`.
+All forwarded bridge options include `--allow-codex-credits, --codex-home, --default-context-window, --default-effort, --default-model, --dest, --docs-only, --dry-run, --expected-owner, --expose-cloud-models, --fallback, --if-unused, --json, --max-body-mib, --mode, --network, --no-max-models, --no-usage-passthrough, --owner-only, --port, --rate-limit-per-minute, --setup-plan, --signed-in, --tool-set, --usage-passthrough, --worker-environment, --worker-max, --worker-spares, --worker-strategy, --worker-subagents`.
 <!-- bridge-docs:end profile -->

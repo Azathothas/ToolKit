@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=ac0d8745090a5d93f61608876ad8a61b3fa6e731396b75d3ab4e43146651eceb -->
+<!-- bridge-sha256: PinnedSha256=26f4d2191f3a5bd64c752eaeed5dd5ffde28de4d3296a062004d83c335883622 -->
 
 # dot-bridge-operator
 
@@ -2396,6 +2396,7 @@ It removes other bridge variables before setting the managed instance. The child
 | `CG_PROFILE_BRIDGE` | `distribution` | `Pin the bridge launcher for the profile shim` | `False` |
 | `CG_PROFILE_PROBE_PIDS` | `PS` | `Internal console probe` | `False` |
 | `CG_PROFILE_PROBE_SOURCE` | `PS` | `Internal console probe` | `False` |
+| `CG_PROFILE_RUN` | `distribution` | `Carry the command of cg_profile run to the profile manager` | `False` |
 | `CLAUDE_CODE_OAUTH_TOKEN` | `claude` | `Remove competing child credentials` | `True` |
 | `CLAUDE_CODE_SUBAGENT_MODEL` | `claude` | `Detect competing subagent models` | `False` |
 | `CLAUDE_CODE_USE_BEDROCK` | `claude` | `Detect competing Bedrock routing` | `False` |
@@ -3004,7 +3005,7 @@ Follow the turn-specific `next_call` before generic advice. Check admission befo
 | `purged` | `worker_plane` | `Inspect the redacted cause and operation status before retrying.` |
 | `queue_timeout` | `agent_spec` | `The queue wait expired before admission. Follow next_call. Check agent_list for queue position.` |
 | `rate_limit_exceeded` | `http_server` | `Check pending work and retry only after the indicated delay.` |
-| `reauth_required` | `agent_spec` | `The sign-in expired. Run dot_bridge doctor and sign in again.` |
+| `reauth_required` | `agent_spec` | `The sign-in was revoked. Run dot_bridge doctor on this profile's computer for the command.` |
 | `recovering` | `agent_spec` | `Observe recovery with the generation-pinned wait call, then check permitted actions.` |
 | `refresh_app_server_exited` | `auth` | `Inspect the redacted cause and operation status before retrying.` |
 | `refresh_busy` | `auth` | `Check pending work and retry only after the indicated delay.` |
