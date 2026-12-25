@@ -118,15 +118,20 @@ def rejection_reason(refusal):
     return f"rejected at admission ({', '.join(codes)})."
 
 
-def alternatives(health, rejected):
-    """Prefer the last accepted alternative, then use visible catalog order."""
+def model_class(model):
+    """The words of a model name without its vendor prefix and version, for example "astra"."""
+    return re.sub(r"[^a-z]+", " ", model.lower().removeprefix("gpt-")).strip()
+
+
+def alternatives(health, rejected, model):
+    """Stay in the class of `model` first. There, prefer the last accepted one, then visible catalog order."""
     reasons = dict.fromkeys(health["refused_alternatives"], "previously refused by the account.")
     reasons.update(rejected)
     # The first rejection starts fallback. Later rejections advance in catalog
     # order even if another catalog entry also has an old successful observation.
     preferred = health.get("accepted_alternative") if len(rejected) <= 1 else None
-    order = dict.fromkeys([preferred, *health["catalog_alternatives"]])
-    return [model for model in order if model and model not in reasons], reasons
+    order = [m for m in dict.fromkeys([preferred, *health["catalog_alternatives"]]) if m and m not in reasons]
+    return sorted(order, key=lambda m: model_class(m) != model_class(model)), reasons
 
 
 def default_health(home, model, rows, *, on_refusal=False):
@@ -154,16 +159,19 @@ def _default_health(row, now, model, rows, key, on_refusal=False):
         result["catalog_alternatives"] = [m for m in catalog if m != model and "since" not in history.get(m, {})]
     effective = model
     if accepted:
-        alt = max(accepted, key=lambda m: history[m]["at"])
+        same = [m for m in catalog if m != model and model_class(m) == model_class(model)]
+        alt = max(accepted, key=lambda m: (m in same, history[m]["at"]))
         result["accepted_alternative"] = alt
         if "since" in last:
-            effective = alt
+            # The order of alternatives(): an untried model of the class precedes an accepted one of another class.
+            untried = [m for m in same if m not in history]
+            effective = untried[0] if untried and alt not in same else alt
             result["clear_ref"] = _clear_ref(key, model, last["at"])
     result.update(
         effective_model=effective,
         effective_reason="model_unavailable" if effective != model else "configured_default",
         selection_observed_at=datetime.fromtimestamp(last["at"], UTC).isoformat() if last else None,
-        reprobe_after_s=max(0, int(min(last["at"], history[effective]["at"]) + DEFAULT_REPROBE_S - now))
+        reprobe_after_s=max(0, int(min(last["at"], history.get(effective, last)["at"]) + DEFAULT_REPROBE_S - now))
         if effective != model
         else 0,
     )
@@ -273,7 +281,7 @@ def model_observation(home, model):
     return result
 
 
-def worker_catalog(home, rows):
+def worker_catalog(home, rows, *, default=None):
     """The worker policy and account observations behind model discovery."""
     from . import agent_spec as spec_mod
     from .asb import model_hidden
@@ -281,7 +289,10 @@ def worker_catalog(home, rows):
     from .dots_workers import dot_window, worker_default, worker_efforts
     from .model_aliases import project_aliases
 
-    health = default_health(home, spec_mod.DEFAULT_MODEL, rows)
+    health = default_health(home, default or spec_mod.DEFAULT_MODEL, rows)
+    if default:
+        # The operator named this model, so a refusal never selects another one.
+        health.update(effective_model=default, effective_reason="configured_default", reprobe_after_s=0)
     refused = refused_models(home)
     rows = base_rows(rows)
     rows, patterns = project_aliases(home, [r for r in rows if not model_hidden(r)])

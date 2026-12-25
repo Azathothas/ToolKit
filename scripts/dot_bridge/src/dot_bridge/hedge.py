@@ -15,7 +15,14 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from .analytics import AnalyticsLedger, _digest, _ensure_private_dir, client_family, current_client
+from .analytics import (
+    AnalyticsLedger,
+    _digest,
+    _ensure_private_dir,
+    client_family,
+    current_client,
+    current_conversation,
+)
 from .asb import TERMINAL_TURN_STATES
 from .errors import BridgeError
 from .fileio import atomic_write_text
@@ -236,7 +243,9 @@ def prepare(
     primary = _Branch(ex, started, reason, attempt_id)
     race = _Race(primary, ledger, profile, member, pool, seconds if enabled else 0, deadline, disconnected)
     race.origin = dict(
-        client=client_family(client) if client is not None else current_client(), client_home=client_home
+        client=client_family(client) if client is not None else current_client(),
+        client_home=client_home,
+        conv=current_conversation(),
     )
     return race
 

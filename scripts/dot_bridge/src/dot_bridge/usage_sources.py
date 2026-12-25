@@ -47,6 +47,7 @@ CLAUDE_PARSER_VERSION = 5
 CODEX_INDEX_FILENAME = "usage-index.json"
 CLAUDE_INDEX_FILENAME = "usage-index-claude.json"
 HASH_NAMESPACE = b"dot_bridge.usage.v1\x00"
+CONVERSATION = "conversation:"
 UNKNOWN_MODEL = "unknown"
 DECOMPRESS_TIMEOUT_SECONDS = 120
 _ROLLOUT_TYPES = (b'"token_usage_record"', b'"token_count"', b'"turn_context"', b'"session_meta"', b'"error"')
@@ -90,6 +91,15 @@ def ledger_credit(route, event):
 def credit_pool(rec):
     """Keep unmatched gateway estimates out of the evidence-only pool view."""
     return rec.ledger_payer or ledger_credit(rec.route, {})
+
+
+def conversation_key(row: dict[str, Any]) -> str:
+    """The session key of a gateway conversation, for rows that no local session explains.
+
+    The Messages route has none: its worker conversation is not the client's own session.
+    """
+    conv = row.get("conv")
+    return CONVERSATION + conv if isinstance(conv, str) and conv and row.get("surface") != "messages" else ""
 
 
 def hash_id(value: Any) -> str:
@@ -760,7 +770,7 @@ def historical_peaks(home, rows):
 def bridge_record(rec, profile, peaks=None):
     plane = str(rec.get("plane") or "unknown")
     tkey = hash_id(rec.get("turn_id"))
-    skey = hash_id(rec.get("thread_id"))
+    skey = conversation_key(rec) or hash_id(rec.get("thread_id"))
     raw_in = _int(rec.get("input_tokens"))
     cached = 0 if rec.get("estimated_tokens") else min(_int(rec.get("cached_input_tokens")), raw_in)
     cw = min(_int(rec.get("cache_write_tokens")), max(0, raw_in - cached))

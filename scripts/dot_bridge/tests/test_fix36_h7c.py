@@ -23,7 +23,7 @@ from dot_bridge import dot_limits, model_health
 @pytest.mark.parametrize("when", ["queued", "attached"])
 def test_late_refusal(dispatcher, tmp_path, monkeypatch, replacement, when):
     d, bundle, home = refused(dispatcher, tmp_path)
-    other = "gpt-6.2-astra"
+    other = "gpt-6.2-terra"
     if replacement:
         bundle.backend.get_wham_models = Mock(return_value={"models": [*CATALOG, dict(CATALOG[0], slug=other)]})
     bundle.asb.script = respond("ok")

@@ -3944,12 +3944,13 @@ class AsbTurnDriver:
                 self.deadline = min(self.deadline, turn_end) if self.deadline is not None else turn_end
                 if startup.staging_s:
                     # The uploader shortens both provisional limits at marker publication.
-                    busy_limit = self.turn_timeout_s
+                    # The upload can end while a second submission resets the shared startup record.
+                    busy_limit, admitted_at = self.turn_timeout_s, startup.admitted_at
                     self.turn_timeout_s += startup.staging_s
 
                     def inputs_ready(ready_at):
                         self.deadline = min(self.deadline, ready_at + startup.turn_timeout_s)
-                        self.turn_timeout_s = busy_limit + (ready_at - startup.admitted_at)
+                        self.turn_timeout_s = busy_limit + (ready_at - admitted_at)
 
                     startup.inputs_ready = inputs_ready
         if self._checkpoint:

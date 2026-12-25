@@ -252,6 +252,13 @@ class _ForkReservation:
 _reservation: ContextVar[_ForkReservation | None] = ContextVar("compute_reservation", default=None)
 
 
+# The only step that helps an account whose Dot has never started a worker.
+FIRST_SOURCE = (
+    "This account has no Dot worker to fork: ask your Dot in the Dot app to start one background coding worker "
+    "and to keep its thread open after the first answer, which makes the first source."
+)
+
+
 class WorkerUnavailable(BridgeError):
     """No Dot worker could be created. `details["reasons"]` lists one short reason per attempt."""
 
@@ -3404,7 +3411,13 @@ class WorkerPool:
         except StrategyFailed as exc:
             if exc.code != "inherited_history" or self.fork_seed == "off" or not through_first_turn:
                 raise
+            reasons = exc.reasons
         clean = self._seed_sources(request.model, clean=True)
+        if not clean:
+            # Sources exist, so this is not the account without a first source.
+            raise StrategyFailed(
+                "No source has a usable history.", code="no_source", reasons=[*reasons, "clean_seed_unavailable"]
+            )
         with _gate_wait(self._fork_slot()):
             return self._fork_available(request, clean, strategy, through_first_turn)
 
@@ -4120,18 +4133,19 @@ class WorkerPool:
             return created
         if any(r.endswith(":fork_retry_exhausted") for r in reasons):
             raise BridgeError("Fork retries exhausted.", code="worker_unavailable") from last_error
+        missing = any(r.endswith(":no_source") and not r.startswith("direct_source:") for r in reasons)
         if request.environment.mode == "managed" and worker_startup.get() is not None:
             # WorkerUnavailable invites coordinator fallback. A room cannot supply a managed container.
             reason = (
-                "No fork source was available. Check agent_capabilities(refresh=true) for fork_seed."
-                if any(r.endswith(":no_source") for r in reasons)
+                FIRST_SOURCE + " Check agent_capabilities(refresh=true) for fork_seed."
+                if missing
                 else "Managed worker creation failed. Check agent_result for acquisition and cleanup details."
             )
             failure = BridgeError(reason, code="worker_unavailable")
             failure.retry_after = retry_after
             raise failure from last_error
         # Disabled or unimplemented alternatives may follow a failed network strategy.
-        message = "No worker creation strategy succeeded."
+        message = FIRST_SOURCE if missing else "No worker creation strategy succeeded."
         if retry_after:
             message += f" The bridge starts a new seed worker in {retry_after} seconds. Retry the request then."
         failure = WorkerUnavailable(message, reasons)

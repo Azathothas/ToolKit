@@ -23,6 +23,7 @@ Leave `backend` out, or pass `backend="dots"`. Do not switch to `codex` when a D
 
 On the client, pass `effort` to `agent_spawn` or a single assignment.
 The gateway operator sets the default with `--default-effort` or `DOT_BRIDGE_DEFAULT_EFFORT`. The flag takes priority.
+Set the default Dot worker model with `mcp --default-model` or `DOT_BRIDGE_DEFAULT_MODEL`. The bridge never replaces it.
 
 For delegation, call `agent_capabilities()`. Check enabled backends, models, efforts, context windows and limits.
 Check `status` for pending, stale or partial results. The default catalog is in `models`. Use `refresh=true` for `models_age_s` and the other catalog views.

@@ -47,12 +47,14 @@ from .usage_sources import (
     CLAUDE_PARSER_VERSION,
     CODEX_INDEX_FILENAME,
     CODEX_PARSER_VERSION,
+    CONVERSATION,
     UNKNOWN_MODEL,
     CodexHome,
     ScanStats,
     UsageIndex,
     UsageRecord,
     _int,
+    conversation_key,
     credit_pool,
     discover_claude_dirs,
     hash_id,
@@ -346,7 +348,7 @@ def _attempt_usage(records: list[UsageRecord], rows: list[dict[str, Any]], profi
                 0,
                 None,
                 0,
-                hash_id(row.get("thread_id")),
+                conversation_key(row) or hash_id(row.get("thread_id")),
                 "",
                 requests=0,
                 ledger_payer=ledger_credit(row.get("plane"), row),
@@ -778,6 +780,9 @@ class _Views:
             for key, row in zip(ordered, details, strict=True):
                 if key.endswith(":-"):
                     row["label"] = f"No session ({key.split(':', 1)[0]})"
+                    continue
+                if key.startswith("bridge:" + CONVERSATION):
+                    row["label"] = "Conversation " + key.rpartition(":")[2]
                     continue
                 number += 1
                 started = _parse_ts(self.details[key][0].first_ts or "")
@@ -1496,6 +1501,7 @@ def collect(
                     cross_count += 1
                     cross_tokens += rec.total
         inferred_count = inferred_tokens = 0
+        joined = set()
         conflicts = {key for key, n in claims.items() if n != 1 or len(rollouts[key]) != 1}
         for key in conflicts:
             for match in rollouts[key]:
@@ -1504,6 +1510,8 @@ def collect(
             key = cross.get(index, inferred.get(index, key))
             if key in rollouts and key not in conflicts:
                 match = rollouts[key][0]
+                if _in_window(rec.ts, since, until):
+                    joined.add(rec.event.get("conv"))
                 # Price the ledger counters as a unit, retaining rollout attribution.
                 original = records[match]
                 if index in inferred and _in_window(rec.ts, since, until):
@@ -1550,6 +1558,10 @@ def collect(
             records.append(rec)
             rows += 1
             estimated += int(rec.estimated)
+        for rec in chain(records, unmetered):
+            # The local session already stands for this conversation. Never list it a second time.
+            if rec.source == "bridge" and rec.session_key.startswith(CONVERSATION) and rec.event["conv"] in joined:
+                rec.session_key = ""
         if conflicts:
             warnings.append(f"Kept {len(conflicts)} ambiguous rollout matches separate.")
         terminal_conflicts = sum(scope["conflicting_terminals"] for scope in scopes)

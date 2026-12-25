@@ -751,7 +751,7 @@ WINDOW_RULE = (
 )
 EFFORT_RULE = (
     f"Check `defaults.model_status` for `{DEFAULT_MODEL}`. "
-    "After refusal, omitted models can use the latest accepted alternative. "
+    "After refusal, omitted models use the next model of its class. A named model stays. "
     "Explicit effort precedes `--default-effort`, then `DOT_BRIDGE_DEFAULT_EFFORT`, then `catalog_effort_hint`. "
     "Fresh `post-install` leaves effort unpinned but upgrades can keep pins. "
     "By default, `setup-profile` and remote setup pin `xhigh`. "

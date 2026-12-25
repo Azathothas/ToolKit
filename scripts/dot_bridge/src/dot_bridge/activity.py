@@ -199,6 +199,8 @@ class Steering:
         self.lock = threading.Lock()
         self.handle = None
         self.boundary = threading.Event()
+        # A steer reached the service, or may have. A second submission of the prompt would lose it.
+        self.delivered = False
 
     def bind(self, handle):
         with self.lock:
@@ -213,6 +215,7 @@ class Steering:
                 return "ended"
             session = handle.session
             fields = {}
+            delivered, self.delivered = self.delivered, True
             try:
                 epoch = handle._driver.instruction_epoch
                 fields = session._turn_fields()
@@ -230,6 +233,7 @@ class Steering:
                 _check_receipt(reply, message_id, session.thread_id)
                 admission = ADMISSION_OUTCOMES.get(str(reply.get("admissionOutcome")))
                 if admission == "refused":
+                    self.delivered = delivered
                     return "refused"
                 if admission == "steered" and _scope_id("turn", reply) == handle.turn_id and handle.turn_id:
                     if "developer_instructions" in fields:
@@ -237,6 +241,7 @@ class Steering:
                     return "steered"
             except Exception as exc:
                 if getattr(exc, "code", None) in ("rpc_unavailable", "admission_refused", "admission_rejected"):
+                    self.delivered = delivered
                     return "refused"
                 # A lost response may follow admission. Never replay on uncertainty.
             if "developer_instructions" in fields:

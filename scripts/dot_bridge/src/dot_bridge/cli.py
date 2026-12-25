@@ -64,6 +64,7 @@ from .install_mcp import (
     install_mcp_for_targets,
     install_provider_for_targets,
     validate_worker_effort,
+    validate_worker_model,
 )
 from .mcp_stdio import McpDispatcher, run_stdio_server
 from .profiles import ProfileContext, discover_profiles, resolve_profile
@@ -1037,6 +1038,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         help="Keep an existing Claude tool set by default. New entries use agents.",
     )
     p_imcp.add_argument("--default-effort", help="Default reasoning effort for workers started with agent_spawn.")
+    p_imcp.add_argument("--default-model", help="Default Dot worker model for agent_spawn.")
     p_imcp.add_argument(
         "--required",
         action=argparse.BooleanOptionalAction,
@@ -1225,6 +1227,9 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     p_mcp = _add("mcp", "Run the stdio MCP server.")
     p_mcp.add_argument("--tool-set", choices=("agents", "full"), default="agents")
     p_mcp.add_argument("--default-effort", help="Worker effort when omitted (DOT_BRIDGE_DEFAULT_EFFORT, then catalog).")
+    p_mcp.add_argument(
+        "--default-model", help="Dot worker model when omitted (DOT_BRIDGE_DEFAULT_MODEL, then built-in)."
+    )
     p_mcp.add_argument(
         "--fork-seed",
         choices=("auto", "room", "prewarm", "off"),
@@ -2068,7 +2073,9 @@ def _run_doctor(args: argparse.Namespace, pctx: ProfileContext) -> dict[str, Any
             advisories.append("ASB or room wire drift seen. See worker_plane.drift.")
     discovery = source_discovery(pctx.codex_home, checks.get("worker_plane"))
     checks["worker_source_discovery"] = discovery
-    if discovery["severity"] == "warning" and discovery["source"] == "cache":
+    if discovery["state"] == "empty":
+        advisories.append(discovery["next_step"])
+    elif discovery["severity"] == "warning" and discovery["source"] == "cache":
         advisories.append(f"Dot worker source cache is {discovery['state']}. Run doctor --live to check discovery.")
     from .env_access import doctor_cleanup
     from .tailnet_worker import TailnetConfig
@@ -2332,6 +2339,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command in ("install-mcp", "setup-profile", "mcp") and args.default_effort is not None:
             args.default_effort = validate_worker_effort(args.default_effort)
+        if args.command in ("install-mcp", "mcp") and args.default_model is not None:
+            args.default_model = validate_worker_model(args.default_model)
         if args.command in ("analytics", "stats") and args.as_json and args.table:
             raise ValidationError("--table conflicts with --json. Omit --table for JSON output.")
         if args.command == "serve":
@@ -2480,6 +2489,7 @@ def main(argv: list[str] | None = None) -> int:
                     args.uninstall,
                     args.dry_run,
                     default_effort=args.default_effort,
+                    default_model=args.default_model,
                     claude_cli=args.claude_cli,
                 )
                 if args.target == "claude-code" and not args.uninstall:
@@ -2502,6 +2512,7 @@ def main(argv: list[str] | None = None) -> int:
                 required=args.required,
                 tool_set=args.tool_set or "agents",
                 default_effort=args.default_effort,
+                default_model=args.default_model,
                 codex_home=explicit_home,
                 profile_name=args.profile,
                 all_profiles=args.all_profiles,
@@ -2890,6 +2901,7 @@ def main(argv: list[str] | None = None) -> int:
                 allow_codex_credits=args.allow_codex_credits,
                 result_root=Path(args.result_root) if args.result_root else Path.cwd(),
                 default_effort=args.default_effort,
+                default_model=args.default_model,
                 fork_seed=args.fork_seed,
             )
             return run_stdio_server(dispatcher)

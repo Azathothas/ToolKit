@@ -151,6 +151,11 @@ ENVIRONMENT = {
         "Worker default after --default-effort and before the catalog. Use a supported Dot worker effort.",
         False,
     ),
+    "DOT_BRIDGE_DEFAULT_MODEL": Environment(
+        "agents",
+        "Dot worker model after --default-model and before the built-in default. A named model is never replaced.",
+        False,
+    ),
     "DOT_BRIDGE_ENV_SYNC_FAILED": Environment(
         "dot_bridge.ps1, dot_bridge, dot_bridge.cmd",
         "Internal saved and restored sentinel. Launchers set it on sync failure",
