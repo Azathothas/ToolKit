@@ -12,12 +12,11 @@ from types import SimpleNamespace
 
 import pytest
 
+if not sys.platform.startswith("linux") or not Path("/usr/sbin/sshd").is_file():
+    pytest.skip("Needs Linux with an OpenSSH server", allow_module_level=True)
+
 from dot_bridge import compute_share, share_door, share_folder
 
-pytestmark = pytest.mark.skipif(
-    not sys.platform.startswith("linux") or not Path(share_door.SSHD).is_file(),
-    reason="Needs Linux with an OpenSSH server",
-)
 PYTHON = "/usr/bin/python3"  # as on a machine
 A, B = "a" * 16, "b" * 16
 
