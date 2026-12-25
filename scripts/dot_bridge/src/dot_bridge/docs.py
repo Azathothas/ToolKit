@@ -420,7 +420,9 @@ def cli_text(spec, owner=None):
         if key == "delegate":
             out.append(
                 "Use `dot_delegate_list` for `wait=false` room jobs. Server exit or history pruning removes them. "
-                "Only saved background subagent jobs survive a restart.\n\n"
+                "Only saved background subagent jobs survive a restart. "
+                "If such a job still shows `remote_archive=unconfirmed`, the next server retries the archive for a day. "
+                "`cleanup_retry_at` shows the next attempt.\n\n"
                 "The CLI window minimum applies to `delegate`. "
                 f"Dot workers need at least {agent_spec.DOTS_CONTEXT_WINDOW_MIN} tokens in `agent_spawn`.\n\n"
                 "Use `dot_bridge delegate list`, `dot_bridge delegate "
@@ -626,7 +628,7 @@ def worker_help(name):
             "With `discard_unread=true` it stops local observation.\n\n"
             "A close that stays `cleanup_pending` is retried in the background. `agent_list` shows `cleanup_age_s`. "
             "After one day without proof the bridge ends the record, frees the name and reports the last known state. "
-            "It keeps a record that holds an unread answer.\n\n"
+            "It keeps a record that holds an unread answer. One closing member of a batch follows the same rules.\n\n"
             "After close, `agent_list.fork_cleanup` shows direct fork checks. "
             "They stop after one hour or four attempts. "
             "The bridge archives only with a creation receipt. A source and timestamp alone leave "

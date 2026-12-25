@@ -979,6 +979,8 @@ class DelegationRecord:
 HEARTBEAT_SECONDS = 30
 # Waits between background retries of a failed archive or result write. The last one ends the retries.
 SETTLE_RETRY_S = (30, 120, 600, 1800, 3600)
+# The archive of an exited owner is retried on the same waits, at least that often and until this age.
+SETTLE_GIVE_UP_S = 86400
 UNSAVED_RESULT = "Result checkpoint failed. Collect this result before disconnect."
 OWNER_GRACE_SECONDS = 60
 
@@ -1028,7 +1030,18 @@ class DelegationManager:
         self._wait_queue: collections.deque[str] = collections.deque()
         self._records: dict[str, DelegationRecord] = {}
         self._by_key: dict[tuple[str, str], str] = {}
-        self.results_root: Path | None = None
+        self._results_root: Path | None = None
+        self._sweeping = False
+
+    @property
+    def results_root(self) -> Path | None:
+        return self._results_root
+
+    @results_root.setter
+    def results_root(self, root: Path | None) -> None:
+        changed, self._results_root = root != self._results_root, root
+        if changed:
+            self._settle_saved()
 
     @staticmethod
     def _owns_checkpoint(path, rec):
@@ -1088,8 +1101,55 @@ class DelegationManager:
             pass
         raise DelegationError("Unreadable delegation result. Keep the checkpoint.", code="invalid_registry")
 
+    def _settle_saved(self) -> None:
+        """Retry pending archives of exited owners in the background until none is left."""
+        root = self._results_root
+        with self._lock:
+            if self._sweeping or root is None or not root.is_dir():
+                return
+            self._sweeping = True
+
+        def sweep():
+            try:
+                while (waits := self._settle_pass(root)) and self._results_root == root:
+                    time.sleep(max(0.05, min(waits)))
+            finally:
+                self._sweeping = False
+
+        threading.Thread(target=sweep, name="dot-bridge-archive-retry", daemon=True).start()
+
+    def _settle_pass(self, root) -> list[float]:
+        """Settle what is due. Returns the waits until the next attempts."""
+        waits = []
+        for path in root.glob("dlg_*.json"):
+            try:
+                wait = self._archive_wait(self._saved(path.stem))
+                if wait == 0:
+                    wait = self._archive_wait(self._recover_archive(path.stem))
+            except Exception as exc:  # noqa: BLE001 - one unreadable record must not stop the others
+                log.warning("Saved delegation not settled (%s).", type(exc).__name__)
+                continue
+            if wait is not None:
+                # Zero is a claim that this process may not take. Look again later.
+                waits.append(wait or SETTLE_RETRY_S[-1])
+        return waits
+
+    @staticmethod
+    def _archive_wait(result) -> float | None:
+        """Seconds until the next archive attempt of a finished delegation, or None without a pending one."""
+        if (
+            not result.get("finished_at")
+            or result.get("mode") != "subagent"
+            or not result.get("thread_id")
+            or result.get("remote_archive") != "unconfirmed"
+            or result.get("cleanup_final")
+        ):
+            return None
+        retry = result.get("cleanup_retry_at")
+        return max(0.0, dt.datetime.fromisoformat(retry).timestamp() - time.time()) if retry else 0.0
+
     def _recover_archive(self, worker_id):
-        """Recheck the stale snapshot and persist the archive claim before sending the RPC."""
+        """Archive the thread of an exited owner. Save the claim and the next retry before sending the RPC."""
         from .container_lock import _pid_alive
         from .sessions import _atomic_write_json
 
@@ -1097,9 +1157,12 @@ class DelegationManager:
         lock = FileLock(self.results_root / "results.lock", timeout=5)
         with lock:
             result = self._saved(worker_id)
-            if (
+            finished = result.get("finished_at")
+            if finished:
+                if self._archive_wait(result) != 0:
+                    return result
+            elif (
                 result.get("error_code") != "owner_heartbeat_lost"
-                or result.get("finished_at")
                 or result.get("mode") != "subagent"
                 or not result.get("thread_id")
             ):
@@ -1110,28 +1173,48 @@ class DelegationManager:
             if type(pid) is not int or pid < 0 or (pid and _pid_alive(pid)):
                 return result
             generation = data["generation"]
-            claimed = result.get("remote_archive")
-            result.update(
-                finished_at=dt.datetime.now(dt.UTC).isoformat(),
-                remote_archive="confirmed" if claimed == "confirmed" else "unconfirmed",
-            )
+            now = dt.datetime.now(dt.UTC)
+            if not finished:
+                result["finished_at"] = now.isoformat()
+            if confirmed := result.get("remote_archive") == "confirmed":
+                result.pop("cleanup_retry_at", None)
+            else:
+                # The planned retry keeps other processes away while this one sends the archive.
+                attempt = data.get("archive_attempts", 0)
+                delay = dt.timedelta(seconds=SETTLE_RETRY_S[min(attempt, len(SETTLE_RETRY_S) - 1)])
+                age = (now - dt.datetime.fromisoformat(result["finished_at"])).total_seconds()
+                data["archive_attempts"] = attempt + 1
+                result.update(remote_archive="unconfirmed", cleanup_retry_at=(now + delay).isoformat())
+                last = attempt + 1 >= len(SETTLE_RETRY_S) and age >= SETTLE_GIVE_UP_S
             data["result"] = result
             _atomic_write_json(path, data)
             path.with_suffix(".cancel").unlink(missing_ok=True)
-        if not claimed and archive_after_turn(self.asb, result["thread_id"]):
+        if confirmed:
+            return result
+        if archived := archive_after_turn(self.asb, result["thread_id"]):
+            result["remote_archive"] = "confirmed"
+        elif last:
+            result["cleanup_final"] = True
+        if archived or last:
+            result.pop("cleanup_retry_at")
             with lock:
                 if path.exists():
                     current = json.loads(path.read_text(encoding="utf8"))
                     if current["generation"] == generation:
-                        current["result"]["remote_archive"] = "confirmed"
+                        current["result"] = result
                         _atomic_write_json(path, current)
-                result["remote_archive"] = "confirmed"
         return result
 
     def _saved_status(self, worker_id):
         result = self._saved(worker_id)
         if result.get("error_code") == "owner_heartbeat_lost" and not result.get("finished_at"):
             return self._recover_archive(worker_id)
+        try:
+            if self._archive_wait(result) == 0:
+                return self._recover_archive(worker_id)
+        except (BridgeError, OSError, ValueError, KeyError, TypeError) as exc:
+            # The result is final. Only its archive is still open.
+            log.warning("Saved delegation not settled (%s).", type(exc).__name__)
         return result
 
     def request_stop(self, worker_id):
@@ -1148,6 +1231,7 @@ class DelegationManager:
         return record
 
     def recent(self):
+        self._settle_saved()
         with self._lock:
             records = {k: v.to_dict() for k, v in self._records.items() if v.background or v.durable}
         if self.results_root:
