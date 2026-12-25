@@ -2,7 +2,7 @@
 name: dot-bridge
 description: "Run, follow up, recover or close Dot workers or opt-in Codex workers over stdio or HTTP. Check credits, assignments, file results and route evidence."
 ---
-<!-- bridge-sha256: PinnedSha256=715110fd5e2e7e2d37f831426a1fc2018600e14711ec5d44808c0c49c4ca3bdc -->
+<!-- bridge-sha256: PinnedSha256=cc77182fdd4a1ac98f43f6e9ccde98d1f8b41f2ec823c0f345d550e2d9efd4c3 -->
 
 # dot-bridge
 
@@ -64,7 +64,7 @@ Both backends share the same result shape, error codes and paging. Only Dot supp
 
 HTTP limits workspace reads to `--allowed-file-root`. Dot routes cannot confirm Fast. HTTP rejects nondefault tiers with 400 `unsupported_service_tier`.
 
-Check `defaults.model_status` for `gpt-6.3-astra`. After refusal, omitted models use the next model of its class. A named model stays. Explicit effort precedes `--default-effort`, then `DOT_BRIDGE_DEFAULT_EFFORT`, then `catalog_effort_hint`. Fresh `post-install` leaves effort unpinned but upgrades can keep pins. By default, `setup-profile` and remote setup pin `xhigh`. Fallback effort is `medium` when supported, otherwise the first supported effort.
+Check `defaults.model_status` for `gpt-6.3-astra`. After refusal, only omitted models use the next of its class. Explicit effort precedes `--default-effort`, then `DOT_BRIDGE_DEFAULT_EFFORT`, then `catalog_effort_hint`. Fresh `post-install` leaves effort unpinned but upgrades can keep pins. By default, `setup-profile` and remote setup pin `xhigh`. Fallback effort is `medium` when supported, otherwise the first supported effort.
 
 Dot `context_window` choices
 
@@ -508,7 +508,7 @@ Check `status` on short receipts. Detailed failures give `error_code`. Refusals 
 ## Version
 
 <!-- agent_spec:begin stamp -->
-Tool spec `4798ff4d1e42`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
+Tool spec `dbd6499a6508`. `agent_list` and `agent_capabilities` report the running server's `server_version` (`<version>+<spec>`). Compare this stamp with the suffix. The server checks only its checkout copy for the advisory. After a server change, reconnect the MCP server. Refresh the client with `dot_bridge install-skill --target codex --force` or `dot_bridge install-skill --target claude-code --force`. For remote Codex, run `dot_bridge remote-mcp HOST --prepare` on the gateway host and repeat the transfer and install steps.
 <!-- agent_spec:end stamp -->
 
 By default, `agent_wait` includes answer pages, which can consume thousands of characters of context. Pass `include_text=false` for a short preview and read the answer with `agent_result`. If a receipt lists `files_incomplete`, use `allow_partial=true` with `extract_files` to recover files that open and close cleanly at the top level. Content inside a malformed or incomplete block is skipped. Execute `repair_call` to request the rest.

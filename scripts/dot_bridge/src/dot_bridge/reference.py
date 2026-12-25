@@ -165,9 +165,11 @@ During streaming, check the error event. Codex quota refusals use `insufficient_
 The gateway holds a streaming request while the limit lasts. Protocol events keep the client connected.
 When a check is due, the gateway sends one small test turn for all waiting requests. This turn can spend Dot credits.
 After the limit ends, the waiting requests continue in order, one per second.
+
 Set `--limit-wait SECONDS` on `serve`, `gateway start` or `gateway configure --port PORT`. The default is 4500.
 Zero gives the refusal at once. A named reset after the end of the wait also gives the refusal at once.
 Requests without streaming and forced requests do not wait. A started turn that runs its own tools does not wait.
+
 After the wait, a Responses stream ends with `response.failed`. Its code is `invalid_prompt`, so the client stops.
 Check `reason` in that error for `dot_worker_limit`, and `retry_after` for the next check.
 Check `limit_wait` in `gateway status` for `waiting`, `since` and `next_try`.

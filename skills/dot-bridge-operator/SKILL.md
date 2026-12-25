@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=29c493bcb8aba04aa8611db7855db964e8e5249d5aa55a099a75b9e7059e0e6f -->
+<!-- bridge-sha256: PinnedSha256=e8a98f3a7569899dbfaaaf0f28cffd32208fab89551c1cc420b438ab9aefbfb4 -->
 
 # dot-bridge-operator
 
@@ -179,9 +179,11 @@ During streaming, check the error event. Codex quota refusals use `insufficient_
 The gateway holds a streaming request while the limit lasts. Protocol events keep the client connected.
 When a check is due, the gateway sends one small test turn for all waiting requests. This turn can spend Dot credits.
 After the limit ends, the waiting requests continue in order, one per second.
+
 Set `--limit-wait SECONDS` on `serve`, `gateway start` or `gateway configure --port PORT`. The default is 4500.
 Zero gives the refusal at once. A named reset after the end of the wait also gives the refusal at once.
 Requests without streaming and forced requests do not wait. A started turn that runs its own tools does not wait.
+
 After the wait, a Responses stream ends with `response.failed`. Its code is `invalid_prompt`, so the client stops.
 Check `reason` in that error for `dot_worker_limit`, and `retry_after` for the next check.
 Check `limit_wait` in `gateway status` for `waiting`, `since` and `next_try`.
