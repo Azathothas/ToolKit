@@ -20,7 +20,7 @@ from test_compute_draft import HANDLE, lease  # noqa: F401
 from test_compute_lifecycle import collection, zip_bytes
 from test_compute_routes import admitted_row
 
-from dot_bridge import asb, compute_portal, env_access, owned_compute
+from dot_bridge import asb, compute_portal, compute_repeat, env_access, owned_compute
 from dot_bridge import compute_admission as admission
 from dot_bridge import compute_checkpoint as checkpoint
 from dot_bridge import compute_draft as draft
@@ -34,7 +34,10 @@ from dot_bridge.errors import AuthError, BackendError, BridgeError, CloudEnvExpi
 
 @pytest.fixture(autouse=True)
 def single_attempts(monkeypatch):
-    """Each case observes one failure. The bounded repetitions have their own tests in test_lease_repair.py."""
+    """Each case observes one failure. The bounded repetitions have their own tests in test_lease_repair.py and
+    test_steady_start.py."""
+    monkeypatch.setattr(compute_repeat, "WAITS", ())
+    monkeypatch.setattr(admission, "ADMIT_WAITS", ())
     monkeypatch.setattr(session, "PORTAL_RETRY_SECONDS", 0)
     monkeypatch.setattr(admission, "R1_TRIES", 1)
 

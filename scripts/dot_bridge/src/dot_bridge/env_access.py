@@ -41,6 +41,7 @@ from filelock import FileLock, Timeout
 from .analytics import _ensure_private_dir
 from .cloud_env import PHASE_STOPPED, EnvService, computer_environment, managed_cwd
 from .compute_record import LeaseRow, WorkLock, clock_text, holder, reconcile
+from .compute_repeat import momentary, steady
 from .container_lock import ContainerLock, compute_root, draft_mutex, workspace_root
 from .errors import AsbRpcError, BridgeError, CloudEnvBusyError, ValidationError
 from .fileio import atomic_replace
@@ -973,14 +974,13 @@ _HANDLE = re.compile(r"env-[0-9a-f]{32}")
 
 
 def _computer_inventory(backend):
+    from .compute_errors import InventoryReadError
+
+    incomplete = "Incomplete computer inventory. Check connected computers before retrying."
     try:
         listed = backend.list_computers(include_cloud=True)
     except Exception as exc:
-        from .compute_errors import InventoryReadError
-
-        raise InventoryReadError(
-            "Incomplete computer inventory. Check connected computers before retrying.", code="environment_unverified"
-        ) from exc
+        raise InventoryReadError(incomplete) from exc
     keys = [k for k in ("items", "computers") if isinstance(listed, dict) and k in listed]
     if (
         len(keys) != 1
@@ -990,9 +990,7 @@ def _computer_inventory(backend):
             listed.get(k) for k in ("next_cursor", "nextCursor", "next", "error", "next_page_token", "nextPageToken")
         )
     ):
-        raise BridgeError(
-            "Incomplete computer inventory. Check connected computers before retrying.", code="environment_unverified"
-        )
+        raise InventoryReadError(incomplete)
     return [row for row in listed[keys[0]] if not _unprovisioned_cloud(listed, row)]
 
 
@@ -1334,6 +1332,13 @@ def free_ended(manager, config):
             pass
 
 
+def undone(exc):
+    """The service never got this request, or turned it away before it made anything."""
+    from .asb import rejected_before_commit
+
+    return momentary(exc) and rejected_before_commit(exc)
+
+
 class Environments:
     """Direct EnvironmentService leases. Never acquire a worker or submit a model turn."""
 
@@ -1512,7 +1517,7 @@ class Environments:
 
                 compute = row["compute"]
                 check_dispatch(self, compute["generation"], row)
-                cfg = service.read(row["environment_config_id"])
+                cfg = steady("Reading the configuration", lambda: service.read(row["environment_config_id"]))
                 check_dispatch(self, compute["generation"], row)
                 require(cfg.get("draft") is None, "Compute config has a current draft.")
                 require(
@@ -1526,18 +1531,21 @@ class Environments:
                 row["create_intent"] = True
                 row["create_at"] = time.time()
                 save()
-            if "compute" in row:
-                check_dispatch(self, compute["generation"], row)
+            from .asb import rejected_before_commit
+
+            def create():
+                if "compute" in row:
+                    check_dispatch(self, compute["generation"], row)
+                return service._call("CREATE_ONBOARDING", request, timeout=120)
+
             # The durable reservation pins this configuration throughout creation.
             try:
-                res = service._call(
-                    "CREATE_ONBOARDING",
-                    request,
-                    timeout=120,
-                )
+                if "compute" in row:
+                    # Only a request that made nothing is sent again.
+                    res = steady("The request for a machine", create, safe=undone)
+                else:
+                    res = create()
             except (BridgeError, TimeoutError, ConnectionError) as exc:
-                from .asb import rejected_before_commit
-
                 if not rejected_before_commit(exc) and getattr(exc, "status_code", None) != 409:
                     self._observe_lost_create(service, row, save)
                 raise
@@ -1616,7 +1624,8 @@ class Environments:
         save()
         return attachment
 
-    def _wait(self, env, *, starting, cancel=None):
+    def _wait(self, env, *, starting, cancel=None, patient=False):
+        """`patient`: a fault of the moment does not end the wait, so that it does not cost a new machine."""
         from .cloud_env import PHASE_STOPPED
 
         end = time.monotonic() + (210 if starting else 90)
@@ -1636,13 +1645,12 @@ class Environments:
                 if starting and status["status"] == "connected" and status["phase"] == "running":
                     self.service.info(env)
                     return status
-            except BridgeError as exc:
+            except Exception as exc:
                 from .compute_errors import Outcome, classify_failure
 
-                if classify_failure(exc) != Outcome.TRANSIENT or exc.code not in (
-                    "cloud_env_offline",
-                    "cloud_env_connecting",
-                    "timeout_error",
+                if not (patient and momentary(exc)) and (
+                    classify_failure(exc) != Outcome.TRANSIENT
+                    or getattr(exc, "code", None) not in ("cloud_env_offline", "cloud_env_connecting", "timeout_error")
                 ):
                     raise
             time.sleep(min(2, max(0, end - time.monotonic())))
@@ -1944,8 +1952,8 @@ class Environments:
 
             require(draft and owner is None and not proxy and not transferable, "Invalid compute draft launch.")
             service = ConfigService(self.asb)
-            ident = service.named_id(compute_config)
-            cfg = service.read(ident)
+            ident = steady("Looking for the configuration", lambda: service.named_id(compute_config))
+            cfg = steady("Reading the configuration", lambda: service.read(ident))
             require(cfg.get("name") == compute_config, "Compute configuration name changed.")
             row["compute"] = {
                 "schema": SCHEMA,
@@ -1993,8 +2001,9 @@ class Environments:
                     try:
                         from .compute_admission import authority_check
 
+                        patient = {"patient": True} if "compute" in row else {}
                         with authority_check(self, worker, row) if "compute" in row else nullcontext():
-                            status = self._wait(row["environment_id"], starting=True, cancel=cancel)
+                            status = self._wait(row["environment_id"], starting=True, cancel=cancel, **patient)
                     except CloudEnvBusyError as exc:
                         exc.retry_after = slot.note_refused(exc.retry_after)
                         raise
@@ -2002,7 +2011,9 @@ class Environments:
                         from .compute_draft import access
 
                         with authority_check(self, worker, row):
-                            row["compute"]["portal_host_key"] = access(self, worker, row)
+                            row["compute"]["portal_host_key"] = steady(
+                                "The first check of the machine", lambda: access(self, worker, row)
+                            )
                     if proxy:
                         from .tailnet_worker import install_proxy
 

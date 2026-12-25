@@ -29,6 +29,7 @@ from . import (
     compute_keys,
     compute_lifecycle,
     compute_maintenance,
+    compute_repeat,
     compute_session,
     compute_transport,
 )
@@ -1531,6 +1532,44 @@ def allocation_recovery(manager, name):
     return argv if "--json" in argv else [*argv, "--json"]
 
 
+ADMIT_WAITS = (5, 20)
+
+
+def momentary_pass(member):
+    """Why the pass that just ended is worth another one: every check that failed met a fault of the moment."""
+    checks = member.get("checks", {})
+    failed = [checks[k] for k in core_names(member) if k != "R8" and k in checks and not checks[k].get("ok")]
+    if checks.get("R2") in failed:
+        # The routes say why the login failed. The checks behind it did not run.
+        failed = [r for r in member.get("routes", {}).values() if not r.get("ok") and "error_class" in r]
+    if failed and all(check.get("error_class") == Outcome.TRANSIENT.value for check in failed):
+        return failed[0].get("detail") or failed[0].get("reason")
+    return None
+
+
+def admit_steadily(manager, worker, row):
+    """`admit`, again on the same machine after a fault of the moment, at most len(ADMIT_WAITS) times."""
+    for attempt, pause in enumerate((*ADMIT_WAITS, None), 2):
+        try:
+            checked = admit(manager, worker, row)
+            why = momentary_pass(row["compute"]) if checked and row["compute"].get("admission") != "admitted" else None
+            if why is None or pause is None:
+                return checked
+        except FAILURES as exc:
+            if pause is None or not compute_repeat.momentary(exc):
+                if attempt > 2:
+                    exc.compute_tries = attempt - 1
+                raise
+            why = compute_repeat.cause_text(exc)
+        end_certification(manager, worker)
+        total = len(ADMIT_WAITS) + 1
+        compute_repeat.tell(f"The checks stopped ({why}). Trying again in {pause} s ({attempt} of {total})")
+        time.sleep(pause)
+        row = manager.record(worker)
+        require(row and row.get("state") == "running", "Compute lease is unavailable.")
+        check_row(manager, worker, row)
+
+
 def fenced(manager, worker):
     out = compute_lifecycle.result(manager.home, worker, state="refused", reason="lease_fenced")
     out.update(ssh_argv=None, attach_argv=None, next_argv=recovery(manager, worker, "lease_fenced"))
@@ -1710,7 +1749,8 @@ def launch(manager, args):
             if kept is not None:
                 request["keep"] = kept
             say("allocating the machine")
-            allocation = manager.start(draft=True, compute_config=name, compute_request=request)
+            with compute_repeat.telling(say):
+                allocation = manager.start(draft=True, compute_config=name, compute_request=request)
             worker = allocation["worker"]
             if alias is not None:
                 publish_names(manager)
@@ -1743,7 +1783,8 @@ def launch(manager, args):
             if row["compute"].get("replaced"):
                 raise replaced_error(row["compute"])
             timer = spawn(manager.home)
-            checked = admit(manager, worker, row)
+            with compute_repeat.telling(say):
+                checked = admit_steadily(manager, worker, row)
             before = manager.record(worker)
         if checked:
             say("checks passed; waiting for the first visit of the lease timer")
@@ -1770,6 +1811,8 @@ def launch(manager, args):
             ssh_argv=None,
             attach_argv=None,
         )
+        if tries := getattr(exc, "compute_tries", None):
+            out["detail"] = f"{(out['detail'] or reason).rstrip('.')}. Tried {tries} times."
         if isinstance(exc, LeaseRowChanged):
             out.update(
                 error_class=Outcome.TRANSIENT.value,
