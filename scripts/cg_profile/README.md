@@ -161,7 +161,7 @@ cg_profile run demo -- codex --version
 cg_profile env demo
 ```
 
-`login` starts Codex CLI with a temporary home and opens the sign-in page in Edge, Chrome or Brave. The window has its own data folder, `.login-browser` in the profile home. Nobody else is signed in there.
+`login` starts Codex CLI with a temporary home and opens the sign-in page in Edge, Chrome or Brave. The window has its own data folder, `.login-browser` in the profile home. Only this profile uses it, and it keeps the sign-in of its member. After a refused member the next `login` empties it.
 
 `-Browser EXE` names another browser of that family. `-DeviceAuth` opens no browser and shows an address and a code. `--device-auth` works too.
 
@@ -178,13 +178,13 @@ Until the new sign-in is complete, all programs of the profile keep the old one.
 | Exit code | State | Meaning |
 | --- | --- | --- |
 | 0 | `ok` | Every sign-in is valid |
-| 3 | `sign_in_again` | The service refused a key, or an expired key cannot be renewed although the network works. Run the command in the message. |
+| 3 | `sign_in_again` | The service named a key as revoked, or an expired key cannot be renewed although the network works. Run the command in the message. |
 | 3 | `never_signed_in` | Only for a profile that you name |
 | 1 | `unknown` | The answer does not tell. The message has the reason. |
 | 5 | `no_network` | The service did not answer. Nothing is known about the sign-in. |
 | 4 | `limit_reached` | The sign-in is valid and the limit for Codex credits is reached |
 
-With several profiles, the first line that applies decides, from top to bottom after `ok`.
+After one profile without an answer, `check` does not ask for the others. With several profiles, the first line that applies decides, from top to bottom after `ok`.
 
 ### Two seats of one workspace
 
@@ -503,7 +503,7 @@ In `doctor`, email mismatches and duplicate `chatgpt_account_id` bindings across
 | `~/.cg_profiles.d/state.json` | disposable last-launched metadata per profile |
 | `~/.cg_profiles.d/launch.log` | launch history, job breakaway notes, and verification warnings |
 | `.login-browser/` in the profile home | browser data of `login`. You can delete it when that browser is closed. |
-| `.login-home-*/` in the profile home | a sign-in that is not complete. `login` removes it at its end, or one hour later. |
+| `.login-home-*/` in the profile home | a sign-in that is not complete. `login` removes it at its end. After a crash the next `login` does. |
 | `~/.cg_profiles.d/icons/chatgpt.ico` | stable shortcut icon copied out of the versioned MSIX package folder |
 
 ## Exit codes

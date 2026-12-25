@@ -122,7 +122,7 @@ $script:BridgeCommand = $env:CG_PROFILE_BRIDGE
 if ($script:BridgeCommand) { Remove-Item Env:CG_PROFILE_BRIDGE -WhatIf:$false }
 # The command of 'run', word for word. pwsh -File refuses '--', so the entry points pass it this way.
 $script:CommandWords = @()
-$script:HasCommand = [bool]$env:CG_PROFILE_RUN
+$script:HasCommand = [bool]$env:CG_PROFILE_RUN -or $PSBoundParameters.ContainsKey('Rest')
 if ($env:CG_PROFILE_RUN) {
     $script:CommandWords = @([Text.Json.JsonSerializer]::Deserialize($env:CG_PROFILE_RUN, [string[]]))
     Remove-Item Env:CG_PROFILE_RUN -WhatIf:$false
@@ -197,11 +197,14 @@ $script:GatewayFlags = [ordered]@{
         workerEnvironment = '--worker-environment'
     }
 $script:ReservedNames = @($script:CommandMap.Keys) + @('all', 'none')
+# Became commands after profiles could have these names. Such a profile goes on working. No new one gets them.
+$script:LaterCommands = @('env', 'login')
 # Exit codes of 'check', the most urgent first.
 $script:CheckExit = [ordered]@{ sign_in_again = 3; never_signed_in = 3; unknown = 1; no_network = 5; limit_reached = 4; ok = 0 }
 $script:SignInSeconds = 900
 $script:SignInBrowserDir = '.login-browser'
 $script:SignInHomePrefix = '.login-home-'
+$script:RefusedMark = 'refused-sign-in'
 $script:SeatNote = 'Two users report that one member of a workspace lost the sign-in while another member was signed in on the same PC. The cause is not known. Nobody has shown that a separate browser window prevents it. Run check after each sign-in.'
 
 # \z, not $: in .NET, $ also matches before a final line feed, so "name`n" passed.
@@ -1112,7 +1115,8 @@ function Test-Config($Cfg) {
         $where = "profiles.$name"
         $isDefault = $name -ieq 'default'
         $problem = Get-NameProblem $name
-        if ($problem) { & $E "${where}: $problem" $name; continue }
+        if ($name -in $script:LaterCommands) { & $W "${where}: '$name' is a command name. Start the profile with 'launch $name', or rename it" $name }
+        elseif ($problem) { & $E "${where}: $problem" $name; continue }
         if ($p -isnot [Collections.IDictionary]) { & $E "${where}: must be an object" $name; continue }
         foreach ($m in @(Test-KeyCase $p $script:ProfileKeys "$where.")) { & $E $m $name }
 
@@ -1138,6 +1142,7 @@ function Test-Config($Cfg) {
             else {
                 foreach ($a in $al) {
                     $problem = Get-NameProblem $a 'alias'
+                    if ($a -in $script:LaterCommands) { & $W "${where}.aliases: '$a' is a command name. Use 'launch $a', or another alias" $name; $problem = $null }
                     if ($problem) { & $E "${where}.aliases: $problem" $name }
                     else { & $claim $a 'alias' }
                 }
@@ -3514,6 +3519,14 @@ function Invoke-CodexSignIn($Cfg, $View, [string]$Codex, [string]$SignInHome, [s
 function Start-SignInBrowser($View, [string]$BrowserExe, [string]$Address) {
     # In the Codex home, so that a move or a purge of the profile takes it along.
     $data = [IO.Path]::Combine($View.EffectiveCodexDir, $script:SignInBrowserDir)
+    if ([IO.File]::Exists([IO.Path]::Combine($data, $script:RefusedMark))) {
+        # The last sign-in was refused, so somebody else is signed in there. The mark goes last, with the folder.
+        try {
+            foreach ($entry in [IO.DirectoryInfo]::new($data).EnumerateFileSystemInfos()) { if ($entry.Name -cne $script:RefusedMark) { Remove-Contained $entry.FullName $data } }
+            Remove-Contained $data $View.EffectiveCodexDir
+        }
+        catch { throw "The browser window of the refused sign-in is still open. Close it and run login again. ($($_.Exception.Message))" }
+    }
     [void][IO.Directory]::CreateDirectory($data)
     $psi = [Diagnostics.ProcessStartInfo]::new($BrowserExe)
     $psi.ArgumentList.Add("--user-data-dir=$data")
@@ -3522,7 +3535,7 @@ function Start-SignInBrowser($View, [string]$BrowserExe, [string]$Address) {
     $psi.UseShellExecute = $false
     $psi.CreateNoWindow = $true
     [Diagnostics.Process]::Start($psi).Dispose()
-    Write-Line "Sign in as the member for '$($View.Name)' in the browser window that opens. It has a data folder of its own and is not signed in as anybody else."
+    Write-Line "Sign in as the member for '$($View.Name)' in the browser window that opens. Only this profile uses its data folder."
 }
 
 # One user in one workspace. Without a user id the address decides.
@@ -3567,19 +3580,22 @@ function Invoke-Login {
     $codexDir = $view.EffectiveCodexDir
     $target = [IO.Path]::Combine($codexDir, 'auth.json')
     [void][IO.Directory]::CreateDirectory($codexDir)
-    # An interrupted sign-in can leave its folder, and a key in it. A folder of the last hour can be in use.
+    # An interrupted sign-in can leave its folder, and a key in it. The name has the process that made it.
     foreach ($left in [IO.DirectoryInfo]::new($codexDir).EnumerateDirectories("$($script:SignInHomePrefix)*")) {
-        if ($left.LastWriteTimeUtc -lt [DateTime]::UtcNow.AddHours(-1)) { Remove-Contained $left.FullName $codexDir }
+        $maker = if ($left.Name -match '-home-(\d+)-') { Get-Process -Id $Matches[1] -ErrorAction SilentlyContinue }
+        if (-not $maker -or $maker.StartTime.ToUniversalTime() -gt $left.CreationTimeUtc) { Remove-Contained $left.FullName $codexDir }
     }
     # Inside the Codex home: the same rights, and the same drive for the one step that replaces the file.
-    $signInHome = [IO.Path]::Combine($codexDir, $script:SignInHomePrefix + [guid]::NewGuid().ToString('N'))
+    $signInHome = [IO.Path]::Combine($codexDir, "$($script:SignInHomePrefix)$PID-$([guid]::NewGuid().ToString('N'))")
     [void][IO.Directory]::CreateDirectory($signInHome)
     try {
         Invoke-CodexSignIn $Cfg $view $codex $signInHome $browserExe
         $new = Get-DetectedAccount ([pscustomobject]@{ EffectiveCodexDir = $signInHome })
         $problem = Get-SignInProblem $Cfg $view (Get-DetectedAccount $view) $new
+        if ($problem -and $browserExe) { [IO.File]::WriteAllText([IO.Path]::Combine($codexDir, $script:SignInBrowserDir, $script:RefusedMark), '') }
         if ($problem) { throw "$problem $(if ([IO.File]::Exists($target)) { 'The old sign-in of this profile is unchanged.' } else { 'Nothing was saved.' })" }
-        Move-FileOver ([IO.Path]::Combine($signInHome, 'auth.json')) $target
+        try { Move-FileOver ([IO.Path]::Combine($signInHome, 'auth.json')) $target }
+        catch { throw "Cannot replace $target, so the old sign-in of this profile is unchanged. Close the program that holds the file, or allow writing, and run login again. ($($_.Exception.Message))" }
     }
     finally {
         try { Invoke-IoRetry { Remove-Contained $signInHome $codexDir } }
@@ -3625,13 +3641,18 @@ function Get-SignInState($View) {
     $reason = Get-ObjectProperty $report 'wham_usage_error'
     $offline = (Get-ObjectProperty $report 'fault_code') -ceq 'upstream_unreachable'
     if (-not $offline -and $reason -ceq 'refresh_failed') {
-        # An expired key is renewed before the service is asked. Only a look at the network tells the two apart.
+        # The key expired, or the service refused a good one without a reason. The network and the key itself tell.
         $look = try { (Invoke-DotBridge ($prefix + @('doctor', '--network', '--json'))).Text | ConvertFrom-Json -ErrorAction Stop } catch { $null }
         $network = if ($look) { Get-ObjectProperty $look 'network' } else { $null }
         $reachable = if ($network) { Get-ObjectProperty $network 'upstream_reachable' } else { $null }
         $offline = $reachable -eq $false
-        if ($reachable) { $state.state = 'sign_in_again' }
-        $state.detail = "The key expired and could not be renewed. Sign in again: $($script:ToolName) login $($View.Name)"
+        $auth = if ($look) { Get-ObjectProperty $look 'auth' } else { $null }
+        $claims = if ($auth) { Get-ObjectProperty $auth 'claims' } else { $null }
+        if ($claims -and (Get-ObjectProperty $claims 'expired') -eq $true) {
+            if ($reachable) { $state.state = 'sign_in_again' }
+            $state.detail = "The key expired and could not be renewed. Sign in again: $($script:ToolName) login $($View.Name)"
+        }
+        else { $state.detail = 'Something refused a key that is still valid, and gave no reason. A proxy can answer like this. Run dot_bridge doctor --live.' }
     }
     if ($offline) { $state.state = 'no_network'; $state.detail = 'The service did not answer. Nothing is known about the sign-in.' }
     elseif (-not $state.detail) { $state.detail = "The service gave no quota ($reason). Run dot_bridge doctor --live." }
@@ -3642,7 +3663,17 @@ function Invoke-Check($Cfg) {
     $named = @(@($script:Tgt) + $script:RestArgs | Where-Object { $_ })
     $views = if ($named.Count) { foreach ($id in $named) { Get-SignInView $Cfg $id } }
     else { Get-AllProfileViews $Cfg | Where-Object { $_.IsDefault -or -not $_.SharesCodexHome } | Where-Object { -not $_.UnmanagedDefault } }
-    $states = @(foreach ($v in $views) { Get-SignInState $v })
+    $silent = $null
+    $states = @(foreach ($v in $views) {
+            if ($silent -and (Test-ProfileSignedIn $v)) {
+                # Every profile has the same service, and an answer that does not come takes long.
+                [ordered]@{ profile = $v.Name; state = 'no_network'; detail = "Not asked, because the service did not answer for '$silent'." }
+                continue
+            }
+            $one = Get-SignInState $v
+            if ($one.state -ceq 'no_network') { $silent = $v.Name }
+            $one
+        })
     # The first state in this order that any profile has. A profile that never had a sign-in counts only by name.
     foreach ($s in $script:CheckExit.Keys) {
         if ($s -ceq 'never_signed_in' -and -not $named.Count) { continue }
@@ -3829,7 +3860,7 @@ function Set-ProfileShortcut {
     Assert-ShortcutScript
     if ($View.Name -ine 'default') {
         $prob = Get-NameProblem $View.Name
-        if ($prob) { throw "Cannot create shortcut: $prob." }
+        if ($prob -and $View.Name -notin $script:LaterCommands) { throw "Cannot create shortcut: $prob." }
     }
     $links = @()
     foreach ($dir in $Dirs) {

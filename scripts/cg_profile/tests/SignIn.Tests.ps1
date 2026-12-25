@@ -209,6 +209,8 @@ exit $(if (Test-Path $code) { [int](Get-Content $code) } else { 0 })
             @{ Json = '{"preflight":{"source":"none"},"wham_usage_error":"backend_error","fault_code":"upstream_unreachable"}'; Code = 0; Exit = 5; State = 'no_network' }
             @{ Json = '{"preflight":{"source":"none"},"wham_usage_error":"forbidden"}'; Code = 0; Exit = 1; State = 'unknown' }
             @{ Json = '{"preflight":{"source":"none"},"wham_usage_error":"refresh_failed"}'; Network = 'false'; Code = 0; Exit = 5; State = 'no_network' }
+            # The same code for a key that is good: a proxy refused it. No new sign-in helps.
+            @{ Json = '{"preflight":{"source":"none"},"wham_usage_error":"refresh_failed"}'; Network = 'true'; Expired = 'false'; Code = 0; Exit = 1; State = 'unknown' }
             @{ Json = '{"preflight":{"source":"none"},"wham_usage_error":"refresh_failed"}'; Network = 'true'; Code = 0; Exit = 3; State = 'sign_in_again' }
             @{ Json = '{"preflight":{"source":"none"},"wham_usage_error":"refresh_failed"}'; Network = 'null'; Code = 0; Exit = 1; State = 'unknown' }
         )
@@ -216,7 +218,7 @@ exit $(if (Test-Path $code) { [int](Get-Content $code) } else { 0 })
         foreach ($s in $states) {
             Set-Content "$($c.One)/quota.json" $s.Json
             Set-Content "$($c.One)/quota.code" $s.Code
-            Set-Content "$($c.One)/doctor.json" "{`"network`":{`"upstream_reachable`":$($s.Network ?? 'null')}}"
+            Set-Content "$($c.One)/doctor.json" "{`"network`":{`"upstream_reachable`":$($s.Network ?? 'null')},`"auth`":{`"claims`":{`"expired`":$($s.Expired ?? 'true')}}}"
             $r = Invoke-Tool $c @('check', '--json')
             $r.Code | Should Be $s.Exit
             $report = $r.Out | ConvertFrom-Json
@@ -233,6 +235,105 @@ exit $(if (Test-Path $code) { [int](Get-Content $code) } else { 0 })
         $r = Invoke-Tool $c @('check')
         $r.Code | Should Be 3
         $r.All | Should Match 'The sign-in of two was revoked. Sign in again: cg_profile login two'
+    }
+
+    It 'asks for no other profile after one without an answer' {
+        $c = New-Case 'silent'
+        foreach ($p in $c.One, $c.Two) {
+            Set-Content "$p/auth.json" (New-SignIn 'anna')
+            Set-Content "$p/quota.json" '{"preflight":{"source":"none"},"wham_usage_error":"backend_error","fault_code":"upstream_unreachable"}'
+        }
+        $r = Invoke-Tool $c @('check', '--json')
+        $r.Code | Should Be 5
+        @(($r.Out | ConvertFrom-Json).profiles | Where-Object state -eq 'no_network').Count | Should Be 2
+        @(Get-Content "$($c.Dir)/bridge.log").Count | Should Be 1
+    }
+
+    It 'starts nothing for an empty command after --' {
+        $c = New-Case 'empty'
+        # The launch is a stand-in, so that no version of the tool can start an app here.
+        Set-Content "$($c.Dir)/unit.ps1" @'
+param([string]$Tool, [string]$Config, [string]$Words, [switch]$Session, [switch]$Bare)
+if ($Words) { $env:CG_PROFILE_RUN = $Words }
+if ($Session) { . $Tool run one -ConfigPath $Config -- $null } else { . $Tool run one -ConfigPath $Config }
+function Invoke-Launch { 'LAUNCHED' }
+function Invoke-Run { 'RAN' }
+try { Invoke-Main } catch { "refused: $($_.Exception.Message)" }
+'@
+        $unit = { param([string[]]$More) (Invoke-Tool $c (@('-Tool', $script:Tool, '-Config', $c.Config) + $More) -File "$($c.Dir)/unit.ps1").Out.Trim() }
+        & $unit @('-Words', '[]') | Should Match 'refused: Name a command after --'
+        & $unit @('-Words', '[""]') | Should Match 'refused: Name a command after --'
+        & $unit @('-Session') | Should Match 'refused: Name a command after --'
+        & $unit @('-Words', '["x"]') | Should Be 'RAN'
+        & $unit @('-Bare') | Should Be 'LAUNCHED'
+    }
+
+    It 'keeps its own lines out of the output of the program' {
+        $c = New-Case 'stdout'
+        Set-NoApp $c
+        $cfg = Get-Content $c.Config -Raw | ConvertFrom-Json -AsHashtable
+        $cfg.profiles.two.email = 'broken'
+        $cfg | ConvertTo-Json -Depth 6 | Set-Content $c.Config
+        $c.Env['CG_PROFILE_RUN'] = ConvertTo-Json -InputObject @($script:Shell, '-NoProfile', '-Command', '"{}"') -Compress
+        $r = Invoke-Tool $c @('run', 'one')
+        $r.Out.Trim() | Should Be '{}'
+        $r.Err | Should Match 'problems in other profiles'
+    }
+
+    It 'empties the browser folder after a refused member' {
+        $c = New-Case 'refused'
+        $data = "$($c.One)/.login-browser"
+        Set-Content "$($c.Dir)/next.json" (New-SignIn 'clara')
+        (Invoke-Login $c).Code | Should Be 1
+        Set-Content "$data/Cookies" 'clara'
+        # The window is still open.
+        $held = [IO.File]::Open("$data/Cookies", 'Open', 'Read', 'None')
+        try { $r = Invoke-Login $c } finally { $held.Dispose() }
+        $r.Code | Should Be 1
+        $r.All | Should Match 'browser window of the refused sign-in is still open'
+        Set-Content "$($c.Dir)/next.json" (New-SignIn 'anna')
+        (Invoke-Login $c).Code | Should Be 0
+        Test-Path "$data/Cookies" | Should Be $false
+        # A sign-in that was right keeps its folder for the next time.
+        Set-Content "$data/Cookies" 'anna'
+        (Invoke-Login $c).Code | Should Be 0
+        Test-Path "$data/Cookies" | Should Be $true
+    }
+
+    It 'says that the old sign-in stays when its file cannot be replaced' {
+        $c = New-Case 'held'
+        Set-Content "$($c.One)/auth.json" (New-SignIn 'anna')
+        Set-Content "$($c.Dir)/next.json" (New-SignIn 'anna' -Mark 'new')
+        $old = (Get-FileHash "$($c.One)/auth.json").Hash
+        $held = [IO.File]::Open("$($c.One)/auth.json", 'Open', 'Read', 'Read')
+        try { $r = Invoke-Login $c } finally { $held.Dispose() }
+        $r.Code | Should Be 1
+        $r.All | Should Match 'the old sign-in of this profile is unchanged'
+        (Get-FileHash "$($c.One)/auth.json").Hash | Should Be $old
+        (Get-Leftover $c).Count | Should Be 0
+    }
+
+    It 'removes what a crashed sign-in left, and not the folder of one that runs' {
+        $c = New-Case 'crash'
+        Set-Content "$($c.Dir)/next.json" (New-SignIn 'anna')
+        $gone = Start-Process $script:Shell '-NoProfile', '-Command', 'exit' -WindowStyle Hidden -PassThru -Wait
+        [void][IO.Directory]::CreateDirectory("$($c.One)/.login-home-$($gone.Id)-aaaa")
+        [void][IO.Directory]::CreateDirectory("$($c.One)/.login-home-$PID-bbbb")
+        (Invoke-Login $c).Code | Should Be 0
+        @(Get-Leftover $c).Name | Should Be ".login-home-$PID-bbbb"
+    }
+
+    It 'goes on with a profile that already has the name of a later command' {
+        $c = New-Case 'names'
+        $cfg = Get-Content $c.Config -Raw | ConvertFrom-Json -AsHashtable
+        $cfg.profiles.login = @{ userDataDir = "$($c.Dir)/profiles/login"; aliases = @('env') }
+        $cfg | ConvertTo-Json -Depth 6 | Set-Content $c.Config
+        $r = Invoke-Tool $c @('validate')
+        $r.Code | Should Be 0
+        $r.All | Should Match "'login' is a command name. Start the profile with 'launch login'"
+        $r = Invoke-Tool $c @('env', 'login', '-Json')
+        $r.Code | Should Be 0
+        (Invoke-Tool $c @('add', 'env')).All | Should Match 'reserved'
     }
 
     It 'runs a program with the variables of the profile and gives its exit code back' {
