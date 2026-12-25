@@ -653,6 +653,33 @@ def test_pool_waits_only_when_all_accounts_are_limited(h, clock, monkeypatch, tm
     assert len([s for s in served if s[1] == "test"]) <= 2
 
 
+def test_signed_out_pool_member_does_not_end_the_wait_of_the_others(h, clock, monkeypatch, tmp_path):
+    from dot_bridge.errors import AuthError
+
+    limited, served = pooled(h, monkeypatch, tmp_path)
+    limited["b"] = True
+    (tmp_path / "a" / "auth.json").unlink()
+    build = h.config["worker_pool_factory"]
+
+    def factory(ctx, bundle):
+        workers = build(ctx, bundle)
+        if ctx.name == "a":
+            workers.acquire = Mock(side_effect=AuthError("signed out"))
+        return workers
+
+    h.config["worker_pool_factory"] = factory
+    h.start()
+    # The pool learns from this answer that the first member is signed out.
+    assert h.post(PATH, CAP["body"], person(1)).status_code == 401
+    with clients(h) as pool:
+        reply = pool.submit(h.post, PATH, CAP["body"], person(2))
+        held(h, reply)
+        limited["b"] = False
+        clock.return_value = START + 620
+        assert completed(reply.result(15))["output_text"] == "DONE"
+    assert [s for s in served if s[1] == "turn"][-1] == ("b", "turn", False) and {s[0] for s in served} == {"b"}
+
+
 @pytest.mark.parametrize("names", ["ab", "a"], ids=["all", "one"])
 def test_pool_member_that_is_limited_during_the_choice(h, clock, monkeypatch, tmp_path, names):
     from dot_bridge.pool import DotPool, PoolError

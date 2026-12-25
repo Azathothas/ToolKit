@@ -93,8 +93,9 @@ class LimitWaits:
 
     def accepts(self, wait):
         """False if waiting cannot help: no verified login, too many, or a named reset after the wait."""
-        states = [dot_limits.member_evidence(home) for home in wait.homes]
-        if self._closed or not states or not all(states) or wait.over():
+        # A member of the pool without a login serves nobody, and it must not end the wait for the others.
+        states = [state for home in wait.homes if (state := dot_limits.member_evidence(home))]
+        if self._closed or not states or wait.over():
             return False
         if len(self._waiting) >= MAX_WAITING:
             return False
