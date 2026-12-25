@@ -281,7 +281,6 @@ def guest_with_files(manager, worker, row):
     from . import compute_guest
     from .compute_admission import FAILURES, unavailable
     from .compute_draft import guest_unreachable
-    from .compute_maintenance import time_for_repair
     from .compute_record import step
 
     member = row["compute"]
@@ -291,7 +290,7 @@ def guest_with_files(manager, worker, row):
         ended = guest_unreachable(exc) and not unavailable(exc)
         admitted = member.get("admission") == "admitted" or member.get("admitted_at")
         startable = admitted and member.get("uml_identity") and not member.get("guest_stopped")
-        if not (ended and startable and time_for_repair()):
+        if not (ended and startable):
             raise
         step("starting the guest to copy its outputs")
         try:

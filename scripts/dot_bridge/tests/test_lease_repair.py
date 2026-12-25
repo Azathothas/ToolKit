@@ -38,7 +38,7 @@ from dot_bridge import compute_lifecycle as lifecycle
 from dot_bridge import compute_maintenance as maintenance
 from dot_bridge import compute_session as session
 from dot_bridge.errors import AsbRpcError, BridgeError, CloudEnvBusyError, ValidationError
-from dot_bridge.upstream import request_deadline
+from dot_bridge.upstream import current_deadline, request_deadline
 
 MARK = "ab" * 16
 
@@ -125,8 +125,6 @@ def test_a_failing_lease_is_visited_less_often_and_says_why(live, monkeypatch): 
 
 
 def test_a_repair_or_copy_has_more_time_than_a_check(monkeypatch):
-    from dot_bridge.upstream import current_deadline, request_deadline
-
     short = time.monotonic() + 5
     with request_deadline(short):
         with maintenance.long_work():
@@ -752,7 +750,7 @@ def test_down_still_tells_another_workspace_from_the_files_of_the_lease(lease): 
 GUEST_OFF = "Guest kit operation failed. FileNotFoundError: supervisor.sock"
 
 
-@pytest.mark.parametrize("case", ["restarted", "router", "stopped by the user", "outage", "gateway", "cannot start"])
+@pytest.mark.parametrize("case", ["restarted", "router", "stopped by the user", "outage", "cannot start"])
 def test_the_final_copy_starts_the_guest_of_a_restarted_container(lease, monkeypatch, case):  # noqa: F811
     m, calls = lease.m, []
     row = admitted_row(lease, guest_options={}, uml_identity={"name": "guest"})
@@ -771,14 +769,90 @@ def test_the_final_copy_starts_the_guest_of_a_restarted_container(lease, monkeyp
         return {"pid": 9, "birth": "2", "port": 2022}
 
     monkeypatch.setattr(compute_guest, "seen", seen)
-    limited = request_deadline(time.monotonic() + 10) if case == "gateway" else nullcontext()
     works = case in ("restarted", "router")
     expected = nullcontext() if works else pytest.raises(httpx.ConnectError if case == "outage" else BridgeError)
-    with limited, expected as failure:
+    with expected as failure:
         compute_checkpoint.check_machine(m, HANDLE, row)
     assert calls == (["ident", "up"] if case in ("restarted", "cannot start") else ["ident"])
     if not works and case != "outage":
         assert failure.value is off  # which bounds the attempts
+
+
+@pytest.mark.parametrize("back", [100, 320, 620])
+@pytest.mark.parametrize("kind", ["plain", "guest"])
+def test_the_timer_copies_a_stopped_lease_beside_the_gateway(lease, monkeypatch, kind, back):  # noqa: F811
+    """The real schedules of both processes on a simulated clock. The copy needs a minute, the gateway has 10 s."""
+    m, start = lease.m, time.time()
+    clock, copied, guest = [start], [], {"on": False}
+    monkeypatch.setattr(time, "time", lambda: clock[0])
+    monkeypatch.setattr(maintenance, "ensure", Mock(return_value="running"))
+    retirable(lease, **RESTARTED)
+    row = m.record(HANDLE)
+    row["compute"]["grant"] = start + 5 * 3600
+    if kind == "guest":
+        row["compute"].update(guest_options={}, uml_identity={"name": "guest"})
+    m._store(HANDLE, row)
+    m.service.status.side_effect = lambda *a, **k: (
+        {"phase": "stopped", "status": "offline"}
+        if clock[0] < start + back
+        else {"phase": "running", "status": "connected"}
+    )
+
+    def seen(manager, worker, sampled, action="ident"):
+        guest["on"] = guest["on"] or action == "up"
+        if not guest["on"]:
+            raise BridgeError(GUEST_OFF, code="environment_unverified")
+        return {"pid": 9, "birth": "2", "port": 2022}
+
+    def copy(manager, worker, row, **options):
+        compute_checkpoint.check_machine(manager, worker, row)
+        if current_deadline() is not None and current_deadline() - time.monotonic() < 60:
+            raise AsbRpcError("The collection takes longer.", status_code=504)
+        copied.append(clock[0] - start)
+        return {"path": "final.zip", "files": 1, "verified_at": clock[0]}
+
+    monkeypatch.setattr(compute_guest, "seen", seen)
+    monkeypatch.setattr(compute_checkpoint, "copy_outputs", copy)
+    assert lifecycle.command(m, "down", HANDLE)[1] == 1
+    visits = maintenance.Visits(lambda: m)
+    gateway = env_access.ManagedRecovery(m, threading.Event())
+    while not copied and m.record(HANDLE) and clock[0] < start + 1000:
+        clock[0] += maintenance.PASS_S
+        if (clock[0] - start) % env_access.RECHECK_S == 0:
+            for task in gateway.tick():
+                task.join(30)
+        monkeypatch.setattr(maintenance, "_in_timer", True)
+        visits.look()
+        visits.threads[HANDLE].join(30)
+        monkeypatch.setattr(maintenance, "_in_timer", False)
+    assert copied and back <= copied[0] <= back + env_access.RECHECK_S + maintenance.PASS_S
+
+
+def test_a_short_check_leaves_the_final_copy_to_the_timer(lease, monkeypatch):  # noqa: F811
+    m = lease.m
+    _, payload = retirable(lease)
+    started = Mock(return_value="started")
+    monkeypatch.setattr(maintenance, "ensure", started)
+    lifecycle.request_retirement(m, HANDLE, False)
+    with request_deadline(time.monotonic() + 10), pytest.raises(BridgeError, match="lease timer") as refused:
+        m._check_lease(HANDLE, m.record(HANDLE))
+    assert refused.value.code == "cleanup_pending" and not copies(m) and not discards(lease)
+    assert "final_copy_failures" not in m.record(HANDLE)["compute"]
+    started.assert_called_once_with(m.home)  # The copy does not depend on a timer that is still there.
+    monkeypatch.setattr(maintenance, "_in_timer", True)
+    with request_deadline(time.monotonic() + 10):
+        assert m._check_lease(HANDLE, m.record(HANDLE))
+    assert copies(m) == [payload] and m.record(HANDLE) is None
+
+
+def test_failures_before_a_stop_do_not_count_after_it(lease):  # noqa: F811
+    m = lease.m
+    row = admitted_row(lease, checkpoint_required=True, final_copy_failures=2, final_copy_first_failure=1.0)
+    m.service.status.return_value = {"phase": "stopped", "status": "offline"}
+    assert lifecycle.command(m, "down", HANDLE)[1] == 1
+    row = m.record(HANDLE)
+    assert not {"final_copy_failures", "final_copy_first_failure"} & set(row["compute"])
+    assert draft.abandon_final_copy(m, HANDLE, row, httpx.ConnectError("no route")) is None
 
 
 @pytest.mark.parametrize("how", ["skip", "later"])

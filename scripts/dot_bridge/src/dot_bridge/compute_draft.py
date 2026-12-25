@@ -267,6 +267,7 @@ def grant_ended(row, slack=60):
 # The platform can stop a machine for minutes and start it again with all its files. Only a stop that lasts ends
 # the lease.
 STOPPED_PATIENCE_S = 900
+CONTAINER_STOPPED = "container_stopped"
 
 
 def has_ended(manager, worker, row, phase):
@@ -534,12 +535,15 @@ def stop(manager, worker, row):
         if terminal_loss and not ended and not skip and final_copy_open(manager, worker, row):
             row["state"] = "cleanup_pending"
             row["compute"]["final_copy"] = False
+            for name in ("final_copy_failures", "final_copy_first_failure"):
+                row["compute"].pop(name, None)  # Nothing is known yet about the machine that comes back.
             manager._store(worker, row)
             until = clock_text(row["compute"]["stopped_since"] + STOPPED_PATIENCE_S)
             raise BridgeError(
                 "The platform stopped the container before its lease ended, and can start it again with its files. "
                 f"The lease timer then copies the outputs and ends the lease. At {until} it ends it without a copy.",
                 code="cloud_env_offline",
+                details={"reason": CONTAINER_STOPPED},
             )
         if terminal_loss:
             lost = "guest_deleted" if guest and observed["phase"] == "deleted" else "environment_" + observed["phase"]
@@ -550,7 +554,7 @@ def stop(manager, worker, row):
                 retire(manager, worker, row, terminal=True)
     if row["compute"].get("checkpoint_required"):
         from .compute_checkpoint import copy_outputs, incomplete_final_copy, nothing_to_read, verified_final_copy
-        from .compute_maintenance import long_work
+        from .compute_maintenance import ensure_for_leases, long_work, time_for_repair
 
         local(manager, worker, row, retiring=True)
         if not verified_final_copy(manager, worker, row):
@@ -560,6 +564,13 @@ def stop(manager, worker, row):
             if lost:
                 row["compute"]["incomplete_copy"] = incomplete_final_copy(manager, worker, row, reason=lost)
             elif not row["compute"].get("incomplete_copy"):
+                if not time_for_repair():
+                    # Too short to start a guest or to finish a copy. An attempt that fails for that reason would
+                    # count, and the machine would be given up while its files can be read.
+                    ensure_for_leases(manager)
+                    raise BridgeError(
+                        "The lease timer copies the outputs and then ends the lease.", code="cleanup_pending"
+                    )
                 step("copying the declared outputs")
                 before = row["compute"].get("checkpoint") or {}
                 try:

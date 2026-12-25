@@ -19,7 +19,7 @@ from .asb import AsbClient
 from .auth import AuthManager
 from .backend import DotsBackendClient
 from .compute_record import clock_text, describe
-from .env_access import Environments
+from .env_access import RECHECK_S, Environments
 from .errors import BridgeError
 from .upstream import current_deadline, own_deadline, request_deadline
 
@@ -165,10 +165,11 @@ class Visits:
         return bool(leases) or any(t.is_alive() for t in self.threads.values())
 
     def visit(self, worker, row):
+        from .compute_draft import CONTAINER_STOPPED
         from .compute_lifecycle import renew
 
         manager = self.manager()
-        failed = None
+        failed, waiting = None, False
         try:
             try:
                 with request_deadline(time.monotonic() + RENEW_BUDGET_S):
@@ -185,11 +186,17 @@ class Visits:
             return
         except Exception as exc:  # noqa: BLE001 - one lease never ends the timer
             failed = dict(step="check", **self.reason(exc))
+            waiting = (getattr(exc, "details", None) or {}).get("reason") == CONTAINER_STOPPED
         if failed is None:
             self.failures.pop(worker, None)
             self.due.pop(worker, None)
             return
         note(manager, worker, failed=failed)
+        if waiting:
+            # The outputs are copied as soon as the container is back. That wait has its own end (has_ended).
+            self.failures.pop(worker, None)
+            self.due[worker] = time.time() + RECHECK_S
+            return
         count = self.failures[worker] = self.failures.get(worker, 0) + 1
         grant = (row["compute"].get("grant") or 0) - time.time()
         limit = 60 if 0 < grant < 5400 else BACKOFF_S
