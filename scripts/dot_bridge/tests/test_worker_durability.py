@@ -17,8 +17,9 @@ from test_ephemeral_history import wire_client as wire_client
 from test_fix_f import tool, wait_ready
 from test_zero_setup import managed as managed
 
-from dot_bridge import asb, delegate, sessions
+from dot_bridge import asb, delegate, dot_limits, sessions
 from dot_bridge.errors import AsbRpcError, BridgeError
+from dot_bridge.worker_plane import DotWorkerLimitError
 
 clients = bridge_qa.clients
 managed_client = managed_client
@@ -215,7 +216,9 @@ def test_registry_contention_keeps_managed_answer(managed_client, managed, batch
 def test_registry_contention_fails_only_the_next_member(managed_client, managed):
     d = managed_client
     hits = refuse_registry(d.team, lambda: len(managed.asb.added) == 1, "publish")
-    tool(d, "spawn", name="ci", environment="managed", assignments=[{"name": n, "prompt": n} for n in ("left", "right")])
+    tool(
+        d, "spawn", name="ci", environment="managed", assignments=[{"name": n, "prompt": n} for n in ("left", "right")]
+    )
     until(lambda: not d.team.jobs, 20)
     turn = d.team._load(d.team._path("ci"))["turns"][0]
     confirmed = turn["settings"]["confirmed"]
@@ -237,3 +240,67 @@ def test_registry_contention_keeps_credit_answer(clients, wire_client):
         assert hits and page["status"] == "completed" and page["text"] == "answer"
     finally:
         server.close()
+
+
+# --- a turn refused before any fork leaves nothing to archive ---
+
+
+@pytest.fixture
+def limited(monkeypatch):
+    """Switch the local usage limit check on and off."""
+    state = {"on": True}
+
+    def admit(home, **kwargs):
+        if state["on"]:
+            exc = DotWorkerLimitError("Dot worker limit reached.", retry_after=600, method="Attach")
+            exc.before_dispatch = True
+            raise exc
+
+    monkeypatch.setattr(dot_limits, "admit", admit)
+    return state
+
+
+def assert_never_sent(page):
+    assert page["error_code"] == "dot_worker_limit", page
+    assert page["remote_archive"] == "not_needed" and page["submission"] == "rejected"
+    assert page["remote_thread_created"] is False and page["remote_turn_created"] is False
+    assert page["retryable"] is False
+
+
+@pytest.mark.parametrize("batch", [False, True])
+def test_limit_refusal_needs_no_archive(workers, limited, batch):
+    d, upstream, _ = workers
+    names = ["left", "right"] if batch else ["helper"]
+    work = {"assignments": [{"name": n, "prompt": n} for n in names]} if batch else {"prompt": "x"}
+    tool(d, "spawn", name="team" if batch else "helper", **work)
+    for page in wait_ready(d, names, n=len(names)):
+        assert_never_sent(page)
+    closed = tool(d, "close", name="team" if batch else "helper", discard_unread=True)["structuredContent"]
+    assert (closed["status"], closed["remote_archive"]) == ("closed", "not_needed")
+    assert "fork_warning" not in closed and not upstream.forks
+
+
+def test_limit_refusal_of_a_follow_up_keeps_history(workers, limited):
+    d, upstream, _ = workers
+    limited["on"] = False
+    tool(d, "spawn", name="helper", prompt="first")
+    assert wait_ready(d, ["helper"])[0]["status"] == "completed"
+    limited["on"] = True
+    tool(d, "send", name="helper", message="second")
+    assert_never_sent(wait_ready(d, ["helper"])[0])
+    limited["on"] = False
+    tool(d, "send", name="helper", message="third")
+    assert wait_ready(d, ["helper"])[0]["status"] == "completed"
+    closed = tool(d, "close", name="helper")["structuredContent"]
+    assert (closed["status"], closed["remote_archive"]) == ("closed", "confirmed")
+    assert len(upstream.forks) == len(upstream.archived) == 1
+
+
+def test_limit_refusal_gives_the_container_slot_back(managed_client, managed, limited):
+    d = managed_client
+    tool(d, "spawn", name="ci", environment="managed", prompt="x")
+    assert_never_sent(wait_ready(d, ["ci"])[0])
+    until(lambda: not d.team.jobs)
+    assert d.team._container_lock().holder() is None and not managed.asb.forks
+    closed = tool(d, "close", name="ci")["structuredContent"]
+    assert (closed["status"], closed["remote_archive"]) == ("closed", "not_needed")

@@ -763,10 +763,10 @@ def _receipt(row, name, startup, code=None, exc=None):
     return data
 
 
-def record_preparation_failure(row, helper, exc, stop):
-    # The managed scheduler can fail before calling run_dot_workers.
+def record_preparation_failure(row, helper, exc, stop, code=None):
+    # A limit check or the managed scheduler can refuse a turn before run_dot_workers dispatches a fork.
     startup = WorkerStartup(_startup_deadline(row), stop, lambda *_: None)
-    row["_diagnostics"][helper] = _receipt(row, helper, startup, exc.code, exc)
+    row["_diagnostics"][helper] = _receipt(row, helper, startup, code or exc.code, exc)
 
 
 def managed_retry_allowed(row, helper, delay):
@@ -1186,6 +1186,9 @@ def run_dot_workers(
             **extra,
         )
 
+    if dispatching := row.get("_acquisition"):
+        # From here a missing receipt means an unknown fork. Before this point nothing remote exists.
+        dispatching.set()
     # Creation is the slow step (a fork takes seconds), so helpers are acquired concurrently.
     with ThreadPoolExecutor(max_workers=len(helpers)) as executor:
         futures = {name: executor.submit(acquire, name) for name in helpers}

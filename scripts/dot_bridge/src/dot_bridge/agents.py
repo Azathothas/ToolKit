@@ -3402,6 +3402,9 @@ class AgentTeam:
                 retry = None
                 preparing = True
                 try:
+                    if not row["_force_limit"] and row.get("route") != ROUTE_COORDINATOR:
+                        # Refuse here, not before the slot was taken, so that cleanup below gives it back.
+                        dot_limits.admit(self.root.parent.parent)
                     update("running", phase="preparing cloud environment")
                     # The snapshot selects a new fork. An existing session uses its
                     # bound environment and pool.acquire verifies its generation.
@@ -4643,7 +4646,12 @@ class AgentTeam:
 
         def work():
             start = time.monotonic()
-            row.update(_kind=kind or ("spawn" if row["turn"] == 1 else "send"), _queued_at=queued_at, _diagnostics={})
+            row.update(
+                _kind=kind or ("spawn" if row["turn"] == 1 else "send"),
+                _queued_at=queued_at,
+                _diagnostics={},
+                _acquisition=threading.Event(),
+            )
             failure = None
             started_at = _utc_now_iso()
             try:
@@ -4666,7 +4674,13 @@ class AgentTeam:
             try:
                 if admission_error is not None:
                     raise admission_error
-                if dots and not recover and not row["_force_limit"] and row.get("route") != ROUTE_COORDINATOR:
+                if (
+                    dots
+                    and not managed
+                    and not recover
+                    and not row["_force_limit"]
+                    and row.get("route") != ROUTE_COORDINATOR
+                ):
                     dot_limits.admit(self.root.parent.parent)
                 if managed:
                     outcome, setup, tailnet = self._run_managed(
@@ -4718,6 +4732,18 @@ class AgentTeam:
                     if managed:
                         error += " " + spec_mod.DRAFT_HINT
             members = row.get("turn_helpers") or row.get("helpers") or [name]
+            if (
+                status == "failed"
+                and failure is not None
+                and dots
+                and not recover
+                and row.get("route") != ROUTE_COORDINATOR
+                and not row["_acquisition"].is_set()
+                and not row["_diagnostics"]
+            ):
+                # Refused before any fork. Record that nothing remote exists, or close reports an unknown archive.
+                for helper in members:
+                    record_preparation_failure(row, helper, failure, stop, error_code)
             if status == "cancelled":
                 error_code = "cancelled"
                 error = spec_mod.error_text(error_code)
