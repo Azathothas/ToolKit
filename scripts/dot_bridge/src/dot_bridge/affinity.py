@@ -282,7 +282,7 @@ class Affinity:
             try:
                 held.enter_context(replay.owned(self.root, fingerprint, timeout, suffix=".retry.lock"))
             except Timeout:
-                raise PoolError() from None
+                raise replay.same_request(PoolError()) from None
             with self.transaction() as db:
                 db.execute("DELETE FROM completed WHERE expires <= ?", (time.time(),))
                 row = db.execute(

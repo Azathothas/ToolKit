@@ -44,6 +44,7 @@ from collections.abc import Callable
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from enum import Enum
+from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -3306,7 +3307,10 @@ def create_http_server(
                         if not owner:
                             self._log_join(log, started)
                         else:
-                            self._serve_pool(principal, req, log, started, environment.mode, body)
+                            replay.after_same_request(
+                                lambda: self._serve_pool(principal, req, log, started, environment.mode, body),
+                                lambda: self._await_same_request(req, started),
+                            )
                 except BridgeError as exc:
                     if exc.details.get("frontier"):
                         # A new attempt can rotate members. Scope this pre-dispatch budget to the client.
@@ -3371,7 +3375,8 @@ def create_http_server(
                     if not owner:
                         self._log_join(log, started)
                         return
-                    with replay.claim(pctx.codex_home, key) as receipt:
+                    waiting = partial(self._await_same_request, req, started)
+                    with replay.claim_after_same_request(pctx.codex_home, key, waiting) as receipt:
                         # The claim may have waited for another request to publish.
                         if receipt and _account_id(bundle) != req.account_scope:
                             raise ProfileIsolationError("Account changed during retry.")
@@ -3394,6 +3399,20 @@ def create_http_server(
             """The service ended this turn at the limit. A new turn may take its place on the same thread."""
             if receipt and "terminal_limit" in receipt.data and self._continuable(req):
                 receipt.rejected()
+
+        def _await_same_request(self, req, started):
+            """The same request runs now. Return to wait on for its stored answer, or raise."""
+            self.server.check_admission()
+            if self._disconnected():
+                raise _GenerationCancelled("Client disconnected.")
+            # A repeat that streams waits this long for the first sign of life. Without a stream there is none.
+            limit = replay.JOIN_IDLE_S if req.stream else config.worker_turn_timeout_s
+            if time.monotonic() - started >= limit:
+                error = BridgeError(
+                    "The same request still runs. Send it again to get its answer.", code="server_busy"
+                )
+                error.reason, error.retry_after = "same_request_running", 2
+                raise error
 
         def _log_join(self, log, started):
             self._log_generation(

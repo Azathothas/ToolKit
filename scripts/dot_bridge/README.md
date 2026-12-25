@@ -676,7 +676,7 @@ See [Gateway checks, refusal handling and recovery](../../skills/dot-bridge-oper
 
 Provider installers fill missing `request_max_retries = 4`, `stream_max_retries = 6` and `stream_idle_timeout_ms = 90000`. Explicit values, including zero retries, survive reinstall. We tested Codex 0.177.4 on loopback with two request retries and one stream retry. HTTP 503 got six tries. HTTP 429 and idle SSE each got two. The 90-second default leaves room for keep-alives and slow tool starts.
 
-For worker Responses retries, keep the same turn ID, distinct client request ID or `Idempotency-Key`, conversation headers, prompt cache key and body. Use a fresh ID for new work. Session IDs alone cannot distinguish repeated questions. A process lock serializes identical keyed retries.
+For worker Responses retries, keep the same turn ID, distinct client request ID or `Idempotency-Key`, conversation headers, prompt cache key and body. Use a fresh ID for new work. Session IDs alone cannot distinguish repeated questions. A repeat of a request that still runs waits and gets the same answer.
 
 Without a retry identity, identical requests start independent work unless an eligible hedged stream is still running in the same explicit conversation.
 Clients that retry automatically should send the same `Idempotency-Key` or the same session and turn IDs from the first call onward.
