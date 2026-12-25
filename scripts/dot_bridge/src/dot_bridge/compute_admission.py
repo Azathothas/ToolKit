@@ -564,10 +564,12 @@ def derive(manager, worker, row):
             out.update(reason="lease_timer_down", next_argv=pre + ["up", "--resume", worker])
             checks["R8"]["detail"] = TIMER_DOWN
     if out["reason"] == "lease_restarted":
-        out.update(
-            error_class=Outcome.TRANSIENT.value,
-            detail="The machine restarted and is not completely admitted again. The lease timer repeats the admission.",
-        )
+        detail = "The machine restarted and is not completely admitted again"
+        if compute_maintenance.alive(manager.home):
+            detail += ". The lease timer repeats the admission. compute up --resume repeats it now."
+        else:
+            detail += f", and {TIMER_DOWN}."
+        out.update(error_class=Outcome.TRANSIENT.value, detail=detail)
     if out["reason"] in {"admission_incomplete", "readiness_stale", "no_verified_route", "lease_timer_down"}:
         causes = [
             {
@@ -1328,10 +1330,18 @@ def tick_wait(manager):
     return R8_WAIT_S + TIMER_FRESH_PER_LEASE_S * (timer_leases(manager) - 1)
 
 
+REPEAT_LIMIT_S = 1800
+
+
 def awaiting_commit(manager, member, now):
-    """A complete pass of the restarted machine waits for the timer's tick and its commit. Do not repeat it yet."""
+    """A pass of the restarted machine waits for the timer's tick and its commit. Do not repeat it yet. A pass that
+    ended incomplete doubles the wait, up to REPEAT_LIMIT_S: each one takes minutes and holds the work lock."""
     done = member.get("checks_completed_at", 0)
-    return done > member["restart"]["at"] and 0 <= now - done <= tick_wait(manager) + 60
+    wait = tick_wait(manager) + 60
+    incomplete = member["restart"].get("incomplete", 0)
+    if incomplete > 1:
+        wait = max(wait, min(REPEAT_LIMIT_S, wait * 2 ** min(incomplete - 1, 10)))
+    return done > member["restart"]["at"] and 0 <= now - done <= wait
 
 
 def wait_for_timer(manager, worker, timer):
@@ -1387,6 +1397,8 @@ def commit(manager, worker, before):
             member["admission"] = "incomplete"
     elif member.get("admission") != "admitted":
         member["admission"] = "incomplete"
+    if note := member.get("restart"):
+        member["restart"] = {**note, "incomplete": note.get("incomplete", 0) + 1}
     withdraw(member, "certify")
     member["checks"] = {**checks, "R8": r8}
     member["core_checks"], member["tool_checks"] = check_groups(member, member["checks"])
