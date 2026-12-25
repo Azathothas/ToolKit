@@ -14,14 +14,15 @@ from contextlib import contextmanager, suppress
 
 from websockets.exceptions import InvalidProxy
 
-from . import compute_keys, compute_transport
+from . import compute_keys, compute_platform, compute_transport
 from .compute_draft import access, field, local, require
 from .compute_errors import NO_ACTIVE_RECORD, ConfirmedRefusal
 from .compute_portal import KeptSession, lease_token
 from .errors import BridgeError
 
 # The platform's own sshd listens on 0.0.0.0:22 and [::]:22 with no authentication in the sampled guests
-# (MEASURED 2026-12-18) and is never a target. The gate is on the lease daemon instead: the recorded listener
+# (MEASURED 2026-12-18). No session runs on it: the platform route only passes through it (compute_platform).
+# The gate is on the lease daemon instead: the recorded listener
 # must be the lease's own sshd process (exe, title naming the lease config, start time), every listening
 # socket on its port must be a loopback socket held by an open descriptor of that process (socket inode in
 # /proc/PID/fd), both the IPv4 and IPv6 tables must be readable, and the daemon must exempt loopback from
@@ -732,6 +733,9 @@ SETUP_SECONDS = 210
 # The portal handshake is repeated this long while the failure is transient. Nothing of the session was sent yet.
 PORTAL_RETRY_SECONDS = 60
 BULK_CONNECT_SECONDS = 2 * SETUP_SECONDS + 120 + 60
+# `auto` tries the portal, proves the machine again and then takes the platform route. The ProxyCommand gives up first,
+# and says why.
+CONNECT_SECONDS = {"rendezvous": BULK_CONNECT_SECONDS, **dict.fromkeys(("auto", "platform"), SETUP_SECONDS + 30)}
 
 
 HTTP_REASONS = {
@@ -757,7 +761,7 @@ INTERRUPTED = 130
 # Nothing on this PC or in the command can work until somebody changes it. Every other refusal is about the lease.
 LOCAL_REASONS = {
     *("local_io", "invalid_input", "lease_from_other_build", "profile_unavailable"),
-    *("missing_package", "proxy_unsupported"),
+    *("missing_package", "proxy_unsupported", "tunnel_program_missing"),
     NO_ACTIVE_RECORD,
 }
 
@@ -836,7 +840,7 @@ def helper(verb, manager, host, body):
         return failure(exc)[2]
 
 
-def run_proxy(manager, host, route="portal", **options):
+def run_proxy(manager, host, route="auto", **options):
     return helper("proxy", manager, host, lambda: proxy(manager, host, route, **options))
 
 
@@ -854,7 +858,7 @@ def open_portal(connect_once, deadline):
     """Repeat the handshake through a short failure. The client's first byte is read only after it succeeds."""
     import sys
 
-    from .compute_errors import Outcome, classify_failure
+    from .compute_errors import Outcome, classify_failure, reason_of
 
     started, delay, told = time.monotonic(), 1, False
     deadline = min(deadline, started + PORTAL_RETRY_SECONDS)
@@ -866,19 +870,37 @@ def open_portal(connect_once, deadline):
                 raise
             if not told and time.monotonic() - started >= 10:
                 told = True
-                status = http_status(exc)
-                reason = f"HTTP {status}" if status else type(exc.__cause__ or exc).__name__
-                print(f"dot_bridge compute proxy: waiting for the owner portal ({reason}).", file=sys.stderr)
+                status, why = http_status(exc), reason_of(exc)
+                reason = f"HTTP {status}" if status else why or type(exc.__cause__ or exc).__name__
+                what = "the platform's tunnel" if why == "platform_unreachable" else "the owner portal"
+                print(f"dot_bridge compute proxy: waiting for {what} ({reason}).", file=sys.stderr)
         time.sleep(delay)
         delay = min(8, delay * 2)
+
+
+def open_beside(connect_once, deadline, instead):
+    """The portal first. If it stays away for some seconds, the platform route, and after that the portal again."""
+    from .compute_errors import Outcome, classify_failure
+
+    try:
+        return open_portal(connect_once, min(deadline, time.monotonic() + compute_platform.AFTER_PORTAL_S))
+    except Exception as exc:
+        try:
+            return instead(exc)
+        except Exception as again:
+            if classify_failure(again, scope="portal") != Outcome.TRANSIENT:
+                raise
+    return open_portal(connect_once, deadline)
 
 
 JUST_PROVEN_S = 15
 
 
-def dial(manager, worker, row, connect, deadline, caller_ticket):
+def dial(manager, worker, row, connect, deadline, caller_ticket, instead=None):
     """Open the portal. If that fails, a login on a proof of the last minutes asks what became of the machine, and
-    the relay of a guest starts again. A failed dial is never a proof that the lease works."""
+    the relay of a guest starts again. A failed dial is never a proof that the lease works.
+
+    `instead(exc)` opens another route after the portal failed with `exc`, or raises `exc` again."""
     from .compute_admission import LeaseRowChanged, proof_age, prove, standing_proof, ticket_entry
     from .compute_errors import Outcome, classify_failure
     from .upstream import request_deadline
@@ -896,14 +918,16 @@ def dial(manager, worker, row, connect, deadline, caller_ticket):
         # The machine can have stopped right after the last proof, so a refusal always asks for a new one.
         asks = standing and (final or proof_age(member) > JUST_PROVEN_S)
         if final and not asks:
-            raise
+            if instead is None:
+                raise
+            return instead(exc)
     with request_deadline(deadline):
         if asks:
             with suppress(LeaseRowChanged):  # Another login repaired it meanwhile, or the next dial says what it is.
                 prove(manager, worker, row, renews=False)  # Raises what a proof before the dial had raised.
         if no_machine:
             reopen_portal(manager, worker)
-    return open_portal(connect, deadline)
+    return open_beside(connect, deadline, instead) if instead else open_portal(connect, deadline)
 
 
 REOPEN_WAIT_S = 20
@@ -938,11 +962,12 @@ def reopen_portal(manager, worker):
         return
 
 
-def proxy(manager, host, route="portal", *, host_plane=False):
-    """Body of `compute proxy HOST`: bridge this process's stdio to the lease relay over the portal."""
+def proxy(manager, host, route="auto", *, host_plane=False):
+    """Body of `compute proxy HOST`: bridge this process's stdio to the lease's SSH server. `auto` is the portal, and
+    the platform route if the portal fails."""
     from contextlib import nullcontext
 
-    from .compute_admission import authorize, not_admitted
+    from .compute_admission import authorize, not_admitted, ticket_entry
     from .compute_lifecycle import warn_during_command
     from .registry import process as bridge_env
     from .upstream import request_deadline
@@ -956,7 +981,7 @@ def proxy(manager, host, route="portal", *, host_plane=False):
     warnings = nullcontext()
     if not caller_ticket and "ttl_seconds" in row["compute"]:
         warnings = warn_during_command(manager, worker)
-    require(not host_plane or route == "portal", "No container route.")
+    require(not host_plane or route in ("auto", "portal"), "No container route.")
     if route == "rendezvous":
         from . import compute_rendezvous
 
@@ -970,25 +995,34 @@ def proxy(manager, host, route="portal", *, host_plane=False):
             return proxy(manager, host, "portal")
         with warnings:
             return compute_rendezvous.serve(record, manager.home, worker)
-    require(route == "portal", "Unknown proxy transport.")
+    by_portal, instead = route != compute_platform.ROUTE, None
+    require(route in ("auto", "portal", compute_platform.ROUTE), "Unknown proxy transport.")
+    # A pass that certifies one route, or copies over it, never gets another one.
+    scoped = (ticket_entry(row["compute"], caller_ticket) or {}).get("kind") not in (None, "session")
+    if route == "auto" and not host_plane and not scoped:
+        instead = functools.partial(compute_platform.instead, manager, worker, row, deadline)
     info = row["compute"].get("ssh") or {}
-    if not isinstance(info.get("origin"), str):
+    if by_portal and not isinstance(info.get("origin"), str):
         raise not_admitted(manager, worker, row["compute"], "Lease portal is not started.")
-    with compute_keys.directory(manager.home, worker) as directory:
-        token = portal_token(directory)
+    if by_portal:
+        with compute_keys.directory(manager.home, worker) as directory:
+            token = portal_token(directory)
     try:
         require(not host_plane or row["compute"].get("host_ssh"), "Container plane has no certified listener.")
-        kept = KeptSession(manager.home, worker)
-        connect = functools.partial(compute_transport.portal_socket, manager.asb, info["origin"], token, kept=kept)
+        if by_portal:
+            kept = KeptSession(manager.home, worker)
+            connect = functools.partial(compute_transport.portal_socket, manager.asb, info["origin"], token, kept=kept)
+        else:
+            connect = functools.partial(compute_platform.connect, manager, worker, row, deadline)
         if host_plane:
             connect = functools.partial(connect, host_plane=True)
         ws = (
             open_portal(connect, deadline)
             if host_plane
-            else dial(manager, worker, row, connect, deadline, caller_ticket)
+            else dial(manager, worker, row, connect, deadline, caller_ticket, instead)
         )
     except Exception as exc:
-        from .compute_admission import AdmissionEvidence, LeaseRowChanged, ticket_entry
+        from .compute_admission import AdmissionEvidence, LeaseRowChanged
         from .compute_errors import Outcome, classify_failure
 
         # The proof after a failed dial has recorded its own refusal.
@@ -1064,8 +1098,8 @@ def ssh_config(home, route="auto"):
 
     base = dot_bridge_argv(home)
     proxy = [*base, "compute", "proxy"]
-    if selected(home, route) == "rendezvous":
-        proxy.extend(["--route", "rendezvous"])
+    if route in ("portal", compute_platform.ROUTE) or selected(home, route) == "rendezvous":
+        proxy.extend(["--route", selected(home, route)])
     keys = (home.resolve() / ".dot_bridge" / "compute-ssh").as_posix()
     return "\n".join(
         [
@@ -1087,7 +1121,7 @@ def ssh_config(home, route="auto"):
             "    KnownHostsCommand " + command_text([*base, "compute", "known-host"]).replace("%", "%%") + " %n",
             "    ProxyCommand " + command_text(proxy).replace("%", "%%") + " %n",
             # Forwardings are the user's choice, on the command line or in the user's own Host blocks.
-            "    # Forward a port as usual: ssh -L 8080:127.0.0.1:80 NAME" + SUFFIX,
+            "    # Forward ports as usual: ssh -L 8080:127.0.0.1:80 NAME" + SUFFIX + ", also -R, -D and -W.",
             "    ControlMaster no",
             # A user ControlPath with a live master would otherwise skip this connection's proof.
             "    ControlPath none",
@@ -1142,9 +1176,10 @@ def ssh(manager, worker, row, route, command, *, tty=False, identity=None, host_
 
 def ssh_invocation(manager, worker, row, route, command, *, tty=False, identity=None, host_plane=False, forwards=()):
     """The OpenSSH argv and environment (None: inherit) for one compute session."""
-    require(route == "rendezvous" or route in compute_transport.ROUTES, "Unverified compute SSH route.")
+    unlisted = ("auto", "rendezvous", compute_platform.ROUTE)
+    require(route in unlisted or route in compute_transport.ROUTES, "Unverified compute SSH route.")
     enrolled = route == "tailnet" and row["compute"].get("guest_node", {}).get("node_sha")
-    if route != "rendezvous" and route not in compute_transport.ENABLED and not enrolled:
+    if route not in unlisted and route not in compute_transport.ENABLED and not enrolled:
         raise BridgeError(
             "This compute route is not available in this release.",
             code="route_not_enabled",
@@ -1159,7 +1194,7 @@ def ssh_invocation(manager, worker, row, route, command, *, tty=False, identity=
     host = worker + SUFFIX
     base = dot_bridge_argv(manager.home)
     proxy = [*base, "compute", "proxy"]
-    if route == "rendezvous":
+    if route != "auto":  # A named route is that one. `auto` goes on to the platform route if the portal fails.
         proxy.extend(["--route", route])
     if host_plane:
         require(route == "portal", "Container sessions require the owner portal.")
@@ -1180,7 +1215,7 @@ def ssh_invocation(manager, worker, row, route, command, *, tty=False, identity=
         "BatchMode=yes",
         "PasswordAuthentication=no",
         "KbdInteractiveAuthentication=no",
-        f"ConnectTimeout={BULK_CONNECT_SECONDS if route == 'rendezvous' else 30}",
+        f"ConnectTimeout={CONNECT_SECONDS.get(route, 30)}",
         # A guest can stand still for minutes while its disk is busy, and then goes on. The ProxyCommand finds a dead
         # network much earlier (compute_socket), so this only bounds a machine that answers nothing for 13 minutes.
         "ServerAliveInterval=20",

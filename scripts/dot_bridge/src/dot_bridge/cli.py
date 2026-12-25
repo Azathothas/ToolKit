@@ -681,15 +681,23 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
                 "-N", dest="no_command", action="store_true", help="Run no command, only forward ports."
             )
         session.add_argument(
-            "--route", choices=(*routes, "rendezvous"), default="auto", help="Select a verified SSH route."
+            "--route",
+            choices=(*routes, "platform", "rendezvous"),
+            default="auto",
+            help="Select an SSH route. auto takes the portal, then the tailnet, then the platform's own tunnel.",
         )
     proxy = compute_actions.add_parser(
         "proxy",
         parents=[sub_globals],
-        help="OpenSSH ProxyCommand for the lease owner portal or the optional rendezvous route.",
+        help="OpenSSH ProxyCommand for a lease: the owner portal, the platform's own tunnel or the rendezvous route.",
     )
     proxy.add_argument("--host", action="store_true", help="Select the certified container listener.")
-    proxy.add_argument("--route", choices=("portal", "rendezvous"), default="portal")
+    proxy.add_argument(
+        "--route",
+        choices=("auto", "portal", "platform", "rendezvous"),
+        default="auto",
+        help="auto uses the portal, and the platform's own tunnel if the portal fails.",
+    )
     proxy.add_argument("handle", help=f"{lease_help} HANDLE.dbr and NAME.dbr work too.")
     known = compute_actions.add_parser(
         "known-host",
@@ -703,7 +711,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         help="Print an ssh_config stanza so ssh, scp and rsync reach a lease as NAME.dbr or HANDLE.dbr. Once is "
         "enough: later leases need no new stanza.",
     )
-    ssh_config_parser.add_argument("--route", choices=(*routes, "rendezvous"), default="auto")
+    ssh_config_parser.add_argument("--route", choices=(*routes, "platform", "rendezvous"), default="auto")
     ssh_config_parser.add_argument("--output", type=Path, help="Write an owner-only OpenSSH config file.")
     inventory_parser = compute_actions.add_parser(
         "ls",

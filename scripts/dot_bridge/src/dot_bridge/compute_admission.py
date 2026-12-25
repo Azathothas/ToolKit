@@ -29,6 +29,7 @@ from . import (
     compute_keys,
     compute_lifecycle,
     compute_maintenance,
+    compute_platform,
     compute_repeat,
     compute_session,
     compute_transport,
@@ -595,7 +596,7 @@ def derive(manager, worker, row):
         checks=checks,
         core_checks=core,
         tool_checks=tools,
-        routes=routes,
+        routes=compute_platform.shown_routes(member),
         route_reason="verified_order" if chosen else "no_verified_route",
         ssh_argv=None,
         attach_argv=None,
@@ -635,9 +636,11 @@ def derive(manager, worker, row):
         if not restart or (member.get("ssh") or {}).get("origin"):
             # After a restart logins work as soon as the portal is open: each one proves the machine itself.
             called = out["name"] or out.get("guest_name") or worker
+            # Who copies this command keeps the change to another route, unless the lease is bound to one.
+            way = "auto" if requested == "auto" and chosen == "portal" else chosen
             out.update(
-                ssh_argv=pre + ["ssh", called, "--route", chosen],
-                attach_argv=pre + ["attach", called, "--route", chosen],
+                ssh_argv=pre + ["ssh", called, "--route", way],
+                attach_argv=pre + ["attach", called, "--route", way],
             )
         out["next_argv"] = out["ssh_argv"] if ok else pre + ["up", "--resume", worker]
     else:
@@ -1034,6 +1037,7 @@ PARALLEL = (
     "restart",
     "stopped_since",
     "host_route",
+    "platform",
     "admission_revision",
 )
 
@@ -2093,7 +2097,8 @@ def connect(manager, args, *, attempt=0):
             row = manager.record(worker)
             local(manager, worker, row)
             member = row["compute"]
-            bulk = selected(manager.home, args.route) == "rendezvous"
+            way = selected(manager.home, args.route)
+            bulk = way in ("rendezvous", compute_platform.ROUTE)  # Not certified, and prepared on connect.
             verification_route = "auto" if bulk else args.route
             snapshot = {**row, "compute": {**member, "grant": grant, "route_requested": verification_route}}
             derived = derive(manager, worker, snapshot)
@@ -2106,17 +2111,18 @@ def connect(manager, args, *, attempt=0):
             if args.as_json:
                 next_is_ssh = out["next_argv"] == out["ssh_argv"]
                 for key in ("ssh_argv", "attach_argv"):
-                    out[key] = [*out[key][:-1], "rendezvous"]
+                    out[key] = [*out[key][:-1], way]
+                if way == "rendezvous":
+                    out["routes"] = {**out["routes"], way: {"ok": None, "reason": "prepare_on_connect"}}
                 out.update(
                     route_requested=args.route,
-                    route_chosen="rendezvous",
-                    route_reason="opt_in_bulk",
-                    routes={**out["routes"], "rendezvous": {"ok": None, "reason": "prepare_on_connect"}},
+                    route_chosen=way,
+                    route_reason="opt_in_bulk" if way == "rendezvous" else "named",
                     next_argv=out["ssh_argv"] if next_is_ssh else out["next_argv"],
                 )
                 return out, 0
             with compute_session.ticket(token):
-                return attach_or_run(manager, worker, member, grant, "rendezvous", args)
+                return attach_or_run(manager, worker, member, grant, way, args)
         if args.as_json:
             return out, 0
         chosen = derived["route_chosen"]
@@ -2141,7 +2147,9 @@ def connect(manager, args, *, attempt=0):
                 except FAILURES as exc:
                     if not unavailable(exc):
                         raise
-                    chosen = "tailnet"
+                    chosen = compute_platform.after_portal(manager, worker, row)
+            if args.route == "auto" and chosen == "portal":
+                chosen = "auto"  # The login itself goes on to the platform route if the portal does not answer.
             return attach_or_run(manager, worker, member, grant, chosen, args)
     except FAILURES as exc:
         reason = getattr(exc, "code", type(exc).__name__)

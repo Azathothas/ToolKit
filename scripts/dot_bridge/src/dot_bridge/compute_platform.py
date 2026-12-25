@@ -1,0 +1,298 @@
+# SPDX-License-Identifier: 0BSD
+"""One more dialer for `compute ssh` and `compute proxy`: the tunnel of the official client program.
+
+`codex tcp-tunnel` reaches port 22 of the machine, where the platform's own SSH server listens, and that one connects
+us with the lease's SSH server on the loopback (`ssh -W`). It needs neither the portal nor our relay.
+
+The login inside is the one of every other route, with the pinned host key and the client key of the lease. The
+platform's server is only a part of the way: it asks for no key, gets none, and its own key is not checked. The user
+of the machine can copy that key, so a pin would prove nothing.
+
+The platform can change all this without notice. So it is the last route that `auto` tries, a failure pauses it for
+longer and longer, and no failure here says anything about the lease.
+"""
+
+import os
+import re
+import signal
+import subprocess
+import sys
+import threading
+import time
+from contextlib import ExitStack, suppress
+
+from websockets.exceptions import ConnectionClosedError
+
+from . import compute_keys, compute_transport
+from .compute_draft import local, require, state
+from .compute_errors import stderr_detail
+from .errors import AuthError, BridgeError
+from .runtime_env import (
+    _owned_windows_child,
+    codex_candidates,
+    codex_child_env,
+    run_subprocess_tree_safe,
+    windows_image_problem,
+)
+
+ROUTE = "platform"
+OLDEST = (0, 177, 0)  # 0.167 does not know --environment-id.
+# Never `auto`, which one version is reported to hang with on Windows (#190). The portal is a WebSocket too, so the
+# second one is for a network that lets none through.
+TRANSPORTS = ("websocket", "connect")
+OPEN_S = 20
+END_S = 3
+# The portal gets this long before `auto` tries this route. A short fault is over by then.
+AFTER_PORTAL_S = 8
+PAUSE_S, LONGEST_PAUSE_S = 60, 3600
+# OpenSSH on Windows tells its children with this which kind of handles they got. `compute proxy` is such a child. An
+# OpenSSH that it starts takes the note for its own handles, and then never answers.
+HANDLE_NOTE = "_POSIX_FD_STATE"
+
+
+def unreachable(what):
+    return BridgeError(what, code="upstream_unavailable", details={"reason": "platform_unreachable"})
+
+
+def environment(home):
+    """The program signs in with the login of this profile. It gets nothing that belongs to the bridge or a lease."""
+    env = {
+        name: value
+        for name, value in codex_child_env().items()
+        if not name.upper().startswith(("DOT_BRIDGE_", "RUST_LOG")) and not name.upper().endswith(HANDLE_NOTE)
+    }
+    return {**env, "CODEX_HOME": str(home.resolve())}
+
+
+def program_argv(home):
+    """The first client program of this PC that is new enough, or None."""
+    try:
+        found = codex_candidates(reject_batch_shims=True)
+    except AuthError:
+        return None  # The program that the user selected is not there.
+    for candidate in found:
+        with suppress(OSError, subprocess.SubprocessError):
+            if windows_image_problem(candidate.path):
+                continue
+            shown = run_subprocess_tree_safe([candidate.path, "--version"], env=environment(home), timeout=OPEN_S)
+            version = re.match(r"codex(?:-cli)?\s+(\d+)\.(\d+)\.(\d+)", shown.stdout or "")
+            if version and tuple(map(int, version.groups())) >= OLDEST:
+                return [candidate.path]
+    return None
+
+
+def server_argv(program, row, transport):
+    from .compute_session import proxy_command
+
+    name = row["environment_id"]
+    plain = isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9][\w.:-]{0,199}", name, re.ASCII)
+    require(plain, "Invalid environment id.")  # It becomes part of a command that a shell reads.
+    tunnel = [*program, "tcp-tunnel", "--environment-id", name, "--port", "22", "--transport", transport]
+    argv = [compute_keys.binary("ssh"), "-F", "none", "-T"]
+    for option in (
+        "ProxyCommand=" + proxy_command(tunnel),
+        # OpenSSH refuses a new key if it has no file for it (`none`), so it gets the null device.
+        *("StrictHostKeyChecking=no", "UserKnownHostsFile=" + os.devnull, "GlobalKnownHostsFile=none"),
+        *("PreferredAuthentications=none", "PubkeyAuthentication=no", "PasswordAuthentication=no"),
+        *("KbdInteractiveAuthentication=no", "IdentityAgent=none", "IdentitiesOnly=yes", "BatchMode=yes"),
+        *("ForwardAgent=no", "ForwardX11=no", "ControlMaster=no", "ControlPath=none", "LogLevel=ERROR"),
+        f"ConnectTimeout={OPEN_S}",
+        # A dead network ends the connection after two minutes. A guest that stands still does not: the container
+        # answers these, and it goes on.
+        *("ServerAliveInterval=20", "ServerAliveCountMax=6"),
+    ):
+        argv += ["-o", option]
+    return [*argv, "-W", f"127.0.0.1:{compute_transport.port_number(row)}", "agent@machine"]
+
+
+class Stream:
+    """The bytes of the lease's SSH server behind one OpenSSH process, with the calls of PortalSocket.
+
+    It is open once that server has spoken: SSH servers speak first. Until then nothing of the client is read, so the
+    caller can still take another way."""
+
+    def __init__(self, argv, env, limit):
+        windows = os.name == "nt"
+        # Suspended (0x4) until it is owned: the program that it starts must not outlive it, whoever ends first.
+        apart = {"creationflags": subprocess.CREATE_NO_WINDOW | 0x4} if windows else {"start_new_session": True}
+        pipes = dict.fromkeys(("stdin", "stdout", "stderr"), subprocess.PIPE)
+        self.said, self.writing, self.late, self.family = b"", threading.Lock(), False, ExitStack()
+        self.proc = subprocess.Popen(argv, env=env, **pipes, **apart)
+        if windows:
+            self.family.enter_context(_owned_windows_child(self.proc))
+        self.listener = threading.Thread(target=self._listen, daemon=True)
+        self.listener.start()
+        timer = threading.Timer(limit, self._expire)
+        timer.daemon = True
+        timer.start()
+        self.first = b""
+        try:
+            while len(self.first) < 4 and (part := self.proc.stdout.read1(compute_transport.CHUNK)):
+                self.first += part
+        except BaseException:
+            self.stop()
+            raise
+        finally:
+            timer.cancel()
+        if not self.first.startswith(b"SSH-"):
+            self.stop()
+            raise self._unopened(limit)
+
+    def _listen(self):
+        """Kept and not shown: at a normal end the tunnel says `SSH tunnel stream failed`, too."""
+        with suppress(OSError, ValueError):
+            while part := self.proc.stderr.read1(4096):
+                self.said = (self.said + part)[-4096:]
+
+    def _expire(self):
+        self.late = True
+        self._kill()
+
+    def _unopened(self, limit):
+        found = re.findall(rb"rejected with status:? (\d{3})\b", self.said)
+        status = int(found[-1]) if found else None
+        if status in (401, 403):
+            return BridgeError(
+                f"HTTP {status}: the platform's tunnel refused this account.",
+                code="environment_unverified",
+                details={"reason": "platform_refused"},
+            )
+        if status:  # Also 404, which it says while a machine starts again.
+            return unreachable(f"HTTP {status}: the platform's tunnel does not reach the machine now.")
+        if self.late:
+            return unreachable(f"No answer over the platform's tunnel in {limit:.0f} s.")
+        detail = stderr_detail(self.said)[:200]
+        return unreachable("The platform's tunnel did not open." + (f" {detail}" if detail else ""))
+
+    def recv(self):
+        data, self.first = self.first or self.proc.stdout.read1(compute_transport.CHUNK), b""
+        if not data:
+            raise ConnectionClosedError(None, None)  # What `pump` expects of a connection that has ended.
+        return data
+
+    def send(self, data):
+        with self.writing:
+            self.proc.stdin.write(data)
+            self.proc.stdin.flush()
+
+    def close(self):
+        """No more input. A write that is blocked ends with the process, in `stop`."""
+        if self.writing.acquire(blocking=False):
+            try:
+                with suppress(OSError, ValueError):
+                    self.proc.stdin.close()
+            finally:
+                self.writing.release()
+
+    @property
+    def lost(self):
+        """Why the connection ended although neither side finished, or None. OpenSSH ends with 0 if a side did."""
+        with suppress(subprocess.TimeoutExpired):
+            if self.proc.wait(END_S) == 0:
+                return None
+        return "the connection over the platform's tunnel broke"
+
+    def _kill(self):
+        """OpenSSH and the program that it started."""
+        if os.name == "nt":
+            self.family.close()
+        else:
+            with suppress(ProcessLookupError, PermissionError):
+                os.killpg(self.proc.pid, signal.SIGKILL)
+
+    def stop(self):
+        self.close()
+        with suppress(subprocess.TimeoutExpired):
+            self.proc.wait(END_S)
+        self._kill()
+        with suppress(subprocess.TimeoutExpired):
+            self.proc.wait(END_S)
+        self.listener.join(END_S)
+        for pipe in (self.proc.stdout, self.proc.stderr):
+            with suppress(OSError, ValueError):
+                pipe.close()
+
+
+def connect(manager, worker, row, deadline):
+    """An open Stream to the lease's SSH server, or why there is none. A failure starts or doubles the pause."""
+    from .compute_session import failure
+
+    program = program_argv(manager.home)
+    if program is None:
+        raise BridgeError(
+            "The platform route needs the Codex program 0.177.0 or later. DOT_BRIDGE_CODEX_BIN selects one.",
+            code="environment_unverified",
+            details={"reason": "tunnel_program_missing"},
+        )
+    manager.asb.auth.read()  # Renews a login that ended, so the program does not use the refresh token beside us.
+    try:
+        for transport in TRANSPORTS:
+            try:
+                limit = max(1, min(OPEN_S, deadline - time.monotonic()))
+                stream = Stream(server_argv(program, row, transport), environment(manager.home), limit)
+                break
+            except BridgeError as exc:
+                if transport == TRANSPORTS[-1] or getattr(exc, "code", None) != "upstream_unavailable":
+                    raise
+    except Exception as exc:
+        note(manager, worker, failure(exc)[0])
+        raise
+    note(manager, worker)
+    return stream
+
+
+def note(manager, worker, reason=None):
+    """How this route was last, for `auto`, status and ls. `reason` names a failure."""
+    try:
+        with state(manager, worker, 2):
+            row = manager.record(worker)
+            local(manager, worker, row)
+            # A client that tries again and again within one pause counts once.
+            before = row["compute"].get("platform") or {}
+            now, fails = time.time(), before.get("fails", 0) + (not paused(row["compute"]))
+            seen = {"ok": True, "at": now, "reason": "connected"}
+            if reason:
+                pause = min(LONGEST_PAUSE_S, PAUSE_S * 2 ** min(fails - 1, 10))
+                seen = {"ok": False, "at": now, "reason": reason, "fails": fails, "paused_until": now + pause}
+            row["compute"]["platform"] = seen
+            manager._store(worker, row)
+    except Exception:  # noqa: BLE001
+        return  # A login never fails for its note.
+
+
+def paused(member):
+    return time.time() < (member.get("platform") or {}).get("paused_until", 0)
+
+
+def instead(manager, worker, row, deadline, exc):
+    """`auto`, after the portal failed with `exc`: an open Stream, or `exc` again."""
+    from .compute_session import failure
+
+    if paused((manager.record(worker) or row)["compute"]):
+        raise exc
+    try:
+        stream = connect(manager, worker, row, deadline)
+    except Exception as second:
+        code, what, _ = failure(second)
+        if code != "tunnel_program_missing":  # Then this PC has no such route.
+            print(f"dot_bridge compute proxy: the platform route failed too: {code}: {what}", file=sys.stderr)
+        raise exc from None
+    why = failure(exc)[0]
+    print(f"dot_bridge compute proxy: the portal failed ({why}). Using the platform route.", file=sys.stderr)
+    return stream
+
+
+def after_portal(manager, worker, row):
+    """`auto` on an enrolled guest whose portal does not answer: the tailnet if it does, else this route."""
+    from .compute_session import ssh
+
+    with suppress(Exception):
+        if ssh(manager, worker, row, "tailnet", ["true"], timeout=OPEN_S, capture_output=True).returncode == 0:
+            return "tailnet"
+    return "tailnet" if paused(row["compute"]) or program_argv(manager.home) is None else ROUTE
+
+
+def shown_routes(member):
+    """The routes of a lease for status and ls. No admission checks this one: null says that nobody used it yet."""
+    routes = member.get("routes")
+    return {**routes, ROUTE: member.get("platform") or {"ok": None, "reason": "on_demand"}} if routes else {}

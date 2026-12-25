@@ -2037,7 +2037,11 @@ A silent portal is a lost connection. Bridge limits (fixed): 60 s, and 15 minute
 container that stands still, if the relay does not say by itself that it lives.
 
 Forward ports with `dot_bridge compute ssh HANDLE -L 8080:127.0.0.1:80`, also `-R`, `-D` and `-N`. With the generated
-stanza, stock ssh takes the same options. A guest busy with heavy disk or CPU work can answer its checks late. Status
+stanza, stock ssh does the same on every route: `ssh -N -L 8080:127.0.0.1:80 dev.dbr` opens one port of the lease on
+this PC, `ssh -N -D 1080 dev.dbr` opens a SOCKS port that reaches every port of the lease, and
+`ssh -W 127.0.0.1:80 dev.dbr` connects stdin and stdout with one port.
+
+A guest busy with heavy disk or CPU work can answer its checks late. Status
 then reports `degraded` with the transient reason `cloud_env_busy`. The lease keeps its admission and last proof, and
 the timer checks again after 30 s.
 
@@ -2049,6 +2053,16 @@ The portal is the default.
 An enrolled guest also offers `--route tailnet` after its node, key, login and transfers pass verification. Automatic
 fallback probes before sending a user command. Use `compute ssh HANDLE --host` for an interactive session on the
 separately pinned container daemon.
+
+The last route is `platform`: the tunnel of the official client program, `codex tcp-tunnel`. It needs Codex 0.177.0 or
+later on this PC, and neither the portal nor the relay. The platform's SSH server on port 22 of the container only
+passes the connection on to the SSH server of the lease, where the pinned host key and the client key are checked as
+on every route.
+
+A login takes it by itself if the portal refuses the login or stays away for about 8 seconds. One line on stderr names
+the reason. After a failure `auto` leaves it out for 1 minute, and for twice as long after each further one. Bridge
+limit (fixed): 1 hour. `--route platform` of `compute ssh`, `compute proxy` and `compute ssh-config` selects it at any
+time. A route that you name never changes to another one. Status and ls show its last use under `routes`, or null.
 
 NAME is optional, for a guest and for a plain container: 1 to 63 lowercase letters, digits and hyphens with a letter
 first. Every compute command takes it in place of the handle, and stock ssh takes `dev.dbr`. A name that another lease
@@ -2085,7 +2099,7 @@ admission gets 210 seconds, with 60 seconds for startup and the handshake. After
 transfer explicitly to avoid replaying a remote command.
 
 Retirement revokes the Worker lease and erases its local credentials. The exec-tunnel route remains reserved.
-Tailnet requires a verified enrolled guest. The platform's own sshd is never used.
+Tailnet requires a verified enrolled guest. No session runs on the platform's own SSH server.
 
 A waited create, update or verify of `dot-bridge compute` or `dot-bridge compute N` uses the packaged installer and
 release manifest by default. The bake fetches digest-pinned filesystem tools and the default podnet router. If both

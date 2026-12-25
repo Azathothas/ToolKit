@@ -528,7 +528,7 @@ def test_cmp36_lock_timeout_in_connect_is_reported_without_the_lock_path(lease, 
 
     monkeypatch.setattr(admission, "state", busy)
     monkeypatch.setattr(admission.time, "sleep", lambda s: None)
-    out, code = admission.connect(lease.m, SimpleNamespace(handle=HANDLE, host=False))
+    out, code = admission.connect(lease.m, SimpleNamespace(handle=HANDLE, host=False, route="auto"))
     assert len(attempts) == admission.LEASE_BUSY_ATTEMPTS  # retried before reporting
     assert code == 1 and out["reason"] == "lease_busy" and out["error_class"] == "transient"
     assert ".lock" not in (out.get("detail") or "") and out["retry_after_s"] == 15
