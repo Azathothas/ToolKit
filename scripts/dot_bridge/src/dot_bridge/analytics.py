@@ -479,7 +479,7 @@ def action_for(data):
         return "Choose another model from agent_capabilities."
     if code == "worker_lost":
         return "Close the worker and spawn again after checking the original failure."
-    if code in ("auth_error", "forbidden", "edge_blocked"):
+    if code in ("auth_error", "reauth_required", "forbidden", "edge_blocked"):
         return "Check profile access and connectivity."
     if code == "cloud_env_busy":
         return "Wait for the managed slot and observe the retry delay."
@@ -1817,7 +1817,7 @@ def discover_unified_models(
         if not successes:
             codes = [source["code"] for source in sources.values()]
             out["error_code"] = codes[0] if len(set(codes)) == 1 else "catalog_unavailable"
-        if any(source.get("code") == "auth_error" for source in sources.values()):
+        if any(source.get("code") in ("auth_error", "reauth_required") for source in sources.values()):
             out["next_command"] = login_command
     return out
 
@@ -2037,6 +2037,8 @@ def component_error(report, field, exc):
     """Keep source failures visible without returning upstream text or arbitrary codes."""
     public = {
         "auth_error",
+        "reauth_required",
+        "refresh_failed",
         "forbidden",
         "backend_error",
         "upstream_unavailable",
@@ -2305,6 +2307,8 @@ class QuotaInspector:
             _ingest_windows([("primary", pw), ("secondary", sw)])
             rate_limit_type = wham.get("rate_limit_reached_type")
         except BridgeError as exc:
+            if exc.code == "reauth_required":
+                raise  # Every other source of the quota has the same key.
             exhausted = workspace_exhausted(exc)
             try:
                 raw = self.asb.read_account_rate_limits()

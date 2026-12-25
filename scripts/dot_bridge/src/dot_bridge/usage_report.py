@@ -1721,7 +1721,10 @@ def _fetch_server(backend: Any, args: argparse.Namespace) -> ServerData:
         except Exception as exc:  # noqa: BLE001 - network faults degrade the panel, never the local report
             sd.network_failure.update(network.failure(exc))
             sd.workspace_refused |= workspace_exhausted(exc)
-            sd.errors.append(f"{label} unavailable: {type(exc).__name__}")
+            revoked = getattr(exc, "code", None) == "reauth_required"
+            text = str(exc) if revoked else f"{label} unavailable: {type(exc).__name__}"
+            if text not in sd.errors:
+                sd.errors.append(text)
         return None
 
     sd.quota_raw = call("/wham/usage", backend.get_usage)

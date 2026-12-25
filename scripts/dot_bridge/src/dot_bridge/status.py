@@ -288,7 +288,7 @@ def run_status(args):
 def status_screen(home, *, live=False):
     """Return allowlisted observations only. Never open credentials, acquire leases or run a repair."""
 
-    from .diagnostic_state import gateway_log_path, last_sample, log_path, reported_log_path
+    from .diagnostic_state import gateway_log_path, last_sample, log_path, reported_log_path, revoked_sign_in
 
     def pending_paths(root):
         if (root / "replay").is_dir():
@@ -339,11 +339,19 @@ def status_screen(home, *, live=False):
     dot = read(lambda: _dot_summary(home))
     if compute.get("holders"):
         dot["holders"] = compute["holders"]
+    sign_in = {}
+    if mark := revoked_sign_in(home):
+        from .errors import SignInRevoked
+
+        sign_in["sign_in"] = dict(
+            state="revoked", since=mark.get("since"), detail=str(SignInRevoked(home, mark["code"]))
+        )
     return {
         "log_file": str(reported_log_path(home)),
         "gateway_log_file": str(gateway_log_path(home)),
         "mcp_log_file": str(log_path(home)),
         **last_sample(home),
+        **sign_in,
         # Account-wide slots and gateway ownership require authenticated checks outside this command.
         "status": "partial",
         "scope": "local records",
@@ -391,10 +399,12 @@ def status_text(screen):
     if turns is not None and dot.get("partial"):
         turns = f"{turns}+"
     holders = "".join(f", {h['kind']} {h['handle'] or '?'} ({h['profile'] or '?'})" for h in managed.get("holders", []))
+    sign_in = screen.get("sign_in")
     return "\n".join(
         [
             "Partial local snapshot. Gateway health and account capacity remain unverified. "
             f"Diagnostic log {screen.get('log_file')}",
+            *([f"Sign-in        {sign_in['detail']} (since {sign_in['since']})"] if sign_in else []),
             f"Provider       {screen['provider'].get('summary', 'unknown')}  [use status]",
             f"Claude Code    {screen['claude_code']['state']}  [use claude --status]",
             f"Gateway        {gateway['state']}  port {gateway.get('port', '?')}"

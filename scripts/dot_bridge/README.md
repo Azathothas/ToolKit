@@ -428,7 +428,23 @@ One refresh runs at a time for each `CODEX_HOME`. Concurrent 401 responses with 
 | 3 | The same handshake with every other discovered codex binary |
 | 4 | Direct OAuth refresh behind `auth.lock`. Only with `--allow-direct-refresh`. |
 
-A failed proactive refresh returns the still-valid token and backs off for 60 seconds. An expired token always raises. Errors are `reauth_required`, `refresh_unavailable`, `refresh_failed` and `refresh_busy`. The coordination lock is `dot_bridge_refresh.lock`.
+A failed proactive refresh returns the still-valid token and backs off for 60 seconds. An expired token always raises. For 20 seconds the same expired token gets the same answer without another ladder. Errors are `reauth_required`, `refresh_unavailable`, `refresh_failed` and `refresh_busy`. The coordination lock is `dot_bridge_refresh.lock`.
+
+### Revoked sign-in
+
+The service can answer HTTP 401 with a code that names the key as revoked, such as `token_revoked`. Then the bridge makes one try with one codex binary, for up to 10 seconds, and does not wait for ChatGPT Desktop. If the key stays the same, every command answers `The sign-in of PROFILE was revoked. Sign in again: COMMAND` with the code `reauth_required`.
+
+`refresh-last.json` records the refusal for the `auth.json` that is on the disk. `status` and `doctor` read it without a network call. Other commands answer from it for 300 seconds and then ask the service again. A new sign-in writes `auth.json` and ends the record at once.
+
+| Fault | What the bridge says |
+| --- | --- |
+| The service names the key as revoked or refused | The sentence above |
+| The key expired, or the clock of this PC is wrong | Nothing. The refresh ladder repairs it. If the ladder fails, the error names each step and does not say revoked. |
+| HTTP 401 without a code | `HTTP 401 without a reason from the service. A proxy can answer like this.` |
+| HTTP 403 | `forbidden`, `account_restricted` or `edge_blocked` |
+| No connection | `Could not reach ChatGPT` |
+
+A client of the gateway gets HTTP 401 with the state and the advice to ask the person who runs the gateway. It gets no command and no path of that computer.
 
 ### Version detection
 
@@ -649,7 +665,7 @@ Worker and subagent requests use each model's advertised `max_context_window`, w
 
 | Route | Behavior |
 | --- | --- |
-| `GET /readyz` | Authenticated local readiness. Usable or refreshable credentials return 200. Unavailable or expired credentials without refresh return 503 with reasons. The response includes refresh status, cache age and worker source count. It includes drift counters, credit policy and cached network timings. The check performs no network probe or refresh. |
+| `GET /readyz` | Authenticated local readiness. Usable or refreshable credentials return 200. Unavailable or revoked credentials, and expired ones without refresh, return 503 with reasons. The response includes refresh status, cache age and worker source count. It includes drift counters, credit policy and cached network timings. The check performs no network probe or refresh. |
 | `GET /healthz` | Unauthenticated liveness. Returns `{"status": "ok"}`. |
 | `POST /mcp` | Streamable-HTTP MCP JSON-RPC, sharing the stdio dispatcher |
 | `DELETE /mcp` | Send `Mcp-Session-Id` with the same principal. Success returns 202. An unknown or expired session returns 404. |
@@ -1481,7 +1497,8 @@ When a backend renames an endpoint, RPC or field, override it without a code cha
 | `edge_blocked` | HTTP 503 with retry guidance. Check egress, VPN and client version. `doctor` flags the last upstream edge block. |
 | `forbidden` | HTTP 403. Check workspace permissions and Dot sharing. |
 | `account_restricted` | HTTP 403. Check plan, region and account eligibility. |
-| `reauth_required`, `refresh_failed` | Run `codex login` |
+| `reauth_required` | The sign-in was revoked. The message or `dot_bridge doctor` has the command. |
+| `refresh_failed` | The key could not be renewed. Check the network, then sign in again. |
 | `not_owner` | Another session owns this worker. After it exits, call `agent_adopt`. |
 | `unknown_id` | No worker or resource matches. Check `agent_list` or the resource list. |
 | `name_in_use` | A worker already uses that name. Choose another name for `agent_spawn`. |
