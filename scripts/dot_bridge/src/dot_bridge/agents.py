@@ -341,7 +341,7 @@ def specs(spec, handler, *, allow_codex_credits=False, max_wait=spec_mod.DEFAULT
                 "steer": BOOL,
                 "files": FILES,
                 "outputs": {k: v for k, v in OUTPUTS.items() if k != "description"},
-                "timeout_s": TIMEOUT_S,
+                "timeout_s": dict(TIMEOUT_S, description="After admission"),
             },
             ("name", "message"),
         ),

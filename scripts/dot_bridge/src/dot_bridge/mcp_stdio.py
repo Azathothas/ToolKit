@@ -401,7 +401,7 @@ def advertisements(specs, *, http: bool, workspace: bool, remote_files: bool, su
                     **properties["workspace"],
                     "enum": ["off", "read"],
                     "description": (
-                        "Codex workers (--allowed-file-root)"
+                        "Codex (--allowed-file-root)"
                         if spec.name == "agent_spawn"
                         else "Read project under --allowed-file-root with an ephemeral Codex subagent, "
                         "no fallback or cross-profile access."
@@ -436,8 +436,8 @@ def advertisements(specs, *, http: bool, workspace: bool, remote_files: bool, su
         if spec.name.startswith("agent_"):
             # Omit repeated type and nonempty-string hints
             # from discovery only. Dispatch still validates the full schemas.
-            def compact(field, new=spec.name == "agent_spawn"):
-                if field == {"type": "string", "minLength": 1} or (field == NAME and not new):
+            def compact(field):
+                if field == {"type": "string", "minLength": 1}:
                     return {"type": "string"}
                 if field.get("type") == "string" and field.get("enum"):
                     return {k: v for k, v in field.items() if k != "type"}
@@ -1282,7 +1282,8 @@ class McpDispatcher:
     def _build_tools(self) -> dict[str, ToolSpec]:
         def agent_call(action, args, ctx):
             team = self._agent_team(ctx, inspect_only=action == "capabilities")
-            result = machine_workers.call(team, action, args, ctx)
+            commands = ctx.http_client is None or self.enable_destructive_tools
+            result = machine_workers.call(team, action, args, ctx, commands=commands)
             if action == "capabilities":
                 from .mcp_compute import scope_capability_holders
 
