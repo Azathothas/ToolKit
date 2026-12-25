@@ -884,7 +884,8 @@ class DotPool:
         )
         # Another process owns the receipt while it works on the request. Its lock ends with it.
         owned = getattr(cause, "code", None) == "conversation_conflict"
-        if not route.open_since:
+        if not route.open_since or route.open_since > time.time():
+            # The second case: somebody set the clock back. The wait then begins again.
             conv.save(replace(route, open_since=time.time()))
         elif not counted and not owned and time.time() - route.open_since >= replay.MAX_OUTAGE_S:
             closed = _Restart(None, "dropped")

@@ -708,7 +708,8 @@ class Receipt:
 
     def age(self):
         created = self.data.get("created_at") or self.data.get("first_seen") or self.path.stat().st_mtime
-        return max(0, int(time.time() - created))
+        # A clock that was set back must not stop the wait.
+        return abs(int(time.time() - created))
 
     def outage_seconds(self):
         elapsed = self.data.get("outage_seconds", 0)
@@ -1430,7 +1431,9 @@ def pool_status(base):
             homes = {}  # A member without a login still leaves its open turns visible.
         for owner, key, since in intents:
             member = homes.get(owner)
-            row = dict(pool=name, member=member and member.name, waiting_s=int(time.time() - since) if since else 0)
+            row = dict(
+                pool=name, member=member and member.name, waiting_s=max(0, int(time.time() - since)) if since else 0
+            )
             receipt = member and Receipt(member.codex_home / ".dot_bridge" / "replay" / (key + ".json"))
             if receipt and receipt.data and not undispatched(receipt.data):
                 receipt.pooled = member.name
