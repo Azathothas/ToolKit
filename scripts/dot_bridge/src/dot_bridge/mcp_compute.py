@@ -80,6 +80,7 @@ HTTP_FIELDS = (
     "state",
     "reason",
     "handle",
+    "name",
     "class",
     "backend",
     "route_requested",
@@ -189,6 +190,7 @@ def visible_leases(dispatcher, ctx, *, home=None):
     return handles
 
 
+NAME_TAKEN = "The name belongs to a lease that this session does not manage. Choose another name."
 SLOT_TAKEN = (
     "The configuration already has a lease that this session does not manage. Name another configuration, or end "
     "that lease with the compute CLI on the gateway host."
@@ -196,7 +198,7 @@ SLOT_TAKEN = (
 
 
 def scope_slot_refusal(dispatcher, ctx, manager, report):
-    """A session sees the holder of a taken configuration only if it may see that lease in its listing."""
+    """A session sees the holder of a taken configuration or name only if it may see that lease in its listing."""
     from .slot_holders import unknown_holder, visible_holder
 
     label = report.get("holder") or {}
@@ -204,7 +206,8 @@ def scope_slot_refusal(dispatcher, ctx, manager, report):
         return
     if not visible_holder(label, visible_leases(dispatcher, ctx), http=ctx.http_client is not None)["handle"]:
         listing = compute_lifecycle.result(manager.home)["next_argv"]
-        report.update(holder=unknown_holder(), detail=SLOT_TAKEN, next_argv=listing)
+        detail = SLOT_TAKEN if report["reason"] == "compute_slot_held" else NAME_TAKEN
+        report.update(holder=unknown_holder(), detail=detail, next_argv=listing)
 
 
 def scope_capability_holders(dispatcher, ctx, result):
@@ -568,7 +571,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
             output=args.get("outputs"),
             route=args.get("route"),
         )
-        if report.get("reason") == "compute_slot_held":
+        if report.get("reason") in ("compute_slot_held", "compute_name_taken"):
             scope_slot_refusal(dispatcher, ctx, m, report)
         return finish("compute_up", args, ctx, report, code, resume)
 

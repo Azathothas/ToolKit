@@ -381,7 +381,6 @@ def test_pending_bake_recovery_and_guarded_pin_rotation(tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     "flag,value",
     [
-        ("name", "dev"),
         ("net", "passt"),
         ("ram_percent", 80),
         ("size", "4v24g53d"),

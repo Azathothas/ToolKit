@@ -567,14 +567,21 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
 
     # Tailnet requires a certified guest enrollment. Exec-tunnel remains reserved.
     routes = ("auto", "portal", "tailnet")
+    lease_help = "The name or the handle of a compute lease."
     up = compute_actions.add_parser(
         "up",
         parents=[deepcopy(sub_globals)],
         conflict_handler="resolve",
         help="Allocate an owned draft and verify its SSH routes.",
     )
+    up.add_argument(
+        "lease_name",
+        nargs="?",
+        metavar="NAME",
+        help="A name for the lease, for example dev. Every compute command takes it, and ssh takes dev.dbr.",
+    )
     up.add_argument("--config", "--config-name", dest="config_name", help="Exact owned configuration name.")
-    up.add_argument("--name", help="Local DNS alias for this guest, for example dev for dev.dbr.")
+    up.add_argument("--name", help="The same as NAME.")
     up.add_argument(
         "--net", choices=("passt", "podnet"), help="UML guest network (default: podnet, with automatic passt fallback)."
     )
@@ -615,7 +622,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     guest = compute_actions.add_parser(
         "guest-up", parents=[sub_globals], help="Manage the UML guest of an owned draft."
     )
-    guest.add_argument("handle", help="Compute lease handle.")
+    guest.add_argument("handle", help=lease_help)
     guest.add_argument("guest_action", choices=("up", "stop", "restart", "kill", "status", "ident"))
     guest.add_argument("--net", choices=("passt", "podnet"), help="Guest network selected on first boot.")
     guest.add_argument("--ram-percent", type=int, choices=(80, 90), help="Guest share of the container memory limit.")
@@ -626,7 +633,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
             session.add_argument(
                 "--host", action="store_true", help="Connect to the certified container control plane."
             )
-        session.add_argument("handle", help="The compute lease handle.")
+        session.add_argument("handle", help=lease_help)
         if verb == "ssh":
             for flag, name, text in (
                 ("-L", "local_forward", "Forward a local port to the lease, as in ssh: PORT:HOST:HOSTPORT."),
@@ -647,17 +654,18 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
     )
     proxy.add_argument("--host", action="store_true", help="Select the certified container listener.")
     proxy.add_argument("--route", choices=("portal", "rendezvous"), default="portal")
-    proxy.add_argument("handle", help="The compute lease handle, or HANDLE.dbr.")
+    proxy.add_argument("handle", help=f"{lease_help} HANDLE.dbr and NAME.dbr work too.")
     known = compute_actions.add_parser(
         "known-host",
         parents=[sub_globals],
         help="OpenSSH KnownHostsCommand: print the lease's pinned host key, or nothing.",
     )
-    known.add_argument("handle", help="The compute lease handle, or HANDLE.dbr.")
+    known.add_argument("handle", help=f"{lease_help} HANDLE.dbr and NAME.dbr work too.")
     ssh_config_parser = compute_actions.add_parser(
         "ssh-config",
         parents=[sub_globals],
-        help="Print an ssh_config stanza so ssh, scp and rsync reach a lease as HANDLE.dbr.",
+        help="Print an ssh_config stanza so ssh, scp and rsync reach a lease as NAME.dbr or HANDLE.dbr. Once is "
+        "enough: later leases need no new stanza.",
     )
     ssh_config_parser.add_argument("--route", choices=(*routes, "rendezvous"), default="auto")
     ssh_config_parser.add_argument("--output", type=Path, help="Write an owner-only OpenSSH config file.")
@@ -680,7 +688,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         action.add_argument(
             "handle",
             **({"nargs": "?"} if verb == "reap" else {}),
-            help="Exact handle from this profile's compute inventory.",
+            help=lease_help,
         )
         if verb in ("extend", "reap", "down"):
             action.add_argument("--tailscale-credential-file", metavar="FILE", help=credential_help)
@@ -702,7 +710,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         parents=[sub_globals],
         help="Compare the bridge's own programs on a lease with their bake and restore them. Works while SSH refuses.",
     )
-    repair_parser.add_argument("handle", help="Exact handle from this profile's compute inventory.")
+    repair_parser.add_argument("handle", help=lease_help)
     repair_parser.add_argument("--apply", action="store_true", help="Restore the programs. Default: only show them.")
     keep = compute_actions.add_parser(
         "keep",
@@ -711,7 +719,7 @@ def _build_parser(*, json_errors=False, asb_window_limit=None) -> argparse.Argum
         description="The lease timer renews the service grant. It runs without this terminal. After a restart of the "
         "PC, any compute up, keep, extend or ssh command starts it again.",
     )
-    keep.add_argument("handle", help="The compute lease handle or alias.")
+    keep.add_argument("handle", help=lease_help)
     span = keep.add_mutually_exclusive_group()
     span.add_argument("--for", dest="keep_for", metavar="DURATION", help="Keep it from now, for example 48h.")
     span.add_argument("--until", metavar="TIME", help="Keep it until 2026-12-31T18:00 (local) or ...T18:00Z.")
@@ -3324,18 +3332,18 @@ def main(argv: list[str] | None = None) -> int:
                         sys.stderr.write(failure_line("known-host", exc, manager.home, args.handle) + "\n")
                         report, code = None, 1
                 elif args.compute_action == "ssh-config":
-                    from .compute_session import ssh_config
+                    from .compute_session import ssh_config, write_ssh_names
+                    from .fileio import atomic_write_bytes
 
-                    config = ssh_config(pctx.codex_home, manager.records(), route=args.route)
+                    config = ssh_config(pctx.codex_home, route=args.route)
+                    try:
+                        write_ssh_names(pctx.codex_home, manager.records())
+                        if args.output is not None:
+                            atomic_write_bytes(args.output, config.encode("utf-8"), require_private=True)
+                    except OSError as exc:
+                        raise ValidationError(f"Could not write private SSH configuration: {exc}") from exc
                     if args.output is None:
                         sys.stdout.write(config)
-                    else:
-                        from .fileio import atomic_write_bytes
-
-                        try:
-                            atomic_write_bytes(args.output, config.encode("utf-8"), require_private=True)
-                        except OSError as exc:
-                            raise ValidationError(f"Could not write private SSH configuration: {exc}") from exc
                     report, code = None, 0
                 elif args.compute_action in ("ssh", "attach"):
                     from .compute_admission import connect

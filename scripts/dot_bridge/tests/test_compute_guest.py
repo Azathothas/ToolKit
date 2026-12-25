@@ -22,7 +22,7 @@ def test_guest_alias_keeps_private_identity_in_lease_directory(tmp_path):
     manager = Mock()
     manager.records.return_value = records
     assert session.resolve_handle(manager, NAME + ".dbr") == HANDLE
-    config = session.ssh_config(tmp_path, records)
+    config = session.ssh_names(tmp_path, records)
     assert f"Host {NAME}.dbr" in config and f"/{HANDLE}.dbr/client" in config
     with pytest.raises(BridgeError):
         session.guest_aliases({**records, "env-" + "b" * 32: records[HANDLE]})

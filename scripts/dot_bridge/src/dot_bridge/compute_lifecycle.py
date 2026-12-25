@@ -54,6 +54,7 @@ def result(home, worker=None, *, state="observed", reason="lease_observed"):
         "reason": reason,
         "profile": str(home.resolve()),
         "handle": worker,
+        "name": None,
         "class": None,
         "backend": None,
         "route_requested": None,
@@ -802,10 +803,12 @@ def reap_running(manager, worker, *, dry_run):
 
 
 def projection(home, worker, row):
+    from .compute_session import alias_of
     from .slot_holders import holder as slot_holder
     from .slot_holders import lease_holds_slot
 
     out = result(home, worker)
+    out["name"] = alias_of(row["compute"])
     if row["compute"].get("reservation") and lease_holds_slot(home, worker, row):
         out["holder"] = slot_holder(home, worker, "draft")
     out.update({"class": "dot_draft", "backend": "cloud", "observed_at": utc(time.time())})

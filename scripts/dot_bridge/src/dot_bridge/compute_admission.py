@@ -611,9 +611,10 @@ def derive(manager, worker, row):
         )
         if not restart or (member.get("ssh") or {}).get("origin"):
             # After a restart logins work as soon as the portal is open: each one proves the machine itself.
+            called = out["name"] or out.get("guest_name") or worker
             out.update(
-                ssh_argv=pre + ["ssh", out.get("guest_name") or worker, "--route", chosen],
-                attach_argv=pre + ["attach", out.get("guest_name") or worker, "--route", chosen],
+                ssh_argv=pre + ["ssh", called, "--route", chosen],
+                attach_argv=pre + ["attach", called, "--route", chosen],
             )
         out["next_argv"] = out["ssh_argv"] if ok else pre + ["up", "--resume", worker]
     else:
@@ -1598,6 +1599,31 @@ def resume(manager, worker, args, kept, say):
         time.sleep(1)
 
 
+def new_name(manager, args):
+    """The name of a new lease: `compute up NAME` and `--name NAME` mean the same. A taken one is refused here,
+    before anything is allocated, and again under the lock that stores the lease (env_access._claim)."""
+    from .env_access import taken_name
+
+    given = [value for value in (getattr(args, "lease_name", None), getattr(args, "name", None)) if value is not None]
+    if not given:
+        return None
+    names = {compute_session.lease_name(value) for value in given}
+    if len(names) > 1:
+        raise BridgeError(f"Two names given: {' and '.join(sorted(names))}. Give one.", code="invalid_input")
+    name = names.pop()
+    if args.resume is None and (refusal := taken_name(manager.home, name, manager.records(errors={}))):
+        raise refusal
+    return name
+
+
+def publish_names(manager):
+    """Tell stock ssh which key belongs to which name. A failure costs only that convenience."""
+    try:
+        compute_session.write_ssh_names(manager.home, manager.records(errors={}))
+    except FAILURES:
+        pass
+
+
 def launch(manager, args):
     worker = args.resume
     if worker and not worker.removesuffix(compute_session.SUFFIX).startswith("env-"):
@@ -1615,12 +1641,11 @@ def launch(manager, args):
         kept = None
         if (keep := getattr(args, "keep", None)) is not None:
             kept = compute_lifecycle.keep_request(None if keep is True else keep)
+        alias = new_name(manager, args)
         enrollment = getattr(args, "persistent_tailnet", None)
         if getattr(args, "plain", True):
             flags = [
-                "--" + k.replace("_", "-")
-                for k in ("size", "net", "ram_percent", "name")
-                if getattr(args, k, None) is not None
+                "--" + k.replace("_", "-") for k in ("size", "net", "ram_percent") if getattr(args, k, None) is not None
             ]
             if enrollment is not None:
                 flags.append("--persistent-tailnet" if enrollment else "--ephemeral-tailnet")
@@ -1664,15 +1689,15 @@ def launch(manager, args):
                     persistent=getattr(args, "persistent_tailnet", None) is not False,
                     enrollment_optional=getattr(args, "persistent_tailnet", None) is False,
                 )
-                alias = getattr(args, "name", None)
-                if alias is not None:
-                    require(compute_session.valid_alias(alias), "Invalid compute alias. Use a lowercase DNS label.")
-                    request["guest_options"]["alias"] = alias
+            if alias is not None:
+                request["alias"] = alias
             if kept is not None:
                 request["keep"] = kept
             say("allocating the machine")
             allocation = manager.start(draft=True, compute_config=name, compute_request=request)
             worker = allocation["worker"]
+            if alias is not None:
+                publish_names(manager)
         from .compute_maintenance import spawn
 
         if args.resume is not None:
@@ -1696,8 +1721,8 @@ def launch(manager, args):
                 require_compute_config(bound)
                 require(args.config_name in (None, bound), "--config differs from the lease's configuration.")
                 require(
-                    getattr(args, "name", None) in (None, (row["compute"].get("guest_options") or {}).get("alias")),
-                    "--name differs from the original lease alias.",
+                    alias in (None, compute_session.alias_of(row["compute"])),
+                    "The name differs from the name of this lease.",
                 )
             if row["compute"].get("replaced"):
                 raise replaced_error(row["compute"])
@@ -1713,6 +1738,7 @@ def launch(manager, args):
             row = manager.record(worker)
             if row is None:
                 return fenced(manager, worker), 1
+        publish_names(manager)
         out = derive(manager, worker, row)
         return out, int(out["state"] != "ready")
     except FAILURES as exc:
@@ -1746,7 +1772,7 @@ def launch(manager, args):
             out.update(handle=worker, next_argv=prefix(manager) + ["down", worker])
         elif worker:
             out.update(handle=worker, next_argv=recovery(manager, worker, reason))
-        elif reason in ("compute_slot_held", "cloud_env_busy"):
+        elif reason in ("compute_slot_held", "compute_name_taken", "cloud_env_busy"):
             # The configuration is fine: another lease or a pause of the bridge stands in the way.
             details = getattr(exc, "details", {})
             holder = details.get("holder")

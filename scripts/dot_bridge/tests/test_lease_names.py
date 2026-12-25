@@ -1,0 +1,142 @@
+"""One name for a lease, plain or guest, in every command that takes a lease."""
+
+import json
+import shutil
+import subprocess
+from types import SimpleNamespace
+
+import pytest
+from test_compute_draft import HANDLE, lease  # noqa: F401
+from test_compute_lifecycle import OTHER
+from test_compute_routes import admitted_row, args_for, parse
+from test_lease_locks import live  # noqa: F401
+from test_lease_repair import claim  # noqa: F401
+
+from dot_bridge import cli, owned_compute
+from dot_bridge import compute_admission as admission
+from dot_bridge import compute_lifecycle as lifecycle
+from dot_bridge import compute_session as session
+from dot_bridge.compute_calls import up
+from dot_bridge.errors import BridgeError
+
+LONG = "build-machine-of-the-second-team-for-the-nightly-runs-in-winter"
+
+
+class Started(Exception):
+    pass
+
+
+def recorder(tmp_path, rows=None):
+    requests = []
+
+    def start(**options):
+        requests.append(options["compute_request"])
+        raise Started
+
+    return SimpleNamespace(home=tmp_path, start=start, records=lambda **kw: rows or {}, requests=requests)
+
+
+def named(live, name="dev"):  # noqa: F811
+    row = live.m.record(HANDLE)
+    row["compute"]["alias"] = name
+    live.m._store(HANDLE, row)
+    return row
+
+
+@pytest.mark.parametrize("words", [["dev"], ["--name", "dev"], ["dev.dbr"], ["dev", "--name", "dev"]])
+@pytest.mark.parametrize("kind", [["--plain"], ["--ephemeral-tailnet"]])
+def test_up_names_a_plain_machine_like_a_guest(tmp_path, words, kind):
+    args = cli._build_parser().parse_args(["compute", "up", *words, *kind])
+    manager = recorder(tmp_path)
+    admission.launch(manager, args)
+    assert [r["alias"] for r in manager.requests] == ["dev"]
+    assert ("guest_options" in manager.requests[0]) == (kind != ["--plain"])
+
+
+def test_a_name_has_up_to_63_characters(tmp_path):
+    assert len(LONG) == 63
+    manager = recorder(tmp_path)
+    up(manager, plain=True, name=LONG)
+    assert manager.requests[0]["alias"] == LONG
+    for bad in (LONG + "x", "Dev", "9dev", "dev-", "env-1", "a b"):
+        out, code = up(manager, plain=True, name=bad)
+        assert code == 1 and out["reason"] == "invalid_input" and "1 to 63 lowercase letters" in out["detail"], bad
+    args = cli._build_parser().parse_args(["compute", "up", "dev", "--name", "test", "--plain"])
+    out, code = admission.launch(manager, args)
+    assert code == 1 and "Two names given: dev and test" in out["detail"]
+    assert len(manager.requests) == 1
+
+
+def test_a_taken_name_is_refused_with_its_holder_before_anything_is_allocated(live):  # noqa: F811
+    named(live)
+    live.m.start = lambda **options: pytest.fail("allocated")
+    for plain in (True, False):
+        out, code = up(live.m, plain=plain, name="dev", persistent_tailnet=False)
+        assert code == 1 and out["reason"] == "compute_name_taken", out
+        assert HANDLE in out["detail"] and "running, expires in" in out["detail"]
+        assert out["next_argv"][-2:] == ["status", HANDLE]
+
+
+def test_two_starts_at_once_cannot_take_one_name(claim, lease):  # noqa: F811
+    """The check before the allocation can miss a parallel start. The one under the lock decides."""
+    row = admitted_row(lease, alias="dev")
+    row["environment_config_id"] = "another"
+    lease.m._store(HANDLE, row)
+    root = claim.slot.dir.parent
+    second = json.loads(json.dumps(row))
+    second.update(state="starting", create_intent=False)
+    second["compute"].update(alias="dev", generation=OTHER)
+    with pytest.raises(BridgeError) as refused:
+        lease.m._claim(None, OTHER, second, root, ["third"])
+    assert refused.value.code == "compute_name_taken" and refused.value.details["holder"] == HANDLE
+    assert lease.m.record(OTHER) is None
+
+
+def test_every_command_takes_the_name(live, monkeypatch):  # noqa: F811
+    named(live)
+    out, code = lifecycle.command(live.m, "status", "dev")
+    assert code == 0 and (out["handle"], out["name"]) == (HANDLE, "dev")
+    assert parse(out["ssh_argv"]).handle == "dev" and parse(out["attach_argv"]).handle == "dev"
+    assert lifecycle.compute_extend(live.m, "dev", "2h")[1] == 0
+    out, code = lifecycle.keep(live.m, "dev", duration="48h")
+    assert code == 0 and out["name"] == "dev"
+    args = args_for()
+    args.handle = "dev"
+    assert admission.connect(live.m, args) == (None, 0)
+    assert admission.authorize(live.m, "dev.dbr", purpose="proxy")[0] == HANDLE
+    assert session.known_host(live.m, "dev.dbr").startswith("dev.dbr ssh-ed25519")
+    listing = owned_compute.inventory(live.m.home, live.backend, live.m.asb, offline=True)
+    rows = {r["name"]: r for r in listing["resources"] if r["kind"] == "lease"}
+    assert rows[HANDLE]["compute"]["name"] == "dev"
+    live.m.stop = None
+    monkeypatch.setattr(live.m, "_stop", lambda worker, row: {"worker": worker, "phase": "deleted"})
+    out, code = lifecycle.command(live.m, "down", "dev", skip_copy=True)
+    assert code == 0 and out["handle"] == HANDLE
+
+
+def test_an_unknown_name_says_where_the_names_are(live):  # noqa: F811
+    out, code = lifecycle.command(live.m, "status", "nobody")
+    assert code == 1 and "named nobody" in out["detail"] and "compute ls" in out["detail"]
+
+
+def test_the_ssh_config_reaches_a_lease_that_was_named_later(live, tmp_path, capsys):  # noqa: F811
+    """The user makes the config once. A name that a later `compute up` gives works with it."""
+    config = tmp_path / "generated.conf"
+    assert cli.main(["--codex-home", str(live.m.home), "compute", "ssh-config", "--output", str(config)]) == 0
+    before = config.read_bytes()
+    named(live)
+    admission.publish_names(live.m)
+    assert config.read_bytes() == before
+    if not shutil.which("ssh"):
+        pytest.skip("OpenSSH")
+
+    def settings(ssh, host):
+        return subprocess.check_output([ssh, "-G", "-F", str(config), host], text=True, stdin=subprocess.DEVNULL)
+
+    for ssh in {shutil.which("ssh"), session.compute_keys.binary("ssh")}:  # Git's and that of Windows
+        text = settings(ssh, "dev.dbr")
+        keys = [line for line in text.splitlines() if line.startswith("identityfile")]
+        assert len(keys) == 1 and f"{HANDLE}.dbr/client" in keys[0] and "compute proxy" in text, ssh
+        text = settings(ssh, HANDLE + ".dbr")
+        assert "user agent" in text.splitlines() and "compute-ssh/%n/client" in text.replace(HANDLE + ".dbr", "%n")
+        assert "compute proxy" not in settings(ssh, "example.com")

@@ -1222,17 +1222,14 @@ def _slot_name(row):
     return f"Configuration {name!r}" if name else "A draft configuration"
 
 
-def held_slot(home, row, owner, lease):
-    """Name the lease that holds a configuration, its state and the command that frees it.
-
-    `label` is its public label. A session that may not see the lease gets another text (mcp_compute)."""
+def held_by(owner, lease):
+    """What a refusal says about the lease in the way: (who, its state, the command that ends it)."""
     from .compute_draft import STOPPED_PATIENCE_S, other_build
-    from .compute_errors import ConfirmedRefusal
     from .compute_lifecycle import lifetime_text
-    from .slot_holders import holder as slot_holder
+    from .compute_session import alias_of
 
     member = lease.get("compute") or {}
-    alias = (member.get("guest_options") or {}).get("alias")
+    alias = alias_of(member)
     who = owner + (f" ({alias})" if alias else "")
     command = f"dot_bridge compute down {owner}" if member else f"dot_bridge env stop --worker {owner}"
     if member and other_build(lease):
@@ -1249,6 +1246,38 @@ def held_slot(home, row, owner, lease):
         state = f"{lease.get('state')}, {lifetime_text(lease, member['grant'], time.time())}"
     else:
         state = str(lease.get("state"))
+    return who, state, command
+
+
+def taken_name(home, name, rows):
+    """The refusal of a name that another lease of this profile holds, or None."""
+    from .compute_errors import ConfirmedRefusal
+    from .compute_session import alias_of
+    from .slot_holders import holder as slot_holder
+
+    owner = next((handle for handle, lease in rows.items() if alias_of(lease.get("compute")) == name), None)
+    if owner is None:
+        return None
+    _, state, command = held_by(owner, rows[owner])
+    return ConfirmedRefusal(
+        f"The name {name} belongs to {owner}, {state}. Choose another name, or free this one with {command}.",
+        code="compute_name_taken",
+        details={
+            "reason": "compute_name_taken",
+            "holder": owner,
+            "label": slot_holder(home, owner, rows[owner].get("mode")),
+        },
+    )
+
+
+def held_slot(home, row, owner, lease):
+    """Name the lease that holds a configuration, its state and the command that frees it.
+
+    `label` is its public label. A session that may not see the lease gets another text (mcp_compute)."""
+    from .compute_errors import ConfirmedRefusal
+    from .slot_holders import holder as slot_holder
+
+    who, state, command = held_by(owner, lease)
     return ConfirmedRefusal(
         f"{_slot_name(row)} already has a lease: {who}, {state}. This is a rule of the bridge (one lease for each "
         f"configuration), not a limit of the service. Free it with {command}, or name another configuration.",
@@ -1712,10 +1741,10 @@ class Environments:
                     pass
         with self.lock:
             rows = {w: r for w, r in self.records().items() if not r.get("reservation_released")}
-            if (row.get("compute", {}).get("guest_options") or {}).get("alias") is not None:
-                from .compute_session import guest_aliases
-
-                guest_aliases({**rows, worker: row})
+            if (alias := row.get("compute", {}).get("alias")) is not None:
+                others = {handle: lease for handle, lease in rows.items() if handle != worker}
+                if refusal := taken_name(self.home, alias, others):
+                    raise refusal
             legacy = self.legacy_slot.holder()
             if any("account" not in r for r in rows.values()) or (
                 legacy and (row["mode"] == "fork" or str(legacy.get("session", "")).startswith("env-"))
@@ -1927,6 +1956,8 @@ class Environments:
                 "publication": publication(self, ident, cfg),
             }
             if compute_request is not None:
+                if "alias" in compute_request:
+                    row["compute"]["alias"] = compute_request["alias"]
                 if path := compute_request.get("tailscale_credential_file"):
                     row["compute"]["tailscale_credential_file"] = path
                 if "keep" in compute_request:
