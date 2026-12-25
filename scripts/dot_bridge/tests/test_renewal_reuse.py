@@ -61,10 +61,12 @@ else:
         if message.get("id") == 1:
             print(json.dumps({"id": 1, "result": {}}), flush=True)
         if message.get("id") == 2:
-            renew()
+            if not os.environ.get("TEST_NO_ACCOUNT"):
+                renew()
             bad = os.environ.get("TEST_BAD_ANSWER")
+            account = None if os.environ.get("TEST_NO_ACCOUNT") else {"type": "x"}
             print(json.dumps({"id": 2, "error": {"code": 1}} if bad else
-                             {"id": 2, "result": {"account": {"type": "x"}}}), flush=True)
+                             {"id": 2, "result": {"account": account}}), flush=True)
 """
 
 CALLER = """
@@ -78,6 +80,8 @@ from dot_bridge.upstream import request_deadline
 from dot_bridge import renewal
 if cfg.get("early_look") is not None:
     auth.EARLY_LOOK_SECONDS = cfg["early_look"]
+renewal.ends_with_us = lambda: bool(cfg.get("container"))
+renewal.SERVER_SECONDS = cfg.get("server_seconds", renewal.SERVER_SECONDS)
 if not cfg.get("own_process"):  # Then nothing here is replaced: another process has to find the program.
     real = auth.run_app_server_rpc
     auth.run_app_server_rpc = lambda argv, **kw: real([sys.executable, program, "app-server"], **kw)
@@ -167,6 +171,8 @@ class Case:
         (root / "caller.py").write_text(CALLER)
         self.env = {**os.environ, "TEST_TOKENS": tokens.url, "CODEX_HOME": str(self.home)}
         self.env["CG_PROFILES_CONFIG"] = str(root / "none.json")
+        if os.name == "nt":
+            self.env["LOCALAPPDATA"] = str(root / "local")
         # Should a real program ever start here, it reaches only this service, and no proxy lets it out.
         self.env["CODEX_REFRESH_TOKEN_URL_OVERRIDE"] = tokens.url
         for name in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"):

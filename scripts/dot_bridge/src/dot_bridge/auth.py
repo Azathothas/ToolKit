@@ -527,6 +527,10 @@ FRESH_KEY_SECONDS = 600.0
 EARLY_LOOK_SECONDS = 60.0
 # These renew a key that still counts. Nothing is urgent: one program, no wait for others, no direct request.
 CALM_REASONS = frozenset({"early", "asked_for"})
+# The program ended or was ended before it said what became of the refresh key.
+LOST_OUTCOMES = frozenset({"refresh_timeout", "refresh_app_server_exited"})
+# The official program waits 45 s for the service. Then it answers, but does not say that the service was silent.
+SILENT_SERVICE_SECONDS = 40.0
 # A key that the service named as revoked: how long a caller waits for the one try to renew it, which goes on beside
 # the answer, and how long the refusal answers for the same auth.json before the service is asked again.
 REVOKED_WAIT_SECONDS = 10.0
@@ -831,11 +835,13 @@ class AuthManager:
         good = isinstance(data.get("pid"), int) and data["pid"] > 0
         return data if good and all(isinstance(data.get(k), (int, float)) for k in ("born", "asked")) else {}
 
-    def _note_renewal(self, pid: int = 0) -> None:
+    def _note_renewal(self, pid: int = 0, key: str | None = None) -> None:
         """Lets other processes wait for the program after the end of this one. PID 0: before its start."""
         record = {"pid": pid, "born": pid and _born(pid), "asked": time.monotonic(), "asked_at": time.time()}
-        if (early := self._renewal_record().get("early")) is not None:
-            record["early"] = early
+        old = self._renewal_record()
+        record.update({name: old[name] for name in ("early", "key") if name in old})
+        if key:
+            record["key"] = key
         try:
             atomic_write_text(self.codex_home / ".dot_bridge" / OPEN_RENEWAL_NAME, json.dumps(record) + "\n")
         except OSError as exc:
@@ -846,6 +852,27 @@ class AuthManager:
                     code="refresh_failed",
                     details={"disk": True},
                 ) from exc
+
+    def unanswered(self, creds: AuthCredentials) -> bool:
+        """The last request to renew this key got no answer, so its refresh key is perhaps used up.
+
+        A second request could end a sign-in that is still good. So nothing that can wait sends one."""
+        record, report = self._renewal_record(), load_refresh_report(self.codex_home) or {}
+        if not record and (self.codex_home / ".dot_bridge" / OPEN_RENEWAL_NAME).exists():
+            return True  # Nobody can read it, so nobody knows.
+        asked = record.get("asked_at")
+        if record.get("key") != key_mark(creds) or not isinstance(asked, (int, float)):
+            return False
+        if report.get("caller_ended"):
+            return True  # Another program wrote auth.json since, but this is still the key of the request.
+        at, attempts = _refresh_timestamp(report.get("at")), report.get("attempts")
+        # The report has whole seconds.
+        if at is None or not 0 <= at - int(asked) < SILENT_SERVICE_SECONDS or not isinstance(attempts, list):
+            return True
+        lost = [
+            a for a in attempts if isinstance(a, dict) and (a.get("unanswered") or a.get("outcome") in LOST_OUTCOMES)
+        ]
+        return bool(lost) or not attempts
 
     def _wait_for_open_renewal(self, idle: _IdleAttempt | None) -> bool:
         """A program that another process started can still have the only copy of the new key. Wait for its end."""
@@ -873,7 +900,8 @@ class AuthManager:
                 return
             _EARLY_NEXT[self._key] = self._monotonic() + EARLY_LOOK_SECONDS
         try:
-            # The end of this process waits for the start, a tenth of a second at most, and not for the renewal.
+            # The end of this process waits for the start, a tenth of a second at most, and not for the renewal. Only
+            # where that end would end the renewal too, it waits for both.
             threading.Thread(target=self._start_early, args=(creds, left), name="bridge-early", daemon=False).start()
         except RuntimeError:
             pass  # The key still counts, and the next use of it tries again.
@@ -883,19 +911,30 @@ class AuthManager:
 
         try:
             # The last five minutes belong to the official programs, if there are any.
-            if (left <= EXPIRY_SKEW_SECONDS and renewal.official_program_runs()) or not self._claim_early():
+            if left <= EXPIRY_SKEW_SECONDS and renewal.official_program_runs():
                 return
-            renewal.start(self.codex_home, key_mark(creds), "early", codex_bin=self.codex_bin, wait=False)
+            if (ends := renewal.ends_with_us()) and not renewal.runs_long():
+                return  # A command, and the end of its container would cut off the renewal.
+            if not self._claim_early(creds):
+                return
+            pid = renewal.start(self.codex_home, key_mark(creds), "early", codex_bin=self.codex_bin, wait=False)
+            until = time.monotonic() + RENEWAL_LIMIT_SECONDS
+            while ends and pid and _born(pid) is not None and time.monotonic() < until:
+                time.sleep(0.2)
         except Exception:  # noqa: BLE001 - nobody waits for this, and the key still counts
             return
 
-    def _claim_early(self) -> bool:
-        """Of many processes the first one renews. A key that nobody can renew is tried once an hour."""
+    def _claim_early(self, creds: AuthCredentials) -> bool:
+        """Of many processes the first one renews. A key that nobody can renew is tried once an hour.
+
+        After a try without an answer the key that still counts stays in use until its end."""
         try:
             with FileLock(str(self.codex_home / "dot_bridge_refresh.lock"), timeout=0):
                 record = self._renewal_record()
                 last = record.get("early")
                 if isinstance(last, (int, float)) and 0 <= time.time() - last < EARLY_AGAIN_SECONDS:
+                    return False
+                if self.unanswered(creds):
                     return False
                 atomic_write_text(
                     self.codex_home / ".dot_bridge" / OPEN_RENEWAL_NAME,
@@ -934,12 +973,12 @@ class AuthManager:
             self._remaining()
             time.sleep(0.2)
         self.last_refresh = load_refresh_report(self.codex_home)
-        if self.last_refresh == last:
-            return None  # It ended before it tried anything.
-        if mark := revoked_sign_in(self.codex_home):
+        if self.last_refresh != last and (mark := revoked_sign_in(self.codex_home)):
             raise SignInRevoked(self.codex_home, mark["code"])
         attempts = (self.last_refresh or {}).get("attempts")
-        raise self._not_renewed(attempts if isinstance(attempts, list) else [])
+        if self.last_refresh == last or not isinstance(attempts, list) or not attempts:
+            return None  # It ended before it asked anything. The steps in here find the reason.
+        raise self._not_renewed(attempts)
 
     @contextmanager
     def _watch_idle(self, stop: threading.Event):
@@ -1265,6 +1304,15 @@ class AuthManager:
         if revoked:
             # One program, no wait for the desktop app: a renewal of a revoked key is unlikely.
             urgent = False
+        if calm and self.unanswered(current):
+            from .model_cli import login_command
+
+            raise AuthError(
+                "The last request to renew this token got no answer, so its refresh token is perhaps used up. A second "
+                "request could end the sign-in. Use the access token until it ends, or sign in again: "
+                f"{login_command(self.codex_home)}",
+                code="refresh_failed",
+            )
         if revoked or calm:
             candidates = candidates[:1]
         if urgent and not idle:
@@ -1316,13 +1364,6 @@ class AuthManager:
                     code="refresh_unavailable",
                     details={"attempts": attempts},
                 )
-            outcomes = {a["outcome"] for a in attempts if a["strategy"] == "app_server"}
-            if outcomes == {"not_signed_in"}:
-                raise AuthError(
-                    "codex app-server reports no signed-in account for this home. Run `codex login`.",
-                    code="reauth_required",
-                    details={"attempts": attempts},
-                )
             raise self._not_renewed(attempts)
 
         auth_lock = self.codex_home / "auth.lock"
@@ -1362,6 +1403,12 @@ class AuthManager:
     def _not_renewed(self, attempts: list[dict[str, Any]]) -> AuthError:
         from .model_cli import login_command
 
+        if {a["outcome"] for a in attempts if a["strategy"] == "app_server"} == {"not_signed_in"}:
+            return AuthError(
+                "codex app-server reports no signed-in account for this home. Run `codex login`.",
+                code="reauth_required",
+                details={"attempts": attempts},
+            )
         summary = ", ".join(f"{a['strategy']}[{a.get('binary_source') or '-'}]={a['outcome']}" for a in attempts)
         return AuthError(
             f"ChatGPT token refresh did not rotate auth.json ({summary}). If the network works, sign in again: "
@@ -1391,15 +1438,15 @@ class AuthManager:
         attempt: dict[str, Any] = {"strategy": "app_server", "binary_source": candidate.source}
         env = codex_child_env()
         env["CODEX_HOME"] = str(self.codex_home)
-        before = auth_stamp(self.codex_home)
+        before, key = auth_stamp(self.codex_home), key_mark(load_auth_file(self.codex_home))
 
         def opened(pid: int, in_job: bool = False) -> None:
             if in_job and not self.in_own_process:  # The service that started renewal.py has a job of its own.
                 attempt["in_job"] = True
-            self._note_renewal(pid)
+            self._note_renewal(pid, key)
 
         try:
-            self._note_renewal()
+            self._note_renewal(key=key)
             replies = run_app_server_rpc(
                 [candidate.path, "app-server"],
                 env=env,

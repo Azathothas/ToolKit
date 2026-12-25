@@ -22,6 +22,10 @@ from .registry import process as bridge_env
 NO_WINDOW, NEW_GROUP, BREAKAWAY, SUSPENDED = 0x08000000, 0x200, 0x01000000, 0x4
 # How long Windows may take to start a process for us.
 START_SECONDS = 20.0
+# So long no process of this PC asks Windows again after a start that brought no process.
+REFUSED_SECONDS = 86400.0
+# A process that has run this long is a server. One that ends sooner is a command.
+SERVER_SECONDS = 60.0
 # Win32_Process.Create starts the program from a service of Windows, so no job of ours holds it. The environment goes
 # along in the call, or proxy settings would be lost. Nothing of it is in a file or on a command line.
 _BY_WINDOWS = (
@@ -33,7 +37,17 @@ _BY_WINDOWS = (
     " -Arguments @{ CommandLine = $line; CurrentDirectory = $env:SystemRoot; ProcessStartupInformation = $start };"
     "if ($made.ReturnValue -eq 0) { $made.ProcessId }"
 )
+_PROC = Path("/proc")
+_CONTAINER_MARKS = (Path("/.dockerenv"), Path("/run/.containerenv"))
 OFFICIAL_NAMES = frozenset({"codex", "codex.exe", "chatgpt.exe", "chatgpt-desktop.exe"})
+
+
+def _in_job(process: int) -> bool:
+    import ctypes
+
+    held = ctypes.c_int(1)
+    ctypes.windll.kernel32.IsProcessInJob(ctypes.c_void_p(process), None, ctypes.byref(held))
+    return bool(held.value)
 
 
 @functools.cache
@@ -42,22 +56,43 @@ def held_by_job() -> bool:
 
     Asked with a process that never runs an instruction: started outside the job if Windows allows it, then ended. Of
     several jobs around us an outer one can hold it although Windows accepted the flag, so only the look tells."""
-    if os.name != "nt":
+    if os.name != "nt" or not _in_job(-1):  # -1 is this process.
         return False
-    import ctypes
-
     probe = [str(Path(bridge_env.get("SYSTEMROOT", r"C:\Windows")) / "System32" / "cmd.exe")]
     try:
         process = subprocess.Popen(probe, creationflags=NO_WINDOW | BREAKAWAY | SUSPENDED)
     except OSError:
         return True
-    held = ctypes.c_int(1)
     try:
-        ctypes.windll.kernel32.IsProcessInJob(ctypes.c_void_p(int(process._handle)), None, ctypes.byref(held))
+        return _in_job(int(process._handle))
     finally:
         process.kill()
         process.wait()
-    return bool(held.value)
+
+
+def ends_with_us() -> bool:
+    """On Linux the end of a container or of a unit ends every process in it, also one with a session of its own."""
+    if sys.platform != "linux":
+        return False
+    try:
+        first = (_PROC / "1/comm").read_text(encoding="utf-8", errors="replace")
+        groups = (_PROC / "self/cgroup").read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return True
+    if any(mark.exists() for mark in _CONTAINER_MARKS) or not first.startswith(("systemd", "init")):
+        return True
+    # A session and a program of the desktop are scopes, also below the service of the user.
+    units = [[part for part in group.split("/") if part.endswith((".service", ".scope"))] for group in groups]
+    return any(unit and unit[-1].endswith(".service") for unit in units)
+
+
+def runs_long() -> bool:
+    import psutil
+
+    try:
+        return time.time() - psutil.Process().create_time() >= SERVER_SECONDS
+    except psutil.Error:
+        return False
 
 
 def official_program_runs() -> bool:
@@ -76,20 +111,50 @@ def _python() -> str:
     return str(quiet) if os.name == "nt" and quiet.is_file() else sys.executable
 
 
+def _open_start() -> Path:
+    """It exists from the call of Windows until the new process runs. If it stays, this PC forbids such starts."""
+    return Path(bridge_env.get("LOCALAPPDATA") or Path.home() / "AppData/Local") / "DotBridge" / "renewal-start-open"
+
+
+def _refused() -> bool:
+    """A forbidden start each hour from each profile looks like an attack to the tools that forbid it."""
+    try:
+        return START_SECONDS < time.time() - _open_start().stat().st_mtime < REFUSED_SECONDS
+    except OSError:
+        return False
+
+
+def _note_start(*, runs: bool) -> None:
+    note = _open_start()
+    try:
+        if runs:
+            note.unlink(missing_ok=True)
+        else:
+            note.parent.mkdir(parents=True, exist_ok=True)
+            note.touch()
+    except OSError:
+        pass  # Then the next one asks Windows again.
+
+
 def _start_by_windows(argv: list[str], *, wait: bool = True) -> int | None:
+    if _refused():
+        return None
     root = Path(bridge_env.get("SYSTEMROOT", r"C:\Windows"))
     shell = root / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
     call = [str(shell), "-NoProfile", "-NonInteractive", "-Command", _BY_WINDOWS]
-    env = dict(bridge_env.copy(), DOT_BRIDGE_RENEWAL_COMMAND=subprocess.list2cmdline(argv))
+    env = dict(bridge_env.copy(), DOT_BRIDGE_RENEWAL_COMMAND=subprocess.list2cmdline([*argv, "--by-windows"]))
     quiet = {"stdin": subprocess.DEVNULL, "stderr": subprocess.DEVNULL, "creationflags": NO_WINDOW, "env": env}
+    _note_start(runs=False)
     try:
         if not wait:
             subprocess.Popen(call, stdout=subprocess.DEVNULL, **quiet)
             return 0
         done = subprocess.run(call, stdout=subprocess.PIPE, timeout=START_SECONDS, **quiet)
-        return int(done.stdout.split()[-1])
+        pid = int(done.stdout.split()[-1])
     except (OSError, ValueError, IndexError, subprocess.SubprocessError):
         return None  # Some companies forbid such a start.
+    _note_start(runs=True)
+    return pid
 
 
 def start(
@@ -133,7 +198,8 @@ def renew_now(home: Path) -> tuple[dict[str, Any], int]:
         manager = AuthManager(home)
         after = manager.refresh(previous_access_token=before.access_token, refresh_reason="asked_for")
     except BridgeError as exc:
-        again = exc.code == "reauth_required"
+        # Without a usable sign-in there is nothing to renew.
+        again = exc.code == "reauth_required" or "ends_before" not in report
         report.update(status="sign_in_again" if again else "failed", code=exc.code, detail=str(exc))
         return report, 3 if again else 1
     other = (manager.last_refresh or {}).get("strategy") in ("already_rotated", "desktop_rotation")
@@ -148,7 +214,8 @@ def words(report: dict[str, Any]) -> str:
         return f"The sign-in of {who} was renewed{by}. The access token ended {before}, the new one ends {after}."
     if report["status"] == "sign_in_again":
         return report["detail"]
-    return f"The sign-in of {who} was not renewed. The old access token still ends {before}. {report['detail']}"
+    ends = "still ends" if (before or "") > time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()) else "ended"
+    return f"The sign-in of {who} was not renewed. The old access token {ends} {before}. {report['detail']}"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -161,7 +228,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("reason")
     parser.add_argument("--codex-bin")
     parser.add_argument("--direct", action="store_true")
+    parser.add_argument("--by-windows", action="store_true")
     args = parser.parse_args(argv)
+    if args.by_windows:
+        _note_start(runs=True)
     manager = AuthManager(args.home, codex_bin=args.codex_bin, allow_direct_refresh=args.direct, in_own_process=True)
     try:
         current = load_auth_file(args.home)

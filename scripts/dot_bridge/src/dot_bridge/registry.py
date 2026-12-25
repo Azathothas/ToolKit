@@ -1304,6 +1304,12 @@ FILES = {
         "post_install",
         "Serialize private Windows CLI replacement and removal",
     ),
+    "%LOCALAPPDATA%/DotBridge/renewal-start-open": FileFamily(
+        "%LOCALAPPDATA%/DotBridge/renewal-start-open",
+        "Setup and client",
+        "renewal",
+        "Last start of a renewal by Windows that brought no process",
+    ),
     "{data-home}/dot-bridge/tools/codex.lock": FileFamily(
         "{data-home}/dot-bridge/tools/codex.lock",
         "Install",

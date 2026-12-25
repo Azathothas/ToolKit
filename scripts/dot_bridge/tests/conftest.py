@@ -129,6 +129,7 @@ def no_real_codex_refresh(monkeypatch: pytest.MonkeyPatch) -> None:
     # Nor a process of its own for a renewal, which would not see any stand-in of the test.
     monkeypatch.setattr(renewal, "held_by_job", lambda: False)
     monkeypatch.setattr(renewal, "official_program_runs", lambda: False)
+    monkeypatch.setattr(renewal, "ends_with_us", lambda: False)  # The tests themselves can run in a container.
     monkeypatch.setattr(renewal, "start", lambda *a, **kw: None)
     monkeypatch.setattr(auth, "DESKTOP_ROTATION_WAIT_SECONDS", 0.0)
     runtime_env.reset_clock_skew()

@@ -453,27 +453,29 @@ A client of the gateway gets HTTP 401 with the state and the advice to ask the p
 A refresh token is good for one renewal. A service can end the whole sign-in when a used one comes again. So the bridge does not cut off a renewal that has begun, and it renews early and alone.
 
 - **Early.** The bridge renews on the last day of an access token, or in the last quarter of a shorter one. A command that uses the profile starts this and does not wait for it. It uses the token that still works. A try without a new token is repeated after one hour at the earliest.
+- **No answer.** If the last request for a token got no answer, its refresh token is perhaps used up. Then the bridge does not renew it early again, and `renew-sign-in` asks nothing. The access token stays in use until it ends.
+- **Containers and services.** On Linux the end of a container or of a systemd service ends every program in it. There only a process that has run for 60 seconds renews early, and its end waits for the renewal. Shorter commands leave the token alone until it ends.
 - **The last 5 minutes.** All codex programs renew then, without a lock for the request. The bridge starts nothing in that time if one of them runs.
 - **After expiry or HTTP 401.** If a codex program or ChatGPT Desktop runs, the bridge gives it 3 seconds and then reads `auth.json` before it asks. A token younger than 10 minutes that gets HTTP 401 is refused for another reason. The error says so.
 - The codex program runs outside the process tree of the bridge. A command can end before it. The program then stores the new token by itself.
-- On Windows, a job of the app that started the bridge can hold every program. Then a service of Windows starts the renewal outside that job. It gets the same environment, such as proxy settings.
+- On Windows, a job of the app that started the bridge can hold every program. Then a service of Windows starts the renewal outside that job. It gets the same environment, such as proxy settings. If such a start brings no process, no profile of that user tries it again for 24 hours.
 - The file `$CODEX_HOME/.dot_bridge/refresh-open.json` names the process of that program. It holds no token. Every other bridge process waits for the program and then reads `auth.json`.
 - The program has 60 seconds to start and 60 seconds to answer. Then the bridge ends it.
 
-Run `dot_bridge renew-sign-in --profile NAME` to renew one profile on purpose, for example before a long unattended run. It shows when the access token ended before and ends after. If another program renews at the same time, it waits and asks nothing.
+Run `dot_bridge renew-sign-in --profile NAME` to renew one profile on purpose, for example before a long unattended run. It shows when the access token ended before and ends after. If another program renews at the same time, it waits and asks nothing. Do not sign in to that profile while it runs.
 
 | Exit code | Meaning |
 | --- | --- |
 | 0 | Renewed, by this command or by another program |
-| 1 | Not renewed. The old token still works. The message has the reason. |
-| 3 | Sign in again. The message has the command. |
+| 1 | Not renewed. The message has the reason and says when the old token ends or ended. |
+| 3 | Sign in again. The message has the command. A profile without a sign-in gets this code too. |
 
 Sign in to each `CODEX_HOME` separately. Never copy or link one `auth.json` into two homes. Each home renews by itself, so the second one sends a used refresh token.
 
 Known limits:
 
 - Some companies forbid a start by that service of Windows. Then the renewal runs inside the job. If the job ends during it, the new token can be lost. The field `in_job` in `refresh-last.json` says that the program ran inside a job. Not every job ends its programs.
-- A stopped service and a stopped container also end the codex program.
+- A service or container that is stopped in the middle of a renewal also ends the codex program. So does a logout on a Linux system that ends the processes of the user.
 - Several codex programs that start at the same moment can renew at the same moment. They share no lock for the request, so the same refresh token can go out twice. Start them one after the other. The bridge cannot prevent that.
 - If no command uses the profile on the last day of a token, nobody renews it early.
 - `--allow-direct-refresh` asks inside the bridge process. If that process ends before the answer, the new token is lost.
