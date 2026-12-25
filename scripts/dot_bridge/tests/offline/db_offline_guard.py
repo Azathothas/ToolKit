@@ -1,5 +1,5 @@
-"""Offline guard for dot_bridge tests: fail loudly on any non-loopback network call, and on the start of a real
-lease timer, which is a detached process that outlives the test run.
+"""Offline guard for dot_bridge tests: fail loudly on any non-loopback network call, on the start of a real lease
+timer, which is a detached process that outlives the test run, and on its registration in the user's scheduler.
 
 SPDX-License-Identifier: 0BSD
 """
@@ -12,6 +12,7 @@ import subprocess
 from typing import Any
 
 LOOPBACK_NAMES = {None, "", "localhost", "localhost.localdomain", "ip6-localhost"}
+LEASE_ENTRY = "dot-bridge-leases-"
 _REAL: dict[str, Any] = {}
 
 
@@ -85,6 +86,9 @@ def replacements() -> dict[tuple[Any, str], Any]:
         # compute_maintenance.spawn. A test that waits for its own timer process runs it without -I.
         if isinstance(args, (list, tuple)) and list(args[1:4]) == ["-I", "-m", "dot_bridge.compute_maintenance"]:
             raise RuntimeError("dot_bridge tests start no lease timer: replace compute_maintenance.spawn")
+        # compute_autostart. Its scheduler entry would stay on the PC that runs the tests.
+        if isinstance(args, (list, tuple)) and any(LEASE_ENTRY in str(word) for word in args):
+            raise RuntimeError("dot_bridge tests register no lease timer: replace user_scheduler.run")
         _REAL["popen"](self, args, *rest, **kwargs)
 
     return {

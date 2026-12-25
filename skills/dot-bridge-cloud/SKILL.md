@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=d407207177f48753ef82441954d50719d52be2d066f3ad33a41eaabf3e61c794 -->
+<!-- bridge-sha256: PinnedSha256=d51b37b899d6ad18d14b7346c1e1ccdbd178cf0a1c3d534a4b780fb0d3133a9a -->
 
 # dot-bridge-cloud
 
@@ -161,7 +161,7 @@ Use an installed OpenSSH client for the SSH steps.
    when draft slots permit. Otherwise give each subagent a separate tmux window and output directory on one guest.
    Put each output directory under the default checkpoint path, `outputs`, or declare it at allocation.
    Designate one owner to checkpoint and close the shared lease after all windows finish.
-2. The owner runs `dot_bridge compute up --name dev --ttl 2h --json`. Save the returned `handle` as HANDLE
+2. The owner runs `dot_bridge compute up dev --ttl 2h --json`. Save the returned `handle` as HANDLE
    immediately, including on partial setup. Wait for `state` to be `ready`. On failure, read `reason`,
    `detail` and `next_argv`.
    For a stale publication, use `dot_bridge cloudenv verify --config-name "dot-bridge compute"` to get the current
@@ -171,12 +171,12 @@ Use an installed OpenSSH client for the SSH steps.
    proxy CA trust are separate dependencies. A refusal can leave a lease allocated.
    Run a suitable next step as an argument array, preserving the profile and argument boundaries.
 3. For the compute exec step, the CLI spelling in this version is `dot_bridge compute ssh HANDLE -- uname -a`.
-   - After allocation, write the OpenSSH file with `dot_bridge compute ssh-config --output ./compute.conf`.
+   - Write the OpenSSH file once with `dot_bridge compute ssh-config --output ./compute.conf`.
      Windows OpenSSH requires owner-only permissions for included files. The command sets them.
    - Run `ssh -F ./compute.conf dev.dbr uname -a` to use the file directly.
      For `ssh NAME.dbr`, add its `Include` near the top of your SSH configuration.
      Check your alias with `ssh -G dev.dbr`, then connect with `ssh dev.dbr`.
-   - Refresh the file when leases change. Keep the bridge route available if stock SSH fails.
+   - The bridge keeps the names of later leases up to date. Keep the bridge route available if stock SSH fails.
      Install job tools in a separate work directory. Leave the verified snapshot and its executables intact.
 4. Read `expires_at` in `dot_bridge compute status HANDLE --json`. Checkpoint declared outputs regularly with
    `dot_bridge compute checkpoint HANDLE --json` and verify copies on the PC. Before expiry, request more time
@@ -184,7 +184,8 @@ Use an installed OpenSSH client for the SSH steps.
    returned deadline. If the lease changed during observation, request status again.
    On a warning or short grant, checkpoint immediately and retrieve remaining files.
 5. Always run `dot_bridge compute down HANDLE --json` in cleanup, even after a failed command or interrupted setup
-   that returned a lease. Direct cleanup reports `retirement.lease_absent`. A delayed or repeated cleanup can
+   that returned a lease, and add `--yes` once you have saved what it lists as `unsaved`.
+   Direct cleanup reports `retirement.lease_absent`. A delayed or repeated cleanup can
    return `state=released` without that field. Confirm the handle is absent with
    `dot_bridge --profile PROFILE compute list --json` for the original profile. If cleanup is pending, keep the
    handle, respect the retry delay and follow the returned reap step. A failed or incomplete list cannot prove absence.
@@ -201,7 +202,8 @@ Use paths relative to the server's configured file root. For example, try
 and `compute_pull(lease="HANDLE", remote="/tmp/input.txt", local="copy.txt")` with a new destination.
 Use `compute_extend(lease="HANDLE", ttl="90m")` before expiry and check `expires_at`. Follow `next` on errors.
 Call `compute_checkpoint(lease="HANDLE")` for declared outputs. Always finish with `compute_down(lease="HANDLE")`
-and verify removal with `compute_list()`. If the session ends early or the list is partial, give the owner the
+(`yes=true` after saving its `unsaved` list) and verify removal with `compute_list()`.
+If the session ends early or the list is partial, give the owner the
 handle and original profile for CLI cleanup and verification.
 
 ## Compute without model calls
@@ -516,13 +518,15 @@ dot_bridge compute ls --offline
 `Allocate an owned draft and verify its SSH routes.`
 
 ```sh
-dot_bridge compute up --ttl 2h --json
+dot_bridge compute up dev --ttl 2h --json
 ```
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `--config, --config-name CONFIG_NAME` | `optional` | `Exact owned configuration name.` |
-| `--name NAME` | `optional` | `Local DNS alias for this guest, for example dev for dev.dbr.` |
+| `[NAME]` | `optional` | `A name for the lease, for example dev. Every compute command takes it, and ssh takes dev.dbr.` |
+| `--config, --config-name CONFIG_NAME` | `optional` | `Exact owned configuration name. Default: the first one of this profile without a lease.` |
+| `--name NAME` | `optional` | `The same as NAME.` |
+| `--add-configuration` | `optional` | `If no configuration is free, create one more and prepare its image. Bridge limit (fixed): 30 minutes. This program cannot delete a configuration: it stays until you delete it in the settings of the service.` |
 | `--net {passt,podnet}` | `optional` | `UML guest network (default: podnet, with automatic passt fallback).` |
 | `--size SIZE` | `optional` | `Explicit UML allocation such as 4v24g53d.` |
 | `--ram-percent {80,90}` | `optional` | `UML guest RAM share (default: 80).` |
@@ -535,6 +539,7 @@ dot_bridge compute up --ttl 2h --json
 | `--output OUTPUT` | `optional, repeatable` | `Workspace-relative checkpoint output. Repeat for multiple paths.` |
 | `--route {auto,portal,tailnet}` | `optional, default auto` | `Preferred SSH route.` |
 | `--resume HANDLE` | `optional` | `Verify an existing compute allocation again.` |
+| `--no-autostart` | `optional` | `Never let the scheduler of this PC start the lease timer after a sign-in or a crash. Holds for this profile until compute autostart enable.` |
 
 ### compute guest-up
 
@@ -546,7 +551,7 @@ dot_bridge compute guest-up HANDLE ident
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `HANDLE` | `required` | `Compute lease handle.` |
+| `HANDLE` | `required` | `The name or the handle of a compute lease.` |
 | `{up,stop,restart,kill,status,ident}` | `required` | `guest action` |
 | `--net {passt,podnet}` | `optional` | `Guest network selected on first boot.` |
 | `--ram-percent {80,90}` | `optional` | `Guest share of the container memory limit.` |
@@ -563,7 +568,7 @@ dot_bridge compute ssh HANDLE -- id -un
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
 | `--host` | `optional` | `Connect to the certified container control plane.` |
-| `HANDLE` | `required` | `The compute lease handle.` |
+| `HANDLE` | `required` | `The name or the handle of a compute lease.` |
 | `-L SPEC` | `optional, repeatable` | `Forward a local port to the lease, as in ssh: PORT:HOST:HOSTPORT.` |
 | `-R SPEC` | `optional, repeatable` | `Forward a port of the lease to this PC, as in ssh: PORT:HOST:HOSTPORT.` |
 | `-D SPEC` | `optional, repeatable` | `Open a local SOCKS port through the lease, as in ssh.` |
@@ -580,7 +585,7 @@ dot_bridge compute attach HANDLE
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `HANDLE` | `required` | `The compute lease handle.` |
+| `HANDLE` | `required` | `The name or the handle of a compute lease.` |
 | `--route {auto,portal,tailnet,rendezvous}` | `optional, default auto` | `Select a verified SSH route.` |
 
 ### compute proxy
@@ -595,7 +600,7 @@ dot_bridge compute proxy HANDLE.dbr
 | --- | --- | --- |
 | `--host` | `optional` | `Select the certified container listener.` |
 | `--route {portal,rendezvous}` | `optional, default portal` | `route` |
-| `HANDLE` | `required` | `The compute lease handle, or HANDLE.dbr.` |
+| `HANDLE` | `required` | `The name or the handle of a compute lease. HANDLE.dbr and NAME.dbr work too.` |
 
 ### compute known-host
 
@@ -607,11 +612,11 @@ dot_bridge compute known-host HANDLE.dbr
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `HANDLE` | `required` | `The compute lease handle, or HANDLE.dbr.` |
+| `HANDLE` | `required` | `The name or the handle of a compute lease. HANDLE.dbr and NAME.dbr work too.` |
 
 ### compute ssh-config
 
-`Print an ssh_config stanza so ssh, scp and rsync reach a lease as HANDLE.dbr.`
+`Print an ssh_config stanza so ssh, scp and rsync reach a lease as NAME.dbr or HANDLE.dbr. Once is enough: later leases need no new stanza.`
 
 ```sh
 dot_bridge compute ssh-config
@@ -660,7 +665,7 @@ dot_bridge compute extend HANDLE --ttl 90m --json
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `HANDLE` | `required` | `Exact handle from this profile's compute inventory.` |
+| `HANDLE` | `required` | `The name or the handle of a compute lease.` |
 | `--tailscale-credential-file FILE` | `optional` | `Local Tailscale credential file (overrides DOT_BRIDGE_TS_CREDENTIAL_FILE).` |
 | `--ttl TTL` | `required` | `Requested lifetime from now, for example 90m.` |
 
@@ -674,7 +679,8 @@ dot_bridge compute status HANDLE --json
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `HANDLE` | `required` | `Exact handle from this profile's compute inventory.` |
+| `HANDLE` | `required` | `The name or the handle of a compute lease.` |
+| `--show-ids` | `optional` | `Add the raw id of the container, for tools that open their own connection to it.` |
 
 ### compute reap
 
@@ -686,7 +692,7 @@ dot_bridge compute reap HANDLE --json
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `[HANDLE]` | `optional` | `Exact handle from this profile's compute inventory.` |
+| `[HANDLE]` | `optional` | `The name or the handle of a compute lease.` |
 | `--tailscale-credential-file FILE` | `optional` | `Local Tailscale credential file (overrides DOT_BRIDGE_TS_CREDENTIAL_FILE).` |
 | `--dry-run` | `optional` | `Inspect the pending lease without changes.` |
 
@@ -700,7 +706,7 @@ dot_bridge compute checkpoint HANDLE --json
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `HANDLE` | `required` | `Exact handle from this profile's compute inventory.` |
+| `HANDLE` | `required` | `The name or the handle of a compute lease.` |
 
 ### compute down
 
@@ -712,8 +718,9 @@ dot_bridge compute down HANDLE --json
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `HANDLE` | `required` | `Exact handle from this profile's compute inventory.` |
+| `HANDLE` | `required` | `The name or the handle of a compute lease.` |
 | `--tailscale-credential-file FILE` | `optional` | `Local Tailscale credential file (overrides DOT_BRIDGE_TS_CREDENTIAL_FILE).` |
+| `--yes` | `optional` | `Stop it without looking for unsaved work and without a question.` |
 | `--skip-copy` | `optional` | `End the lease without a final copy of its outputs. Files that no checkpoint holds are lost.` |
 
 ### compute repair
@@ -726,8 +733,21 @@ dot_bridge compute repair HANDLE --json
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `HANDLE` | `required` | `Exact handle from this profile's compute inventory.` |
+| `HANDLE` | `required` | `The name or the handle of a compute lease.` |
 | `--apply` | `optional` | `Restore the programs. Default: only show them.` |
+
+### compute autostart
+
+`Show, turn off or turn on the start of the lease timer after a sign-in or a crash.`
+
+```sh
+dot_bridge compute autostart status --json
+```
+
+| Usage | Requirement and default | Purpose |
+| --- | --- | --- |
+| `{enable,disable,status,check}` | `required` | `check is what the scheduler runs.` |
+| `--dry-run` | `optional` | `Show what would change and change nothing.` |
 
 ### compute keep
 
@@ -739,7 +759,7 @@ dot_bridge compute keep HANDLE --for 48h --json
 
 | Usage | Requirement and default | Purpose |
 | --- | --- | --- |
-| `HANDLE` | `required` | `The compute lease handle or alias.` |
+| `HANDLE` | `required` | `The name or the handle of a compute lease.` |
 | `--for DURATION` | `at most one in group 1` | `Keep it from now, for example 48h.` |
 | `--until TIME` | `at most one in group 1` | `Keep it until 2026-12-31T18:00 (local) or ...T18:00Z.` |
 | `--off` | `at most one in group 1` | `Stop renewing. The lease ends with its service grant.` |
@@ -791,6 +811,7 @@ dot_bridge env stop --worker HANDLE
 | --- | --- | --- |
 | `--worker WORKER` | `required` | `Lease handle (env-<32 hex>) returned by env start.` |
 | `--recover` | `optional` | `Stop a verified orphan after its MCP owner exits.` |
+| `--yes` | `optional` | `Stop a compute lease without looking for unsaved work and without a question, as in compute down.` |
 
 ### env gc
 
@@ -818,6 +839,7 @@ dot_bridge env status --worker NAME
 | --- | --- | --- |
 | `--worker WORKER` | `optional` | `Lease handle from env start, or a container Dot worker's agent_spawn name, worker key or key-hash prefix from workers list.` |
 | `--target {dot-workspace,pc}` | `optional` | `dot-workspace: the Dot cloud computer (explicit opt-in, all verbs). pc: linked PC status and info only. The bridge refuses exec, read and write because the relay is outside the desktop guard and exec recorder.` |
+| `--show-ids` | `optional` | `Add the raw id of the container, for tools that open their own connection to it.` |
 
 ### env info
 
@@ -1219,7 +1241,7 @@ Personal fields require an explicit request where offered. Keep the default reda
 
 ### compute_checkpoint
 
-`Copy the declared outputs to the profile as a verified ZIP.`
+`Copy the outputs to the profile as a verified ZIP.`
 
 `compute_checkpoint({"lease": "HANDLE"})`
 
@@ -1229,17 +1251,17 @@ Check availability for `lease, verbose`.
 
 ### compute_down
 
-`Checkpoint a lease, then delete and verify its draft, guest node and record.`
+`Copy the outputs and end the lease. Unsaved work needs yes.`
 
 `compute_down({"lease": "HANDLE"})`
 
 Required inputs are `lease`.
 
-Check availability for `lease, verbose`.
+Check availability for `lease, verbose, yes`.
 
 ### compute_exec
 
-`Run argv in a ready lease over SSH. Returns exit_code, stdout and stderr (capped).`
+`Run argv in a lease over SSH. Returns exit_code, stdout and stderr (capped).`
 
 `compute_exec({"argv": ["uname", "-a"], "lease": "HANDLE"})`
 
@@ -1249,7 +1271,7 @@ Check availability for `argv, lease, output_bytes_cap, route, timeout_ms`.
 
 ### compute_extend
 
-`Extend a lease to ttl from now, or keep it renewed.`
+`Extend to ttl from now, or keep renewed.`
 
 `compute_extend({"lease": "HANDLE", "ttl": "90m"})`
 
@@ -1289,7 +1311,7 @@ Check availability for `lease, local, remote, route, timeout_ms`.
 
 ### compute_reap
 
-`Finish pending cleanup of one lease (on stdio without lease: of all).`
+`Finish pending cleanup of one lease (stdio, no lease: of all).`
 
 `compute_reap({"dry_run": true, "lease": "HANDLE"})`
 

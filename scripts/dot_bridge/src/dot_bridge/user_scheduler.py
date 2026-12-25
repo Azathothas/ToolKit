@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: 0BSD
-"""Per-user scheduler adapters and the standalone health check installed outside the uv environment."""
+"""Per-user scheduler adapters and the standalone health check installed outside the uv environment.
+
+Two services use them, each with its own entry for each profile: the managed gateway and the lease timer ("leases")."""
 
 import csv
 import hashlib
@@ -17,30 +19,37 @@ from pathlib import Path
 from xml.sax.saxutils import escape
 
 TASK_NS = "http://schemas.microsoft.com/windows/2004/02/mit/task"
+GATEWAY, LEASES = "gateway", "leases"
+# The check itself has no console on Windows. Its children would each open a window without this flag.
+QUIET = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
 
 
 def run(argv, *, check=True):
-    result = subprocess.run(argv, capture_output=True, text=True, errors="replace")
+    result = subprocess.run(argv, capture_output=True, text=True, errors="replace", **QUIET)
     if check and result.returncode:
         raise OSError(result.stderr.strip() or f"{argv[0]} exited {result.returncode}")
     return result
 
 
-def user_id(home):
-    return "dot-bridge-" + hashlib.sha256(os.fsencode(os.path.normcase(str(home)))).hexdigest()[:24]
+def user_id(home, kind=GATEWAY):
+    prefix = "dot-bridge-" if kind == GATEWAY else f"dot-bridge-{kind}-"
+    return prefix + hashlib.sha256(os.fsencode(os.path.normcase(str(home)))).hexdigest()[:24]
 
 
 def state_dir(name):
     return (Path.home() / ".local/state") / "dot_bridge/autostart" / name
 
 
-def settings(home, launcher):
-    name = user_id(home)
+def settings(home, launcher, kind=GATEWAY):
+    name = user_id(home, kind)
     path = state_dir(name)
     python = Path(sys.base_prefix) / ("python.exe" if os.name == "nt" else "bin/python3")
+    if os.name == "nt" and kind != GATEWAY:
+        python = python.with_name("pythonw.exe")  # python.exe opens a window at every check
     from .registry import process as bridge_env
 
     return {
+        **({} if kind == GATEWAY else {"kind": kind}),
         "unit_config": bridge_env.get("XDG_CONFIG_HOME") or str(Path.home() / ".config"),
         "name": name,
         "home": str(home),
@@ -51,7 +60,7 @@ def settings(home, launcher):
 
 
 def arguments(spec):
-    return [spec["python"], "-IB", spec["helper"], spec["home"], spec["launcher"]]
+    return [spec["python"], "-IB", spec["helper"], spec["home"], spec["launcher"], *filter(None, [spec.get("kind")])]
 
 
 def atomic(path, data):
@@ -92,15 +101,15 @@ def units(spec):
         return '"' + value.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%").replace("$", "$$") + '"'
 
     line = " ".join(quote(a) for a in command)
+    what = {LEASES: "lease timer"}.get(spec.get("kind"), GATEWAY)
+    # What the check starts has to outlive it. By default systemd ends every process of a finished unit.
+    service = f"[Service]\nType=oneshot\nKillMode=process\nExecStart={line}\n"
     return {
-        root
-        / (
-            name + ".service"
-        ): f"[Unit]\nDescription=dot_bridge gateway check\n[Service]\nType=oneshot\nExecStart={line}\n".encode(),
+        root / (name + ".service"): f"[Unit]\nDescription=dot_bridge {what} check\n{service}".encode(),
         root / (name + ".timer"): (
-            b"[Unit]\nDescription=dot_bridge gateway schedule\n[Timer]\nOnStartupSec=5s\n"
-            b"OnUnitActiveSec=5min\n[Install]\nWantedBy=timers.target\n"
-        ),
+            f"[Unit]\nDescription=dot_bridge {what} schedule\n[Timer]\nOnStartupSec=5s\n"
+            "OnUnitActiveSec=5min\n[Install]\nWantedBy=timers.target\n"
+        ).encode(),
     }
 
 
@@ -255,17 +264,20 @@ def missing_interpreter(launcher):
     return False
 
 
-def check(home, launcher):
+def check(home, launcher, kind=GATEWAY):
+    kind = str(kind)
     try:
-        spec = json.loads((state_dir(user_id(home)) / "receipt.json").read_bytes())
+        spec = json.loads((state_dir(user_id(home, kind)) / "receipt.json").read_bytes())
     except FileNotFoundError:
         return 0  # A queued invocation can outlive successful removal.
-    if spec["launcher"] != str(launcher) or spec["home"] != str(home) or user_id(home) != spec["name"]:
-        raise ValueError("Gateway registration identity changed.")
+    if spec["launcher"] != str(launcher) or spec["home"] != str(home) or user_id(home, kind) != spec["name"]:
+        raise ValueError("Registration identity changed.")
+    what = {LEASES: "Lease timer"}.get(kind, "Gateway")
+    command = {LEASES: "compute"}.get(kind, "gateway")
     failures = state_dir(spec["name"]) / "failures.json"
     permanent = False
     try:
-        version = subprocess.run([launcher, "version", "--json"], capture_output=True, text=True, timeout=30)
+        version = subprocess.run([launcher, "version", "--json"], capture_output=True, text=True, timeout=30, **QUIET)
         if version.returncode:
             detail = version.stderr.strip() or version.stdout.strip() or f"version exited {version.returncode}"
             lower = detail.lower()
@@ -282,9 +294,13 @@ def check(home, launcher):
             raise ValueError(detail)
         if not json.loads(version.stdout)["version"]:
             raise ValueError("Empty launcher version")
+        if kind == LEASES and not home.is_dir():
+            # Nobody looks after the leases of a deleted profile. Nothing else would remove this entry.
+            permanent = True
+            raise ValueError(f"Missing profile {home}")
     except (OSError, ValueError, TypeError, KeyError, subprocess.TimeoutExpired) as exc:
         permanent = permanent or isinstance(exc, FileNotFoundError)
-        print(f"Gateway version probe failed: {exc}", file=sys.stderr)
+        print(f"{what} version probe failed: {exc}", file=sys.stderr)
         if permanent:
             now = time.time()
             try:
@@ -313,16 +329,18 @@ def check(home, launcher):
         return 1
     try:
         result = subprocess.run(
-            [launcher, "--codex-home", home, "gateway", "autostart", "check", "--json"],
+            [launcher, "--codex-home", home, command, "autostart", "check", "--json"],
             capture_output=True,
             text=True,
             timeout=60,
+            **QUIET,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
-        print(f"Gateway check failed: {exc}", file=sys.stderr)
+        print(f"{what} check failed: {exc}", file=sys.stderr)
         return 1
-    sys.stdout.write(result.stdout)
-    sys.stderr.write(result.stderr)
+    # pythonw has no output streams.
+    print(result.stdout, end="", file=sys.stdout)
+    print(result.stderr, end="", file=sys.stderr)
     return result.returncode
 
 

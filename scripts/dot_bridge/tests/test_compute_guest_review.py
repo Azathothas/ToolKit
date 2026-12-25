@@ -127,7 +127,7 @@ def test_alias_and_host_plane_entry_points(tmp_path):
     manager.records.return_value = records
     for name in ("dev.dbr", NAME + ".dbr", HANDLE):
         assert session.resolve_handle(manager, name) == HANDLE
-    assert "Host dev.dbr" in session.ssh_config(tmp_path, records)
+    assert "Host dev.dbr" in session.ssh_names(tmp_path, records)
     with pytest.raises(BridgeError):
         session.guest_aliases({**records, HANDLE[:-1] + "b": {"compute": member}})
 

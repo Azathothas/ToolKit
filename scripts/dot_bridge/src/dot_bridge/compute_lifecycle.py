@@ -14,8 +14,10 @@ from pathlib import Path
 
 from filelock import Timeout
 
+from . import compute_autostart, compute_machine
 from .compute_draft import (
     check_row,
+    create_unconfirmed,
     field,
     grant_ended,
     has_ended,
@@ -23,7 +25,9 @@ from .compute_draft import (
     operation,
     other_build,
     proof,
+    reply_lost,
     require,
+    service_time,
     undispatched,
 )
 from .compute_errors import NO_ACTIVE_RECORD, Outcome, classify_failure
@@ -31,6 +35,7 @@ from .compute_record import clock_text, describe, holder, step
 from .env_access import _HANDLE, RECHECK_S
 from .errors import BridgeError, redact_text
 from .install_mcp import launcher_command
+from .runtime_env import server_clock_offset
 
 CLOCK_CHECK_SCOPE = (
     "Checks for clock jumps and known skew. A missing or stale offset sample leaves clock accuracy unverified."
@@ -54,6 +59,8 @@ def result(home, worker=None, *, state="observed", reason="lease_observed"):
         "reason": reason,
         "profile": str(home.resolve()),
         "handle": worker,
+        "name": None,
+        "condition": None,
         "class": None,
         "backend": None,
         "route_requested": None,
@@ -69,7 +76,13 @@ def result(home, worker=None, *, state="observed", reason="lease_observed"):
         "expires_at": None,
         "remaining_seconds": None,
         "short_grant": None,
+        "lifetime": None,
+        "kept_until": None,
+        "age_seconds": None,
+        "machine": None,
+        "restarted": None,
         "timer": None,
+        "autostart": None,
         "checkpoint": None,
         "worker": None,
         "retry_after_s": None,
@@ -140,7 +153,8 @@ def lifetime(allocated, ttl, grant, now):
             service_expires_at=utc(grant),
             # Only the service ends a machine. The requested lifetime says how long the timer renews its grant.
             expires_at=utc(grant),
-            remaining_seconds=max(0, math.floor(grant - now)),
+            # The service judges by its own clock. A PC whose clock is wrong still counts right.
+            remaining_seconds=max(0, math.floor(grant - now - server_clock_offset())),
             short_grant=grant < requested,
         )
     except (ValueError, OverflowError, OSError) as exc:
@@ -329,7 +343,6 @@ def compute_extend(manager, lease, ttl):
     from .compute_draft import LeaseRowChanged
     from .compute_errors import stderr_detail
     from .compute_session import Replaced, resolve_handle
-    from .runtime_env import server_clock_offset
 
     out = result(manager.home)
     started = time.time()
@@ -405,6 +418,7 @@ def compute_extend(manager, lease, ttl):
             check_time(grant)
             evidence.apply(manager, worker, row)
 
+        previous = grant
         if grant < target:
             check_time(grant)
             grant = resume_grant(manager, worker, row, grant, started, before_dispatch=confirm_observation)
@@ -415,7 +429,7 @@ def compute_extend(manager, lease, ttl):
         member["ttl_seconds"] = max(requested_ttl, member["ttl_seconds"])
         manager._store(worker, row)
         out = projection(manager.home, worker, row)
-        out["clock_check_scope"] = CLOCK_CHECK_SCOPE
+        out.update(clock_check_scope=CLOCK_CHECK_SCOPE, previous_expires_at=utc(previous))
         if note:
             out["guest"] = note[:400]
         if out["short_grant"]:
@@ -693,7 +707,7 @@ def maintain(manager, worker, row, *, now=None):
     deadline = grant
     local(manager, worker, row)
     now = time.time() if clock_override is None else clock_override
-    if now >= deadline:
+    if service_time(now) >= deadline:
         row["state"] = "cleanup_pending"
         manager._store(worker, row)
         manager._stop(worker, row)
@@ -704,6 +718,8 @@ def maintain(manager, worker, row, *, now=None):
         member["timer"] = dict(last_tick=now, next_due=min(deadline, now + RECHECK_S))
         manager._store(worker, row)
         return False
+    if member.get("admission") == "admitted":
+        compute_machine.observe(manager, worker, row)
     if due <= now and (previous < deadline - checkpoint_margin(row) or previous + 300 <= now):
         try:
             step("copying the declared outputs")
@@ -793,7 +809,7 @@ def reap_running(manager, worker, *, dry_run):
         if "admission" in row["compute"]:
             deadline = shorten_grant(manager, worker, row, deadline)
         local(manager, worker, row)
-        if time.time() < deadline:
+        if service_time() < deadline:
             return False
         if not dry_run:
             row["state"] = "cleanup_pending"
@@ -802,10 +818,12 @@ def reap_running(manager, worker, *, dry_run):
 
 
 def projection(home, worker, row):
+    from .compute_session import alias_of
     from .slot_holders import holder as slot_holder
     from .slot_holders import lease_holds_slot
 
     out = result(home, worker)
+    out.update(name=alias_of(row["compute"]), condition=compute_machine.condition(row))
     if row["compute"].get("reservation") and lease_holds_slot(home, worker, row):
         out["holder"] = slot_holder(home, worker, "draft")
     out.update({"class": "dot_draft", "backend": "cloud", "observed_at": utc(time.time())})
@@ -832,8 +850,13 @@ def projection(home, worker, row):
             out["kept_until"] = "until turned off" if until == FOREVER else clock_text(until)
         if warning := expiry_warning(row, deadline, now):
             out["warning"] = warning
-    if restarted := member.get("restarted"):
-        out["restarted"] = {"at": utc(restarted["at"]), "count": restarted["count"]}
+    now = time.time()
+    if isinstance(row.get("create_at"), (int, float)):
+        out["age_seconds"] = max(0, int(now - row["create_at"]))
+    out.update(machine=compute_machine.report(member, now), restarted=compute_machine.restarts(member))
+    out["autostart"] = compute_autostart.state(home)
+    if found := compute_machine.warnings(out["machine"]):
+        out["warning"] = " ".join(filter(None, (out.get("warning"), *found)))
     if work := holder(home / ".dot_bridge" / "env" / (worker + ".lock")):
         out["work"] = {**work, "since": utc(work["since"])}
     out["checkpoint"] = member.get("checkpoint")
@@ -936,6 +959,8 @@ def retired_report(manager, worker, retired):
     if loss := retired.get("incomplete_copy"):
         out["retirement"]["incomplete_copy"] = loss
         out["detail"] = redact_text(copy_loss_text(loss))[:400]
+    if retired.get("left_alone"):
+        out["detail"] = retired["left_alone"]
     return out
 
 
@@ -971,7 +996,10 @@ def command(manager, action, worker, *, dry_run=False, visible=None, skip_copy=F
             if visible is not None and handle not in visible:
                 continue
             if isinstance(row.get("compute"), dict) and (
-                row.get("state") == "cleanup_pending" or undispatched(row) or row["compute"].get("checkpoint_required")
+                row.get("state") == "cleanup_pending"
+                or undispatched(row)
+                or reply_lost(row)
+                or row["compute"].get("checkpoint_required")
             ):
                 items.append(command(manager, action, handle, dry_run=dry_run))
         out.update(results=[item for item, _ in items], errors=errors)
@@ -1019,7 +1047,7 @@ def command(manager, action, worker, *, dry_run=False, visible=None, skip_copy=F
                 out["checkpoint"] = row["compute"].get("checkpoint")
                 return out, 0
         if action == "reap":
-            if row.get("state") != "cleanup_pending" and not undispatched(row):
+            if row.get("state") != "cleanup_pending" and not undispatched(row) and not create_unconfirmed(row):
                 if not reap_running(manager, worker, dry_run=dry_run):
                     return out, 0
                 out.update(state="pending", recovery_argv=out["next_argv"][:-2] + ["reap", worker])

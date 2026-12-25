@@ -41,6 +41,7 @@ from filelock import FileLock, Timeout
 from .analytics import _ensure_private_dir
 from .cloud_env import PHASE_STOPPED, EnvService, computer_environment, managed_cwd
 from .compute_record import LeaseRow, WorkLock, clock_text, holder, reconcile
+from .compute_repeat import momentary, steady
 from .container_lock import ContainerLock, compute_root, draft_mutex, workspace_root
 from .errors import AsbRpcError, BridgeError, CloudEnvBusyError, ValidationError
 from .fileio import atomic_replace
@@ -973,14 +974,13 @@ _HANDLE = re.compile(r"env-[0-9a-f]{32}")
 
 
 def _computer_inventory(backend):
+    from .compute_errors import InventoryReadError
+
+    incomplete = "Incomplete computer inventory. Check connected computers before retrying."
     try:
         listed = backend.list_computers(include_cloud=True)
     except Exception as exc:
-        from .compute_errors import InventoryReadError
-
-        raise InventoryReadError(
-            "Incomplete computer inventory. Check connected computers before retrying.", code="environment_unverified"
-        ) from exc
+        raise InventoryReadError(incomplete) from exc
     keys = [k for k in ("items", "computers") if isinstance(listed, dict) and k in listed]
     if (
         len(keys) != 1
@@ -990,9 +990,7 @@ def _computer_inventory(backend):
             listed.get(k) for k in ("next_cursor", "nextCursor", "next", "error", "next_page_token", "nextPageToken")
         )
     ):
-        raise BridgeError(
-            "Incomplete computer inventory. Check connected computers before retrying.", code="environment_unverified"
-        )
+        raise InventoryReadError(incomplete)
     return [row for row in listed[keys[0]] if not _unprovisioned_cloud(listed, row)]
 
 
@@ -1168,6 +1166,12 @@ def cleanup_report(row, worker=None, *, home=None):
         reason = "account_changed"
         action = "Restore the original account in this profile. Then run dot_bridge env gc."
         next_call = None
+    elif row.get("create_look") and not row.get("draft_id"):
+        from .found_container import text
+
+        reason = "create_unconfirmed"
+        action = text(row)
+        next_call = f"dot_bridge env gc --recheck {worker}" if worker else None
     elif row.get("identity_conflict"):
         action = "Onboarding identities conflict. Ask cloud support to check the original draft."
         next_call = None
@@ -1222,21 +1226,24 @@ def _slot_name(row):
     return f"Configuration {name!r}" if name else "A draft configuration"
 
 
-def held_slot(home, row, owner, lease):
-    """Name the lease that holds a configuration, its state and the command that frees it.
-
-    `label` is its public label. A session that may not see the lease gets another text (mcp_compute)."""
-    from .compute_draft import STOPPED_PATIENCE_S, other_build
-    from .compute_errors import ConfirmedRefusal
+def held_by(owner, lease):
+    """What a refusal says about the lease in the way: (who, its state, the command that ends it)."""
+    from .compute_draft import STOPPED_PATIENCE_S, other_build, reply_lost
     from .compute_lifecycle import lifetime_text
-    from .slot_holders import holder as slot_holder
+    from .compute_session import alias_of
 
     member = lease.get("compute") or {}
-    alias = (member.get("guest_options") or {}).get("alias")
+    alias = alias_of(member)
     who = owner + (f" ({alias})" if alias else "")
     command = f"dot_bridge compute down {owner}" if member else f"dot_bridge env stop --worker {owner}"
     if member and other_build(lease):
         state, command = "made by another build of dot_bridge", "the build that created it"
+    elif reply_lost(lease):
+        due = clock_text(lease.get("create_at", lease.get("created", 0)) + DRAFT_SETTLE_S)
+        state = f"a start that the service did not confirm, which the lease timer settles from {due} on"
+        if lease.get("create_look"):
+            state = "a start that the service did not confirm, whose configuration has a container that is left alone"
+        command = f"dot_bridge compute reap {owner}"
     elif lease.get("state") == "cleanup_pending":
         state = "its retirement is not finished"
         command = f"dot_bridge compute reap {owner}" if member else f"dot_bridge env gc --recheck {owner}"
@@ -1249,6 +1256,38 @@ def held_slot(home, row, owner, lease):
         state = f"{lease.get('state')}, {lifetime_text(lease, member['grant'], time.time())}"
     else:
         state = str(lease.get("state"))
+    return who, state, command
+
+
+def taken_name(home, name, rows):
+    """The refusal of a name that another lease of this profile holds, or None."""
+    from .compute_errors import ConfirmedRefusal
+    from .compute_session import alias_of
+    from .slot_holders import holder as slot_holder
+
+    owner = next((handle for handle, lease in rows.items() if alias_of(lease.get("compute")) == name), None)
+    if owner is None:
+        return None
+    _, state, command = held_by(owner, rows[owner])
+    return ConfirmedRefusal(
+        f"The name {name} belongs to {owner}, {state}. Choose another name, or free this one with {command}.",
+        code="compute_name_taken",
+        details={
+            "reason": "compute_name_taken",
+            "holder": owner,
+            "label": slot_holder(home, owner, rows[owner].get("mode")),
+        },
+    )
+
+
+def held_slot(home, row, owner, lease):
+    """Name the lease that holds a configuration, its state and the command that frees it.
+
+    `label` is its public label. A session that may not see the lease gets another text (mcp_compute)."""
+    from .compute_errors import ConfirmedRefusal
+    from .slot_holders import holder as slot_holder
+
+    who, state, command = held_by(owner, lease)
     return ConfirmedRefusal(
         f"{_slot_name(row)} already has a lease: {who}, {state}. This is a rule of the bridge (one lease for each "
         f"configuration), not a limit of the service. Free it with {command}, or name another configuration.",
@@ -1288,21 +1327,29 @@ def paused_slot(home, root, row, slot, exc):
     )
 
 
-def free_ended(manager, config):
-    """An expired or stopped lease never blocks its configuration, even when its timer is gone."""
+def free_ended(manager, config=None, *, only=None):
+    """An expired or stopped lease never blocks its configuration or its name, even when its timer is gone."""
     from .compute_draft import grant_ended, undispatched
 
     for handle, prior in manager.records(errors={}).items():
         member = prior.get("compute")
-        if not isinstance(member, dict) or prior.get("environment_config_id") != config or undispatched(prior):
+        blocking = handle == only if only else prior.get("environment_config_id") == config
+        if not isinstance(member, dict) or not blocking or (undispatched(prior) and not only):
             continue
         if prior.get("state") == "running" and not grant_ended(prior, 0) and not member.get("stopped_since"):
             continue
         try:
             with request_deadline(time.monotonic() + ENDED_LEASE_BUDGET_S):
                 manager._check_lease(handle, prior, wait=5)
-        except Exception:  # noqa: BLE001 - the refusal of _claim names this lease and its state
+        except Exception:  # noqa: BLE001 - the refusal names this lease and its state
             pass
+
+
+def undone(exc):
+    """The service never got this request, or turned it away before it made anything."""
+    from .asb import rejected_before_commit
+
+    return momentary(exc) and rejected_before_commit(exc)
 
 
 class Environments:
@@ -1483,7 +1530,7 @@ class Environments:
 
                 compute = row["compute"]
                 check_dispatch(self, compute["generation"], row)
-                cfg = service.read(row["environment_config_id"])
+                cfg = steady("Reading the configuration", lambda: service.read(row["environment_config_id"]))
                 check_dispatch(self, compute["generation"], row)
                 require(cfg.get("draft") is None, "Compute config has a current draft.")
                 require(
@@ -1497,19 +1544,25 @@ class Environments:
                 row["create_intent"] = True
                 row["create_at"] = time.time()
                 save()
-            if "compute" in row:
-                check_dispatch(self, compute["generation"], row)
+            from .asb import rejected_before_commit
+
+            def create():
+                if "compute" in row:
+                    check_dispatch(self, compute["generation"], row)
+                return service._call("CREATE_ONBOARDING", request, timeout=120)
+
             # The durable reservation pins this configuration throughout creation.
             try:
-                res = service._call(
-                    "CREATE_ONBOARDING",
-                    request,
-                    timeout=120,
-                )
+                if "compute" in row:
+                    # Only a request that made nothing is sent again.
+                    res = steady("The request for a machine", create, safe=undone)
+                else:
+                    res = create()
             except (BridgeError, TimeoutError, ConnectionError) as exc:
-                from .asb import rejected_before_commit
+                from .compute_draft import DispatchAuthorityChanged
 
-                if not rejected_before_commit(exc) and getattr(exc, "status_code", None) != 409:
+                sent = not isinstance(exc, DispatchAuthorityChanged) and not rejected_before_commit(exc)
+                if sent and getattr(exc, "status_code", None) != 409:
                     self._observe_lost_create(service, row, save)
                 raise
             if "compute" in row:
@@ -1589,7 +1642,8 @@ class Environments:
         save()
         return attachment
 
-    def _wait(self, env, *, starting, cancel=None):
+    def _wait(self, env, *, starting, cancel=None, patient=False):
+        """`patient`: a fault of the moment does not end the wait, so that it does not cost a new machine."""
         from .cloud_env import PHASE_STOPPED
 
         end = time.monotonic() + (210 if starting else 90)
@@ -1609,13 +1663,12 @@ class Environments:
                 if starting and status["status"] == "connected" and status["phase"] == "running":
                     self.service.info(env)
                     return status
-            except BridgeError as exc:
+            except Exception as exc:
                 from .compute_errors import Outcome, classify_failure
 
-                if classify_failure(exc) != Outcome.TRANSIENT or exc.code not in (
-                    "cloud_env_offline",
-                    "cloud_env_connecting",
-                    "timeout_error",
+                if not (patient and momentary(exc)) and (
+                    classify_failure(exc) != Outcome.TRANSIENT
+                    or getattr(exc, "code", None) not in ("cloud_env_offline", "cloud_env_connecting", "timeout_error")
                 ):
                     raise
             time.sleep(min(2, max(0, end - time.monotonic())))
@@ -1716,10 +1769,10 @@ class Environments:
                     pass
         with self.lock:
             rows = {w: r for w, r in self.records().items() if not r.get("reservation_released")}
-            if (row.get("compute", {}).get("guest_options") or {}).get("alias") is not None:
-                from .compute_session import guest_aliases
-
-                guest_aliases({**rows, worker: row})
+            if (alias := row.get("compute", {}).get("alias")) is not None:
+                others = {handle: lease for handle, lease in rows.items() if handle != worker}
+                if refusal := taken_name(self.home, alias, others):
+                    raise refusal
             legacy = self.legacy_slot.holder()
             if any("account" not in r for r in rows.values()) or (
                 legacy and (row["mode"] == "fork" or str(legacy.get("session", "")).startswith("env-"))
@@ -1964,8 +2017,8 @@ class Environments:
 
             require(draft and owner is None and not proxy and not transferable, "Invalid compute draft launch.")
             service = ConfigService(self.asb)
-            ident = service.named_id(compute_config)
-            cfg = service.read(ident)
+            ident = steady("Looking for the configuration", lambda: service.named_id(compute_config))
+            cfg = steady("Reading the configuration", lambda: service.read(ident))
             require(cfg.get("name") == compute_config, "Compute configuration name changed.")
             row["compute"] = {
                 "schema": SCHEMA,
@@ -1976,6 +2029,8 @@ class Environments:
                 "publication": publication(self, ident, cfg),
             }
             if compute_request is not None:
+                if "alias" in compute_request:
+                    row["compute"]["alias"] = compute_request["alias"]
                 if path := compute_request.get("tailscale_credential_file"):
                     row["compute"]["tailscale_credential_file"] = path
                 if "keep" in compute_request:
@@ -2011,8 +2066,9 @@ class Environments:
                     try:
                         from .compute_admission import authority_check
 
+                        patient = {"patient": True} if "compute" in row else {}
                         with authority_check(self, worker, row) if "compute" in row else nullcontext():
-                            status = self._wait(row["environment_id"], starting=True, cancel=cancel)
+                            status = self._wait(row["environment_id"], starting=True, cancel=cancel, **patient)
                     except CloudEnvBusyError as exc:
                         exc.retry_after = slot.note_refused(exc.retry_after)
                         raise
@@ -2020,7 +2076,13 @@ class Environments:
                         from .compute_draft import access
 
                         with authority_check(self, worker, row):
-                            row["compute"]["portal_host_key"] = access(self, worker, row)
+                            row["compute"]["portal_host_key"] = steady(
+                                "The first check of the machine", lambda: access(self, worker, row)
+                            )
+                    elif row["mode"] == "draft":
+                        from .found_container import mark
+
+                        mark(self.service, row["environment_id"], worker)
                     if proxy:
                         from .tailnet_worker import install_proxy
 
@@ -2163,6 +2225,9 @@ class Environments:
             raise BridgeError("The observed draft changed. Check dot_bridge doctor.", code="environment_unverified")
         if row.get("discard_revision", revision) != revision:
             raise BridgeError("Draft revision changed.", code="environment_unverified")
+        from .found_container import confirm
+
+        confirm(self, worker, row)
         row["discard_revision"] = revision
         self._store(worker, row)
         try:
@@ -2196,11 +2261,11 @@ class Environments:
     def _observe_lost_create(self, service, row, save):
         # Pin a candidate while we still hold the configuration slot. A later GC must never guess
         # based only on the config name or adopt a replacement draft.
-        if "compute" in row:
-            return
         row["create_ended_at"] = time.time()
         try:
             save()
+            if "compute" in row:
+                return  # Only a draft whose own time lies within this request counts (_reconcile_draft).
             observed = self._draft_identity(service.read(row["environment_config_id"]), row)
             if observed:
                 row["observed_draft"] = observed
@@ -2209,15 +2274,32 @@ class Environments:
             # A failed secondary lookup cannot replace the original create failure.
             return
 
+    @staticmethod
+    def _made_by_this_request(cfg, row, candidate, started):
+        """The draft that was seen right after the request, or one whose own time lies within the request."""
+        from .cloud_worker_env import _field
+        from .fork_ledger import epoch_of
+        from .runtime_env import CLOCK_SKEW_MIN_SECONDS, server_clock_offset
+
+        if observed := row.get("observed_draft"):
+            return observed == candidate
+        created = epoch_of(_field(cfg["draft"], "created_at"))
+        # The end is missing if the server closed or was killed during the request.
+        latest = started + DRAFT_SETTLE_S
+        ended = epoch_of(row.get("create_ended_at", latest))
+        if created is None or ended is None or ended > latest:
+            return False
+        # The service has its own clock, and a smaller difference than this is not measured.
+        slack = 2 * CLOCK_SKEW_MIN_SECONDS
+        return started - slack <= created - server_clock_offset() <= ended + slack
+
     def _reconcile_draft(self, worker, row):
-        """After the grace period verify absence, or recover the exact draft observed during creation."""
+        """After the grace period verify absence, or recover the exact draft observed during creation.
+
+        A container that is there is looked into first. The time alone never ends one (found_container)."""
         from .cloud_worker_env import ConfigService, _field
 
-        if (
-            "compute" in row
-            or row["mode"] != "draft"
-            or any(row.get(k) for k in ("draft_id", "thread_id", "environment_id"))
-        ):
+        if row["mode"] != "draft" or any(row.get(k) for k in ("draft_id", "thread_id", "environment_id")):
             return False
         started = row.get("create_at", row["created"])
         if type(started) not in (int, float) or not math.isfinite(started) or started <= 0:
@@ -2236,20 +2318,22 @@ class Environments:
         candidate = self._draft_identity(cfg, row)
         if not candidate or candidate["environment_id"] in known:
             return False
-        if observed := row.get("observed_draft"):
-            if observed != candidate:
-                return False
-        else:
-            # If immediate reads also failed, require a creation timestamp within this exact RPC.
-            from .fork_ledger import epoch_of
+        from .found_container import ENDED, GONE, MINE, OTHER, OURS, UNPROVEN, examine, take_over
 
-            created = epoch_of(_field(cfg["draft"], "created_at"))
-            ended = epoch_of(row.get("create_ended_at"))
-            if created is None or ended is None or not started <= created <= ended <= started + 120:
-                return False
-            row["observed_draft"] = candidate
+        found = examine(self, worker, row, candidate["environment_id"]) if candidate["environment_id"] else None
+        if found in (OTHER, GONE):
+            # Nothing that the configuration shows is ours. A second container of this start would end by itself.
+            return True
+        if found not in MINE:
+            return False
+        if found != OURS and not self._made_by_this_request(cfg, row, candidate, started):
+            if found == ENDED:
+                return True
+            row["create_look"]["found"] = UNPROVEN
+            self._store(worker, row)
+            return False
         # Use the normal revision-checked discard and verified stop path. Keep this evidence on retry.
-        row.update(draft_id=candidate["draft_id"], environment_id=candidate["environment_id"])
+        take_over(row, candidate)
         self._store(worker, row)
         return False
 
@@ -2733,8 +2817,15 @@ class Environments:
             if not row or (row != expected and not compute):
                 return False
             if "compute" in row:
-                from .compute_draft import has_ended, retirement_proof, undispatched
+                from .compute_draft import (
+                    has_ended,
+                    retirement_proof,
+                    service_time,
+                    settle_lost_create,
+                    undispatched,
+                )
 
+                settle_lost_create(self, worker, row)
                 if undispatched(row):
                     self._stop(worker, row)
                     return True
@@ -2785,7 +2876,7 @@ class Environments:
                         record_failure(self, worker, row, exc)
                         raise
                     grant = AdmissionEvidence.partial(member, grant).apply(self, worker, row)
-                    if time.time() >= grant:
+                    if service_time() >= grant:
                         self._stop(worker, row)
                         return True
                 if member.get("checkpoint_required"):
@@ -3121,14 +3212,14 @@ class Environments:
 
     def gc(self, *, automatic=False, recheck=None, forget=None, dry_run=False, compute_only=False):
         if compute_only:
-            from .compute_draft import check_row, operation, undispatched
+            from .compute_draft import check_row, create_unconfirmed, operation, undispatched
 
             with operation(self, recheck, action="retirement"):
                 row = self.record(recheck)
                 if row is None:
                     return {"released": [], "absent": [recheck]}
                 check_row(self, recheck, row)
-                if row.get("state") != "cleanup_pending" and not undispatched(row):
+                if row.get("state") != "cleanup_pending" and not undispatched(row) and not create_unconfirmed(row):
                     return {"active": [recheck]}
                 return {"released": [recheck], "receipt": self._stop(recheck, row, recheck=True)}
         if forget is not None:
@@ -3569,6 +3660,11 @@ def add_env_commands(envsub, sub_globals):
     stop = envsub.add_parser("stop", parents=[sub_globals], help="Close and verify a standalone environment.")
     stop.add_argument("--worker", required=True, help="Lease handle (env-<32 hex>) returned by env start.")
     stop.add_argument("--recover", action="store_true", help="Stop a verified orphan after its MCP owner exits.")
+    stop.add_argument(
+        "--yes",
+        action="store_true",
+        help="Stop a compute lease without looking for unsaved work and without a question, as in compute down.",
+    )
     gc = envsub.add_parser("gc", parents=[sub_globals], help="Retry unfinished cleanup, preserving running leases.")
     action = gc.add_mutually_exclusive_group()
     action.add_argument(

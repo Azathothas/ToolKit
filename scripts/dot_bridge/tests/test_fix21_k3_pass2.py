@@ -17,6 +17,7 @@ from test_w3_c import Compute, FakeBackend, make_bundle
 
 from dot_bridge import cloud_worker_env as cloud
 from dot_bridge import env_access as env
+from dot_bridge import found_container
 from dot_bridge import worker_plane as wp
 from dot_bridge.errors import AsbRpcError, BridgeError
 from dot_bridge.mcp_stdio import McpDispatcher
@@ -28,6 +29,11 @@ def leases(tmp_path):
     return env.Environments(tmp_path, FakeBackend(), Compute())
 
 
+# A found container is looked into before it is ended. This one is old, and nobody marked or used it.
+UNUSED = dict(marks=[], older=0, late=0, changed=0, age=3590.0)
+UNUSED = {"exit_code": 0, "stdout": json.dumps(UNUSED), "stderr": ""}
+
+
 def lost(leases, monkeypatch):
     real = leases.asb.unary
     draft = {"id": "owned", "environment_id": "draft-live", "revision": 17}
@@ -37,6 +43,8 @@ def lost(leases, monkeypatch):
             raise AsbRpcError("lost reply", status_code=504)
         if method.endswith("ReadConfig"):
             return {"config": ready_config(draft=dict(draft))}
+        if method.endswith("ExecuteCommand"):
+            return UNUSED
         return real(method, request, **kwargs)
 
     monkeypatch.setattr(leases.asb, "unary", rpc)
@@ -89,6 +97,8 @@ def test_late_draft_read_requires_creation_window(leases, monkeypatch):
             if not late:
                 raise AsbRpcError("inventory down", status_code=503)
             return {"config": ready_config(draft=dict(id="owned", environmentId="draft-live", createdAt=created))}
+        if method.endswith("ExecuteCommand"):
+            return UNUSED
         return real(method, request, **kwargs)
 
     monkeypatch.setattr(leases.asb, "unary", rpc)
@@ -97,7 +107,8 @@ def test_late_draft_read_requires_creation_window(leases, monkeypatch):
     (worker,) = leases.records()
     late = True
     now = time.time()
-    monkeypatch.setattr(env, "time", SimpleNamespace(time=lambda: now + 3600, monotonic=time.monotonic))
+    for module in (env, found_container):
+        monkeypatch.setattr(module, "time", SimpleNamespace(time=lambda: now + 3600, monotonic=time.monotonic))
     created += 900
     assert leases.gc()["pending"] == [worker] and not leases.asb.discards
     created -= 900

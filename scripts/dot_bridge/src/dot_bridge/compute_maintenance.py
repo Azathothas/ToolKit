@@ -264,6 +264,9 @@ def run(home):
             while not files.gone():
                 try:
                     if not visits.look():
+                        from .compute_autostart import settle_quietly
+
+                        settle_quietly(home)
                         return
                     readable = time.monotonic()
                 except BridgeError:

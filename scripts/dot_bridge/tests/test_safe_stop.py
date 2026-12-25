@@ -1,0 +1,568 @@
+"""`compute down` tells what would be lost before it ends a machine."""
+
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import httpx
+import pytest
+from test_compute_draft import HANDLE, lease  # noqa: F401
+from test_lease_locks import live  # noqa: F401
+
+from dot_bridge import cli, compute_calls, compute_guest, compute_unsaved, runtime_env
+from dot_bridge import compute_lifecycle as lifecycle
+from dot_bridge.compute_unsaved import LOOK, guard
+from dot_bridge.errors import AsbRpcError, AuthError, BridgeError
+
+EMPTY = dict(looked_in=["/workspace", "/user"], complete=True, unfinished=[], repositories=[], data=[])
+WORK = {
+    **EMPTY,
+    "repositories": [
+        dict(
+            path="/workspace/app",
+            branch="main",
+            uncommitted=3,
+            files=["a", "b", "c"],
+            unpushed=2,
+            commits=[],
+            stashes=1,
+        )
+    ],
+    "data": [dict(path="/workspace/data", files=12, bytes=3_400_000_000)],
+    "data_entries": 1,
+}
+
+
+@pytest.fixture
+def box(live, monkeypatch):  # noqa: F811
+    """A used machine whose answer to the look is `box.reply`, and a record of what the stop did."""
+    row = live.m.record(HANDLE)
+    row["compute"].update(admitted_at=time.time() - 3600, alias="dev")
+    live.m._store(HANDLE, row)
+    state = SimpleNamespace(m=live.m, stopped=[], asked=[], said=[], reply={"exit_code": 0, "stdout": json.dumps(WORK)})
+
+    def execute(env, argv, **options):
+        state.asked.append((argv, options))
+        if isinstance(state.reply, Exception):
+            raise state.reply
+        return state.reply
+
+    def down(manager, worker, progress, **options):
+        state.stopped.append((worker, options))
+        return {"schema": "compute/1", "state": "released", "reason": "lease_reconciled"}, 0
+
+    monkeypatch.setattr(live.m.service, "execute", Mock(side_effect=execute))
+    monkeypatch.setattr(lifecycle, "down", down)
+    monkeypatch.setattr(compute_unsaved, "RETRY_S", 0.01)
+    state.change = lambda **fields: change(live.m, fields)
+
+    def service(answer):
+        live.m.service.status.side_effect = answer if isinstance(answer, Exception) else None
+        live.m.service.status.return_value = answer
+
+    state.service = service
+    state.main = lambda *argv: cli.main(["--codex-home", str(live.m.home), "compute", "down", "dev", *argv])
+    monkeypatch.setattr("dot_bridge.env_access.Environments", lambda *a: live.m)
+    return state
+
+
+def change(m, fields):
+    row = m.record(HANDLE)
+    row["compute"].update(fields)
+    m._store(HANDLE, row)
+
+
+def test_a_stop_without_a_terminal_refuses_with_the_list(box, capsys):
+    assert box.main() == 1 and not box.stopped
+    out, err = capsys.readouterr()
+    report = json.loads(out)
+    assert report["state"] == "refused" and report["reason"] == "unsaved_work"
+    assert report["unsaved"]["repositories"][0]["path"] == "/workspace/app"
+    for words in ("3 uncommitted files", "2 unpushed commits", "1 stash", "12 files outside the outputs", "--yes"):
+        assert words in report["detail"], report["detail"]
+    assert "/workspace/app (branch main): 3 uncommitted files (a, b, c), 2 commits that no remote has, 1 stash" in err
+    assert "/workspace/data: 12 files, 3.4 GB, outside the outputs (outputs)" in err and "at most 45 s" in err
+    assert box.m.record(HANDLE)["state"] == "running" and report["next_argv"][-2:] == ["ssh", "dev"]
+
+
+def test_yes_stops_without_a_look(box):
+    assert box.main("--yes") == 0
+    assert box.stopped == [("dev", {})] and not box.asked
+
+
+def test_nothing_unsaved_needs_no_yes(box):
+    box.reply = {"exit_code": 0, "stdout": json.dumps(EMPTY)}
+    assert box.main() == 0 and box.main("--skip-copy") == 0
+    assert box.stopped == [("dev", {}), ("dev", {"skip_copy": True})]
+
+
+@pytest.mark.parametrize("answer,stops", [("y\n", True), ("yes\n", True), ("\n", False), ("no\n", False), ("", False)])
+def test_a_terminal_asks_and_a_yes_stops(box, monkeypatch, capsys, answer, stops):
+    keyboard = io.StringIO(answer)
+    keyboard.isatty = lambda: True
+    monkeypatch.setattr(sys, "stdin", keyboard)
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: True, raising=False)
+    assert box.main() == int(not stops) and bool(box.stopped) == stops
+    out, err = capsys.readouterr()
+    assert "Stop dev and lose this? [y/N]" in err and "[y/N]" not in out
+    if not stops:
+        assert json.loads(out)["reason"] == "not_confirmed"
+
+
+# --- only a machine that is proven to be gone ends without a question ---------------------------------------
+
+
+GRANT_OVER = {"grant": 1.0}
+
+
+@pytest.mark.parametrize(
+    "fields,service",
+    [
+        ({}, {"phase": "deleted"}),
+        (GRANT_OVER, {"phase": "stopped"}),
+        ({"stopped_since": 1.0}, {"phase": "stopped"}),
+        (GRANT_OVER, AsbRpcError("gone", rpc_code="NOT_FOUND", status_code=404)),
+    ],
+    ids=["deleted", "stopped after its end", "stopped for long", "forgotten after its end"],
+)
+def test_a_machine_that_is_proven_to_be_gone_needs_no_question(box, fields, service):
+    box.change(**fields)
+    box.service(service)
+    assert guard(box.m, "dev", say=box.said.append) is None and not box.asked
+    assert "gone at the service" in box.said[-1]
+
+
+def outage():
+    return httpx.ConnectError("no route")
+
+
+UNKNOWN = {
+    "no answer": dict(reply=BridgeError("offline", code="cloud_env_offline"), cause="no_answer"),
+    "no SSH to the guest": dict(guest={"exit_code": 255, "stderr": "refused"}, cause="no_answer"),
+    "guest stopped by its user": dict(fields={"guest_options": {}, "guest_stopped": True}, cause="guest_stopped"),
+    "service silent": dict(service=outage(), cause="service_unreachable"),
+    "signed out": dict(service=AuthError("Sign in again."), cause="auth_error"),
+    "stopped for now": dict(service={"phase": "stopped"}, cause="container_stopped"),
+    "not found before its end": dict(
+        service=AsbRpcError("gone", rpc_code="NOT_FOUND", status_code=404), cause="asb_rpc_error"
+    ),
+    "no Python": dict(reply={"exit_code": 127, "stdout": ""}, cause="search_failed"),
+    "killed": dict(reply={"exit_code": None, "stdout": ""}, cause="search_failed"),
+    "a login text": dict(reply={"exit_code": 0, "stdout": "motd"}, cause="search_failed"),
+    "time over": dict(
+        reply={
+            "exit_code": 0,
+            "stdout": json.dumps({**EMPTY, "complete": False, "unfinished": ["/big (no time left)"]}),
+        },
+        cause="search_incomplete",
+    ),
+    "replaced and silent": dict(
+        fields={"replaced": {"at": 1.0}}, reply=BridgeError("x", code="cloud_env_offline"), cause="no_answer"
+    ),
+}
+
+
+@pytest.fixture(params=UNKNOWN)
+def doubt(request, box, monkeypatch):
+    case = UNKNOWN[request.param]
+    monkeypatch.setattr(compute_unsaved, "ANSWER_S", 0.05)
+    box.change(**case.get("fields", {}))
+    if "reply" in case:
+        box.reply = case["reply"]
+    if "guest" in case:
+        box.change(guest_options={})
+        monkeypatch.setattr(compute_guest, "direct", lambda *a, **k: case["guest"])
+    if "service" in case:
+        box.service(case["service"])
+    box.cause = case["cause"]
+    return box
+
+
+def test_an_unknown_state_stops_nothing_without_a_yes(doubt, capsys):
+    assert doubt.main() == 1 and not doubt.stopped
+    out = json.loads(capsys.readouterr().out)
+    assert (out["state"], out["reason"], out["cause"]) == ("refused", "unsaved_unknown", doubt.cause), out
+    assert "Nothing was stopped" in out["detail"] and "--yes" in out["detail"] and out["error_class"] == "transient"
+    assert doubt.m.record(HANDLE)["state"] == "running"  # nothing is left for the timer to end later
+    assert doubt.main("--yes") == 0 and doubt.stopped
+
+
+def test_an_agent_gets_the_unknown_state_too(doubt):
+    out, code = compute_calls.down(doubt.m, "dev", doubt.said.append)
+    assert code == 1 and out["reason"] == "unsaved_unknown" and not doubt.stopped
+
+
+@pytest.mark.parametrize("answer,stops", [("y\n", True), ("\n", False)])
+def test_a_terminal_is_asked_about_an_unknown_state(doubt, monkeypatch, capsys, answer, stops):
+    keyboard = io.StringIO(answer)
+    keyboard.isatty = lambda: True
+    monkeypatch.setattr(sys, "stdin", keyboard)
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: True, raising=False)
+    assert doubt.main() == int(not stops) and bool(doubt.stopped) == stops
+    assert "is unknown, because" in (err := capsys.readouterr().err) and "Stop dev all the same? [y/N]" in err
+
+
+def test_a_short_silence_is_asked_again(box):
+    answers = [BridgeError("offline", code="cloud_env_offline"), {"exit_code": 0, "stdout": json.dumps(EMPTY)}]
+    box.m.service.execute.side_effect = answers
+    assert guard(box.m, "dev") is None and box.m.service.execute.call_count == 2
+
+
+def test_an_unreadable_lease_map_stops_nothing(box, monkeypatch):
+    real, failed = box.m.record, []
+
+    def record(worker):
+        if not failed:
+            failed.append(1)
+            raise BridgeError("Cannot read environment leases.", code="invalid_registry")
+        return real(worker)
+
+    monkeypatch.setattr(box.m, "record", record)
+    assert box.main() == 1 and not box.stopped
+
+
+def test_a_guest_that_nobody_could_enter_yet_needs_no_question(box):
+    box.change(guest_options={}, admission="incomplete", admitted_at=None)
+    assert guard(box.m, "dev") is None and not box.asked
+
+
+def test_a_plain_machine_is_searched_before_its_first_admission_too(box):
+    box.change(admission="incomplete", admitted_at=None)  # env exec works on it
+    assert guard(box.m, "dev")[1] == 1 and box.asked
+
+
+def test_the_clock_of_the_pc_does_not_end_a_machine(box, monkeypatch):
+    """The PC is 7 hours ahead. By the clock of the service the grant still runs."""
+    box.change(grant=time.time() - 3600)
+    box.service({"phase": "stopped"})
+    runtime_env.note_clock_offset(-7 * 3600, "test")
+    assert guard(box.m, "dev")[0]["cause"] == "container_stopped"
+
+
+def test_a_guest_is_searched_inside(box, monkeypatch):
+    box.change(guest_options={})
+    direct = Mock(return_value=box.reply)
+    monkeypatch.setattr(compute_guest, "direct", direct)
+    assert guard(box.m, "dev")[1] == 1
+    assert direct.call_args.args[2][3] == LOOK and not box.asked
+
+
+def test_an_agent_reads_the_list_and_can_confirm(box):
+    out, code = compute_calls.down(box.m, "dev", box.said.append)
+    assert code == 1 and out["unsaved"]["data"] and not box.stopped
+    assert compute_calls.down(box.m, "dev", box.said.append, yes=True)[1] == 0 and box.stopped
+
+
+def test_skip_copy_names_the_outputs_that_it_leaves_behind(box, capsys):
+    outputs = {**EMPTY, "data": [dict(path="/workspace/outputs", files=4, bytes=2000)], "data_entries": 1}
+    box.reply = {"exit_code": 0, "stdout": json.dumps(outputs)}
+    assert box.main("--skip-copy") == 1 and not box.stopped
+    argv = box.asked[-1][0]
+    assert json.loads(argv[4]) == []  # the outputs are searched like everything else
+    out, err = capsys.readouterr()
+    assert "4 files that --skip-copy leaves behind" in json.loads(out)["detail"]
+    assert "/workspace/outputs: 4 files, 2.0 kB, not copied because of --skip-copy" in err
+    assert box.main("--skip-copy", "--yes") == 0 and box.stopped == [("dev", {"skip_copy": True})]
+
+
+def test_env_stop_asks_by_the_same_rule(box, monkeypatch, capsys):
+    stopped = Mock(return_value={"worker": HANDLE, "lifecycle": {"state": "released"}})
+    monkeypatch.setattr(box.m, "stop", stopped)
+    argv = ["--codex-home", str(box.m.home), "env", "stop", "--worker", HANDLE, "--json"]
+    assert cli.main(argv) == 1 and not stopped.called
+    assert json.loads(capsys.readouterr().out)["reason"] == "unsaved_work"
+    assert cli.main([*argv, "--yes"]) == 0 and stopped.call_count == 1
+    row = box.m.record(HANDLE)
+    box.m._store(HANDLE, {k: v for k, v in row.items() if k != "compute"})  # an ordinary draft is not looked at
+    assert cli.main(argv) == 0 and stopped.call_count == 2
+
+
+@pytest.mark.parametrize("cut", ["platform stop", "signed out"])
+def test_the_timer_never_ends_a_machine_that_nobody_looked_at(lease, monkeypatch, cut):  # noqa: F811
+    """The whole way with the real stop: `down` meets a short trouble, the machine is back, the timer visits it."""
+    from test_compute_routes import admitted_row
+    from test_lease_repair import MARK
+
+    m = lease.m
+    admitted_row(lease, admitted_at=time.time() - 60, workspace_id=MARK, checkpoint_required=True)
+    healthy = {"phase": "running", "status": "connected"}
+    m.service.status.return_value = {"phase": "stopped"}
+    if cut == "signed out":
+        m.service.status.side_effect = AuthError("Sign in again.")
+    monkeypatch.setattr(m, "_stop", Mock(side_effect=AssertionError("the machine was ended")))
+    out, code = compute_calls.down(m, HANDLE, lambda text: None)
+    assert code == 1 and out["reason"] == "unsaved_unknown" and m.record(HANDLE)["state"] == "running"
+    m.service.status.side_effect, m.service.status.return_value = None, healthy
+    monkeypatch.setattr(lifecycle, "maintain", lambda *a, **k: False)
+    assert not m._check_lease(HANDLE, m.record(HANDLE)) and m.record(HANDLE)["state"] == "running"
+
+
+# --- the program on the machine ---------------------------------------------------------------------------
+
+
+def git(folder, *argv):
+    settings = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
+    subprocess.run(["git", *settings, *argv], cwd=folder, check=True, capture_output=True)
+
+
+@pytest.fixture
+def work(tmp_path, monkeypatch):
+    if not shutil.which("git"):
+        pytest.skip("git")
+    for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
+        monkeypatch.delenv(name, raising=False)
+    home, folder = tmp_path / "home", tmp_path / "workspace"
+    home.mkdir()
+    folder.mkdir()
+    env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home), "GIT_CONFIG_GLOBAL": os.devnull}
+
+    def look(outputs=("outputs",), budget=30):
+        argv = [sys.executable, "-IB", "-c", LOOK, json.dumps(list(outputs)), str(budget), HANDLE, str(folder)]
+        return json.loads(subprocess.run(argv, env=env, capture_output=True, text=True, check=True).stdout)
+
+    # The host key that the first start of the machine made, by the machine's clock.
+    key = home / ".local/state/dot-bridge-cloud-worker/leases" / HANDLE / "host"
+    key.parent.mkdir(parents=True)
+    key.write_text("key")
+    os.utime(key, (1, 1))
+    return SimpleNamespace(home=home, folder=folder, look=look, key=key)
+
+
+def repository(folder, remote=None):
+    folder.mkdir()
+    git(folder, "init", "-q", "-b", "main")
+    (folder / "a").write_text("1")
+    git(folder, "add", "a")
+    git(folder, "commit", "-q", "-m", "first")
+    if remote:
+        subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
+        git(folder, "remote", "add", "origin", str(remote))
+        git(folder, "push", "-q", "-u", "origin", "main")
+    return folder
+
+
+def test_a_clean_pushed_repository_and_the_outputs_are_no_loss(work, tmp_path):
+    repository(work.folder / "app", tmp_path / "remote.git")
+    (work.folder / "outputs").mkdir()
+    (work.folder / "outputs/result").write_text("copied by the stop")
+    (work.folder / ".dot-bridge-lease").write_text("mark")
+    (work.home / ".cache").mkdir()
+    (work.home / ".cache/x").write_text("hidden folders of the home are no work")
+    found = work.look()
+    assert found["complete"] and not found["repositories"] and not found["data"], found
+    assert found["repositories_checked"] == 1
+
+
+def test_uncommitted_unpushed_and_stashed_work_is_found(work, tmp_path):
+    app = repository(work.folder / "app", tmp_path / "remote.git")
+    (app / "a").write_text("2")
+    git(app, "stash")
+    (app / "b").write_text("new")
+    git(app, "checkout", "-q", "-b", "topic")
+    git(app, "commit", "-q", "--allow-empty", "-m", "second")
+    git(app, "checkout", "-q", "main")
+    alone = repository(work.home / "alone")  # no remote at all, in the home
+    found = work.look()
+    rows = {row["path"]: row for row in found["repositories"]}
+    row = rows[str(app)]
+    assert (row["branch"], row["uncommitted"], row["files"]) == ("main", 1, ["b"])
+    assert (row["unpushed"], row["stashes"]) == (1, 1)
+    assert row["commits"][0].endswith("second") and rows[str(alone)]["unpushed"] == 1
+
+
+def test_a_detached_commit_and_a_worktree_are_found(work, tmp_path):
+    app = repository(work.folder / "app", tmp_path / "remote.git")
+    git(app, "worktree", "add", "-q", "--detach", str(work.folder / "side"))
+    git(work.folder / "side", "commit", "-q", "--allow-empty", "-m", "only here")
+    rows = {row["path"]: row for row in work.look()["repositories"]}
+    assert set(rows) == {str(work.folder / "side")} and rows[str(work.folder / "side")]["unpushed"] == 1
+
+
+def test_files_outside_the_outputs_count_only_if_they_are_newer_than_the_machine(work):
+    for name in ("data", "old", "node_modules"):
+        (work.folder / name).mkdir()
+        (work.folder / name / "file").write_text("x" * 100)
+    (work.folder / "notes.txt").write_text("y" * 10)
+    found = work.look()
+    assert [(row["path"], row["files"], row["bytes"]) for row in found["data"]] == [
+        (str(work.folder / "data"), 1, 100),
+        (str(work.folder / "old"), 1, 100),
+        (str(work.folder / "notes.txt"), 1, 10),
+    ]
+    later = time.time() + 60
+    os.utime(work.key, (later, later))
+    assert not work.look()["data"]
+
+
+def test_skipped_outputs_are_searched_like_everything_else(work):
+    (work.folder / "outputs").mkdir()
+    (work.folder / "outputs/result").write_text("12345")
+    assert not work.look()["data"]
+    assert [(row["files"], row["bytes"]) for row in work.look(outputs=())["data"]] == [(1, 5)]
+
+
+def test_the_look_ends_in_time_and_says_what_it_did_not_reach(work):
+    repository(work.folder / "app")
+    found = work.look(budget=0)
+    assert not found["complete"] and "no time left" in found["unfinished"][0]
+
+
+def by_path(found):
+    return {row["path"]: row for row in found["repositories"]}
+
+
+def test_a_worktree_in_an_ignored_folder_of_its_repository_is_found(work, tmp_path):
+    app = repository(work.folder / "app", tmp_path / "remote.git")
+    (app / ".git/info/exclude").write_text("ignored/\n")
+    side = app / "ignored/wt/topic"
+    git(app, "worktree", "add", "-q", "-b", "topic", str(side))
+    (side / "a").write_text("changed")
+    (side / "new").write_text("new")
+    rows = by_path(work.look())
+    assert set(rows) == {str(side)} and rows[str(side)]["uncommitted"] == 2 and rows[str(side)]["branch"] == "topic"
+
+
+def test_another_repository_in_an_ignored_folder_is_found(work, tmp_path):
+    app = repository(work.folder / "app", tmp_path / "remote.git")
+    (app / ".git/info/exclude").write_text("vendor/\nnode_modules/\n")
+    for name in ("vendor", "node_modules"):
+        (app / name).mkdir()
+        repository(app / name / "tool")
+    rows = by_path(work.look())
+    assert {row["unpushed"] for row in rows.values()} == {1} and len(rows) == 2
+
+
+def test_a_worktree_outside_the_searched_folders_is_found(work, tmp_path):
+    app = repository(work.folder / "app", tmp_path / "remote.git")
+    git(app, "worktree", "add", "-q", "-b", "far", str(tmp_path / "elsewhere"))
+    git(tmp_path / "elsewhere", "commit", "-q", "--allow-empty", "-m", "only here")
+    (tmp_path / "elsewhere/new").write_text("new")
+    rows = by_path(work.look())
+    # The commit belongs to a branch of the repository, and is counted once.
+    assert rows[str(app)]["unpushed"] == 1 and rows[str(tmp_path / "elsewhere")]["uncommitted"] == 1
+    assert rows[str(tmp_path / "elsewhere")]["unpushed"] == 0
+
+
+def test_the_worktrees_of_a_bare_repository_are_found_with_its_branches(work, tmp_path):
+    repository(tmp_path / "source")
+    bare = tmp_path / "hidden/app.git"
+    bare.parent.mkdir()
+    subprocess.run(["git", "clone", "-q", "--bare", str(tmp_path / "source"), str(bare)], check=True)
+    git(bare, "worktree", "add", "-q", "-b", "topic", str(work.folder / "topic"))
+    git(work.folder / "topic", "commit", "-q", "--allow-empty", "-m", "only here")
+    git(work.folder / "topic", "checkout", "-q", "--detach")
+    rows = by_path(work.look())
+    assert rows[str(bare)]["unpushed"] == 2 and "problem" not in rows[str(bare)]
+
+
+def test_the_users_settings_do_not_hide_a_new_file(work, tmp_path):
+    app = repository(work.folder / "app", tmp_path / "remote.git")
+    git(app, "config", "status.showUntrackedFiles", "no")
+    (app / "new").write_text("new")
+    assert by_path(work.look())[str(app)]["files"] == ["new"]
+
+
+def test_a_new_branch_without_a_commit_does_not_hide_the_others(work, tmp_path):
+    app = repository(work.folder / "app", tmp_path / "remote.git")
+    git(app, "commit", "-q", "--allow-empty", "-m", "only here")
+    git(app, "checkout", "-q", "--orphan", "fresh")
+    git(app, "rm", "-q", "-r", "--cached", ".")
+    (app / "a").unlink()
+    row = by_path(work.look())[str(app)]
+    assert row["unpushed"] == 1 and row["commits"][0].endswith("only here") and "problem" not in row
+
+
+def test_a_damaged_repository_inside_another_one_is_not_called_clean(work, tmp_path):
+    app = repository(work.folder / "app", tmp_path / "remote.git")
+    (app / ".git/info/exclude").write_text("vendor/\n")
+    (app / "vendor").mkdir()
+    inner = repository(app / "vendor/tool")
+    (inner / ".git/HEAD").unlink()
+    rows = by_path(work.look())
+    assert set(rows) == {str(inner)} and rows[str(inner)]["problem"]
+
+
+def test_a_commit_that_only_a_tag_keeps_is_found_and_the_tags_of_a_clone_are_not(work, tmp_path):
+    remote = tmp_path / "remote.git"
+    app = repository(work.folder / "app", remote)
+    old = {**os.environ, "GIT_COMMITTER_DATE": "2001-01-01T00:00:00Z", "GIT_AUTHOR_DATE": "2001-01-01T00:00:00Z"}
+    git(app, "checkout", "-q", "--detach")
+    argv = ["git", "-C", str(app), "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q"]
+    subprocess.run([*argv, "--allow-empty", "-m", "an old release"], env=old, check=True)
+    git(app, "tag", "v1")
+    git(app, "checkout", "-q", "-")
+    os.utime(work.key, (time.time() - 3600,) * 2)
+    assert str(app) not in by_path(work.look())
+    git(app, "checkout", "-q", "--detach")
+    git(app, "commit", "-q", "--allow-empty", "-m", "only here")
+    git(app, "tag", "mine")
+    git(app, "checkout", "-q", "-")
+    row = by_path(work.look())[str(app)]
+    assert row["unpushed"] == 1 and row["commits"][0].endswith("only here")
+
+
+@pytest.mark.parametrize("flag", ["--assume-unchanged", "--skip-worktree"])
+def test_a_change_that_git_was_told_to_skip_is_found(work, tmp_path, flag):
+    app = repository(work.folder / "app", tmp_path / "remote.git")
+    git(app, "update-index", flag, "a")
+    assert str(app) not in by_path(work.look())
+    (app / "a").write_text("changed quietly")
+    assert by_path(work.look())[str(app)]["files"] == ["a"]
+    (app / "a").unlink()  # as in a sparse checkout
+    assert str(app) not in by_path(work.look())
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="needs names that are not UTF-8")
+def test_a_name_that_is_not_utf8_does_not_break_the_report(work):
+    with open(os.fsencode(work.folder) + b"/caf\xe9", "w") as file:
+        file.write("x")
+    found = work.look()
+    json.dumps(found, ensure_ascii=False).encode("utf-8")
+    assert found["data"][0]["path"].endswith("/caf?") and found["data"][0]["files"] == 1
+
+
+def test_an_empty_repository_is_no_loss(work):
+    (work.folder / "new").mkdir()
+    git(work.folder / "new", "init", "-q")
+    found = work.look()
+    assert found["complete"] and not found["repositories"] and found["repositories_checked"] == 1, found
+
+
+@pytest.mark.skipif(os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() == 0, reason="POSIX permissions")
+@pytest.mark.parametrize("place", ["database", "app/ignored"])
+def test_a_folder_that_cannot_be_read_makes_the_look_incomplete(work, tmp_path, place):
+    app = repository(work.folder / "app", tmp_path / "remote.git")
+    (app / ".git/info/exclude").write_text("ignored/\n")
+    closed = work.folder / place
+    closed.mkdir()
+    (closed / "file").write_text("x")
+    closed.chmod(0)
+    try:
+        found = work.look()
+    finally:
+        closed.chmod(0o700)
+    assert not found["complete"] and str(closed) in found["unfinished"][0] and not found["repositories"], found
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux") or os.stat("/dev/shm").st_dev == os.stat("/dev").st_dev,
+    reason="needs a mounted folder",
+)
+def test_a_folder_on_another_file_system_makes_the_look_incomplete(work):
+    argv = [sys.executable, "-IB", "-c", LOOK, "[]", "30", HANDLE, "/dev"]
+    env = {**os.environ, "HOME": str(work.home)}
+    found = json.loads(subprocess.run(argv, env=env, capture_output=True, text=True, check=True).stdout)
+    assert not found["complete"] and "/dev/shm (another file system)" in found["unfinished"], found
+
+
+def test_a_repository_that_git_cannot_read_is_not_called_clean(work):
+    (work.folder / "broken").mkdir()
+    (work.folder / "broken/.git").write_text("gitdir: /nowhere")
+    (row,) = work.look()["repositories"]
+    assert row["problem"] and "not checked" in compute_unsaved.repository_line(row)

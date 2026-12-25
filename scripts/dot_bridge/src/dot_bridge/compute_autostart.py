@@ -1,0 +1,200 @@
+# SPDX-License-Identifier: 0BSD
+"""The lease timer comes back after a sign-in and after a crash, without a command.
+
+The user's scheduler runs a check at every sign-in and every five minutes (user_scheduler, as for the gateway). The
+check starts the timer if it is missing. The first `compute up` on the command line registers it and says so first. It
+is removed with the last lease. A user who turned it off is never asked again and never finds it back."""
+
+import json
+import os
+import subprocess
+import sys
+
+from filelock import FileLock, Timeout
+
+from . import autostart
+from . import user_scheduler as scheduler
+from .autostart import registration
+from .errors import BridgeError, ValidationError
+from .install_mcp import launcher_command
+
+ON, OFF, NONE = "registered", "off", "not_registered"
+OUTDATED = "outdated"  # Registered by another installation, whose check does nothing here. compute up repairs it.
+LOCK_WAIT_S = 60
+FAILURES = (BridgeError, OSError, ValueError, Timeout)
+
+
+def folder(home):
+    return home / ".dot_bridge" / "env"
+
+
+def mark(home):
+    """The user's no, for good. Only `compute autostart enable` removes it."""
+    return folder(home) / "autostart.off"
+
+
+def lock(home):
+    """One change of the registration at a time. The lease map is read again under it, so a new lease and the end of
+    the last one cannot cross."""
+    folder(home).mkdir(parents=True, exist_ok=True)
+    return FileLock(str(folder(home) / "autostart.lock"), timeout=LOCK_WAIT_S)
+
+
+def receipt(home):
+    name = scheduler.user_id(home.resolve(), scheduler.LEASES)
+    return scheduler.state_dir(name) / "receipt.json"
+
+
+def state(home):
+    """For the reports, from the files of this PC. `compute autostart status` asks the scheduler itself."""
+    if mark(home).exists():
+        return OFF
+    try:
+        saved = json.loads(receipt(home).read_bytes())
+    except FileNotFoundError:
+        return NONE
+    except (OSError, ValueError):
+        return OUTDATED
+    # The check trusts only the command that registered it. Another installation has to register itself.
+    return ON if saved.get("launcher") == str(autostart.installed_command().absolute()) else OUTDATED
+
+
+def leases(home):
+    """The leases that the timer looks after."""
+    from .compute_maintenance import Visits
+    from .env_access import Environments
+
+    return Visits(lambda: Environments(home, None, None)).leases()
+
+
+class Leases:
+    """What the shared registration has to know about the lease timer."""
+
+    kind, label = scheduler.LEASES, "compute autostart"
+
+    @staticmethod
+    def matches(saved, spec):
+        # An update can move Python, and the scheduler can lack a variable of the terminal. Neither makes it another
+        # profile or another program, and a refusal would leave the leases alone until the next compute up.
+        return bool(saved) and all(saved.get(key) == spec[key] for key in ("name", "home", "launcher"))
+
+    @staticmethod
+    def check(home, launcher):
+        from .compute_maintenance import ensure
+
+        found = leases(home)
+        if not found:
+            return {"leases": 0, **settle(home)}
+        return {"leases": len(found), "timer": ensure(home), "autostart": ON}
+
+    @staticmethod
+    def require_ready(home, launcher):
+        spec = scheduler.settings(home.resolve(), launcher, Leases.kind)
+        if not launcher.is_file():
+            raise ValidationError(f"There is no installed command at {launcher}.")
+        if sys.platform == "win32" and not os.path.isfile(spec["python"]):
+            raise ValidationError(
+                f"{spec['python']} is missing, and another Python would open a window at every check."
+            )
+        if sys.platform.startswith("linux"):
+            try:
+                session = scheduler.run(["systemctl", "--user", "show-environment"], check=False).returncode == 0
+            except (OSError, subprocess.SubprocessError):
+                session = False
+            if not session:
+                raise ValidationError("This computer has no systemd session for your user.")
+
+
+def hint(home, action):
+    return f'{launcher_command()} --codex-home "{home}" compute autostart {action}'
+
+
+def announcement(home, plan):
+    """Said before anything is registered."""
+    entry = {"win32": "scheduled task", "darwin": "launch agent"}.get(sys.platform, "systemd user timer")
+    linger = "" if entry != "systemd user timer" else " After a sign-out it runs only with loginctl enable-linger."
+    return (
+        f"The lease timer renews your leases and copies their outputs. So that it comes back by itself after a sign-in "
+        f"and after a crash, your user account gets the {entry} {plan['name']}. It checks the timer every 5 minutes, "
+        f"opens no window, needs no administrator, and goes away with the last lease.{linger} Turn it off for good: "
+        f"{hint(home, 'disable')}"
+    )
+
+
+def register(home, say, *, off=False):
+    """`compute up`: after the lease exists. Never fails the start. Returns the state for the report."""
+    try:
+        if off:
+            disable(home)
+        if state(home) == OFF:
+            return OFF
+        Leases.require_ready(home, autostart.installed_command().absolute())
+        with lock(home):
+            plan = registration(home, "enable", dry_run=True, service=Leases)
+            if not plan["registered"] or plan["drift"]:
+                say(announcement(home, plan))
+                registration(home, "enable", service=Leases)
+        return ON
+    except FAILURES as exc:
+        say(
+            f"The lease timer does not come back by itself after a sign-in: {' '.join(str(exc).split())} Any compute "
+            "up, keep, extend or ssh command starts it again."
+        )
+        return state(home)
+
+
+def settle(home):
+    """After the end of a lease: remove the registration if no lease is left."""
+    if not receipt(home).exists():
+        return {"autostart": state(home)}
+    with lock(home):
+        if not leases(home):
+            registration(home, "disable", service=Leases)
+    return {"autostart": state(home)}
+
+
+def settle_quietly(home):
+    """For the timer and `compute down`. The next check tries again."""
+    try:
+        settle(home)
+    except FAILURES:
+        pass
+
+
+def disable(home):
+    """For good: no later `compute up` registers it again."""
+    with lock(home):
+        mark(home).write_text("Turned off by the user. compute autostart enable turns it on again.\n", encoding="utf8")
+        if receipt(home).exists():
+            registration(home, "disable", service=Leases)
+
+
+def command(home, action, *, dry_run=False, say=lambda text: None):
+    """`compute autostart enable|disable|status|check`."""
+    from .compute_maintenance import alive
+
+    if action == "check":
+        return registration(home, "check", dry_run=dry_run, service=Leases)
+    if action == "disable" and not dry_run:
+        disable(home)
+    if action == "enable" and not dry_run:
+        with lock(home):
+            mark(home).unlink(missing_ok=True)
+        if leases(home):
+            register(home, say)
+    out = registration(home, "status", service=Leases)
+    out.update(
+        action=action, dry_run=dry_run, autostart=state(home), leases=len(leases(home)), timer_running=alive(home)
+    )
+    if out["autostart"] == OUTDATED:
+        out["detail"] = "Another installation registered it, so its check does nothing. The next compute up repairs it."
+        out["next"] = hint(home, "enable")
+    elif out["registered"] or out["autostart"] == OFF:
+        out["next"] = hint(home, "enable" if out["autostart"] == OFF else "disable")
+    elif out["leases"]:
+        out["next"] = hint(home, "enable")
+    else:
+        out["detail"] = "No lease needs the timer now. The next compute up registers it."
+    if action == "enable" and dry_run:
+        out["detail"] = announcement(home, out)
+    return out

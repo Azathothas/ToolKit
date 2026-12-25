@@ -413,6 +413,8 @@ def guest_remote(replies, nonce):
             return str(time.time())
         if argv[0] == "sh" and "curl" in argv[2]:
             return replies.get("curl", "200 200")
+        if argv[0] == "sh" and "command -v tmux" in argv[2]:
+            return "/usr/bin/tmux"
         if argv[:2] == ["tmux", "new-window"]:
             nonce["value"] = argv[-1].split()[2]
         if argv[:2] == ["tmux", "capture-pane"]:

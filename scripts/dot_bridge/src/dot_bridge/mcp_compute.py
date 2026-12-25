@@ -80,6 +80,7 @@ HTTP_FIELDS = (
     "state",
     "reason",
     "handle",
+    "name",
     "class",
     "backend",
     "route_requested",
@@ -96,6 +97,10 @@ HTTP_FIELDS = (
     "remaining_seconds",
     "lifetime",
     "kept_until",
+    "age_seconds",
+    "condition",
+    "machine",
+    "restarted",
     "short_grant",
     "retry_after_s",
     "timer",
@@ -104,14 +109,30 @@ HTTP_FIELDS = (
     "detail",
     "warning",
     "error_class",
+    "cause",
     "guest_end",
     "advice",
+    "unsaved",
 )
 HTTP_NESTED = {
     "timer": ("last_tick", "next_due", "live"),
     "checkpoint": ("sha256", "bytes", "files", "copied_at"),
     "retirement": ("phase", "lease_absent"),
     "guest_end": ("at", "lived_s", "cause", "console", "evidence"),
+    "machine": (
+        "size",
+        "cpus",
+        "memory_bytes",
+        "disk_bytes",
+        "disk_used_percent",
+        "processes",
+        "process_limit",
+        "process_percent",
+        "kernel",
+        "observed_at",
+        "observed_seconds_ago",
+    ),
+    "restarted": ("at", "count", "detail"),
 }
 HTTP_ROW_FIELDS = ("kind", "name", "state", "mode")
 HTTP_HISTORY_FIELDS = (
@@ -189,6 +210,7 @@ def visible_leases(dispatcher, ctx, *, home=None):
     return handles
 
 
+NAME_TAKEN = "The name belongs to a lease that this session does not manage. Choose another name."
 SLOT_TAKEN = (
     "The configuration already has a lease that this session does not manage. Name another configuration, or end "
     "that lease with the compute CLI on the gateway host."
@@ -196,7 +218,7 @@ SLOT_TAKEN = (
 
 
 def scope_slot_refusal(dispatcher, ctx, manager, report):
-    """A session sees the holder of a taken configuration only if it may see that lease in its listing."""
+    """A session sees the holder of a taken configuration or name only if it may see that lease in its listing."""
     from .slot_holders import unknown_holder, visible_holder
 
     label = report.get("holder") or {}
@@ -204,7 +226,8 @@ def scope_slot_refusal(dispatcher, ctx, manager, report):
         return
     if not visible_holder(label, visible_leases(dispatcher, ctx), http=ctx.http_client is not None)["handle"]:
         listing = compute_lifecycle.result(manager.home)["next_argv"]
-        report.update(holder=unknown_holder(), detail=SLOT_TAKEN, next_argv=listing)
+        detail = SLOT_TAKEN if report["reason"] == "compute_slot_held" else NAME_TAKEN
+        report.update(holder=unknown_holder(), detail=detail, next_argv=listing)
 
 
 def scope_capability_holders(dispatcher, ctx, result):
@@ -568,7 +591,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
             output=args.get("outputs"),
             route=args.get("route"),
         )
-        if report.get("reason") == "compute_slot_held":
+        if report.get("reason") in ("compute_slot_held", "compute_name_taken"):
             scope_slot_refusal(dispatcher, ctx, m, report)
         return finish("compute_up", args, ctx, report, code, resume)
 
@@ -670,7 +693,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
             steps[0] += 1
             ctx.emit_progress(steps[0], None, compute_calls.scrub(message))
 
-        report, code = compute_calls.down(m, lease, progress)
+        report, code = compute_calls.down(m, lease, progress, yes=bool(args.get("yes")))
         return finish("compute_down", args, ctx, report, code, lease)
 
     route = {"type": "string", "enum": list(compute_calls.ROUTES), "default": "auto"}
@@ -680,8 +703,8 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
             "Create a lease: a draft on a compute configuration with a guest (plain=true for none), then verify SSH "
             "routes and admission. No model turn. compute_down removes it. resume re-verifies one.",
             {
-                "config": {"type": "string", "description": "Owned configuration name."},
-                "name": {"type": "string", "description": "Alias: dev gives dev.dbr."},
+                "config": {"type": "string", "description": "Configuration name."},
+                "name": {"type": "string", "description": "dev gives dev.dbr."},
                 "plain": {"type": "boolean", "description": "No guest."},
                 "net": {"type": "string", "enum": ["passt", "podnet"]},
                 "size": {"type": "string", "description": "For example 4v24g53d."},
@@ -716,7 +739,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
         ),
         tool_spec(
             "compute_exec",
-            "Run argv in a ready lease over SSH. Returns exit_code, stdout and stderr (capped).",
+            "Run argv in a lease over SSH. Returns exit_code, stdout and stderr (capped).",
             {
                 "lease": LEASE,
                 "argv": {"type": "array", "items": {"type": "string"}, "minItems": 1},
@@ -759,7 +782,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
         ),
         tool_spec(
             "compute_extend",
-            "Extend a lease to ttl from now, or keep it renewed.",
+            "Extend to ttl from now, or keep renewed.",
             {
                 "lease": LEASE,
                 "ttl": {"type": "string", "description": "For example 90m."},
@@ -772,15 +795,15 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
         ),
         tool_spec(
             "compute_down",
-            "Checkpoint a lease, then delete and verify its draft, guest node and record.",
-            {"lease": LEASE, "verbose": VERBOSE},
+            "Copy the outputs and end the lease. Unsaved work needs yes.",
+            {"lease": LEASE, "yes": {"type": "boolean", "description": "Stop anyway."}, "verbose": VERBOSE},
             ("lease",),
             destructive,
             draft_hint(h_down, "env_stop"),
         ),
         tool_spec(
             "compute_checkpoint",
-            "Copy the declared outputs to the profile as a verified ZIP.",
+            "Copy the outputs to the profile as a verified ZIP.",
             {"lease": LEASE, "verbose": VERBOSE},
             ("lease",),
             destructive,
@@ -788,7 +811,7 @@ def compute_tool_specs(dispatcher, tool_spec, ro, destructive):
         ),
         tool_spec(
             "compute_reap",
-            "Finish pending cleanup of one lease (on stdio without lease: of all).",
+            "Finish pending cleanup of one lease (stdio, no lease: of all).",
             {"lease": LEASE, "dry_run": {"type": "boolean"}, "verbose": VERBOSE},
             (),
             destructive,

@@ -75,7 +75,10 @@ class ConfirmedRefusal(BridgeError):
 
 
 class InventoryReadError(BridgeError):
-    """Preserve the inventory error behind the public verification diagnostic."""
+    """The list of the account's computers could not be read (the cause is attached) or came in part (no cause)."""
+
+    def __init__(self, message):
+        super().__init__(message, code="environment_unverified", details={"reason": "computer_inventory_incomplete"})
 
 
 DENIED_RPC = {"7", "16", "PERMISSION_DENIED", "UNAUTHENTICATED"}
@@ -159,6 +162,7 @@ def classify_failure(exc, *, scope="proof"):
         (
             TimeoutError,
             ConnectionError,
+            BlockingIOError,  # A socket of this PC without buffer space, WinError 10035.
             httpx.TransportError,
             subprocess.TimeoutExpired,
             URLError,

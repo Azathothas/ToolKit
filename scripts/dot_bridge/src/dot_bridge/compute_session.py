@@ -199,6 +199,13 @@ def identity(manager, row, worker=None):
         return observed
     seen = read_identity(manager, row, worker)
     same_machine(row["compute"], seen)
+    if listener_ended(row["compute"], seen):
+        raise ListenerEnded(
+            "The lease's SSH server ended. The machine did not restart: its boot, host key and workspace are "
+            "unchanged. The bridge starts the server again before the next login.",
+            code="lease_restarted",
+            details={"reason": LISTENER_ENDED, "changed": ["listener"]},
+        )
     info = row["compute"].get("ssh") or {}
     expected = info.get("port", seen.get("port"))
     require(
@@ -228,6 +235,62 @@ class Replaced(ConfirmedRefusal):
 
 class Restarted(BridgeError):
     """The admitted machine booted again: same environment, host key and workspace. It must be admitted again."""
+
+
+class ListenerEnded(Restarted):
+    """The admitted machine runs on, but the bridge's own SSH server on it ended. It is started and admitted again."""
+
+
+LISTENER_ENDED = "listener_ended"
+
+
+def listener_ended(member, seen):
+    """After same_machine: the admitted server is gone and nothing took its place. A guest has its own supervisor,
+    and a workspace without a stored name proves nothing."""
+    return bool(
+        "uml_identity" not in member
+        and (member.get("ssh") or {}).get("pid")
+        and member.get("workspace_id")
+        and seen.get("workspace") == member["workspace_id"]
+        and seen.get("daemon") is False
+        and seen.get("lease_listening") is False
+    )
+
+
+def server_started_again(member, previous, observed, seen):
+    """The bridge's own server runs again on the machine that was admitted: only its process is another one. Boot,
+    host key, port and client key are the stored ones, and the workspace has the name that this lease gave it."""
+    changed = {key for key, value in observed.items() if previous.get(key) != value}
+    return (
+        bool(changed)
+        and changed <= {"pid", "birth"}
+        and bool(member.get("workspace_id"))
+        and seen.get("workspace") == member["workspace_id"]
+    )
+
+
+# The relay dials only the process that it was started for, and it holds the portal's port.
+END_RELAY = """
+import os,signal,sys,time
+from pathlib import Path
+def relays():
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit(): continue
+        try:
+            words=(entry/"cmdline").read_bytes().split(b"\\0")
+            if entry.stat().st_uid==os.getuid() and b"ws-serve" in words and sys.argv[1].encode() in words:
+                yield int(entry.name)
+        except OSError: continue
+for sign in (signal.SIGTERM,signal.SIGKILL):
+    for _ in range(20):
+        found=list(relays())
+        if not found: raise SystemExit
+        for pid in found:
+            try: os.kill(pid,sign)
+            except ProcessLookupError: pass
+        time.sleep(0.1)
+raise SystemExit(1)
+"""
 
 
 def same_machine(member, seen):
@@ -362,8 +425,10 @@ def mark_workspace(manager, row):
         row["compute"]["workspace_id"] = name
 
 
-def count_restart(member, at):
-    member["restarted"] = {"at": at, "count": (member.get("restarted") or {}).get("count", 0) + 1}
+def count_restart(member, at, reason=None):
+    """A restart of the machine, or of the bridge's SSH server on it (reason LISTENER_ENDED)."""
+    field = "server_restarted" if reason == LISTENER_ENDED else "restarted"
+    member[field] = {"at": at, "count": (member.get(field) or {}).get("count", 0) + 1}
 
 
 def setup_container(manager, worker, row, platform_key, *, host_plane=False):
@@ -418,6 +483,12 @@ def setup_container(manager, worker, row, platform_key, *, host_plane=False):
         "birth": seen["birth"],
     }
     previous = row["compute"].get(field)
+    if not host_plane and not restarted and previous and server_started_again(row["compute"], previous, observed, seen):
+        # The relay goes with the old server, so its portal is opened again for the new one.
+        shell(manager, row, ["/usr/bin/python3", "-IB", "-c", END_RELAY, worker])
+        local(manager, worker, row)
+        row["compute"].setdefault("restart", {"at": time.time(), "reason": LISTENER_ENDED})
+        previous = None
     if restarted:
         # The relay ended with the old boot, so its portal is opened again for the new listener.
         require(
@@ -438,7 +509,9 @@ def setup_container(manager, worker, row, platform_key, *, host_plane=False):
         count_restart(row["compute"], time.time())
     elif restarted:
         # Kept until the new boot is admitted (compute_admission.commit).
-        row["compute"].setdefault("restart", {"at": time.time()})
+        note = row["compute"].get("restart") or {}
+        if not note or note.get("reason") == LISTENER_ENDED:
+            row["compute"]["restart"] = {"at": time.time()}
     manager._store(worker, row)
 
 
@@ -515,11 +588,28 @@ def valid_alias(value):
     return isinstance(value, str) and HUMAN_ALIAS.fullmatch(value) and not value.startswith("env-")
 
 
+def alias_of(member):
+    """The name that the user gave a lease, or None. Earlier builds kept it among the guest options."""
+    member = member if isinstance(member, dict) else {}
+    return member.get("alias") or (member.get("guest_options") or {}).get("alias")
+
+
+def lease_name(*given):
+    """The name for a new lease, as the user typed it once or twice: dev or dev.dbr."""
+    names = {value.removesuffix(SUFFIX) if isinstance(value, str) else value for value in given}
+    wrong = next((name for name in names if not valid_alias(name)), None)
+    if wrong is not None or len(names) != 1:
+        what = f"Invalid name {wrong!r}." if wrong is not None else f"Two names given: {' and '.join(sorted(names))}."
+        rule = "Use 1 to 63 lowercase letters, digits and hyphens, with a letter first, for example dev."
+        raise BridgeError(f"{what} {rule}", code="invalid_input")
+    return names.pop()
+
+
 def guest_aliases(rows):
     result = {}
     for handle, row in rows.items():
         member = row.get("compute") or {}
-        alias = (member.get("guest_options") or {}).get("alias")
+        alias = alias_of(member)
         if alias is not None:
             require(valid_alias(alias) and alias not in result, "Invalid or ambiguous compute alias.")
             result[alias] = handle_of(handle)
@@ -535,7 +625,10 @@ def resolve_handle(manager, host):
     if GUEST_NAME.fullmatch(value) or valid_alias(value):
         worker = guest_aliases(manager.records()).get(value)
         if not worker:
-            raise BridgeError("Unknown guest name.", code=NO_ACTIVE_RECORD)
+            raise BridgeError(
+                f"No lease of this profile is named {value}. dot_bridge compute ls lists the names.",
+                code=NO_ACTIVE_RECORD,
+            )
         return worker
     return handle_of(host)
 
@@ -741,10 +834,42 @@ def known_host(manager, host):
     return f"{host} {pinned}"
 
 
-def ssh_config(home, rows=None, route="auto"):
-    """An Include-able stanza: stock ssh, scp and rsync reach a lease as HANDLE.dbr with the pinned key."""
-    if isinstance(rows, str):
-        route, rows = rows, None
+def names_file(home):
+    return home.resolve() / ".dot_bridge" / "compute-ssh" / "names.conf"
+
+
+def include_line(path):
+    """The Include of one absolute file. Git's own ssh on Windows takes C:/x for a relative path, but knows /c/x."""
+    names = [path.as_posix()]
+    if drive := re.fullmatch(r"([A-Za-z]):(/.*)", names[0]):
+        names.append(f"/{drive[1].lower()}{drive[2]}")
+    return "Include " + " ".join(f'"{name}"' for name in names)
+
+
+def ssh_names(home, rows):
+    """The part of the ssh_config that changes with the leases: which key belongs to which name."""
+    keys = (home.resolve() / ".dot_bridge" / "compute-ssh").as_posix()
+    lines = ["# Written by dot_bridge. Every named lease of this profile."]
+    for name, worker in sorted(guest_aliases(rows).items()):
+        lines.extend([f"Host {name}{SUFFIX}", f'    IdentityFile "{keys}/{worker}{SUFFIX}/client"'])
+    return "\n".join([*lines, ""])
+
+
+def write_ssh_names(home, rows):
+    """Bring the names that `compute ssh-config` includes up to date, so that its output never has to be made again."""
+    from .fileio import atomic_write_bytes
+
+    path, data = names_file(home), ssh_names(home, rows).encode()
+    try:
+        before = path.read_bytes()
+    except FileNotFoundError:
+        before = None
+    if data != before and (before is not None or guest_aliases(rows)):
+        atomic_write_bytes(path, data, require_private=True)
+
+
+def ssh_config(home, route="auto"):
+    """An Include-able stanza: stock ssh, scp and rsync reach a lease as HANDLE.dbr or NAME.dbr with the pinned key."""
     from .compute_rendezvous import selected
 
     base = dot_bridge_argv(home)
@@ -752,15 +877,10 @@ def ssh_config(home, rows=None, route="auto"):
     if selected(home, route) == "rendezvous":
         proxy.extend(["--route", "rendezvous"])
     keys = (home.resolve() / ".dot_bridge" / "compute-ssh").as_posix()
-    aliases = []
-    for name, worker in sorted(guest_aliases(rows or {}).items()):
-        aliases.extend([f"Host {name}{SUFFIX}", f'    IdentityFile "{keys}/{worker}{SUFFIX}/client"'])
     return "\n".join(
         [
-            *aliases,
             f"Host *{SUFFIX}",
             "    User agent",
-            f'    IdentityFile "{keys}/%n/client"',
             "    IdentitiesOnly yes",
             "    IdentityAgent none",
             "    PreferredAuthentications publickey",
@@ -779,6 +899,10 @@ def ssh_config(home, rows=None, route="auto"):
             "    ControlMaster no",
             # A user ControlPath with a live master would otherwise skip this connection's proof.
             "    ControlPath none",
+            # The names of the leases, kept up to date by the bridge. A missing file is no error for ssh.
+            "    " + include_line(names_file(home)),
+            f"Host env-*{SUFFIX}",
+            f'    IdentityFile "{keys}/%n/client"',
             "",
         ]
     )

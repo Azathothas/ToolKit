@@ -1,0 +1,228 @@
+"""A fault of the moment does not cost a new machine: `compute up` repeats a step on the same one, within a bound."""
+
+import errno
+from contextlib import nullcontext
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import httpx
+import pytest
+from test_compute_draft import HANDLE, lease  # noqa: F401
+from test_lease_repair import machine  # noqa: F401
+
+from dot_bridge import cloud_worker_env, compute_repeat, env_access, worker_plane
+from dot_bridge import compute_admission as admission
+from dot_bridge import compute_draft as draft
+from dot_bridge import compute_session as session
+from dot_bridge.errors import AsbRpcError, AuthError, BridgeError, CloudEnvBusyError
+
+NAME = cloud_worker_env.COMPUTE_CONFIG_NAME
+
+
+def would_block():
+    """WinError 10035, as the network client reports it."""
+    error = AsbRpcError("ASB WriteFile transport error: [WinError 10035]", method="WriteFile")
+    error.__cause__ = httpx.WriteError("[WinError 10035] A non-blocking socket operation could not be completed")
+    return error
+
+
+def unreachable():
+    error = AsbRpcError("ASB read disconnected.", method="CreateOnboardingDraft")
+    error.__cause__ = httpx.ConnectError("no route")
+    return error
+
+
+FAULTS = {
+    "server error": lambda: AsbRpcError("The service is down.", status_code=503),
+    "WinError 10035": would_block,
+    "a bare 10035": lambda: BlockingIOError(errno.EWOULDBLOCK, "would block"),
+    "no connection": lambda: httpx.ConnectError("no route"),
+}
+
+
+@pytest.fixture
+def start(lease, monkeypatch):  # noqa: F811
+    """The real start of a compute lease. Only the replies of the service are stand-ins."""
+    f, approved = lease, lease.row["compute"]["publication"]
+    f.m._store(HANDLE, None)
+    f.cfg.pop("draft", None)
+    f.cfg["name"] = approved["name"] = NAME
+    creates, said, faults = [], [], {}
+
+    def reply(step, value):
+        def call(*args, **options):
+            if faults.get(step):
+                fault = faults[step].pop(0)
+                if isinstance(fault, dict):
+                    return fault
+                raise fault
+            return value
+
+        return call
+
+    def service_call(name, request, **options):
+        if name == "CREATE_ONBOARDING":
+            creates.append(request)
+            return reply("create", dict(lease.row["compute"]["response"]))()
+        return f.reply
+
+    f.service.named_id.side_effect = reply("name", f.cfg["id"])
+    f.service.read.side_effect = reply("read", f.cfg)
+    f.service._call.side_effect = service_call
+    f.backend.list_computers.side_effect = reply("computers", {"items": []})
+    f.m.service.status.side_effect = reply("status", {"phase": "running", "status": "connected"})
+    for module, name, value in (
+        (env_access, "compute_root", lambda *a: f.m.home / f.row["account"]),
+        (env_access, "secrets", SimpleNamespace(token_hex=lambda n: HANDLE[4:])),
+        (env_access, "draft_mutex", lambda *a: nullcontext()),
+        (worker_plane, "WorkerPool", lambda *a, **k: SimpleNamespace(close=lambda: None)),
+        (cloud_worker_env, "ConfigService", lambda _: f.service),
+        (draft, "publication", lambda *a: approved),
+        (f.m, "_claim", lambda pool, worker, row, root, configs: claim(row, configs)),
+        (compute_repeat, "WAITS", (0, 0, 0)),
+        (admission, "ADMIT_WAITS", (0, 0)),
+    ):
+        monkeypatch.setattr(module, name, value)
+
+    def claim(row, configs):
+        row["environment_config_id"] = configs[0]
+        row["compute"]["reservation"] = dict(f.slot.holder.return_value)
+        f.m._store(HANDLE, row)
+        return f.slot
+
+    def run():
+        with compute_repeat.telling(said.append):
+            return f.m.start(
+                draft=True,
+                compute_config=NAME,
+                compute_request={"ttl_seconds": 7200, "outputs": ["outputs"], "route": "auto"},
+            )
+
+    return SimpleNamespace(m=f.m, run=run, faults=faults, creates=creates, said=said, service=f.service)
+
+
+@pytest.mark.parametrize("step", ["name", "read", "status", "computers"])
+@pytest.mark.parametrize("fault", FAULTS)
+def test_one_machine_in_spite_of_faults_at_every_step(start, step, fault):
+    start.faults[step] = [FAULTS[fault](), FAULTS[fault]()]
+    assert start.run()["worker"] == HANDLE and len(start.creates) == 1
+    assert start.m.record(HANDLE)["state"] == "running"
+    assert step == "status" or any("Trying again in" in text for text in start.said), start.said
+
+
+@pytest.mark.parametrize("partial", [{"items": [], "has_more": True}, {"items": [], "error": "x"}, {}])
+def test_a_partial_list_of_computers_is_read_again(start, partial):
+    start.faults["computers"] = [partial, partial]
+    assert start.run()["worker"] == HANDLE and len(start.creates) == 1
+    assert "Incomplete computer inventory" in start.said[0]
+
+
+def test_a_request_that_never_arrived_is_sent_again(start):
+    start.faults["create"] = [unreachable(), unreachable()]
+    assert start.run()["worker"] == HANDLE and len(start.creates) == 3
+    assert start.creates[0] == start.creates[2]
+
+
+@pytest.mark.parametrize(
+    "lost",
+    [
+        AsbRpcError("The service is down.", status_code=503),
+        TimeoutError("the reply was lost"),
+        AsbRpcError("conflict", status_code=409, rpc_code="ABORTED"),
+        CloudEnvBusyError("Cloud session limit reached."),
+    ],
+    ids=["503", "lost reply", "conflict", "capacity"],
+)
+def test_a_request_that_can_have_made_a_machine_is_never_sent_twice(start, monkeypatch, lost):
+    monkeypatch.setattr(start.m, "settle", lambda *a: None)
+    start.faults["create"] = [lost]
+    with pytest.raises(type(lost)):
+        start.run()
+    assert len(start.creates) == 1
+
+
+def test_a_lasting_fault_ends_within_the_bound_and_a_refusal_at_once(start, monkeypatch):
+    start.faults["name"] = [AsbRpcError("The service is down.", status_code=503) for _ in range(9)]
+    with pytest.raises(AsbRpcError) as failed:
+        start.run()
+    assert failed.value.compute_tries == 4 and len(start.faults["name"]) == 5 and not start.creates
+    start.faults["name"] = [AuthError("Sign in again.")]
+    with pytest.raises(AuthError):
+        start.run()
+    assert len(start.said) == 3
+    assert sum((1, 3, 7, 15)) < 30
+
+
+def test_the_report_says_how_often_it_tried(tmp_path, monkeypatch):
+    failure = AsbRpcError("The service is down.", status_code=503)
+    failure.compute_tries = 5
+    manager = SimpleNamespace(home=tmp_path, asb=None, start=Mock(side_effect=failure))
+    monkeypatch.setattr(admission, "allocation_recovery", lambda *a: ["dot_bridge"])
+    args = SimpleNamespace(resume=None, config_name=NAME, ttl="2h", route="auto", output=None)
+    out, code = admission.launch(manager, args)
+    assert code == 1 and out["detail"] == "The service is down. Tried 5 times." and out["error_class"] == "transient"
+
+
+@pytest.fixture
+def first(machine, monkeypatch):  # noqa: F811
+    """A new machine before its first admission, and the timer that ticks when `up` waits for it."""
+    row = machine.m.record(HANDLE)
+    row["compute"].update(admission="allocating", checks={}, routes={}, checks_completed_at=0)
+    for key in ("proof", "admitted_at"):
+        row["compute"].pop(key, None)
+    machine.m._store(HANDLE, row)
+    monkeypatch.setattr(admission, "ADMIT_WAITS", (0, 0))
+
+    def tick(manager, worker, timer):
+        row = manager.record(worker)
+        row["compute"]["timer"] = {"last_tick": admission.time.time()}
+        manager._store(worker, row)
+        return row
+
+    monkeypatch.setattr(admission, "wait_for_timer", tick)
+    machine.said = []
+    machine.up = lambda: admission.launch(
+        machine.m, SimpleNamespace(resume=HANDLE, config_name=None, progress=machine.said.append)
+    )
+    return machine
+
+
+def test_the_checks_of_a_new_machine_are_made_again_after_a_fault(first, monkeypatch):
+    setup, faults = session.setup, [would_block()]
+
+    def flaky(*args):
+        if faults:
+            raise faults.pop()
+        return setup(*args)
+
+    monkeypatch.setattr(session, "setup", flaky)
+    out, code = first.up()
+    assert code == 0 and out["state"] == "ready" and out["handle"] == HANDLE, out
+    assert any("The checks stopped" in text and "(2 of 3)" in text for text in first.said)
+
+
+def test_a_route_that_fails_for_a_moment_is_checked_again(first, monkeypatch):
+    certify, faults = admission.certify, [httpx.ConnectError("no route")]
+
+    def flaky(*args):
+        certify(*args)
+        if faults:
+            raise faults.pop()
+
+    monkeypatch.setattr(admission, "certify", flaky)
+    out, code = first.up()
+    assert code == 0 and out["state"] == "ready" and first.passes == 2, out
+
+
+def test_a_check_that_fails_for_good_is_not_repeated(first):
+    first.failing = ("R6",)
+    out, code = first.up()
+    assert code == 1 and out["reason"] == "admission_incomplete" and first.passes == 1, out
+
+
+def test_the_checks_end_within_the_bound(first, monkeypatch):
+    setup = Mock(side_effect=BridgeError("offline", code="cloud_env_offline"))
+    monkeypatch.setattr(session, "setup", setup)
+    out, code = first.up()
+    assert code == 1 and setup.call_count == 3 and out["detail"] == "offline. Tried 3 times.", out
+    assert out["next_argv"][-2:] == ["--resume", HANDLE]

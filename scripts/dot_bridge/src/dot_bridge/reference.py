@@ -1888,7 +1888,7 @@ Use an installed OpenSSH client for the SSH steps.
    when draft slots permit. Otherwise give each subagent a separate tmux window and output directory on one guest.
    Put each output directory under the default checkpoint path, `outputs`, or declare it at allocation.
    Designate one owner to checkpoint and close the shared lease after all windows finish.
-2. The owner runs `dot_bridge compute up --name dev --ttl 2h --json`. Save the returned `handle` as HANDLE
+2. The owner runs `dot_bridge compute up dev --ttl 2h --json`. Save the returned `handle` as HANDLE
    immediately, including on partial setup. Wait for `state` to be `ready`. On failure, read `reason`,
    `detail` and `next_argv`.
    For a stale publication, use `dot_bridge cloudenv verify --config-name "dot-bridge compute"` to get the current
@@ -1898,12 +1898,12 @@ Use an installed OpenSSH client for the SSH steps.
    proxy CA trust are separate dependencies. A refusal can leave a lease allocated.
    Run a suitable next step as an argument array, preserving the profile and argument boundaries.
 3. For the compute exec step, the CLI spelling in this version is `dot_bridge compute ssh HANDLE -- uname -a`.
-   - After allocation, write the OpenSSH file with `dot_bridge compute ssh-config --output ./compute.conf`.
+   - Write the OpenSSH file once with `dot_bridge compute ssh-config --output ./compute.conf`.
      Windows OpenSSH requires owner-only permissions for included files. The command sets them.
    - Run `ssh -F ./compute.conf dev.dbr uname -a` to use the file directly.
      For `ssh NAME.dbr`, add its `Include` near the top of your SSH configuration.
      Check your alias with `ssh -G dev.dbr`, then connect with `ssh dev.dbr`.
-   - Refresh the file when leases change. Keep the bridge route available if stock SSH fails.
+   - The bridge keeps the names of later leases up to date. Keep the bridge route available if stock SSH fails.
      Install job tools in a separate work directory. Leave the verified snapshot and its executables intact.
 4. Read `expires_at` in `dot_bridge compute status HANDLE --json`. Checkpoint declared outputs regularly with
    `dot_bridge compute checkpoint HANDLE --json` and verify copies on the PC. Before expiry, request more time
@@ -1911,7 +1911,8 @@ Use an installed OpenSSH client for the SSH steps.
    returned deadline. If the lease changed during observation, request status again.
    On a warning or short grant, checkpoint immediately and retrieve remaining files.
 5. Always run `dot_bridge compute down HANDLE --json` in cleanup, even after a failed command or interrupted setup
-   that returned a lease. Direct cleanup reports `retirement.lease_absent`. A delayed or repeated cleanup can
+   that returned a lease, and add `--yes` once you have saved what it lists as `unsaved`.
+   Direct cleanup reports `retirement.lease_absent`. A delayed or repeated cleanup can
    return `state=released` without that field. Confirm the handle is absent with
    `dot_bridge --profile PROFILE compute list --json` for the original profile. If cleanup is pending, keep the
    handle, respect the retry delay and follow the returned reap step. A failed or incomplete list cannot prove absence.
@@ -1928,7 +1929,8 @@ Use paths relative to the server's configured file root. For example, try
 and `compute_pull(lease="HANDLE", remote="/tmp/input.txt", local="copy.txt")` with a new destination.
 Use `compute_extend(lease="HANDLE", ttl="90m")` before expiry and check `expires_at`. Follow `next` on errors.
 Call `compute_checkpoint(lease="HANDLE")` for declared outputs. Always finish with `compute_down(lease="HANDLE")`
-and verify removal with `compute_list()`. If the session ends early or the list is partial, give the owner the
+(`yes=true` after saving its `unsaved` list) and verify removal with `compute_list()`.
+If the session ends early or the list is partial, give the owner the
 handle and original profile for CLI cleanup and verification.
 """
 
@@ -1940,11 +1942,11 @@ COMPUTE = (
 compute uses its own private configuration, `dot-bridge compute`, and never the shared worker
 configuration that managed workers and released bridges use. Create and publish it once with
 `dot_bridge cloudenv create --config-name "dot-bridge compute"`. Named cloudenv paths accept only this name.
-Start a UML draft with `dot_bridge compute up --ttl 2h --json`. Use `--plain` for the container SSH daemon. It
+Start a UML draft with `dot_bridge compute up dev --ttl 2h --json`. Use `--plain` for the container SSH daemon. It
 allocates a draft on that
 configuration, starts the lease's own key-only SSH daemon and the bundled relay, and runs the R1 to R8
-readiness checks over the owner portal. Check `core_checks` for guest admission and `tool_checks` before
-running optional guest tools. R8 needs a current tick of the profile timer. The result includes the handle,
+readiness checks over the owner portal. Check `core_checks` for admission and `tool_checks` before
+running optional tools. R8 needs a current tick of the profile timer. The result includes the handle,
 the checks and a profile-qualified `next_argv`. Without --json a ready lease prints one READY line.
 Open a shell or run a command with `dot_bridge compute ssh HANDLE -- id -un`, or attach to tmux `main`
 with `dot_bridge compute attach HANDLE`. Each call proves the lease live first. A recent proof is used only
@@ -1963,6 +1965,8 @@ lease as HANDLE.dbr without a known_hosts file. They get the same decision as `c
 the first full admission or after the proof is dropped. Each connection's ProxyCommand makes a live proof,
 and its KnownHostsCommand accepts that proof for 60 s. While the service cannot be reached, a proof up to
 300 s old is used, but only if it matches this lease, portal, host key and boot.
+Two profiles in one SSH configuration do not work, because its first `Host *.dbr` takes every name. Give each profile
+its own file and use `ssh -F FILE`.
 Logins, status, extend and keep never wait for a repair, a checkpoint or a timer visit of the lease. A command that
 must wait, such as `compute down`, names the holder and since when. `compute up --resume` joins a running repair and
 shows its steps. On an admitted lease it returns at once. A failed `compute proxy`, `known-host` or `ssh` prints one
@@ -1979,6 +1983,22 @@ A scoped retry uses `dot_bridge compute up --resume HANDLE --json`.
 The portal is the default. An enrolled guest also offers `--route tailnet` after its node, key,
 login and transfers pass verification. Automatic fallback probes before sending a user command.
 Use `compute ssh HANDLE --host` for an interactive session on the separately pinned container daemon.
+
+NAME is optional, for a guest and for a plain container: 1 to 63 lowercase letters, digits and hyphens with a letter
+first. Every compute command takes it in place of the handle, and stock ssh takes `dev.dbr`. A name that another lease
+of the profile holds is refused with that lease.
+
+Each configuration holds one lease. Without `--config` a start takes the first configuration of the profile without
+one: `dot-bridge compute`, then `dot-bridge compute 2` and so on. If none is free, `--add-configuration` creates one
+more and prepares its image. The bridge cannot delete a configuration, so it never adds one without this option.
+
+A fault of the moment, such as a server error, a lost connection, WinError 10035 or a partial list of computers, is
+repeated on the same lease. Bridge limits (fixed): 5 tries of one step within about 30 seconds, 3 of the checks. The
+request for a container is sent again only if it never reached the service, so one start never makes two containers.
+
+A restart keeps /workspace, the SSH key and the lease. It ends running programs, background jobs and /dev/shm, and a
+guest starts again from its disk. Status and ls say so with the time. If only the bridge's SSH server in a plain
+container ended, the timer or `compute up --resume` starts it again on the same boot, host key and workspace.
 
 For a bulk transfer, select the resumable Worker with
 `dot_bridge compute ssh HANDLE --route rendezvous`. For stock SSH, scp or rsync, save the output of
@@ -2024,9 +2044,7 @@ verified package, then probes unprivileged namespaces.
 On the PC, use `dot_bridge compute guest-up HANDLE ident` to inspect or manage an existing UML
 lease. After a restart, `compute up --resume HANDLE` certifies its new listener and the same guest
 identity. Both `compute up` and `compute guest-up` take `--net`, `--size` and `--ram-percent`.
-Use `compute up --name dev` to reserve the local alias `dev.dbr`. The guest hostname is reported under
-`guest_name`. Refresh `compute ssh-config` after a new lease
-to use `<guest_name>.dbr` with stock SSH. The session, lifecycle and resume commands also accept the guest name.
+The guest hostname is reported under `guest_name`. Every compute command and stock ssh also take that name.
 The Linux UML kit also has a container-side entry point, `guest-up ACTION --lease HANDLE`.
 Its actions are `up`, `stop`, `restart`, `kill`, `status` and `ident`. A planned restart syncs
 the disk and waits for poweroff. Use `kill` only to simulate sudden process loss.
@@ -2098,8 +2116,48 @@ for up to six minutes for deletion and by-ID absence. A pending result includes 
 Use `dot_bridge compute reap HANDLE --dry-run` to inspect pending cleanup, then
 `dot_bridge compute reap HANDLE --json` to retry that handle. An absent row reports no active record.
 
+In a terminal `dot_bridge compute ls` prints a table of the leases: size, disk, processes, age, end, kernel and
+profile. A program gets the JSON report. Size, disk, processes and kernel are what the lease timer last saw, and the
+column SEEN tells how long ago, so ls opens no connection. Status and ls warn above 90 percent of the disk and from 60
+percent of the process limit.
+
+The lease timer also comes back by itself. The first `compute up` on the command line says so on stderr and registers a
+check in the user's scheduler: a scheduled task on Windows, a systemd user timer on Linux, a launch agent on macOS. It
+runs at each sign-in and every 5 minutes, opens no window and needs no administrator. The end of the last lease removes
+it. After a move of the installation status says `outdated`, and the next `compute up` registers it again.
+
+`dot_bridge compute autostart status` shows the registration. `compute autostart disable` and
+`compute up --no-autostart` turn it off for good for the profile, and `compute autostart enable` allows it again. MCP
+tools never register it.
+
+Before `compute down` ends a lease, it looks there for uncommitted files, commits that no remote has, stashes and files
+outside the declared outputs. It searches /workspace, the home directory without its hidden folders, and each worktree
+of the repositories there. Bridge limit (fixed): 45 seconds. Files that Git ignores are not listed. With `--skip-copy`
+the outputs count as unsaved too.
+
+If work would be lost, `compute down` lists it and asks in a terminal. Without a terminal it stops nothing, returns the
+list under `unsaved` with the reason `unsaved_work`, and exits with 1. The reason `unsaved_unknown` means that the look
+was not complete: `cause` names a silent service or container, an unreadable folder or a short stop by the platform.
+Then try again, or give `--yes` to stop it without a look. Only a lease that is proven to be gone ends without a
+question. `env stop` asks by the same rule if the handle is a compute lease.
+
+If the reply to the request for a container is lost, the start reports that one may exist. Bridge limit (fixed): 180
+seconds after the request, the lease timer or `compute reap HANDLE` settles it. If the configuration has no container,
+the name and the configuration are free again.
+
+If it has one, the bridge looks into it first, because another computer of yours can have started it. The lease of
+another computer is left alone, and this start is over. A container with programs or new files, or one that does not
+answer, is left alone too, and the start stays open until that container ends. A stopped container can come back with
+its files, so it counts as ended only when its grant is over. Only a container from the time of the request that nobody
+marked or used within 10 minutes is ended.
+
+That look sees /workspace, the visible part of the home directory, `.ssh`, `.bash_history` and `.local/state`. It does
+not see other hidden folders or /tmp. Every start marks its container with a lease folder, but older versions of the
+bridge do not mark an `env start --draft`. Update the bridge on all your computers, or keep work in /workspace.
+
 The home directory of a direct host (`--plain`) belongs to its user. Toolchains, packages and dotfiles never
-affect admission. The bridge attests only its own programs, sshd and the CA files. If one of them changed,
+affect admission: a missing tool gives a line under `advice`, and only a new host also needs network, clock and rootbox.
+The bridge attests only its own programs, sshd and the CA files. If one of them changed,
 connections are refused with its path. `dot_bridge compute repair HANDLE` shows what differs and `--apply`
 restores it from the installer of that lease. It works while SSH refuses and keeps a replaced file.
 Status of a direct host counts its processes and warns from 60 percent of the limit of about 32,000.

@@ -32,7 +32,7 @@ from .gateway import _saved_settings
 from .install_mcp import launcher_command
 from .profiles import _pool_entries, validate_pool_name
 from .slot_holders import holder as slot_holder
-from .slot_holders import profile_holder, shared_holder, unknown_holder
+from .slot_holders import profile_holder, profile_name, shared_holder, unknown_holder
 from .status import _local_record
 from .worker_plane import WorkerRegistry, _parse_registry, key_hash, managed_worker_block, standalone_blocks_managed
 
@@ -382,11 +382,14 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
             attempt_row.update({k: bound[k] for k in ("action", "action_argv", "action_tool") if k in bound})
         else:
             attempt_row["reason"] = "Ownership is unresolved. Run dot_bridge recovery status before cleanup."
+    profile = profile_name(home) if leases else None
     for handle, lease in leases.items():
         state = lease.get("state") or "unverified"
         command = ["env", "stop", "--worker", handle]
         if lease.get("owner"):
             command += ["--recover"]
+        elif isinstance(lease.get("compute"), dict):
+            command = ["compute", "down", handle]  # It asks before it ends work that exists only there.
         if state == "cleanup_pending":
             command = ["env", "gc", "--recheck", handle]
         elif state == "unverified_stopped":
@@ -402,7 +405,7 @@ def inventory(home, backend, asb, *, offline=False, configurations_only=False):
             from .compute_draft import other_build
             from .compute_lifecycle import projection
 
-            item["compute"] = projection(home, handle, lease)
+            item.update(compute=projection(home, handle, lease), profile=profile)
             if other_build(lease):
                 item.update(action_argv=None, reason="Made by another build of dot_bridge. Manage it with that build.")
         if state == "unverified":

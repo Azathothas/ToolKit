@@ -9,6 +9,7 @@ A generation that was admitted once stays admitted; each session then needs a li
 authority is unavailable, a recent proof bound to the same generation, portal, host key and boot).
 """
 
+import functools
 import json
 import re
 import secrets
@@ -28,6 +29,7 @@ from . import (
     compute_keys,
     compute_lifecycle,
     compute_maintenance,
+    compute_repeat,
     compute_session,
     compute_transport,
 )
@@ -37,11 +39,13 @@ from .compute_draft import (
     DispatchAuthorityChanged,
     LeaseRowChanged,
     check_row,
+    create_unconfirmed,
     local,
     operation,
     proof,
     require,
     state,
+    unconfirmed_text,
 )
 from .compute_errors import NO_ACTIVE_RECORD, ConfirmedRefusal, Outcome, classify_failure, stderr_detail
 from .compute_record import describe, step
@@ -105,20 +109,22 @@ def observe(fn, *, on_failure=None):
         }
 
 
-def advisory(observe_check):
-    """An observer for what is inside a guest. A program there that is missing, changed or broken is noted and says
-    nothing about the lease. Anything else, for example a refusal of the lease itself, is recorded as usual."""
+def advisory(observe_check, reason="guest_program"):
+    """An observer for what belongs to the user of a machine. A program there that is missing, changed or broken is
+    noted and says nothing about the lease. Anything else, for example a refusal of the lease itself, is recorded as
+    usual."""
 
     def run(fn):
         noted = {}
 
+        @functools.wraps(fn)
         def guarded():
             try:
                 fn()
             except BridgeError as exc:
                 if type(exc) is not BridgeError or exc.code != "environment_unverified":
                     raise
-                noted.update(ok=False, at=time.time(), reason="guest_program", detail=stderr_detail(str(exc))[:200])
+                noted.update(ok=False, at=time.time(), reason=reason, detail=stderr_detail(str(exc))[:200])
 
         verdict = observe_check(guarded)
         return noted or verdict
@@ -262,12 +268,16 @@ print(json.dumps(out))
 R4_TOOLS = ("git", "jq", "curl", "python3", "rg", "tmux", "rsync", "nc")
 R5_TOOLS = ("node", "codex", "claude", "uv", "gh")
 GUEST_BASE_TOOLS = ("git", "jq", "curl", "python3", "tmux", "rsync", "nc")
-CORE_CHECKS = tuple(f"R{i}" for i in range(1, 9))
-# A guest belongs to its user. It is admitted for what it is (R1: the allocation, its host key and machine identity)
-# and because its SSH server answers with our keys (R2), under a live timer (R8). What is inside it is reported, and
-# never refuses it: the user may remove, upgrade or break any program there.
-GUEST_CORE_CHECKS = ("R1", "R2", "R8")
+# A machine belongs to its user. It is admitted for what it is (R1: the allocation, its host key and machine identity)
+# and because its SSH server answers with our keys (R2), under a live timer (R8). What is on it is reported, and never
+# refuses it: the user may remove, upgrade or break any program there.
+CORE_CHECKS = ("R1", "R2", "R8")
+# Nobody has used a new plain machine yet, so a broken network, clock or root access there is a fault of the machine.
+# Later the same checks depend on the user's curl and Docker, and a restart of the platform ends Docker.
+NEW_MACHINE_CHECKS = ("R6", "R7")
+# The checks that only inform, with the names that a user reads. The stock image of a guest has no R5 tools.
 GUEST_ADVICE = {"R3": "attach", "R4": "tools", "R6": "network", "R7": "sudo", "guest_tls": "tls"}
+PLAIN_ADVICE = {"R3": "attach", "R4": "tools", "R5": "tools", "R6": "network", "R7": "rootbox"}
 GUEST_TOOL_INSTALL = {
     "node": "sudo apt-get install nodejs",
     "rg": "sudo apt-get install ripgrep",
@@ -280,25 +290,29 @@ BASE_TLS_CLIENTS = ("curl", "python", "requests", "pip", "docker")
 
 
 def core_names(member):
-    return GUEST_CORE_CHECKS if "guest_options" in member else CORE_CHECKS
+    used = member.get("admission") == "admitted" or member.get("admitted_at")
+    return CORE_CHECKS if "guest_options" in member or used else CORE_CHECKS + NEW_MACHINE_CHECKS
+
+
+def advice_names(member):
+    names, core = GUEST_ADVICE if "guest_options" in member else PLAIN_ADVICE, core_names(member)
+    return {key: name for key, name in names.items() if key not in core}
 
 
 def check_groups(member, checks):
-    guest = "guest_options" in member
-    required = GUEST_CORE_CHECKS + ("guest_tailnet",) if guest else CORE_CHECKS
+    required = core_names(member) + (("guest_tailnet",) if "guest_options" in member else ())
     core = {key: checks[key] for key in required if key in checks}
     tools = {**checks.get("R4", {}).get("tools", {}), **checks.get("R5", {}).get("tools", {})}
-    if guest:
-        tools.update(checks.get("tool_tls", {}))
-        tools.update({name: checks[key] for key, name in GUEST_ADVICE.items() if key in checks and key != "R4"})
+    tools.update(checks.get("tool_tls", {}))
+    tools.update({name: checks[key] for key, name in advice_names(member).items() if key in checks and name != "tools"})
     return core, tools
 
 
-def guest_advice(checks):
-    """One plain line for each part of a guest that does not work as delivered."""
+def advice(member, checks):
+    """One plain line for each part of a machine that does not work as delivered."""
     return [
         f"{name}: {checks[key].get('detail') or checks[key].get('reason')}"
-        for key, name in GUEST_ADVICE.items()
+        for key, name in advice_names(member).items()
         if key in checks and not checks[key].get("ok") and checks[key].get("reason") != "no_verified_route"
     ]
 
@@ -311,15 +325,15 @@ def guest_checks(manager, worker, row, route, *, observe_check=observe):
 
     window = "=main:dbr-r3"
     guest = "guest_options" in row["compute"]
-    if guest:
-        observe_check = advisory(observe_check)
+    noted = advisory(observe_check, "guest_program" if guest else "machine_program")
+    if "R6" in advice_names(row["compute"]):
+        observe_check = noted
 
     def pane_shows_nonce():
         return nonce in command(["tmux", "capture-pane", "-p", "-t", window])
 
     def tmux():
-        if guest:
-            require(command(["sh", "-c", "command -v tmux || true"]), ATTACH_NEEDS_TMUX)
+        require(command(["sh", "-c", "command -v tmux || true"]), attach_needs_tmux(guest))
         command(["sh", "-lc", "tmux has-session -t =main 2>/dev/null || tmux new-session -d -s main"])
         # Workload evidence: a pane in session main prints the nonce; it must survive two attach/detach cycles.
         command(["tmux", "kill-window", "-t", window], check=False)
@@ -377,11 +391,8 @@ def guest_checks(manager, worker, row, route, *, observe_check=observe):
     def require_tools(names):
         require(tools.get("manifest") is True, "Snapshot manifest unverified in the SSH session.")
         bad = [name for name in names if not results[name]["ok"]]
-        if guest:
-            require(
-                not bad, "Missing or not usable in the guest: " + ", ".join(bad) + ". The lease works without them."
-            )
-        require(not bad, "Tools missing, replaced or unusable: " + ",".join(bad))
+        place = "in the guest" if guest else "on the machine"
+        require(not bad, f"Missing or not usable {place}: {', '.join(bad)}. The lease works without them.")
 
     def network():
         try:
@@ -397,13 +408,13 @@ def guest_checks(manager, worker, row, route, *, observe_check=observe):
             reply = command(["sh", "-c", NETWORK_PROGRAM]).split()
             require(reply[:1] == ["200"] and reply[1:2] == ["200"], "Proxy traversal unverified.")
 
-    checks = {"R3": observe_check(tmux)}
-    inventoried = observe_check(inventory)
+    checks = {"R3": noted(tmux)}
+    inventoried = noted(inventory)
     results = {name: tool_result(name) for name in R4_TOOLS + R5_TOOLS}
     base = GUEST_BASE_TOOLS if guest else R4_TOOLS
     for key, names, required, observer in (
-        ("R4", R4_TOOLS, base, observe_check),
-        ("R5", R5_TOOLS, R5_TOOLS, observe if guest else observe_check),
+        ("R4", R4_TOOLS, base, noted),
+        ("R5", R5_TOOLS, R5_TOOLS, observe if guest else noted),
     ):
 
         def check_required(names=required):
@@ -419,8 +430,12 @@ def guest_checks(manager, worker, row, route, *, observe_check=observe):
     return checks
 
 
-ATTACH_NEEDS_TMUX = "Attach needs tmux in the guest: sudo apt-get install tmux. compute ssh works without it."
-# `compute attach` on a guest: its session can be gone after a restart, and tmux after an apt remove.
+def attach_needs_tmux(guest):
+    where = "in the guest: sudo apt-get install tmux" if guest else "on the machine"
+    return f"Attach needs tmux {where}. compute ssh works without it."
+
+
+# `compute attach`: the session can be gone after a restart, and tmux because the user removed it.
 ATTACH_PROGRAM = """command -v tmux >/dev/null || { echo "$1" >&2; exit 127; }
 tmux has-session -t =main 2>/dev/null || tmux new-session -d -s main
 exec tmux attach-session -t =main"""
@@ -581,8 +596,9 @@ def derive(manager, worker, row):
         attach_argv=None,
         admission=member.get("admission"),
     )
+    out["advice"] = advice(member, checks)
     if "guest_options" in member:
-        out.update(guest_end=member.get("guest_end"), advice=guest_advice(checks))
+        out["guest_end"] = member.get("guest_end")
     if member.get("replaced"):
         out.update(state="replaced", reason="environment_replaced", next_argv=pre + ["down", worker])
         return out
@@ -611,9 +627,10 @@ def derive(manager, worker, row):
         )
         if not restart or (member.get("ssh") or {}).get("origin"):
             # After a restart logins work as soon as the portal is open: each one proves the machine itself.
+            called = out["name"] or out.get("guest_name") or worker
             out.update(
-                ssh_argv=pre + ["ssh", out.get("guest_name") or worker, "--route", chosen],
-                attach_argv=pre + ["attach", out.get("guest_name") or worker, "--route", chosen],
+                ssh_argv=pre + ["ssh", called, "--route", chosen],
+                attach_argv=pre + ["attach", called, "--route", chosen],
             )
         out["next_argv"] = out["ssh_argv"] if ok else pre + ["up", "--resume", worker]
     else:
@@ -627,7 +644,9 @@ def derive(manager, worker, row):
             out.update(reason="lease_timer_down", next_argv=pre + ["up", "--resume", worker])
             checks["R8"]["detail"] = TIMER_DOWN
     if out["reason"] == "lease_restarted":
-        detail = "The machine restarted and is not completely admitted again"
+        ended = member["restart"].get("reason") == compute_session.LISTENER_ENDED
+        what = "The lease's SSH server on the machine ended" if ended else "The machine restarted"
+        detail = f"{what} and is not completely admitted again"
         if compute_maintenance.alive(manager.home):
             detail += ". The lease timer repeats the admission. compute up --resume repeats it now."
         else:
@@ -985,6 +1004,7 @@ def lease_busy(cause=None):
 # What the timer, a checkpoint and other sessions store while a session decides. None of it concerns that decision.
 PARALLEL = (
     "timer",
+    "machine",
     "checkpoint",
     "copy_progress",
     "proof",
@@ -1445,7 +1465,7 @@ def commit(manager, worker, before):
         member["admission"] = "admitted"
         member.setdefault("admitted_at", time.time())
         if note := member.pop("restart", None):
-            compute_session.count_restart(member, note["at"])
+            compute_session.count_restart(member, note["at"], note.get("reason"))
     elif not guest_passed:
         # The route probes ran in place of the guest checks if no route survived.
         if not checks.get("R2", {}).get("ok") and "guest_tailnet" not in checks:
@@ -1512,6 +1532,44 @@ def allocation_recovery(manager, name):
         return base + [action, "--config-name", name, "--json"]
     argv = report.get("next_argv") or base + ["verify", "--config-name", name]
     return argv if "--json" in argv else [*argv, "--json"]
+
+
+ADMIT_WAITS = (5, 20)
+
+
+def momentary_pass(member):
+    """Why the pass that just ended is worth another one: every check that failed met a fault of the moment."""
+    checks = member.get("checks", {})
+    failed = [checks[k] for k in core_names(member) if k != "R8" and k in checks and not checks[k].get("ok")]
+    if checks.get("R2") in failed:
+        # The routes say why the login failed. The checks behind it did not run.
+        failed = [r for r in member.get("routes", {}).values() if not r.get("ok") and "error_class" in r]
+    if failed and all(check.get("error_class") == Outcome.TRANSIENT.value for check in failed):
+        return failed[0].get("detail") or failed[0].get("reason")
+    return None
+
+
+def admit_steadily(manager, worker, row):
+    """`admit`, again on the same machine after a fault of the moment, at most len(ADMIT_WAITS) times."""
+    for attempt, pause in enumerate((*ADMIT_WAITS, None), 2):
+        try:
+            checked = admit(manager, worker, row)
+            why = momentary_pass(row["compute"]) if checked and row["compute"].get("admission") != "admitted" else None
+            if why is None or pause is None:
+                return checked
+        except FAILURES as exc:
+            if pause is None or not compute_repeat.momentary(exc):
+                if attempt > 2:
+                    exc.compute_tries = attempt - 1
+                raise
+            why = compute_repeat.cause_text(exc)
+        end_certification(manager, worker)
+        total = len(ADMIT_WAITS) + 1
+        compute_repeat.tell(f"The checks stopped ({why}). Trying again in {pause} s ({attempt} of {total})")
+        time.sleep(pause)
+        row = manager.record(worker)
+        require(row and row.get("state") == "running", "Compute lease is unavailable.")
+        check_row(manager, worker, row)
 
 
 def fenced(manager, worker):
@@ -1598,6 +1656,40 @@ def resume(manager, worker, args, kept, say):
         time.sleep(1)
 
 
+def new_name(manager, args):
+    """The name of a new lease: `compute up NAME` and `--name NAME` mean the same. A taken one is refused here,
+    before anything is allocated, and again under the lock that stores the lease (env_access._claim)."""
+    from .env_access import free_ended, taken_name
+
+    given = [value for value in (getattr(args, "lease_name", None), getattr(args, "name", None)) if value is not None]
+    if not given:
+        return None
+    name = compute_session.lease_name(*given)
+    if args.resume is None and (refusal := taken_name(manager.home, name, manager.records(errors={}))):
+        # The name of yesterday's lease is free as soon as that lease has ended, not when the timer notices.
+        free_ended(manager, only=refusal.details["holder"])
+        if refusal := taken_name(manager.home, name, manager.records(errors={})):
+            raise refusal
+    return name
+
+
+def publish_names(manager):
+    """Tell stock ssh which key belongs to which name. A failure costs only that convenience."""
+    try:
+        compute_session.write_ssh_names(manager.home, manager.records(errors={}))
+    except FAILURES:
+        pass
+
+
+def unconfirmed_start(manager, worker):
+    """A request with a lost reply is never sent again. What happens to it, for the report, or None."""
+    try:
+        row = manager.record(worker)
+    except FAILURES:
+        return None
+    return unconfirmed_text(row, worker) if row and create_unconfirmed(row) else None
+
+
 def launch(manager, args):
     worker = args.resume
     if worker and not worker.removesuffix(compute_session.SUFFIX).startswith("env-"):
@@ -1615,17 +1707,20 @@ def launch(manager, args):
         kept = None
         if (keep := getattr(args, "keep", None)) is not None:
             kept = compute_lifecycle.keep_request(None if keep is True else keep)
+        alias = new_name(manager, args)
         enrollment = getattr(args, "persistent_tailnet", None)
         if getattr(args, "plain", True):
             flags = [
-                "--" + k.replace("_", "-")
-                for k in ("size", "net", "ram_percent", "name")
-                if getattr(args, k, None) is not None
+                "--" + k.replace("_", "-") for k in ("size", "net", "ram_percent") if getattr(args, k, None) is not None
             ]
             if enrollment is not None:
                 flags.append("--persistent-tailnet" if enrollment else "--ephemeral-tailnet")
             if flags:
                 raise BridgeError(f"Guest options conflict with --plain: {', '.join(flags)}.", code="invalid_input")
+        adding = bool(getattr(args, "add_configuration", False))
+        if adding and (worker is not None or args.config_name is not None):
+            other = "--resume" if worker is not None else "--config"
+            raise BridgeError(f"--add-configuration does not go with {other}.", code="invalid_input")
         if worker is None:
             name = selection(manager, args.config_name)
             request = {
@@ -1664,17 +1759,29 @@ def launch(manager, args):
                     persistent=getattr(args, "persistent_tailnet", None) is not False,
                     enrollment_optional=getattr(args, "persistent_tailnet", None) is False,
                 )
-                alias = getattr(args, "name", None)
-                if alias is not None:
-                    require(compute_session.valid_alias(alias), "Invalid compute alias. Use a lowercase DNS label.")
-                    request["guest_options"]["alias"] = alias
+            if alias is not None:
+                request["alias"] = alias
             if kept is not None:
                 request["keep"] = kept
             say("allocating the machine")
-            allocation = manager.start(draft=True, compute_config=name, compute_request=request)
+            from .compute_configurations import allocate
+
+            with compute_repeat.telling(say):
+                name, allocation = allocate(
+                    manager,
+                    lambda config: manager.start(draft=True, compute_config=config, compute_request=request),
+                    name=name,
+                    named=args.config_name is not None,
+                    adding=adding,
+                    say=say,
+                )
             worker = allocation["worker"]
+            if alias is not None:
+                publish_names(manager)
         from .compute_maintenance import spawn
 
+        if (hook := getattr(args, "on_lease", None)) is not None and manager.record(worker) is not None:
+            hook()
         if args.resume is not None:
             joined = resume(manager, worker, args, kept, say)
             if joined is not None:
@@ -1696,13 +1803,14 @@ def launch(manager, args):
                 require_compute_config(bound)
                 require(args.config_name in (None, bound), "--config differs from the lease's configuration.")
                 require(
-                    getattr(args, "name", None) in (None, (row["compute"].get("guest_options") or {}).get("alias")),
-                    "--name differs from the original lease alias.",
+                    alias in (None, compute_session.alias_of(row["compute"])),
+                    "The name differs from the name of this lease.",
                 )
             if row["compute"].get("replaced"):
                 raise replaced_error(row["compute"])
             timer = spawn(manager.home)
-            checked = admit(manager, worker, row)
+            with compute_repeat.telling(say):
+                checked = admit_steadily(manager, worker, row)
             before = manager.record(worker)
         if checked:
             say("checks passed; waiting for the first visit of the lease timer")
@@ -1713,11 +1821,13 @@ def launch(manager, args):
             row = manager.record(worker)
             if row is None:
                 return fenced(manager, worker), 1
+        publish_names(manager)
         out = derive(manager, worker, row)
         return out, int(out["state"] != "ready")
     except FAILURES as exc:
         cleanup = getattr(exc, "details", {}).get("cleanup", {})
         worker = worker or cleanup.get("worker")
+        name = getattr(exc, "compute_config", name)
         reason = getattr(exc, "code", type(exc).__name__)
         if began:
             end_certification(manager, worker)
@@ -1728,6 +1838,14 @@ def launch(manager, args):
             ssh_argv=None,
             attach_argv=None,
         )
+        cause = (getattr(exc, "details", None) or {}).get("reason")
+        if cause and cause != reason:
+            out["cause"] = cause  # A code that tells this fault from others with the same reason.
+        if tries := getattr(exc, "compute_tries", None):
+            out["detail"] = f"{(out['detail'] or reason).rstrip('.')}. Tried {tries} times."
+        if args.resume is None and worker and (lost := unconfirmed_start(manager, worker)):
+            out["detail"] = f"{(out['detail'] or reason).rstrip('.')}. {lost}"
+            compute_maintenance.ensure_for_leases(manager)
         if isinstance(exc, LeaseRowChanged):
             out.update(
                 error_class=Outcome.TRANSIENT.value,
@@ -1746,7 +1864,7 @@ def launch(manager, args):
             out.update(handle=worker, next_argv=prefix(manager) + ["down", worker])
         elif worker:
             out.update(handle=worker, next_argv=recovery(manager, worker, reason))
-        elif reason in ("compute_slot_held", "cloud_env_busy"):
+        elif reason in ("compute_slot_held", "compute_name_taken", "cloud_env_busy"):
             # The configuration is fine: another lease or a pause of the bridge stands in the way.
             details = getattr(exc, "details", {})
             holder = details.get("holder")
@@ -2001,9 +2119,7 @@ def attach_or_run(manager, worker, member, grant, route, args):
     guest = "guest_options" in member
     command = args.remote_command
     if attach:
-        command = ["tmux", "attach-session", "-t", "=main"]
-        if guest:
-            command = ["sh", "-c", ATTACH_PROGRAM, "_", ATTACH_NEEDS_TMUX]
+        command = ["sh", "-c", ATTACH_PROGRAM, "_", attach_needs_tmux(guest)]
     # R2 hook (compute_calls): a caller without a terminal passes a runner in args.capture. It gets this session's
     # OpenSSH argv and environment, runs the one process with bounded memory and no inherited stdin, and the
     # finished process is left in args.completed. The CLI never sets args.capture. Both run inside the authority
