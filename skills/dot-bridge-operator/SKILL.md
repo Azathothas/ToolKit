@@ -2,7 +2,7 @@
 name: dot-bridge-operator
 description: "Inspect profiles, operate the gateway, route room or project work, review usage and logs, diagnose failures and test clients."
 ---
-<!-- bridge-sha256: PinnedSha256=eda436d5c9b2f19e1117553b4be6795dfdf983e03368489b08eb313821a98fe4 -->
+<!-- bridge-sha256: PinnedSha256=7c0b34bf25327ceddd95130b496f2b9b4697aa26cd523b609ec23ec9cbc427f4 -->
 
 # dot-bridge-operator
 
@@ -2562,10 +2562,7 @@ F and J mean the worker state and share directories under `.local`. Braces and s
 | `D/replay/*` | `Setup and client` | `replay` | `Private account-scoped worker turn receipts and locks` |
 | `D/room-abandoned.json` | `Sessions and reporting` | `delegate` | `Abandoned turn state` |
 | `D/room-abandoned.lock` | `Sessions and reporting` | `delegate` | `Serializes abandoned turn updates` |
-| `D/room-replies.good.json` | `Sessions and reporting` | `delegate` | `Checksummed room receipt index` |
-| `D/room-replies.json` | `Sessions and reporting` | `delegate` | `Private keyed post and ordered reply digests` |
-| `D/room-replies.lock` | `Sessions and reporting` | `delegate` | `Serializes room receipt index writes` |
-| `D/room-replies/{digest}.json` | `Sessions and reporting` | `delegate` | `Per-key dispatch intent and reply receipt` |
+| `D/room-replies/{digest}.json` | `Sessions and reporting` | `delegate` | `Per-key dispatch intent, post and reply digests, refusal` |
 | `D/room-turn-{digest}.lock` | `Sessions and reporting` | `delegate` | `Per-room admission lock` |
 | `D/room-turn.lock` | `Sessions and reporting` | `delegate` | `Room turn lock` |
 | `D/sessions.json` | `Sessions and reporting` | `sessions` | `Project sessions` |

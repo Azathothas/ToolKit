@@ -40,7 +40,7 @@ from . import dot_limits
 from .analytics import AnalyticsLedger, ModelCapabilityResolver, _ensure_private_dir, estimate_tokens
 from .arguments import check_dot_tier, check_model
 from .asb import DEFAULT_APPROVAL_POLICY, DEFAULT_ASB_EFFORT, DEFAULT_SANDBOX_MODE, AsbClient, archive_after_turn
-from .backend import DotsBackendClient, RoomSendUncertainError, dot_display_label
+from .backend import DotsBackendClient, RoomSendUncertainError, dot_display_label, request_id_for_token
 from .credits import require_codex_credits
 from .errors import (
     FORBIDDEN_MESSAGES,
@@ -52,6 +52,7 @@ from .errors import (
     redact_text,
 )
 from .registry import process as bridge_env
+from .room_outcome import TurnEvidence
 from .room_protocol import RoomUploads, correction_candidate, verify_correction
 from .upstream import request_deadline
 from .ws import (
@@ -432,75 +433,63 @@ def _digest(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def _legacy_rows(path):
-    """Load the compatibility view. Never guess absent keys after truncation."""
+def _read_receipt(folder: Path, room_id: str, token: str) -> dict[str, Any] | None:
+    """The saved receipt of one keyed post. None: no post was ever attempted with this key."""
+    key = _digest([room_id, token])
     try:
-        data = json.loads(path.read_text(encoding="utf8"))
-    except (FileNotFoundError, json.JSONDecodeError) as exc:
-        try:
-            mirror = json.loads(path.with_suffix(".good.json").read_text(encoding="utf8"))
-        except FileNotFoundError:
-            if isinstance(exc, FileNotFoundError):
-                return {}
-            raise ValueError from exc
-        data = mirror["data"]
-        if _digest(data) != mirror["digest"]:
-            raise ValueError from exc
-    if data["version"] != 1 or not isinstance(data["rows"], dict):
-        raise ValueError
-    return data["rows"]
+        saved = json.loads((folder / "room-replies" / (key + ".json")).read_text(encoding="utf8"))
+        if saved["version"] != 1 or saved["key"] != key or not isinstance(saved["row"], dict):
+            raise ValueError
+        return saved["row"]
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, TypeError, KeyError, RecursionError):
+        raise RoomSendUncertainError("Cannot verify this room receipt.") from None
+
+
+def _correction_token(token: str) -> str:
+    """The stable transport token of a keyed turn's protocol correction."""
+    return str(uuid.uuid5(uuid.UUID(token), "room-json-correction"))
 
 
 class _ReplyJournal:
-    """Private proof of keyed reply ranges. Access only under the profile's room lock."""
+    """Private proof of one keyed post and its reply range. Access only under the profile's room lock."""
 
     def __init__(self, folder: Path | None, room_id: str, token: str, parent: RoomTurnResult | None):
-        self.path = folder / "room-replies.json" if folder else None
         self.key = _digest([room_id, token])
         self.parent = _digest([parent.request_id, parent.message_id, parent.messages]) if parent else None
-        self.rows = {}
-        self.shard = folder / "room-replies" / (self.key + ".json") if folder else None
-        if self.path is not None:
-            try:
-                self.rows = _legacy_rows(self.path)
-            except (OSError, ValueError, TypeError, KeyError, RecursionError):
-                raise RoomSendUncertainError("Cannot verify prior room receipts.") from None
-        if self.shard is not None:
-            try:
-                shard = json.loads(self.shard.read_text(encoding="utf8"))
-                if shard["version"] != 1 or shard["key"] != self.key or not isinstance(shard["row"], dict):
-                    raise ValueError
-                self.rows[self.key] = shard["row"]
-            except FileNotFoundError:
-                pass
-            except (OSError, ValueError, TypeError, KeyError, RecursionError):
-                raise RoomSendUncertainError("Cannot verify this room receipt.") from None
-        self.replaying = self.key in self.rows
+        self.path = folder / "room-replies" / (self.key + ".json") if folder else None
+        self.row = _read_receipt(folder, room_id, token) if folder else None
+        self.replaying = self.row is not None
+        self.posting = False
         if parent and self.replaying != parent.replayed:
             raise RoomSendUncertainError("Unconfirmed room correction lineage.")
+
+    def _write(self, row: dict[str, Any]) -> None:
+        from .sessions import _atomic_write_json
+
+        _atomic_write_json(self.path, {"version": 1, "key": self.key, "row": row})
 
     def begin(self):
         # Publish intent before dispatch. A missing history page can never
         # reopen this key, even if the process died before saving a post ID.
-        if self.shard:
-            from .sessions import _atomic_write_json
-
-            row = dict(dispatching=True, parent=self.parent, count=0, replies=_digest(None))
-            _atomic_write_json(self.shard, dict(version=1, key=self.key, row=row))
+        self.posting = True
+        if self.path:
+            self._write(dict(dispatching=True, parent=self.parent, count=0, replies=_digest(None)))
 
     def check(self, message_id: str | None) -> None:
         # A missing post on the newest REST page is not proof that it was never sent.
         if message_id is None and not self.replaying:
             return
-        row = self.rows.get(self.key)
-        if message_id and isinstance(row, dict) and row.get("dispatching") is True and row.get("parent") == self.parent:
+        row = self.row
+        if message_id and row and row.get("dispatching") is True and row.get("parent") == self.parent:
             # The original request ID lookup proved the post, allowing only a
             # history read. Persist its identifier before collecting the reply.
             self.save(message_id)
             return
         if (
             not message_id
-            or not isinstance(row, dict)
+            or not row
             or row.get("post") != _digest(message_id)
             or row.get("parent") != self.parent
             or type(row.get("count")) is not int
@@ -512,38 +501,56 @@ class _ReplyJournal:
 
     @property
     def replay_count(self) -> int | None:
-        return (self.rows[self.key]["count"] or None) if self.replaying else None
+        return (self.row["count"] or None) if self.replaying else None
 
-    def save(self, message_id: str, messages: list[dict] | None = None) -> None:
-        from .sessions import _atomic_write_json
-
+    def save(self, message_id: str, messages: list[dict] | None = None, *, refused: bool = False) -> None:
         if self.path is None:
             return
+        # A refusal has no reply to prove, so it needs no range.
+        replies = None if refused else messages
         row = {
             "post": _digest(message_id),
             "parent": self.parent,
-            "count": len(messages or []),
-            "replies": _digest(messages),
+            "count": len(replies or []),
+            "replies": _digest(replies),
         }
-        if self.replaying and self.replay_count is not None:
-            if row != self.rows[self.key]:
+        if refused:
+            row["refused"] = True
+        elif self.replaying and self.replay_count is not None:
+            if row != self.row:
                 raise RoomSendUncertainError("The original room reply is incomplete or changed.")
             return
         try:
-            # The room lock protects the authoritative per-key fence. Keep
-            # the rolling compatibility view under a short, separate lock.
-            _atomic_write_json(self.shard, {"version": 1, "key": self.key, "row": row})
-            self.rows[self.key] = row
-            with FileLock(self.path.with_suffix(".lock"), timeout=2):
-                rows = _legacy_rows(self.path)
-                rows[self.key] = row
-                while len(rows) > 1024:
-                    rows.pop(next(iter(rows)))
-                view = {"version": 1, "rows": rows}
-                _atomic_write_json(self.path.with_suffix(".good.json"), dict(data=view, digest=_digest(view)))
-                _atomic_write_json(self.path, view)
-        except (OSError, Timeout, ValueError, TypeError, KeyError):
+            self._write(row)
+        except OSError:
             raise RoomSendUncertainError("Could not save the room reply receipt.") from None
+        self.row = row
+
+
+def _saved_refusal(folder: Path | None, room_id: str, token: str) -> bool:
+    """Dot provably refused this post. That is final for the key: a retry returns it without a read."""
+    try:
+        row = _read_receipt(folder, room_id, token) if folder else None
+    except RoomSendUncertainError:
+        return False  # The journal reports a damaged receipt.
+    return bool(row and row.get("refused") is True)
+
+
+def _reply_still_stands(home: Any, room_id: str, idempotency_key: str) -> bool:
+    """A completed answer in memory may serve a repeated key only while its receipts say the same.
+
+    Another process may have replayed the key and found that Dot refused the turn.
+    """
+    if not isinstance(home, Path):
+        return True
+    token = room_idempotency_token(room_id, idempotency_key)
+    folder = home / ".dot_bridge"
+    try:
+        answer = _read_receipt(folder, room_id, token)
+        correction = _read_receipt(folder, room_id, _correction_token(token))
+    except RoomSendUncertainError:
+        return False
+    return bool(answer and answer.get("count")) and not (correction and correction.get("refused"))
 
 
 def send_room_message(
@@ -567,8 +574,6 @@ def send_room_message(
     A keyed send first looks for an earlier post with the same token. An uncertain post is reconciled by
     request_id. Only verified non-dispatch permits another post.
     """
-    from .backend import request_id_for_token
-
     request_id = request_id_for_token(token)
 
     def check_time(delay: float = 0) -> None:
@@ -709,6 +714,20 @@ def run_room_turn(
         watcher = RoomLiveWatcher(backend, room_id, ws_client=ws_client).start() if use_live else None
 
         def exchange(prompt: str, post_token: str, *, correcting: RoomTurnResult | None = None) -> RoomTurnResult:
+            if idempotency_key and _saved_refusal(abandoned.folder, room_id, post_token):
+                # Nothing is posted or read, so neither a busy room nor a post that left the page matters.
+                return RoomTurnResult(
+                    status="failed",
+                    complete=False,
+                    message_id="",
+                    request_id=request_id_for_token(post_token),
+                    reconciled=True,
+                    replayed=True,
+                    settled=True,
+                    server_notice=dot_limits.DAILY,
+                    error_code=dot_limits.DAILY,
+                    error=dot_limits.DAILY_MESSAGE,
+                )
             pending = abandoned.get(room_id)
             pre_turns, pre_known, busy = settle_room(
                 watcher,
@@ -744,6 +763,8 @@ def run_room_turn(
 
             journal = _ReplyJournal(abandoned.folder, room_id, post_token, correcting) if idempotency_key else None
             message_id = None
+            if watcher:
+                watcher.begin_post()
             try:
                 message_id, request_id, reconciled = send_room_message(
                     backend,
@@ -766,6 +787,8 @@ def run_room_turn(
                 if on_sent is not None:
                     on_sent(message_id)
                 ignore = frozenset(turn.turn_hash for turn in (pending, correcting) if turn and turn.turn_hash)
+                evidence = TurnEvidence(message_id)
+                saved_range = journal.replay_count if journal else None
                 result = wait_for_room_turn(
                     backend,
                     dot=dot_obj,
@@ -775,22 +798,28 @@ def run_room_turn(
                     pre_turns=pre_turns,
                     pre_known=pre_known,
                     ignore_turn_hashes=ignore,
-                    replay_count=journal.replay_count if journal else None,
+                    replay_count=saved_range,
                     deadline=deadline,
                     cancel_event=cancel_event,
                     timing=t,
                     on_progress=on_progress,
+                    evidence=evidence,
                 )
+                refused = result.server_notice == dot_limits.DAILY
                 if journal and journal.replaying and journal.replay_count is None:
-                    if not result.complete or result.status != "completed" or not result.messages:
+                    if not refused and (not result.complete or not result.messages):
                         raise RoomSendUncertainError("The prior post still lacks a complete reply.")
                     found = backend.find_message_by_request_id(room_id, request_id)
                     journal.check(found.get("id") if isinstance(found, dict) else None)
-                if journal and result.complete and result.status == "completed":
-                    journal.save(message_id, result.messages)
+                if journal and (refused or result.complete):
+                    if evidence.proven or not refused:
+                        journal.save(message_id, result.messages, refused=refused)
+                    # Without proof the receipt stays open: the retry judges the stored messages again.
                     result.replayed = journal.replaying
+                    result.settled = saved_range is not None and result.complete
             except RoomSendUncertainError:
-                if not journal or not journal.replaying:
+                # A key whose old post could not be verified started no turn. It must not hold up the room.
+                if not journal or journal.posting:
                     record_unresolved(message_id or post_token)
                 raise
             except Exception as exc:
@@ -810,9 +839,6 @@ def run_room_turn(
                 raise
             result.request_id = request_id
             result.reconciled = reconciled
-            if result.server_notice == dot_limits.DAILY and result.status != "cancelled":
-                result.status, result.complete = "failed", False
-                result.error_code, result.error = dot_limits.DAILY, dot_limits.DAILY_MESSAGE
             if result.status in ("cancelled", "timeout") and not (journal and journal.replaying):
                 record_unresolved(message_id, result.turn_hash)
             return result
@@ -822,7 +848,7 @@ def run_room_turn(
             if protocol is None or first.status != "completed" or not first.complete or first.server_notice:
                 return first
             # A stable transport ID for keyed retries. Keep the protocol nonce unchanged.
-            correction_id = str(uuid.uuid5(uuid.UUID(token), "room-json-correction"))
+            correction_id = _correction_token(token)
             calls = correction_candidate(first.text, protocol)
             if calls is None:
                 return first
@@ -1207,6 +1233,11 @@ class DelegationManager:
             self._active_slots = max(0, self._active_slots - 1)
             self._slot_cond.notify_all()
 
+    def _shareable(self, prior: DelegationRecord | None, key: tuple[str, str]) -> bool:
+        if prior is None or prior.status != "completed":
+            return prior is not None and prior.status in ("queued", "running")
+        return _reply_still_stands(getattr(getattr(self.backend, "auth", None), "codex_home", None), *key)
+
     def _check_room_cycle(self, target_dot: str | None, source_dot: str | None) -> tuple[dict[str, Any], str]:
         target_obj, target_room = self.backend.resolve_dot(target_dot)
         if source_dot:
@@ -1300,7 +1331,7 @@ class DelegationManager:
         if key is not None:
             with self._lock:
                 prior = self._records.get(self._by_key.get(key, ""))
-            if prior is not None and prior.status in ("queued", "running", "completed"):
+            if self._shareable(prior, key):
                 # Same key: never a second room post. Wait for the first and share its outcome.
                 out = self.status(prior.id, wait=wait, timeout=timeout, cancel_event=cancel_event)
                 out["deduplicated"] = True
@@ -1342,7 +1373,7 @@ class DelegationManager:
         with self._lock:
             if key is not None:
                 prior = self._records.get(self._by_key.get(key, ""))
-                if prior is not None and prior.status in ("queued", "running", "completed"):
+                if self._shareable(prior, key):
                     winner = prior.id
                 else:
                     winner = None
@@ -1492,7 +1523,10 @@ class DelegationManager:
                     log.warning("Delegation observer unavailable. Check the original delegation ID.")
 
         if wait:
-            return self.status(delegation_id, wait=True, timeout=timeout, cancel_event=cancel_event)
+            # For our own room turn _bridge_cancel stops the worker and settles the record within about a second.
+            # Wait for that record: it says what became of the post.
+            observe_cancel = None if mode == "room" else cancel_event
+            return self.status(delegation_id, wait=True, timeout=timeout, cancel_event=observe_cancel)
         with self._lock:
             return rec.to_dict()
 
@@ -1680,9 +1714,11 @@ class DelegationManager:
             elif final_status == "failed":
                 rec.error_code = result.error_code or "room_turn_failed"
                 rec.error = ROOM_RESULT_TEXT.get(rec.error_code, "The Dot turn did not complete.")
-        if result is not None and result.server_notice == dot_limits.DAILY:
+        if result.settled:
+            pass  # An old outcome is no news about the account's limit.
+        elif result.server_notice == dot_limits.DAILY:
             dot_limits.remember(getattr(self.ledger, "codex_home", None), result.server_notice, result.text)
-        elif final_status == "completed" and result and result.complete and not result.server_notice:
+        elif final_status == "completed" and result.complete and not result.server_notice:
             dot_limits.room_success(getattr(self.ledger, "codex_home", None))
         fields = dict(
             profile=self.profile_name,

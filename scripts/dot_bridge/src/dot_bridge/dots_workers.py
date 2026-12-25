@@ -28,6 +28,7 @@ from .asb import (
     retry_rpc,
 )
 from .errors import BridgeError, ValidationError
+from .room_outcome import TurnEvidence
 from .sessions import _utc_now_iso
 from .upstream import request_deadline
 from .ws import wait_for_dot_reply
@@ -510,13 +511,14 @@ def run_dots(bundle, home, row, prompt, assignments, stop, progress):
             receipt = {"room": room, "after": cursor, "run": run, "input_tokens": estimate_tokens(task)}
         deadline = time.monotonic() + _turn_seconds(row)
         progress("waiting for Dot helpers", receipt)
+        # The turn stays the turn of our post while the read position moves past Dot's progress messages.
+        evidence = TurnEvidence(receipt["after"])
         while not stop.is_set():
             left = deadline - time.monotonic()
             if left <= 0:
                 raise BridgeError(
                     "No matching Dot report before deadline. Inspect the room.", code="execution_deadline"
                 )
-            telemetry = {}
             replies = wait_for_dot_reply(
                 bundle.backend,
                 dot=dot,
@@ -525,11 +527,9 @@ def run_dots(bundle, home, row, prompt, assignments, stop, progress):
                 wait_seconds=min(20, left),
                 cancel_event=stop,
                 ws_client=bundle.ws,
-                telemetry_out=telemetry,
+                evidence=evidence,
             )
-            if telemetry.get("server_notice") == dot_limits.DAILY or any(
-                m.get("is_from_dot") and m.get("server_notice") == dot_limits.DAILY for m in replies
-            ):
+            if evidence.refused:
                 raise BridgeError(dot_limits.DAILY_MESSAGE, code=dot_limits.DAILY)
             for msg in replies:
                 if msg.get("id"):
