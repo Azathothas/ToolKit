@@ -50,6 +50,8 @@ ServerAliveCountMax ServerAliveInterval StrictHostKeyChecking TCPKeepAlive Updat
 UserKnownHostsFile VerifyHostKeyDNS
 """
 _SSH_OPTIONS = {key.lower(): key for key in _SSH_OPTIONS.split()}
+# Options with exactly one path. The known-hosts options accept several, so a space separates files there.
+_SSH_PATHS = {"CertificateFile", "IdentityAgent", "IdentityFile"}
 # ssh puts these values into the command line of a ProxyJump, or of a ProxyCommand from the user's file.
 _SSH_VALUES = {
     "HostName": _HOST,
@@ -83,6 +85,8 @@ def _ssh_arguments(config: str | None, port: int | None, options) -> list[str]:
             )
         if name in _SSH_VALUES and not re.fullmatch(_SSH_VALUES[name], value):
             raise ValidationError(f"Invalid value for --ssh-option {name}.")
+        if name in _SSH_PATHS and " " in value and '"' not in value:
+            value = f'"{value}"'  # ssh splits an option value at spaces.
         out += ["-o", f"{name}={value}"]
     return out
 

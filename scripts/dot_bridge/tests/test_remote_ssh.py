@@ -70,6 +70,13 @@ def test_relay_of_an_earlier_plan_form_still_starts(monkeypatch, tmp_path):
     assert "ConnectTimeout=60" in argv and "ClearAllForwardings=no" in argv
 
 
+@pytest.mark.parametrize("value", ["~/.ssh/k y", '"~/.ssh/k y"', "~/.ssh/ky"])
+def test_key_path_with_a_space_reaches_ssh(monkeypatch, tmp_path, value):
+    options = remote_mcp._ssh_arguments(None, None, [f"identityfile={value}"])
+    settings = effective(relay_argv(monkeypatch, tmp_path, ["box", "18444", *options]))
+    assert settings["identityfile"] == value.strip('"')
+
+
 def test_every_step_of_the_plan_uses_the_options(tmp_path, config, capsys, monkeypatch):
     flags = ["--ssh-config", str(config), "--ssh-option", "identitiesonly=yes", "--connect-timeout", "120"]
     args = ["--codex-home", str(tmp_path), "remote-mcp", "me@box:2222", "--port", "18444", *flags, "--json"]
