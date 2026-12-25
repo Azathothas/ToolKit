@@ -3402,6 +3402,9 @@ class AgentTeam:
                 else:
                     current["released_s"] = time.time()
                     current["note"] = "Container released for queued work. Spawn again for further work."
+                    if held := current.pop("held_workspace", None):
+                        # A batch kept this workspace for one member. It is gone, so nothing can be recollected.
+                        current["captures"][held["turn"]][held["name"]]["retired"] = True
                     if current["status"] == "cleanup_pending" and current["turns"]:
                         # The cleanup is complete. Show how the last turn ended again.
                         status = current["turns"][-1]["status"]

@@ -21,9 +21,10 @@ from test_w3_c import managed as managed
 from test_worker_plane import done, notif
 
 from dot_bridge import __version__, agents, dot_limits
-from dot_bridge.analytics import AnalyticsLedger, hash_id
+from dot_bridge.analytics import AnalyticsLedger
 from dot_bridge.container_lock import ContainerLock, compute_root
 from dot_bridge.errors import BridgeError
+from dot_bridge.usage_sources import hash_id
 from dot_bridge.worker_plane import DotWorkerLimitError, WorkerPool
 
 FENCE = chr(96) * 3
@@ -294,7 +295,8 @@ def test_unconfirmed_release_is_retried_until_the_slot_is_free(clients, managed,
     assert row["status"] == "completed" and row["released"]["slot"] == "released" and not refusals
 
 
-def test_files_that_were_never_written_do_not_hold_the_slot(clients, managed, monkeypatch):
+@pytest.mark.parametrize("batch", [False, True])
+def test_files_that_were_never_written_do_not_hold_the_slot(clients, managed, monkeypatch, batch):
     monkeypatch.setattr(agents, "RELEASE_GRACE_S", 0.1)
     execute = managed.asb._exec
 
@@ -304,10 +306,16 @@ def test_files_that_were_never_written_do_not_hold_the_slot(clients, managed, mo
         return execute(fs, argv, req)
 
     monkeypatch.setattr(managed.asb, "_exec", absent)
-    first, second = managed_pair(clients, allow_writes=True, outputs=["absent"])
-    assert call(first, "list", name="one")["agents"][0]["status"] == "outputs_incomplete"
+    # A batch stops at the first member with missing files and keeps its workspace.
+    tasks = dict(assignments=[dict(name=n, prompt=n) for n in ("a", "b")]) if batch else {}
+    first, second = managed_pair(clients, allow_writes=True, outputs=["absent"], **tasks)
+    finish_batch(first, "one")
+    assert call(first, "list", name="one")["agents"][0]["outputs_incomplete"]
     call(second, "spawn", name="two", environment="managed", prompt="run")
     assert wait_ready(second, ["two"])[0]["status"] == "completed"
+    with first.team.lock:
+        row = first.team._load(first.team._path("one"))
+    assert row["released"]["slot"] == "released" and "held_workspace" not in row
 
 
 def test_another_profile_can_ask_for_the_slot(clients, managed, monkeypatch):
