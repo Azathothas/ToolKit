@@ -917,28 +917,67 @@ def verify(cfg: dict[str, Any], spec: ConfigSpec) -> dict[str, Any]:
     return {"ok": all(checks.values()), "checks": checks, "config": view, "local_fingerprint": spec.fingerprint}
 
 
-def passed_over(configs, available):
-    """Explain the usable configurations that draft_candidates skips only for their name or setup content."""
+_BRIDGE_NAME = re.compile(r"dot-bridge [a-z-]+(?: [a-z-]+)*(?: [1-9][0-9]{0,3})?")
+
+
+def draft_refusal(configs, home, retry, busy_until):
+    """Why no draft can start: what to wait for or stop first, then the free bridge configurations not used here.
+
+    busy_until(config_id) names what holds a configuration, or None. This never selects a configuration.
+    """
     spec = build_spec()
-    count = 0
-    action = "Run dot_bridge cloudenv pool add 1 to add one that it can use."
-    for cfg in configs:
-        checks = verify(cfg, spec)["checks"]
-        if (
-            (checks["content_current"] and checks["cwd"] and worker_config_name(cfg.get("name")))
-            or not all(ok for name, ok in checks.items() if name not in ("content_current", "cwd"))
-            or _field(cfg, "draft") is not None
-            or not available(cfg["id"])
-        ):
+    owned = [c for c in configs if _field(c, "is_owner") is True and _valid_id(c.get("id"))]
+    names = [c.get("name") for c in owned]
+    busy, unused = [], []
+    numbered = False
+    for cfg, name in zip(owned, names, strict=True):
+        # Other projects are not the bridge's business.
+        if not isinstance(name, str) or not (worker_config_name(name) or _BRIDGE_NAME.fullmatch(name)):
             continue
-        count += 1
-        # Only a published release setup is safe to replace. Other content can be custom or from a newer version.
-        if _upgrade_revision(cfg, spec):
-            action = f"Run dot_bridge cloudenv update to update {CONFIG_NAME!r}."
-    if not count:
-        return ""
-    have = "configuration has" if count == 1 else "configurations have"
-    return f" {count} free {have} a name or setup that this version does not use. {action}"
+        try:
+            checks = verify(cfg, spec)["checks"]
+            older = names.count(name) == 1 and _upgrade_revision(cfg, spec)
+        except (TypeError, ValueError):
+            continue
+        current = checks["content_current"] and checks["cwd"]
+        if not worker_config_name(name):
+            reason = "this version does not use that name"
+        elif name == CONFIG_NAME and _snapshot_pending(home).exists():
+            try:
+                call = _publication_exit(_pending_record(_snapshot_pending(home)), home)[1]
+            except BridgeError:
+                call = None
+            reason = "unfinished snapshot, run " + (call or "dot_bridge cloudenv verify")
+        elif older:
+            # Other content can be custom or from a newer version. An update would replace it.
+            reason = "setup of an older release, run dot_bridge cloudenv update"
+        elif not current:
+            reason = "another setup"
+        elif not checks["ready"]:
+            reason = "not ready"
+        elif not all(checks.values()):
+            reason = "changed access, network or secret settings"
+        else:
+            reason = None
+        numbered |= current and name != CONFIG_NAME and worker_config_name(name)
+        held = busy_until(cfg["id"]) or ("until its open draft ends" if _field(cfg, "draft") is not None else None)
+        if reason is None:
+            busy.append(f"{name!r} ({held or 'refused or released a moment ago'})")
+        elif not held:
+            unused.append(f"{name!r} ({reason})")
+    text = "No free compute slot."
+    if busy:
+        text += f" Busy: {', '.join(busy)}."
+    text += f" Retry in {math.ceil(retry)} s, or stop a lease named here that nobody needs."
+    if unused:
+        text += f" Free, but not usable by this version: {', '.join(unused)}."
+        # Offered once. The new configuration is current, so later refusals leave it out.
+        if not numbered:
+            text += (
+                " Only if the owner wants one more slot for good: dot_bridge cloudenv pool add 1. "
+                "That configuration is permanent. This program cannot delete it."
+            )
+    return text
 
 
 # --- which config a worker forks onto ---

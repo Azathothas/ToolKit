@@ -1462,7 +1462,7 @@ class Environments:
         return True
 
     def _claim(self, pool, worker, row, root, candidates, configs=()):
-        from .cloud_worker_env import passed_over
+        from .cloud_worker_env import draft_refusal
 
         # Inventory may need a network request. The atomic compute claim below
         # still arbitrates between simultaneous admissions, including other homes.
@@ -1497,19 +1497,43 @@ class Environments:
                     retry = min(retry or 600, exc.retry_after or 120)
                     continue
                 return slot
+            retry = retry or 120
 
-            def available(config):
-                slot = ContainerLock.compute(root, config)
-                try:
-                    return not (
-                        any(r.get("environment_config_id") == config for r in rows.values())
-                        or slot.holder()
-                        or slot.cooldown_left()
-                    )
-                except BridgeError:
-                    return False
+            def until(config):
+                return self._busy_until(config, rows, root, row["owner"])
 
-            raise CloudEnvBusyError("No free compute slot." + passed_over(configs, available), retry_after=retry or 120)
+            draft = row["mode"] == "draft"
+            text = draft_refusal(configs, self.home, retry, until) if draft else "No free compute slot."
+            raise CloudEnvBusyError(text, retry_after=retry)
+
+    def _busy_until(self, config, rows, root, caller):
+        """What holds this draft configuration, and who can end that. None if no local record does."""
+        for handle, lease in rows.items():
+            if lease.get("environment_config_id") != config:
+                continue
+            if lease.get("state") == "cleanup_pending":
+                return "until the cleanup of a stopped lease ends, run dot_bridge env gc"
+            if lease.get("snapshot"):
+                return "until its snapshot build ends"
+            owner = lease.get("owner")
+            if caller is not None and owner != caller:
+                return "until another session stops its lease"
+            if caller is not None:
+                return f"until your lease ends, call env_stop with worker={handle}"
+            if owner is not None:
+                return (
+                    "until the MCP session that owns its lease stops it, or after that session exited, "
+                    f"run dot_bridge env stop --recover --worker {handle}"
+                )
+            return f"until its lease ends, run dot_bridge env stop --worker {handle}"
+        slot = ContainerLock.compute(root, config)
+        try:
+            if slot.holder():
+                return "until another profile releases it"
+            left = slot.cooldown_left()
+        except BridgeError:
+            return "its reservation record is unreadable, run dot_bridge doctor"
+        return f"cooling down for {math.ceil(left)} s" if left else None
 
     def _launch(self, pool, worker, row, root, cancel):
         from .asb import rejected_before_commit
