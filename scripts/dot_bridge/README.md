@@ -2899,6 +2899,7 @@ dot_bridge env stop --worker HANDLE
 | --- | --- | --- |
 | `--worker WORKER` | `required` | `Lease handle (env-<32 hex>) returned by env start.` |
 | `--recover` | `optional` | `Stop a verified orphan after its MCP owner exits.` |
+| `--yes` | `optional` | `Stop a compute lease without looking for unsaved work and without a question, as in compute down.` |
 
 ### env gc
 
@@ -5566,6 +5567,7 @@ Use an installed OpenSSH client for the SSH steps.
    - Run `ssh -F ./compute.conf dev.dbr uname -a` to use the file directly.
      For `ssh NAME.dbr`, add its `Include` near the top of your SSH configuration.
      Check your alias with `ssh -G dev.dbr`, then connect with `ssh dev.dbr`.
+     With two profiles use `ssh -F` with one file for each, because the first `Host *.dbr` decides.
    - The bridge keeps the names of later leases up to date. Keep the bridge route available if stock SSH fails.
      Install job tools in a separate work directory. Leave the verified snapshot and its executables intact.
 4. Read `expires_at` in `dot_bridge compute status HANDLE --json`. Checkpoint declared outputs regularly with
@@ -5774,24 +5776,33 @@ Use `dot_bridge compute reap HANDLE --dry-run` to inspect pending cleanup, then
 `dot_bridge compute reap HANDLE --json` to retry that handle. An absent row reports no active record.
 
 In a terminal `dot_bridge compute ls` prints a table of the leases: size, disk, processes, age, end, kernel and
-profile. A program gets the JSON report. Size, disk, processes and kernel are what the lease timer last saw, with the
-age of that look, so ls opens no connection. Status and ls warn above 90 percent of the disk and from 60 percent of the
-process limit.
+profile. A program gets the JSON report. Size, disk, processes and kernel are what the lease timer last saw, and the
+column SEEN tells how long ago, so ls opens no connection. Status and ls warn above 90 percent of the disk and from 60
+percent of the process limit.
 
-The lease timer also comes back by itself. The first `compute up` in a terminal says so and registers a check in the
-user's scheduler: a scheduled task on Windows, a systemd user timer on Linux, a launch agent on macOS. It runs at each
-sign-in and every 5 minutes, opens no window and needs no administrator. The end of the last lease removes it.
+The lease timer also comes back by itself. The first `compute up` on the command line says so on stderr and registers a
+check in the user's scheduler: a scheduled task on Windows, a systemd user timer on Linux, a launch agent on macOS. It
+runs at each sign-in and every 5 minutes, opens no window and needs no administrator. The end of the last lease removes
+it. After a move of the installation status says `outdated`, and the next `compute up` registers it again.
 
 `dot_bridge compute autostart status` shows the registration. `compute autostart disable` and
 `compute up --no-autostart` turn it off for good for the profile, and `compute autostart enable` allows it again. MCP
 tools never register it.
 
 Before `compute down` ends a lease, it looks there for uncommitted files, commits that no remote has, stashes and files
-outside the declared outputs. It searches /workspace and the home directory without its hidden folders. Bridge limit
-(fixed): 45 seconds. Files that Git ignores are not listed.
+outside the declared outputs. It searches /workspace, the home directory without its hidden folders, and each worktree
+of the repositories there. Bridge limit (fixed): 45 seconds. Files that Git ignores are not listed. With `--skip-copy`
+the outputs count as unsaved too.
 
-If work would be lost, `compute down` lists it and asks in a terminal. Without a terminal it stops nothing and returns
-the list under `unsaved`, unless you give `--yes`. A lease that ended, was replaced or does not answer needs no `--yes`.
+If work would be lost, `compute down` lists it and asks in a terminal. Without a terminal it stops nothing, returns the
+list under `unsaved` with the reason `unsaved_work`, and exits with 1. The reason `unsaved_unknown` means that the look
+was not complete: `cause` names a silent service or container, an unreadable folder or a short stop by the platform.
+Then try again, or give `--yes` to stop it without a look. Only a lease that is proven to be gone ends without a
+question. `env stop` asks by the same rule if the handle is a compute lease.
+
+If the reply to the request for a container is lost, the start reports that one may exist. Bridge limit (fixed): 180
+seconds after the request, the lease timer or `compute reap HANDLE` settles it. A container that this start made is
+ended, and the name and the configuration are free again. A container of another origin is never touched.
 
 The home directory of a direct host (`--plain`) belongs to its user. Toolchains, packages and dotfiles never
 affect admission: a missing tool gives a line under `advice`, and only a new host also needs network, clock and rootbox.

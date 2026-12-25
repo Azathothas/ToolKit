@@ -2,7 +2,7 @@
 name: dot-bridge-cloud
 description: "Run compute without a Dot worker. Manage leases, configurations, snapshots and container Dot workers. Join, inspect or leave a tailnet. Use tailnet ssh or scp, move files and check lease lifetime."
 ---
-<!-- bridge-sha256: PinnedSha256=8e46473d1a0af7e41cbac27235cc578145045f0d7888c0e17ede1ef77bd84d4c -->
+<!-- bridge-sha256: PinnedSha256=27646d28ff29cbcf28c65709f328f2eaca9ce303a5b52bdd388f044bf728d516 -->
 
 # dot-bridge-cloud
 
@@ -176,6 +176,7 @@ Use an installed OpenSSH client for the SSH steps.
    - Run `ssh -F ./compute.conf dev.dbr uname -a` to use the file directly.
      For `ssh NAME.dbr`, add its `Include` near the top of your SSH configuration.
      Check your alias with `ssh -G dev.dbr`, then connect with `ssh dev.dbr`.
+     With two profiles use `ssh -F` with one file for each, because the first `Host *.dbr` decides.
    - The bridge keeps the names of later leases up to date. Keep the bridge route available if stock SSH fails.
      Install job tools in a separate work directory. Leave the verified snapshot and its executables intact.
 4. Read `expires_at` in `dot_bridge compute status HANDLE --json`. Checkpoint declared outputs regularly with
@@ -811,6 +812,7 @@ dot_bridge env stop --worker HANDLE
 | --- | --- | --- |
 | `--worker WORKER` | `required` | `Lease handle (env-<32 hex>) returned by env start.` |
 | `--recover` | `optional` | `Stop a verified orphan after its MCP owner exits.` |
+| `--yes` | `optional` | `Stop a compute lease without looking for unsaved work and without a question, as in compute down.` |
 
 ### env gc
 
