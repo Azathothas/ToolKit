@@ -3,6 +3,7 @@
     "command": "dot_bridge version --json"
   },
   "version": "1.2.3",
+  "commit": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0",
   "source": "/fixture/source",
   "install": "checkout",
   "launcher": "/fixture/bin/dot_bridge"
