@@ -27,9 +27,8 @@ from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import httpx
 from filelock import FileLock
 from filelock import Timeout as FileLockTimeout
 
@@ -49,6 +48,9 @@ from .runtime_env import (
     terminate_process_tree,
 )
 from .upstream import check_status, current_deadline, request_deadline
+
+if TYPE_CHECKING:
+    import httpx
 
 OAUTH_TOKEN_URL = "https://auth.openai.com/oauth/token"
 OAUTH_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
@@ -1312,6 +1314,8 @@ class AuthManager:
             "User-Agent": codex_cli_user_agent(),
             "originator": "codex_cli_rs",
         }
+        import httpx
+
         client = self._http_client
         own_client = client is None
         if client is None:

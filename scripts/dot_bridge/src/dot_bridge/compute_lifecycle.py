@@ -14,7 +14,7 @@ from pathlib import Path
 
 from filelock import Timeout
 
-from . import compute_autostart, compute_machine, compute_switch
+from . import compute_machine, compute_switch
 from .compute_draft import (
     check_row,
     create_unconfirmed,
@@ -34,7 +34,6 @@ from .compute_errors import NO_ACTIVE_RECORD, Outcome, classify_failure
 from .compute_record import clock_text, describe, holder, step
 from .env_access import _HANDLE, RECHECK_S
 from .errors import BridgeError, redact_text
-from .install_mcp import launcher_command
 from .runtime_env import server_clock_offset
 
 CLOCK_CHECK_SCOPE = (
@@ -52,6 +51,8 @@ class RenewalPrecondition(BridgeError):
 
 
 def result(home, worker=None, *, state="observed", reason="lease_observed"):
+    from .install_mcp import launcher_command
+
     prefix = [launcher_command(), "--codex-home", str(home.resolve()), "compute"]
     return {
         "schema": "compute/1",
@@ -110,6 +111,8 @@ def input_failure(argv, exc):
         )
         out = result(ctx.codex_home, state="refused", reason=exc.code)
     except (argparse.ArgumentError, BridgeError, OSError, ValueError):
+        from .install_mcp import launcher_command
+
         out = result(Path.cwd(), state="refused", reason=exc.code)
         out.update(profile=None, next_argv=[launcher_command(), "compute", "--help"])
     out.update(
@@ -905,6 +908,8 @@ def projection(home, worker, row):
         from .compute_group import view
 
         out["group"] = view(member)
+    from . import compute_autostart
+
     out["autostart"] = compute_autostart.state(home)
     out["direct_tailnet"] = {"state": "off"}
     if member.get("direct_tailnet"):

@@ -164,13 +164,13 @@ def test_live_proof_retries_a_transient_service_error(monkeypatch):
     from types import SimpleNamespace
 
     from dot_bridge import compute_admission as admission
-    from dot_bridge import compute_draft, compute_lifecycle, compute_portal, compute_session
+    from dot_bridge import compute_lifecycle, compute_portal, compute_session
     from dot_bridge.errors import AsbRpcError
 
     monkeypatch.setattr("dot_bridge.asb.backoff", lambda attempt, retry_after=None: 0.01)
     flaky = Mock(side_effect=[AsbRpcError("busy", rpc_code="UNAVAILABLE", status_code=503), None])
     monkeypatch.setattr(admission, "proof", flaky)
-    monkeypatch.setattr(compute_draft, "guest_manifest", Mock())
+    monkeypatch.setattr("dot_bridge.cloud_worker_env.guest_manifest", Mock())
     monkeypatch.setattr(compute_portal, "host_key_pin", Mock(return_value="pin"))
     monkeypatch.setattr(compute_session, "identity", lambda *a, **k: {"boot_id": "b"})
     monkeypatch.setattr(compute_lifecycle, "grant_deadline", Mock(return_value=123.0))
@@ -195,8 +195,8 @@ def test_one_driven_iteration_of_the_compute_timer(tmp_path, monkeypatch):
     monkeypatch.setattr(manager, "records", lambda errors=None: rows.pop(0) if rows else {})
     monkeypatch.setattr(compute_draft, "proof", Mock(side_effect=BridgeError("ownership refused")))
     monkeypatch.setattr(compute_maintenance, "AuthManager", lambda home: None)
-    monkeypatch.setattr(compute_maintenance, "DotsBackendClient", lambda auth: nullcontext())
-    monkeypatch.setattr(compute_maintenance, "AsbClient", lambda auth: nullcontext())
+    monkeypatch.setattr("dot_bridge.backend.DotsBackendClient", lambda auth: nullcontext())
+    monkeypatch.setattr("dot_bridge.asb.AsbClient", lambda auth: nullcontext())
     monkeypatch.setattr(compute_maintenance, "Environments", lambda *a: manager)
     monkeypatch.setattr(compute_maintenance.time, "sleep", lambda s: None)
     compute_maintenance.run(manager.home)

@@ -6,10 +6,10 @@ import ipaddress
 import re
 import socket
 import subprocess
+import sys
 from enum import Enum
 from urllib.error import HTTPError, URLError
 
-import httpx
 from websockets.exceptions import InvalidMessage, ProxyError
 
 from .errors import AsbRpcError, AuthError, BackendError, BridgeError, CloudEnvExpiredError, ObservationConflict
@@ -193,13 +193,14 @@ def classify_failure(exc, *, scope="proof"):
         if status in (408, 409, 425, 429) or 500 <= status < 600:
             return Outcome.TRANSIENT
         return Outcome.UNKNOWN
+    web = sys.modules.get("httpx")  # Nobody can have raised its errors before it was imported, which takes 0.1 s.
     if isinstance(
         exc,
         (
+            *([web.TransportError] if web else []),
             TimeoutError,
             ConnectionError,
             BlockingIOError,  # A socket of this PC without buffer space, WinError 10035.
-            httpx.TransportError,
             subprocess.TimeoutExpired,
             URLError,
             http.client.HTTPException,

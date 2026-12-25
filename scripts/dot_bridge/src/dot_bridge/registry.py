@@ -3,27 +3,23 @@
 
 import os
 from contextvars import ContextVar
-from dataclasses import dataclass
-from pathlib import Path
+from typing import NamedTuple
 
 
-@dataclass(frozen=True)
-class Environment:
+class Environment(NamedTuple):
     reader: str
     purpose: str
     sensitive: bool = False
 
 
-@dataclass(frozen=True)
-class FileFamily:
+class FileFamily(NamedTuple):
     location: str
     scope: str
     source: str
     purpose: str
 
 
-@dataclass(frozen=True)
-class Failure:
+class Failure(NamedTuple):
     family: str
     source: str
     recovery: str
@@ -1676,7 +1672,7 @@ class ProcessInputs:
 process = ProcessInputs()
 
 
-def registered_path(home: Path, key: str, **parts) -> Path:
+def registered_path(home, key: str, **parts):
     scope, relative = FILES[key].location.split("/", 1)
     if scope == "D":
         home = home / ".dot_bridge"

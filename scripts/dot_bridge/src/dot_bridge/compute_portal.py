@@ -9,8 +9,6 @@ import re
 import secrets
 import time
 
-import httpx
-
 from .errors import ValidationError
 
 HOST_KEY_PATH = "/run/codex-ssh/host_key.pub"
@@ -72,6 +70,8 @@ class KeptSession:
 
 
 def session_cookie(asb, origin, *, transport=None, kept=None):
+    import httpx
+
     if not re.fullmatch(r"https://[a-z0-9-]+\.chatgpt\.site", origin):
         raise ValidationError("Invalid owner portal origin.")
     headers, _ = asb._headers()

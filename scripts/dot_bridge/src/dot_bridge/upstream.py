@@ -14,8 +14,6 @@ from contextvars import ContextVar, copy_context
 from functools import wraps
 from pathlib import Path
 
-import httpx
-
 from .errors import BackendError, BridgeError, UpstreamForbidden
 from .fileio import atomic_write_text
 
@@ -33,6 +31,8 @@ def require_identity(response):
 
 
 def diagnostic_bytes(response):
+    import httpx
+
     require_identity(response)
     cap = MAX_DIAGNOSIS_BYTES + 1
     try:
@@ -75,7 +75,7 @@ def ndjson_lines(response):
         response.close()
 
 
-def classify_403(response: httpx.Response) -> str:
+def classify_403(response) -> str:
     headers = response.headers
     data = diagnostic_bytes(response)
     body = data[:8192].decode("utf-8", "replace").lower()
@@ -162,7 +162,7 @@ def last_edge_block(home: Path) -> bool:
     return isinstance(report, dict) and report.get("code") == "edge_blocked"
 
 
-def check_status(auth, response: httpx.Response) -> None:
+def check_status(auth, response) -> None:
     if response.status_code == 403:
         code = classify_403(response)
         record_failure(auth, code)
@@ -455,6 +455,8 @@ class Circuit:
             with request_deadline(probe_until) if probe_until else nullcontext():
                 yield
         except Exception as exc:
+            import httpx
+
             status = getattr(exc, "status_code", None)
             local = _ours(exc)
             fault = not local and (

@@ -7,11 +7,12 @@ the same functions of compute_session, so the checks, the exit codes and the mes
 """
 
 import argparse
+import logging
 import os
 import sys
+import types
 
 from .registry import process as bridge_env
-from .status import add_profile_arguments
 
 VERBS = ("proxy", "known-host")
 
@@ -29,8 +30,61 @@ class Clients:
         return getattr(made, name)
 
 
+def environments(home):
+    from .auth import AuthManager
+    from .env_access import Environments
+
+    def backend(auth):
+        from .backend import DotsBackendClient
+
+        return DotsBackendClient(auth)
+
+    def asb(auth):
+        from .asb import AsbClient
+
+        return AsbClient(auth)
+
+    auth = AuthManager(home)
+    return Environments(home, Clients(auth, backend), Clients(auth, asb))
+
+
+def skip_metadata():
+    """websockets imports importlib.metadata as it starts, 30 ms, and a released version of it never uses that."""
+    name = "importlib.metadata"
+    if name in sys.modules:
+        return
+    sys.modules[name] = types.ModuleType(name)
+    try:
+        import websockets  # noqa: F401
+    finally:
+        del sys.modules[name]
+
+
+class FirstRecord(logging.Handler):
+    """Sets up the log when there is something to log. The web clients that it traces take 0.2 s to import."""
+
+    def emit(self, record):
+        logging.getLogger().removeHandler(self)
+        set_up_log()
+        logging.getLogger(record.name).handle(record)
+
+
+def set_up_log():
+    from . import rpc_log
+
+    rpc_log.configure(None, bridge_env.get("DOT_BRIDGE_LOG_FILE"))
+
+
+def prepare_log():
+    if bridge_env.get("DOT_BRIDGE_LOG_FILE") or bridge_env.get("DOT_BRIDGE_LOG_LEVEL"):
+        set_up_log()
+    else:
+        logging.getLogger().addHandler(FirstRecord())
+
+
 def recognize(argv):
     from .msys_paths import MARKER_ENV
+    from .status import add_profile_arguments
 
     converts = os.name == "nt" and bridge_env.get("MSYSTEM") and any(word.startswith("/") for word in argv)
     if "--" in argv or bridge_env.get(MARKER_ENV) or converts:
@@ -59,9 +113,8 @@ def quick(argv):
         return None
     if (args := recognize(argv)) is None:
         return None
-    from . import rpc_log
-
-    rpc_log.configure(None, bridge_env.get("DOT_BRIDGE_LOG_FILE"))
+    prepare_log()
+    skip_metadata()
     from .compute_session import UNUSABLE, run_known_host, run_proxy
     from .errors import BridgeError, redact_text
     from .profiles import resolve_profile
@@ -74,14 +127,9 @@ def quick(argv):
             f"dot_bridge compute {args.action}: profile_unavailable: {why} Trying again does not help.", file=sys.stderr
         )
         return UNUSABLE
-    from .asb import AsbClient
-    from .auth import AuthManager
-    from .backend import DotsBackendClient
     from .compute_maintenance import ensure_for_leases
-    from .env_access import Environments
 
-    auth = AuthManager(home)
-    manager = Environments(home, Clients(auth, DotsBackendClient), Clients(auth, AsbClient))
+    manager = environments(home)
     if args.action == "known-host":
         return run_known_host(manager, args.handle)
     ensure_for_leases(manager)

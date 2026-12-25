@@ -14,11 +14,15 @@ nothing inherited from the folder (Users, CodexSandboxUsers) can read the file.
 
 from __future__ import annotations
 
+import logging
 import os
 import tempfile
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
+
+log = logging.getLogger("dot_bridge.fileio")
 
 # About 3 s. State files are written under locks such as team.lock, where other sessions wait at most 5 s.
 REPLACE_ATTEMPTS = 11
@@ -136,6 +140,40 @@ def restrict_to_owner(path: Path) -> bool:
     except OSError:
         return False
     return True
+
+
+_private_lock = threading.Lock()
+# Folders already made owner-only by this process (one DACL write per folder, not one per file write).
+_private_dirs: set[str] = set()
+_warned_paths: set[str] = set()
+
+
+def _warn_not_private(path: Path) -> None:
+    """Once per path: the file system refused owner-only permissions (FAT, some network shares)."""
+    key = str(path)
+    with _private_lock:
+        if key in _warned_paths:
+            return
+        _warned_paths.add(key)
+    log.warning("could not restrict %s to its owner; other local users may read it", path)
+
+
+def _chmod_private(path: Path) -> None:
+    """Owner-only permissions (POSIX 0600/0700, a protected owner-only DACL on Windows)."""
+    if not restrict_to_owner(path):
+        _warn_not_private(path)
+
+
+def _ensure_private_dir(path: Path) -> None:
+    """Create `path` and make it owner-only once per process; files created in it inherit that on Windows."""
+    path.mkdir(parents=True, exist_ok=True)
+    key = str(path.resolve())
+    with _private_lock:
+        if key in _private_dirs:
+            return
+    _chmod_private(path)
+    with _private_lock:
+        _private_dirs.add(key)
 
 
 def _current_user_sid() -> str:

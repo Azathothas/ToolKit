@@ -15,9 +15,7 @@ from pathlib import Path
 
 from filelock import FileLock, Timeout
 
-from .asb import AsbClient
 from .auth import AuthManager
-from .backend import DotsBackendClient
 from .compute_record import clock_text, describe
 from .env_access import RECHECK_S, Environments
 from .errors import BridgeError
@@ -255,6 +253,9 @@ def run(home):
     except Timeout:
         return
     try:
+        from .asb import AsbClient
+        from .backend import DotsBackendClient
+
         _in_timer = True
         auth = AuthManager(home)
         with DotsBackendClient(auth) as backend, AsbClient(auth) as asb:

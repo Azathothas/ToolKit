@@ -6,16 +6,6 @@ import time
 from dataclasses import replace
 
 from .cloud_env import PHASE_STOPPED
-from .cloud_worker_env import (
-    BOUND_RECIPES,
-    SHARE_PRIVATE,
-    ConfigService,
-    build_spec,
-    guest_manifest,
-    publication_journal,
-    published_manifest,
-    verify,
-)
 from .compute_errors import ABSENT_RPC, ConfirmedRefusal
 from .compute_record import LeaseRow, clock_text, reconcile, step
 from .errors import AsbRpcError, BridgeError, ObservationConflict
@@ -85,6 +75,8 @@ def context(manager):
 
 def verify_publication(manager, config_id, cfg, published, spec):
     """An allocated lease retains its operator receipt across diagnostic history refreshes."""
+    from .cloud_worker_env import publication_journal, verify
+
     require(
         isinstance(published, dict)
         and isinstance(spec.install_script, str)
@@ -113,8 +105,8 @@ GUEST_DEFAULTS_RECIPE = "b411075cc9f26f5f8e30cfef06171bd8c30bfc318256968bf1ae38e
 GUEST_KIT_RECIPE = "0e863d2e6c9bee1350848fdc827c306566ae7447a6a019814c91295c57aeee16"  # PinnedSha256
 PREVIOUS_GUEST_RECIPE = "4e527ee30173d3684e0ba66c27b5846f7e0013b467501a089ba68e5eafa575f0"  # PinnedSha256
 PRIOR_LEASE_RECIPES = {
-    PREVIOUS_GUEST_RECIPE: (BOUND_RECIPES[PREVIOUS_GUEST_RECIPE][1], True),
-    GUEST_KIT_RECIPE: (BOUND_RECIPES[GUEST_KIT_RECIPE][1], True),
+    PREVIOUS_GUEST_RECIPE: (None, True),  # None: the relay pin of BOUND_RECIPES.
+    GUEST_KIT_RECIPE: (None, True),
     GUEST_DEFAULTS_RECIPE: ("8294bf522806f1d91618bf6802ac6f8c29b50b14ca13192ab8d068ca800e3c19", True),  # PinnedSha256
     DUAL_PLANE_RECIPE: ("8294bf522806f1d91618bf6802ac6f8c29b50b14ca13192ab8d068ca800e3c19", True),  # PinnedSha256
     # (relay pin, include guest assets in the manifest inventory)
@@ -130,7 +122,11 @@ PRIOR_LEASE_RECIPES = {
 
 
 def prior_recipe(member):
-    recipe = PRIOR_LEASE_RECIPES.get((member.get("publication") or {}).get("recipe"))
+    recipe = PRIOR_LEASE_RECIPES.get(bound := (member.get("publication") or {}).get("recipe"))
+    if recipe and recipe[0] is None:
+        from .cloud_worker_env import BOUND_RECIPES
+
+        recipe = BOUND_RECIPES[bound][1], recipe[1]
     if recipe and ("guest_options" not in member or recipe[1]):
         return recipe
     return None
@@ -146,6 +142,8 @@ def legacy_guest_relay(member):
 
 
 def lease_manifest(manager, row):
+    from .cloud_worker_env import guest_manifest
+
     return guest_manifest(
         manager.service,
         row["environment_id"],
@@ -156,11 +154,15 @@ def lease_manifest(manager, row):
 
 def manifest_options(member):
     """The relay pin of the lease's own bake, and whether its guest inputs are attested too."""
+    from .cloud_worker_env import BOUND_RECIPES
+
     prior, bound = prior_recipe(member), BOUND_RECIPES.get(member["publication"].get("recipe"))
     return {"guest": "guest_options" in member, "relay_digest": prior[0] if prior else bound[1] if bound else None}
 
 
 def publication(manager, config_id, cfg):
+    from .cloud_worker_env import build_spec, published_manifest
+
     spec = build_spec()
     approved = published_manifest(manager.asb, manager.home, cfg, spec)
     return verify_publication(manager, config_id, cfg, approved, spec)
@@ -368,6 +370,7 @@ def environment_status(manager, row, env, *, running):
 
 
 def proof(manager, worker, row, *, running=False):
+    from .cloud_worker_env import BOUND_RECIPES, SHARE_PRIVATE, ConfigService, build_spec
     from .env_access import _verified_computers
 
     receipt = local(manager, worker, row, retiring=not running)
@@ -678,6 +681,8 @@ def stop(manager, worker, row):
     stopped = status["phase"] in PHASE_STOPPED
     if status["phase"] != "deleted" or (status.get("inferred") and rev is not None):
         if not row.get("discard_ack"):
+            from .cloud_worker_env import ConfigService
+
             confirm(manager, worker, row)
             # A retry reads the original config and the specific draft again before accepting a fresh revision.
             row["discard_revision"] = rev

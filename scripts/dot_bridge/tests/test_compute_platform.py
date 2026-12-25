@@ -1100,7 +1100,7 @@ def test_resume_checks_the_portal_again(lease, tunnel, monkeypatch, alone):  # n
         row["compute"]["routes"].update(portal={"ok": False}, platform={"ok": True, "at": 1.0})
     lease.m._store(HANDLE, row)
     monkeypatch.setattr("dot_bridge.compute_maintenance.ensure", lambda home: "running")
-    monkeypatch.setattr(admission, "compute_config_name", lambda name: True)
+    monkeypatch.setattr("dot_bridge.cloud_worker_env.compute_config_name", lambda name: True)
     report = {"ssh_argv": ["x"], "core_checks": {}, "reason": "ready"}
     monkeypatch.setattr(lifecycle, "command", lambda *a: (report, 0))
     seen = admission.resume(lease.m, HANDLE, arguments(), None, lambda text: None)

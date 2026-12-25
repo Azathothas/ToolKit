@@ -746,6 +746,14 @@ class WireMap(Mapping[str, Any]):
         return f"WireMap({self._key!r}, {dict(self._data())!r})"
 
 
+def _full_method(name: str) -> str:
+    return str(value("asb.method_prefix")) + name
+
+
+# Logical RPC name -> full method path, read through wire.json (`asb.method_prefix`, `asb.methods`).
+RPC_METHODS: WireMap = WireMap("asb.methods", _full_method)
+
+
 class WireSet(Set[str]):
     """A live read-only view of one wire list (or of a map's keys)."""
 

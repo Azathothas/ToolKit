@@ -93,6 +93,7 @@ from .upstream import (
     request_deadline,
 )
 from .upstream import retry_owner as _retry_owner
+from .wire import RPC_METHODS, _full_method
 
 # Measured wire defaults live in wire.py; an operator override (wire.json) is read at call time.
 DEFAULT_ASB_URL: str = wire.default_value("asb.base_url")
@@ -356,13 +357,6 @@ def is_idempotent_method(method: str) -> bool:
 def _is_read(method: str) -> bool:
     return is_idempotent_method(method) or method == RPC_METHODS["ATTACH"]
 
-
-def _full_method(name: str) -> str:
-    return str(wire.value("asb.method_prefix")) + name
-
-
-# Logical RPC name -> full method path, read through wire.json (`asb.method_prefix`, `asb.methods`).
-RPC_METHODS: wire.WireMap = wire.WireMap("asb.methods", _full_method)
 
 _catalog_lock = threading.Lock()
 _catalog_efforts: set[str] = set()

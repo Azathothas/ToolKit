@@ -42,7 +42,7 @@ from .errors import (
     ValidationError,
     redact_text,
 )
-from .fileio import atomic_write_text, restrict_to_owner
+from .fileio import _chmod_private, _ensure_private_dir, atomic_write_text
 from .registry import FAILURES
 from .registry import process as bridge_env
 
@@ -170,40 +170,6 @@ def estimate_tokens(text: str | None) -> int:
     if not text:
         return 0
     return max(1, (len(text) + 3) // 4)
-
-
-_private_lock = threading.Lock()
-# Folders already made owner-only by this process (one DACL write per folder, not one per file write).
-_private_dirs: set[str] = set()
-_warned_paths: set[str] = set()
-
-
-def _warn_not_private(path: Path) -> None:
-    """Once per path: the file system refused owner-only permissions (FAT, some network shares)."""
-    key = str(path)
-    with _private_lock:
-        if key in _warned_paths:
-            return
-        _warned_paths.add(key)
-    log.warning("could not restrict %s to its owner; other local users may read it", path)
-
-
-def _chmod_private(path: Path) -> None:
-    """Owner-only permissions (POSIX 0600/0700, a protected owner-only DACL on Windows)."""
-    if not restrict_to_owner(path):
-        _warn_not_private(path)
-
-
-def _ensure_private_dir(path: Path) -> None:
-    """Create `path` and make it owner-only once per process; files created in it inherit that on Windows."""
-    path.mkdir(parents=True, exist_ok=True)
-    key = str(path.resolve())
-    with _private_lock:
-        if key in _private_dirs:
-            return
-    _chmod_private(path)
-    with _private_lock:
-        _private_dirs.add(key)
 
 
 def _clean_bounded_text(val: Any, *, max_len: int = MAX_LEDGER_TEXT_LEN) -> str | None:

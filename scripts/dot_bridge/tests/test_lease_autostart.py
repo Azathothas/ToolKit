@@ -186,8 +186,8 @@ def test_a_check_after_an_update_of_python_still_serves_the_leases(desk, monkeyp
 
 def test_the_timer_removes_the_entry_as_it_ends_with_the_last_lease(desk, monkeypatch):
     compute_autostart.register(desk.home, desk.say)
-    for name in ("DotsBackendClient", "AsbClient"):
-        monkeypatch.setattr(maintenance, name, lambda auth: nullcontext())
+    for name in ("backend.DotsBackendClient", "asb.AsbClient"):
+        monkeypatch.setattr("dot_bridge." + name, lambda auth: nullcontext())
     monkeypatch.setattr(maintenance, "AuthManager", lambda home: None)
     monkeypatch.setattr(maintenance, "PASS_S", 0.05)
     monkeypatch.setattr(env_access.Environments, "_check_lease", lambda *a, **k: False)

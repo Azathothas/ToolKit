@@ -103,6 +103,7 @@ def test_every_spec_has_a_reader():
     text = "\n".join(p.read_text(encoding="utf-8") for p in src.glob("*.py") if p.name != "wire.py")
     views = {
         "asb.methods": "RPC_METHODS",
+        "asb.method_prefix": "RPC_METHODS",
         "asb.notifications": "NOTIFICATION_HANDLERS",
         "asb.ignored_notifications": "IGNORED_NOTIFICATIONS",
         "asb.server_requests": "SERVER_REQUEST_HANDLERS",

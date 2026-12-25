@@ -45,9 +45,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from .agent_spec import MAX_RESULT_FILE_BYTES
 from .errors import ValidationError
 from .workspace_path import _INVALID, _RESERVED
+
+# Combined UTF-8 content of FILE blocks returned to an HTTP client.
+MAX_RESULT_FILE_BYTES = 1024 * 1024
 
 MAX_FILES = 200
 MAX_PATH_CHARS = 400

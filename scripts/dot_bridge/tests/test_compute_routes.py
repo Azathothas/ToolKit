@@ -735,13 +735,13 @@ def test_short_grant_degrades_to_checkpoint(lease):  # noqa: F811
 
 
 def test_concurrent_live_proof_prefers_a_refusal_over_an_outage(lease, monkeypatch):  # noqa: F811
-    from dot_bridge import compute_draft, compute_lifecycle, compute_portal
+    from dot_bridge import compute_lifecycle, compute_portal
 
     row = admitted_row(lease, portal_host_key="pin")
     admission.stamp(row["compute"], HANDLE, {"boot_id": "boot-1"})
     lease.m._store(HANDLE, row)
     monkeypatch.setattr(admission, "proof", Mock(side_effect=httpx.ConnectError("down")))
-    monkeypatch.setattr(compute_draft, "guest_manifest", Mock())
+    monkeypatch.setattr("dot_bridge.cloud_worker_env.guest_manifest", Mock())
     monkeypatch.setattr(compute_portal, "host_key_pin", Mock(return_value="pin"))
     monkeypatch.setattr(session, "identity", lambda *a, **k: {"boot_id": "boot-1"})
     monkeypatch.setattr(session, "origin", lambda *a: ORIGIN)
@@ -788,13 +788,13 @@ def test_connect_refusal_names_the_handle(lease, monkeypatch):  # noqa: F811
 
 
 def test_outage_cannot_mask_a_changed_pin_or_extend_the_grant(lease, monkeypatch):  # noqa: F811
-    from dot_bridge import compute_draft, compute_lifecycle, compute_portal
+    from dot_bridge import compute_lifecycle, compute_portal
 
     row = admitted_row(lease, portal_host_key="pin")
     admission.stamp(row["compute"], HANDLE, {"boot_id": "boot-1"})
     lease.m._store(HANDLE, row)
     monkeypatch.setattr(admission, "proof", Mock(side_effect=httpx.ConnectError("down")))
-    monkeypatch.setattr(compute_draft, "guest_manifest", Mock())
+    monkeypatch.setattr("dot_bridge.cloud_worker_env.guest_manifest", Mock())
     monkeypatch.setattr(session, "identity", lambda *a, **k: {"boot_id": "boot-1"})
     monkeypatch.setattr(session, "origin", lambda *a: ORIGIN)
     monkeypatch.setattr(compute_portal, "host_key_pin", Mock(return_value="another pin"))
@@ -1167,7 +1167,7 @@ def test_stock_explicit_outage_uses_recent_bound_proof(lease, monkeypatch, statu
     ],
 )
 def test_stock_confirms_only_ambiguous_read(lease, monkeypatch, burst, denied, calls, ok):  # noqa: F811
-    from dot_bridge import compute_draft, compute_portal
+    from dot_bridge import compute_portal
     from dot_bridge.errors import AsbRpcError
 
     row = admitted_row(lease)
@@ -1188,7 +1188,7 @@ def test_stock_confirms_only_ambiguous_read(lease, monkeypatch, burst, denied, c
 
     monkeypatch.setattr("dot_bridge.asb.backoff", backoff)
     monkeypatch.setattr(admission, "proof", Mock())
-    monkeypatch.setattr(compute_draft, "guest_manifest", Mock())
+    monkeypatch.setattr("dot_bridge.cloud_worker_env.guest_manifest", Mock())
     monkeypatch.setattr(compute_portal, "host_key_pin", read)
     monkeypatch.setattr(session, "origin", lambda *a: ORIGIN)
     monkeypatch.setattr(session, "identity", lambda *a: {"boot_id": "boot-1"})
@@ -1309,11 +1309,13 @@ def test_timer_schedules_against_renewal_grant(lease, monkeypatch, partial):  # 
 
 
 def test_first_manifest_keeps_caller_deadline(monkeypatch):
-    from dot_bridge import compute_draft, compute_lifecycle, compute_portal
+    from dot_bridge import compute_lifecycle, compute_portal
     from dot_bridge.upstream import current_deadline, request_deadline
 
     budgets = []
-    monkeypatch.setattr(compute_draft, "guest_manifest", lambda *a, **kw: budgets.append(current_deadline()))
+    monkeypatch.setattr(
+        "dot_bridge.cloud_worker_env.guest_manifest", lambda *a, **kw: budgets.append(current_deadline())
+    )
     monkeypatch.setattr(admission, "proof", Mock())
     monkeypatch.setattr(compute_portal, "host_key_pin", Mock(return_value="pin"))
     monkeypatch.setattr(session, "identity", Mock(return_value={"boot_id": "b"}))

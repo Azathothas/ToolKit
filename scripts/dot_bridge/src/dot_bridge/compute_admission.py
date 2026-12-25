@@ -25,7 +25,6 @@ from types import SimpleNamespace
 from filelock import Timeout
 
 from . import (
-    compute_checkpoint,
     compute_keys,
     compute_lifecycle,
     compute_maintenance,
@@ -35,7 +34,6 @@ from . import (
     compute_transport,
 )
 from .cloud_env import EnvService
-from .cloud_worker_env import COMPUTE_CONFIG_NAME, CloudEnvConfigError, compute_config_name, require_compute_config
 from .compute_draft import (
     DispatchAuthorityChanged,
     LeaseRowChanged,
@@ -51,7 +49,6 @@ from .compute_draft import (
 from .compute_errors import NO_ACTIVE_RECORD, ConfirmedRefusal, Outcome, classify_failure, reason_of, stderr_detail
 from .compute_record import describe, step
 from .errors import BridgeError, redact_text
-from .install_mcp import launcher_command
 from .upstream import current_deadline, request_deadline
 
 ORDER = compute_transport.ROUTES
@@ -80,6 +77,8 @@ def seconds(value):
 
 def selection(manager, name):
     """compute's own configuration: the default name, or an explicit compute name. Never a shared worker name."""
+    from .cloud_worker_env import COMPUTE_CONFIG_NAME, require_compute_config
+
     return require_compute_config(COMPUTE_CONFIG_NAME if name is None else name)
 
 
@@ -137,6 +136,8 @@ def advisory(observe_check, reason="guest_program"):
 
 
 def prefix(manager):
+    from .install_mcp import launcher_command
+
     return [launcher_command(), "--codex-home", str(manager.home.resolve()), "compute"]
 
 
@@ -1353,7 +1354,9 @@ def admit(manager, worker, row):
     short = grant < row["create_at"] + member["ttl_seconds"] and not compute_lifecycle.is_kept(row, now)
     if short or grant <= now + compute_lifecycle.checkpoint_margin(row):
         if member.get("checkpoint_required"):
-            member["checkpoint"] = compute_checkpoint.copy_outputs(manager, worker, row)
+            from .compute_checkpoint import copy_outputs
+
+            member["checkpoint"] = copy_outputs(manager, worker, row)
             manager._store(worker, row)
         return False
     step("starting the lease's SSH server" if not uml else "starting the guest")
@@ -1651,8 +1654,9 @@ def recovery(manager, worker, reason):
 
 def allocation_recovery(manager, name):
     """The exact configuration action for a refused allocation (create, or the offered guarded update)."""
-    from .cloud_worker_env import cloudenv_command
+    from .cloud_worker_env import CloudEnvConfigError, cloudenv_command
     from .compute_guest_bake import requested
+    from .install_mcp import launcher_command
 
     base = [launcher_command(), "--codex-home", str(manager.home.resolve()), "cloudenv"]
     try:
@@ -1741,6 +1745,8 @@ def resume(manager, worker, args, kept, say):
     from .compute_maintenance import ensure
 
     until = time.monotonic() + JOIN_S
+    from .cloud_worker_env import compute_config_name
+
     said = None
     joined = False
     while True:
@@ -1868,12 +1874,14 @@ def launch(manager, args):
             other = "--resume" if worker is not None else "--config"
             raise BridgeError(f"--add-configuration does not go with {other}.", code="invalid_input")
         if worker is None:
+            from .compute_checkpoint import paths
+
             name = selection(manager, args.config_name)
             request = {
                 "session_bound": getattr(args, "session_bound", False),
                 "ttl_seconds": seconds(args.ttl),
                 "route": args.route,
-                "outputs": compute_checkpoint.paths(args.output or ["outputs"]),
+                "outputs": paths(args.output or ["outputs"]),
             }
             if not getattr(args, "plain", True):
                 from .tailnet_worker import TailnetConfig
@@ -1951,6 +1959,8 @@ def launch(manager, args):
             require("admission" in row["compute"], "Lease has no compute launch request.")
             if args.resume is not None:
                 # Resume continues only a lease on compute's own configuration (legacy rows: down/reap only).
+                from .cloud_worker_env import compute_config_name, require_compute_config
+
                 bound = (row["compute"].get("publication") or {}).get("name")
                 foreign = not compute_config_name(bound)
                 require_compute_config(bound)
