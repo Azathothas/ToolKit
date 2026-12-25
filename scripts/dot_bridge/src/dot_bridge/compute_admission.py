@@ -742,20 +742,21 @@ class AdmissionEvidence:
     identity: dict | None = None
     grant: float | None = None
     failure: Exception | None = None
+    renews: bool = True  # False: the portal has just failed, so this proof makes the last one no younger.
 
     @classmethod
     def failed(cls, member, exc):
         return cls.partial(member, failure=exc)
 
     @classmethod
-    def read(cls, manager, worker, row):
+    def read(cls, manager, worker, row, *, renews=True):
         member = row["compute"]
         revision, previous = member.get("admission_revision", 0), member.get("grant")
         try:
             seen, grant = live_proof(manager, worker, row)
         except FAILURES as exc:
             return cls(revision, previous, grant=_partial_grant(exc), failure=exc)
-        return cls(revision, previous, seen, grant)
+        return cls(revision, previous, seen, grant, renews=renews)
 
     @classmethod
     def partial(cls, member, grant=None, failure=None):
@@ -838,8 +839,11 @@ class AdmissionEvidence:
         if changed:
             member["grant"] = grant
         if exc is None and self.identity is not None:
-            stamp(member, worker, self.identity)
-            member["proof"]["live"] = True
+            if self.renews:
+                stamp(member, worker, self.identity)
+                member["proof"]["live"] = True
+            if new_router(member, self.identity):
+                member["relay_due"] = True  # The relay knows the old one. The timer does not wait for an old proof.
             changed = True
         elif self.invalidates:
             if replacement:
@@ -921,9 +925,14 @@ class LeaseEnvironmentService(EnvService):
         return status
 
 
-def prove(manager, worker, row):
+def new_router(member, seen):
+    listener = member.get("ssh") or {}
+    return "guest_options" in member and any(seen.get(k) not in (None, listener.get(k)) for k in ("pid", "birth"))
+
+
+def prove(manager, worker, row, *, renews=True):
     """Prove the lease live for one login, beside any other work on it, and store the result."""
-    evidence = AdmissionEvidence.read(manager, worker, row)
+    evidence = AdmissionEvidence.read(manager, worker, row, renews=renews)
     # The caller names a short lifetime and its recovery itself.
     return evidence.commit_read(manager, worker, row, session=True, any_lifetime=True)[1]
 

@@ -13,10 +13,13 @@ from test_compute_draft import HANDLE, lease  # noqa: F401
 from test_compute_routes import admitted_row
 
 from dot_bridge import compute_admission as admission
+from dot_bridge import compute_guest as guest
 from dot_bridge import compute_keys as keys
+from dot_bridge import compute_lifecycle as lifecycle
 from dot_bridge import compute_portal
 from dot_bridge import compute_session as session
 from dot_bridge import compute_transport as transport
+from dot_bridge.compute_socket import Unreachable
 from dot_bridge.errors import BridgeError, ValidationError
 
 ORIGIN = "https://lease.chatgpt.site"
@@ -115,6 +118,131 @@ def test_a_portal_that_was_away_for_a_moment_is_dialed_again_after_the_check(lea
     dialed.portal.side_effect = [refusal(502), refusal(502), "socket"]
     assert session.proxy(lease.m, HANDLE) == 0
     assert dialed.live.call_count == 1 and dialed.portal.call_count == 3
+
+
+@pytest.mark.parametrize("age", [5, 100])
+def test_a_network_that_is_away_does_not_end_a_login_on_a_standing_proof(lease, dialed, age):  # noqa: F811
+    """Neither the portal nor the service answers for a moment. The base waited there, too."""
+    proven(lease, age)
+    dialed.live.side_effect = httpx.ConnectError("no network")
+    away = Unreachable("no answer from the portal (gaierror). Check the network")
+    dialed.portal.side_effect = [away, away, away, "socket"]
+    assert session.run_proxy(lease.m, HANDLE) == 0
+    member = lease.m.record(HANDLE)["compute"]
+    assert "proof" in member and member["admission"] == "admitted"
+
+
+# --- a guest whose router or relay started again -----------------------------------------------------------------
+
+
+class Guest:
+    """A guest behind today's relay: the relay serves only the router that it was started for."""
+
+    def __init__(self, lease, monkeypatch):  # noqa: F811
+        self.m, self.now, self.dials, self.starts = lease.m, time.time(), 0, 0
+        self.router = {"pid": 10, "birth": "100"}
+        self.relay = dict(self.router)
+        proven(lease, 0, guest_options={"net": "podnet"}, uml_identity={"name": "g"})
+        row = lease.m.record(HANDLE)
+        self.listener = {"port": 2022, "life": "1", "boot_id": "boot-1", "host_key": row["compute"]["ssh"]["host_key"]}
+        row["compute"]["ssh"].update(self.listener, **self.router)
+        row["compute"]["checkpoint"] = {"verified_at": self.now + 86400}
+        row["compute"]["checks"]["guest_tailnet"] = {"ok": False, "reason": "skipped_unconfigured"}
+        lease.m._store(HANDLE, row)
+
+        def live(*args):
+            seen = {**self.listener, **self.router}
+            assert guest.router_only(lease.m.record(HANDLE)["compute"]["ssh"], seen)
+            return seen, self.now + 9000
+
+        def portal(*args, **options):
+            self.dials += 1
+            if self.relay != self.router:
+                raise refusal(502)
+            return "socket"
+
+        def start(manager, worker, row):
+            self.starts += 1
+            self.relay = {k: row["compute"]["ssh"][k] for k in ("pid", "birth")}
+            row["compute"].pop("relay_due", None)
+            manager._store(worker, row)
+
+        clock = SimpleNamespace(**{k: getattr(time, k) for k in ("gmtime", "strftime")})
+        clock.time = lambda: self.now
+        clock.monotonic = lambda: self.now - clock_base
+        clock.sleep = lambda s: setattr(self, "now", self.now + s)
+        clock_base = self.now - time.monotonic()
+        for module in (session, admission, lifecycle):
+            monkeypatch.setattr(module, "time", clock)
+        monkeypatch.setattr(admission, "live_proof", live)
+        monkeypatch.setattr(transport, "portal_socket", portal)
+        monkeypatch.setattr(guest, "seen", lambda *a, **k: {**self.listener, **self.router})
+        monkeypatch.setattr(session, "start_portal", start)
+        monkeypatch.setattr(lifecycle, "proof", lambda *a, **k: None)
+        monkeypatch.setattr(lifecycle, "guest_deadline", lambda m, w, r, grant, clock: grant)
+        monkeypatch.setattr(lifecycle, "grant_deadline", lambda *a: self.now + 9000)
+
+    def new_router(self):
+        self.router = {"pid": self.router["pid"] + 1, "birth": str(int(self.router["birth"]) + 100)}
+
+    def timer(self):
+        lifecycle.maintain(self.m, HANDLE, self.m.record(HANDLE))
+
+
+@pytest.fixture
+def restarting(lease, dialed, monkeypatch):  # noqa: F811
+    return Guest(lease, monkeypatch)
+
+
+@pytest.mark.parametrize("quiet", [2, 100, 170, 200], ids="{}s after a proof".format)
+def test_a_login_opens_the_portal_again_for_a_new_router(restarting, quiet):
+    """Each redial made the proof young again, so the timer never repaired it: 75 for as long as somebody dialed."""
+    restarting.now += quiet
+    restarting.new_router()
+    assert session.run_proxy(restarting.m, HANDLE) == 0
+    member = restarting.m.record(HANDLE)["compute"]
+    assert restarting.starts == 1 and restarting.dials == 2
+    assert member["ssh"]["pid"] == restarting.router["pid"] and "relay_due" not in member
+
+
+def test_a_dead_relay_is_started_again_by_a_login(restarting):
+    restarting.now += 100
+    restarting.relay = None
+    assert session.run_proxy(restarting.m, HANDLE) == 0 and restarting.starts == 1
+
+
+def test_a_client_that_redials_does_not_keep_the_timer_from_the_repair(restarting, monkeypatch):
+    """The login cannot start the relay itself here. The timer visits the lease every 30 s."""
+    restarting.now += 100
+    restarting.new_router()
+    monkeypatch.setattr(session, "reopen_portal", lambda *a: None, raising=False)
+    end, visit, codes = restarting.now + 600, restarting.now + 30, []
+    while restarting.now < end and 0 not in codes:
+        codes.append(session.run_proxy(restarting.m, HANDLE))
+        restarting.now += 1
+        if restarting.now >= visit:
+            restarting.timer()
+            visit = restarting.now + 30
+    assert codes[-1] == 0 and restarting.starts == 1 and len(codes) <= 3
+
+
+def test_somebody_who_only_looks_does_not_keep_the_timer_from_the_repair(restarting):
+    """`compute status` proves the lease, too, and a proof with a new router says that the relay is an old one."""
+    restarting.new_router()
+    admission.prove(restarting.m, HANDLE, restarting.m.record(HANDLE))
+    restarting.now += 5
+    restarting.timer()
+    assert restarting.starts == 1 and restarting.relay == restarting.router
+
+
+def test_a_failed_dial_makes_the_proof_no_younger(restarting, monkeypatch):
+    restarting.now += 100
+    before = restarting.m.record(HANDLE)["compute"]["proof"]
+    restarting.relay = None
+    monkeypatch.setattr(session, "start_portal", Mock(side_effect=OSError("busy")))
+    assert session.run_proxy(restarting.m, HANDLE) == 75
+    member = restarting.m.record(HANDLE)["compute"]
+    assert member["proof"] == before and member["relay_due"] is True
 
 
 def test_known_host_accepts_the_proof_that_its_proxy_used(lease, dialed):  # noqa: F811

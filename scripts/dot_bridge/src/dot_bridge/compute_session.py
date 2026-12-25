@@ -516,6 +516,7 @@ def start_portal(manager, worker, row):
         shell(manager, row, ["sh", "-c", RELAY, "_", worker, url, str(port), str(info["pid"]), info["birth"]])
     local(manager, worker, row)
     row["compute"]["ssh"]["origin"] = url
+    row["compute"].pop("relay_due", None)
     manager._store(worker, row)
 
 
@@ -757,21 +758,62 @@ JUST_PROVEN_S = 15
 
 
 def dial(manager, worker, row, connect, deadline, caller_ticket):
-    """Open the portal. A login on a proof of the last minutes asks what became of the machine if that fails."""
-    from .compute_admission import proof_age, prove, standing_proof, ticket_entry
+    """Open the portal. If that fails, a login on a proof of the last minutes asks what became of the machine, and
+    the relay of a guest starts again. A failed dial is never a proof that the lease works."""
+    from .compute_admission import LeaseRowChanged, proof_age, prove, standing_proof, ticket_entry
+    from .compute_errors import Outcome, classify_failure
     from .upstream import request_deadline
 
     member = row["compute"]
     entry = ticket_entry(member, caller_ticket)
-    old = proof_age(member) > JUST_PROVEN_S and standing_proof(member, worker)
-    if not old or (entry and entry["kind"] != "session"):
+    if entry and entry["kind"] != "session":
         return open_portal(connect, deadline)
+    old = proof_age(member) > JUST_PROVEN_S and standing_proof(member, worker)
     try:
         return connect()
-    except Exception:
-        with request_deadline(deadline):
-            prove(manager, worker, row)  # Raises what a proof before the dial had raised, and records it.
+    except Exception as exc:
+        no_machine = "guest_options" in member and http_status(exc) in (502, 503, 504)
+        if not old and classify_failure(exc, scope="portal") != Outcome.TRANSIENT:
+            raise
+    with request_deadline(deadline):
+        if old:
+            with suppress(LeaseRowChanged):  # Another login repaired it meanwhile, or the next dial says what it is.
+                prove(manager, worker, row, renews=False)  # Raises what a proof before the dial had raised.
+        if no_machine:
+            reopen_portal(manager, worker)
     return open_portal(connect, deadline)
+
+
+REOPEN_WAIT_S = 20
+
+
+def reopen_portal(manager, worker):
+    """The portal has no way to the guest: its router or the relay ended. Start the relay for the router that serves
+    now, which is what the timer does at its next visit. If it cannot be done here, the timer has the order."""
+    from . import compute_guest
+    from .compute_admission import FAILURES
+    from .compute_draft import operation, state
+
+    try:
+        with state(manager, worker):
+            row = manager.record(worker)
+            local(manager, worker, row)
+            row["compute"]["relay_due"] = True
+            manager._store(worker, row)
+        with operation(manager, worker, REOPEN_WAIT_S, "opening the portal again"):
+            row = manager.record(worker)
+            local(manager, worker, row)
+            member = row["compute"]
+            if not member.get("relay_due") or member.get("admission") != "admitted" or member.get("replaced"):
+                return  # Another login has done it, or an admission does it.
+            observed, listener = compute_guest.seen(manager, worker, row), member["ssh"]
+            if compute_guest.router_only(listener, observed):
+                compute_guest.follow(member, observed)
+            elif any(observed.get(k) != listener.get(k) for k in ("pid", "birth", "port")):
+                return  # The guest itself started again. The timer admits it.
+            start_portal(manager, worker, row)
+    except FAILURES:
+        return
 
 
 def proxy(manager, host, route="portal", *, host_plane=False):

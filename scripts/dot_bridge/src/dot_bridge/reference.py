@@ -1954,7 +1954,8 @@ shows its steps. On an admitted lease it returns at once. A failed `compute prox
 line on stderr with a reason code.
 
 The proxy repeats the portal handshake through a short failure. Bridge limit (fixed): 60 s, within its setup budget.
-Nothing reaches the SSH stream before that decision.
+Nothing reaches the SSH stream before that decision. If the portal does not reach a guest, because its router or the
+relay started again, the proxy first starts the relay for the router that serves now.
 
 Any program can use `dot_bridge compute proxy NAME` as its connection. Its stdin and stdout carry the SSH bytes and
 nothing else.

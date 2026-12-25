@@ -636,7 +636,11 @@ def maintain(manager, worker, row, *, now=None):
             now < grant
             and (member["admission"] == "admitted" or member.get("guest_repair_pending"))
             and not member.get("replaced")
-            and (now - proof_wall >= 120 or (member.get("restart") and "guest_options" not in member))
+            and (
+                now - proof_wall >= 120
+                or member.get("relay_due")
+                or (member.get("restart") and "guest_options" not in member)
+            )
         ):
             step("checking the machine")
             plain = "guest_options" not in member
