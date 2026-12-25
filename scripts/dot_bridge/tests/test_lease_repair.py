@@ -542,7 +542,9 @@ def discards(lease):  # noqa: F811
     return [c for c in lease.service._call.call_args_list if c.args[0] == "DISCARD_ONBOARDING"]
 
 
-@pytest.mark.parametrize("failure", ["damaged transfer", "full disk here", "a file that cannot be copied"])
+@pytest.mark.parametrize(
+    "failure", ["damaged transfer", "full disk here", "a file that cannot be copied", "a killed read"]
+)
 def test_a_failed_copy_keeps_a_replaced_machine_with_its_files(lease, monkeypatch, failure):  # noqa: F811
     m = replaced_lease(lease)
     collection(lease, zip_bytes())
@@ -551,6 +553,8 @@ def test_a_failed_copy_keeps_a_replaced_machine_with_its_files(lease, monkeypatc
     elif failure == "full disk here":
         full = OSError(errno.ENOSPC, "No space left on device")
         monkeypatch.setattr(compute_checkpoint, "copy_outputs", Mock(side_effect=full))
+    elif failure == "a killed read":
+        m.service.execute.side_effect = lambda *a, **k: {"exit_code": 137, "stdout": "", "stderr": ""}
     else:
         answer = m.service.execute.side_effect
         m.service.execute.side_effect = lambda env, argv, **k: (
