@@ -9,10 +9,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from conftest import write_auth_json
 from test_compute_draft import HANDLE, lease  # noqa: F401
 
+from dot_bridge import auth, compute_errors, errors
 from dot_bridge import compute_admission as admission
-from dot_bridge import compute_errors, errors
 from dot_bridge import compute_lifecycle as lifecycle
 from dot_bridge import compute_session as session
 from dot_bridge.cloud_worker_env import CloudEnvConfigError
@@ -61,7 +62,6 @@ PASSES = {
         Expected one lease HTTP portal.""",
     "inventory_ambiguous": "Computer inventory is ambiguous. *",
     "platform_key_unreadable": "Invalid portal SSH host key.",
-    "sign_in_unreadable": "Could not read *",
     "unreadable_answer": """
         Malformed draft receipt.
         Conflicting draft receipt aliases.
@@ -89,6 +89,7 @@ NEEDS_SOMEBODY = {
         Invalid operator manifest digest.""",
     "auth_error": """
         No ChatGPT login in *
+        Could not read *
         Invalid auth.json format in *
         No ChatGPT access_token in *
         No account_id found in *""",
@@ -258,6 +259,19 @@ def test_a_start_that_was_killed_does_not_say_try_again_for_ever(lease, monkeypa
         admission.authorize(lease.m, HANDLE, purpose="proxy")
     word = "lease_starting" if ending == 75 else "admission_incomplete"
     assert session.failure(refused.value)[::2] == (word, ending)
+
+
+def test_a_damaged_sign_in_is_read_again_once_and_then_needs_somebody(tmp_path, monkeypatch):
+    path = write_auth_json(tmp_path)
+    good, waits = path.read_bytes(), []
+    path.write_bytes(good[:40])
+    monkeypatch.setattr(auth.time, "sleep", waits.append)
+    with pytest.raises(errors.AuthError) as refused:
+        auth.load_auth_file(tmp_path)
+    assert len(waits) == 1 and session.failure(refused.value)[::2] == ("auth_error", 77)
+    # Another program was only writing it.
+    monkeypatch.setattr(auth.time, "sleep", lambda seconds: path.write_bytes(good))
+    assert auth.load_auth_file(tmp_path).account_id
 
 
 def member(**changed):
